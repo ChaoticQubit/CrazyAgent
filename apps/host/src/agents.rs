@@ -1,3 +1,4 @@
+use began::Began;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -29,6 +30,7 @@ use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
 mod account_home;
+mod began;
 mod brief;
 mod briefed;
 #[cfg(unix)]
@@ -154,7 +156,7 @@ pub trait Accounts: Send + Sync {
 
 /// A harness that has started: its run and everything that lives as long as it.
 struct Spawned {
-    access: AgentAccess,
+    began: Began,
     relay: Option<relay::Relay>,
     run: RunId,
     driver: Driver,
@@ -184,7 +186,7 @@ struct Live {
     leaves: Leaves,
     _installed: InstalledSandbox,
     /// The access level the run started with.
-    access: AgentAccess,
+    began: Began,
     /// Carries the run's traffic and closes with it.
     _proxy: Option<ModelProxy>,
     /// Holds a keyed account's key and closes with the run.
@@ -354,7 +356,7 @@ impl AgentCaps {
                 credential,
                 installed,
                 proxy,
-                access,
+                began,
                 relay,
                 given,
                 channel,
@@ -394,7 +396,7 @@ impl AgentCaps {
                         usage,
                         leaves,
                         _installed: installed,
-                        access,
+                        began,
                         _proxy: proxy,
                         _relay: relay,
                     },
@@ -461,12 +463,15 @@ impl AgentCaps {
             return Err(failed("agent_access_lowered"));
         }
         let choice = paths.policy().network;
-        let reach = reach::reach(
-            choice,
-            i64::try_from(leaves.owner.0).unwrap_or(i64::MAX),
-            &endpoints,
-        )
-        .map_err(failed)?;
+        let reach = match access {
+            AgentAccess::Full => reach::unbounded(),
+            AgentAccess::Sandboxed | AgentAccess::OwnBranch => reach::reach(
+                choice,
+                i64::try_from(leaves.owner.0).unwrap_or(i64::MAX),
+                &endpoints,
+            )
+            .map_err(failed)?,
+        };
         let channel = self
             .desk
             .as_ref()
@@ -545,15 +550,21 @@ impl AgentCaps {
                 direct_loopback: reach.direct,
             }),
         };
+        let wrap = match installed.is_unconfined() {
+            true => kernel_exec_cap::full_access_harness,
+            false => kernel_exec_cap::confined_harness,
+        };
         let confined = match &channel {
-            Some(channel) => kernel_exec_cap::confined_harness_asking(
-                &installed,
-                &worktree,
-                &command,
-                &values,
-                channel.token(),
-            ),
-            None => kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values),
+            Some(channel) if !installed.is_unconfined() => {
+                kernel_exec_cap::confined_harness_asking(
+                    &installed,
+                    &worktree,
+                    &command,
+                    &values,
+                    channel.token(),
+                )
+            }
+            _ => wrap(&installed, &worktree, &command, &values),
         }
         .map_err(failed)?;
         if let Some(size) = screen {
@@ -562,7 +573,7 @@ impl AgentCaps {
             let driver = Driver::Terminal;
             let proxy = reach.proxy;
             return Ok(Spawned {
-                access,
+                began: Began::under(paths.policy(), &record.root),
                 relay,
                 given,
                 channel,
@@ -576,7 +587,7 @@ impl AgentCaps {
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok(Spawned {
-                access,
+                began: Began::under(paths.policy(), &record.root),
                 relay,
                 given,
                 channel,
@@ -1162,19 +1173,23 @@ struct Asked {
 }
 
 impl AgentCaps {
-    /// Stops every running agent and project shell that started with more access than its
-    /// project now allows, or whose project's saved access no longer launches.
+    /// Stops every running agent and project shell that started with a wider level or
+    /// network, or a toolchain, its project no longer allows, or whose project's saved access no longer launches. A process a
+    /// Full access agent started outside its terminal is not reached.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
-        let over = |project: &str, started: AgentAccess| match self.projects.launch_paths(project) {
-            Ok(paths) => started.wider_than(paths.policy().access),
-            Err(_) => true,
+        let over = |project: &str, began: &Began| {
+            let now = self.projects.launch_paths(project);
+            match (now, self.projects.root(project)) {
+                (Ok(paths), Some(root)) => began.wider_than(&Began::under(paths.policy(), &root)),
+                _ => true,
+            }
         };
         let agents: Vec<String> = held
             .live
             .iter()
             .filter(|(id, live)| {
-                Self::record(&held, id).is_ok_and(|record| over(&record.project, live.access))
+                Self::record(&held, id).is_ok_and(|record| over(&record.project, &live.began))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -1186,7 +1201,7 @@ impl AgentCaps {
         let shells: Vec<String> = held
             .shells
             .iter()
-            .filter(|(_, shell)| over(&shell.project, shell.access))
+            .filter(|(_, shell)| over(&shell.project, &shell.began))
             .map(|(id, _)| id.clone())
             .collect();
         for id in shells {

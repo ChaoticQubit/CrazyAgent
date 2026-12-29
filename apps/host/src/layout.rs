@@ -616,6 +616,10 @@ pub(crate) fn project_shell(
 ) -> Result<std::process::Command, SandboxError> {
     let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
     let terminal = [("TERM".into(), "xterm-256color".into())];
+    let level = match paths.policy().access {
+        AgentAccess::Full => AgentAccess::Full,
+        AgentAccess::Sandboxed | AgentAccess::OwnBranch => AgentAccess::Sandboxed,
+    };
     ide_shell::command_reaching(
         &HOST_HOOKS,
         &ide_shell::Launch {
@@ -627,7 +631,7 @@ pub(crate) fn project_shell(
             arguments: &[],
             incoming: &terminal,
             extra_reads: &[],
-            level: AgentAccess::Sandboxed,
+            level,
             network: AgentNetwork::None,
             kept_ports: &[],
             agent_files: Default::default(),
@@ -697,12 +701,16 @@ pub(crate) fn agent_sandbox_running(
         None => sandbox,
     };
     let settings = saved_settings(layout);
-    InstalledSandbox::install(
+    let installed = InstalledSandbox::install(
         sandbox.limit_sockets(settings.linux_sockets),
         profile,
         settings.linux_supervisor,
         settings.linux_strict,
-    )
+    )?;
+    Ok(match paths.policy().access {
+        AgentAccess::Full => installed.unconfined(),
+        AgentAccess::Sandboxed | AgentAccess::OwnBranch => installed,
+    })
 }
 
 /// Builds the installed sandbox the host's own git runs in for a project's agents: the same

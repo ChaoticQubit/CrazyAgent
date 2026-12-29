@@ -897,6 +897,17 @@ pub trait Host {
         version: u64,
     ) -> Result<u64, Refusal>;
 
+    /// Calls project_policy.save_full_access (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_save_full_access(
+        &self,
+        access_warning: alloc::string::String,
+        project: alloc::string::String,
+        policy: alloc::string::String,
+        read_paths: alloc::vec::Vec<alloc::string::String>,
+        hidden_paths: alloc::vec::Vec<alloc::string::String>,
+        version: u64,
+    ) -> Result<u64, Refusal>;
+
     /// Calls project_policy.instruction_file (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_instruction_file(
         &self,

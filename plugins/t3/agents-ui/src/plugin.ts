@@ -4,6 +4,7 @@ import {
 } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { save, settingsPage } from "./cleanup.ts";
@@ -146,13 +147,13 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
   const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
   const closed = done.ok ? done.value.items : [];
   const empty = open.length + closed.length === 0;
+  const git = await gitStep(host, project, "git");
   return stack(
     heading("Agents"),
     row(button("Refresh", "refresh"),
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    startForm(),
-    ...sessions(project),
+    ...(git.length > 0 ? git : [startForm(), ...sessions(project)]),
     ...(page.desktop ? [el({ kind: "desktop_only", feature: "terminal", title: "Terminal" })] : []),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
@@ -191,6 +192,12 @@ function settled(result: Result<unknown>, harness = ""): boolean {
   return result.ok;
 }
 
+async function commitFirst(host: Host): Promise<void> {
+  const refusal = await makeCommit(host, page.project);
+  const declined = refusal !== null && "code" in refusal && refusal.code === "owner_declined";
+  page.problem = refusal === null || declined ? "" : words(refusal);
+}
+
 async function startAgent(host: Host, inputs: { readonly [id: string]: string }): Promise<void> {
   const harness = inputs["harness"] ?? "";
   const task = inputs[`task.${page.turn}`] ?? "";
@@ -223,6 +230,7 @@ export async function act(
   else if (verb === "refresh") page.problem = "";
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
+  else if (verb === "git") await commitFirst(host);
   else if (verb === "send") {
     const message = action.inputs?.[`message.${page.turn}`] ?? "";
     if (message.trim() !== "" && settled(await send(host, id, message))) page.turn += 1;

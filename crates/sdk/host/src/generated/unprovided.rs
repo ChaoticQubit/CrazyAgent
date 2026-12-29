@@ -699,6 +699,19 @@ impl project_policy::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn save_full_access(
+        &self,
+        _caller: &'static str,
+        _access_warning: alloc::string::String,
+        _project: alloc::string::String,
+        _policy: alloc::string::String,
+        _read_paths: alloc::vec::Vec<alloc::string::String>,
+        _hidden_paths: alloc::vec::Vec<alloc::string::String>,
+        _version: u64,
+    ) -> Result<u64, Refusal> {
+        Err(unprovided())
+    }
+
     fn instruction_file(
         &self,
         _caller: &'static str,

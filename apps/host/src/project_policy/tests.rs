@@ -308,7 +308,8 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
         };
         let launched = || launch_paths(storage, PROJECT).map(|paths| paths.policy().clone());
         let new = launched().unwrap();
-        assert_eq!(new, super::new_project_policy());
+        assert_eq!(new, kernel_sandbox::policy::AgentPolicy::default());
+        assert_eq!(new.access, AgentAccess::Sandboxed);
         assert_eq!(new.network, AgentNetwork::Open);
         let chosen = r#"{"access":"sandboxed","toolchains":[{"toolchain":"node","allowed":false}],"network":"none"}"#;
         save(Some(chosen), 0);
@@ -316,12 +317,44 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
         assert_eq!(held.access, AgentAccess::Sandboxed);
         assert_eq!(held.network, AgentNetwork::None);
         assert_eq!(held.toolchains.len(), 1);
-        save(Some(r#"{"access":"full","toolchains":[]}"#), 1);
-        let expected = AgentAccess::Full
-            .refusal()
-            .map_or(super::FULL_UNSERVED, |(_, code)| code);
-        let code = expected.into();
-        assert_eq!(launched(), Err(Refusal::Failed { code }));
+        let full = r#"{"access":"full","toolchains":[]}"#;
+        let raised = policies.save(
+            "project-ui",
+            PROJECT.to_owned(),
+            Some(full.to_owned()),
+            vec![],
+            vec![],
+            1,
+        );
+        let code = "project_policy_full_needs_warning".into();
+        assert_eq!(raised, Err(Refusal::Rejected { code }));
+        let warned = |warning: &str, policy: &str| {
+            policies.save_full_access(
+                "project-ui",
+                warning.to_owned(),
+                PROJECT.to_owned(),
+                policy.to_owned(),
+                vec![],
+                vec![],
+                1,
+            )
+        };
+        let code = "project_policy_warning_missing".into();
+        assert_eq!(warned("yes", full), Err(Refusal::Rejected { code }));
+        let code = "project_policy_not_full".into();
+        let lower = warned(super::FULL_ACCESS_WARNING, chosen);
+        assert_eq!(lower, Err(Refusal::Rejected { code }));
+        assert_eq!(launched().unwrap().access, AgentAccess::Sandboxed);
+        if AgentAccess::Full.refusal().is_none() {
+            warned(super::FULL_ACCESS_WARNING, full).unwrap();
+        }
+        match AgentAccess::Full.refusal() {
+            None => assert_eq!(launched().unwrap().access, AgentAccess::Full),
+            Some((_, code)) => {
+                let code = code.into();
+                assert_eq!(launched(), Err(Refusal::Failed { code }));
+            }
+        }
     });
 }
 
@@ -331,11 +364,14 @@ fn the_choices_of_a_project_never_saved_are_a_new_projects_and_full_is_not_offer
     fs::write(folders.path().join("Cargo.toml"), "[package]\n").unwrap();
     let homes = ToolHomes::at(folders.path());
     let seen = super::choices::choices(None, folders.path(), &homes).unwrap();
-    let new = super::new_project_policy();
-    assert_eq!(seen.access, new.access.id());
+    assert_eq!(seen.access, AgentAccess::Sandboxed.id());
     assert_eq!(seen.network, "open");
     let full = seen.levels.iter().find(|level| level.id == "full").unwrap();
-    assert!(!full.unavailable.is_empty());
+    assert_eq!(
+        full.unavailable,
+        AgentAccess::Full.unavailable().unwrap_or_default()
+    );
+    assert_ne!(seen.access, "full");
     let allowed: Vec<(&str, bool, bool)> = seen
         .toolchains
         .iter()

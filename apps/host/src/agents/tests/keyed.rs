@@ -12,7 +12,7 @@ use super::policy::under;
 use super::{Case, PLUGIN, provider};
 use crate::agents::host::HostAccounts;
 use crate::agents::terminal::{Action, Answer};
-use crate::agents::{Accounts, Agent, Picked, SavedKey};
+use crate::agents::{Accounts, Agent, Picked, RUNNING_MAX, SavedKey};
 use crate::poll_support::poll_until;
 
 const KEY: &str = "sk-fixture-9c1d7e";
@@ -283,4 +283,106 @@ fn a_saved_key_is_asked_for_the_host_of_its_own_address() {
         Err("agents_endpoint_refused")
     );
     assert_eq!(asked.lock().expect("asked").len(), 2);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn as_many_keyed_agents_as_the_app_runs_can_be_restarted_past_the_relay_ports() {
+    let (address, seen) = upstream();
+    let mut case = Case::new();
+    case.caps.accounts = Arc::new(Saved(address));
+    case.fake("claude", ONE_ASK);
+    let limit = RUNNING_MAX;
+    let agents: Vec<Agent> = (0..limit).map(|_| case.start().expect("started")).collect();
+    let rounds = 1 + kernel_sandbox::ports::RELAY_PORTS.len() / limit;
+    for round in 1..=rounds {
+        for agent in &agents {
+            case.printed(agent, "asked=200.");
+            case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+        }
+        assert_eq!(seen.lock().expect("seen").len(), round * limit);
+        if round < rounds {
+            for agent in &agents {
+                case.caps
+                    .restart(PLUGIN, agent.id.clone())
+                    .unwrap_or_else(|refused| panic!("round {round}: {refused:?}"));
+            }
+        }
+    }
+    assert!(rounds * limit > kernel_sandbox::ports::RELAY_PORTS.len());
+}
+
+const ONE_ASK: &str = r#"#!/bin/sh
+read -r task
+token=$(cat "$HOME/.key-relay-token")
+echo "asked=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $token" --data hello "$ANTHROPIC_BASE_URL/v1/messages")."
+while read -r line; do :; done
+"#;
+
+#[derive(Clone)]
+struct Addressed(String);
+
+impl Accounts for Addressed {
+    fn pick(&self, _: &str, _: &str, _: &str) -> Result<Picked, &'static str> {
+        Ok(Picked {
+            id: 7,
+            account: Account::Endpoint {
+                base_url: self.0.clone(),
+                key_file: None,
+            },
+            model: None,
+            key: None,
+        })
+    }
+
+    fn release(&self, _: u64) {}
+
+    fn subscription(&self, _: &str, _: u64) -> Result<(), &'static str> {
+        Err("agents_account_harness")
+    }
+
+    fn record_sign_in(&self, _: u64, _: bool) {}
+}
+
+const DIRECT: &str = r#"#!/bin/sh
+base=$(printf %s "$*" | sed -n 's/.*base_url="\([^"]*\)".*/\1/p')
+echo "good=$(curl -s -m 20 -o /dev/null -w '%{http_code}' --noproxy '*' -X POST --data hello "$base/responses")."
+echo done-asking
+while read -r line; do :; done
+"#;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_codex_session_reaches_a_model_address_on_this_computer_without_a_key() {
+    let (address, seen) = upstream();
+    let mut case = Case::new();
+    case.caps.accounts = Arc::new(Addressed(format!("{address}/v1")));
+    case.fake("codex", DIRECT);
+    let opened = case.caps.terminal(Action::Session {
+        project: "p1".into(),
+        harness: "codex".into(),
+        cols: 200,
+        rows: 50,
+    });
+    let Ok(Answer::Opened(id)) = opened else {
+        panic!("{opened:?}");
+    };
+    let mut printed = String::new();
+    let finished = poll_until(
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        || {
+            let read = case.caps.terminal(Action::Read {
+                id: id.clone(),
+                from: 0,
+            });
+            let Ok(Answer::Output { data, .. }) = read else {
+                panic!("{read:?}");
+            };
+            printed = String::from_utf8_lossy(&data).into_owned();
+            printed.contains("done-asking")
+        },
+    );
+    assert!(finished, "{printed}");
+    assert!(printed.contains("good=200."), "{printed}");
+    assert!(seen.lock().expect("seen")[0].starts_with("POST /v1/responses "));
 }

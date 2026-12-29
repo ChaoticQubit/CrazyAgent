@@ -33,10 +33,6 @@ pub const RECORD_INVALID: &str = "project_policy_record_invalid";
 /// The refusal for an agent policy that does not parse or breaks its bounds.
 pub const POLICY_INVALID: &str = "agent_policy_invalid";
 
-/// The refusal for a launch at Full access, which this host cannot run yet: it has nothing
-/// to stop the processes such a run leaves behind.
-pub const FULL_UNSERVED: &str = "agents_full_access_unserved";
-
 /// The refusal for a save that names another version than the saved one.
 pub const STALE: &str = "stale_revision";
 
@@ -97,6 +93,16 @@ impl LaunchPaths {
         Self {
             policy,
             ..Self::default()
+        }
+    }
+
+    /// Test helper: a policy that also keeps the agents out of one folder. Inputs: the
+    /// policy and the folder.
+    #[cfg(test)]
+    pub(crate) fn under_hiding(policy: AgentPolicy, folder: &str) -> Self {
+        Self {
+            policy,
+            ..Self::hiding(folder)
         }
     }
 
@@ -223,7 +229,7 @@ fn record(storage: &dyn storage::Provide, project: &str) -> Result<Record, Refus
     }
 }
 
-/// The policy of a project nothing was saved for, as 2.4.4 makes a new project: Own branch
+/// The policy saved for a project as it is added, as 2.4.4 makes a new project: Own branch
 /// where this system can run it, else Sandboxed, with the open network and the toolchains
 /// the project uses. Output: the policy.
 pub(crate) fn new_project_policy() -> AgentPolicy {
@@ -238,12 +244,13 @@ pub(crate) fn new_project_policy() -> AgentPolicy {
     }
 }
 
-/// The policy a record holds, checked again. Input: its JSON, none when never saved.
+/// The policy a record holds, checked again. Input: its JSON, none when nothing was saved,
+/// which is the most limited level.
 /// Output: the policy, or the refusal of one that does not read or that this system cannot
 /// run.
 fn launch_policy(saved: Option<&str>) -> Result<AgentPolicy, Refusal> {
     let policy = match saved {
-        None => new_project_policy(),
+        None => AgentPolicy::default(),
         Some(text) => {
             serde_json::from_str::<AgentPolicy>(text).map_err(|_| failed(POLICY_INVALID))?
         }
@@ -251,9 +258,6 @@ fn launch_policy(saved: Option<&str>) -> Result<AgentPolicy, Refusal> {
     policy.validate().map_err(failed)?;
     if let Some((_, code)) = policy.access.refusal() {
         return Err(failed(code));
-    }
-    if policy.access == AgentAccess::Full {
-        return Err(failed(FULL_UNSERVED));
     }
     Ok(policy)
 }
@@ -282,6 +286,29 @@ pub(crate) fn forget(storage: &dyn storage::Provide, input: &[u8]) -> Result<(),
     let removed: Removed =
         serde_json::from_slice(input).map_err(|_| failed("project_policy_forget_input"))?;
     storage.remove(OWNER, removed.project).map(drop)
+}
+
+/// Saves a new project's policy for a project that has no record. Inputs: the storage and
+/// the output of the call that added it. Output: nothing, or the refusal.
+pub(crate) fn start(storage: &dyn storage::Provide, output: &[u8]) -> Result<(), Refusal> {
+    #[derive(Deserialize)]
+    struct Added {
+        id: String,
+    }
+    let added: Added =
+        serde_json::from_slice(output).map_err(|_| failed("project_policy_start_output"))?;
+    if storage.get(OWNER, added.id.clone())?.is_some() {
+        return Ok(());
+    }
+    let policy =
+        serde_json::to_string(&new_project_policy()).map_err(|_| failed(POLICY_INVALID))?;
+    let held = Record {
+        policy: Some(policy),
+        version: 1,
+        ..Record::default()
+    };
+    let bytes = serde_json::to_vec(&held).map_err(|_| failed(RECORD_INVALID))?;
+    storage.put(OWNER, added.id, bytes)
 }
 
 /// Checks an agent policy a client sent. Input: its JSON. Output: the JSON the host keeps,
@@ -349,6 +376,17 @@ fn checked_hidden(texts: &[String], project: &Path) -> Result<Vec<String>, Refus
         .map_err(|_| rejected("hidden_path_not_plain"))
 }
 
+/// What the owner reads in the confirmation before a project's agents get Full access.
+const FULL_ACCESS_WARNING: &str = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+
+/// Whether a policy's JSON asks for Full access. Input: the JSON, none when nothing is
+/// saved. Output: false for a text that does not read.
+fn full(policy: Option<&str>) -> bool {
+    policy
+        .and_then(|text| serde_json::from_str::<AgentPolicy>(text).ok())
+        .is_some_and(|policy| policy.access == AgentAccess::Full)
+}
+
 /// The `project_policy.*` provider of one request.
 pub struct PolicyCaps<'r> {
     pub storage: &'r dyn storage::Provide,
@@ -356,6 +394,51 @@ pub struct PolicyCaps<'r> {
     pub state: &'r Connection,
     /// The host's state root, which no read folder may hold or sit in.
     pub state_root: &'r Path,
+}
+
+impl PolicyCaps<'_> {
+    /// Writes a project's record, each part checked. Inputs: as `project_policy.save`.
+    /// Output: the new version, or the refusal.
+    fn written(
+        &self,
+        project: String,
+        policy: Option<String>,
+        read_paths: Vec<String>,
+        hidden_paths: Vec<String>,
+        version: u64,
+    ) -> Result<u64, Refusal> {
+        project_name(self.storage, &project)?;
+        if record(self.storage, &project)?.version != version {
+            return Err(rejected(STALE));
+        }
+        let policy = policy.as_deref().map(checked_policy).transpose()?;
+        let read_paths =
+            extra_paths::checked_all(&crate::layout::HOST_ACCESS, &read_paths, self.state_root)
+                .map_err(rejected)?
+                .into_iter()
+                .map(|path| path.into_os_string().into_string())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| rejected("read_path_refused"))?;
+        let next = version
+            .checked_add(1)
+            .ok_or_else(|| failed(RECORD_INVALID))?;
+        let hidden_paths = match hidden_paths.is_empty() {
+            true => Vec::new(),
+            false => {
+                let folder = project_folder(self.storage, self.state, &project)?;
+                checked_hidden(&hidden_paths, &folder)?
+            }
+        };
+        let held = Record {
+            policy,
+            read_paths,
+            hidden_paths,
+            version: next,
+        };
+        let bytes = serde_json::to_vec(&held).map_err(|_| failed(RECORD_INVALID))?;
+        self.storage.put(OWNER, project, bytes)?;
+        Ok(next)
+    }
 }
 
 impl project_policy::Provide for PolicyCaps<'_> {
@@ -403,36 +486,32 @@ impl project_policy::Provide for PolicyCaps<'_> {
         hidden_paths: Vec<String>,
         version: u64,
     ) -> Result<u64, Refusal> {
-        project_name(self.storage, &project)?;
-        if record(self.storage, &project)?.version != version {
-            return Err(rejected(STALE));
+        let saved = record(self.storage, &project)?.policy;
+        if full(policy.as_deref()) && !full(saved.as_deref()) {
+            return Err(rejected("project_policy_full_needs_warning"));
         }
-        let policy = policy.as_deref().map(checked_policy).transpose()?;
-        let read_paths =
-            extra_paths::checked_all(&crate::layout::HOST_ACCESS, &read_paths, self.state_root)
-                .map_err(rejected)?
-                .into_iter()
-                .map(|path| path.into_os_string().into_string())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| rejected("read_path_refused"))?;
-        let next = version
-            .checked_add(1)
-            .ok_or_else(|| failed(RECORD_INVALID))?;
-        let hidden_paths = match hidden_paths.is_empty() {
-            true => Vec::new(),
-            false => {
-                let folder = project_folder(self.storage, self.state, &project)?;
-                checked_hidden(&hidden_paths, &folder)?
-            }
-        };
-        let held = Record {
-            policy,
-            read_paths,
-            hidden_paths,
-            version: next,
-        };
-        let bytes = serde_json::to_vec(&held).map_err(|_| failed(RECORD_INVALID))?;
-        self.storage.put(OWNER, project, bytes)?;
-        Ok(next)
+        self.written(project, policy, read_paths, hidden_paths, version)
+    }
+
+    fn save_full_access(
+        &self,
+        _: &'static str,
+        access_warning: String,
+        project: String,
+        policy: String,
+        read_paths: Vec<String>,
+        hidden_paths: Vec<String>,
+        version: u64,
+    ) -> Result<u64, Refusal> {
+        if access_warning != FULL_ACCESS_WARNING {
+            return Err(rejected("project_policy_warning_missing"));
+        }
+        if !full(Some(&policy)) {
+            return Err(rejected("project_policy_not_full"));
+        }
+        if let Some((_, code)) = AgentAccess::Full.refusal() {
+            return Err(rejected(code));
+        }
+        self.written(project, Some(policy), read_paths, hidden_paths, version)
     }
 }

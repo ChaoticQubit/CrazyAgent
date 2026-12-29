@@ -21,6 +21,16 @@ pub(crate) struct Reach {
     pub(crate) direct: bool,
 }
 
+/// What a Full access launch is given: no proxy, since no sandbox bounds its network and
+/// the project's network choice does not apply.
+pub(crate) fn unbounded() -> Reach {
+    Reach {
+        network: SandboxNetwork::Only(Vec::new()),
+        proxy: None,
+        direct: false,
+    }
+}
+
 /// The network of one run under the project's choice. The sandbox reaches a model on this
 /// computer at its port and everything else only through the proxy: the model's own hosts
 /// under every choice, any public host at port 443 under Port 443 only and at any port

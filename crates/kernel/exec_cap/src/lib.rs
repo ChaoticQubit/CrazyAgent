@@ -230,7 +230,7 @@ pub fn confined_harness(
     harness: &Command,
     values: &HarnessValues<'_>,
 ) -> Result<ConfinedLaunch, &'static str> {
-    harnessed(installed, granted, harness, values, None)
+    sandboxed(installed, granted, harness, values, None)
 }
 
 pub use kernel_sandbox::profile::env::ASK_VARIABLE as ASK_TOKEN_ENV;
@@ -248,11 +248,11 @@ pub fn confined_harness_asking(
     values: &HarnessValues<'_>,
     token: &str,
 ) -> Result<ConfinedLaunch, &'static str> {
-    harnessed(installed, granted, harness, values, Some(token))
+    sandboxed(installed, granted, harness, values, Some(token))
 }
 
 /// The one build of both.
-fn harnessed(
+fn sandboxed(
     installed: &InstalledSandbox,
     granted: &Path,
     harness: &Command,
@@ -260,6 +260,37 @@ fn harnessed(
     token: Option<&str>,
 ) -> Result<ConfinedLaunch, &'static str> {
     let folder = checked(installed, granted, harness)?;
+    harnessed(installed, harness, values, &folder, token)
+}
+
+/// [`confined_harness`] for a project the owner set to Full access: the boundary must be
+/// marked unconfined, so the harness starts with no Seatbelt profile and the owner's
+/// permissions, with the same environment rules, folder check and process group.
+///
+/// # Errors
+///
+/// Those of [`confined_harness`], and [`UNCONFINED_REFUSED`] for a boundary that is not
+/// marked unconfined.
+pub fn full_access_harness(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+) -> Result<ConfinedLaunch, &'static str> {
+    if !installed.is_unconfined() {
+        return Err(UNCONFINED_REFUSED);
+    }
+    let folder = inside(installed, granted, harness)?;
+    harnessed(installed, harness, values, &folder, None)
+}
+
+fn harnessed(
+    installed: &InstalledSandbox,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+    folder: &Path,
+    token: Option<&str>,
+) -> Result<ConfinedLaunch, &'static str> {
     let named = harness.get_envs().any(|(name, value)| {
         value.is_some()
             && HARNESS_BASE_OWNED
@@ -286,7 +317,7 @@ fn harnessed(
             .get_envs()
             .any(|(set, held)| set == *name && held == Some(value.as_os_str()))
     }));
-    wrapped(installed, &command, &folder)
+    wrapped(installed, &command, folder)
 }
 
 /// The pairs a harness launch sets, in launch order: the git identity, then the harness's own
@@ -496,6 +527,15 @@ fn checked(
     if installed.is_unconfined() {
         return Err(UNCONFINED_REFUSED);
     }
+    inside(installed, granted, harness)
+}
+
+/// The folder and environment checks of [`checked`], whatever the boundary.
+fn inside(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+) -> Result<PathBuf, &'static str> {
     let root = installed.sandbox().project_root();
     let project = followed(root)?;
     let granted = followed(granted)?;
