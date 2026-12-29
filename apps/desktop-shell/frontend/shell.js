@@ -1,3 +1,4 @@
+import { blockWebMenu } from "./context-menu.js";
 import { createFrame } from "./frame.js";
 import { createLinkBar, createSession } from "./session.js";
 import { createTerminalBox } from "./terminal-box.js";
@@ -31,6 +32,7 @@ function fail(error) {
 }
 
 async function main() {
+  blockWebMenu(document);
   const root = document.getElementById("root");
   const session = createSession(window.__TAURI__.core.invoke);
   root.textContent = "";

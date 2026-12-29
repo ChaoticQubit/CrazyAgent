@@ -26,7 +26,6 @@ const MISSING = Object.freeze([
   "The bundled RCLI harness. Agents run with Claude Code or Codex for now.",
   "MCP servers for agents, and a switch for each tool.",
   "Running agents and files in Go to anything.",
-  "Right-click menus.",
   "The Learn CrazyAgent guide and the demo run.",
   "Recounting usage history, and a usage card for each project.",
   "The full crazyagent command. The terminal app starts with crazyagent-tui.",
