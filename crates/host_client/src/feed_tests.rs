@@ -255,3 +255,14 @@ fn a_page_naming_the_windows_focus_is_neither_refused_nor_asked_of_the_host() {
         assert!(asked.iter().all(|request| request["stem"] != "window"));
     });
 }
+
+#[test]
+fn a_stem_or_kind_word_is_short_and_plain() {
+    for word in ["a", "A-b_9", &"w".repeat(64)] {
+        assert!(super::is_word(word), "{word}");
+    }
+    let long = "w".repeat(65);
+    for word in ["", "a.b", "a b", "é", "a\0", &long] {
+        assert!(!super::is_word(word), "{word:?}");
+    }
+}

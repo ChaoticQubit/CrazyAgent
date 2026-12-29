@@ -127,14 +127,18 @@ pub fn choose(title: Title) -> Result<Option<String>, &'static str> {
     if let Some(file) = std::env::var_os(SCRIPTED) {
         return scripted(std::path::Path::new(&file));
     }
-    let mut child = dialog(title)
-        .ok_or(FAILED)?
+    answer_of(dialog(title).ok_or(FAILED)?, DIALOG_WAIT)
+}
+
+/// Runs a dialog program and reads the path it prints, giving it at most `wait`.
+fn answer_of(mut command: Command, wait: Duration) -> Result<Option<String>, &'static str> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| FAILED)?;
-    let deadline = Instant::now() + DIALOG_WAIT;
+    let deadline = Instant::now() + wait;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
             break status;
@@ -184,5 +188,36 @@ mod tests {
         assert_eq!(path_of(b"/".to_vec()), Ok(Some("/".to_owned())));
         assert_eq!(path_of(Vec::new()), Ok(None));
         assert_eq!(path_of(vec![0xff]), Err(FAILED));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dialog_program_is_read_only_when_it_ends_well_and_in_time() {
+        let answered = |script: &str, wait| {
+            let mut shell = Command::new("/bin/sh");
+            shell.args(["-c", script]);
+            answer_of(shell, wait)
+        };
+        let soon = Duration::from_secs(20);
+        assert_eq!(answered("echo /a/b", soon), Ok(Some("/a/b".to_owned())));
+        assert_eq!(
+            answered("read x; echo /a/$?", soon),
+            Ok(Some("/a/1".to_owned()))
+        );
+        assert_eq!(answered("echo /a/b; exit 1", soon), Ok(None));
+        let started = Instant::now();
+        assert_eq!(
+            answered("exec sleep 30", Duration::from_millis(100)),
+            Ok(None)
+        );
+        assert!(started.elapsed() < soon);
+        assert_eq!(
+            answer_of(Command::new("/no/such/program"), soon),
+            Err(FAILED)
+        );
+        assert_eq!(
+            answered("printf '/%05000d' 0", soon).map(|path| path.map(|path| path.len())),
+            Ok(Some(usize::try_from(PATH_BYTES_MAX).unwrap()))
+        );
     }
 }
