@@ -108,6 +108,63 @@ fn a_host_call_waits_for_the_answer_the_frame_hands_back() {
     assert_eq!(heading(settle(&mut plugin)), r#"{"ok":7}"#);
 }
 
+fn asking(started: Instant) -> (JsPlugin, u64) {
+    let text = "JSON.stringify(await host.call(\"projects.cards\", {}))";
+    let mut plugin = JsPlugin::open("probe", &heading_plugin(text), quick()).expect("opens");
+    plugin
+        .start_render(Vec::new(), arrows(), started)
+        .expect("the render starts");
+    let Pump::Calls(calls) = plugin.pump(started) else {
+        panic!("the render asks the host");
+    };
+    (plugin, calls[0].id)
+}
+
+#[test]
+fn time_waiting_for_the_host_is_not_the_plugins_running_time() {
+    let started = Instant::now();
+    let (mut plugin, call) = asking(started);
+    let slow = started + quick().wall * 10;
+    assert!(matches!(plugin.pump(slow), Pump::Pending));
+    plugin.answer(call, &serde_json::json!({ "ok": 7 }));
+    assert!(matches!(plugin.pump(slow), Pump::Drawn(_)));
+}
+
+#[test]
+fn a_host_that_never_answers_stops_the_call_at_the_host_wait_bound() {
+    let started = Instant::now();
+    let (mut plugin, _) = asking(started);
+    let near = started + Duration::from_millis(super::HOST_WAIT_MS_MAX) - Duration::from_secs(60);
+    assert!(matches!(plugin.pump(near), Pump::Pending));
+    let over = near + Duration::from_secs(120);
+    assert!(matches!(plugin.pump(over), Pump::Stopped(Stop::Time)));
+}
+
+#[test]
+fn a_plugin_that_spins_between_host_calls_is_stopped_at_its_cap_in_total() {
+    let text = "await (async () => { for (;;) { await host.call(\"a.b\", {}); \
+                const until = Date.now() + 120; while (Date.now() < until) {} } })()";
+    let mut plugin = JsPlugin::open("probe", &heading_plugin(text), quick()).expect("opens");
+    plugin
+        .start_render(Vec::new(), arrows(), Instant::now())
+        .expect("the render starts");
+    let mut answered = 0;
+    let stopped = loop {
+        match plugin.pump(Instant::now()) {
+            Pump::Calls(calls) => {
+                answered += calls.len();
+                for call in calls {
+                    plugin.answer(call.id, &serde_json::json!({ "ok": 1 }));
+                }
+            }
+            Pump::Pending if answered < 10 => {}
+            other => break other,
+        }
+    };
+    assert!(matches!(stopped, Pump::Stopped(Stop::Time)), "{stopped:?}");
+    assert!(answered <= 3, "stopped after {answered} answers");
+}
+
 #[test]
 fn a_host_kept_from_an_earlier_entry_makes_no_call() {
     let source = "let kept;\n\

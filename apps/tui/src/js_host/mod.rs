@@ -12,8 +12,10 @@ use rquickjs::{Context, Ctx, Function, Module, Persistent, Promise, Runtime, Val
 
 /// The most memory one plugin's runtime may hold.
 pub const PLUGIN_MEMORY_BYTES_MAX: usize = 32 * 1024 * 1024;
-/// The most wall-clock time one render or act may take, pending calls included.
+/// The most wall-clock time one render or act may take, waiting for the host excluded.
 pub const PLUGIN_WALL_MS_MAX: u64 = 2_000;
+/// The most time one render or act may wait for the host, all its calls together.
+pub const HOST_WAIT_MS_MAX: u64 = 300_000;
 /// The most stack one plugin's runtime may use.
 const PLUGIN_STACK_BYTES_MAX: usize = 1024 * 1024;
 /// The most promise jobs one pump runs before giving the run loop back.
@@ -144,12 +146,16 @@ enum Entry {
     Act,
 }
 
-/// One running call: its promise, which entry it runs and when it started.
+/// One running call: its promise, which entry it runs and when its own time started, which
+/// moves on by every stretch spent waiting for the host.
 struct Running {
     promise: Persistent<Promise<'static>>,
     entry: Entry,
     started: Instant,
     calls: usize,
+    open: usize,
+    held: Option<Instant>,
+    waited: Duration,
 }
 
 /// One UI plugin in its own QuickJS runtime and context, created once when the plugin opens
@@ -317,6 +323,9 @@ impl JsPlugin {
             entry,
             started: now,
             calls: 0,
+            open: 0,
+            held: None,
+            waited: Duration::ZERO,
         });
         assert!(self.running());
         Ok(())
@@ -324,11 +333,22 @@ impl JsPlugin {
 
     /// Runs the plugin's pending promise jobs, at most a bounded number, with the interrupt
     /// armed at the call's deadline, then reads the call's promise. A call still pending at
-    /// its deadline is stopped. Input: the time now. Output: what the pump found.
+    /// its deadline is stopped. Time from a pump that left a host call unanswered to the next
+    /// one is not the call's own and has its own bound of [`HOST_WAIT_MS_MAX`]. Input: the
+    /// time now. Output: what the pump found.
     pub fn pump(&mut self, now: Instant) -> Pump {
-        let Some(running) = &self.running else {
+        let entered = Instant::now();
+        let Some(running) = &mut self.running else {
             return self.stopped.map_or(Pump::Idle, Pump::Stopped);
         };
+        if let Some(since) = running.held.take() {
+            let gap = now.saturating_duration_since(since);
+            running.started += gap;
+            running.waited += gap;
+            if running.waited >= Duration::from_millis(HOST_WAIT_MS_MAX) {
+                return Pump::Stopped(self.stop(Stop::Time));
+            }
+        }
         let deadline = running.started + self.limits.wall;
         self.deadline.set(Some(deadline));
         let mut failed = false;
@@ -351,6 +371,8 @@ impl JsPlugin {
                     self.deadline.set(None);
                     if let Some(running) = &mut self.running {
                         running.calls += calls.len();
+                        running.open += calls.len();
+                        running.held = Some(now + entered.elapsed());
                     }
                     return Pump::Calls(calls);
                 }
@@ -370,7 +392,12 @@ impl JsPlugin {
         self.deadline.set(None);
         let pumped = match settled {
             Settled::Pending if now >= deadline => Pump::Stopped(self.stop(Stop::Time)),
-            Settled::Pending => return Pump::Pending,
+            Settled::Pending => {
+                if let Some(running) = &mut self.running {
+                    running.held = (running.open > 0).then(|| now + entered.elapsed());
+                }
+                return Pump::Pending;
+            }
             Settled::Rejected(reason) => Pump::Stopped(self.stop(self.cause(&reason))),
             Settled::Resolved(_) if entry == Entry::Act => Pump::Acted,
             Settled::Resolved(json) => match ::ui::decode_reply(json.as_bytes()) {
@@ -422,9 +449,10 @@ impl JsPlugin {
     /// Hands the running plugin the reply of one call it made. Inputs: the call's number and
     /// the reply. A number no call waits on changes nothing.
     pub fn answer(&mut self, id: u64, reply: &serde_json::Value) {
-        if self.running.is_none() {
+        let Some(running) = &mut self.running else {
             return;
-        }
+        };
+        running.open = running.open.saturating_sub(1);
         let answer = self.answer.clone();
         let reply = reply.to_string();
         self.deadline.set(Some(Instant::now() + self.limits.wall));
@@ -446,6 +474,8 @@ impl JsPlugin {
     pub fn resume(&mut self, now: Instant) {
         if let Some(running) = &mut self.running {
             running.started = now;
+            running.held = None;
+            running.waited = Duration::ZERO;
         }
     }
 

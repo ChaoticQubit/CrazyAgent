@@ -1,6 +1,8 @@
 import { checkInput, checkReply, ITEMS_MAX, PAGE_MAIN } from "./sdk/ui.js";
 
-export const PLUGIN_WALL_MS_MAX = 2000;
+export const PLUGIN_WALL_MS_MAX = 8000;
+export const PLUGIN_RESTART_WAITS_MS = Object.freeze([1000, 4000, 16_000]);
+export const PLUGIN_CALM_MS = 300_000;
 export const HOST_WAIT_MS_MAX = 300_000;
 export const HOST_CALLS_PER_CALL_MAX = 256;
 export const OWNER_ASKS_PER_CALL_MAX = 4;
@@ -125,7 +127,11 @@ export function stoppedPage(title, stop) {
  * answer to host calls giving a promise of the reply and whether an act is uncertain, and
  * uncertain, run for such an act) and the keys. Output: the
  * handle with render and act, each false once the plugin is stopped or busy, running, which names
- * the call it is on, and close. */
+ * the call it is on, and close. A call stopped for time shows nothing new: after a wait of
+ * PLUGIN_RESTART_WAITS_MS a new worker draws with the same keys, an act is raised as uncertain and
+ * never sent again, and only the stop after the last wait shows the stopped page. From a stopped
+ * act to the next draw, running answers "act", so no press is kept for later. The waits count
+ * again after PLUGIN_CALM_MS without a time stop. */
 export function openPlugin(opening, keys) {
   const title = pluginTitle(opening.title);
   if (!NAME.test(opening.name)) {
@@ -133,9 +139,8 @@ export function openPlugin(opening, keys) {
     opening.show({ kind: "stopped", page: stoppedPage(title, stop), stop });
     return { render: () => false, act: () => false, running: () => null, close() {} };
   }
-  const worker = opening.start(opening.name);
-  const running = new Running(worker, title, opening);
-  running.listen();
+  const running = new Running(title, opening);
+  running.hire();
   const loading = hostPage(title, { kind: "loading", text: "Loading" });
   invariant(loading !== null, "the loading page passes the checker");
   opening.show({ kind: "loading", page: loading });
@@ -149,15 +154,20 @@ class Running {
   call = null;
   next = 0;
   done = false;
+  keys = null;
+  pause = null;
+  restarts = 0;
+  stoppedAt = null;
+  unseen = false;
 
-  constructor(worker, title, opening) {
+  constructor(title, opening) {
     invariant(title.length > 0, "the title is drawable");
-    this.worker = worker;
     this.title = title;
     this.opening = opening;
   }
 
-  listen() {
+  hire() {
+    this.worker = this.opening.start(this.opening.name);
     this.worker.onmessage = (event) => this.message(event.data);
     this.worker.onerror = () => this.stop({ kind: "threw" });
     this.worker.onmessageerror = () => this.stop({ kind: "refused", code: "ui_plugin_message" });
@@ -167,7 +177,10 @@ class Running {
     return {
       render: (keys) => this.idle() && this.render(keys),
       act: (id, inputs) => this.idle() && this.act(id, inputs),
-      running: () => (this.call === null ? null : this.call.render ? "render" : "act"),
+      running: () => {
+        if (this.call === null && this.pause === null) return null;
+        return this.unseen || this.call?.render === false ? "act" : "render";
+      },
       close: () => this.end(),
     };
   }
@@ -186,11 +199,12 @@ class Running {
     }
     const keep = this.opening.keep?.();
     const usable = keep !== undefined && checkInput({ ...input, keep }) === null;
+    this.keys = keys;
     return this.start({ type: "render", call: this.next, input: usable ? { ...input, keep } : input });
   }
 
   idle() {
-    return !this.done && this.call === null;
+    return !this.done && this.call === null && this.pause === null;
   }
 
   /** Starts an act call when the action id and the inputs are what the worker takes: a
@@ -271,6 +285,7 @@ class Running {
     const verdict = checkReply(message.reply);
     if (!verdict.ok) return this.stop({ kind: "refused", code: verdict.code });
     this.settle();
+    this.unseen = false;
     this.opening.show({ kind: "drawn", reply: verdict.reply });
   }
 
@@ -322,18 +337,46 @@ class Running {
     this.call = null;
   }
 
-  /** Stops the plugin for good: ends its worker and shows its load error. Input: why. */
+  /** Ends the worker of a call that took too long and arms the start of the next one, or
+   * answers false once the last wait is used up. Output: whether another one starts. */
+  rest() {
+    invariant(this.call !== null, "only a running call takes too long");
+    const now = this.now();
+    if (this.stoppedAt !== null && now - this.stoppedAt >= PLUGIN_CALM_MS) this.restarts = 0;
+    if (this.restarts >= PLUGIN_RESTART_WAITS_MS.length) return false;
+    const acted = !this.call.render;
+    this.drop();
+    this.pause = this.opening.timers.set(() => {
+      this.pause = null;
+      this.hire();
+      this.render(this.keys);
+    }, PLUGIN_RESTART_WAITS_MS[this.restarts]);
+    this.restarts += 1;
+    this.stoppedAt = now;
+    this.unseen ||= acted;
+    if (acted) this.opening.uncertain?.();
+    return true;
+  }
+
+  /** Stops the plugin: ends its worker and, unless a time stop is started again, shows its load
+   * error for good. Input: why. */
   stop(stop) {
-    if (this.done) return;
+    if (this.done || (stop.kind === "time" && this.rest())) return;
     this.end();
     this.opening.show({ kind: "stopped", page: stoppedPage(this.title, stop), stop });
     invariant(this.done && this.call === null, "a stopped plugin runs nothing");
   }
 
   end() {
+    this.done = true;
+    if (this.pause === null) return this.drop();
+    this.opening.timers.clear(this.pause);
+    this.pause = null;
+  }
+
+  drop() {
     if (this.call !== null) this.opening.timers.clear(this.call.timer);
     this.call = null;
-    this.done = true;
     this.worker.onmessage = null;
     this.worker.terminate();
   }
