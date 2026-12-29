@@ -231,3 +231,20 @@ test("every code a publish can stop on has its own sentence", async () => {
   }
   assert.deepEqual(missing, []);
 });
+
+const MOST = 64;
+const many = (word) => Array.from({ length: MOST }, (_, at) => `${word}/${at}.txt`);
+const ALL_RULES = Array.from({ length: 25 }, (_, at) => `rule_${at}`);
+
+test("the largest reply the host can send still draws, on the sheet and when blocked", async () => {
+  const findings = Array.from({ length: MOST }, (_, at) => ({ path: `secret/${at}.pem`, line: at + 1, kind: "private_key" }));
+  const states = [
+    { files: many("src"), file_count: 4000, older: many(".crazyagent"), older_count: 900, rules: ALL_RULES },
+    { step: "blocked", ready: false, findings, more: true, stopped: "github_publish_secret_found" },
+  ];
+  for (const state of states) {
+    const plugin = await loadPlugin("github-ui", { ...base, "github.publish": held(state) });
+    const drawn = await plugin.renderBoth({ page: "publish", target: TARGET });
+    for (const side of [drawn.desktop, drawn.tui]) assert.ok(texts(side.page).length > 0);
+  }
+});
