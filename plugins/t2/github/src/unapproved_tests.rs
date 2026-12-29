@@ -63,6 +63,12 @@ fn other() -> Plan {
     }
 }
 
+const LINES: &str = ".env*\n*.key\n.DS_Store\ntarget/\n";
+
+fn written(value: &sdk::json::Json) -> String {
+    String::from_utf8(value.write()).unwrap()
+}
+
 /// Runs every job that waits, in the order the plugin takes them.
 fn drain(fake: &mut Fake) {
     for _ in 0..40 {
@@ -113,13 +119,7 @@ fn looked() -> Fake {
 
 fn blocked() -> Fake {
     let mut fake = Fake::new();
-    fake.scan
-        .findings
-        .push(sdk::generated::git_publish::Finding {
-            path: "app.txt".into(),
-            line: 1,
-            kind: "key".into(),
-        });
+    fake.scan.findings.push(secret());
     publish::start(&mut fake, PROJECT, mine()).unwrap();
     drain(&mut fake);
     fake
@@ -137,9 +137,67 @@ fn discarded() -> Fake {
     fake
 }
 
+fn published() -> Fake {
+    let mut fake = looked();
+    approve(&mut fake);
+    assert_eq!(publish::publish(&fake, PROJECT).unwrap().step, Step::Done);
+    fake
+}
+
+/// A project with no commit whose approved check found a secret, so a file may be left out.
+fn excludable() -> Fake {
+    let mut fake = Fake::without_history();
+    publish::start(&mut fake, PROJECT, mine()).unwrap();
+    drain(&mut fake);
+    fake.commit_refusals.push("github_publish_secret_found");
+    fake.scan.findings.push(secret());
+    approve(&mut fake);
+    assert_eq!(
+        publish::publish(&fake, PROJECT).unwrap().step,
+        Step::Blocked
+    );
+    let mut tried = Fake::without_history();
+    tried.rows = fake.rows.clone();
+    publish::exclude(&mut tried, PROJECT, "app.txt").expect("the file may be left out");
+    fake
+}
+
+fn secret() -> sdk::generated::git_publish::Finding {
+    sdk::generated::git_publish::Finding {
+        path: "app.txt".into(),
+        line: 1,
+        kind: "key".into(),
+    }
+}
+
+fn approve(fake: &mut Fake) {
+    let shown = publish::publish(fake, PROJECT).unwrap();
+    let approval = publish::Approval {
+        account: "octo".into(),
+        full_name: "octo/shop".into(),
+        is_private: true,
+        description: "A shop".into(),
+        docs: false,
+        sends: shown.sends,
+        older: shown.older,
+        older_count: shown.older_count,
+        lines: shown.lines,
+    };
+    publish::approve(fake, PROJECT, approval).unwrap();
+    drain(fake);
+}
+
 #[test]
 fn no_verb_without_a_sheet_writes_or_sends_anything_before_an_approval() {
-    let starts: [fn() -> Fake; 5] = [Fake::new, unlooked, looked, blocked, discarded];
+    let starts: [fn() -> Fake; 7] = [
+        Fake::new,
+        unlooked,
+        looked,
+        blocked,
+        discarded,
+        published,
+        excludable,
+    ];
     for start in starts {
         let untouched = done(&start());
         for (first, one) in UNCONFIRMED {
@@ -167,20 +225,7 @@ fn stopped(at: Step) -> Fake {
         Step::Created => fake.push_refusals.push("github_push_failed"),
         _ => fake.attach_refusals.push("github_publish_failed"),
     }
-    let shown = publish::publish(&fake, PROJECT).unwrap();
-    let approval = publish::Approval {
-        account: "octo".into(),
-        full_name: "octo/shop".into(),
-        is_private: true,
-        description: "A shop".into(),
-        docs: false,
-        sends: shown.sends,
-        older: shown.older,
-        older_count: shown.older_count,
-        lines: shown.lines,
-    };
-    publish::approve(&mut fake, PROJECT, approval).unwrap();
-    drain(&mut fake);
+    approve(&mut fake);
     let shown = publish::publish(&fake, PROJECT).unwrap();
     assert!(
         shown.stopped.is_some() && shown.step != Step::Done,
@@ -210,13 +255,19 @@ fn what_goes_on_after_an_approval_reaches_only_what_the_sheet_showed() {
                         ("octo/shop", true)
                     );
                 }
-                for (lines, docs, _) in &fake.prepared {
-                    assert_eq!(
-                        (lines.as_str(), *docs),
-                        (".env*\n*.key\n.DS_Store\ntarget/\n", false),
-                        "{why}"
-                    );
+                for (lines, docs, files) in &fake.prepared {
+                    assert_eq!((lines.as_str(), *docs), (LINES, false), "{why}");
+                    assert_eq!((files.dependabot, files.security), (true, true), "{why}");
                 }
+                let unapproved = fake
+                    .settings
+                    .rulesets
+                    .iter()
+                    .any(|ruleset| written(ruleset).contains("required_signatures"));
+                assert!(
+                    !unapproved,
+                    "{why}: a rule the sheet did not count was turned on"
+                );
                 for (_, head, older) in &fake.committed {
                     assert_eq!(
                         (head.as_deref(), *older),
