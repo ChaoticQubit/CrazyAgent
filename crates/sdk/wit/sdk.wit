@@ -46,6 +46,7 @@ interface agent-desk-types {
     target: string,
     terminal: bool,
     started-ms: u64,
+    session: bool,
   }
 
   record activity {
@@ -282,6 +283,7 @@ interface agents-types {
     target: string,
     terminal: bool,
     started-ms: u64,
+    session: bool,
   }
 
   record activity {

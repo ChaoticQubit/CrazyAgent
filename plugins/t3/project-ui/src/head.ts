@@ -34,7 +34,6 @@ const LEVELS: { readonly [access: string]: string } = {
 
 type Running = { readonly ids: readonly string[]; readonly sessions: number; readonly more: boolean };
 
-const SESSION_TASK = "Interactive session";
 
 let project: string | null = null;
 let asking = false;
@@ -60,7 +59,7 @@ async function runningAgents(host: Host, id: string): Promise<Running | null> {
     if (!read.ok) return null;
     const running = read.value.items.filter((agent) => agent.state === "running");
     ids.push(...running.map((agent) => agent.id));
-    sessions += running.filter((agent) => agent.task === SESSION_TASK).length;
+    sessions += running.filter((agent) => agent.session).length;
     after += read.value.items.length;
     if (!read.value.more || read.value.items.length === 0) return { ids, sessions, more: false };
   }

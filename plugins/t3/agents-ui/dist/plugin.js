@@ -162,6 +162,7 @@ function encodeAgent(value       )       {
     target: value.target,
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
+    session: value.session,
   };
 }
 
@@ -181,6 +182,7 @@ function decodeAgent(value      )        {
     target: record.target          ,
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
+    session: record.session           ,
   };
 }
 
@@ -922,7 +924,7 @@ function chip(agent       )       {
 }
 
 const again = (agent       , drawn       )          =>
-  !(drawn.desktop && agent.terminal) && agent.task !== SESSION_TASK && !drawn.unserved.has(agent.harness);
+  !(drawn.desktop && agent.terminal) && !agent.session && !drawn.unserved.has(agent.harness);
 
 function choices(agent       , drawn       )         {
   const { id, state } = agent;
@@ -963,7 +965,7 @@ const listOf = (rows                 )         =>
   (rows.length === 0 ? [] : [el({ kind: "stack", direction: "column", gap: 1 }, ...rows)]);
 
 function sessionOf(agents                  )                    {
-  const sessions = agents.filter((agent) => agent.task === SESSION_TASK && CAN_RUN.includes(agent.state));
+  const sessions = agents.filter((agent) => agent.session && CAN_RUN.includes(agent.state));
   return sessions.find((agent) => agent.state === "running")
     ?? sessions.reduce                   ((last, agent) => (last === undefined || agent.started_ms > last.started_ms ? agent : last), undefined);
 }
@@ -1156,7 +1158,7 @@ function head(agent                   , full         , now        )       {
   if (agent === undefined) return row(heading(SESSION_TASK), blank(), blank(), blank());
   const over = agent.state === "stopped" || agent.state === "finished";
   const offered = agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
-    : over && agent.task !== SESSION_TASK && actionable(agent.project)
+    : over && !agent.session && actionable(agent.project)
       ? button("Review changes", `go:project:changes:${agent.project}`) : blank();
   return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
 }
@@ -1190,7 +1192,7 @@ async function placeOf(host      , place       , read                         , 
 }
 
 async function untyped(host      , agent                   )                  {
-  if (agent?.state !== "running" || !agent.terminal || agent.task === SESSION_TASK || !actionable(agent.id)) return [];
+  if (agent?.state !== "running" || !agent.terminal || agent.session || !actionable(agent.id)) return [];
   const read = await given(host, agent.id);
   if (!read.ok || !read.value.unsent) return [];
   return [stack(

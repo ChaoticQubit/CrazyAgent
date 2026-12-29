@@ -1,6 +1,6 @@
 events "Follow your agents starting and stopping"
 
-type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text, terminal: bool, started_ms: u64 }
+type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text, terminal: bool, started_ms: u64, session: bool }
 type Activity { at_ms: u64, agent: text, kind: text, goal: text, text: text }
 type ActivityList { items: list<Activity>, more: bool }
 type AgentList { items: list<Agent>, more: bool }

@@ -162,6 +162,7 @@ function encodeAgent(value       )       {
     target: value.target,
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
+    session: value.session,
   };
 }
 
@@ -181,6 +182,7 @@ function decodeAgent(value      )        {
     target: record.target          ,
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
+    session: record.session           ,
   };
 }
 

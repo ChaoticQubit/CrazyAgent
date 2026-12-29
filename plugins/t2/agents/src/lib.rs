@@ -26,6 +26,7 @@ fn agent(from: agents::Agent) -> Agent {
         target: from.target,
         terminal: from.terminal,
         started_ms: from.started_ms,
+        session: from.session,
     }
 }
 
