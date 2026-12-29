@@ -59,9 +59,44 @@ fn wrapping_fills_each_line_with_whole_words() {
 }
 
 #[test]
-fn a_character_wider_than_the_wrap_width_stands_alone() {
-    assert_eq!(wrap("a漢字b", 1), ["a", "漢", "字", "b"]);
+fn a_character_wider_than_the_wrap_width_is_shown_as_a_question_mark() {
+    assert_eq!(wrap("a漢字b", 1), ["a", "?", "?", "b"]);
     assert_eq!(wrap("漢字", 3), ["漢", "字"]);
+}
+
+#[test]
+fn no_wrapped_line_is_wider_than_asked_and_joined_characters_stay_whole() {
+    let heart = "\u{2764}\u{fe0f}";
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let joined = [
+        heart,
+        family,
+        "1\u{fe0f}\u{20e3}",
+        "\u{1f1fa}\u{1f1f3}",
+        "e\u{301}",
+        "\u{1f44d}\u{1f3fd}",
+        "漢",
+    ];
+    for one in joined {
+        for text in [
+            one.repeat(7),
+            format!("ab{one}{one} c{one}"),
+            format!("x{}", one.repeat(5)),
+        ] {
+            for limit in 1..=9 {
+                let lines = wrap(&text, limit);
+                for line in &lines {
+                    assert!(width(line) <= limit, "{text:?} at {limit}: {line:?}");
+                }
+                if limit >= 2 {
+                    let kept: String = lines.concat().replace(' ', "");
+                    assert_eq!(kept, text.replace(' ', ""), "{text:?} at {limit}");
+                    let whole: usize = lines.iter().map(|line| line.matches(one).count()).sum();
+                    assert_eq!(whole, text.matches(one).count(), "{text:?} at {limit}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

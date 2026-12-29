@@ -1,5 +1,6 @@
 use super::glyphs::Glyphs;
 use super::theme::{Role, Theme};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 /// Display width of one character in terminal cells.
@@ -42,10 +43,10 @@ pub fn cut(text: &str, limit: usize, ellipsis: &str) -> String {
     shown
 }
 
-/// Breaks text into lines of a width, at spaces where it can.
+/// Breaks text into lines no wider than a width, at spaces where it can.
 /// Inputs: text and a width above zero. Output: the lines; a newline always
-/// breaks, a longer word is split, a character wider than the width stands
-/// alone, and blank lines at the end are left out.
+/// breaks, a longer word is split between drawn characters, one wider than the
+/// width is shown as `?`, and blank lines at the end are left out.
 pub fn wrap(text: &str, limit: usize) -> Vec<String> {
     assert!(limit > 0);
     let mut lines = Vec::new();
@@ -81,25 +82,34 @@ fn fill(paragraph: &str, limit: usize, lines: &mut Vec<String>) {
 /// Inputs: the word, the width and the lines so far. Output: the rest.
 fn shed<'word>(mut word: &'word str, limit: usize, lines: &mut Vec<String>) -> &'word str {
     while width(word) > limit {
-        let (head, rest) = word.split_at(head_bytes(word, limit));
-        assert!(!head.is_empty());
-        lines.push(head.to_owned());
+        let (fits, first) = head_bytes(word, limit);
+        let taken = if fits == 0 { first } else { fits };
+        assert!(taken > 0);
+        let (head, rest) = word.split_at(taken);
+        lines.push(if fits == 0 { "?" } else { head }.to_owned());
         word = rest;
     }
     word
 }
 
-/// Measures the longest start of a word that fits a line, one character at least.
-/// Inputs: the word and the width. Output: its length in bytes.
-fn head_bytes(word: &str, limit: usize) -> usize {
-    let mut cells = 0;
-    for (at, character) in word.char_indices() {
-        cells += char_width(character);
-        if cells > limit {
-            return if at == 0 { character.len_utf8() } else { at };
+/// Measures the longest start of a word that fits a line, in drawn characters.
+/// Inputs: the word and the width. Output: its length in bytes, zero when the
+/// first drawn character is too wide, and that character's length.
+fn head_bytes(word: &str, limit: usize) -> (usize, usize) {
+    let span = Span::raw(word);
+    let (mut cells, mut fits, mut first) = (0, 0, 0);
+    for drawn in span.styled_graphemes(Style::default()) {
+        let end = drawn.symbol.as_ptr() as usize - word.as_ptr() as usize + drawn.symbol.len();
+        if first == 0 {
+            first = end;
         }
+        cells += width(drawn.symbol);
+        if cells > limit {
+            return (fits, first);
+        }
+        fits = end;
     }
-    word.len()
+    (word.len(), first)
 }
 
 /// Makes a line exactly one width.
