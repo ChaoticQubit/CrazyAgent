@@ -336,52 +336,54 @@ impl PrefixLock {
     /// file's path and the longest wait. Output: the lock, or `install_lock_failed` when the
     /// deadline passes.
     pub(super) fn take_within(path: &Path, wait: Duration) -> Result<Self, &'static str> {
-        let started = Instant::now();
-        let mut pause = LOCK_PAUSE_MIN;
+        let asked = Instant::now();
+        let mut pauses = std::iter::successors(Some(LOCK_PAUSE_MIN), |last| {
+            Some(last.saturating_mul(2).min(LOCK_PAUSE_MAX))
+        });
         loop {
-            if let Some(lock) = Self::try_take(path)? {
-                return Ok(lock);
+            if let Some(held) = Self::try_take(path)? {
+                return Ok(held);
             }
-            let left = wait.saturating_sub(started.elapsed());
-            if left.is_zero() {
+            let Some(left) = wait
+                .checked_sub(asked.elapsed())
+                .filter(|left| !left.is_zero())
+            else {
                 return Err(LOCK_FAILED);
-            }
-            std::thread::sleep(pause.min(left));
-            pause = (pause * 2).min(LOCK_PAUSE_MAX);
+            };
+            std::thread::sleep(pauses.next().map_or(left, |pause| pause.min(left)));
         }
     }
 
     /// Takes the lock only if it is free. Input: the lock file's path. Output: the lock, or
     /// none while another holder has it, or `install_lock_failed`.
     pub(super) fn try_take(path: &Path) -> Result<Option<Self>, &'static str> {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let nofollow =
-            i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).map_err(|_| LOCK_FAILED)?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(nofollow)
-            .open(path)
-            .map_err(|_| LOCK_FAILED)?;
-        let found = file.metadata().map_err(|_| LOCK_FAILED)?;
-        if !found.is_file()
-            || found.uid() != rustix::process::geteuid().as_raw()
-            || found.mode() & 0o077 != 0
-            || found.nlink() != 1
-        {
-            return Err(LOCK_FAILED);
+        use rustix::fs::{FlockOperation::NonBlockingLockExclusive, flock};
+        let file = own_lock_file(path)?;
+        match rustix::io::retry_on_intr(|| flock(&file, NonBlockingLockExclusive)) {
+            Ok(()) => Ok(Some(PrefixLock { file })),
+            Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+            Err(_) => Err(LOCK_FAILED),
         }
-        loop {
-            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => return Ok(Some(PrefixLock { file })),
-                Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
-                Err(rustix::io::Errno::INTR) => {}
-                Err(_) => return Err(LOCK_FAILED),
-            }
-        }
+    }
+}
+
+/// Opens or makes the lock file, and accepts it only as a regular file of this user with one
+/// name and no access for anyone else. Its bytes are left as they are.
+#[cfg(unix)]
+fn own_lock_file(path: &Path) -> Result<File, &'static str> {
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
+    let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)
+        .map(File::from)
+        .map_err(|_| LOCK_FAILED)?;
+    let held = file.metadata().map_err(|_| LOCK_FAILED)?;
+    let private = held.mode() & 0o077 == 0 && held.nlink() == 1;
+    let ours = held.uid() == rustix::process::geteuid().as_raw();
+    if held.is_file() && ours && private {
+        Ok(file)
+    } else {
+        Err(LOCK_FAILED)
     }
 }
 

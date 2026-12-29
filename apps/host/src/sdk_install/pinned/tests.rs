@@ -751,7 +751,14 @@ fn a_prefix_lock_file_that_is_not_the_owners_own_is_refused() {
         .status()
         .expect("mkfifo");
     assert!(pipe.success());
-    for path in [shared, others, twice, at("linked"), at("folder"), at("pipe")] {
+    for path in [
+        shared,
+        others,
+        twice,
+        at("linked"),
+        at("folder"),
+        at("pipe"),
+    ] {
         let got = super::PrefixLock::try_take(&path).map(|lock| lock.is_some());
         assert_eq!(got, Err("install_lock_failed"), "{}", path.display());
     }

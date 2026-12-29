@@ -216,16 +216,18 @@ fn check(
 }
 
 fn place_uv(program: &Path, folder: &Path) -> Result<(), &'static str> {
-    match fs::DirBuilder::new().mode(0o700).create(folder) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(_) => return Err(STORE),
-    }
-    let found = fs::symlink_metadata(folder).map_err(|_| STORE)?;
-    if !found.is_dir() {
-        return Err(STORE);
-    }
-    fs::rename(program, folder.join("uv")).map_err(|_| STORE)
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(folder)
+        .or_else(|refused| match refused.kind() {
+            io::ErrorKind::AlreadyExists => Ok(()),
+            _ => Err(refused),
+        })
+        .and_then(|()| fs::symlink_metadata(folder))
+        .ok()
+        .filter(fs::Metadata::is_dir)
+        .and_then(|_| fs::rename(program, folder.join("uv")).ok())
+        .ok_or(STORE)
 }
 
 /// Puts a new folder where an old one may be, keeping the old one when the move fails.
