@@ -2997,9 +2997,9 @@ return { overviewPage, overviewAct };
 })();
 
 const __m15 = (() => {
-const { choices, save, saveFullAccess } = __m4;
+const { choices, get, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, stack, text } = __m0;
-const { codeOf } = __m8;
+const { codeOf, unread } = __m8;
 const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 
 const LEVELS                   = [
@@ -3013,13 +3013,8 @@ const NETWORKS                   = [
   { value: "none", label: "None", means: "None: only the model the agent runs on." },
 ];
 
-let shown                       = null;
+let shown                                                                       = null;
 let note = "";
-
-function forgetChoices()       {
-  shown = null;
-  note = "";
-}
 
 const offered = (read               )                   =>
   LEVELS.filter((level) => read.levels.some((each) => each.id === level.value && each.unavailable === ""));
@@ -3036,22 +3031,18 @@ function segmented(id        , label        , list                  , value     
   });
 }
 
-async function choicesSection(host      , project        )                {
+async function accessSection(host      , project        )                {
+  shown = null;
+  const held = await get(host, project);
+  if (!held.ok) return stack(heading("Agent access"), ...unread("agent access", held.refusal));
   const read = await choices(host, project);
-  if (!read.ok) {
-    shown = null;
-    return stack(
-      heading("Access level and network"),
-      el({ kind: "load_error", text: `Couldn't load the access level. (${clean(codeOf(read.refusal))})` }),
-      button("Try again", "retry"),
-    );
-  }
-  shown = read.value;
+  if (!read.ok) return stack(heading("Agent access"), ...unread("the access level", read.refusal));
+  shown = { held: held.value, read: read.value };
   const levels = offered(read.value);
   const unoffered = read.value.levels.filter((each) => each.unavailable !== "");
   const stale = levels.every((each) => each.value !== read.value.access);
   return stack(
-    heading("Access level and network"),
+    heading("Agent access"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...(stale ? [el({ kind: "notice", text: "The saved access level can't run here, so agents don't start. Pick another and save.", tone: "warning" })] : []),
     segmented("access", "Access", levels, read.value.access),
@@ -3084,11 +3075,12 @@ function composed(held              , read               , inputs               
   });
 }
 
-async function saveChoices(host      , project        , held              , inputs                                    )                {
-  if (shown === null) return;
+async function accessAct(host      , project        , id        , inputs                                    )                {
+  if (id !== "access-save" || shown === null) return;
+  const { held, read } = shown;
   note = "";
-  const policy = composed(held, shown, inputs);
-  const raised = inputs.access === "full" && shown.access !== "full";
+  const policy = composed(held, read, inputs);
+  const raised = inputs.access === "full" && read.access !== "full";
   const saved = raised
     ? await saveFullAccess(host, FULL_ACCESS_WARNING, project, policy, held.read_paths, held.hidden_paths, held.version)
     : await save(host, project, policy, held.read_paths, held.hidden_paths, held.version);
@@ -3100,14 +3092,13 @@ async function saveChoices(host      , project        , held              , inpu
     ? "Agent access changed since you opened it. The page now shows the saved access; make your change again."
     : `The access wasn't saved (${clean(code)}).`;
 }
-return { forgetChoices, choicesSection, saveChoices };
+return { accessSection, accessAct };
 })();
 
 const __m16 = (() => {
 const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { choicesSection, forgetChoices, saveChoices } = __m15;
-const { codeOf } = __m8;
+const { codeOf, unread } = __m8;
 const LISTS
 
     = [
@@ -3133,13 +3124,6 @@ let drafts                             = {};
 let typed = 0;
 let note = "";
 
-function forgetAccess()       {
-  shown = null;
-  drafts = {};
-  note = "";
-  forgetChoices();
-}
-
 const stored = (held              , kind      )                    =>
   kind === "read" ? held.read_paths : held.hidden_paths;
 
@@ -3162,15 +3146,11 @@ function folders(held              , each                        )       {
   );
 }
 
-async function accessSection(host      , project        , mac         )                {
+async function foldersSection(host      , project        , mac         )                {
   const read = await get(host, project);
   if (!read.ok) {
     shown = null;
-    return stack(
-      heading("Agent access"),
-      el({ kind: "load_error", text: `Couldn't load agent access. (${clean(codeOf(read.refusal))})` }),
-      button("Try again", "retry"),
-    );
+    return stack(heading("Sandbox"), ...unread("agent access", read.refusal));
   }
   shown = read.value;
   for (const each of LISTS) {
@@ -3181,8 +3161,7 @@ async function accessSection(host      , project        , mac         )         
     }
   }
   return stack(
-    heading("Agent access"),
-    await choicesSection(host, project),
+    heading("Sandbox"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     folders(read.value, LISTS[0] ),
     folders(read.value, LISTS[1] ),
@@ -3216,8 +3195,7 @@ async function commit(host      , project        , held              , kind     
   note = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
 }
 
-async function accessAct(host      , project        , id        , inputs                                    )                {
-  if (id === "access-save" && shown !== null) await saveChoices(host, project, shown, inputs);
+async function foldersAct(host      , project        , id        , inputs                                    )                {
   const kind              = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
   if (kind === null || shown === null) return;
   note = "";
@@ -3237,7 +3215,7 @@ async function accessAct(host      , project        , id        , inputs        
   }
   if (id === `${kind}-save`) await commit(host, project, shown, kind);
 }
-return { forgetAccess, accessSection, accessAct };
+return { foldersSection, foldersAct };
 })();
 
 const __m17 = (() => {
@@ -3337,10 +3315,6 @@ const MODES                                                                     
 
 let note = "";
 
-function forgetLanding()       {
-  note = "";
-}
-
 async function landingSection(host      , project        )                {
   const read = await landing(host, project);
   if (!read.ok) {
@@ -3374,7 +3348,7 @@ async function landingAct(host      , project        , id        , inputs       
   const saved = await saveLanding(host, project, { branch: branch === "" ? null : branch, mode });
   note = saved.ok ? "" : words(saved.refusal);
 }
-return { forgetLanding, landingSection, landingAct };
+return { landingSection, landingAct };
 })();
 
 const __m19 = (() => {
@@ -3603,19 +3577,13 @@ let removed = false;
 let trashed = false;
 let note = "";
 
-function forgetRemove()       {
-  removed = false;
-  trashed = false;
-  note = "";
-}
-
-function removedPage()              {
-  if (!removed) return null;
+function gone()       {
   const left = trashed ? "Its folder is in the Trash." : "Its folder stays on disk.";
   return stack(el({ kind: "empty", text: `Project removed. ${left}` }), button("Back to Home", "go:home"));
 }
 
-function removeSection()       {
+async function removeSection()                {
+  if (removed) return gone();
   return stack(
     heading("Remove project"),
     text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),
@@ -3644,55 +3612,62 @@ async function removeAct(host      , project        , id        )               
     note = `${moved} project wasn't removed (${clean(codeOf(done.refusal))}).`;
   }
 }
-return { forgetRemove, removedPage, removeSection, removeAct };
+return { removeSection, removeAct };
 })();
 
 const __m24 = (() => {
-const { el, stack } = __m0;
-const { accessAct, accessSection, forgetAccess } = __m16;
+const { actionable, button, el, row, stack, text } = __m0;
+const { accessAct, accessSection } = __m15;
+const { foldersAct, foldersSection } = __m16;
 const { generalAct, generalSection } = __m19;
-const { forgetLanding } = __m18;
 const { poolSection, savePoolChoice } = __m20;
 const { refreshAct, refreshSection } = __m22;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m23;
-let project = "";
-let note = "";
+const { removeAct, removeSection } = __m23;
+let poolNote = "";
 
-async function settingsPage(host      , id        , mac         )                {
-  if (id !== project) {
-    project = id;
-    note = "";
-    forgetAccess();
-    forgetLanding();
-    forgetRemove();
-  }
-  const removed = removedPage();
-  if (removed !== null) return removed;
-  return stack(
-    await generalSection(host, id),
-    await refreshSection(host, id),
-    await poolSection(host, id),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    await accessSection(host, id, mac),
-    removeSection(),
-  );
+const SECTIONS                     = [
+  { page: "settings", label: "General", draw: generalSection, act: generalAct },
+  { page: "settings-overview", label: "Overview", draw: refreshSection, act: refreshAct },
+  {
+    page: "settings-pool",
+    label: "Pool",
+    async draw(host, project) {
+      const drawn = await poolSection(host, project);
+      return poolNote === "" ? drawn : stack(drawn, el({ kind: "notice", text: poolNote, tone: "warning" }));
+    },
+    async act(host, project, id, inputs) {
+      poolNote = id === "save-pool" ? await savePoolChoice(host, project, inputs) : "";
+    },
+  },
+  { page: "settings-access", label: "Agent access", draw: accessSection, act: accessAct },
+  { page: "settings-sandbox", label: "Sandbox", draw: foldersSection, act: foldersAct },
+  { page: "settings-remove", label: "Remove project", draw: removeSection, act: removeAct },
+];
+
+let open                                                                 = null;
+
+const isSettings = (page        )          => SECTIONS.some((section) => section.page === page);
+
+const links = (project        , page        )       => row(...SECTIONS.map((section) =>
+  section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`)));
+
+async function settingsPage(host      , page        , project        , client                                                       )                {
+  const section = SECTIONS.find((each) => each.page === page) ?? SECTIONS[0] ;
+  open = { section, project };
+  const drawn = await section.draw(host, project, client.mac);
+  return client.terminal && actionable(project) ? stack(links(project, section.page), drawn) : drawn;
 }
 
-async function settingsAct(host      , id        , inputs                                    )                {
-  if (project === "") return;
-  note = id === "save-pool" ? await savePoolChoice(host, project, inputs) : "";
-  await generalAct(host, project, id, inputs);
-  await refreshAct(host, project, id, inputs);
-  await accessAct(host, project, id, inputs);
-  await removeAct(host, project, id);
+async function settingsAct(host      , id        , inputs        )                {
+  if (open !== null) await open.section.act(host, open.project, id, inputs);
 }
-return { settingsPage, settingsAct };
+return { isSettings, settingsPage, settingsAct };
 })();
 
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage } = __m14;
-const { settingsAct, settingsPage } = __m24;
+const { isSettings, settingsAct, settingsPage } = __m24;
 
 const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
 
@@ -3702,14 +3677,14 @@ async function render(host      , input             )                       {
   if (input.target.kind !== "project") return reply(el({ kind: "empty", text: "Pick a project on Home." }), KINDS);
   page = input.page;
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
-  return reply(page === "settings"
-    ? await settingsPage(host, input.target.id, input.modifier === "Cmd")
+  return reply(isSettings(page)
+    ? await settingsPage(host, page, input.target.id, { terminal: input.client === "tui", mac: input.modifier === "Cmd" })
     : await overviewPage(host, input.target.id, input.client === "desktop"), KINDS);
 }
 
 async function act(host      , action                                                                              )                {
   if (page === "head") return headAct(host, action.id);
-  const carry = page === "settings" ? settingsAct : overviewAct;
+  const carry = isSettings(page) ? settingsAct : overviewAct;
   await carry(host, action.id, action.inputs ?? {});
 }
 

@@ -19,23 +19,15 @@ let removed = false;
 let trashed = false;
 let note = "";
 
-/** Forgets what the last removal left. Input: none. Output: none. */
-export function forgetRemove(): void {
-  removed = false;
-  trashed = false;
-  note = "";
-}
-
-/** The page in place of a removed project's settings, or null while the project is there.
- * Input: none. Output: the tree or null. */
-export function removedPage(): Tree | null {
-  if (!removed) return null;
+function gone(): Tree {
   const left = trashed ? "Its folder is in the Trash." : "Its folder stays on disk.";
   return stack(el({ kind: "empty", text: `Project removed. ${left}` }), button("Back to Home", "go:home"));
 }
 
-/** The remove section of the settings. Input: none. Output: the section's tree. */
-export function removeSection(): Tree {
+/** The Remove project section, or what is left to say once the project is removed. Input: none.
+ * Output: the section's tree. */
+export async function removeSection(): Promise<Tree> {
+  if (removed) return gone();
   return stack(
     heading("Remove project"),
     text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),

@@ -12,11 +12,6 @@ const MODES: readonly { readonly value: LandingMode; readonly label: string }[] 
 
 let note = "";
 
-/** Drops the last refusal. Input: none. Output: none. */
-export function forgetLanding(): void {
-  note = "";
-}
-
 /** Where accepted work lands: the branch and the kind of commit, as saved. Inputs: the host
  * and the project id. Output: the section's tree. */
 export async function landingSection(host: Host, project: string): Promise<Tree> {
