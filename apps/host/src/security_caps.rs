@@ -411,6 +411,14 @@ impl project_policy::Provide for Absent {
         Err(absent())
     }
 
+    fn readme(
+        &self,
+        _: &'static str,
+        _: String,
+    ) -> Result<Option<project_policy::Readme>, Refusal> {
+        Err(absent())
+    }
+
     fn get(&self, _: &'static str, _: String) -> Result<project_policy::StoredPolicy, Refusal> {
         Err(absent())
     }

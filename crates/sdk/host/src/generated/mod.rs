@@ -1197,6 +1197,28 @@ impl projects::Serve for Unserved {
         })
     }
 
+    fn roadmap_status(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::RoadmapStatus, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn roadmap_status_refresh(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn overview_refresh(
         &self,
         _host: &dyn sdk::Host,
@@ -5174,6 +5196,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.readme (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_readme(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<core::option::Option<sdk::generated::project_policy::Readme>, Refusal> {
+        self.caller.call(
+            &project_policy::README,
+            project,
+            |project| project_policy::check_readme_input(project),
+            |project| {
+                self.providers
+                    .project_policy
+                    .readme(self.caller.plugin(), project)
+            },
+            project_policy::check_readme_output,
+        )
+    }
+
     /// Calls project_rows.page (project_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(
@@ -5557,6 +5598,54 @@ impl sdk::Host for Bound<'_, '_> {
                     .roadmap_reject(&host, self.caller.plugin(), project)
             },
             projects::check_roadmap_reject_output,
+        )
+    }
+
+    /// Calls projects.roadmap_status (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_status(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::RoadmapStatus, Refusal> {
+        self.caller.serve(
+            &projects::ROADMAP_STATUS,
+            project,
+            |project| projects::check_roadmap_status_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .roadmap_status(&host, self.caller.plugin(), project)
+            },
+            projects::check_roadmap_status_output,
+        )
+    }
+
+    /// Calls projects.roadmap_status_refresh (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_status_refresh(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &projects::ROADMAP_STATUS_REFRESH,
+            project,
+            |project| projects::check_roadmap_status_refresh_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .roadmap_status_refresh(&host, self.caller.plugin(), project)
+            },
+            projects::check_roadmap_status_refresh_output,
         )
     }
 

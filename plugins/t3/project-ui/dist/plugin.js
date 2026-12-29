@@ -235,6 +235,32 @@ function decodeOverview(value      )           {
   };
 }
 
+function encodeRoadmapStatus(value               )       {
+  return {
+    pages: value.pages,
+    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
+    running: value.running,
+    stale: value.stale,
+    refresh: value.refresh,
+    problem: value.problem,
+  };
+}
+
+function decodeRoadmapStatus(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap_status");
+  }
+  const record = value                                    ;
+  return {
+    pages: record.pages                              ,
+    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
+    running: record.running           ,
+    stale: record.stale           ,
+    refresh: record.refresh               ,
+    problem: record.problem                 ,
+  };
+}
+
 function encodeRoadmap(value         )       {
   return {
     text: encodeBytes(value.text),
@@ -421,6 +447,26 @@ function roadmapReject(host      , project        )                        {
   return call(host, ROADMAP_REJECT, { project }, () => null);
 }
 
+const ROADMAP_STATUS             = {
+  name: "projects.roadmap_status",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmapStatus(host      , project        )                                 {
+  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
+}
+
+const ROADMAP_STATUS_REFRESH             = {
+  name: "projects.roadmap_status_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapStatusRefresh(host      , project        )                        {
+  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
+}
+
 const OVERVIEW_REFRESH             = {
   name: "projects.overview_refresh",
   tier: "t1",
@@ -531,7 +577,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -592,262 +638,7 @@ return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
 })();
 
 const __m4 = (() => {
-const { roadmap, roadmapAccept, roadmapReject } = __m2;
-const { button, clean, el, heading, row, stack, text } = __m0;
-const { codeOf, fromUtf8, prose } = __m3;
-const FAILURES                                      = {
-  overview_tab_changed: "Someone changed the roadmap since you opened it. Look it over and choose again.",
-  overview_no_proposal: "There is no proposed roadmap any more.",
-  overview_proposal_changed: "A newer proposal replaced the one you opened. Look it over and choose again.",
-};
-
-let shown                                                                 = null;
-let reviewing = false;
-let note = "";
-
-const body = (bytes            )       => el({ kind: "markdown", text: prose(fromUtf8(bytes)) });
-
-function proposed(read         , proposal            )       {
-  if (!reviewing) return row(text("A refresh proposes a new roadmap."), button("Review roadmap", "roadmap:review"));
-  return stack(
-    heading("Proposed roadmap"),
-    ...(read.edited
-      ? [el({ kind: "notice", text: "You edited the roadmap. Accept replaces your text with the proposal; Reject keeps yours.", tone: "warning" })]
-      : []),
-    text("The roadmap now", "muted"),
-    read.text.length > 0 ? body(read.text) : text("Not written yet.", "muted"),
-    text("Proposed", "muted"),
-    body(proposal),
-    row(button("Accept", "roadmap:accept"), button("Reject", "roadmap:reject"), button("Close", "roadmap:close")),
-  );
-}
-
-async function roadmapSection(host      , project        )                                                              {
-  if (shown !== null && shown.project !== project) {
-    reviewing = false;
-    note = "";
-  }
-  const read = await roadmap(host, project);
-  if (!read.ok) {
-    shown = null;
-    const failed = el({ kind: "load_error", text: `Couldn't load the roadmap. (${clean(codeOf(read.refusal))})` });
-    return { tree: stack(heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
-  }
-  shown = { project, roadmap: read.value };
-  const { proposal } = read.value;
-  if (proposal === null) reviewing = false;
-  const written = read.value.text.length > 0 ? body(read.value.text) : text("Not written yet.", "muted");
-  return {
-    tree: stack(
-      heading("Roadmap"),
-      ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-      ...(proposal === null ? [written] : reviewing ? [proposed(read.value, proposal)] : [proposed(read.value, proposal), written]),
-    ),
-    waiting: proposal !== null,
-  };
-}
-
-async function settle(result                          )                {
-  const done = await result;
-  if (done.ok) {
-    reviewing = false;
-    return;
-  }
-  const code = codeOf(done.refusal);
-  note = FAILURES[code] ?? `That didn't work (${clean(code)}). Try again.`;
-}
-
-async function roadmapAct(host      , id        )                {
-  note = "";
-  if (id === "roadmap:review") reviewing = true;
-  if (id === "roadmap:close") reviewing = false;
-  if (shown === null || shown.roadmap.proposal === null) return;
-  const { project, roadmap: held } = shown;
-  if (id === "roadmap:accept") await settle(roadmapAccept(host, project, held.version, held.proposal_version));
-  if (id === "roadmap:reject") await settle(roadmapReject(host, project));
-}
-return { roadmapSection, roadmapAct };
-})();
-
-const __m5 = (() => {
-const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m2;
-const { button, clean, el, heading, row, stack, text } = __m0;
-const { PLATFORMS, codeOf, fromUtf8, projectName, prose, utf8 } = __m3;
-const { roadmapAct, roadmapSection } = __m4;
-const TABS                                                                    = [
-  { id: "quick_info", label: "Quick info" },
-  { id: "features", label: "Features" },
-  { id: "competitors", label: "Competitors" },
-  { id: "install_and_use", label: "Install & use" },
-];
-
-const FAILURES                                      = {
-  overview_tab_changed: "Someone changed this tab since you opened it. Your text is kept below; compare and save again.",
-  overview_tab_too_large: "This text is too long for a tab. Shorten it and save again.",
-  overview_tab_empty: "A tab can't be saved empty. Write something, or choose Cancel.",
-  overview_no_proposal: "There is no proposal for this tab any more.",
-  overview_proposal_changed: "A newer proposal replaced the one you opened. Look it over and choose again.",
-};
-
-let project                = null;
-let selected                = "quick_info";
-let shown                     = null;
-let editing                 = null;
-let reviewing = false;
-let note = "";
-
-const failure = (code        )         => FAILURES[code] ?? `That didn't work (${clean(code)}). Try again.`;
-
-function body(value        )       {
-  return el({ kind: "markdown", text: prose(value) });
-}
-
-function facts(fields             )       {
-  const platforms = PLATFORMS.filter((each) => fields.platforms.includes(each.value)).map((each) => each.label);
-  return el({
-    kind: "kv",
-    rows: [
-      { key: "Tech stack", value: clean(fields.tech_stack.join(", ")) || "None", tone: "normal" },
-      { key: "Platforms", value: platforms.join(", ") || "None", tone: "normal" },
-    ],
-  });
-}
-
-function editor(tab             , draft               )       {
-  const label = TABS.find((each) => each.id === tab.tab)?.label ?? "Overview";
-  const field = `body-${tab.tab}`;
-  return stack(
-    el({ kind: "field", id: field, label, value: draft ?? prose(fromUtf8(tab.text)), multiline: true }),
-    text("Markdown.", "muted"),
-    row(button("Save", "save", [field]), button("Cancel", "cancel")),
-    ...(draft === null || tab.text.length === 0 ? [] : [text("The tab as it is now:", "muted"), body(fromUtf8(tab.text))]),
-  );
-}
-
-function proposed(tab             , proposal            )       {
-  if (!reviewing) return row(text("A refresh proposes changes to this tab."), button("Review", "review"));
-  return stack(
-    heading("Proposed changes"),
-    ...(tab.edited
-      ? [el({ kind: "notice", text: "You edited this tab. Accept replaces your text with the proposal; Reject keeps yours.", tone: "warning" })]
-      : []),
-    text("The tab now", "muted"),
-    body(fromUtf8(tab.text)),
-    text("Proposed", "muted"),
-    body(fromUtf8(proposal)),
-    row(button("Accept", "accept"), button("Reject", "reject"), button("Close", "close")),
-  );
-}
-
-function panel(read          , about        )       {
-  const tab = read.tabs.find((each) => each.tab === selected) ?? null;
-  shown = tab;
-  if (tab === null) return el({ kind: "load_error", text: "Couldn't load this tab." });
-  if (editing !== null) {
-    if (editing.version === null) editing = { ...editing, version: tab.version };
-    return editor(tab, editing.draft);
-  }
-  const own = selected === "quick_info" && about.trim() !== "" ? [heading("About"), body(about)] : [];
-  const written = tab.text.length > 0
-    ? [body(fromUtf8(tab.text))]
-    : [text(read.refresh.overview === "off" ? "Overview tabs are off in Project settings." : "Not written yet.", "muted")];
-  return stack(
-    ...own,
-    ...(tab.proposal === null ? [] : [proposed(tab, tab.proposal)]),
-    ...(tab.proposal !== null && reviewing ? [] : written),
-    row(button("Edit", "edit")),
-  );
-}
-
-function queue(read          , roadmapWaits         )         {
-  const tabs = TABS.filter((each) => read.tabs.some((tab) => tab.tab === each.id && tab.proposal !== null));
-  const buttons = [
-    ...tabs.map((each) => button(`Review ${each.label}`, `waiting:${each.id}`)),
-    ...(roadmapWaits ? [button("Review Roadmap", "waiting:roadmap")] : []),
-  ];
-  return buttons.length === 0 ? [] : [heading("Proposals waiting for you"), row(...buttons)];
-}
-
-function refused(what        , result                 )       {
-  const code = result.ok ? "" : ` (${clean(codeOf(result.refusal))})`;
-  return el({ kind: "load_error", text: `Couldn't load ${what}.${code}` });
-}
-
-async function overviewPage(host      , id        )                {
-  if (id !== project) {
-    project = id;
-    selected = "quick_info";
-    editing = null;
-    reviewing = false;
-    note = "";
-  }
-  const name = await projectName(host, id);
-  const read = await overview(host, id);
-  const fields = await setup(host, id);
-  const plan = await roadmapSection(host, id);
-  const tabs = TABS.map((each) => button(each.label, `tab:${each.id}`));
-  const current = TABS.find((each) => each.id === selected)?.label ?? "Overview";
-  return stack(
-    heading(name === null ? "Project" : clean(name)),
-    ...(read.ok ? queue(read.value, plan.waiting) : []),
-    row(...tabs),
-    heading(current),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read),
-    plan.tree,
-    fields.ok ? facts(fields.value) : refused("project details", fields),
-    ...(read.ok && fields.ok ? [] : [button("Try again", "retry")]),
-  );
-}
-
-async function settle(result                          )                         {
-  const done = await result;
-  if (done.ok) return null;
-  const code = codeOf(done.refusal);
-  note = failure(code);
-  return code;
-}
-
-async function overviewAct(host      , id        , inputs                                    )                {
-  if (id === "waiting:roadmap") return roadmapAct(host, "roadmap:review");
-  if (id.startsWith("roadmap:")) return roadmapAct(host, id);
-  note = "";
-  if (id.startsWith("waiting:")) {
-    selected = TABS.find((each) => each.id === id.slice("waiting:".length))?.id ?? selected;
-    editing = null;
-    reviewing = true;
-    return;
-  }
-  if (id.startsWith("tab:")) {
-    selected = TABS.find((each) => each.id === id.slice("tab:".length))?.id ?? selected;
-    editing = null;
-    reviewing = false;
-    return;
-  }
-  if (id === "cancel") editing = null;
-  if (id === "review") reviewing = true;
-  if (id === "close") reviewing = false;
-  if (project === null || shown === null) return;
-  const tab = shown;
-  if (id === "edit") editing = { tab: tab.tab, version: tab.version, draft: null };
-  if (id === "save" && editing !== null && editing.version !== null) {
-    const typed = inputs[`body-${editing.tab}`] ?? "";
-    const code = await settle(overviewSave(host, project, editing.tab, utf8(typed), editing.version));
-    if (code === null) editing = null;
-    else editing = { tab: editing.tab, version: code === "overview_tab_changed" ? null : editing.version, draft: typed };
-  }
-  if (id === "accept" && tab.proposal !== null) {
-    if (await settle(overviewAccept(host, project, tab.tab, tab.version, tab.proposal_version)) === null) reviewing = false;
-  }
-  if (id === "reject" && tab.proposal !== null) {
-    if (await settle(overviewReject(host, project, tab.tab)) === null) reviewing = false;
-  }
-}
-return { overviewPage, overviewAct };
-})();
-
-const __m6 = (() => {
-const { call, decodeU64, encodeU64 } = __m1;
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
 function encodeStoredPolicy(value              )       {
   return {
     policy: value.policy,
@@ -867,6 +658,26 @@ function decodeStoredPolicy(value      )               {
     read_paths: record.read_paths                     ,
     hidden_paths: record.hidden_paths                     ,
     version: decodeU64(record.version),
+  };
+}
+
+function encodeReadme(value        )       {
+  return {
+    name: value.name,
+    text: encodeBytes(value.text),
+    cut: value.cut,
+  };
+}
+
+function decodeReadme(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_readme");
+  }
+  const record = value                                    ;
+  return {
+    name: record.name          ,
+    text: decodeBytes(record.text),
+    cut: record.cut           ,
   };
 }
 
@@ -961,11 +772,303 @@ function instructionFile(
 )                                   {
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile };
+
+const README             = {
+  name: "project_policy.readme",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function readme(host      , project        )                                 {
+  return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, README, readme };
+})();
+
+const __m5 = (() => {
+const { readme } = __m4;
+const { clean, el, stack, text } = __m0;
+const { codeOf, fromUtf8, prose } = __m3;
+const OWN = "This is the project's own file. Edit it in the project.";
+const CUT = " Showing the first part of a long file.";
+const NONE = "This project has no README file.";
+
+async function readmePanel(host      , id        )                                                         {
+  const read = await readme(host, id);
+  if (!read.ok) {
+    const code = clean(codeOf(read.refusal));
+    return { ok: false, tree: el({ kind: "load_error", text: `Couldn't load the README. (${code})` }) };
+  }
+  const file = read.value;
+  if (file === null) return { ok: true, tree: text(NONE, "muted") };
+  const about = `${clean(file.name)} ${OWN}${file.cut ? CUT : ""}`;
+  const shown = el({ kind: "markdown", text: prose(fromUtf8(file.text)) });
+  return { ok: true, tree: stack(text(about, "muted"), shown) };
+}
+return { readmePanel };
+})();
+
+const __m6 = (() => {
+const { roadmap, roadmapAccept, roadmapReject } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf, fromUtf8, prose } = __m3;
+const FAILURES                                      = {
+  overview_tab_changed: "Someone changed the roadmap since you opened it. Look it over and choose again.",
+  overview_no_proposal: "There is no proposed roadmap any more.",
+  overview_proposal_changed: "A newer proposal replaced the one you opened. Look it over and choose again.",
+};
+
+let shown                                                                 = null;
+let reviewing = false;
+let note = "";
+
+const body = (bytes            )       => el({ kind: "markdown", text: prose(fromUtf8(bytes)) });
+
+function proposed(read         , proposal            )       {
+  if (!reviewing) return row(text("A refresh proposes a new roadmap."), button("Review roadmap", "roadmap:review"));
+  return stack(
+    heading("Proposed roadmap"),
+    ...(read.edited
+      ? [el({ kind: "notice", text: "You edited the roadmap. Accept replaces your text with the proposal; Reject keeps yours.", tone: "warning" })]
+      : []),
+    text("The roadmap now", "muted"),
+    read.text.length > 0 ? body(read.text) : text("Not written yet.", "muted"),
+    text("Proposed", "muted"),
+    body(proposal),
+    row(button("Accept", "roadmap:accept"), button("Reject", "roadmap:reject"), button("Close", "roadmap:close")),
+  );
+}
+
+async function roadmapSection(host      , project        )                                                              {
+  if (shown !== null && shown.project !== project) {
+    reviewing = false;
+    note = "";
+  }
+  const read = await roadmap(host, project);
+  if (!read.ok) {
+    shown = null;
+    const failed = el({ kind: "load_error", text: `Couldn't load the roadmap. (${clean(codeOf(read.refusal))})` });
+    return { tree: stack(heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
+  }
+  shown = { project, roadmap: read.value };
+  const { proposal } = read.value;
+  if (proposal === null) reviewing = false;
+  const written = read.value.text.length > 0 ? body(read.value.text) : text("Not written yet.", "muted");
+  return {
+    tree: stack(
+      heading("Roadmap"),
+      ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+      ...(proposal === null ? [written] : reviewing ? [proposed(read.value, proposal)] : [proposed(read.value, proposal), written]),
+    ),
+    waiting: proposal !== null,
+  };
+}
+
+async function settle(result                          )                {
+  const done = await result;
+  if (done.ok) {
+    reviewing = false;
+    return;
+  }
+  const code = codeOf(done.refusal);
+  note = FAILURES[code] ?? `That didn't work (${clean(code)}). Try again.`;
+}
+
+async function roadmapAct(host      , id        )                {
+  note = "";
+  if (id === "roadmap:review") reviewing = true;
+  if (id === "roadmap:close") reviewing = false;
+  if (shown === null || shown.roadmap.proposal === null) return;
+  const { project, roadmap: held } = shown;
+  if (id === "roadmap:accept") await settle(roadmapAccept(host, project, held.version, held.proposal_version));
+  if (id === "roadmap:reject") await settle(roadmapReject(host, project));
+}
+return { roadmapSection, roadmapAct };
 })();
 
 const __m7 = (() => {
-const { choices, save, saveFullAccess } = __m6;
+const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { PLATFORMS, codeOf, fromUtf8, projectName, prose, utf8 } = __m3;
+const { readmePanel } = __m5;
+const { roadmapAct, roadmapSection } = __m6;
+const TABS                                                                    = [
+  { id: "quick_info", label: "Quick info" },
+  { id: "features", label: "Features" },
+  { id: "competitors", label: "Competitors" },
+  { id: "install_and_use", label: "Install & use" },
+];
+
+const FAILURES                                      = {
+  overview_tab_changed: "Someone changed this tab since you opened it. Your text is kept below; compare and save again.",
+  overview_tab_too_large: "This text is too long for a tab. Shorten it and save again.",
+  overview_tab_empty: "A tab can't be saved empty. Write something, or choose Cancel.",
+  overview_no_proposal: "There is no proposal for this tab any more.",
+  overview_proposal_changed: "A newer proposal replaced the one you opened. Look it over and choose again.",
+};
+
+let project                = null;
+let selected                           = "quick_info";
+let shown                     = null;
+let editing                 = null;
+let reviewing = false;
+let note = "";
+
+const failure = (code        )         => FAILURES[code] ?? `That didn't work (${clean(code)}). Try again.`;
+
+function body(value        )       {
+  return el({ kind: "markdown", text: prose(value) });
+}
+
+function facts(fields             )       {
+  const platforms = PLATFORMS.filter((each) => fields.platforms.includes(each.value)).map((each) => each.label);
+  return el({
+    kind: "kv",
+    rows: [
+      { key: "Tech stack", value: clean(fields.tech_stack.join(", ")) || "None", tone: "normal" },
+      { key: "Platforms", value: platforms.join(", ") || "None", tone: "normal" },
+    ],
+  });
+}
+
+function editor(tab             , draft               )       {
+  const label = TABS.find((each) => each.id === tab.tab)?.label ?? "Overview";
+  const field = `body-${tab.tab}`;
+  return stack(
+    el({ kind: "field", id: field, label, value: draft ?? prose(fromUtf8(tab.text)), multiline: true }),
+    text("Markdown.", "muted"),
+    row(button("Save", "save", [field]), button("Cancel", "cancel")),
+    ...(draft === null || tab.text.length === 0 ? [] : [text("The tab as it is now:", "muted"), body(fromUtf8(tab.text))]),
+  );
+}
+
+function proposed(tab             , proposal            )       {
+  if (!reviewing) return row(text("A refresh proposes changes to this tab."), button("Review", "review"));
+  return stack(
+    heading("Proposed changes"),
+    ...(tab.edited
+      ? [el({ kind: "notice", text: "You edited this tab. Accept replaces your text with the proposal; Reject keeps yours.", tone: "warning" })]
+      : []),
+    text("The tab now", "muted"),
+    body(fromUtf8(tab.text)),
+    text("Proposed", "muted"),
+    body(fromUtf8(proposal)),
+    row(button("Accept", "accept"), button("Reject", "reject"), button("Close", "close")),
+  );
+}
+
+function panel(read          , about        )       {
+  const tab = read.tabs.find((each) => each.tab === selected) ?? null;
+  shown = tab;
+  if (tab === null) return el({ kind: "load_error", text: "Couldn't load this tab." });
+  if (editing !== null) {
+    if (editing.version === null) editing = { ...editing, version: tab.version };
+    return editor(tab, editing.draft);
+  }
+  const own = selected === "quick_info" && about.trim() !== "" ? [heading("About"), body(about)] : [];
+  const written = tab.text.length > 0
+    ? [body(fromUtf8(tab.text))]
+    : [text(read.refresh.overview === "off" ? "Overview tabs are off in Project settings." : "Not written yet.", "muted")];
+  return stack(
+    ...own,
+    ...(tab.proposal === null ? [] : [proposed(tab, tab.proposal)]),
+    ...(tab.proposal !== null && reviewing ? [] : written),
+    row(button("Edit", "edit")),
+  );
+}
+
+function queue(read          , roadmapWaits         )         {
+  const tabs = TABS.filter((each) => read.tabs.some((tab) => tab.tab === each.id && tab.proposal !== null));
+  const buttons = [
+    ...tabs.map((each) => button(`Review ${each.label}`, `waiting:${each.id}`)),
+    ...(roadmapWaits ? [button("Review Roadmap", "waiting:roadmap")] : []),
+  ];
+  return buttons.length === 0 ? [] : [heading("Proposals waiting for you"), row(...buttons)];
+}
+
+function refused(what        , result                 )       {
+  const code = result.ok ? "" : ` (${clean(codeOf(result.refusal))})`;
+  return el({ kind: "load_error", text: `Couldn't load ${what}.${code}` });
+}
+
+async function overviewPage(host      , id        )                {
+  if (id !== project) {
+    project = id;
+    selected = "quick_info";
+    editing = null;
+    reviewing = false;
+    note = "";
+  }
+  const name = await projectName(host, id);
+  const read = await overview(host, id);
+  const fields = await setup(host, id);
+  const plan = await roadmapSection(host, id);
+  const tabs = [...TABS, { id: "readme", label: "README" }].map((each) => button(each.label, `tab:${each.id}`));
+  const current = TABS.find((each) => each.id === selected)?.label ?? "README";
+  const file = selected === "readme" ? await readmePanel(host, id) : null;
+  if (file !== null) shown = null;
+  return stack(
+    heading(name === null ? "Project" : clean(name)),
+    ...(read.ok ? queue(read.value, plan.waiting) : []),
+    row(...tabs),
+    heading(current),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
+    plan.tree,
+    fields.ok ? facts(fields.value) : refused("project details", fields),
+    ...(read.ok && fields.ok && file?.ok !== false ? [] : [button("Try again", "retry")]),
+  );
+}
+
+async function settle(result                          )                         {
+  const done = await result;
+  if (done.ok) return null;
+  const code = codeOf(done.refusal);
+  note = failure(code);
+  return code;
+}
+
+async function overviewAct(host      , id        , inputs                                    )                {
+  if (id === "waiting:roadmap") return roadmapAct(host, "roadmap:review");
+  if (id.startsWith("roadmap:")) return roadmapAct(host, id);
+  note = "";
+  if (id.startsWith("waiting:")) {
+    selected = TABS.find((each) => each.id === id.slice("waiting:".length))?.id ?? selected;
+    editing = null;
+    reviewing = true;
+    return;
+  }
+  if (id.startsWith("tab:")) {
+    const wanted = id.slice("tab:".length);
+    selected = wanted === "readme" ? wanted : (TABS.find((each) => each.id === wanted)?.id ?? selected);
+    editing = null;
+    reviewing = false;
+    return;
+  }
+  if (id === "cancel") editing = null;
+  if (id === "review") reviewing = true;
+  if (id === "close") reviewing = false;
+  if (project === null || shown === null) return;
+  const tab = shown;
+  if (id === "edit") editing = { tab: tab.tab, version: tab.version, draft: null };
+  if (id === "save" && editing !== null && editing.version !== null) {
+    const typed = inputs[`body-${editing.tab}`] ?? "";
+    const code = await settle(overviewSave(host, project, editing.tab, utf8(typed), editing.version));
+    if (code === null) editing = null;
+    else editing = { tab: editing.tab, version: code === "overview_tab_changed" ? null : editing.version, draft: typed };
+  }
+  if (id === "accept" && tab.proposal !== null) {
+    if (await settle(overviewAccept(host, project, tab.tab, tab.version, tab.proposal_version)) === null) reviewing = false;
+  }
+  if (id === "reject" && tab.proposal !== null) {
+    if (await settle(overviewReject(host, project, tab.tab)) === null) reviewing = false;
+  }
+}
+return { overviewPage, overviewAct };
+})();
+
+const __m8 = (() => {
+const { choices, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m3;
 const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
@@ -1071,10 +1174,10 @@ async function saveChoices(host      , project        , held              , inpu
 return { forgetChoices, choicesSection, saveChoices };
 })();
 
-const __m8 = (() => {
-const { get, save } = __m6;
+const __m9 = (() => {
+const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { choicesSection, forgetChoices, saveChoices } = __m7;
+const { choicesSection, forgetChoices, saveChoices } = __m8;
 const { codeOf } = __m3;
 const LISTS
 
@@ -1208,7 +1311,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { forgetAccess, accessSection, accessAct };
 })();
 
-const __m9 = (() => {
+const __m10 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
 function encodeAgentOutput(value             )       {
   return {
@@ -1561,7 +1664,7 @@ function removeLeftover(host      , project        , name        )              
 return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
 })();
 
-const __m10 = (() => {
+const __m11 = (() => {
 const { button, el, stack, text } = __m0;
 const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
@@ -1640,10 +1743,10 @@ function failed(what        , refusal         )       {
 return { words, failed };
 })();
 
-const __m11 = (() => {
-const { landing, saveLanding } = __m9;
+const __m12 = (() => {
+const { landing, saveLanding } = __m10;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m10;
+const { words } = __m11;
 const MODES                                                                     = [
   { value: "squash", label: "Squash" },
   { value: "merge", label: "Merge commit" },
@@ -1691,7 +1794,7 @@ async function landingAct(host      , project        , id        , inputs       
 return { forgetLanding, landingSection, landingAct };
 })();
 
-const __m12 = (() => {
+const __m13 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeAccount(value         )       {
   return {
@@ -2292,8 +2395,8 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m13 = (() => {
-const { pools, savePool } = __m12;
+const __m14 = (() => {
+const { pools, savePool } = __m13;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m3;
 const NONE = ":none";
@@ -2343,7 +2446,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m14 = (() => {
+const __m15 = (() => {
 const { remove } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m3;
@@ -2406,14 +2509,14 @@ async function removeAct(host      , project        , id        )               
 return { forgetRemove, removedPage, removeSection, removeAct };
 })();
 
-const __m15 = (() => {
+const __m16 = (() => {
 const { overview, saveRefresh, saveSetup, setup } = __m2;
 const { button, clean, el, heading, stack, text } = __m0;
-const { accessAct, accessSection, forgetAccess } = __m8;
-const { forgetLanding, landingAct, landingSection } = __m11;
+const { accessAct, accessSection, forgetAccess } = __m9;
+const { forgetLanding, landingAct, landingSection } = __m12;
 const { PLATFORMS, codeOf, projectName, prose } = __m3;
-const { poolSection, savePoolChoice } = __m13;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m14;
+const { poolSection, savePoolChoice } = __m14;
+const { forgetRemove, removeAct, removeSection, removedPage } = __m15;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
   { value: "refresh_only", label: "Refresh only" },
@@ -2539,8 +2642,8 @@ return { settingsPage, settingsAct };
 })();
 
 const { el, reply } = __m0;
-const { overviewAct, overviewPage } = __m5;
-const { settingsAct, settingsPage } = __m15;
+const { overviewAct, overviewPage } = __m7;
+const { settingsAct, settingsPage } = __m16;
 
 const KINDS = ["projects.ProjectsChanged"];
 

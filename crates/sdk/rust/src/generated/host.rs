@@ -956,6 +956,12 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<project_policy::InstructionFile, Refusal>;
 
+    /// Calls project_policy.readme (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_readme(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<core::option::Option<project_policy::Readme>, Refusal>;
+
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(
         &self,
@@ -1052,6 +1058,18 @@ pub trait Host {
 
     /// Calls projects.roadmap_reject (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_roadmap_reject(&self, project: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls projects.roadmap_status (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_status(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::RoadmapStatus, Refusal>;
+
+    /// Calls projects.roadmap_status_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_status_refresh(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<(), Refusal>;
 
     /// Calls projects.overview_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_overview_refresh(&self, project: alloc::string::String) -> Result<(), Refusal>;
