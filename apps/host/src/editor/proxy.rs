@@ -179,20 +179,10 @@ async fn page(head: &Head, door: &Arc<(Site, Gate)>) -> io::Result<Vec<u8>> {
     dress.on(raw).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-/// Reads one of the webview files through a handle that follows no link. Inputs: the folder,
-/// the file as asked for and its type.
+/// One of the webview files as a reply. Inputs: the folder, the file as asked for and its
+/// type.
 fn webview_file(pre: &Path, file: &str, kind: &str) -> io::Result<Reply> {
-    use rustix::fs::{Mode, OFlags};
-    use std::io::Read;
-    let path = pre.join(file.trim_start_matches('/'));
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let mut held = std::fs::File::from(rustix::fs::open(path, flags, Mode::empty())?);
-    let about = held.metadata()?;
-    if !about.is_file() || about.len() > FILE_BYTES_MAX {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut body = Vec::new();
-    held.read_to_end(&mut body)?;
+    let body = super::plain(&pre.join(file.trim_start_matches('/')), FILE_BYTES_MAX)?;
     Ok(Reply::of("200 OK", body)
         .with("content-type", kind)
         .with("cache-control", "no-cache")

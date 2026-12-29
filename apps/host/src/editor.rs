@@ -74,3 +74,25 @@ fn absent(error: std::io::Error) -> std::io::Result<()> {
         _ => Err(error),
     }
 }
+
+/// The bytes of a plain file, read through one handle that follows no link. Inputs: the file
+/// and the most bytes it may hold.
+///
+/// # Errors
+///
+/// When it cannot be read, is anything but a plain file or holds more.
+pub(crate) fn plain(file: &std::path::Path, most: u64) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let kind = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let mut options = std::fs::File::options();
+    options.read(true).custom_flags(kind.bits().cast_signed());
+    let mut held = options.open(file)?;
+    let mut bytes = Vec::new();
+    match held.metadata()? {
+        about if about.is_file() && about.len() <= most => {
+            std::io::Read::read_to_end(&mut held, &mut bytes)?;
+            Ok(bytes)
+        }
+        _ => Err(std::io::ErrorKind::InvalidData.into()),
+    }
+}

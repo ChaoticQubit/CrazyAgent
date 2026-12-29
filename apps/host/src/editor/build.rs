@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -14,6 +13,7 @@ use std::time::{Duration, Instant};
 use kernel_processes::install::{CURL, TAR};
 use kernel_processes::run::file_sha256;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::hide;
 use super::private;
@@ -63,26 +63,22 @@ pub struct Pin {
     pub bytes: u64,
 }
 
-impl Pin {
-    /// The folder the build installs under: its version and what it was hidden with.
-    fn folder(&self) -> String {
-        format!("{}-{}", self.version, hide::REVISION)
-    }
-}
-
+/// A build list: one version and its download for each Rust target.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
-    version: String,
-    builds: BTreeMap<String, Entry>,
+struct List<'a> {
+    #[serde(borrow)]
+    builds: BTreeMap<&'a str, Download<'a>>,
+    version: &'a str,
 }
 
+/// What a build list says of one download.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
-    url: String,
-    sha256: String,
+struct Download<'a> {
     bytes: u64,
+    sha256: &'a str,
+    url: &'a str,
 }
 
 /// Reads one platform's pin from a build list, whose address must be exactly the official
@@ -94,31 +90,28 @@ struct Entry {
 /// `editor_build_url_refused`.
 pub fn parse(list: &str, target: &str) -> Result<Pin, &'static str> {
     const INVALID: &str = "editor_build_manifest_invalid";
-    let manifest: Manifest = serde_json::from_str(list).map_err(|_| INVALID)?;
-    let version = manifest.version;
-    let numbers = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    if version.len() > 32 || !version.split('.').all(numbers) {
+    let List { builds, version } = serde_json::from_str(list).map_err(|_| INVALID)?;
+    let numbered = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if version.len() > 32 || !version.split('.').all(numbered) {
         return Err(INVALID);
     }
-    let (Some(entry), Some((_, platform))) = (
-        manifest.builds.get(target),
-        PLATFORMS.iter().find(|(known, _)| *known == target),
-    ) else {
+    let platform = PLATFORMS.iter().find(|(known, _)| *known == target);
+    let (Some(listed), Some((_, platform))) = (builds.get(target), platform) else {
         return Err("editor_build_unsupported_platform");
     };
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    if entry.sha256.len() != 64 || !entry.sha256.bytes().all(hex) || entry.bytes == 0 {
+    let digest = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if listed.sha256.len() != 64 || !listed.sha256.bytes().all(digest) || listed.bytes == 0 {
         return Err(INVALID);
     }
     let official = format!("{RELEASES}{version}/vscodium-reh-web-{platform}-{version}.tar.gz");
-    if entry.url != official {
+    if listed.url != official {
         return Err("editor_build_url_refused");
     }
     Ok(Pin {
-        version,
+        version: version.to_owned(),
         url: official,
-        sha256: entry.sha256.clone(),
-        bytes: entry.bytes,
+        sha256: listed.sha256.to_owned(),
+        bytes: listed.bytes,
     })
 }
 
@@ -177,6 +170,16 @@ pub struct Builds {
     folder: PathBuf,
     fetching: Mutex<Fetching>,
     cancel: AtomicBool,
+    patience: Patience,
+}
+
+/// When a fetch gives up on what cannot go on.
+#[derive(Debug, Clone, Copy)]
+struct Patience {
+    /// The longest a download may bring nothing.
+    stall: Duration,
+    /// Free space below which a failed step ran out of disk.
+    room: u64,
 }
 
 impl Builds {
@@ -186,6 +189,10 @@ impl Builds {
             folder: state_root.join("ide"),
             fetching: Mutex::default(),
             cancel: AtomicBool::new(false),
+            patience: Patience {
+                stall: Duration::from_secs(60),
+                room: 16 * 1024 * 1024,
+            },
         }
     }
 
@@ -193,8 +200,10 @@ impl Builds {
         self.fetching.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Where a pin's build goes: a folder named after its version and what it is hidden with.
     fn installed(&self, pin: &Pin) -> PathBuf {
-        self.folder.join("build").join(pin.folder())
+        let name = format!("{}-{}", pin.version, hide::REVISION);
+        self.folder.join("build").join(name)
     }
 
     fn archive(&self) -> PathBuf {
@@ -231,17 +240,13 @@ impl Builds {
             .map_or(State::Missing, |code| State::Failed { code })
     }
 
+    /// The code the last fetch failed with, if it failed.
     fn failure(&self) -> Option<String> {
-        let mut text = String::new();
-        fs::File::open(self.folder.join(FAILURE_FILE))
-            .ok()?
-            .take(STATE_BYTES_MAX)
-            .read_to_string(&mut text)
-            .ok()?;
-        match serde_json::from_str(&text) {
-            Ok(State::Failed { code }) => Some(code),
-            _ => None,
-        }
+        let kept = super::plain(&self.folder.join(FAILURE_FILE), STATE_BYTES_MAX).ok()?;
+        let State::Failed { code } = serde_json::from_slice(&kept).ok()? else {
+            return None;
+        };
+        Some(code)
     }
 
     /// Whether a fetch failed so recently that only the owner should try again.
@@ -302,22 +307,21 @@ impl Builds {
         }
     }
 
+    /// Runs the claimed fetch and records how it ended. One that was stopped is neither a
+    /// success nor a failure and leaves no record.
     fn run_claimed(&self, pin: &Pin) {
-        let result = self.install(pin);
-        let failure = self.folder.join(FAILURE_FILE);
-        match result {
-            Ok(()) => {
-                let _ = fs::remove_file(failure);
-            }
+        let ended = self.install(pin);
+        let record = self.folder.join(FAILURE_FILE);
+        let kept = match ended {
+            Ok(()) => fs::remove_file(record).or_else(super::absent),
+            Err(_) if self.cancel.load(Ordering::SeqCst) => Ok(()),
             Err(code) => {
-                let state = State::Failed {
-                    code: code.to_owned(),
-                };
-                let text = serde_json::to_vec(&state).unwrap_or_default();
-                if fs::write(failure, text).is_err() {
-                    eprintln!("editor_build_state_unwritten");
-                }
+                let failed = json!(State::Failed { code: code.into() });
+                fs::write(record, failed.to_string())
             }
+        };
+        if kept.is_err() {
+            eprintln!("editor_build_state_unwritten");
         }
         self.fetching().active = false;
     }
@@ -330,12 +334,21 @@ impl Builds {
         let staging = builds.join(".staging");
         let listing = builds.join(".listing");
         clear(&[&archive, &staging, &listing]);
-        let result = self.staged(pin, &archive, &staging, &listing);
+        let mut result = self.staged(pin, &archive, &staging, &listing);
+        if result.is_err() && self.out_of_room() {
+            result = Err(STORE);
+        }
         clear(&[&archive, &staging, &listing]);
         if result.is_ok() {
-            prune(&builds, &pin.folder());
+            prune(&builds, &self.installed(pin));
         }
         result
+    }
+
+    /// Whether the disk is full, asked while a failed step's files are still on it.
+    fn out_of_room(&self) -> bool {
+        rustix::fs::statvfs(&self.folder)
+            .is_ok_and(|disk| disk.f_bavail.saturating_mul(disk.f_frsize) < self.patience.room)
     }
 
     fn staged(
@@ -353,7 +366,7 @@ impl Builds {
             .arg("-o")
             .arg(archive)
             .arg(&pin.url);
-        match self.run(curl, None, DOWNLOAD_LIMIT) {
+        match self.run(curl, None, DOWNLOAD_LIMIT, Some(archive)) {
             Some(0) => {}
             Some(63) => return Err(TOO_LARGE),
             _ => return Err(DOWNLOAD_FAILED),
@@ -369,7 +382,7 @@ impl Builds {
         let mut list = Command::new(TAR);
         list.arg("-tzPf").arg(archive);
         let out = fs::File::create(listing).map_err(|_| STORE)?;
-        if self.run(list, Some(out), UNPACK_LIMIT) != Some(0) {
+        if self.run(list, Some(out), UNPACK_LIMIT, None) != Some(0) {
             return Err(ARCHIVE_INVALID);
         }
         check_names(listing)?;
@@ -380,7 +393,7 @@ impl Builds {
             .arg(archive)
             .arg("-C")
             .arg(staging);
-        if self.run(unpack, None, UNPACK_LIMIT) != Some(0) {
+        if self.run(unpack, None, UNPACK_LIMIT, None) != Some(0) {
             return Err(ARCHIVE_INVALID);
         }
         check_tree(staging)?;
@@ -390,34 +403,51 @@ impl Builds {
         fs::rename(staging, &root).map_err(|_| STORE)
     }
 
-    /// Runs one child in its own group with a fixed environment, killing the group past its
-    /// limit or when the builds stop. Output: its exit code, or none when it did not end by
-    /// itself.
-    fn run(&self, mut command: Command, out: Option<fs::File>, limit: Duration) -> Option<i32> {
-        command
-            .env_clear()
-            .env("PATH", OsString::from("/usr/bin:/bin"))
-            .current_dir(&self.folder)
-            .stdin(Stdio::null())
-            .stdout(out.map_or_else(Stdio::null, Stdio::from))
-            .stderr(Stdio::null())
-            .process_group(0);
-        let mut child = kernel_processes::spawn_gate::spawn(&mut command).ok()?;
-        let deadline = Instant::now() + limit;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return status.code(),
-                Ok(None) if !self.cancel.load(Ordering::SeqCst) && Instant::now() < deadline => {
-                    std::thread::sleep(POLL);
-                }
-                _ => {
-                    let group = rustix::process::Pid::from_child(&child);
-                    let _ =
-                        rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-                    let _ = child.wait();
-                    return None;
+    /// Runs one tool with a fixed environment to its end, and ends it with everything it
+    /// started when its time is over, when the builds stop or when the file it writes has not
+    /// grown for too long. Inputs: the tool, the file its output goes to, its time and the
+    /// file it writes. Output: its exit code, or none when it did not end by itself.
+    fn run(
+        &self,
+        mut tool: Command,
+        output: Option<fs::File>,
+        time: Duration,
+        writes: Option<&Path>,
+    ) -> Option<i32> {
+        tool.env_clear().env("PATH", "/usr/bin:/bin");
+        tool.current_dir(&self.folder).process_group(0);
+        tool.stdin(Stdio::null()).stderr(Stdio::null());
+        tool.stdout(output.map_or_else(Stdio::null, Stdio::from));
+        let mut tool = Tool(kernel_processes::spawn_gate::spawn(&mut tool).ok()?);
+        let started = Instant::now();
+        let mut grown = (0, started);
+        while started.elapsed() < time && !self.cancel.load(Ordering::SeqCst) {
+            if let Some(status) = tool.0.try_wait().ok()? {
+                return status.code();
+            }
+            if let Some(file) = writes {
+                let size = fs::metadata(file).map_or(0, |found| found.len());
+                if size != grown.0 {
+                    grown = (size, Instant::now());
+                } else if grown.1.elapsed() >= self.patience.stall {
+                    break;
                 }
             }
+            std::thread::sleep(POLL);
+        }
+        None
+    }
+}
+
+/// A running tool that leads its own group, which goes with it when this is dropped first.
+struct Tool(Child);
+
+impl Drop for Tool {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let group = rustix::process::Pid::from_child(&self.0);
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            let _ = self.0.wait();
         }
     }
 }
@@ -434,13 +464,11 @@ fn clear(paths: &[&Path]) {
 }
 
 /// Removes every build but the one just installed.
-fn prune(builds: &Path, kept: &str) {
-    let Ok(entries) = fs::read_dir(builds) else {
-        return;
-    };
-    for entry in entries.flatten().take(64) {
-        if entry.file_name() != kept {
-            clear(&[&entry.path()]);
+fn prune(builds: &Path, kept: &Path) {
+    let found = fs::read_dir(builds).into_iter().flatten().flatten();
+    for path in found.map(|entry| entry.path()).take(64) {
+        if path != kept {
+            clear(&[&path]);
         }
     }
 }
@@ -471,29 +499,38 @@ fn check_names(listing: &Path) -> Result<(), &'static str> {
 /// Refuses an unpacked tree that holds anything but folders and files, or a file that shares
 /// its data with one outside the tree. The pinned builds hold no link.
 fn check_tree(top: &Path) -> Result<(), &'static str> {
-    let mut folders = vec![top.to_path_buf()];
-    let mut shared: BTreeMap<(u64, u64), (u64, u64)> = BTreeMap::new();
-    let mut count = 0_usize;
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder).map_err(|_| ARCHIVE_INVALID)? {
-            count += 1;
-            if count > ENTRIES_MAX {
-                return Err(ARCHIVE_INVALID);
-            }
-            let path = entry.map_err(|_| ARCHIVE_INVALID)?.path();
-            let found = fs::symlink_metadata(&path).map_err(|_| ARCHIVE_INVALID)?;
-            if found.is_dir() {
-                folders.push(path);
-            } else if !found.is_file() {
-                return Err(ARCHIVE_INVALID);
-            } else if found.nlink() > 1 {
-                let seen = shared
-                    .entry((found.dev(), found.ino()))
-                    .or_insert((found.nlink(), 0));
-                seen.1 += 1;
+    let mut tree = Tree::default();
+    let plain = tree.walk(top).is_ok_and(|plain| plain);
+    let whole = tree.elsewhere.values().all(|names| *names == 0);
+    (plain && whole).then_some(()).ok_or(ARCHIVE_INVALID)
+}
+
+/// What a walk over an unpacked tree has met.
+#[derive(Default)]
+struct Tree {
+    entries: usize,
+    /// For each file met, by device and number, how many of its names are still to be met.
+    elsewhere: HashMap<(u64, u64), u64>,
+}
+
+impl Tree {
+    /// Walks one folder. Output: whether it holds folders and files only, and not too many.
+    fn walk(&mut self, folder: &Path) -> io::Result<bool> {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let about = entry.metadata()?;
+            self.entries += 1;
+            let plain = if about.is_dir() {
+                self.walk(&entry.path())?
+            } else {
+                let file = (about.dev(), about.ino());
+                *self.elsewhere.entry(file).or_insert(about.nlink()) -= 1;
+                about.is_file()
+            };
+            if !plain || self.entries > ENTRIES_MAX {
+                return Ok(false);
             }
         }
+        Ok(true)
     }
-    let inside = shared.values().all(|(links, seen)| links == seen);
-    inside.then_some(()).ok_or(ARCHIVE_INVALID)
 }

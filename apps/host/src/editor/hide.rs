@@ -1,4 +1,3 @@
-use std::io::Read;
 use std::path::Path;
 
 /// Where the bundle sits below a build.
@@ -129,26 +128,13 @@ pub fn hidden(bundle: &str) -> Option<String> {
 /// is too large or lacks an edit's place.
 pub fn apply(root: &Path) -> Result<(), &'static str> {
     let bundle = root.join(BUNDLE);
-    let edited = read(&bundle).and_then(|text| {
+    let edited = super::plain(&bundle, BUNDLE_BYTES_MAX).and_then(|bytes| {
+        let text = String::from_utf8(bytes).map_err(std::io::Error::other)?;
         let text = hidden(&text).ok_or(std::io::ErrorKind::InvalidData)?;
         let folder = bundle.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
         super::replace(folder, &bundle, text.as_bytes())
     });
     edited.map_err(|_| "editor_build_patch_failed")
-}
-
-/// Reads a bundle through one handle that follows no link.
-fn read(bundle: &Path) -> std::io::Result<String> {
-    use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let mut file = std::fs::File::from(rustix::fs::open(bundle, flags, Mode::empty())?);
-    let about = file.metadata()?;
-    if !about.is_file() || about.len() > BUNDLE_BYTES_MAX {
-        return Err(std::io::ErrorKind::InvalidData.into());
-    }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(text)
 }
 
 #[cfg(test)]
