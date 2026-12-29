@@ -3198,6 +3198,7 @@ const WORDS                                      = {
   agents_branch_held: "Git couldn't move your branch, so your project is as it was. Another git command may be using it, or the disk may be full. Try again in a moment.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",

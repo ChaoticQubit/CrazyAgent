@@ -805,6 +805,7 @@ const WORDS                                      = {
   agents_branch_held: "Git couldn't move your branch, so your project is as it was. Another git command may be using it, or the disk may be full. Try again in a moment.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
@@ -846,7 +847,11 @@ const STATUS                                        = {
   added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", copied: "Copied",
 };
 
-const unseen = (id        )        => ({ id, part: 0, read: null, newer: false });
+const unseen = (id        )        => ({ id, part: 0, read: null, newer: false, turned: false });
+
+const reading = (refusal         )          => "code" in refusal && refusal.code === "agents_changes_reading";
+
+const wait = ()       => el({ kind: "loading", text: "Reading the changes..." });
 
 const utf8 = (value        )         => new TextEncoder().encode(value).length;
 
@@ -946,12 +951,12 @@ function body(read      , after        )         {
   ];
 }
 
-async function unchanged(host      , shown       )                   {
-  if (shown.read === null) return true;
-  const latest = await diff(host, shown.id, shown.part);
-  const same = latest.ok && latest.value.tree === shown.read.tree;
-  if (latest.ok || shown.part > 0) shown.newer = !same;
-  return same;
+async function unchanged(host      , shown       )                                                                 {
+  if (shown.read === null) return { same: true, reading: false };
+  const latest = await diff(host, shown.id, 0);
+  if (!latest.ok) return { same: false, reading: reading(latest.refusal) };
+  shown.newer = latest.value.tree !== shown.read.tree;
+  return { same: !shown.newer, reading: false };
 }
 
 async function turn(host      , shown       , part        )                          {
@@ -960,29 +965,37 @@ async function turn(host      , shown       , part        )                     
   if (shown.read === null || next.value.tree === shown.read.tree) {
     shown.part = part;
     shown.read = next.value;
+    shown.turned = true;
   } else shown.newer = true;
   return null;
 }
 
 async function review(host      , shown       )                   {
+  let late = false;
   if (shown.read === null) {
     const first = await diff(host, shown.id, shown.part);
-    if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false, unshown: false };
+    if (!first.ok) {
+      late = reading(first.refusal);
+      return { tree: late ? wait() : failed("the diff", first.refusal), acceptable: false, unshown: false, reading: late };
+    }
     shown.read = first.value;
     shown.newer = false;
-  } else await unchanged(host, shown);
+  } else if (!shown.turned) late = (await unchanged(host, shown)).reading;
+  shown.turned = false;
   return {
     tree: stack(heading("Diff"), ...body(shown.read, shown.part)),
     acceptable: !shown.newer && shown.read.tree !== "",
     unshown: shown.read.cut,
+    reading: late,
   };
 }
-return { unseen, unchanged, turn, review };
+return { unseen, reading, wait, unchanged, turn, review };
 })();
 
 const __m6 = (() => {
 const { changes } = __m1;
 const { actionable, clean, el, text } = __m3;
+const { reading } = __m5;
 const STATES                                                                               = {
   running: { word: "Agent is working", tone: "accent" },
   stopped: { word: "Ready to review", tone: "warning" },
@@ -1004,26 +1017,31 @@ function sets(agents                  , picked        )       {
   )));
 }
 
-const known = new Map                                                         ();
+const known = new Map                                                                                    ();
 
 function forget()       {
   known.clear();
 }
 
-async function changed(host      , agents                  , picked        )                   {
-  const listed          = [];
-  for (const agent of agents) {
+async function changed(host      , agents                  , picked        )                {
+  const read = new Map                    ();
+  let late = false;
+  const has = await Promise.all(agents.map(async (agent) => {
     const run = `${agent.state}:${agent.started_ms}`;
     const before = known.get(agent.id);
-    let has = before?.run === run && before.has;
-    if (agent.id !== picked && before?.run !== run) {
-      const read = await changes(host, agent.id, 0);
-      has = !read.ok || read.value.total > 0;
-      if (read.ok && agent.state !== "running") known.set(agent.id, { run, has });
+    if (agent.id === picked) return true;
+    if (before?.run === run && before.stopped) return before.has;
+    const files = await changes(host, agent.id, 0);
+    if (!files.ok) {
+      if (!reading(files.refusal)) return true;
+      late = true;
+      return before?.has ?? false;
     }
-    if (agent.id === picked || has) listed.push(agent);
-  }
-  return listed;
+    read.set(agent.id, files.value);
+    known.set(agent.id, { run, has: files.value.total > 0, stopped: agent.state !== "running" });
+    return files.value.total > 0;
+  }));
+  return { listed: agents.filter((_, at) => has[at]), read, reading: late };
 }
 return { chip, sets, forget, changed };
 })();
@@ -1032,18 +1050,14 @@ const __m7 = (() => {
 const { changes } = __m1;
 const { actionable, button, clean, el, heading, row, stack, text } = __m3;
 const { failed } = __m4;
-const { review } = __m5;
+const { reading, review, wait } = __m5;
 const { chip } = __m6;
 const STATUS                                        = {
   added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", copied: "Copied",
 };
 
-async function files(host      , id        , paging        )                                               {
-  if (paging.read === null) {
-    const first = await changes(host, id, paging.after);
-    if (!first.ok) return { tree: failed("the changed files", first.refusal), next: null };
-    paging.read = first.value;
-  }
+function files(paging        , refusal                )       {
+  if (paging.read === null) return refusal === null || reading(refusal) ? wait() : failed("the changed files", refusal);
   const { files: found, total, cut } = paging.read;
   const end = paging.after + found.length;
   const next = end < total && found.length > 0 ? end : null;
@@ -1055,20 +1069,34 @@ async function files(host      , id        , paging        )                    
     : [el(
       { kind: "table", columns: [{ label: "Change" }, { label: "File" }], rows: found.map((file) => ({
         cells: [STATUS[file.status] ?? clean(file.status), clean(file.path)],
+        action: file.part == null ? null : { id: `part:${file.part}` },
       })) },
     ), text(`${total} changed ${total === 1 ? "file" : "files"}`, "muted")];
-  return {
-    tree: stack(
-      heading("Changed files"),
-      ...list,
-      ...(cut ? [text("Part of these changes is not listed: there is more than CrazyAgent reads at once.", "muted")] : []),
-      ...(pager.length > 0 ? [row(...pager)] : []),
-    ),
-    next,
-  };
+  return stack(
+    heading("Changed files"),
+    ...list,
+    ...(cut ? [text("Part of these changes is not listed: there is more than CrazyAgent reads at once.", "muted")] : []),
+    ...(pager.length > 0 ? [row(...pager)] : []),
+  );
 }
 
-function choices(agent       , shown       , acceptable         , unshown         )         {
+async function look(
+  host      , id        , paging        , shown       ,
+)                                                                        {
+  let refusal                 = null;
+  const list = async ()                => {
+    const read = await changes(host, id, paging.after);
+    if (read.ok) paging.read = read.value;
+    else refusal = read.refusal;
+  };
+  const first = shown.read === null;
+  const [diff] = await Promise.all([review(host, shown), paging.read === null ? list() : null]);
+  const unnamed = paging.read !== null && paging.read.total > 0 && paging.read.files.every((file) => file.part == null);
+  if (first && shown.read !== null && !diff.unshown && unnamed) await list();
+  return { diff, refusal };
+}
+
+function choices(agent       , shown       , { acceptable, unshown, reading: late }         )         {
   const id = agent.id;
   const newer         = shown.newer
     ? [el({ kind: "status_chip", text: "Newer changes are waiting", tone: "warning" }), button("Show new changes", "show")]
@@ -1076,7 +1104,7 @@ function choices(agent       , shown       , acceptable         , unshown       
   if (!actionable(id)) return newer;
   if (agent.state === "accepted") return [...newer, button("Undo accept", `undo:${id}`)];
   if (agent.state === "discarded") return [...newer, button("Restore", `restore:${id}`)];
-  const update = agent.state === "running" ? [] : [button("Update from your branch", `update:${id}`)];
+  const update = agent.state === "running" || (late && shown.read === null) ? [] : [button("Update from your branch", `update:${id}`)];
   const take = acceptable ? [button(unshown ? "Accept without the full diff" : "Accept", `accept:${id}`)] : [];
   const drop = shown.newer || shown.read === null ? [] : [button("Discard", `discard:${id}`)];
   return [...newer, ...take, ...update, ...drop];
@@ -1084,19 +1112,21 @@ function choices(agent       , shown       , acceptable         , unshown       
 
 async function detail(
   host      , agent       , paging        , shown       , commit                 ,
-)                {
-  const diff = await review(host, shown);
-  const table = diff.unshown ? [] : [(await files(host, agent.id, paging)).tree];
-  return el(
+)                                            {
+  const { diff, refusal } = await look(host, agent.id, paging, shown);
+  const late = diff.reading || (refusal !== null && reading(refusal));
+  const table = diff.unshown ? [] : [files(paging, refusal)];
+  const tree = el(
     { kind: "card", action: null },
     heading(`Changes from ${clean(agent.task)}`),
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
-    row(...choices(agent, shown, diff.acceptable, diff.unshown)),
+    row(...choices(agent, shown, diff)),
     ...commit,
     ...table,
-    diff.tree,
+    ...(paging.read === null && diff.reading ? [] : [diff.tree]),
   );
+  return { tree, reading: late };
 }
 return { detail };
 })();
@@ -1215,7 +1245,7 @@ const { button, el, heading, reply, row, stack, text } = __m3;
 const { failed, words } = __m4;
 const { detail } = __m7;
 const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m8;
-const { turn, unchanged, unseen } = __m5;
+const { turn, unchanged, unseen, wait } = __m5;
 const { changed, forget, sets } = __m6;
 
 const KINDS = ["agent_desk.AgentsChanged"];
@@ -1257,8 +1287,11 @@ async function changesPage(host      , project        )                         
   const all = await list(host, project, page.older);
   if (!all.ok && page.agent === null) return { tree: failed("changes", all.refusal), waiting: false };
   const agents = all.ok ? all.value.items : [];
-  const listed = await changed(host, agents, page.shown.id);
-  if (page.shown.id === "" && listed[0] !== undefined) pick(listed[0].id);
+  const { listed, read, reading } = await changed(host, agents, page.shown.id);
+  if (page.shown.id === "" && listed[0] !== undefined) {
+    pick(listed[0].id);
+    page.paging.read = read.get(listed[0].id) ?? null;
+  }
   page.agent = agents.find((agent) => agent.id === page.shown.id) ?? page.agent;
   const shown = page.agent;
   const older = [
@@ -1272,23 +1305,27 @@ async function changesPage(host      , project        )                         
     ...(listed.length === 0 ? [] : [sets(listed, page.shown.id)]),
     ...(older.length > 0 ? [row(...older)] : []),
   ];
-  const body = shown === null
-    ? [
-      ...aside,
-      el({ kind: "empty", text: "No changes yet" }),
-      text("When an agent edits files, its changes wait here for you to review and accept.", "muted"),
-    ]
+  const card = shown === null
+    ? null
+    : await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []);
+  const nothing = reading ? [wait()] : [
+    el({ kind: "empty", text: "No changes yet" }),
+    text("When an agent edits files, its changes wait here for you to review and accept.", "muted"),
+  ];
+  const body = card === null
+    ? [...aside, ...nothing]
     : [el(
       { kind: "split", direction: "row", ratio: 28, fill: true },
       stack(...aside),
-      await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []),
+      card.tree,
     )];
   const accepting = shown !== null && page.draft.open && page.draft.id === shown.id
     && shown.state !== "accepted" && shown.state !== "discarded";
   if (accepting) body.push(dialog(page.draft, page.shown.newer));
-  const waiting = shown === null
+  const works = shown === null
     ? agents.some((agent) => agent.state === "running")
     : shown.state === "running" && !page.shown.newer;
+  const waiting = works || reading || card?.reading === true;
   return { tree: stack(heading("Changes"), ...body), waiting };
 }
 
@@ -1324,7 +1361,7 @@ async function discardChanges(host      , id        )                {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
   if (tree === "") {
     page.problem = "Read the changes, then discard them.";
-  } else if (!await unchanged(host, page.shown) && page.shown.newer) {
+  } else if (!(await unchanged(host, page.shown)).same && page.shown.newer) {
     movedSince(id);
   } else {
     const discarded = await discard(host, id, tree);

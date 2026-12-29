@@ -19,7 +19,7 @@ use crate::sdk_exec::ExecCaps;
 pub(crate) const READING: &str = "agents_changes_reading";
 
 /// How long an asker waits for a read before it is told that the read goes on.
-pub(super) const ANSWER_WITHIN: Duration = Duration::from_secs(2);
+pub(super) const ANSWER_WITHIN: Duration = Duration::from_secs(1);
 
 /// The longest one git run of a read is waited for.
 const RUN_WAIT_MAX: Duration = Duration::from_secs(10 * 60);
