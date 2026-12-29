@@ -907,10 +907,10 @@ fn blank_lines_at_the_end_are_left_out() {
 fn three_or_more_of_one_rule_mark_draw_a_muted_rule() {
     let rule = vec![("\u{2500}".repeat(9), Role::Muted)];
     for text in ["---", "***", "___", "- - -", "  _ _ _ _"] {
-        assert_eq!(render(text, 9), [rule.clone()], "{text}");
+        assert_eq!(render(text, 9), std::slice::from_ref(&rule), "{text}");
     }
     for text in ["--", "**", "-*-", "___x"] {
-        assert_ne!(render(text, 9), [rule.clone()], "{text}");
+        assert_ne!(render(text, 9), std::slice::from_ref(&rule), "{text}");
     }
 }
 
@@ -951,9 +951,34 @@ fn every_kind_of_escape_string_is_removed_whole() {
 #[test]
 fn no_mix_of_escapes_controls_and_marks_reaches_the_screen() {
     let parts = [
-        "\u{1b}", "[", "]", "P", "_", "^", "\\", "\u{7}", "m", " ", "\n", "\t", "\r", "\u{0}",
-        "\u{7f}", "\u{9b}", "\u{9d}", "\u{202e}", "\u{2066}", "\u{200b}", "\u{e0041}", "#", "-",
-        "`", "(", ")", "<", "https://a.b",
+        "\u{1b}",
+        "[",
+        "]",
+        "P",
+        "_",
+        "^",
+        "\\",
+        "\u{7}",
+        "m",
+        " ",
+        "\n",
+        "\t",
+        "\r",
+        "\u{0}",
+        "\u{7f}",
+        "\u{9b}",
+        "\u{9d}",
+        "\u{202e}",
+        "\u{2066}",
+        "\u{200b}",
+        "\u{e0041}",
+        "#",
+        "-",
+        "`",
+        "(",
+        ")",
+        "<",
+        "https://a.b",
     ];
     let mut seed = 0x2545_f491_4f6c_dd1d_u64;
     let mut next = |bound: usize| {

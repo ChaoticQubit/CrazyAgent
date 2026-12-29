@@ -65,7 +65,12 @@ fn control_chords_give_what_a_legacy_terminal_would() {
 
 #[test]
 fn releases_other_modifiers_and_unused_keys_give_nothing() {
-    for modifiers in [Mods::ALT, Mods::SUPER, Mods::META, Mods::ALT | Mods::CONTROL] {
+    for modifiers in [
+        Mods::ALT,
+        Mods::SUPER,
+        Mods::META,
+        Mods::ALT | Mods::CONTROL,
+    ] {
         assert_eq!(pressed(Code::Char('x'), modifiers), None, "{modifiers:?}");
     }
     assert_eq!(pressed(Code::Char('x'), Mods::HYPER), Some(Key::Char('x')));

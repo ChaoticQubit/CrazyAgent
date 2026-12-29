@@ -91,7 +91,10 @@ fn after_refused_add(code: &str) -> String {
 #[test]
 fn an_owner_who_closes_the_key_prompt_is_told_nothing_changed_and_no_code() {
     let shown = after_refused_add("owner_declined");
-    assert!(shown.contains("Not confirmed, so nothing changed."), "{shown}");
+    assert!(
+        shown.contains("Not confirmed, so nothing changed."),
+        "{shown}"
+    );
     assert!(!shown.contains("owner_declined"), "{shown}");
     assert!(!shown.contains("didn't work"), "{shown}");
 }

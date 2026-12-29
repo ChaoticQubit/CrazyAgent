@@ -234,7 +234,10 @@ fn a_modal_declared_four_wide_draws_nothing_in_a_wide_area() {
 
 #[test]
 fn a_title_the_terminal_joins_wider_than_its_letters_still_fits_the_box() {
-    for title in ["\u{2602}\u{fe0f}\u{2602}\u{fe0f}\u{2602}\u{fe0f}", "a\u{2602}\u{fe0f}b"] {
+    for title in [
+        "\u{2602}\u{fe0f}\u{2602}\u{fe0f}\u{2602}\u{fe0f}",
+        "a\u{2602}\u{fe0f}b",
+    ] {
         for width in 8..=12 {
             let area = Rect::new(0, 0, width, 6);
             let mut buffer = Buffer::empty(area);
@@ -265,7 +268,9 @@ fn small(top: Option<u16>) -> Modal {
 /// A screen with every cell already marked, so what a modal leaves or replaces shows.
 fn marked(area: Rect) -> Buffer {
     let mut buffer = Buffer::empty(area);
-    let loud = Style::new().fg(Color::Green).add_modifier(Modifier::UNDERLINED);
+    let loud = Style::new()
+        .fg(Color::Green)
+        .add_modifier(Modifier::UNDERLINED);
     for y in area.y..area.bottom() {
         for x in area.x..area.right() {
             buffer[(x, y)].set_symbol("x").set_style(loud);
@@ -279,10 +284,21 @@ fn the_screen_behind_is_dimmed_but_for_two_rows_at_each_end() {
     let area = Rect::new(0, 0, 20, 9);
     let mut buffer = marked(area);
     small(None).draw(&mut buffer, area, &painted(), &UNICODE);
-    for (y, dimmed) in [(0, false), (1, false), (2, true), (6, true), (7, false), (8, false)] {
+    for (y, dimmed) in [
+        (0, false),
+        (1, false),
+        (2, true),
+        (6, true),
+        (7, false),
+        (8, false),
+    ] {
         let cell = &buffer[(0, y)];
         assert_eq!(cell.symbol(), "x");
-        let wanted = if dimmed { painted().backdrop.fg } else { Some(Color::Green) };
+        let wanted = if dimmed {
+            painted().backdrop.fg
+        } else {
+            Some(Color::Green)
+        };
         assert_eq!(Some(cell.fg), wanted, "row {y}");
         assert_eq!(cell.modifier.is_empty(), dimmed, "row {y}");
     }

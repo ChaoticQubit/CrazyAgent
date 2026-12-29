@@ -89,8 +89,12 @@ fn the_painted_themes_carry_the_signal_workshop_colors() {
         0x1B1A17, 0xF2EEE6, 0x1B1A17, 0x1B1A17, 0x6E6A60, 0xB9381C, 0xE5482D, 0x2D784C, 0x8F620D,
         0xB0244E, 0x1B7390, 0xFFFFFF, 0xC23A1E, 0xB9B3A7,
     ]);
-    let dark_numbers = indexed([254, 233, 254, 254, 246, 209, 209, 72, 178, 204, 74, 233, 209, 239]);
-    let light_numbers = indexed([234, 255, 234, 234, 242, 124, 160, 22, 94, 125, 24, 231, 124, 249]);
+    let dark_numbers = indexed([
+        254, 233, 254, 254, 246, 209, 209, 72, 178, 204, 74, 233, 209, 239,
+    ]);
+    let light_numbers = indexed([
+        234, 255, 234, 234, 242, 124, 160, 22, 94, 125, 24, 231, 124, 249,
+    ]);
     for (depth, when_dark, when_light) in [
         (Depth::TrueColor, dark, light),
         (Depth::Ansi256, dark_numbers, light_numbers),
@@ -114,7 +118,13 @@ fn painted_themes_weigh_headings_errors_and_the_selection() {
     let dark = Theme::new(Depth::TrueColor, Colors::Dark, Appearance::Dark);
     let weighted = |style: Style| style.add_modifier.contains(Modifier::BOLD);
     assert!(weighted(dark.heading) && weighted(dark.error) && weighted(dark.selection));
-    for style in [dark.text, dark.muted, dark.accent, dark.selection_dim, dark.backdrop] {
+    for style in [
+        dark.text,
+        dark.muted,
+        dark.accent,
+        dark.selection_dim,
+        dark.backdrop,
+    ] {
         assert_eq!(style.add_modifier, Modifier::empty());
     }
     assert_eq!(dark.selection_dim.fg, Some(Color::Rgb(0xEC, 0xE7, 0xDD)));
@@ -124,11 +134,17 @@ fn painted_themes_weigh_headings_errors_and_the_selection() {
 #[test]
 fn sixteen_colors_leave_the_page_to_the_terminal() {
     let theme = Theme::new(Depth::Ansi16, Colors::Light, Appearance::Dark);
-    for (colors, system) in [(Colors::Dark, Appearance::Light), (Colors::Terminal, Appearance::Dark)] {
+    for (colors, system) in [
+        (Colors::Dark, Appearance::Light),
+        (Colors::Terminal, Appearance::Dark),
+    ] {
         assert_eq!(Theme::new(Depth::Ansi16, colors, system), theme);
     }
     for depth in [Depth::TrueColor, Depth::Ansi256] {
-        assert_eq!(Theme::new(depth, Colors::Terminal, Appearance::Light), theme);
+        assert_eq!(
+            Theme::new(depth, Colors::Terminal, Appearance::Light),
+            theme
+        );
     }
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let ink = |color| Style::new().fg(color);
@@ -171,7 +187,10 @@ fn no_color_tells_roles_apart_by_weight_alone() {
         backdrop: dim,
     };
     for colors in CHOICES {
-        assert_eq!(Theme::new(Depth::NoColor, colors, Appearance::Light), wanted);
+        assert_eq!(
+            Theme::new(Depth::NoColor, colors, Appearance::Light),
+            wanted
+        );
     }
 }
 
