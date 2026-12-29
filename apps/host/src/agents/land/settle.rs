@@ -7,7 +7,7 @@ use super::super::activity::{self, Told};
 use super::super::git::{Git, OwnerIndex};
 use super::super::records::{Record, State};
 use super::super::{AgentCaps, Held, SEQ, failed, now_ms};
-use super::list::{List, Noted};
+use super::list::{List, Noted, Stage};
 use super::steps::at;
 use super::swap::{Swap, UNWRITTEN, place};
 use super::{change_id, in_the_way};
@@ -42,6 +42,7 @@ impl List {
             old: old.map(str::to_owned),
             new: None,
             back: false,
+            stage: Stage::Open,
             lock: None,
             record: None,
             entries: Vec::new(),
@@ -168,7 +169,9 @@ impl AgentCaps {
             git.run(&Verb::Refresh {
                 lease: lease.clone(),
             })?;
+            at("looked");
             in_the_way::clear(git, git.root, to.old, to.new, Tracked::OwnersIndex)?;
+            at("cleared");
             let listed = git.changed(to.old, to.new, false)?;
             let changes = landing::diff::raw(&listed)?;
             let swap = Swap::open(&noted.list)?;
@@ -207,8 +210,10 @@ impl AgentCaps {
     }
 
     /// Does what is left of a change whose branch has moved: the index, the agent's refs and
-    /// record, and the older files, of which one written to meanwhile is kept. A record that
-    /// cannot be written now is held in memory and its list stays for the next time.
+    /// record, and the older files, of which one written to meanwhile is kept. From its first
+    /// step the list says that the branch has moved, so nothing is taken back any more. A
+    /// record that cannot be written now is held in memory and its list stays for the next
+    /// time.
     fn finished_change(
         &self,
         held: &mut Held,
@@ -216,6 +221,10 @@ impl AgentCaps {
         mut noted: Noted,
     ) -> Result<(), &'static str> {
         noted.keep = true;
+        if noted.list.stage == Stage::Open {
+            noted.list.stage = Stage::Moved;
+            let _ = noted.write();
+        }
         let list = &noted.list;
         let swap = Swap::open(list).map_err(|_| UNSETTLED)?;
         swap.install();
@@ -223,6 +232,7 @@ impl AgentCaps {
         at("installed");
         let mut saved = true;
         if let Some(record) = &list.record
+            && list.stage != Stage::Saved
             && held.records.get(&record.id).is_some()
         {
             if let (State::Discarded, Some(kept)) = (record.state, &record.kept) {
@@ -236,7 +246,7 @@ impl AgentCaps {
         at("saved");
         let left = swap.done();
         if let Some(record) = &list.record
-            && (left.kept || !left.whole)
+            && (left.kept || !left.whole())
         {
             let place = place(list, &left);
             activity::tell(
@@ -246,8 +256,14 @@ impl AgentCaps {
                 now_ms(),
             );
         }
-        swap.sweep(!left.whole);
-        noted.keep = !saved || !left.whole;
+        swap.sweep(!left.whole());
+        noted.keep = false;
+        if !saved || !left.whole() || swap.lock_ours() {
+            if saved {
+                noted.list.stage = Stage::Saved;
+            }
+            noted.keep_only(&left.unsettled);
+        }
         at("swept");
         Ok(())
     }
@@ -280,7 +296,7 @@ impl AgentCaps {
         swap.unlock();
         at("unlocked");
         let place = place(list, &left);
-        let (word, why) = match (left.whole, left.kept) {
+        let (word, why) = match (left.whole(), left.kept) {
             (false, _) => (Some(Told::Left(&place)), LEFT_CHANGED),
             (true, true) => (Some(Told::Kept(&place)), SET_ASIDE),
             (true, false) => (None, why),
@@ -288,17 +304,16 @@ impl AgentCaps {
         if let (Some(word), Some(record)) = (word, &list.record) {
             activity::tell(self.layout.state_root(), record, word, now_ms());
         }
-        swap.sweep(!left.whole);
-        noted.keep = !left.whole;
-        if noted.keep {
-            noted.list.lock = None;
-            let _ = noted.write();
+        swap.sweep(!left.whole());
+        noted.keep = false;
+        if !left.whole() || swap.lock_ours() {
+            noted.keep_only(&left.unsettled);
         }
         why
     }
 
     /// Finishes or undoes every change a stopped host left, or one that could not be settled
-    /// when it was made: done when its branch has moved, undone when it has not. One that
+    /// when it was made: done once its branch has moved, undone when it has not. One that
     /// cannot be settled now stays for the next time. Inputs: what is held, and the project
     /// folder, none for every project. Output: the refusal when one stays.
     pub(in super::super) fn settled(
@@ -323,7 +338,7 @@ impl AgentCaps {
         let root = noted.list.root.clone();
         let git = self.git(&root);
         let record = noted.list.record.clone();
-        let done = moved(&git, &noted.list)?;
+        let done = noted.list.stage != Stage::Open || moved(&git, &noted.list)?;
         let why = if done {
             self.finished_change(held, &git, noted)?;
             None

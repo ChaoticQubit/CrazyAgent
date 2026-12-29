@@ -494,6 +494,10 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
 mod in_the_way_tests;
 
 #[cfg(test)]
+#[path = "land/list_tests.rs"]
+mod list_tests;
+
+#[cfg(test)]
 #[path = "land/putback_tests.rs"]
 mod putback_tests;
 

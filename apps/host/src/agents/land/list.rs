@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -9,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::super::records::Record;
-use super::below::Mark;
+use super::below::{Mark, folders_of};
 
 const FOLDER: &str = "landings";
 const UNWRITTEN: &str = "agents_record_write_failed";
@@ -83,6 +84,18 @@ pub(crate) struct Folder {
     pub(crate) had: Option<(Bytes, u32)>,
 }
 
+/// How far a change is. Once its branch has moved it is only ever finished, whatever the
+/// branch does afterwards.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Stage {
+    /// Its branch has not been seen to have moved.
+    #[default]
+    Open,
+    Moved,
+    /// Its branch has moved and the agent's record is saved.
+    Saved,
+}
+
 /// One change of a project's branch, index and files, as the disk keeps it until all of it
 /// is done or undone.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,10 +110,13 @@ pub(crate) struct List {
     pub(crate) new: Option<String>,
     /// Whether the change takes back a commit rather than adds one.
     pub(crate) back: bool,
+    #[serde(default)]
+    pub(crate) stage: Stage,
     /// The project's index lock while the change holds it.
     pub(crate) lock: Option<Same>,
     /// The agent's record once the change is done, none for the owner's own commit.
     pub(crate) record: Option<Record>,
+    /// The paths that may still have to be put back or cleaned up.
     pub(crate) entries: Vec<Entry>,
     pub(crate) folders: Vec<Folder>,
 }
@@ -152,6 +168,25 @@ impl Noted {
             eprintln!("{UNWRITTEN} {}", error.kind());
             UNWRITTEN
         })
+    }
+
+    /// Leaves only the paths a pass could not settle in the list and keeps it on the disk.
+    /// Input: those paths.
+    pub(crate) fn keep_only(&mut self, unsettled: &BTreeSet<Vec<u8>>) {
+        self.keep = true;
+        let list = &mut self.list;
+        list.entries
+            .retain(|entry| unsettled.contains(&entry.path.0));
+        let needed: BTreeSet<&[u8]> = list
+            .entries
+            .iter()
+            .flat_map(|entry| folders_of(&entry.path.0))
+            .collect();
+        list.folders.retain(|folder| {
+            let path = &folder.path.0;
+            unsettled.contains(path) || needed.contains(path.as_slice())
+        });
+        let _ = self.write();
     }
 
     /// Every list on disk, each kept until it is settled. Input: the host's state folder.
