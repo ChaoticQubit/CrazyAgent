@@ -622,3 +622,19 @@ fn a_read_between_a_lost_answer_and_the_next_try_still_knows_the_ruleset() {
     assert_eq!(fake.one("pull_request").0, Some(true));
     assert_eq!(fake.settings.rulesets.len(), 5);
 }
+
+#[test]
+fn going_on_keeps_a_rule_the_owner_changed_while_the_publish_was_stopped() {
+    let mut fake = Fake::new().started();
+    fake.fault(Method::Put, "vulnerability-alerts", Fault::Lost);
+    let stopped = (Step::Pushed, Some("github_unreachable".into()));
+    assert_eq!(fake.approved(), stopped);
+    fake.change("wiki_off", false);
+    assert_eq!(fake.one("wiki_off").0, Some(false));
+    assert!(fake.settings.fields["has_wiki"]);
+    assert_eq!(fake.continued(), (Step::Done, None));
+    assert_eq!(fake.one("wiki_off").0, Some(false));
+    assert!(fake.settings.fields["has_wiki"]);
+    assert_eq!(fake.one("dependabot_alerts").0, Some(true));
+    assert_eq!(fake.one("pull_request").0, Some(true));
+}
