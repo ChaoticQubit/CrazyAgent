@@ -41,7 +41,7 @@ const FLOODED: &str = "it sent more than a check reads";
 const UNREADABLE: &str = "its answer was not a list of tools";
 const REFUSED: &str = "it refused the request";
 const GONE: &str = "its program is gone";
-const HIDDEN: &str = "agents can't read its program's folder";
+const HIDDEN: &str = "the check's sandbox can't read its program's folder";
 const UNSTARTED: &str = "its program can't be started";
 const UNCONFINED: &str = "the sandbox for the check could not be set up";
 

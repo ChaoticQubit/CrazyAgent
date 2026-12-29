@@ -246,7 +246,7 @@ test("an approved command server can be checked, and the card shows what was fou
   const found = [
     [null, []],
     [{ running: true, problem: null, tools: [] }, ["Checking: starting the server."]],
-    [{ running: false, problem: "it did not answer in time", tools: [] }, ["Couldn't start: it did not answer in time."]],
+    [{ running: false, problem: "it did not answer in time", tools: [] }, ["Check failed: it did not answer in time."]],
     [{ running: false, problem: null, tools: ["search", "fetch"] }, ["Tools (2): search, fetch"]],
   ];
   for (const [check, words] of found) {

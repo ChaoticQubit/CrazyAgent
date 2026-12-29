@@ -59,7 +59,7 @@ function checked(server: Server, switched: boolean): readonly Tree[] {
   const check = server.check;
   if (check === null) return [];
   if (check.running) return [text("Checking: starting the server.", "muted")];
-  if (check.problem !== null) return [el({ kind: "notice", text: `Couldn't start: ${whole(check.problem)}.`, tone: "danger" })];
+  if (check.problem !== null) return [el({ kind: "notice", text: `Check failed: ${whole(check.problem)}.`, tone: "danger" })];
   const more = check.cut
     ? [el({ kind: "notice", text: `It has more tools than the first ${check.tools.length}, which are the ones listed here. The others can't be switched off.`, tone: "accent" })] : [];
   if (switched) return more;
