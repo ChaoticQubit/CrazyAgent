@@ -5,8 +5,8 @@ use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agent_desk;
 use sdk::generated::agents::{
     self, Accepted, Activity, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
-    ChangeList, CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing,
-    LandingMode, LeftoverList,
+    ChangeList, CleanupMode, CleanupSettings, Diff, DiffFile, DiffLarge, DiffLink, DiffStatus,
+    GivenText, Landing, LandingMode, LeftoverList,
 };
 use sdk::{Refusal, Tier};
 use sdk_host::Bound;
@@ -146,6 +146,7 @@ impl agents::Provide for Seen {
                 similarity: Some(100),
                 binary: false,
                 hunks: u32::MAX,
+                leads_to: Some("t".repeat(4096)),
             }],
             total: u32::MAX,
             cut: false,
@@ -153,6 +154,18 @@ impl agents::Provide for Seen {
             pages: u32::MAX,
             continued: true,
             lines: vec![b'x'; landing::diff::PAGE_BUDGET + 4 * landing::diff::PAGE_LINES_MAX * 2],
+            large: Some(DiffLarge {
+                branch: "b".repeat(255),
+                links: u32::MAX,
+                first_links: vec![DiffLink {
+                    path: "p".repeat(4096),
+                    leads_to: None,
+                }],
+                programs: u32::MAX,
+                first_programs: vec!["p".repeat(4096)],
+                submodules: u32::MAX,
+                first_submodules: vec!["p".repeat(4096)],
+            }),
         })
     }
     fn accept(
@@ -162,16 +175,16 @@ impl agents::Provide for Seen {
         tree: String,
         message: String,
     ) -> Result<Accepted, Refusal> {
-        self.commit(format!("accept {id} {} {message}", tree.len()))
+        self.commit(format!("accept {id} {tree} {message}"))
     }
     fn accept_unshown(
         &self,
         _: &'static str,
         id: String,
-        _: String,
+        tree: String,
         message: String,
     ) -> Result<agents::Accepted, Refusal> {
-        self.note(format!("accept_unshown {id} {message}"));
+        self.note(format!("accept_unshown {id} {tree} {message}"));
         Ok(agents::Accepted { commit: "c".into() })
     }
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
@@ -366,7 +379,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             "restart ag-1",
             "changes ag-1 2",
             "diff ag-1 3",
-            "accept ag-1 40 wip",
+            "accept ag-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa wip",
             "restore ag-1",
             "undo ag-1",
             "update ag-1",
@@ -415,7 +428,10 @@ fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
     let rows = [
         ("agent_desk.discard", "discard ag-1 aaaa"),
         ("agent_desk.remove", "remove ag-1"),
-        ("agent_desk.accept_unshown", "accept_unshown ag-1 wip"),
+        (
+            "agent_desk.accept_unshown",
+            "accept_unshown ag-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa wip",
+        ),
         ("agent_desk.remove_leftover", "remove_leftover p1 ag-2"),
         ("agent_desk.create_repository", "create_repository p1 1 0 d"),
         ("agent_desk.commit_owner_files", "commit_owner_files p1 wip"),

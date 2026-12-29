@@ -321,6 +321,7 @@ function encodeDiff(value      )       {
     pages: value.pages,
     continued: value.continued,
     lines: encodeBytes(value.lines),
+    large: value.large,
   };
 }
 
@@ -337,6 +338,7 @@ function decodeDiff(value      )       {
     pages: record.pages          ,
     continued: record.continued           ,
     lines: decodeBytes(record.lines),
+    large: record.large                    ,
   };
 }
 
@@ -2879,6 +2881,7 @@ const ICONS                                      = {
   started: "zap", resumed: "refresh-cw", finished: "circle-check", failed: "circle-x", stopped: "circle-stop",
   accepted: "check", undone: "refresh-cw", discarded: "x", restored: "inbox",
   run_started: "search", run_saved: "file-text", run_failed: "circle-x",
+  landing_finished: "check", landing_undone: "refresh-cw", files_kept: "inbox", files_left: "circle-x",
 };
 
 let project                = null;
@@ -2886,6 +2889,7 @@ let timeline = false;
 let skip = 0;
 let goals           = [];
 let whole = new Set        ();
+let newest                      ;
 
 const nameOf = (item          )         => clean(item.goal) || UNNAMED;
 
@@ -2901,7 +2905,7 @@ function grouped(items                     )         {
 
 function line(item          , id        , now        , goal               )       {
   const when = ago(Number(item.at_ms), now);
-  const leads = item.kind === "accepted" && actionable(id)
+  const leads = item === newest && actionable(id)
     ? [button("Open Changes", `go:project:changes:${id}`)]
     : [];
   return listRow(ICONS[item.kind] ?? "clock", row(
@@ -2925,6 +2929,7 @@ function folded(group      , at        , id        , now        , part         )
 
 function rows(read              , id        , now        )         {
   if (read.items.length === 0) return [text("Nothing has happened here yet.", "muted")];
+  newest = read.items.find((item) => item.kind === "accepted");
   if (timeline) return [list(...read.items.map((item) => line(item, id, now, nameOf(item))))];
   const found = grouped(read.items);
   goals = found.map((each) => each.goal);
@@ -3861,8 +3866,18 @@ const WORDS                                      = {
   agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
   agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
-  agents_project_left_changed: "Nothing was accepted, but some files in your project could not be put back. Their old copies are in a crazyagent-before folder inside your project's .git folder.",
+  agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
+  agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
+  agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",
+  agents_landing_write_failed: "The files couldn't be written, so your project is as it was. Check that the disk has room and that the project's folders can be changed, then try again.",
+  agents_landing_unsettled: "An earlier change to this project is neither finished nor undone yet. Check that the project's folders can be changed, then try again.",
+  agents_project_folder_unsafe: "The project's folder or its .git folder is missing or was replaced by a link, so nothing was changed.",
+  agents_index_locked: "Another git command is using this project. Wait until it ends, then try again.",
+  agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
+  agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
+  diff_too_large: "This change names more files than can be read, so it can't be shown or accepted.",
   agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
+  agents_branch_held: "Git couldn't move your branch, so your project is as it was. Another git command may be using it, or the disk may be full. Try again in a moment.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",

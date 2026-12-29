@@ -1133,6 +1133,7 @@ function encodeDiff(value      )       {
     pages: value.pages,
     continued: value.continued,
     lines: encodeBytes(value.lines),
+    large: value.large,
   };
 }
 
@@ -1149,6 +1150,7 @@ function decodeDiff(value      )       {
     pages: record.pages          ,
     continued: record.continued           ,
     lines: decodeBytes(record.lines),
+    large: record.large                    ,
   };
 }
 

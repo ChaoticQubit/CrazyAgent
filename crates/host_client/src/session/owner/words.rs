@@ -11,8 +11,7 @@ const NAMING: Duration = Duration::from_secs(2);
 
 /// The input fields with no row: a revision or digest the host checks and writes nowhere, and
 /// the warning the sheet shows as its own words.
-const ROWLESS: [(&str, &str); 9] = [
-    ("agent_desk.accept_unshown", "tree"),
+const ROWLESS: [(&str, &str); 8] = [
     ("agent_desk.create_repository", "digest"),
     ("mcp.approve", "version"),
     ("project_policy.save", "version"),
@@ -22,6 +21,12 @@ const ROWLESS: [(&str, &str); 9] = [
     ("questions.dismiss", "version"),
     ("sandbox.save_settings", "version"),
 ];
+
+/// What the row that counts a change's files is called.
+pub(super) const FILES: &str = "Changed files";
+
+/// How long the read of what a large change holds may take.
+const READING: Duration = Duration::from_secs(20);
 
 /// A workflow start input that carries nothing, as it is on the wire.
 const NO_START_INPUT: &str = "AAAAAA==";
@@ -58,8 +63,8 @@ macro_rules! actions {
 /// One row for every capability the shell can raise a sheet for.
 pub(super) const ACTIONS: &[Action] = actions![
     "agent_desk.accept_unshown" "Accept changes that are too large to show in full"
-        "You have seen only the names of the changed files. Everything the agent changed lands on your branch."
-        ["id" "Agent", "message" "Commit message"];
+        "This change is too large to show in full. All of it lands on your branch."
+        ["id" "Agent", "tree" "Changed files", "message" "Commit message"];
     "agent_desk.discard" "Discard an agent's changes"
         "The agent is stopped and its copy removed. Its changes are set aside, so you can restore them."
         ["id" "Agent"];
@@ -419,6 +424,23 @@ impl Session {
         Some(vec![("Project", name), ("Workflow", workflow)])
     }
 
+    /// The rows for a change too large to show: the branch it goes to, how many files it
+    /// changes and its links, programs and submodules. Inputs: the agent's id and the tree
+    /// the owner accepts. Output: the rows, or one that says why there are none.
+    async fn large_rows(&self, id: &Value, tree: &Value) -> Vec<(&'static str, String)> {
+        let until = Instant::now() + READING;
+        let input = json!({ "id": id, "after": 0 });
+        let read = self.held(until, "changes-ui", "agent_desk.diff", input);
+        let Some(read) = read.await else {
+            return vec![(FILES, "They could not be read".to_owned())];
+        };
+        if read["tree"] != *tree {
+            let moved = "They are no longer the ones you read. Nothing will be accepted";
+            return vec![(FILES, moved.to_owned())];
+        }
+        parts::large(&read).unwrap_or_else(|| vec![(FILES, "They could not be read".to_owned())])
+    }
+
     /// The rows for a free reset: the account by the name the host holds and how many
     /// resets it holds. Inputs: when naming ends and the account.
     async fn reset_rows(&self, until: Instant, account: &Value) -> Vec<(&'static str, String)> {
@@ -490,6 +512,7 @@ impl Session {
                     answered_by_text = held.is_some();
                     held
                 }
+                "tree" if agent => Some(self.large_rows(&input["id"], value).await),
                 "run" => self.run_rows(until, &projects, value).await,
                 "account" if action.capability == "model.spend_reset" => {
                     Some(self.reset_rows(until, value).await)

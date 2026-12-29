@@ -842,15 +842,40 @@ fn the_whole_reads_write_to_a_named_file_and_take_no_option_as_a_value() {
     };
     ends(
         &patch,
-        &["--no-color", &file, "--end-of-options", OID, OID, "--"],
+        &[
+            "--no-color",
+            "--ignore-submodules=none",
+            &file,
+            "--end-of-options",
+            OID,
+            OID,
+            "--",
+        ],
     );
     ends(
         &changed(true),
-        &["--no-abbrev", "-M", &file, "--end-of-options", OID, OID],
+        &[
+            "--no-abbrev",
+            "--ignore-submodules=none",
+            "-M",
+            &file,
+            "--end-of-options",
+            OID,
+            OID,
+        ],
     );
     ends(
         &changed(false),
         &["--no-renames", &file, "--end-of-options", OID, OID],
+    );
+    let may = Verb::MaySwitch {
+        lease: lease(),
+        from: OID.to_owned(),
+        to: OID.to_owned(),
+    };
+    ends(
+        &may,
+        &["read-tree", "-n", "-u", "-m", "--end-of-options", OID, OID],
     );
     let tree = format!("{OID}^{{tree}}");
     ends(
@@ -871,6 +896,12 @@ fn the_whole_reads_write_to_a_named_file_and_take_no_option_as_a_value() {
             to: OID.to_owned(),
             renames: true,
             file: out.clone(),
+        };
+        assert_eq!(words(&prefix(), &shaped), Err(OPTION_SHAPED));
+        let shaped = Verb::MaySwitch {
+            lease: lease(),
+            from: OID.to_owned(),
+            to: value.to_owned(),
         };
         assert_eq!(words(&prefix(), &shaped), Err(OPTION_SHAPED));
     }

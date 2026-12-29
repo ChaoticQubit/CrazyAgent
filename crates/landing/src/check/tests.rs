@@ -207,6 +207,7 @@ fn every_check_verb_builds_its_exact_words() {
             "--raw",
             "--no-abbrev",
             "--no-renames",
+            "--ignore-submodules=none",
             "--diff-filter=d",
             "--end-of-options",
             OID,

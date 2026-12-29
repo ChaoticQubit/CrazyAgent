@@ -374,7 +374,8 @@ const huge = (over = {}) => part({
   cut: true, pages: 2, total: 65, lines: "",
   files: [
     changed({ status: "added", old_path: null, new_path: "bin/run", old_mode: null, new_mode: 0o100755, hunks: 0 }),
-    changed({ status: "added", old_path: null, new_path: "link", old_mode: null, new_mode: 0o120000, hunks: 0 }),
+    changed({ status: "added", old_path: null, new_path: "link", old_mode: null, new_mode: 0o120000, hunks: 0, leads_to: "../../out" }),
+    changed({ status: "added", old_path: null, new_path: "odd", old_mode: null, new_mode: 0o120000, hunks: 0, leads_to: null }),
     changed({ status: "deleted", old_path: "gone.txt", new_path: null, new_mode: null, hunks: 0 }),
   ],
   ...over,
@@ -387,7 +388,7 @@ test("a change too large to show names its files and offers Accept without the f
   }));
   const { desktop, tui } = await plugin.renderBoth({ page: "changes", target });
   for (const { page } of [desktop, tui]) {
-    for (const want of [WARNING, "65 changed files", "Added: bin/run (Executable)", "Added: link (Symbolic link)", "Deleted: gone.txt", "Accept without the full diff"]) {
+    for (const want of [WARNING, "65 changed files", "Added: bin/run (Executable)", "Added: link (Symbolic link to ../../out)", "Added: odd (Symbolic link, where it leads could not be read)", "Deleted: gone.txt", "Accept without the full diff"]) {
       assert.ok(texts(page).includes(want), want);
     }
     assert.ok(actions(page).includes("accept:ag-1"));
@@ -418,5 +419,45 @@ test("a change too large to show that moved is not accepted", async () => {
   const page = await draw(plugin);
   const box = page.nodes.map((node) => node.component).find((found) => found.kind === "field" && found.id.startsWith("message."));
   await plugin.act("send:ag-1", { [box.id]: box.value });
-  assert.deepEqual(sent(plugin, "accept_unshown"), []);
+  assert.deepEqual([...sent(plugin, "accept_unshown"), ...sent(plugin, "accept")], []);
+  assert.ok(texts(await draw(plugin)).some((line) => line.includes("changed since")));
 });
+
+test("a large change the host finds moved is told so and never sent as one that was read", async () => {
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.diff": ok(huge()),
+    "agent_desk.accept": ok({ commit: "0123456789abcdef" }),
+    "agent_desk.accept_unshown": refused("agents_changes_moved"),
+  }));
+  await draw(plugin);
+  await acceptNow(plugin, "ag-1");
+  assert.equal(sent(plugin, "accept_unshown").length, 1);
+  assert.deepEqual(sent(plugin, "accept"), []);
+  const shown = texts(await draw(plugin)).join("\n");
+  assert.match(shown, /changed since you read them, so nothing was accepted/u);
+});
+
+const STOPPED = {
+  agents_project_left_changed: /could not be put back.*Activity/u,
+  agents_files_set_aside: /saved meanwhile.*Activity/u,
+  agents_your_files_changed: /changed at that moment/u,
+  agents_landing_write_failed: /disk has room/u,
+  agents_landing_unsettled: /neither finished nor undone/u,
+  agents_branch_held: /couldn't move your branch/u,
+  agents_index_locked: /Another git command/u,
+  agents_record_write_failed: /couldn't save/u,
+  diff_too_large: /more files than can be read/u,
+};
+
+test("an accept that is stopped says why in words", async () => {
+  for (const [code, words] of Object.entries(STOPPED)) {
+    const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.accept": refused(code) }));
+    await draw(plugin);
+    await acceptNow(plugin, "ag-1");
+    const shown = texts(await draw(plugin)).join("\n");
+    assert.match(shown, words, code);
+    assert.ok(!shown.includes(code), code);
+    assert.ok(!shown.includes("in the way"), code);
+  }
+});
+

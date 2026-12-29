@@ -1,9 +1,4 @@
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
-use std::fs;
-use std::io::ErrorKind;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use landing::Verb;
@@ -11,14 +6,15 @@ use landing::check::STAGED_PATHS_MAX;
 use landing::diff::{Status, raw};
 
 use super::super::git::{FAILED, Git};
+use super::below::{Below, Stood, folders_of};
 
-const IN_THE_WAY: &str = "agents_your_files_in_the_way";
+pub(super) const IN_THE_WAY: &str = "agents_your_files_in_the_way";
 
 /// The most files looked through in a folder a change turns into a file.
 const FOLDER_FILES_MAX: usize = 4_096;
 
 /// The mode of a submodule, whose folder a switch of files leaves as it is.
-const SUBMODULE: u32 = 0o160_000;
+pub(super) const SUBMODULE: u32 = 0o160_000;
 
 /// Where the paths git tracks before a switch of files are read.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,9 +47,10 @@ pub(super) fn clear(
     let (removes, writes): (Vec<_>, Vec<_>) = raw(&listed)?
         .into_iter()
         .partition(|change| change.status == Status::Deleted);
+    let root = Below::open(root).map_err(|_| IN_THE_WAY)?;
     let mut found = Vec::new();
     for change in &writes {
-        on_disk(root, change.path, change.new_mode, &mut found)?;
+        on_disk(&root, change.path, change.new_mode, &mut found)?;
     }
     if found.is_empty() {
         return Ok(());
@@ -70,7 +67,7 @@ pub(super) fn clear(
         let lower = path.to_lowercase();
         let alias: Vec<&String> = removed
             .iter()
-            .filter(|other| other.to_lowercase() == lower && same_file(root, &path, other))
+            .filter(|other| other.to_lowercase() == lower && same_file(&root, &path, other))
             .collect();
         asked.extend(alias.iter().map(|other| (*other).clone()));
         asked.insert(path.clone());
@@ -97,62 +94,47 @@ pub(super) fn clear(
 /// Adds what is on disk where a changed path goes: the first part of it that is not a
 /// folder, else the path itself, or every file of the folder that is there.
 fn on_disk(
-    root: &Path,
+    root: &Below,
     path: &[u8],
     mode: u32,
     found: &mut Vec<Found>,
 ) -> Result<(), &'static str> {
-    let ends = path
-        .iter()
-        .enumerate()
-        .filter(|(_, byte)| **byte == b'/')
-        .map(|(at, _)| at)
-        .chain([path.len()]);
-    for end in ends {
-        let part = &path[..end];
-        let meta = match fs::symlink_metadata(root.join(OsStr::from_bytes(part))) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Err(IN_THE_WAY),
-        };
-        let whole = end == path.len();
-        if !meta.is_dir() {
-            found.push(Found {
-                path: part.to_vec(),
-                parent: !whole,
-            });
-            return Ok(());
-        }
-        if whole && mode != SUBMODULE {
-            folder_files(root, part, found)?;
+    for part in folders_of(path).chain([path]) {
+        let whole = part.len() == path.len();
+        match root.stood(part).map_err(|_| IN_THE_WAY)? {
+            Stood::Nothing => return Ok(()),
+            Stood::Thing(_) => {
+                found.push(Found {
+                    path: part.to_vec(),
+                    parent: !whole,
+                });
+                return Ok(());
+            }
+            Stood::Folder(_) if whole && mode != SUBMODULE => folder_files(root, part, found)?,
+            Stood::Folder(_) => {}
         }
     }
     Ok(())
 }
 
 /// Adds every entry under a folder that is not itself a folder, links not followed.
-fn folder_files(root: &Path, folder: &[u8], found: &mut Vec<Found>) -> Result<(), &'static str> {
+fn folder_files(root: &Below, folder: &[u8], found: &mut Vec<Found>) -> Result<(), &'static str> {
     let mut folders = vec![folder.to_vec()];
     let mut seen = 0;
     while let Some(folder) = folders.pop() {
-        let entries =
-            fs::read_dir(root.join(OsStr::from_bytes(&folder))).map_err(|_| IN_THE_WAY)?;
-        for entry in entries {
-            let entry = entry.map_err(|_| IN_THE_WAY)?;
+        for (name, _) in root.names(&folder).map_err(|_| IN_THE_WAY)? {
             seen += 1;
             if seen > FOLDER_FILES_MAX {
                 return Err(IN_THE_WAY);
             }
-            let mut path = folder.clone();
-            path.push(b'/');
-            path.extend_from_slice(entry.file_name().as_bytes());
-            if entry.file_type().map_err(|_| IN_THE_WAY)?.is_dir() {
-                folders.push(path);
-            } else {
-                found.push(Found {
+            let path = [&folder[..], b"/", &name].concat();
+            match root.stood(&path).map_err(|_| IN_THE_WAY)? {
+                Stood::Folder(_) => folders.push(path),
+                Stood::Thing(_) => found.push(Found {
                     path,
                     parent: false,
-                });
+                }),
+                Stood::Nothing => {}
             }
         }
     }
@@ -160,13 +142,12 @@ fn folder_files(root: &Path, folder: &[u8], found: &mut Vec<Found>) -> Result<()
 }
 
 /// Whether two relative paths name one file, as two letter cases do on some disks.
-fn same_file(root: &Path, one: &str, other: &str) -> bool {
-    let id = |path: &str| {
-        fs::symlink_metadata(root.join(path))
-            .ok()
-            .map(|meta| (meta.dev(), meta.ino()))
+fn same_file(root: &Below, one: &str, other: &str) -> bool {
+    let mark = |path: &str| match root.stood(path.as_bytes()) {
+        Ok(Stood::Thing(mark)) => Some(mark),
+        _ => None,
     };
-    id(one).is_some_and(|found| id(other) == Some(found))
+    mark(one).is_some_and(|found| mark(other).is_some_and(|other| found.one_file(&other)))
 }
 
 /// Those of `asked` that the index of the folder git runs in holds, by their exact names.

@@ -1,9 +1,17 @@
-use landing::diff::{self, FileDiff, FileStatus, LineKind, Page, Patch, Status};
-use sdk::generated::agents::{Diff, DiffFile, DiffStatus};
+use landing::diff::{self, FileDiff, FileStatus, LineKind, Page, Patch, RawChange, Status};
+use landing::{PATH_BYTES_MAX, Verb};
+use sdk::generated::agents::{Diff, DiffFile, DiffLarge, DiffLink, DiffStatus};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
 use super::git::Git;
 use super::{AgentCaps, Held, failed, rejected};
+
+const LINK_MODE: u32 = 0o120_000;
+const PROGRAM_MODE: u32 = 0o100_755;
+const SUBMODULE_MODE: u32 = 0o160_000;
+
+/// The most links, programs and submodules of a large change that are named with it.
+const LARGE_NAMED_MAX: usize = 8;
 
 /// What the owner read of a change before accepting it: every line, or for one the diff
 /// cannot show whole, only the files' names.
@@ -56,7 +64,13 @@ impl AgentCaps {
         let out = git.patch(&from, &to).map_err(failed)?;
         let patch = diff::patch(&out, false).map_err(failed)?;
         if patch.overflow {
-            names(&git, &from, &to, tree, after)
+            let branch = if tree.is_empty() {
+                None
+            } else {
+                let landing = Self::landing_of(held, &record.project)?;
+                Some(landing.branch.unwrap_or(record.target))
+            };
+            names(&git, &from, &to, tree, after, branch)
         } else {
             page(&patch, tree, after)
         }
@@ -64,9 +78,16 @@ impl AgentCaps {
 }
 
 /// One page of the names of every file that differs, for a diff too large to show. A rename
-/// reads as a removal and an addition. Inputs: the git, the two commits, the tree and the
-/// page. Output: the page.
-fn names(git: &Git<'_>, from: &str, to: &str, tree: String, after: u32) -> Result<Diff, Refusal> {
+/// reads as a removal and an addition. Inputs: the git, the two commits, the tree, the page
+/// and the branch the change can go to, none once it cannot. Output: the page.
+fn names(
+    git: &Git<'_>,
+    from: &str,
+    to: &str,
+    tree: String,
+    after: u32,
+    branch: Option<String>,
+) -> Result<Diff, Refusal> {
     let listed = git.changed(from, to, false).map_err(failed)?;
     let all = diff::raw(&listed).map_err(failed)?;
     let total = all.len();
@@ -75,40 +96,105 @@ fn names(git: &Git<'_>, from: &str, to: &str, tree: String, after: u32) -> Resul
         .and_then(|page| page.checked_mul(LIST_ITEMS_MAX))
         .filter(|start| *start < total || *start == 0)
         .ok_or_else(|| rejected("agents_after_invalid"))?;
-    let files = all
-        .into_iter()
-        .skip(start)
-        .take(LIST_ITEMS_MAX)
-        .map(|change| {
-            let path = String::from_utf8_lossy(change.path).into_owned();
-            let status = match change.status {
-                Status::Added => DiffStatus::Added,
-                Status::Deleted => DiffStatus::Deleted,
-                _ => DiffStatus::Modified,
-            };
-            (path, status, change.old_mode, change.new_mode)
-        })
-        .map(|(path, status, old_mode, new_mode)| DiffFile {
-            old_path: (status == DiffStatus::Deleted).then(|| path.clone()),
-            new_path: (status != DiffStatus::Deleted).then_some(path),
-            status,
-            old_mode: (old_mode != 0).then_some(old_mode),
-            new_mode: (new_mode != 0).then_some(new_mode),
-            similarity: None,
-            binary: false,
-            hunks: 0,
-        })
-        .collect();
+    let shown = &all[start..total.min(start + LIST_ITEMS_MAX)];
+    let files = shown.iter().zip(targets(git, shown)).map(name_view);
     Ok(Diff {
-        files,
-        total: u32::try_from(total).map_err(|_| failed("agents_git_failed"))?,
+        files: files.collect(),
+        total: counted(total)?,
         cut: true,
         tree,
-        pages: u32::try_from(total.div_ceil(LIST_ITEMS_MAX))
-            .map_err(|_| failed("agents_git_failed"))?,
+        pages: counted(total.div_ceil(LIST_ITEMS_MAX))?,
         continued: false,
         lines: Vec::new(),
+        large: branch.map(|branch| large(git, &all, branch)).transpose()?,
     })
+}
+
+fn counted(number: usize) -> Result<u32, Refusal> {
+    u32::try_from(number).map_err(|_| failed("agents_git_failed"))
+}
+
+fn shown_path(path: &[u8]) -> String {
+    String::from_utf8_lossy(path).into_owned()
+}
+
+fn name_view((change, leads_to): (&RawChange<'_>, Option<String>)) -> DiffFile {
+    let path = shown_path(change.path);
+    let status = match change.status {
+        Status::Added => DiffStatus::Added,
+        Status::Deleted => DiffStatus::Deleted,
+        _ => DiffStatus::Modified,
+    };
+    DiffFile {
+        old_path: (status == DiffStatus::Deleted).then(|| path.clone()),
+        new_path: (status != DiffStatus::Deleted).then_some(path),
+        status,
+        old_mode: (change.old_mode != 0).then_some(change.old_mode),
+        new_mode: (change.new_mode != 0).then_some(change.new_mode),
+        similarity: None,
+        binary: false,
+        hunks: 0,
+        leads_to,
+    }
+}
+
+/// What a change too large to show holds that an owner should know of. Inputs: the git,
+/// every changed file and the branch it goes to. Output: how many links, programs and
+/// submodules it brings, and the first [`LARGE_NAMED_MAX`] of each.
+fn large(git: &Git<'_>, all: &[RawChange<'_>], branch: String) -> Result<DiffLarge, Refusal> {
+    let of = |mode: u32| all.iter().filter(move |change| change.new_mode == mode);
+    let first = |mode: u32| of(mode).take(LARGE_NAMED_MAX);
+    let named = |mode: u32| first(mode).map(|change| shown_path(change.path)).collect();
+    let links: Vec<_> = first(LINK_MODE).copied().collect();
+    let leads = targets(git, &links);
+    let first_links = links.iter().zip(leads).map(|(change, leads_to)| DiffLink {
+        path: shown_path(change.path),
+        leads_to,
+    });
+    Ok(DiffLarge {
+        branch,
+        links: counted(of(LINK_MODE).count())?,
+        first_links: first_links.collect(),
+        programs: counted(of(PROGRAM_MODE).count())?,
+        first_programs: named(PROGRAM_MODE),
+        submodules: counted(of(SUBMODULE_MODE).count())?,
+        first_submodules: named(SUBMODULE_MODE),
+    })
+}
+
+/// Where the links among some changed files lead. Inputs: the git and the files. Output: for
+/// each file its link's target, none for what is no link or could not be read.
+fn targets(git: &Git<'_>, files: &[RawChange<'_>]) -> Vec<Option<String>> {
+    let is_link = |change: &&RawChange<'_>| change.new_mode == LINK_MODE;
+    let asked: String = files
+        .iter()
+        .filter(is_link)
+        .fold(String::new(), |asked, link| asked + link.new_oid + "\n");
+    let printed = if asked.is_empty() {
+        Vec::new()
+    } else {
+        let told = git.told(&Verb::CatFileBatch, asked.as_bytes());
+        told.unwrap_or_default()
+    };
+    let mut rest = &printed[..];
+    let read = files.iter().map(|change| {
+        let target = is_link(&change).then(|| blob(&mut rest, change.new_oid))??;
+        Some(shown_path(target))
+    });
+    read.collect()
+}
+
+/// Takes one blob off what `cat-file --batch` printed. Inputs: what is left of it and the
+/// blob's id. Output: its bytes, none when it is not next or is longer than a path can be.
+fn blob<'a>(rest: &mut &'a [u8], oid: &str) -> Option<&'a [u8]> {
+    let end = rest.iter().position(|byte| *byte == b'\n')?;
+    let head = std::str::from_utf8(&rest[..end]).ok()?;
+    let size = head.strip_prefix(oid)?.strip_prefix(" blob ")?;
+    let start = end + 1;
+    let stop = start.checked_add(size.parse().ok()?)?;
+    let bytes = rest.get(start..stop)?;
+    *rest = rest.get(stop..)?.strip_prefix(b"\n")?;
+    (bytes.len() <= PATH_BYTES_MAX).then_some(bytes)
 }
 
 /// The page `after` of a patch. Inputs: the patch, the tree and the page. Output: the page,
@@ -136,6 +222,7 @@ fn page(patch: &Patch<'_>, tree: String, after: u32) -> Result<Diff, Refusal> {
         pages: u32::try_from(pages.len()).map_err(|_| failed("agents_git_failed"))?,
         continued,
         lines: shown.map_or_else(Vec::new, |shown| lines(patch, shown)),
+        large: None,
     })
 }
 
@@ -159,6 +246,7 @@ fn file_view(file: &FileDiff<'_>) -> DiffFile {
         similarity: file.similarity.map(u16::from),
         binary: file.binary,
         hunks: u32::try_from(file.hunks.len()).unwrap_or(u32::MAX),
+        leads_to: None,
     }
 }
 

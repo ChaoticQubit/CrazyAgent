@@ -8,6 +8,7 @@ use sdk::generated::agents::{Accepted, Repository};
 use sha2::{Digest, Sha256};
 
 use super::git::{Git, OwnerIndex};
+use super::land::list::{List, Noted};
 use super::{AgentCaps, failed, rejected};
 
 /// The branch a repository the host makes starts on.
@@ -237,8 +238,9 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
     let branch = git.current_branch().map_err(failed)?;
     exclude(root, &plan.left_out).map_err(failed)?;
     git.worktrees_folder().map_err(failed)?;
-    let name = format!("first-{}", std::process::id());
-    let mut index = OwnerIndex::take(root, &name, &branch).map_err(failed)?;
+    let list = List::new(root, &branch, None);
+    let mut noted = Noted::new(git.layout.state_root(), list).map_err(failed)?;
+    let mut index = OwnerIndex::take(root, &mut noted).map_err(failed)?;
     index.emptied().map_err(failed)?;
     let lease: Lease = index.lease();
     git.no_programs(&lease).map_err(failed)?;
@@ -272,6 +274,9 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
             message: "Start project".to_owned(),
         })
         .map_err(failed)?;
+    noted.list.new = Some(commit.clone());
+    noted.write().map_err(failed)?;
+    index.stage().map_err(failed)?;
     let head = root.join(".git/refs/heads").join(&branch);
     let written = head
         .parent()
@@ -279,7 +284,6 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
         .and_then(|parent| fs::create_dir_all(parent).map_err(drop))
         .and_then(|()| fs::write(&head, format!("{commit}\n")).map_err(drop));
     written.map_err(|()| failed("agents_repository_failed"))?;
-    index.stage().map_err(failed)?;
     index.install().map_err(failed)?;
     Ok(commit)
 }
