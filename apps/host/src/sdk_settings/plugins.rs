@@ -86,6 +86,8 @@ pub(super) fn words(permission: &str) -> Option<&'static str> {
         "folders.write" => "Change the folders it keeps",
         "fs.move" => "Move your projects folder",
         "fs.watch" => "Watch your projects folder",
+        "git_publish.read" => "See what a publish to GitHub would send",
+        "git_publish.write" => "Prepare and send a project you approved to GitHub",
         "git_remote.write" => "Clone repositories",
         "github.account" => "Sign in to GitHub",
         "github.clone" => "Start a clone from GitHub",
