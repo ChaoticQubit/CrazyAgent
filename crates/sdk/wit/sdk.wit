@@ -1363,6 +1363,56 @@ interface landing {
   ) -> result<landing-diff, refusal>;
 }
 
+interface mcp-types {
+  enum server-state {
+    needs-approval,
+    approved,
+  }
+
+  record draft {
+    runs: option<list<string>>,
+    url: option<string>,
+  }
+
+  record server {
+    id: string,
+    project: option<string>,
+    runs: option<list<string>>,
+    url: option<string>,
+    on: bool,
+    on-here: bool,
+    state: server-state,
+    version: u64,
+  }
+
+  record mcp-changed {
+    changed: bool,
+  }
+}
+
+interface mcp {
+  use sdk-types.{refusal};
+  use mcp-types.{draft, server};
+
+  servers: func(project: option<string>) -> result<list<server>, refusal>;
+
+  add: func(id: string, project: option<string>, draft: draft) -> result<_, refusal>;
+
+  change: func(id: string, draft: draft, version: u64) -> result<_, refusal>;
+
+  remove: func(id: string) -> result<_, refusal>;
+
+  set-on: func(id: string, project: option<string>, on: bool) -> result<_, refusal>;
+
+  approve: func(
+    id: string,
+    runs: option<list<string>>,
+    url: option<string>,
+    project: option<string>,
+    version: u64,
+  ) -> result<_, refusal>;
+}
+
 interface message-rows-types {
   enum party-kind {
     owner,
@@ -3061,6 +3111,7 @@ world plugin {
   import harness;
   import installer;
   import landing;
+  import mcp;
   import message-rows;
   import model;
   import model-rows;

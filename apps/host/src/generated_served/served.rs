@@ -8,6 +8,7 @@ pub fn served() -> sdk_host::generated::Served<'static> {
         github: &crazyagent_plugin_github::GITHUB,
         harness: &crazyagent_plugin_harnesses::HARNESS,
         installer: &crazyagent_plugin_installers::INSTALLER,
+        mcp: &crazyagent_plugin_mcp::MCP,
         model: &crazyagent_plugin_model_access::MODEL,
         projects: &crazyagent_plugin_projects::PROJECTS,
         setup: &crazyagent_plugin_installers::SETUP,

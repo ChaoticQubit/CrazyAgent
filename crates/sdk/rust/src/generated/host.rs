@@ -1,8 +1,8 @@
 use super::{
     agent_desk, agents, app_settings, context, context_rows, editor, events, exec, fs, git_publish,
-    git_remote, github, harness, installer, landing, message_rows, model, model_rows, model_store,
-    net, process, programs, project_policy, project_rows, projects, questions, sandbox, secrets,
-    service, settings, setup, storage, update, workflow, workflow_graphs,
+    git_remote, github, harness, installer, landing, mcp, message_rows, model, model_rows,
+    model_store, net, process, programs, project_policy, project_rows, projects, questions,
+    sandbox, secrets, service, settings, setup, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -884,6 +884,57 @@ pub trait Host {
         to: alloc::string::String,
         after: u32,
     ) -> Result<landing::Diff, Refusal>;
+
+    /// Calls mcp.servers (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_servers(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<mcp::Server>, Refusal>;
+
+    /// Emits a batch of mcp.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn mcp_emit_batch(&self, events: &[mcp::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls mcp.add (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_add(
+        &self,
+        id: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+        draft: mcp::Draft,
+    ) -> Result<(), Refusal>;
+
+    /// Emits McpChanged (mcp.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn mcp_emit_mcp_changed(&self, body: &mcp::McpChanged) -> Result<(), Refusal>;
+
+    /// Calls mcp.change (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_change(
+        &self,
+        id: alloc::string::String,
+        draft: mcp::Draft,
+        version: u64,
+    ) -> Result<(), Refusal>;
+
+    /// Calls mcp.remove (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls mcp.set_on (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_set_on(
+        &self,
+        id: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+        on: bool,
+    ) -> Result<(), Refusal>;
+
+    /// Calls mcp.approve (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_approve(
+        &self,
+        id: alloc::string::String,
+        runs: core::option::Option<alloc::vec::Vec<alloc::string::String>>,
+        url: core::option::Option<alloc::string::String>,
+        project: core::option::Option<alloc::string::String>,
+        version: u64,
+    ) -> Result<(), Refusal>;
 
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(

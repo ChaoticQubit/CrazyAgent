@@ -1,0 +1,40 @@
+events "Follow your MCP servers"
+enum ServerState { needs_approval, approved }
+type Draft { runs: option<list<text>>, url: option<text> }
+type Server { id: text, project: option<text>, runs: option<list<text>>, url: option<text>, on: bool, on_here: bool, state: ServerState, version: u64 }
+capability mcp.servers(project: option<text>) -> list<Server>
+  tier: t2
+  needs: mcp.read
+  access: read
+  words: "See your MCP servers"
+capability mcp.add(id: text, project: option<text>, draft: Draft) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Add an MCP server that waits for your approval"
+  emits: McpChanged { changed: bool }
+capability mcp.change(id: text, draft: Draft, version: u64) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Change what an MCP server runs, so it waits for your approval again"
+  emits: McpChanged { changed: bool }
+capability mcp.remove(id: text) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Remove an MCP server"
+  emits: McpChanged { changed: bool }
+capability mcp.set_on(id: text, project: option<text>, on: bool) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Turn an MCP server on or off"
+  emits: McpChanged { changed: bool }
+capability mcp.approve(id: text, runs: option<list<text>>, url: option<text>, project: option<text>, version: u64) -> unit
+  tier: t2
+  needs: mcp.confirm
+  access: write
+  confirm: owner
+  words: "Approve the MCP server shown, so the agents you start get it"
+  emits: McpChanged { changed: bool }
