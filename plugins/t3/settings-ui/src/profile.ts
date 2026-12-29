@@ -1,7 +1,7 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { profile } from "../../../../crates/sdk/ts/src/generated/settings.ts";
 import type { AnswerDetail, Initiative } from "../../../../crates/sdk/ts/src/generated/settings.ts";
-import { saveProfile } from "../../../../crates/sdk/ts/src/generated/app_settings.ts";
+import { hideGuide, saveProfile } from "../../../../crates/sdk/ts/src/generated/app_settings.ts";
 import { button, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { failed, noted, top, unread } from "./common.ts";
@@ -21,6 +21,7 @@ type Draft = Readonly<Record<(typeof FIELDS)[number], string>>;
 
 let draft: Draft | null = null;
 let note: Note = null;
+let guideNote: Note = null;
 
 const field = (id: string, label: string, value: string, multiline = false): Tree =>
   el({ kind: "field", id, label, value, multiline });
@@ -42,13 +43,13 @@ async function shown(host: Host): Promise<Draft | null> {
   return { ...stored, stack: preferred_stack.join(", ") };
 }
 
-/** The Profile page. Input: the bound host. Output: the page. */
-export async function draw(host: Host): Promise<Tree> {
-  const title = top("Profile", "About you. Kept on this computer.");
+/** The profile's fields with what the last save said, and the button that saves them.
+ * Inputs: the bound host and the button's words. Output: the parts, or null when the profile
+ * can't be read. */
+export async function form(host: Host, submit: string): Promise<readonly Tree[] | null> {
   const now = await shown(host);
-  if (now === null) return stack(title, unread("Couldn't load your profile."));
-  return stack(
-    title,
+  if (now === null) return null;
+  return [
     card("You",
       field("name", "Name", now.name),
       field("role", "Role", now.role),
@@ -60,7 +61,22 @@ export async function draw(host: Host): Promise<Tree> {
       choice("initiative", "Before acting", INITIATIVES, now.initiative)),
     text("Agents don't read this. Keep passwords and keys out of it.", "muted"),
     ...noted(note),
-    button("Save changes", "profile:save", FIELDS, { look: "primary" }),
+    button(submit, "profile:save", FIELDS, { look: "primary" }),
+  ];
+}
+
+/** The Profile page. Input: the bound host. Output: the page. */
+export async function draw(host: Host): Promise<Tree> {
+  const title = top("Profile", "About you. Kept on this computer.");
+  const parts = await form(host, "Save changes");
+  if (parts === null) return stack(title, unread("Couldn't load your profile."));
+  return stack(
+    title,
+    ...parts,
+    card("Learn CrazyAgent",
+      text("Bring back the guide on Home.", "muted"),
+      ...noted(guideNote),
+      button("Show the learning guide again", "profile:guide")),
   );
 }
 
@@ -82,8 +98,17 @@ export async function save(host: Host, inputs: Readonly<Record<string, string>>)
     : failed("Couldn't save your profile.", saved.refusal, REFUSALS);
 }
 
+/** Shows the learning guide on Home again. Input: the bound host. Output: none. */
+export async function showGuide(host: Host): Promise<void> {
+  const saved = await hideGuide(host, false);
+  guideNote = saved.ok
+    ? { tone: "success", text: "The guide is back on Home." }
+    : failed("Couldn't show the guide.", saved.refusal, {});
+}
+
 /** Drops what was typed and what the last act said. */
 export function forget(): void {
   draft = null;
   note = null;
+  guideNote = null;
 }

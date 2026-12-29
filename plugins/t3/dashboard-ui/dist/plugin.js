@@ -2623,9 +2623,11 @@ function firstRun(
   tools                        ,
   skipped                   ,
   picked = false,
+  profiled                 = null,
 )           {
   const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
   const done                                 = {
+    profile: profiled,
     tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
     harnesses: harnesses === null
       ? null
@@ -2633,7 +2635,7 @@ function firstRun(
     accounts: signedIn,
   };
   const over = harnesses === null || (signedIn !== false && harnesses.some((one) => one.path !== null));
-  const order                    = ["tools", "harnesses", "accounts"];
+  const order                    = ["profile", "tools", "harnesses", "accounts"];
   const current = over ? undefined : order.find((step) => done[step] === false && !skipped.includes(step));
   return { done, current: current ?? null };
 }

@@ -4,14 +4,13 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { change as switchPlugins, draw as drawPlugins, forget as forgetPlugins } from "./app_plugins.ts";
 import { change as changeHome, draw as drawHome, end as endMove, forget as forgetHome } from "./home.ts";
 import { draw as drawNotify, forget as forgetNotify, save as saveNotifications } from "./notify.ts";
-import { draw as drawProfile, forget as forgetProfile, save as saveProfile } from "./profile.ts";
+import { draw as drawProfile, forget as forgetProfile, save as saveProfile, showGuide } from "./profile.ts";
 import { draw as drawQuitting, forget as forgetQuitting, save as saveQuitting } from "./quitting.ts";
 import { draw as drawSandbox, forget as forgetSandbox, save as saveSandbox } from "./sandbox.ts";
 import { draw as drawService, fix as repairService, forget as forgetService } from "./service.ts";
 import {
   change as changeChannel, check as checkUpdates, draw as drawUpdates, forget as forgetUpdates,
-  install as installUpdate, linkTerminal, restart as restartApp,
-} from "./updates.ts";
+  install as installUpdate, linkTerminal, restart as restartApp, restartEngine } from "./updates.ts";
 
 const PAGES = { notify: drawNotify, quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome, profile: drawProfile, plugins: drawPlugins } as const;
 
@@ -30,10 +29,12 @@ export async function act(host: Host, action: { readonly id: string; readonly in
   else if (action.id === "profile:save") await saveProfile(host, action.inputs);
   else if (action.id.startsWith("plugins:")) await switchPlugins(host, action.id);
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
+  else if (action.id === "profile:guide") await showGuide(host);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
   else if (action.id === "updates:install") await installUpdate(host);
   else if (action.id === "updates:restart") await restartApp(host);
+  else if (action.id === "updates:restart_engine") await restartEngine(host);
   else if (action.id === "updates:cli") await linkTerminal(host);
   else if (action.id === "service:repair") await repairService(host);
   else if (action.id === "home:set") await changeHome(host, false);

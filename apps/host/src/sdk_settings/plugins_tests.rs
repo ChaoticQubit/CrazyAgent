@@ -155,6 +155,55 @@ fn only_the_settings_pages_may_switch_a_plugin() {
 }
 
 #[test]
+fn a_first_run_or_guide_page_saves_only_its_own_setting() {
+    let grants = Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                ("app-settings", Tier::T2, &["settings.write"]),
+                ("first-run-ui", Tier::T3, &["app_settings.write"]),
+                ("guide-ui", Tier::T3, &["app_settings.write"]),
+            ],
+            &[("app_settings", "app-settings")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ));
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), grants);
+    let profile = json!({"profile": {
+        "name": "Ada", "role": "", "bio": "", "preferred_stack": [],
+        "detail": "terse", "initiative": "ask_first",
+    }});
+    let hide = json!({"hide": true});
+    let quit = json!({"settings": {"on_quit": "stop", "left_running": "never", "hours": 8}});
+    let code = |caller: &'static str, verb: &str, input: &serde_json::Value| {
+        reply(&dispatch, caller, verb, input.clone())["refusal"]["code"].clone()
+    };
+    for (caller, verb, input) in [
+        ("first-run-ui", "app_settings.hide_guide", &hide),
+        ("first-run-ui", "app_settings.save_quit", &quit),
+        ("guide-ui", "app_settings.save_profile", &profile),
+        ("guide-ui", "app_settings.save_quit", &quit),
+    ] {
+        assert_eq!(
+            code(caller, verb, input),
+            "app_plugin_caller",
+            "{caller} {verb}"
+        );
+    }
+    for (caller, verb, input) in [
+        ("first-run-ui", "app_settings.save_profile", &profile),
+        ("guide-ui", "app_settings.hide_guide", &hide),
+    ] {
+        assert_eq!(
+            code(caller, verb, input),
+            serde_json::Value::Null,
+            "{caller} {verb}"
+        );
+    }
+}
+
+#[test]
 fn a_read_of_the_list_writes_nothing() {
     let (_temp, mut db) = super::tests::store();
     kernel_plugin_host::store::initialize(&db).unwrap();

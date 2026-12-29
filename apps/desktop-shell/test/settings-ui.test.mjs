@@ -114,6 +114,17 @@ test("a found version installs after a check, and only the version the check nam
   assert.deepEqual(plugin.calls.at(-1), ["update.install", { version: "2.6.0" }]);
 });
 
+test("the app's Updates page restarts the engine, and a client with no engine of its own offers none", async () => {
+  const bare = await loadPlugin("settings-ui", followed);
+  assert.ok(!actions((await bare.render({ page: "updates" })).page).includes("updates:restart_engine"));
+  const plugin = await app("idle", {}, { "update.restart_engine": ok(null) });
+  assert.ok(actions(await drawn(plugin)).includes("updates:restart_engine"));
+  await plugin.act("updates:restart_engine");
+  assert.deepEqual(plugin.calls.at(-1), ["update.restart_engine", {}]);
+  const busy = await app("installed", { version: "2.6.0" });
+  assert.ok(!actions(await drawn(busy)).includes("updates:restart_engine"));
+});
+
 test("the Updates page redraws on progress and no other page asks to", async () => {
   const plugin = await app("idle");
   assert.deepEqual((await plugin.render({ page: "updates" })).kinds, ["update.progress"]);
@@ -171,7 +182,7 @@ test("after a stale version Try again checks, then offers the newer one", async 
       "app_settings.check_update": () => ok({ version: latest, current_version: "2.5.0", notes: null }),
       "update.install": ok(null),
     });
-    assert.deepEqual(actions(await drawn(plugin)), ["updates:check", "updates:cli"]);
+    assert.deepEqual(actions(await drawn(plugin)), ["updates:check", "updates:restart_engine", "updates:cli"]);
     latest = "2.7.0";
     await plugin.act("updates:check");
     assert.ok(actions(await drawn(plugin)).includes("updates:install"));
@@ -253,6 +264,12 @@ test("Projects folder offers to choose one when none is set and to move it once 
   assert.ok(texts((await set.render({ page: "home" })).page).includes("Your projects moved to the new folder."));
 });
 
+test("Projects folder shows where your projects are when the host says", async () => {
+  const told = await loadPlugin("settings-ui", homeRead(true, true, { "projects.home": ok({ set: true, readable: true, unfinished: false, path: "/Users/ada/Projects" }) }));
+  const { desktop } = await told.renderBoth({ page: "home" });
+  assert.ok(texts(desktop.page).includes("/Users/ada/Projects"));
+});
+
 test("Projects folder says an unreadable folder, a refused move and a refused read", async () => {
   const locked = await loadPlugin("settings-ui", homeRead(true, false, { "projects.move_home": refused("home_move_nested") }));
   assert.ok(texts((await locked.render({ page: "home" })).page)
@@ -316,4 +333,16 @@ test("a refused notification choice draws the stored one and says why in one sen
   const { page } = await plugin.render({ page: "notify" });
   assert.equal(found(page, "questions").selected, 0);
   assert.ok(texts(page).includes("Couldn't save the notification settings because CrazyAgent couldn't write them."));
+});
+
+test("Profile brings the learning guide back on Home", async () => {
+  const plugin = await loadPlugin("settings-ui", {
+    "settings.profile": ok({ name: "Ada", role: "", bio: "", preferred_stack: [], detail: "terse", initiative: "ask_first" }),
+    "app_settings.hide_guide": ok(null),
+  });
+  const { desktop } = await plugin.renderBoth({ page: "profile" });
+  assert.ok(actions(desktop.page).includes("profile:guide"));
+  await plugin.act("profile:guide");
+  assert.deepEqual(plugin.calls.at(-1), ["app_settings.hide_guide", { hide: false }]);
+  assert.ok(texts((await plugin.render({ page: "profile" })).page).includes("The guide is back on Home."));
 });

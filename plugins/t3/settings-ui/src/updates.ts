@@ -2,7 +2,7 @@ import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { checkUpdate, setChannel } from "../../../../crates/sdk/ts/src/generated/app_settings.ts";
 import type { FoundUpdate } from "../../../../crates/sdk/ts/src/generated/app_settings.ts";
 import {
-  install as installVersion, linkCli, progress as readProgress, restart as restartApp, settings as readUpdates,
+  install as installVersion, linkCli, progress as readProgress, restart as restartApp, restartEngine as restartEngineCall, settings as readUpdates,
 } from "../../../../crates/sdk/ts/src/generated/update.ts";
 import type { UpdateChannel, UpdateProgress } from "../../../../crates/sdk/ts/src/generated/update.ts";
 import { button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -109,6 +109,19 @@ function status(progress: UpdateProgress): Tree[] {
 const busy = (progress: UpdateProgress): boolean =>
   progress.stage === "downloading" || progress.stage === "installing" || progress.stage === "installed";
 
+/** The engine's restart, offered by a client that runs the engine and only while no update
+ * is installing or waiting. */
+function engine(progress: UpdateProgress): Tree[] {
+  if (progress.stage === "unavailable" || busy(progress)) return [];
+  return [
+    heading("Engine"),
+    list(listRow("terminal", row(
+      text("The engine runs your agents and terminals in the background."),
+      button("Restart the engine", "updates:restart_engine"),
+    ))),
+  ];
+}
+
 /** The Updates page: the version and channel, the check, the install and restart where the app
  * can update itself, and the terminal command link. Input: the bound host. Output: the page. */
 export async function draw(host: Host): Promise<Tree> {
@@ -130,6 +143,7 @@ export async function draw(host: Host): Promise<Tree> {
     el({ kind: "card" }, heading(clean(`CrazyAgent ${current_version}`)), ...status(progress)),
     ...noted(note),
     list(listRow(null, ...switcher)),
+    ...engine(progress),
     heading("Command line tool"),
     list(listRow("terminal", row(
       text("Use crazyagent in Terminal to open this app's terminal screens."),
@@ -163,6 +177,13 @@ export async function install(host: Host): Promise<void> {
 export async function restart(host: Host): Promise<void> {
   const done = await restartApp(host);
   note = done.ok ? null : refusedNote(note, "Couldn't restart.", done.refusal);
+}
+
+/** Restarts the background engine; the owner confirms it. Input: the bound host. Output:
+ * none. */
+export async function restartEngine(host: Host): Promise<void> {
+  const done = await restartEngineCall(host);
+  note = done.ok ? { tone: "success", text: "The engine is restarting." } : refusedNote(note, "Couldn't restart the engine.", done.refusal);
 }
 
 /** Links the terminal command to this app; the owner confirms it. Input: the bound host.

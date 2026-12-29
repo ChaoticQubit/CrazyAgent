@@ -294,7 +294,7 @@ fn both_notifications_are_on_until_saved_and_a_saved_choice_reads_back() {
 }
 
 /// Every verb declared ahead of its leaf: the plugin that calls it, its name and an input.
-const UNBUILT: [(&str, &str, &str); 7] = [
+const UNBUILT: [(&str, &str, &str); 6] = [
     ("screen", "settings.plugin_review", "{}"),
     (
         "settings-ui",
@@ -317,15 +317,13 @@ const UNBUILT: [(&str, &str, &str); 7] = [
         "app_settings.unlock_essential",
         r#"{"on":true}"#,
     ),
-    ("screen", "update.restart_engine", "{}"),
 ];
 
 /// The verbs of [`UNBUILT`] the owner confirms.
-const UNBUILT_CONFIRMED: [&str; 4] = [
+const UNBUILT_CONFIRMED: [&str; 3] = [
     "app_settings.trust_plugin",
     "app_settings.remove_plugin",
     "app_settings.unlock_essential",
-    "update.restart_engine",
 ];
 
 /// A test grant table: the app settings plugin serving its namespace and a screen holding

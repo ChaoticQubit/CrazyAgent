@@ -19,6 +19,8 @@ use crate::sidecar::{Link, Sidecar};
 #[path = "host_version_tests.rs"]
 mod tests;
 
+const STUCK: &str = "host_not_stopped: the CrazyAgent background service did not stop. \
+                     Quit the app and open it again.";
 const LOOK: &[u8] = br#"{"op":"version"}"#;
 const WAIT: Duration = Duration::from_secs(5);
 const REPLACE_WAIT: Duration = Duration::from_secs(20);
@@ -101,6 +103,55 @@ fn stop_body(endpoint: &Path, slot: u8, stop_agents: bool) -> Option<Zeroizing<S
 async fn stop(endpoint: &Path, slot: u8, stop_agents: bool) {
     if let Some(body) = stop_body(endpoint, slot, stop_agents) {
         let _ = listener::exchange(endpoint, body.as_bytes(), WAIT).await;
+    }
+}
+
+/// How many pieces of work the host at `endpoint` runs, or none when it does not say.
+pub(crate) async fn running_work(endpoint: &Path) -> Option<u64> {
+    let reply = listener::exchange(endpoint, LOOK, WAIT).await.ok()?;
+    serde_json::from_slice::<Value>(&reply).ok()?["agents"].as_u64()
+}
+
+/// Stops the client's host, its running work with it, and starts this client's own once the
+/// old one no longer answers, again until the started host serves.
+///
+/// Inputs: the sidecar, the endpoint it serves, the client's owner slot and how to start
+/// this client's host. Output: the sidecar and link now in use; a failed link when the old
+/// host did not go.
+///
+/// # Panics
+///
+/// When called from inside a runtime.
+pub fn restart(
+    sidecar: Option<Sidecar>,
+    endpoint: &Path,
+    slot: u8,
+    start: impl Fn() -> (Option<Sidecar>, Link),
+) -> (Option<Sidecar>, Link) {
+    block_on(stop(endpoint, slot, true));
+    drop(sidecar);
+    let deadline = Instant::now() + REPLACE_WAIT;
+    while block_on(look(endpoint)) != Found::Gone {
+        if Instant::now() >= deadline {
+            return (None, Link::Failed(STUCK.to_owned()));
+        }
+        std::thread::sleep(REPLACE_STEP);
+    }
+    loop {
+        let (sidecar, link) = start();
+        if let Link::Serving(started) = &link
+            && block_on(look(started)) == Found::Same
+        {
+            return (sidecar, link);
+        }
+        if Instant::now() >= deadline {
+            let link = match link {
+                Link::Serving(_) => Link::Failed(STUCK.to_owned()),
+                failed => failed,
+            };
+            return (None, link);
+        }
+        std::thread::sleep(REPLACE_STEP);
     }
 }
 

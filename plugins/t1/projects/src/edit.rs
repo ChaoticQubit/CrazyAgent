@@ -37,20 +37,25 @@ const PLATFORMS: [ProjectPlatform; 6] = [
     ProjectPlatform::Other,
 ];
 
-/// Whether the owner's projects folder is set and readable, read through `fs.watch_home`;
-/// no path leaves the kernel. Input: the plugin's host. Output: the status, or the bus
-/// refusal other than `fs_home_unset`.
-pub fn home(host: &dyn sdk::Host) -> Result<HomeStatus, Refusal> {
+/// The one page that is told where the projects folder is.
+const HOME_PAGE: &str = "settings-ui";
+
+/// Whether the owner's projects folder is set and readable, read through `fs.watch_home`.
+/// The folder's path is answered to the Settings page alone. Inputs: the plugin's host and
+/// the calling plugin's id. Output: the status, or the bus refusal other than `fs_home_unset`.
+pub fn home(host: &dyn sdk::Host, caller: &str) -> Result<HomeStatus, Refusal> {
     match fs::watch_home(host, None, 1) {
         Ok(page) => Ok(HomeStatus {
             set: true,
             readable: page.readable,
             unfinished: page.unfinished,
+            path: page.path.filter(|_| caller == HOME_PAGE),
         }),
         Err(Refusal::Failed { code }) if code == "fs_home_unset" => Ok(HomeStatus {
             set: false,
             readable: false,
             unfinished: false,
+            path: None,
         }),
         Err(refusal) => Err(refusal),
     }

@@ -1,4 +1,3 @@
-use crate::security_caps::absent;
 use kernel_processes::service::link_cli;
 use kernel_processes::update::{
     Channel, MANIFEST_BYTES_MAX, UpdateError, download, is_newer, not_published, read_channel,
@@ -135,7 +134,7 @@ impl update::Provide for UpdateCaps<'_> {
     }
 
     fn restart_engine(&self, _: &'static str) -> Result<(), Refusal> {
-        Err(absent())
+        Ok(())
     }
 }
 

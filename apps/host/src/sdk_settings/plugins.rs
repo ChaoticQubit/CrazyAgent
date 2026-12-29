@@ -45,6 +45,7 @@ fn name(plugin: &str) -> &str {
         "context-ui" => "Context and Process pages",
         "dashboard-ui" => "Home cards",
         "first-run-ui" => "First set-up",
+        "guide-ui" => "Learning guide",
         "github" => "GitHub",
         "github-ui" => "GitHub pages",
         "harnesses" => "Harnesses",

@@ -36,6 +36,7 @@ const END_MOVE: &str = "projects.end_move";
 pub enum Picking {
     SetHome,
     NewFolder,
+    NewDemoFolder,
     MoveHome,
     DropMove,
     CopyIn,
@@ -53,6 +54,7 @@ impl Picking {
         match self {
             Self::SetHome
             | Self::NewFolder
+            | Self::NewDemoFolder
             | Self::CopyIn
             | Self::KeepPlace
             | Self::PlanProjectMove
@@ -135,6 +137,19 @@ fn new_folder(db: &Connection, name: &str) -> Result<PathBuf, &'static str> {
         _ => "home_folder_failed",
     })?;
     Ok(folder)
+}
+
+/// Makes the demo project's folder in the projects folder, refused while a home move has
+/// folders in two places and when anything of that name is already there.
+fn new_demo_folder(db: &Connection) -> Result<(), &'static str> {
+    if move_home::unfinished(db).map_err(|_| crate::session::STORE_FAILED)? {
+        return Err("home_move_in_progress");
+    }
+    new_folder(db, demo_seed::FOLDER)?;
+    let saved = home::home(db)
+        .map_err(|_| crate::session::STORE_FAILED)?
+        .ok_or("projects_home_unset")?;
+    demo_seed::write(&saved.join(demo_seed::FOLDER))
 }
 
 /// Ends a home move still on record, as a host start does, so a new one can be planned.
@@ -344,6 +359,7 @@ impl Dispatch {
                 self.start_repository(&folder);
                 None
             }),
+            Picking::NewDemoFolder => new_demo_folder(&db).map(|()| None),
             Picking::DropMove => {
                 *moving = None;
                 move_home::drop_unstarted(&db, &self.state_root)
@@ -444,6 +460,9 @@ impl Dispatch {
         phase == Phase::Act && [MOVE_HOME, END_MOVE].contains(&capability)
     }
 }
+
+#[path = "demo_seed.rs"]
+mod demo_seed;
 
 #[cfg(all(test, unix))]
 #[path = "owner_pick_tests.rs"]

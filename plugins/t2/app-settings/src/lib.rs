@@ -19,13 +19,25 @@ pub struct AppSettings;
 /// The served provider the host's generated `served()` names for the `app_settings` stem.
 pub static APP_SETTINGS: AppSettings = AppSettings;
 
-/// The one page allowed to change which plugins run.
+/// The page every settings write belongs to.
 const SWITCHBOARD: &str = "settings-ui";
 
-/// Refuses a change to plugins from any other caller. Input: the caller. Output: Ok, or
+/// The first-run page, which may also save the owner's profile.
+const FIRST_RUN: &str = "first-run-ui";
+
+/// The guide page, which may also hide the learning guide.
+const GUIDE: &str = "guide-ui";
+
+/// Refuses a change from any caller but the settings page. Input: the caller. Output: Ok, or
 /// `app_plugin_caller`.
 fn switchboard(caller: &str) -> Result<(), Refusal> {
-    if caller == SWITCHBOARD {
+    switchboard_or(caller, SWITCHBOARD)
+}
+
+/// [`switchboard`] that also lets one other page through. Inputs: the caller and that page.
+/// Output: Ok, or `app_plugin_caller`.
+fn switchboard_or(caller: &str, page: &str) -> Result<(), Refusal> {
+    if caller == SWITCHBOARD || caller == page {
         return Ok(());
     }
     Err(Refusal::Rejected {
@@ -39,9 +51,10 @@ impl Serve for AppSettings {
     fn save_quit(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         choice: QuitChoice,
     ) -> Result<(), Refusal> {
+        switchboard(caller)?;
         settings::save_quit(
             host,
             settings::QuitSettings {
@@ -63,9 +76,10 @@ impl Serve for AppSettings {
     fn save_notify(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         choice: NotifyChoice,
     ) -> Result<(), Refusal> {
+        switchboard(caller)?;
         settings::save_notify(
             host,
             settings::NotifySettings {
@@ -81,8 +95,9 @@ impl Serve for AppSettings {
     fn check_update(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
     ) -> Result<Option<FoundUpdate>, Refusal> {
+        switchboard(caller)?;
         Ok(update::check(host)?.map(|found| FoundUpdate {
             version: found.version,
             current_version: found.current_version,
@@ -96,9 +111,10 @@ impl Serve for AppSettings {
     fn set_channel(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         channel: UpdateChannel,
     ) -> Result<(), Refusal> {
+        switchboard(caller)?;
         let channel = match channel {
             UpdateChannel::Stable => update::UpdateChannel::Stable,
             UpdateChannel::Dev => update::UpdateChannel::Dev,
@@ -111,9 +127,10 @@ impl Serve for AppSettings {
     fn save_profile(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         profile: Profile,
     ) -> Result<(), Refusal> {
+        switchboard_or(caller, FIRST_RUN)?;
         settings::save_profile(
             host,
             settings::Profile {
@@ -138,9 +155,10 @@ impl Serve for AppSettings {
     fn hide_guide(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         hide: bool,
     ) -> Result<(), Refusal> {
+        switchboard_or(caller, GUIDE)?;
         settings::hide_guide(host, hide)
     }
 

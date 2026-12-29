@@ -10,7 +10,7 @@ const account = (signed_in) => ({ items: [{ id: "1", provider: "openai", label: 
 async function open(change = {}) {
   const state = {
     queue: [], tools: [tool("uv", "/bin/uv"), tool("node"), tool("git")],
-    rows: [harness("claude-code", "Claude Code"), harness("codex", "Codex")], accounts: { items: [], more: false }, skipped: [], ...change,
+    rows: [harness("claude-code", "Claude Code"), harness("codex", "Codex")], accounts: { items: [], more: false }, skipped: [], name: "Ada", ...change,
   };
   const queue = (...ids) => {
     state.queue.push(...ids);
@@ -18,6 +18,11 @@ async function open(change = {}) {
   };
   const plugin = await loadPlugin("first-run-ui", {
     "harness.list": () => ok(state.rows),
+    "settings.profile": () => ok({ name: state.name, role: "", bio: "", preferred_stack: [], detail: "terse", initiative: "ask_first" }),
+    "app_settings.save_profile": ({ profile }) => {
+      state.name = profile.name;
+      return ok(null);
+    },
     "projects.home": () => ok({ set: state.homeSet ?? true, readable: true }),
     "owner.set_projects_folder": () => ok({}),
     "model.accounts": () => ok(state.accounts),
@@ -309,5 +314,32 @@ test("a sign-in that finishes while the page is being drawn still ends the accou
     await draw();
     await plugin.act(id, { "account-name": "Mine" });
   }
+  assert.deepEqual(actions(await draw()), []);
+});
+
+const TYPED = { name: "Ada", role: "Founder", bio: "", stack: "Rust, Go", detail: "detailed", initiative: "act_first" };
+
+test("asks for the profile before the projects folder, and a saved one moves on", async () => {
+  const { plugin, draw } = await open({ name: "", homeSet: false });
+  const page = await draw();
+  assert.ok(texts(page).includes("Tell CrazyAgent about you"));
+  assert.deepEqual(actions(page), ["profile:save", "skip:profile"]);
+  await plugin.act("profile:save", TYPED);
+  assert.deepEqual(plugin.calls.at(-1), ["app_settings.save_profile", { profile: {
+    name: "Ada", role: "Founder", bio: "", preferred_stack: ["Rust", "Go"], detail: "detailed", initiative: "act_first",
+  } }]);
+  assert.ok(texts(await draw()).includes("Choose your projects folder"));
+});
+
+test("Skip for now keeps the profile step away", async () => {
+  const { plugin, state, draw } = await open({ name: "" });
+  await plugin.act("skip:profile");
+  assert.deepEqual(state.skipped, ["profile"]);
+  assert.ok(texts(await draw()).includes("Set up tools"));
+});
+
+test("a set-up install is not asked for a profile", async () => {
+  const rows = [harness("claude-code", "Claude Code", "/bin/claude")];
+  const { draw } = await open({ name: "", rows, accounts: account(true) });
   assert.deepEqual(actions(await draw()), []);
 });

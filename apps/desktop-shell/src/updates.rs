@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kernel_processes::host_root::host_data_root_from;
 use kernel_processes::update::read_channel;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
 pub mod dialog;
 pub mod host_version;
@@ -17,6 +17,7 @@ mod tests;
 const PROGRESS: &str = "update.progress";
 const INSTALL: &str = "update.install";
 const RESTART: &str = "update.restart";
+const RESTART_ENGINE: &str = "update.restart_engine";
 const KIND_STEM: &str = "update.";
 const HELD_MAX: usize = 8;
 
@@ -25,6 +26,7 @@ const HELD_MAX: usize = 8;
 pub enum Order {
     Install(String),
     Restart,
+    RestartEngine,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,7 +80,9 @@ impl Tracker {
         let mut state = self.lock();
         match (order, state.stage) {
             (_, Stage::Downloading | Stage::Installing) => Err("busy"),
-            (Order::Install(_), Stage::Installed) => Err("update_restart_pending"),
+            (Order::Install(_) | Order::RestartEngine, Stage::Installed) => {
+                Err("update_restart_pending")
+            }
             (Order::Install(version), _) => {
                 state.stage = Stage::Downloading;
                 state.version = Some(version.clone());
@@ -90,6 +94,7 @@ impl Tracker {
             }
             (Order::Restart, Stage::Installed) => Ok(()),
             (Order::Restart, _) => Err("update_not_installed"),
+            (Order::RestartEngine, _) => Ok(()),
         }
     }
 
@@ -206,8 +211,34 @@ fn order_of(capability: &str, input: &Value) -> Option<Order> {
             .as_str()
             .map(|version| Order::Install(version.to_owned())),
         RESTART => Some(Order::Restart),
+        RESTART_ENGINE => Some(Order::RestartEngine),
         _ => None,
     }
+}
+
+/// Stops the app's background service, its running work with it, and starts it again. A
+/// second order while one runs finds no service to take and does nothing. It blocks, so it
+/// runs on a thread of its own. Input: the running app. Output: none.
+fn restart_engine<R: Runtime>(app: &AppHandle<R>) {
+    let Some(host) = app.try_state::<crate::Host>() else {
+        return;
+    };
+    let taken = host.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some(sidecar) = taken else {
+        return;
+    };
+    let endpoint = sidecar.endpoint().to_path_buf();
+    let start = || crate::link::open(std::env::current_exe());
+    let (sidecar, link) = host_client::host_version::restart(
+        Some(sidecar),
+        &endpoint,
+        host_client::session::DESKTOP_SLOT,
+        start,
+    );
+    if let crate::link::Link::Failed(reason) = link {
+        eprintln!("{reason}");
+    }
+    *host.0.lock().unwrap_or_else(PoisonError::into_inner) = sidecar;
 }
 
 type Run = Box<dyn Fn(Order, Tracker) + Send + Sync>;
@@ -233,6 +264,10 @@ impl Updates {
     pub fn over<R: Runtime>(app: AppHandle<R>) -> Self {
         Self::new(Box::new(move |order, tracker| match order {
             Order::Restart => app.request_restart(),
+            Order::RestartEngine => {
+                let app = app.clone();
+                std::thread::spawn(move || restart_engine(&app));
+            }
             Order::Install(version) => {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {

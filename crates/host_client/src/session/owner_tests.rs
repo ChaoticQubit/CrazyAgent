@@ -305,6 +305,30 @@ fn a_folder_call_without_a_pick_sends_nothing() {
 }
 
 #[test]
+fn the_demo_folder_is_asked_by_name_and_sends_no_path_and_no_content() {
+    block_on(async {
+        let stub = Stub::start(folders).await;
+        let session = picking(&stub);
+        let answer = ask_of(
+            &session,
+            "owner.new_demo_folder",
+            json!({ "name": "other" }),
+        )
+        .await;
+        assert_eq!(
+            answer["ask"]["rows"],
+            json!([["Folder name", "CrazyAgent demo"]])
+        );
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        session.settle(ticket, true, None).await;
+        let seen = stub.seen.lock().unwrap();
+        let pick = seen.iter().find(|request| request["op"] == "pick").unwrap();
+        assert_eq!(pick["picking"], "new_demo_folder");
+        assert_eq!(pick["value"], "");
+    });
+}
+
+#[test]
 fn a_kept_folder_is_the_dialogs_pick_and_never_a_path_a_page_names() {
     block_on(async {
         let stub = Stub::start(folders).await;
@@ -371,11 +395,29 @@ fn the_ask_for_full_access_shows_the_owner_the_warning_first() {
     });
 }
 
+#[test]
+fn the_sheet_for_an_engine_restart_says_how_much_running_work_ends() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["op"].as_str() {
+            Some("version") => Reply::Say(r#"{"version":"2.5.0","build":"a","agents":2}"#),
+            _ => confirming(request),
+        })
+        .await;
+        let session = stub.session();
+        let answer = ask_of(&session, "update.restart_engine", json!({})).await;
+        assert_eq!(
+            answer["ask"]["rows"],
+            json!([["Running work that ends", "2"]])
+        );
+    });
+}
+
 /// Every capability the shell can raise a sheet for.
 fn askable() -> BTreeSet<&'static str> {
     let folders = [
         Folder::SetHome,
         Folder::New,
+        Folder::NewDemo,
         Folder::MoveHome,
         Folder::CopyIn,
         Folder::KeepPlace,
@@ -388,6 +430,7 @@ fn askable() -> BTreeSet<&'static str> {
         let name = match folder {
             Folder::SetHome => "owner.set_projects_folder",
             Folder::New => "owner.new_project_folder",
+            Folder::NewDemo => "owner.new_demo_folder",
             Folder::MoveHome => "projects.move_home",
             Folder::CopyIn => "owner.copy_folder_in",
             Folder::KeepPlace => "owner.add_folder_in_place",
