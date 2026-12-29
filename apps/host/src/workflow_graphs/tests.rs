@@ -66,3 +66,15 @@ fn a_load_is_by_name_and_only_for_the_workflow_plugin() {
         Ok(None)
     ));
 }
+
+#[test]
+fn a_graph_name_is_plain_ascii_within_the_bound() {
+    let longest = "a".repeat(super::HEAD_WORKFLOW_BYTES_MAX);
+    for name in ["a", "A_b-9", longest.as_str()] {
+        assert!(super::graph_name_ok(name), "{name}");
+    }
+    let long = "a".repeat(super::HEAD_WORKFLOW_BYTES_MAX + 1);
+    for name in ["", "a.b", "a/b", "a b", "a\n", "\u{e9}", long.as_str()] {
+        assert!(!super::graph_name_ok(name), "{name:?}");
+    }
+}

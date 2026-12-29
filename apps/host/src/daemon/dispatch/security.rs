@@ -212,3 +212,6 @@ impl Store for OsStore {
         self.open()?.git_credential_helper(reference, username)
     }
 }
+
+#[cfg(test)]
+mod tests;

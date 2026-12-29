@@ -34,3 +34,6 @@ pub(super) fn detach(state_root: &Path) -> std::io::Result<()> {
 pub(super) fn detach(_: &Path) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
+
+#[cfg(all(test, unix))]
+mod tests;

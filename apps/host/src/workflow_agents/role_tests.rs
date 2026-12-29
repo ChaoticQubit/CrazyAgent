@@ -76,3 +76,16 @@ fn a_plan_needs_its_roadmap_and_release_process() {
     assert!(parse("planner", None, "# Roadmap\nV1").is_err());
     assert!(parse("planner", None, "# Release process\ntags").is_err());
 }
+
+#[test]
+fn a_fence_line_ends_the_block_before_it_and_a_name_opens_the_next() {
+    let reply = "~~~quick-info  \r\nOne.\r\n~~~features\r\ntwo\r\n\r\n~~~ \n~~~ competitors\nthree\n~~~\n~~~competitors\n \n~~~\n~~~competitors\n ~~~\n~~~\n";
+    assert_eq!(
+        parse("overview", None, reply),
+        Ok(Reply::Tabs(vec![
+            (OverviewTabId::QuickInfo, "One.\n".to_owned()),
+            (OverviewTabId::Features, "two\n".to_owned()),
+            (OverviewTabId::Competitors, "~~~\n".to_owned()),
+        ]))
+    );
+}
