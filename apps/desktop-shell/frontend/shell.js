@@ -1,4 +1,5 @@
 import { blockWebMenu } from "./context-menu.js";
+import { createEditorBox } from "./editor-box.js";
 import { createFrame } from "./frame.js";
 import { createLinkBar, createSession } from "./session.js";
 import { createTerminalBox } from "./terminal-box.js";
@@ -53,6 +54,7 @@ async function main() {
   await terminal.send();
   media.addEventListener("change", () => terminal.send());
   const terminals = createTerminalBox({ window, document, invoke, Channel, input: terminal.input });
+  createEditorBox({ window, document, invoke });
   const frame = createFrame({
     terminals,
     document,

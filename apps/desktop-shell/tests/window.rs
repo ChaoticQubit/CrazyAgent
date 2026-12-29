@@ -414,12 +414,17 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             ]
         } else if name == "terminal-box.js" {
             &["./terminals.js"]
+        } else if name == "editor-box.js" {
+            &["./editor-words.js", "./terminal-box.js"]
+        } else if name == "editor-words.js" {
+            &[]
         } else if name == "terminal-settings.js" {
             &["./theme.js"]
         } else {
             assert_eq!(name, "shell.js", "an unexpected page script");
             &[
                 "./context-menu.js",
+                "./editor-box.js",
                 "./frame.js",
                 "./session.js",
                 "./terminal-box.js",
