@@ -1,8 +1,8 @@
 use sdk::Refusal;
 use sdk::generated::{
-    agents, context_rows, editor, events, exec, fs, landing, message_rows, model_rows, model_store,
-    net, process, programs, project_policy, project_rows, questions, sandbox, secrets, service,
-    settings, storage, update, workflow_graphs,
+    agents, context_rows, editor, events, exec, fs, git_publish, git_remote, landing, message_rows,
+    model_rows, model_store, net, process, programs, project_policy, project_rows, questions,
+    sandbox, secrets, service, settings, storage, update, workflow_graphs,
 };
 
 use super::Providers;
@@ -387,6 +387,77 @@ impl fs::Provide for Unprovided {
     }
 
     fn end_home_move(&self, _caller: &'static str, _finish: bool) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+}
+
+impl git_publish::Provide for Unprovided {
+    fn inspect(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::git_publish::Local, Refusal> {
+        Err(unprovided())
+    }
+
+    fn scan(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _written: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<sdk::generated::git_publish::Scan, Refusal> {
+        Err(unprovided())
+    }
+
+    fn prepare(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _lines: alloc::string::String,
+        _docs: bool,
+        _dependabot: bool,
+        _security: bool,
+    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
+        Err(unprovided())
+    }
+
+    fn commit(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _written: alloc::vec::Vec<alloc::string::String>,
+        _login: alloc::string::String,
+        _user_id: u64,
+    ) -> Result<sdk::generated::git_publish::Committed, Refusal> {
+        Err(unprovided())
+    }
+}
+
+impl git_remote::Provide for Unprovided {
+    fn clone(
+        &self,
+        _caller: &'static str,
+        _owner: alloc::string::String,
+        _name: alloc::string::String,
+        _token: sdk::generated::secrets::Secret,
+    ) -> Result<sdk::generated::git_remote::Cloned, Refusal> {
+        Err(unprovided())
+    }
+
+    fn push(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _owner: alloc::string::String,
+        _name: alloc::string::String,
+        _commit: alloc::string::String,
+        _branch: alloc::string::String,
+        _token: sdk::generated::secrets::Secret,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn keep_cli_token(&self, _caller: &'static str) -> Result<bool, Refusal> {
         Err(unprovided())
     }
 }
@@ -1108,6 +1179,8 @@ impl Providers<'static> {
         events: &Unprovided,
         exec: &Unprovided,
         fs: &Unprovided,
+        git_publish: &Unprovided,
+        git_remote: &Unprovided,
         landing: &Unprovided,
         message_rows: &Unprovided,
         model_rows: &Unprovided,

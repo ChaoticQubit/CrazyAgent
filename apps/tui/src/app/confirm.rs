@@ -126,7 +126,8 @@ impl App {
         };
         self.asks.scroll = 0;
         let (page, call) = (ask.page, ask.call);
-        let held = self.pages.iter_mut().find(|held| held.serial == page);
+        let mut pages = self.pages.iter_mut().chain(&mut self.leaving);
+        let held = pages.find(|held| held.serial == page);
         let Some(js) = held.and_then(|held| held.js.as_mut()) else {
             return;
         };

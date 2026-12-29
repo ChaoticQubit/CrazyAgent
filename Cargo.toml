@@ -29,6 +29,7 @@ members = [
     "plugins/t1/workflow",
     "plugins/t2/agents",
     "plugins/t2/app-settings",
+    "plugins/t2/github",
     "plugins/t2/harnesses",
     "plugins/t2/installers",
     "apps/host",
