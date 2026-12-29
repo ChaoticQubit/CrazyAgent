@@ -83,7 +83,7 @@ impl Behind {
     pub(in crate::agents) fn of(server: Guarded) -> Result<Self, &'static str> {
         let place = Place::of(&server.url).ok_or("no key is sent to its address")?;
         let mask = Mask::of(server.keys.iter().map(|(_, value)| value))
-            .ok_or("a key of it is shorter than 8 characters, too short to keep from agents")?;
+            .ok_or("a key of it is shorter than 16 characters, too short to keep from agents")?;
         let token = RelayToken::mint().map_err(|_| "its token could not be made")?;
         Ok(Self {
             name: server.name,

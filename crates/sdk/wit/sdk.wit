@@ -1585,6 +1585,7 @@ interface mcp-types {
     name: string,
     saved: bool,
     cleared: bool,
+    short: bool,
   }
 
   record tool {

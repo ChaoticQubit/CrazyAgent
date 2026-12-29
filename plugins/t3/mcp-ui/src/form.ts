@@ -32,9 +32,12 @@ export function formTree({ server, kind, typed: kept }: Form, said: readonly Tre
   const fields = kind === "url"
     ? [
       field("url", "URL", kept["url"] ?? server?.url ?? ""),
-      text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access. No agent gets a server by URL when the network is None.", "muted"),
+      text("An https address, or http://127.0.0.1 or http://[::1] for a server on this computer. localhost means 127.0.0.1.", "muted"),
+      text("With Full access agents reach it whatever the project's network is. Without it, under None no agent gets it, under Port 443 only it needs port 443, and under Open any port works.", "muted"),
+      text("A server on this computer, without Full access: Open works, on Linux only at port 1024 or higher, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted"),
+      text("A server on a private network: with a key, write its number, as a name that leads there gets no key. Without a key, agents reach it only with Full access.", "muted"),
       field("headers", "Key headers", kept["headers"] ?? (server === null || server.url === null ? "" : keys), true),
-      text("One header per line, such as Authorization or X-API-Key. You type each value after saving, at least 8 characters. CrazyAgent adds it to each request to this address, and agents never see it. A value for Authorization is sent as a bearer token, so leave out the word Bearer. On Windows no agent gets a server with key headers yet.", "muted"),
+      text("One header per line, such as Authorization or X-API-Key. You type each value after saving, at least 16 characters. CrazyAgent adds it to each request to this address, and agents never see it. A value for Authorization is sent as a bearer token, so leave out the word Bearer. On Windows no agent gets a server with key headers yet.", "muted"),
     ]
     : [
       field("command", "Command", kept["command"] ?? runs[0] ?? ""),

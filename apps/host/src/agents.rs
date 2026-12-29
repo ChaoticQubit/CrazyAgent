@@ -61,6 +61,7 @@ pub(crate) mod project_move;
 mod reach;
 mod records;
 mod relay;
+pub(crate) use relay::KEY_CHARS_MIN;
 mod repository;
 pub(crate) mod server_check;
 mod session;

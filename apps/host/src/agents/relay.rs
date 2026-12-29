@@ -2,6 +2,8 @@ mod address;
 mod connections;
 mod forward;
 mod mask;
+#[cfg(test)]
+mod mask_tests;
 mod place;
 mod ports;
 mod reply;
@@ -9,6 +11,7 @@ mod request;
 mod servers;
 #[cfg(all(test, unix))]
 mod servers_tests;
+mod written;
 
 use address::{Upstream, confined, upstream};
 use connections::{CONNECTIONS_MAX, Connections, Open};
@@ -17,6 +20,7 @@ use kernel_common::relay_names::is_placeholder;
 use kernel_processes::fd_wait::{self, Wake};
 use kernel_security::relay_token::RelayToken;
 use kernel_security::secret::SecretString;
+pub(crate) use mask::KEY_CHARS_MIN;
 use reply::{refuse, relay_reply, say};
 use request::{Incoming, KeyHeader, authorized, read_body, read_head};
 pub(super) use servers::{Behind, Guarded, ServerRelay};

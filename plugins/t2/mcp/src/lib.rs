@@ -38,10 +38,34 @@ pub fn port_kept(port: u16) -> bool {
     rules::port_kept(port)
 }
 
+/// Whether a server can be saved at this address with keys, which every launch then sends
+/// there and nowhere else.
+pub fn takes_keys(url: &str) -> bool {
+    rules::form(None, Some(url)).is_ok() && rules::keyed(url).is_ok()
+}
+
 /// Records that a key's value was stored. Inputs: the host bound to this plugin, the server
 /// and the name the value is stored under. The caller tells the screens.
 pub fn key_stored(host: &dyn sdk::Host, id: &str, kept: &str) -> Result<(), Refusal> {
     secrets::stored(&mut Live(host), id, kept)
+}
+
+/// Every saved key of a server reached by address: the server, its address and the name the
+/// value is stored under. Input: the host bound to this plugin.
+pub fn addressed(host: &dyn sdk::Host) -> Result<Vec<(String, String, String)>, Refusal> {
+    secrets::addressed(&Live(host))
+}
+
+/// Records whether a saved value is too short to be sent to an address. Inputs: the host bound
+/// to this plugin, the server, the name the value is stored under and the finding. Output:
+/// whether that changed. The caller tells the screens.
+pub fn key_measured(
+    host: &dyn sdk::Host,
+    id: &str,
+    kept: &str,
+    short: bool,
+) -> Result<bool, Refusal> {
+    secrets::measured(&mut Live(host), id, kept, short)
 }
 
 /// Every name a server's values may be stored under, each with whether it is saved.

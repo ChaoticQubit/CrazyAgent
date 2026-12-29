@@ -18,7 +18,12 @@ function facts(server: Server, here: string | null, name: string | undefined): T
 
 const LOOPBACK = /^https?:\/\/(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$)/iu;
 
+/** The names of the keys too short for the server to be given to agents. */
+const shortKeys = (server: Server): readonly string[] =>
+  server.url === null ? [] : server.keys.filter((key) => key.short).map((key) => clean(key.name));
+
 function status(server: Server, here: string | null): Tree {
+  if (shortKeys(server).length > 0) return el({ kind: "status_chip", text: "Key too short", tone: "warning" });
   const off = !server.on || (here !== null && !server.on_here);
   const [word, tone] = server.state === "needs_approval" ? ["Needs approval", "warning"] as const
     : off ? ["Turned off", "muted"] as const : ["Approved", "success"] as const;
@@ -42,11 +47,15 @@ function keys(server: Server, owned: boolean): readonly Tree[] {
   if (server.keys.length === 0) return [];
   const what = server.url === null ? "command" : "address";
   const cleared = server.keys.filter((key) => key.cleared).map((key) => clean(key.name));
+  const short = shortKeys(server);
+  const chip = (key: Server["keys"][number]) => short.includes(clean(key.name)) ? ["Too short", "warning"] as const
+    : key.saved ? ["Key saved", "success"] as const : ["Not saved", "warning"] as const;
   return [
+    ...(short.length === 0 ? [] : [el({ kind: "notice", text: `Agents don't get this server: ${short.join(", ")} is shorter than 16 characters, so it could be guessed. Replace it with a longer key.`, tone: "danger" })]),
     ...(cleared.length === 0 ? [] : [el({ kind: "notice", text: `Type ${cleared.join(", ")} again. The ${what} changed, and a saved key is only given to the ${what} it was typed for.`, tone: "accent" })]),
     ...server.keys.map((key) => row(
       text(clean(key.name), "normal"),
-      el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),
+      el({ kind: "status_chip", text: chip(key)[0], tone: chip(key)[1] }),
       ...(owned ? [button(key.saved ? "Replace key" : "Save key", `save-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
       ...(owned && key.saved ? [button("Forget", `forget-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
     )),
@@ -94,7 +103,7 @@ export function card(server: Server, here: string | null, name?: string, tools: 
       ...checked(server, tools.length > 0),
       ...tools,
       ...(LOOPBACK.test(server.url ?? "")
-        ? [text(`On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only.${server.keys.length === 0 ? " On Windows, only with Full access." : ""}`, "muted")] : []),
+        ? [text(`On this computer: agents reach it with Full access, or when the project's network is Open, on Linux only at port 1024 or higher, and on macOS also at port 443 under Port 443 only.${server.keys.length === 0 ? " On Windows, only with Full access." : ""}`, "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
       row(...approve, ...check, ...toggle(server, here), ...manage),
     ),

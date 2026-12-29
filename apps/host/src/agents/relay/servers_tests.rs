@@ -403,6 +403,8 @@ fn only_an_address_the_owner_can_mean_is_taken() {
         "https://100.64.0.9/mcp",
         "https://[fd12::9]/mcp",
         "https://1.1.1.1/mcp",
+        "https://[2606:4700::1111]/mcp",
+        "https://[0:0::1]:8443/mcp",
     ] {
         assert!(Place::of(good).is_some(), "{good}");
     }
@@ -420,6 +422,21 @@ fn only_an_address_the_owner_can_mean_is_taken() {
         "https://0.0.0.0/mcp",
         "https://224.0.0.1/mcp",
         "https://[::ffff:10.0.0.1]/mcp",
+        "https://[::ffff:1.1.1.1]/mcp",
+        "https://[::ffff:0:127.0.0.1]:8443/mcp",
+        "https://[::ffff:0:1.1.1.1]/mcp",
+        "https://[::127.0.0.1]:8443/mcp",
+        "https://[64:ff9b::1.1.1.1]/mcp",
+        "https://[2002:101:101::]/mcp",
+        "https://127.1:8443/mcp",
+        "https://2130706433:8443/mcp",
+        "http://2130706433:8123/mcp",
+        "http://0x7f.0.0.1:8123/mcp",
+        "https://010.0.0.1/mcp",
+        "https://%31%30.0.0.1/mcp",
+        "https://１０.0.0.1/mcp",
+        "http://127.0.0.1./mcp",
+        "http://localhost./mcp",
         "http://127.0.0.1:41430/mcp",
         "http://2130706433:41430/mcp",
         "https://10.0.0.1:2375/mcp",
@@ -427,6 +444,85 @@ fn only_an_address_the_owner_can_mean_is_taken() {
     ] {
         assert!(Place::of(bad).is_none(), "{bad}");
     }
+}
+
+#[test]
+fn saving_refuses_exactly_the_addresses_no_launch_sends_a_key_to() {
+    let hosts = [
+        "docs.example",
+        "docs.example.",
+        "localhost",
+        "127.0.0.1",
+        "127.0.0.2",
+        "127.1",
+        "0x7f.0.0.1",
+        "2130706433",
+        "010.0.0.1",
+        "10.1.2.3",
+        "172.16.0.1",
+        "192.168.1.9",
+        "100.64.0.9",
+        "100.100.100.200",
+        "168.63.129.16",
+        "169.254.169.254",
+        "0.0.0.0",
+        "192.0.0.1",
+        "198.18.0.1",
+        "192.0.2.1",
+        "224.0.0.1",
+        "240.0.0.1",
+        "255.255.255.255",
+        "1.1.1.1",
+        "[::1]",
+        "[::]",
+        "[fe80::1]",
+        "[fd12::9]",
+        "[fd00:ec2::254]",
+        "[fd00:c1::a9fe:a9fe]",
+        "[fec0::1]",
+        "[ff02::1]",
+        "[2606:4700::1111]",
+        "[2001:db8::1]",
+        "[2001::1]",
+        "[2002:101:101::]",
+        "[64:ff9b::1.1.1.1]",
+        "[::ffff:1.1.1.1]",
+        "[::ffff:0:127.0.0.1]",
+        "[::127.0.0.1]",
+        "[100::1]",
+    ];
+    let mut apart = Vec::new();
+    let mut judge = |url: String| {
+        let launched = Place::of(&url).is_some();
+        if crazyagent_plugin_mcp::takes_keys(&url) != launched {
+            apart.push(format!("{url} launch {launched}"));
+        }
+    };
+    for host in hosts {
+        for end in ["/mcp", ":8443/mcp?a=1", "/mcp#part"] {
+            judge(format!("https://{host}{end}"));
+            judge(format!("http://{host}{end}"));
+        }
+    }
+    for port in 1..=u16::MAX {
+        judge(format!("https://10.0.0.1:{port}/"));
+        judge(format!("http://127.0.0.1:{port}/"));
+    }
+    apart.truncate(40);
+    assert!(apart.is_empty(), "{apart:#?}");
+}
+
+#[test]
+fn a_key_for_localhost_goes_to_127_0_0_1_and_never_to_a_program_on_the_other_loopback() {
+    let web = Web::saying(reply("200 OK", "the server"));
+    let other = bind_tcp_std(("::1", web.port)).expect("the same port on the other loopback");
+    other.set_nonblocking(true).expect("no waiting");
+    let url = format!("http://localhost:{}/mcp", web.port);
+    let relay = relay(&url);
+    let said = whole(ask(&relay, "POST /docs", &token(&relay, "docs"), "", "{}"));
+    assert!(said.ends_with("the server"), "{said}");
+    assert!(accept_tcp_std(&other).is_err());
+    assert_eq!(web.count(), 1);
 }
 
 #[test]
@@ -542,14 +638,17 @@ fn a_name_is_reached_over_tls_at_the_address_looked_up_and_only_with_its_own_cer
 }
 
 #[test]
-fn a_key_too_short_to_find_is_refused() {
-    let short = Guarded {
-        name: "docs".into(),
-        url: "https://docs.example/mcp".into(),
-        keys: vec![("Authorization".into(), secret("1234567"))],
+fn a_key_too_short_to_keep_from_guesses_is_refused() {
+    let held = |key: &str| {
+        Behind::of(Guarded {
+            name: "docs".into(),
+            url: "https://docs.example/mcp".into(),
+            keys: vec![("Authorization".into(), secret(key))],
+        })
     };
-    let why = Behind::of(short).err().expect("refused");
-    assert!(why.contains("too short"), "{why}");
+    let why = held("123456789012345").err().expect("refused");
+    assert!(why.contains("shorter than 16 characters"), "{why}");
+    assert!(held("1234567890123456").is_ok());
 }
 
 #[test]

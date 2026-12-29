@@ -188,7 +188,7 @@ fn a_server_the_relay_cant_hold_is_left_out_with_why() {
     assert!(relay.is_none());
     let text = listed(&given);
     assert!(
-        text.contains("docs: left out, a key of it is shorter than 8"),
+        text.contains("docs: left out, a key of it is shorter than 16"),
         "{text}"
     );
     let mut reach = sandboxed();
@@ -203,7 +203,7 @@ fn a_server_the_relay_cant_hold_is_left_out_with_why() {
 #[test]
 fn a_key_with_a_variable_in_it_is_no_reason_to_leave_an_address_out() {
     let servers = [keyed("docs", "https://docs.example/mcp")];
-    let (given, relay) = Servers::of(None, &servers, false, saved("pk-${HOME}-0815"))
+    let (given, relay) = Servers::of(None, &servers, false, saved("pk-${HOME}-canary-0815"))
         .guarded(Some(&mut sandboxed()));
     assert!(relay.is_some());
     assert_eq!(listed(&given), "\n## Given at launch\n\n- docs\n");

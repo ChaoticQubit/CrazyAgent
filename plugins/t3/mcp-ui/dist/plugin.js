@@ -878,9 +878,12 @@ function formTree({ server, kind, typed: kept }      , said                 )   
   const fields = kind === "url"
     ? [
       field("url", "URL", kept["url"] ?? server?.url ?? ""),
-      text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access. No agent gets a server by URL when the network is None.", "muted"),
+      text("An https address, or http://127.0.0.1 or http://[::1] for a server on this computer. localhost means 127.0.0.1.", "muted"),
+      text("With Full access agents reach it whatever the project's network is. Without it, under None no agent gets it, under Port 443 only it needs port 443, and under Open any port works.", "muted"),
+      text("A server on this computer, without Full access: Open works, on Linux only at port 1024 or higher, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted"),
+      text("A server on a private network: with a key, write its number, as a name that leads there gets no key. Without a key, agents reach it only with Full access.", "muted"),
       field("headers", "Key headers", kept["headers"] ?? (server === null || server.url === null ? "" : keys), true),
-      text("One header per line, such as Authorization or X-API-Key. You type each value after saving, at least 8 characters. CrazyAgent adds it to each request to this address, and agents never see it. A value for Authorization is sent as a bearer token, so leave out the word Bearer. On Windows no agent gets a server with key headers yet.", "muted"),
+      text("One header per line, such as Authorization or X-API-Key. You type each value after saving, at least 16 characters. CrazyAgent adds it to each request to this address, and agents never see it. A value for Authorization is sent as a bearer token, so leave out the word Bearer. On Windows no agent gets a server with key headers yet.", "muted"),
     ]
     : [
       field("command", "Command", kept["command"] ?? runs[0] ?? ""),
@@ -928,7 +931,11 @@ function facts(server        , here               , name                    )   
 
 const LOOPBACK = /^https?:\/\/(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$)/iu;
 
+const shortKeys = (server        )                    =>
+  server.url === null ? [] : server.keys.filter((key) => key.short).map((key) => clean(key.name));
+
 function status(server        , here               )       {
+  if (shortKeys(server).length > 0) return el({ kind: "status_chip", text: "Key too short", tone: "warning" });
   const off = !server.on || (here !== null && !server.on_here);
   const [word, tone] = server.state === "needs_approval" ? ["Needs approval", "warning"]
     : off ? ["Turned off", "muted"]          : ["Approved", "success"]         ;
@@ -950,11 +957,15 @@ function keys(server        , owned         )                  {
   if (server.keys.length === 0) return [];
   const what = server.url === null ? "command" : "address";
   const cleared = server.keys.filter((key) => key.cleared).map((key) => clean(key.name));
+  const short = shortKeys(server);
+  const chip = (key                        ) => short.includes(clean(key.name)) ? ["Too short", "warning"]
+    : key.saved ? ["Key saved", "success"]          : ["Not saved", "warning"]         ;
   return [
+    ...(short.length === 0 ? [] : [el({ kind: "notice", text: `Agents don't get this server: ${short.join(", ")} is shorter than 16 characters, so it could be guessed. Replace it with a longer key.`, tone: "danger" })]),
     ...(cleared.length === 0 ? [] : [el({ kind: "notice", text: `Type ${cleared.join(", ")} again. The ${what} changed, and a saved key is only given to the ${what} it was typed for.`, tone: "accent" })]),
     ...server.keys.map((key) => row(
       text(clean(key.name), "normal"),
-      el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),
+      el({ kind: "status_chip", text: chip(key)[0], tone: chip(key)[1] }),
       ...(owned ? [button(key.saved ? "Replace key" : "Save key", `save-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
       ...(owned && key.saved ? [button("Forget", `forget-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
     )),
@@ -997,7 +1008,7 @@ function card(server        , here               , name         , tools         
       ...checked(server, tools.length > 0),
       ...tools,
       ...(LOOPBACK.test(server.url ?? "")
-        ? [text(`On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only.${server.keys.length === 0 ? " On Windows, only with Full access." : ""}`, "muted")] : []),
+        ? [text(`On this computer: agents reach it with Full access, or when the project's network is Open, on Linux only at port 1024 or higher, and on macOS also at port 443 under Port 443 only.${server.keys.length === 0 ? " On Windows, only with Full access." : ""}`, "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
       row(...approve, ...check, ...toggle(server, here), ...manage),
     ),
@@ -1067,8 +1078,9 @@ const SENTENCES                                   = {
   mcp_server_changed: CHANGED,
   mcp_command_invalid: "Enter the full path to the command, starting with /.",
   mcp_args_invalid: "Use up to 32 arguments of at most 1024 characters each, 4096 in all.",
-  mcp_url_invalid: "Use an https address, or http://127.0.0.1 for a server on this computer.",
-  mcp_port_reserved: "Agents are never given that port on this computer. Docker, debuggers, sign-ins, local models and CrazyAgent use it. Run the server on another port.",
+  mcp_url_invalid: "Use an https address, or http://127.0.0.1 or http://[::1] for a server on this computer.",
+  mcp_url_unkeyed: "No key is ever sent to that address. Write it with no # part and no dot after the name, a number as four plain parts, and no link-local or cloud service number.",
+  mcp_port_reserved: "Agents are never given that port on this computer, or on a private network for a server with keys. Docker, debuggers, sign-ins, local models and CrazyAgent use it. Run the server on another port.",
   mcp_text_refused: "Take out hidden characters and ${...}. Agents run it exactly as written.",
   mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names or Key headers, then save its value there.",
   mcp_key_name_invalid: "A key name starts with a letter or _ and has letters, digits, _ or -, such as API_KEY.",
@@ -1081,6 +1093,7 @@ const SENTENCES                                   = {
   mcp_check_running: "This server is being checked.",
   mcp_check_command_only: "Only a server started by a command can be checked.",
   mcp_key_missing: "This key was removed.",
+  mcp_key_short: "A key for a server reached by URL needs at least 16 characters: a shorter one can be guessed from what the server repeats back. Nothing was saved.",
   owner_key_invalid: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   paste_refused: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   plugin_off: "MCP servers are turned off under App plugins.",
