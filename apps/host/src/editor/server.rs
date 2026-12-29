@@ -971,21 +971,21 @@ fn holder(_port: u16, _group: Pid) -> Holder {
     Holder::Another
 }
 
-/// What a short system command wrote. Input: the command. Output: its text, or none when it
-/// did not start or ended badly.
-pub(super) fn said(command: &mut Command) -> Option<String> {
-    command.stdin(Stdio::null()).stderr(Stdio::null());
-    match kernel_processes::spawn_gate::output(command.stdout(Stdio::piped())) {
-        Ok(ended) if ended.status.success() => Some(String::from_utf8_lossy(&ended.stdout).into()),
-        _ => None,
-    }
+/// What a short system command wrote. Inputs: the program and its arguments. Output: its
+/// text, or none when it did not start or ended badly.
+pub(super) fn said(program: &str, arguments: &[&str]) -> Option<String> {
+    let mut asked = Command::new(program);
+    asked.args(arguments).stdin(Stdio::null());
+    asked.stdout(Stdio::piped()).stderr(Stdio::null());
+    let ended = kernel_processes::spawn_gate::output(&mut asked).ok()?;
+    let text = String::from_utf8_lossy(&ended.stdout);
+    ended.status.success().then(|| text.into())
 }
 
 /// The processes a Full access server started that are running now: its descendants and any
 /// that carry its launch's token.
 fn started(leader: u32, lineage: &str) -> Vec<i32> {
-    let table =
-        |arguments: &[&str]| said(Command::new("/bin/ps").args(arguments)).unwrap_or_default();
+    let table = |arguments: &[&str]| said("/bin/ps", arguments).unwrap_or_default();
     let parents: Vec<(i32, i32)> = table(&["-axo", "pid=,ppid="])
         .lines()
         .filter_map(|line| {
@@ -1033,7 +1033,7 @@ fn sweep(folder: &Path) {
         return;
     };
     let arguments = ["-ww", "-o", "command=", "-p", &pid.to_string()];
-    let command = said(Command::new("/bin/ps").args(arguments));
+    let command = said("/bin/ps", &arguments);
     let data = folder.join("server-data");
     let ours = command
         .zip(data.to_str())
@@ -1046,10 +1046,10 @@ fn sweep(folder: &Path) {
 
 /// The owner's commit identity as git reads it in the project.
 fn identity(project: &Path) -> Option<(String, String)> {
+    let folder = project.to_str()?;
     let read = |key: &str| {
-        let mut git = Command::new("/usr/bin/git");
-        git.arg("-C").arg(project).args(["config", "--get", key]);
-        let value = said(&mut git)?.trim_end().to_owned();
+        let value = said("/usr/bin/git", &["-C", folder, "config", "--get", key])?;
+        let value = value.trim_end().to_owned();
         (!value.is_empty() && value.len() <= 256).then_some(value)
     };
     Some((read("user.name")?, read("user.email")?))

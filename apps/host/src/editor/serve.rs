@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use sdk::Refusal;
@@ -210,7 +209,7 @@ fn is_default_root(state: &Path, home: &Path) -> bool {
 
 /// The home folder this account's record names, which a changed `HOME` does not change.
 fn account_home() -> Option<PathBuf> {
-    let record = said(Command::new("/usr/bin/id").arg("-P"))?;
+    let record = said("/usr/bin/id", &["-P"])?;
     let home = PathBuf::from(record.split(':').nth(8)?);
     home.is_absolute().then_some(home)
 }
