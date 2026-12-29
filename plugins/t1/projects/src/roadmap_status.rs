@@ -129,22 +129,13 @@ fn emoji_base(c: char) -> bool {
     )
 }
 
-/// Whether a hidden character is the one selector or joiner an emoji may hold.
-fn emoji_part(chars: &[char], at: usize) -> bool {
-    let before = at.checked_sub(1).map(|i| chars[i]);
-    let after = chars.get(at + 1).copied();
-    match chars[at] {
-        '\u{fe0e}' | '\u{fe0f}' => {
-            before.is_some_and(emoji_base)
-                && !after.is_some_and(|c| matches!(c, '\u{fe00}'..='\u{fe0f}'))
-        }
-        '\u{200d}' => {
-            let base = match before {
-                Some('\u{fe0f}') => at.checked_sub(2).map(|i| chars[i]),
-                other => other,
-            };
-            base.is_some_and(emoji_base) && after.is_some_and(emoji_base)
-        }
+/// Whether a hidden character is the selector right after an emoji, or the joiner between
+/// two. Inputs: the two characters before it, the nearer first, itself and the one after.
+fn joins_emoji([near, far]: [Option<char>; 2], c: char, after: Option<char>) -> bool {
+    let base = |found: Option<char>| found.is_some_and(emoji_base);
+    match c {
+        '\u{fe0e}' | '\u{fe0f}' => base(near) && !matches!(after, Some('\u{fe00}'..='\u{fe0f}')),
+        '\u{200d}' => base(if near == Some('\u{fe0f}') { far } else { near }) && base(after),
         _ => false,
     }
 }
@@ -161,17 +152,19 @@ fn boundary(text: &str, most: usize) -> usize {
 /// One line made safe to store and show: hidden characters shown escaped, tabs and line
 /// breaks turned into spaces, trimmed and cut to `most` bytes.
 fn line(text: &str, most: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
     let mut shown = String::new();
-    for (at, &c) in chars.iter().enumerate() {
+    let mut before = [None; 2];
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
         let point = u32::from(c);
-        if !hidden_char(c) || emoji_part(&chars, at) {
+        if !hidden_char(c) || joins_emoji(before, c, rest.peek().copied()) {
             shown.push(if c.is_control() { ' ' } else { c });
         } else if point > 0xffff {
             write!(shown, "\\u{{{point:x}}}").expect("a string takes any write");
         } else {
             write!(shown, "\\u{point:04x}").expect("a string takes any write");
         }
+        before = [Some(c), before[0]];
     }
     let shown = shown.trim();
     let cut = shown[..boundary(shown, most)].trim_end().to_owned();
@@ -182,69 +175,57 @@ fn line(text: &str, most: usize) -> String {
 /// The text of a list line at column 0 or 2: after `- `, `* ` or a number with `. `, with a
 /// leading task box dropped.
 fn bullet(written: &str) -> Option<&str> {
-    let indent = written.len() - written.trim_start_matches(' ').len();
-    if indent != 0 && indent != 2 {
+    let (mark, text) = written
+        .strip_prefix("  ")
+        .unwrap_or(written)
+        .split_once(' ')?;
+    let numbered = mark
+        .strip_suffix('.')
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+    if !(numbered || mark == "-" || mark == "*") {
         return None;
     }
-    let rest = &written[indent..];
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    let text = rest
-        .strip_prefix("- ")
-        .or_else(|| rest.strip_prefix("* "))
-        .or_else(|| {
-            (digits > 0)
-                .then(|| rest[digits..].strip_prefix(". "))
-                .flatten()
-        })?
-        .trim_start();
-    let boxed = ["[ ] ", "[x] ", "[X] "]
-        .into_iter()
-        .find_map(|mark| text.strip_prefix(mark));
-    Some(boxed.unwrap_or(text))
+    let text = text.trim_start();
+    let unboxed = ["[ ] ", "[x] ", "[X] "]
+        .iter()
+        .find_map(|task| text.strip_prefix(task));
+    Some(unboxed.unwrap_or(text))
+}
+
+/// The name a level 1 to 3 heading line gives, as written after its number signs.
+fn title(written: &str) -> Option<&str> {
+    let name = written.trim_start_matches('#');
+    let level = written.len() - name.len();
+    ((1..=3).contains(&level) && name.starts_with(' ')).then_some(name)
 }
 
 /// The items of a Markdown roadmap, each pending: every list line at column 0 or 2, under
 /// the level 1 to 3 heading above it, outside fenced code and the skipped sections.
 fn items(markdown: &str) -> Vec<RoadmapItemState> {
-    let mut found = Vec::new();
-    let mut section = String::new();
-    let mut skipped = false;
     let mut fenced = false;
-    for written in markdown.lines() {
-        if found.len() == ITEMS_MAX {
-            break;
-        }
+    let mut section = Some(String::new());
+    let listed = markdown.lines().filter_map(|written| {
         let marked = written.trim_start();
         if marked.starts_with("```") || marked.starts_with("~~~") {
             fenced = !fenced;
-            continue;
-        }
-        if fenced {
-            continue;
-        }
-        let level = written.bytes().take_while(|byte| *byte == b'#').count();
-        if (1..=3).contains(&level) && written[level..].starts_with(' ') {
-            section = line(&written[level..], SECTION_BYTES_MAX);
-            skipped = SKIPPED
-                .iter()
-                .any(|name| section.eq_ignore_ascii_case(name));
-            continue;
-        }
-        if skipped {
-            continue;
-        }
-        let Some(text) = bullet(written).map(|text| line(text, ITEM_BYTES_MAX)) else {
-            continue;
-        };
-        if !text.is_empty() {
-            found.push(RoadmapItemState {
-                section: section.clone(),
+        } else if fenced {
+        } else if let Some(name) = title(written) {
+            let name = line(name, SECTION_BYTES_MAX);
+            let skipped = SKIPPED.iter().any(|one| name.eq_ignore_ascii_case(one));
+            section = (!skipped).then_some(name);
+        } else {
+            let under = section.as_ref()?;
+            let text = line(bullet(written)?, ITEM_BYTES_MAX);
+            return (!text.is_empty()).then(|| RoadmapItemState {
+                section: under.clone(),
                 text,
                 status: RoadmapItemStatus::Pending,
                 evidence: String::new(),
             });
         }
-    }
+        None
+    });
+    let found: Vec<_> = listed.take(ITEMS_MAX).collect();
     assert!(found.len() <= ITEMS_MAX);
     found
 }
@@ -568,53 +549,23 @@ mod tests {
         );
     }
 
-    #[test]
-    fn items_are_the_bullets_at_column_0_or_2_outside_skipped_sections_and_fences() {
-        let markdown = "Preface\n\n- Before any heading\n\n### M1: Core\n\n* Star item\n1. Numbered item\n  - [x] Boxed child\n    - Too deep\n- [ ] Open box\n#### Notes\n\n- Still M1\n```\n- In a fence\n```\n## Open questions\n\n- Which name?\n\n## Release process\n\n- Tag it\n\n## Owner answers\n\n- Yes\n\n## M2\n\n-\n- Later\n#NoSpace\n";
-        let found = items(markdown);
-        let pairs: Vec<(&str, &str)> = found
-            .iter()
-            .map(|item| (item.section.as_str(), item.text.as_str()))
-            .collect();
-        assert_eq!(
-            pairs,
-            [
-                ("", "Before any heading"),
-                ("M1: Core", "Star item"),
-                ("M1: Core", "Numbered item"),
-                ("M1: Core", "Boxed child"),
-                ("M1: Core", "Open box"),
-                ("M1: Core", "Still M1"),
-                ("M2", "Later"),
-            ]
-        );
-    }
-
-    #[test]
-    fn items_stay_within_their_bounds_and_show_hidden_characters() {
-        let mut markdown = format!("## {}\n\n", "s".repeat(SECTION_BYTES_MAX * 2));
-        markdown.push_str(&format!("- {}\u{e9}\n", "a".repeat(ITEM_BYTES_MAX - 1)));
-        markdown.push_str("- Ship \u{202e}now\tplease\n");
-        markdown.push_str("- a\u{200d}b \u{1f469}\u{200d}\u{1f4bb} \u{e0001}\u{7}\n");
-        for n in 0..ITEMS_MAX * 2 {
-            markdown.push_str(&format!("- Item {n}\n"));
-        }
-        let found = items(&markdown);
-        assert_eq!(found.len(), ITEMS_MAX);
-        assert_eq!(found[0].section.len(), SECTION_BYTES_MAX);
-        assert_eq!(found[0].text, "a".repeat(ITEM_BYTES_MAX - 1));
-        assert_eq!(found[1].text, "Ship \\u202enow please");
-        assert_eq!(
-            found[2].text,
-            "a\\u200db \u{1f469}\u{200d}\u{1f4bb} \\u{e0001}\\u0007"
-        );
-    }
-
     fn read(markdown: &str) -> Vec<(String, String)> {
         items(markdown)
             .into_iter()
             .map(|item| (item.section, item.text))
             .collect()
+    }
+
+    #[test]
+    fn a_long_roadmap_is_cut_in_items_bytes_and_section_bytes() {
+        let mut markdown = format!("## {}\n", "s".repeat(SECTION_BYTES_MAX + 1));
+        markdown += &format!("- {}\u{e9}\n", "x".repeat(ITEM_BYTES_MAX - 1));
+        markdown += &"- more\tof it\n".repeat(ITEMS_MAX);
+        let found = read(&markdown);
+        assert_eq!(found.len(), ITEMS_MAX);
+        assert_eq!(found[0].0, "s".repeat(SECTION_BYTES_MAX));
+        assert_eq!(found[0].1, "x".repeat(ITEM_BYTES_MAX - 1));
+        assert_eq!(found[ITEMS_MAX - 1].1, "more of it");
     }
 
     #[test]
