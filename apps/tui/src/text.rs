@@ -1,6 +1,5 @@
-use super::glyphs::{Glyphs, Status};
+use super::glyphs::Glyphs;
 use super::theme::{Role, Theme};
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 /// Display width of one character in terminal cells.
@@ -169,17 +168,6 @@ pub fn cells(
     Line::from(spans)
 }
 
-/// Gives every span of a line one style, as selection and backdrop do.
-/// Inputs: the line and the style. Output: the same text in that style.
-pub fn restyle(line: Line<'static>, style: Style) -> Line<'static> {
-    Line::from(
-        line.spans
-            .into_iter()
-            .map(|span| Span::styled(span.content, style))
-            .collect::<Vec<_>>(),
-    )
-}
-
 /// Joins lines of spans into one line.
 /// Input: the parts. Output: their spans in order.
 pub fn join(parts: impl IntoIterator<Item = Line<'static>>) -> Line<'static> {
@@ -191,114 +179,10 @@ pub fn join(parts: impl IntoIterator<Item = Line<'static>>) -> Line<'static> {
     )
 }
 
-/// Indents every line by a number of spaces.
-/// Inputs: lines and the indent. Output: the indented lines.
-pub fn indent(lines: Vec<Line<'static>>, by: usize) -> Vec<Line<'static>> {
-    lines
-        .into_iter()
-        .map(|line| join([Line::raw(" ".repeat(by)), line]))
-        .collect()
-}
-
-/// A status word with its glyph, in its role's style.
-/// Inputs: the word, theme and glyphs. Output: "✓ Signed in" styled; a word
-/// with no status kind is shown plain.
-pub fn status(word: &str, theme: &Theme, glyphs: &Glyphs) -> Line<'static> {
-    match Status::of(word) {
-        Some(kind) => Line::from(Span::styled(
-            format!("{} {word}", glyphs.status(kind)),
-            theme.style(kind.role()),
-        )),
-        None => Line::raw(word.to_owned()),
-    }
-}
-
 /// One plain span in a role's style.
 /// Inputs: text, role and theme. Output: the styled line.
 pub fn styled(text: impl Into<String>, role: Role, theme: &Theme) -> Line<'static> {
     Line::from(Span::styled(text.into(), theme.style(role)))
-}
-
-/// A list row: focused rows get `> ` and the selection style across the full
-/// width, remembered rows in an unfocused list get the dim selection style.
-/// Inputs: content, width, whether selected and whether the list has focus.
-/// Output: one line of exactly that width.
-pub fn list_row(
-    content: Line<'static>,
-    limit: usize,
-    selected: bool,
-    focused: bool,
-    theme: &Theme,
-    glyphs: &Glyphs,
-) -> Line<'static> {
-    let marker = if selected && focused { "> " } else { "  " };
-    let line = pad(join([Line::raw(marker), content]), limit, glyphs);
-    match (selected, focused) {
-        (true, true) => restyle(line, theme.selection),
-        (true, false) => restyle(line, theme.selection_dim),
-        _ => line,
-    }
-}
-
-/// Appends a scrollbar column to list lines.
-/// Inputs: lines, total width including the bar, the first thumb row and the
-/// thumb size. Output: lines with `█` for the thumb and `│` for the track.
-pub fn with_bar(
-    lines: Vec<Line<'static>>,
-    limit: usize,
-    top: usize,
-    size: usize,
-    theme: &Theme,
-    glyphs: &Glyphs,
-) -> Vec<Line<'static>> {
-    lines
-        .into_iter()
-        .enumerate()
-        .map(|(index, line)| {
-            let thumb = index >= top && index < top + size;
-            join([
-                pad(line, limit - 1, glyphs),
-                Line::from(if thumb {
-                    Span::styled(glyphs.thumb, theme.accent)
-                } else {
-                    Span::styled(glyphs.vline, theme.muted)
-                }),
-            ])
-        })
-        .collect()
-}
-
-/// Thumb position and size for a list window.
-/// Inputs: visible rows, first visible row and total rows. Output: thumb top
-/// and size in rows, at least one row.
-pub fn thumb(visible: usize, offset: usize, total: usize) -> (usize, usize) {
-    if total == 0 || visible == 0 {
-        return (0, visible);
-    }
-    let size = ((visible * visible + total / 2) / total).clamp(1, visible);
-    let top = if total <= visible {
-        0
-    } else {
-        (offset * (visible - size) + (total - visible) / 2) / (total - visible)
-    };
-    (top.min(visible - size), size)
-}
-
-/// The code a screen shows in place of a problem that is not a plain engine code.
-pub const UNPLAIN_CODE: &str = "engine_error_unplain";
-
-/// The longest problem code a screen shows as it is.
-const CODE_BYTES_MAX: usize = 96;
-
-/// Says whether a problem is a plain engine code a screen may show.
-/// Input: the problem. Output: true for 1 to 96 lowercase ASCII letters,
-/// digits or underscores; anything else may be raw error text.
-pub fn plain_code(problem: &str) -> bool {
-    !problem.is_empty()
-        && problem.len() <= CODE_BYTES_MAX
-        && problem
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 /// Plain text of a line, for tests and copy.

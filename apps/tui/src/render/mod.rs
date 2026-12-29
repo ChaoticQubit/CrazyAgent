@@ -5,7 +5,7 @@ use ::ui::{
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::glyphs::{Glyphs, Status};
+use super::glyphs::Glyphs;
 use super::markdown::{self, Role as MdRole};
 use super::text::{cells, cut, join, pad, styled, width, wrap};
 use super::theme::{Role, Theme};
@@ -122,7 +122,7 @@ fn lines(
         } => {
             let mut out = column(page, below, 0, depth + 1, budget, theme, glyphs);
             if let Some(first) = out.first_mut() {
-                let mark = format!("{} ", glyphs.status(Status::Active));
+                let mark = format!("{} ", glyphs.active);
                 *first = join([Line::raw(mark), std::mem::take(first)]);
             }
             out

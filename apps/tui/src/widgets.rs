@@ -1,46 +1,23 @@
-use super::glyphs::Glyphs;
 use super::keys::Key;
-use super::text::{char_width, join, pad, row, wrap};
 use super::theme::Theme;
-use ratatui::layout::Position;
 use ratatui::text::{Line, Span};
 
-const VISIBLE_LINES_MAX: usize = 4;
-
-/// A labeled text field: plain, multi-line or masked for secrets.
-/// Input: built with `TextField::new` and edited with `key`. Output: drawn by
-/// `lines` as label, one bracket line per text line, then a note or error.
-/// A masked field never shows, logs or debug-prints its text.
+/// An editable text, one line or several.
+/// Input: built with `TextField::new` and edited with `key`. Output: the text and
+/// the cursor; debug output shows only the number of characters.
 pub struct TextField {
-    pub label: String,
     value: String,
     cursor: usize,
-    pub masked: bool,
     pub multiline: bool,
-    pub counter: bool,
     pub max_chars: usize,
-    pub placeholder: String,
-    pub note: String,
-    pub right: String,
-    pub error: Option<String>,
 }
 
 impl std::fmt::Debug for TextField {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("TextField")
-            .field("label", &self.label)
             .field("chars", &self.value.chars().count())
-            .field("masked", &self.masked)
             .finish_non_exhaustive()
-    }
-}
-
-impl Drop for TextField {
-    fn drop(&mut self) {
-        if self.masked {
-            wipe(&mut self.value);
-        }
     }
 }
 
@@ -53,53 +30,15 @@ pub fn wipe(text: &mut String) {
 
 impl TextField {
     /// A single-line field.
-    /// Inputs: label and maximum characters. Output: an empty field.
-    pub fn new(label: &str, max_chars: usize) -> Self {
+    /// Input: maximum characters. Output: an empty field.
+    pub fn new(max_chars: usize) -> Self {
         assert!(max_chars > 0);
         Self {
-            label: label.to_owned(),
             value: String::new(),
             cursor: 0,
-            masked: false,
             multiline: false,
-            counter: false,
             max_chars,
-            placeholder: String::new(),
-            note: String::new(),
-            right: String::new(),
-            error: None,
         }
-    }
-
-    /// A masked field for an API key, code or other secret.
-    /// Inputs: label and maximum characters. Output: an empty masked field with
-    /// room reserved so typing never leaves copies in freed memory.
-    pub fn secret(label: &str, max_chars: usize) -> Self {
-        let mut field = Self::new(label, max_chars);
-        field.masked = true;
-        field.value = String::with_capacity(max_chars * 4);
-        field
-    }
-
-    /// Sets the muted placeholder shown while the field is empty and unfocused.
-    /// Input: the text. Output: the field.
-    pub fn placeholder(mut self, text: &str) -> Self {
-        self.placeholder = text.to_owned();
-        self
-    }
-
-    /// Sets the note line under the field.
-    /// Input: the text. Output: the field.
-    pub fn note(mut self, text: &str) -> Self {
-        self.note = text.to_owned();
-        self
-    }
-
-    /// Sets the muted text at the right of the label, such as "Required".
-    /// Input: the text. Output: the field.
-    pub fn right(mut self, text: &str) -> Self {
-        self.right = text.to_owned();
-        self
     }
 
     /// Lets Ctrl-J add lines.
@@ -109,35 +48,18 @@ impl TextField {
         self
     }
 
-    /// Shows "51 characters" at the right of the label while text is present.
-    /// Input: none. Output: the field.
-    pub fn counted(mut self) -> Self {
-        self.counter = true;
-        self
-    }
-
     /// The text cursor. Output: the number of characters before it.
     pub fn cursor(&self) -> usize {
         self.cursor
     }
 
-    /// The typed text of a plain field.
-    /// Input: none. Output: the text; a masked field returns nothing here.
+    /// The typed text. Output: the text.
     pub fn value(&self) -> &str {
-        assert!(!self.masked, "masked text leaves only through take_secret");
         &self.value
     }
 
-    /// Number of characters typed.
-    /// Input: none. Output: the count, also shown by the counter.
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.value.chars().count()
-    }
-
-    /// Says whether nothing is typed.
-    /// Input: none. Output: true for an empty field.
-    pub fn is_empty(&self) -> bool {
-        self.value.is_empty()
     }
 
     /// Replaces the text, as when a form is prefilled.
@@ -147,26 +69,11 @@ impl TextField {
         self.insert(text);
     }
 
-    /// Clears the text, wiping a masked value.
+    /// Clears the text.
     /// Input: none. Output: none.
     pub fn clear(&mut self) {
-        if self.masked {
-            let mut wiped = std::mem::take(&mut self.value);
-            wipe(&mut wiped);
-            self.value = String::with_capacity(self.max_chars * 4);
-        } else {
-            self.value.clear();
-        }
+        self.value.clear();
         self.cursor = 0;
-    }
-
-    /// Hands the typed secret over and empties the field.
-    /// Input: none. Output: the bytes, for the engine call only.
-    pub fn take_secret(&mut self) -> Vec<u8> {
-        assert!(self.masked);
-        let bytes = self.value.as_bytes().to_vec();
-        self.clear();
-        bytes
     }
 
     fn byte_at(&self, cursor: usize) -> usize {
@@ -251,115 +158,6 @@ impl TextField {
         assert!(self.cursor <= self.len());
         true
     }
-
-    fn display_lines(&self, inner: usize, glyphs: &Glyphs) -> (Vec<String>, usize, usize) {
-        if self.masked {
-            let dots = self.len().min(inner.saturating_sub(1));
-            return (vec![glyphs.dot.repeat(dots)], 0, dots);
-        }
-        let before: String = self.value.chars().take(self.cursor).collect();
-        let lines = wrap_keeping(&self.value, inner);
-        let cursor_lines = wrap_keeping(&before, inner);
-        let cursor_row = cursor_lines.len().saturating_sub(1);
-        let mut cursor_column = cursor_lines
-            .last()
-            .map_or(0, |line| line.chars().map(char_width).sum());
-        let (lines, cursor_row) = if cursor_column >= inner && !before.ends_with('\n') {
-            cursor_column = 0;
-            let mut lines = lines;
-            if lines.len() == cursor_row + 1 {
-                lines.push(String::new());
-            }
-            (lines, cursor_row + 1)
-        } else {
-            (lines, cursor_row)
-        };
-        (lines, cursor_row, cursor_column)
-    }
-
-    /// Draws the field.
-    /// Inputs: width, whether it has focus, theme and glyphs. Output: the lines
-    /// and, when focused, the cursor position relative to the first line.
-    pub fn lines(
-        &self,
-        limit: usize,
-        focused: bool,
-        theme: &Theme,
-        glyphs: &Glyphs,
-    ) -> (Vec<Line<'static>>, Option<Position>) {
-        assert!(limit >= 6);
-        let inner = limit - 4;
-        let right = if self.counter && !self.is_empty() {
-            format!("{} characters", self.len())
-        } else {
-            self.right.clone()
-        };
-        let mut out = vec![row(
-            limit,
-            Line::from(Span::styled(
-                self.label.clone(),
-                if focused { theme.accent } else { theme.heading },
-            )),
-            Line::from(Span::styled(right, theme.muted)),
-            glyphs,
-        )];
-        let bracket = if focused { theme.accent } else { theme.muted };
-        let (texts, cursor_row, cursor_column) = self.display_lines(inner, glyphs);
-        let visible = if self.multiline { VISIBLE_LINES_MAX } else { 1 };
-        let first = cursor_row
-            .saturating_sub(visible - 1)
-            .min(texts.len().saturating_sub(1));
-        let shown: Vec<String> = if texts.is_empty() {
-            vec![String::new()]
-        } else {
-            texts.iter().skip(first).take(visible).cloned().collect()
-        };
-        let mut cursor = None;
-        for (index, text) in shown.iter().enumerate() {
-            let content =
-                if text.is_empty() && self.is_empty() && !focused && !self.placeholder.is_empty() {
-                    Line::from(Span::styled(self.placeholder.clone(), theme.muted))
-                } else {
-                    Line::raw(text.clone())
-                };
-            if focused && first + index == cursor_row {
-                cursor = Some(Position::new(2 + cursor_column as u16, out.len() as u16));
-            }
-            out.push(join([
-                Line::from(Span::styled("[", bracket)),
-                Line::raw(" "),
-                pad(content, inner, glyphs),
-                Line::raw(" "),
-                Line::from(Span::styled("]", bracket)),
-            ]));
-        }
-        if let Some(error) = &self.error {
-            out.push(Line::from(Span::styled(error.clone(), theme.error)));
-        } else if !self.note.is_empty() {
-            out.push(Line::from(Span::styled(self.note.clone(), theme.muted)));
-        }
-        (out, cursor)
-    }
-}
-
-fn wrap_keeping(text: &str, limit: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for paragraph in text.split('\n') {
-        let lines = wrap(paragraph, limit);
-        if lines.is_empty() {
-            out.push(String::new());
-        } else {
-            let trailing = paragraph.ends_with(' ');
-            let count = lines.len();
-            for (index, mut line) in lines.into_iter().enumerate() {
-                if trailing && index + 1 == count {
-                    line.push(' ');
-                }
-                out.push(line);
-            }
-        }
-    }
-    out
 }
 
 /// A row of buttons, the focused one as `[> Label ]` in the selection style.
@@ -390,43 +188,6 @@ pub fn radio(on: bool, label: &str) -> String {
 /// Inputs: whether checked and the label. Output: the text.
 pub fn checkbox(on: bool, label: &str) -> String {
     format!("{} {label}", if on { "[x]" } else { "[ ]" })
-}
-
-/// One menu item: a `▌` bar and accent title when focused, a muted description.
-/// Inputs: title, description, width, focus, theme and glyphs. Output: the
-/// title line, wrapped description lines and a blank line.
-pub fn menu_item(
-    title: &str,
-    description: &str,
-    limit: usize,
-    focused: bool,
-    theme: &Theme,
-    glyphs: &Glyphs,
-) -> Vec<Line<'static>> {
-    let gutter = || {
-        if focused {
-            Span::styled(glyphs.bar, theme.accent)
-        } else {
-            Span::raw(" ")
-        }
-    };
-    let mut out = vec![Line::from(vec![
-        gutter(),
-        Span::raw(" "),
-        Span::styled(
-            title.to_owned(),
-            if focused { theme.accent } else { theme.heading },
-        ),
-    ])];
-    for part in wrap(description, limit.saturating_sub(4).max(1)) {
-        out.push(Line::from(vec![
-            gutter(),
-            Span::raw("   "),
-            Span::styled(part, theme.muted),
-        ]));
-    }
-    out.push(Line::default());
-    out
 }
 
 #[cfg(test)]

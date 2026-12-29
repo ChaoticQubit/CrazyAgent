@@ -2,7 +2,7 @@ use super::*;
 use crate::theme::{Appearance, Colors, Depth};
 
 fn field(text: &str, multiline: bool) -> TextField {
-    let mut field = TextField::new("", 40);
+    let mut field = TextField::new(40);
     if multiline {
         field = field.multiline();
     }
@@ -101,7 +101,7 @@ fn only_a_multi_line_field_takes_new_lines_and_no_field_takes_controls() {
 
 #[test]
 fn a_full_field_takes_no_more() {
-    let mut edit = TextField::new("", 3);
+    let mut edit = TextField::new(3);
     edit.set("abcdef");
     assert_eq!(state(&edit), ("abc", 3));
     assert!(edit.key(&Key::Char('x')));

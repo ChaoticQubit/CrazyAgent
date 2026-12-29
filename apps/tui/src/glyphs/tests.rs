@@ -36,7 +36,7 @@ fn the_first_set_locale_variable_decides_the_glyph_set() {
 fn every_glyph_is_one_cell_and_the_fallback_is_ascii() {
     for set in [&UNICODE, &ASCII] {
         for glyph in [
-            set.status(Status::Active),
+            set.active,
             set.hline,
             set.vline,
             set.tee,
