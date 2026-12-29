@@ -181,3 +181,5 @@ fn a_list_stops_at_the_bus_bound_and_says_more_follow() {
     let (rest, more) = super::super::page::paged((0..70).collect(), 64);
     assert_eq!((rest.len(), more), (6, false));
 }
+
+mod whole;

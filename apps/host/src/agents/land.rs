@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use landing::diff::{FileStatus, patch};
+use landing::diff::{Status, raw};
 use landing::{Lease, RefKind, Verb, Why};
 use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, LandingMode};
 use sdk::{LIST_ITEMS_MAX, Refusal};
@@ -116,37 +116,34 @@ impl AgentCaps {
             .as_ref()
             .map_or(&record.base, |(old, _)| old)
             .clone();
-        let out = git.output(&Verb::Patch { from, to: tip }).map_err(failed)?;
-        let parsed = patch(&out, false).map_err(failed)?;
-        let total = parsed.files.len();
+        let listed = git.changed(&from, &tip, true).map_err(failed)?;
+        let all = raw(&listed).map_err(failed)?;
+        let total = all.len();
         let start = usize::try_from(after).map_err(|_| rejected("agents_after_invalid"))?;
         if start > total {
             return Err(rejected("agents_after_invalid"));
         }
-        let files = parsed.files[start..]
+        let files = all[start..]
             .iter()
             .take(LIST_ITEMS_MAX)
-            .map(|file| {
-                let path = file.new_path.as_ref().or(file.old_path.as_ref());
-                ChangedFile {
-                    path: path.map_or_else(String::new, |path| {
-                        String::from_utf8_lossy(path).into_owned()
-                    }),
-                    status: match file.status {
-                        FileStatus::Added => "added",
-                        FileStatus::Deleted => "deleted",
-                        FileStatus::Modified => "modified",
-                        FileStatus::Renamed => "renamed",
-                        FileStatus::Copied => "copied",
+            .map(|change| ChangedFile {
+                path: String::from_utf8_lossy(change.path).into_owned(),
+                status: match change.status {
+                    Status::Added => "added",
+                    Status::Deleted => "deleted",
+                    Status::Renamed(_) => "renamed",
+                    Status::Copied(_) => "copied",
+                    Status::Modified | Status::TypeChanged | Status::Unmerged | Status::Unknown => {
+                        "modified"
                     }
-                    .to_owned(),
                 }
+                .to_owned(),
             })
             .collect();
         Ok(ChangeList {
             files,
             total: u32::try_from(total).map_err(|_| failed("agents_git_failed"))?,
-            cut: out.len() > landing::diff::DIFF_BYTES_MAX,
+            cut: false,
         })
     }
 
@@ -295,14 +292,7 @@ impl AgentCaps {
         let git = self.git(&record.root);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
         super::diff::shown_whole(&git, &record.base, &snapshot, &tree, shown).map_err(failed)?;
-        let unchanged = git
-            .output(&Verb::Patch {
-                from: record.base.clone(),
-                to: snapshot.clone(),
-            })
-            .map_err(failed)?
-            .is_empty();
-        if unchanged {
+        if git.tree_of(&record.base).map_err(failed)? == tree {
             return Err(rejected("agents_nothing_to_accept"));
         }
         let landing = Self::landing_of(held, &record.project)?;
@@ -519,15 +509,9 @@ impl AgentCaps {
         let branch = git.current_branch().map_err(failed)?;
         let head = git.id(&Verb::Head).map_err(failed)?;
         let owner = Self::owner_index(&git, &branch).map_err(failed)?;
-        let (commit, _) = Self::snapshot(&git, &owner.lease(), &head, message).map_err(failed)?;
-        let unchanged = git
-            .output(&Verb::Patch {
-                from: head.clone(),
-                to: commit.clone(),
-            })
-            .map_err(failed)?
-            .is_empty();
-        if unchanged {
+        let (commit, tree) =
+            Self::snapshot(&git, &owner.lease(), &head, message).map_err(failed)?;
+        if git.tree_of(&head).map_err(failed)? == tree {
             return Err(rejected("agents_nothing_to_commit"));
         }
         git.output(&Verb::MoveBranch {

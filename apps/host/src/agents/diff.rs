@@ -1,26 +1,9 @@
-use std::collections::BTreeMap;
-
-use kernel_processes::exec::KEPT_BYTES_MAX;
-use landing::Verb;
 use landing::diff::{self, FileDiff, FileStatus, LineKind, Page, Patch, Status};
 use sdk::generated::agents::{Diff, DiffFile, DiffStatus};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
 use super::git::Git;
 use super::{AgentCaps, Held, failed, rejected};
-
-/// The patch between two commits when it can be shown whole. A longer one than a run keeps
-/// could lose bytes on the way, so it is never shown in part. Inputs: the git and the two
-/// commits. Output: the patch, or none for one that is too long or cannot be read.
-fn whole(git: &Git<'_>, from: &str, to: &str) -> Option<Vec<u8>> {
-    let verb = Verb::Patch {
-        from: from.to_owned(),
-        to: to.to_owned(),
-    };
-    git.output(&verb)
-        .ok()
-        .filter(|out| out.len() <= KEPT_BYTES_MAX)
-}
 
 /// Whether the changes from `base` to `snapshot` are the ones the owner read, all of them.
 /// Inputs: the git, the base, the snapshot commit, its tree and the tree the diff was read at.
@@ -36,9 +19,11 @@ pub(super) fn shown_whole(
     if tree != shown {
         return Err("agents_changes_moved");
     }
-    whole(git, base, snapshot)
-        .map(drop)
-        .ok_or("agents_changes_too_large")
+    let out = git.patch(base, snapshot)?;
+    if diff::patch(&out, false)?.overflow {
+        return Err("agents_changes_too_large");
+    }
+    Ok(())
 }
 
 impl AgentCaps {
@@ -57,9 +42,12 @@ impl AgentCaps {
                 (record.base.clone(), commit, tree)
             }
         };
-        match whole(&git, &from, &to) {
-            Some(out) => page(&diff::patch(&out, false).map_err(failed)?, tree, after),
-            None => names(&git, &from, &to, tree, after),
+        let out = git.patch(&from, &to).map_err(failed)?;
+        let patch = diff::patch(&out, false).map_err(failed)?;
+        if patch.overflow {
+            names(&git, &from, &to, tree, after)
+        } else {
+            page(&patch, tree, after)
         }
     }
 }
@@ -68,24 +56,8 @@ impl AgentCaps {
 /// reads as a removal and an addition. Inputs: the git, the two commits, the tree and the
 /// page. Output: the page.
 fn names(git: &Git<'_>, from: &str, to: &str, tree: String, after: u32) -> Result<Diff, Refusal> {
-    let mut all = BTreeMap::new();
-    for (from, to, reversed) in [(from, to, false), (to, from, true)] {
-        let listed = git
-            .output(&Verb::ChangedTree {
-                from: from.to_owned(),
-                to: to.to_owned(),
-            })
-            .map_err(failed)?;
-        for change in diff::raw(&listed).map_err(failed)? {
-            let path = String::from_utf8_lossy(change.path).into_owned();
-            let status = match (change.status, reversed) {
-                (Status::Added, false) => DiffStatus::Added,
-                (Status::Added, true) => DiffStatus::Deleted,
-                _ => DiffStatus::Modified,
-            };
-            all.entry(path).or_insert(status);
-        }
-    }
+    let listed = git.changed(from, to, false).map_err(failed)?;
+    let all = diff::raw(&listed).map_err(failed)?;
     let total = all.len();
     let start = usize::try_from(after)
         .ok()
@@ -96,12 +68,21 @@ fn names(git: &Git<'_>, from: &str, to: &str, tree: String, after: u32) -> Resul
         .into_iter()
         .skip(start)
         .take(LIST_ITEMS_MAX)
-        .map(|(path, status)| DiffFile {
+        .map(|change| {
+            let path = String::from_utf8_lossy(change.path).into_owned();
+            let status = match change.status {
+                Status::Added => DiffStatus::Added,
+                Status::Deleted => DiffStatus::Deleted,
+                _ => DiffStatus::Modified,
+            };
+            (path, status, change.old_mode, change.new_mode)
+        })
+        .map(|(path, status, old_mode, new_mode)| DiffFile {
             old_path: (status == DiffStatus::Deleted).then(|| path.clone()),
             new_path: (status != DiffStatus::Deleted).then_some(path),
             status,
-            old_mode: None,
-            new_mode: None,
+            old_mode: (old_mode != 0).then_some(old_mode),
+            new_mode: (new_mode != 0).then_some(new_mode),
             similarity: None,
             binary: false,
             hunks: 0,
