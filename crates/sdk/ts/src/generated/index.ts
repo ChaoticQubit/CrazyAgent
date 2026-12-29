@@ -137,6 +137,8 @@ export const CAPABILITIES: readonly Capability[] = [
   agents.REMOVE,
   agents.LANDING,
   agents.SAVE_LANDING,
+  agents.GRAPH,
+  agents.SAVE_GRAPH,
   agents.CLEANUP,
   agents.SAVE_CLEANUP,
   agents.LEFTOVERS,

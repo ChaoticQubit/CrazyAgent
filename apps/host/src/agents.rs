@@ -20,7 +20,7 @@ use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
     self, Accepted, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
-    ChangeList, CleanupSettings, Diff, GivenText, Landing, LeftoverList, SignIn,
+    ChangeList, CleanupSettings, Diff, GivenText, Graph, Landing, LeftoverList, SignIn,
 };
 use sdk::launch::Role;
 
@@ -997,6 +997,14 @@ impl agents::Provide for AgentCaps {
 
     fn sign_out(&self, _: &'static str, harness: String, account: u64) -> Result<(), Refusal> {
         self.signed_out(&harness, account)
+    }
+
+    fn graph(&self, _: &'static str, project: String) -> Result<Graph, Refusal> {
+        self.graph_status(&project)
+    }
+
+    fn save_graph(&self, _: &'static str, project: String, on: bool) -> Result<(), Refusal> {
+        self.turn_graph(&project, on)
     }
 
     fn cleanup(&self, _: &'static str) -> Result<CleanupSettings, Refusal> {

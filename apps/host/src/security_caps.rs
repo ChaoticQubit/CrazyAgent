@@ -873,6 +873,14 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
+    fn graph(&self, _: &'static str, _: String) -> Result<agents::Graph, Refusal> {
+        Err(absent())
+    }
+
+    fn save_graph(&self, _: &'static str, _: String, _: bool) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
     fn cleanup(&self, _: &'static str) -> Result<agents::CleanupSettings, Refusal> {
         Err(absent())
     }

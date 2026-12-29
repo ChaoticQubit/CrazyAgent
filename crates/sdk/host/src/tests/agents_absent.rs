@@ -109,6 +109,13 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         "plugin",
         String::new(),
     ));
+    seen(sdk::generated::agents::Provide::graph(none.agents, "plugin", String::new()).map(drop));
+    seen(sdk::generated::agents::Provide::save_graph(
+        none.agents,
+        "plugin",
+        String::new(),
+        true,
+    ));
     seen(sdk::generated::agents::Provide::cleanup(none.agents, "plugin").map(drop));
     seen(sdk::generated::agents::Provide::save_cleanup(
         none.agents,

@@ -3430,6 +3430,37 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.graph (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_graph(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Graph, Refusal> {
+        self.caller.call(
+            &agents::GRAPH,
+            project,
+            |project| agents::check_graph_input(project),
+            |project| self.providers.agents.graph(self.caller.plugin(), project),
+            agents::check_graph_output,
+        )
+    }
+
+    /// Calls agents.save_graph (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_graph(&self, project: alloc::string::String, on: bool) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::SAVE_GRAPH,
+            (project, on),
+            |(project, on)| agents::check_save_graph_input(project, on),
+            |(project, on)| {
+                self.providers
+                    .agents
+                    .save_graph(self.caller.plugin(), project, on)
+            },
+            agents::check_save_graph_output,
+        )
+    }
+
     /// Calls agents.cleanup (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_cleanup(&self) -> Result<sdk::generated::agents::CleanupSettings, Refusal> {

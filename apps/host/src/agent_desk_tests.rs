@@ -6,7 +6,7 @@ use sdk::generated::agent_desk;
 use sdk::generated::agents::{
     self, Accepted, Activity, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
     ChangeList, CleanupMode, CleanupSettings, Diff, DiffFile, DiffLarge, DiffLink, DiffStatus,
-    GivenText, Landing, LandingMode, LeftoverList,
+    GivenText, Graph, GraphState, Landing, LandingMode, LeftoverList,
 };
 use sdk::{Refusal, Tier};
 use sdk_host::Bound;
@@ -237,6 +237,18 @@ impl agents::Provide for Seen {
     }
     fn save_landing(&self, _: &'static str, p: String, l: Landing) -> Result<(), Refusal> {
         self.unit(format!("save_landing {p} {:?} {:?}", l.branch, l.mode))
+    }
+    fn graph(&self, _: &'static str, p: String) -> Result<Graph, Refusal> {
+        self.note(format!("graph {p}"));
+        Ok(Graph {
+            state: GraphState::Failed,
+            built_ms: Some(5),
+            commit: Some("abc".to_owned()),
+            reason: Some("graph_build_failed".to_owned()),
+        })
+    }
+    fn save_graph(&self, _: &'static str, p: String, on: bool) -> Result<(), Refusal> {
+        self.unit(format!("save_graph {p} {on}"))
     }
     fn cleanup(&self, _: &'static str) -> Result<CleanupSettings, Refusal> {
         self.note("cleanup".to_owned());

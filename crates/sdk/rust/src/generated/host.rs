@@ -342,6 +342,12 @@ pub trait Host {
         landing: agents::Landing,
     ) -> Result<(), Refusal>;
 
+    /// Calls agents.graph (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_graph(&self, project: alloc::string::String) -> Result<agents::Graph, Refusal>;
+
+    /// Calls agents.save_graph (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_graph(&self, project: alloc::string::String, on: bool) -> Result<(), Refusal>;
+
     /// Calls agents.cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_cleanup(&self) -> Result<agents::CleanupSettings, Refusal>;
 

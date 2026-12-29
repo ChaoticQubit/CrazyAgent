@@ -13,9 +13,11 @@ use std::time::{Duration, Instant};
 
 use kernel_sandbox::python_tool::PythonTool;
 use landing::Verb;
+use sdk::Refusal;
+use sdk::generated::agents::{Graph, GraphState};
 
 use super::records::Record;
-use super::{AgentCaps, now_ms};
+use super::{AgentCaps, failed, now_ms, rejected};
 use crate::sdk_install::uv_tool;
 use crate::serving::Serving;
 use build::{Build, Limits};
@@ -285,6 +287,63 @@ impl AgentCaps {
         drop(known);
         self.graphs.keep_from(project, why);
         self.graphs.changed();
+    }
+
+    /// Whether a project has a graph, from when, and why not when it has none. Input: the
+    /// project's id. Output: the state, with the kept graph's time and commit when there is one.
+    pub(super) fn graph_status(&self, project: &str) -> Result<Graph, Refusal> {
+        self.project_root(project)?;
+        let store = Store::of(self.layout.state_root(), project)
+            .ok_or_else(|| rejected("agents_project_unknown"))?;
+        let (built, failed) = (store.built(), store.failed());
+        let (building, why) = {
+            let known = self.graphs.known();
+            let why = known.kept_from.get(project).copied().map(str::to_owned);
+            (known.building.as_deref() == Some(project), why)
+        };
+        let newer = failed.filter(|failed| {
+            built
+                .as_ref()
+                .is_none_or(|built| built.at_ms <= failed.at_ms)
+        });
+        let reason = why.or(newer.and_then(|failed| failed.code));
+        let state = if !store.is_on() {
+            GraphState::Off
+        } else if !cfg!(target_os = "macos") {
+            GraphState::Unsupported
+        } else if self.graph_tool().is_none() {
+            GraphState::NotInstalled
+        } else if building {
+            GraphState::Building
+        } else if reason.is_some() {
+            GraphState::Failed
+        } else if built.is_some() {
+            GraphState::Ready
+        } else {
+            GraphState::Waiting
+        };
+        Ok(Graph {
+            reason: reason.filter(|_| state == GraphState::Failed),
+            built_ms: built.as_ref().map(|built| built.at_ms),
+            commit: built.map(|built| built.basis.tip),
+            state,
+        })
+    }
+
+    /// Turns a project's graph on or off. Off ends a build, removes the kept graph and gives
+    /// new runs neither a copy nor the tool. Inputs: the project's id and the choice.
+    pub(super) fn turn_graph(&self, project: &str, on: bool) -> Result<(), Refusal> {
+        self.project_root(project)?;
+        Store::of(self.layout.state_root(), project)
+            .ok_or_else(|| rejected("agents_project_unknown"))?
+            .turn(on)
+            .map_err(|_| failed("agents_graph_write_failed"))?;
+        let mut known = self.graphs.known();
+        known.rests.remove(project);
+        known.kept_from.remove(project);
+        drop(known);
+        self.graphs.changed();
+        Ok(())
     }
 
     /// Removes the kept graph of every project the host no longer has. Input: those it has.

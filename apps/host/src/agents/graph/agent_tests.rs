@@ -1,7 +1,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use sdk::generated::agents::{Agent, Provide as _};
+use sdk::generated::agents::{Agent, GraphState, Provide as _};
 
 use super::store::Store;
 use super::tests::{LISTS, install};
@@ -150,4 +150,60 @@ fn a_restarted_agent_keeps_its_own_copy_and_a_tracked_link_is_left_alone() {
     case.printed(&agent, "ready");
     assert!(case.worktree(&agent).join("graphify-out").is_symlink());
     assert_eq!(fs::read_dir(&outside).expect("read").count(), 0);
+}
+
+#[test]
+fn the_owner_is_told_whether_there_is_a_graph_from_when_and_why_not() {
+    let case = Case::new();
+    let state = || case.caps.graph(PLUGIN, "p1".into()).expect("a state");
+    let tip = || git(&case.project, &["rev-parse", "HEAD"]);
+    refreshed(&case);
+    assert_eq!(state().state, GraphState::NotInstalled);
+    let environment = install(&case.state_root(), LISTS);
+    assert_eq!(state().state, GraphState::Waiting);
+    refreshed(&case);
+    let first = state();
+    assert_eq!(
+        (first.state, first.commit),
+        (GraphState::Ready, Some(tip()))
+    );
+    assert!(first.built_ms.is_some() && first.reason.is_none());
+    fs::write(environment.join("bin/graphify"), "#!/bin/sh\nexit 1\n").expect("broken");
+    commit(&case, "more.rs");
+    refreshed(&case);
+    let second = state();
+    assert_eq!(second.state, GraphState::Failed);
+    assert_eq!(second.reason.as_deref(), Some(super::build::FAILED));
+    assert_eq!(second.built_ms, first.built_ms);
+    let changes = case.caps.graphs.changes();
+    case.caps
+        .save_graph(PLUGIN, "p1".into(), false)
+        .expect("off");
+    let off = state();
+    assert_eq!(
+        (off.state, off.built_ms, off.reason),
+        (GraphState::Off, None, None)
+    );
+    assert!(case.caps.graphs.changes() > changes);
+    case.caps.save_graph(PLUGIN, "p1".into(), true).expect("on");
+    assert_eq!(state().state, GraphState::Waiting);
+    assert!(case.caps.graph(PLUGIN, "p2".into()).is_err());
+    assert!(case.caps.save_graph(PLUGIN, "p2".into(), false).is_err());
+    assert!(!case.state_root().join("graphs/p2").exists());
+}
+
+#[test]
+fn a_project_with_no_commit_says_so_and_a_removed_projects_graph_is_removed() {
+    let case = Case::new();
+    install(&case.state_root(), LISTS);
+    git(&case.project, &["checkout", "-q", "--orphan", "empty"]);
+    refreshed(&case);
+    let state = case.caps.graph(PLUGIN, "p1".into()).expect("a state");
+    assert_eq!(state.state, GraphState::Failed);
+    assert_eq!(state.reason.as_deref(), Some(super::NO_COMMIT));
+    git(&case.project, &["checkout", "-qf", "main"]);
+    let gone = Store::of(&case.state_root(), "gone").expect("a store");
+    gone.turn(false).expect("a folder");
+    let store = refreshed(&case);
+    assert!(store.built().is_some() && gone.is_on());
 }
