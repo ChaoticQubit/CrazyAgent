@@ -470,7 +470,10 @@ fn checked_policy(text: &str) -> Result<String, Refusal> {
 /// The name of a project's folder in the projects home, from the record the projects plugin
 /// keeps. Inputs: the storage and the project. Output: the name, `PROJECT_UNKNOWN` for an id
 /// with no record, or the refusal.
-fn project_name(storage: &dyn storage::Provide, project: &str) -> Result<String, Refusal> {
+pub(crate) fn project_name(
+    storage: &dyn storage::Provide,
+    project: &str,
+) -> Result<String, Refusal> {
     let key =
         crazyagent_plugin_projects::head_key(project).ok_or_else(|| rejected(PROJECT_UNKNOWN))?;
     let bytes = storage

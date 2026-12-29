@@ -420,9 +420,9 @@ impl Dispatch {
         }
         let tx = db.transaction().map_err(|_| crate::session::STORE_FAILED)?;
         let log = HostLog::reading(&tx);
-        let origin =
-            crate::project_policy::project_folder(&StorageCaps::new(&log, 0), &tx, project)
-                .map_err(|_| "projects_move_missing")?;
+        let storage = StorageCaps::new(&log, 0);
+        let origin = crate::project_policy::project_folder(&storage, &tx, project)
+            .map_err(|_| "projects_move_missing")?;
         let home = home::home(&tx)
             .map_err(failed)?
             .ok_or("projects_home_unset")?;
@@ -433,9 +433,8 @@ impl Dispatch {
         if home.starts_with(&origin) {
             return Err("projects_move_holds_home");
         }
-        let name = origin
-            .file_name()
-            .and_then(|name| name.to_str())
+        let name = crate::project_policy::project_name(&storage, project)
+            .ok()
             .filter(|name| watch::plain_name(name))
             .ok_or("projects_move_missing")?;
         let target = home.join(name);
@@ -614,6 +613,9 @@ impl Dispatch {
         }
     }
 }
+
+#[path = "owner_found.rs"]
+mod found;
 
 #[cfg(test)]
 #[path = "owner_move_tests.rs"]

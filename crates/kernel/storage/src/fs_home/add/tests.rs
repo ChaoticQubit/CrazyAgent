@@ -244,3 +244,47 @@ fn only_the_staging_of_the_named_move_is_removed() {
         assert!(case.home.join(name).join("file").is_file(), "{name}");
     }
 }
+
+#[test]
+fn a_found_project_passes_under_its_own_name_or_outside_the_projects_folder() {
+    let case = case();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    super::super::home::initialize(&db).unwrap();
+    let outside = case.folder("restored");
+    let own = case.home.join("project");
+    let other = case.home.join("other");
+    for folder in [&own, &other] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let at = |home: &Path, picked: &Path| {
+        super::check_found(&db, (home, &case.data), picked.to_str().unwrap(), "project")
+            .map_err(|refusal| refusal.0)
+    };
+    assert_eq!(at(&case.home, &outside), Ok(outside.clone()));
+    assert_eq!(at(&case.home, &own), Ok(own.clone()));
+    assert_eq!(
+        at(&case.home, &other),
+        Err("projects_folder_renamed".into())
+    );
+    let away = case.base.join("away");
+    assert_eq!(at(&away, &outside), Ok(outside.clone()), "its disk is gone");
+    assert_eq!(at(&case.home, &case.data), Err("home_source_unsafe".into()));
+}
+
+#[test]
+fn a_projects_place_is_replaced_or_dropped_by_name() {
+    let case = case();
+    let mut db = rusqlite::Connection::open_in_memory().unwrap();
+    super::super::home::initialize(&db).unwrap();
+    let (first, second) = (case.folder("first"), case.folder("second"));
+    for (path, kept) in [
+        (Some(&first), Some(&first)),
+        (Some(&second), Some(&second)),
+        (None, None),
+    ] {
+        let tx = db.transaction().unwrap();
+        super::set_place(&tx, "project", path.map(PathBuf::as_path)).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(place(&db, "project").unwrap().as_ref(), kept);
+    }
+}

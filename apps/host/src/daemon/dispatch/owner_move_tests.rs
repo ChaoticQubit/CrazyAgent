@@ -218,6 +218,28 @@ impl Rig {
         away
     }
 
+    /// Loses the folder of a move and puts a backup of it at a place. Output: its files.
+    fn restored_at(&self, place: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let landed = self.land();
+        let before = files(&landed);
+        fs::rename(&landed, self.home.with_file_name("gone")).unwrap();
+        copy_of(&before, place);
+        before
+    }
+
+    /// What the owner is shown for a folder picked as the project.
+    fn found(&self, picked: &Path) -> Value {
+        let value = json!(["p1", picked]).to_string();
+        self.pick(Picking::PlanProjectFolder, &value)
+    }
+
+    /// The owner picks a folder as the project and says yes to what is shown.
+    fn choose(&self, picked: &Path) -> Value {
+        let shown = self.found(picked);
+        assert_eq!(shown["folder"], json!(picked), "{shown}");
+        self.pick(Picking::UseProjectFolder, &shown.to_string())
+    }
+
     fn pending(&self) -> bool {
         home::project_pending(&self.db()).unwrap().is_some()
     }
@@ -282,6 +304,15 @@ fn files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     }
     found.sort();
     found
+}
+
+/// Writes files below a folder that is made for them.
+fn copy_of(files: &[(PathBuf, Vec<u8>)], to: &Path) {
+    for (path, bytes) in files {
+        let at = to.join(path);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, bytes).unwrap();
+    }
 }
 
 #[test]
@@ -756,4 +787,172 @@ fn an_empty_folder_where_the_disk_was_is_not_taken_for_the_projects_folder() {
     fs::rename(&away, &rig.home).unwrap();
     rig.restart();
     assert_eq!(rig.folder(), Ok(target));
+}
+
+#[test]
+fn the_folder_the_owner_picks_is_the_project_of_a_lost_move_and_nothing_else_changes() {
+    for place in ["target", "origin", "elsewhere"] {
+        let rig = rig();
+        let target = rig.home.join("project");
+        let elsewhere = rig.home.with_file_name("restored");
+        let picked = match place {
+            "target" => &target,
+            "origin" => &rig.kept,
+            _ => &elsewhere,
+        };
+        let before = rig.restored_at(picked);
+        rig.restart();
+        assert_eq!(rig.state(), "projects_move_lost", "{place}");
+        let shown = rig.found(picked);
+        let others: Vec<&PathBuf> = [&rig.kept, &target]
+            .into_iter()
+            .filter(|path| *path != picked)
+            .collect();
+        let told: Vec<Value> = others
+            .iter()
+            .map(|path| json!({ "path": path, "there": false }))
+            .collect();
+        assert_eq!(shown["others"], json!(told), "{place}");
+        assert!(rig.pending(), "nothing changes before the owner said yes");
+        assert_eq!(rig.choose(picked), json!({ "done": true }), "{place}");
+        assert_eq!(rig.folder().as_ref(), Ok(picked), "{place}");
+        assert_eq!(files(picked), before, "{place}");
+        assert_eq!(rig.hidden(), json!([picked.join("secret")]), "{place}");
+        assert!(!rig.pending() && rig.state() != "projects_move_lost");
+        assert_eq!(rig.told(), 1, "{place}");
+        rig.restart();
+        assert_eq!(rig.folder().as_ref(), Ok(picked), "{place}");
+
+        let plan = rig.plan();
+        if place == "target" {
+            assert_eq!(plan["refused"], "projects_move_inside");
+        } else {
+            assert_eq!(plan["can_move"], true, "{place}: {plan}");
+            assert_eq!(plan["can_copy"], true, "{place}: {plan}");
+        }
+        let other = rig.home.with_file_name("newhome");
+        fs::create_dir(&other).unwrap();
+        let home = rig.pick(Picking::MoveHome, other.to_str().unwrap());
+        assert!(home["pick"].is_string(), "{place}: {home}");
+        rig.pick(Picking::DropMove, "");
+        if place != "target" {
+            assert_eq!(rig.move_it("move"), json!({ "done": true }), "{place}");
+            assert_eq!(rig.folder().as_ref(), Ok(&target), "{place}");
+        }
+        let trash = rig.pick(Picking::PlanTrash, "p1");
+        assert_eq!(trash["path"], json!(target), "{place}: {trash}");
+    }
+}
+
+#[test]
+fn the_other_folder_is_shown_and_left_as_it_is() {
+    let rig = rig();
+    let target = rig.home.join("project");
+    let before = rig.restored_at(&target);
+    copy_of(&before, &rig.kept);
+    fs::write(rig.kept.join("mine"), "x").unwrap();
+    let other = files(&rig.kept);
+    let shown = rig.found(&target);
+    assert_eq!(
+        shown["others"],
+        json!([{ "path": rig.kept, "there": true }])
+    );
+    assert_eq!(rig.choose(&target), json!({ "done": true }));
+    assert_eq!(files(&rig.kept), other);
+    assert_eq!(files(&target), before);
+    assert_eq!(rig.folder(), Ok(target));
+}
+
+#[test]
+fn a_project_whose_copy_is_on_a_disk_that_never_comes_back_stays_where_the_owner_says() {
+    let rig = rig();
+    let (pending, target) = rig.copying();
+    super::land(&rig.db(), &rig.home, &pending).unwrap();
+    rig.unplug();
+    rig.restart();
+    assert_eq!(rig.state(), "projects_copy_disk_away");
+    let before = files(&rig.kept);
+    let shown = rig.found(&rig.kept);
+    assert_eq!(shown["others"], json!([{ "path": target, "there": false }]));
+    assert_eq!(rig.choose(&rig.kept), json!({ "done": true }));
+    assert_eq!(rig.folder(), Ok(rig.kept.clone()));
+    assert_eq!(files(&rig.kept), before);
+    assert_eq!(rig.state(), Value::Null);
+}
+
+#[test]
+fn a_folder_that_may_not_be_the_project_is_refused_and_the_move_stays_on_record() {
+    let rig = rig();
+    let second = rig.second();
+    let target = rig.home.join("project");
+    let base = rig.home.parent().unwrap().to_path_buf();
+    rig.restored_at(&target);
+    let renamed = rig.home.join("renamed");
+    let link = base.join("link");
+    let file = base.join("file");
+    fs::create_dir(&renamed).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    fs::write(&file, "x").unwrap();
+    let refused = [
+        (renamed.as_path(), "projects_folder_renamed"),
+        (rig.home.as_path(), "home_source_unsafe"),
+        (rig.state.as_path(), "home_source_unsafe"),
+        (Path::new("/usr"), "home_source_unsafe"),
+        (link.as_path(), "home_source_not_folder"),
+        (file.as_path(), "home_source_not_folder"),
+        (second.as_path(), "home_source_added"),
+        (Path::new("project"), "home_source_invalid"),
+        (&base.join("nothing"), "home_source_missing"),
+    ];
+    for (picked, code) in refused {
+        assert_eq!(rig.found(picked)["refused"], code, "{picked:?}");
+    }
+    let mut shown = rig.found(&target);
+    shown["folder"] = json!(second);
+    let forged = rig.pick(Picking::UseProjectFolder, &shown.to_string());
+    assert_eq!(forged["refused"], "home_source_added");
+    let shown = rig.found(&target).to_string();
+    fs::create_dir(&rig.kept).unwrap();
+    let late = rig.pick(Picking::UseProjectFolder, &shown);
+    assert_eq!(late["refused"], "projects_move_changed");
+    fs::remove_dir(&rig.kept).unwrap();
+    fs::rename(&target, base.join("aside")).unwrap();
+    fs::create_dir(&target).unwrap();
+    let swapped = rig.pick(Picking::UseProjectFolder, &shown);
+    assert_eq!(swapped["refused"], "projects_move_changed");
+    assert!(rig.pending());
+    assert_eq!(rig.state(), "projects_move_lost");
+}
+
+#[test]
+fn a_project_whose_folder_is_known_takes_no_other_from_the_owner() {
+    let rig = rig();
+    let elsewhere = rig.home.with_file_name("restored");
+    fs::create_dir(&elsewhere).unwrap();
+    assert_eq!(rig.found(&elsewhere)["refused"], "projects_move_settled");
+    let target = rig.land();
+    let away = rig.home.with_file_name("gone");
+    fs::rename(&target, &away).unwrap();
+    let shown = rig.found(&elsewhere).to_string();
+    fs::rename(&away, &target).unwrap();
+    let late = rig.pick(Picking::UseProjectFolder, &shown);
+    assert_eq!(late["refused"], "projects_move_settled");
+    assert_eq!(rig.folder(), Ok(target));
+}
+
+#[test]
+fn a_choice_the_host_did_not_finish_is_finished_at_its_next_start() {
+    let rig = rig();
+    let elsewhere = rig.home.with_file_name("restored");
+    let before = rig.restored_at(&elsewhere);
+    let mut db = rig.db();
+    let pending = home::project_pending(&db).unwrap().unwrap();
+    super::found::switch(&mut db, &pending, "project", &elsewhere, &rig.home).unwrap();
+    drop(db);
+    assert!(rig.pending());
+    rig.restart();
+    assert!(!rig.pending());
+    assert_eq!(rig.folder(), Ok(elsewhere.clone()));
+    assert_eq!(files(&elsewhere), before);
+    assert_eq!(rig.hidden(), json!([elsewhere.join("secret")]));
 }

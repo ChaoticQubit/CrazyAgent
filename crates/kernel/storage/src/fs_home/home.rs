@@ -288,6 +288,19 @@ pub fn record_project_pending(
     Ok(())
 }
 
+/// Says of a move on record that its folder is somewhere else than it was sent. Inputs: the
+/// open transaction and the move as it is now, under its exchange. Output: Ok, the code of the
+/// first field out of bounds, or `move_project_unknown` when no such move is on record.
+pub fn redirect_project_pending(
+    tx: &Transaction<'_>,
+    pending: &ProjectPending,
+) -> Result<(), StorageError> {
+    if !clear_project_pending(tx, pending.exchange)? {
+        return Err(error("move_project_unknown"));
+    }
+    record_project_pending(tx, pending)
+}
+
 /// Clears the project move of an exchange and the folder on record for it when its exchange asks.
 /// Inputs: the open transaction and the exchange. Output: whether a pending was cleared.
 pub fn clear_project_pending(tx: &Transaction<'_>, exchange: u64) -> Result<bool, StorageError> {
