@@ -6,6 +6,7 @@ use std::time::Instant;
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use kernel_processes::exec::{Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM};
 use sdk::Refusal;
+use sdk::launch::Role;
 use serde::Deserialize;
 
 use super::{
@@ -495,6 +496,7 @@ impl AgentCaps {
                 root,
                 harness,
                 task,
+                role: Role::Agent,
             },
             &picked,
             Some(size),

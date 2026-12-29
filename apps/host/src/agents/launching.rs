@@ -93,7 +93,11 @@ impl AgentCaps {
         let owner = Owner(held.owners);
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
-        match self.spawn(record, picked, start, &leaves, screen) {
+        let role = match held.records.workflow(&record.id) {
+            true => Role::Workflow,
+            false => Role::Agent,
+        };
+        match self.spawn(record, picked, (start, role), &leaves, screen) {
             Ok(Spawned {
                 run,
                 driver,
@@ -190,7 +194,7 @@ impl AgentCaps {
         &self,
         record: &Record,
         picked: &Picked,
-        start: Vec<String>,
+        (start, role): (Vec<String>, Role),
         leaves: &Leaves,
         screen: Option<Size>,
     ) -> Result<Spawned, Refusal> {
@@ -264,7 +268,7 @@ impl AgentCaps {
         let asked = Asked {
             project: &record.project,
             harness: &record.harness,
-            role: Role::Agent,
+            role,
         };
         let added = self
             .desk
@@ -272,7 +276,10 @@ impl AgentCaps {
             .map(|desk| desk.bundle(&asked))
             .transpose()?
             .unwrap_or_default();
-        let servers = bundle::Servers::of(channel.as_ref().map(Channel::server), &added.servers);
+        let bounded = (access != AgentAccess::Full).then_some(choice);
+        let servers = bundle::Servers::of(channel.as_ref().map(Channel::server), &added.servers)
+            .reached(bounded)
+            .switched(&added.off);
         let mut argv = built.argv;
         let paths = match &channel {
             Some(channel) => paths.reaching(channel.socket()),
@@ -284,18 +291,30 @@ impl AgentCaps {
                 _ => "agents_given_unwritten",
             })
         };
+        let unapplied = |unapplied| match unapplied {
+            bundle::Unapplied::Unnamed => failed("agents_channel_unnamed"),
+            bundle::Unapplied::Unwritten => failed("agents_given_unwritten"),
+            bundle::Unapplied::TooLong => failed("agents_bundle_too_large"),
+        };
+        let packs = bundle::Packs::place(
+            &added.skills,
+            &added.hooks,
+            codex,
+            argv.iter().any(|word| word == "--bare"),
+            &leaves.home,
+            self.layout.state_root(),
+        )
+        .map_err(unapplied)?;
         if let Some(given) = &mut given {
-            given.add(&added.sections, servers.listed());
+            given.add(&added.sections, servers.listed(&packs));
             given
                 .hand_over(codex, &leaves.home, &mut argv)
                 .map_err(unwritten)?;
         }
-        servers
-            .apply(codex, &worktree, &leaves.home, &mut argv)
-            .map_err(|unapplied| match unapplied {
-                bundle::Unapplied::Unnamed => failed("agents_channel_unnamed"),
-                bundle::Unapplied::Unwritten => failed("agents_given_unwritten"),
-            })?;
+        packs
+            .apply(codex, &leaves.home, &mut argv)
+            .and_then(|()| servers.apply(codex, &worktree, &leaves.home, &mut argv))
+            .map_err(unapplied)?;
         if let Some(given) = &given {
             given
                 .keep(self.layout.state_root(), &record.id)

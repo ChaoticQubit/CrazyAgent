@@ -22,6 +22,7 @@ use sdk::generated::agents::{
     self, Accepted, Agent, AgentCounts, AgentList, AgentOutput, BranchList, ChangeList,
     CleanupSettings, Diff, GivenText, Landing, LeftoverList, SignIn,
 };
+use sdk::launch::Role;
 
 use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
@@ -576,7 +577,11 @@ impl agents::Provide for AgentCaps {
         harness: String,
         task: String,
     ) -> Result<Agent, Refusal> {
-        let started = self.start_new(project, harness, task, None);
+        let role = match caller {
+            WORKFLOW_PLUGIN => Role::Workflow,
+            _ => Role::Agent,
+        };
+        let started = self.start_new(project, harness, task, None, role);
         match caller {
             WORKFLOW_PLUGIN => started,
             _ => started.inspect_err(|refusal| start_refused("agent", refusal)),
@@ -590,7 +595,7 @@ impl agents::Provide for AgentCaps {
         harness: String,
         task: String,
     ) -> Result<Agent, Refusal> {
-        self.start_new(project, harness, task, Some(typing::SIZE))
+        self.start_new(project, harness, task, Some(typing::SIZE), Role::Agent)
             .inspect_err(|refusal| start_refused("agent", refusal))
     }
 
@@ -878,6 +883,7 @@ struct Asked {
     root: PathBuf,
     harness: String,
     task: String,
+    role: Role,
 }
 
 impl AgentCaps {
@@ -930,6 +936,7 @@ impl AgentCaps {
         harness: String,
         task: String,
         screen: Option<Size>,
+        role: Role,
     ) -> Result<Agent, Refusal> {
         if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
             return Err(rejected("agents_task_invalid"));
@@ -949,6 +956,7 @@ impl AgentCaps {
                 root,
                 harness,
                 task,
+                role,
             },
             &picked,
             screen,
@@ -1000,6 +1008,7 @@ impl AgentCaps {
             root,
             harness,
             task,
+            role,
         } = asked;
         let access = self.projects.launch_paths(&project)?.policy().access;
         let git = self.git(&root);
@@ -1041,6 +1050,11 @@ impl AgentCaps {
             own_branch: access != AgentAccess::Sandboxed,
         };
         Self::put(held, record.clone())?;
+        if role == Role::Workflow {
+            held.records
+                .note_workflow(&record.id)
+                .map_err(|_| failed("agents_record_write_failed"))?;
+        }
         let launched = self
             .checkout(&record, &Self::worktree(&record))
             .map_err(failed)
