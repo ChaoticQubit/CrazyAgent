@@ -28,6 +28,11 @@ pub fn resets(host: &dyn Host) -> Result<ResetList, Refusal> {
     })
 }
 
+/// Uses one reset the owner confirmed on the shell's sheet. Inputs: the host and the account.
+pub fn spend(host: &dyn Host, account: u64) -> Result<(), Refusal> {
+    model_store::request_reset(host, account, String::from("confirmed"))
+}
+
 /// Uses one reset at a click, which the host allows only while the owner chose One click.
 /// Inputs: the host, the calling plugin and the account. Output: nothing,
 /// `model_spend_caller` for any other caller, or the refusal.

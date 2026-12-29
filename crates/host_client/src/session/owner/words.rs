@@ -112,6 +112,9 @@ pub(super) const ACTIONS: &[Action] = actions![
         "Agents in this project will run with no sandbox."
         ["project" "Project", "policy" "Access rules", "read_paths" "Extra read-only folders",
          "hidden_paths" "Folders agents can't open"];
+    "model.spend_reset" "Use a free reset"
+        "One of this account's free resets is used now, so its limits start over. This can't be undone."
+        ["account" "Account"];
     "projects.end_move" "Finish or undo a move of your projects folder"
         "A move that stopped part way is ended." ["finish" "What happens"];
     "projects.move_home" "Move your projects folder"
@@ -379,6 +382,38 @@ impl Session {
         Some(vec![("Project", name), ("Workflow", workflow)])
     }
 
+    /// The rows for a free reset: the account by the name the host holds and how many
+    /// resets it holds. Inputs: when naming ends and the account.
+    async fn reset_rows(&self, until: Instant, account: &Value) -> Vec<(&'static str, String)> {
+        let named = json!({ "account": account });
+        let profile = self.held(until, "usage-ui", "model.profile", named).await;
+        let name = profile.and_then(|profile| {
+            let name = profile["name"].as_str()?;
+            let provider = profile["provider_name"].as_str()?;
+            Some(format!("{name} ({provider})"))
+        });
+        let number = account.as_str().unwrap_or_default();
+        let resets = self
+            .held(until, "usage-ui", "model.resets", json!({}))
+            .await;
+        let count = resets.as_ref().and_then(|list| {
+            let items = list["items"].as_array()?;
+            let item = items.iter().find(|item| item["account"] == *account)?;
+            item["count"].as_u64()
+        });
+        let used = match count {
+            Some(count) => format!("1 free reset of the {count} this account holds"),
+            None => "1 free reset. How many it holds is not known".to_owned(),
+        };
+        vec![
+            (
+                "Account",
+                name.unwrap_or_else(|| format!("Account number {number}")),
+            ),
+            ("What is used", used),
+        ]
+    }
+
     /// The sheet's rows for one call. A project, agent, question or run is named as the host
     /// holds it, and by what the call sent when the host does not or takes longer than
     /// [`NAMING`]. Inputs: the action and the call's input. Output: the rows, and whether the
@@ -419,6 +454,9 @@ impl Session {
                     held
                 }
                 "run" => self.run_rows(until, &projects, value).await,
+                "account" if action.capability == "model.spend_reset" => {
+                    Some(self.reset_rows(until, value).await)
+                }
                 _ => None,
             };
             if let Some(held) = held {

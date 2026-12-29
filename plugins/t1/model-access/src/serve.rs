@@ -483,6 +483,15 @@ impl Serve for Model {
         resets::resets(host)
     }
 
+    fn spend_reset(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        told(host, resets::spend(host, account))
+    }
+
     fn spend_reset_now(
         &self,
         host: &dyn sdk::Host,

@@ -1908,6 +1908,8 @@ interface model {
 
   resets: func() -> result<reset-list, refusal>;
 
+  spend-reset: func(account: u64) -> result<_, refusal>;
+
   spend-reset-now: func(account: u64) -> result<_, refusal>;
 }
 

@@ -1376,6 +1376,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_input::<model::ResetsInput>(input)?.into_parts();
             crate::wire::call_output(host.model_resets().map(model::ResetsOutput::from))
         }
+        "model.spend_reset" => {
+            let (p0,) = crate::wire::call_input::<model::SpendResetInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_spend_reset(p0)
+                    .map(model::SpendResetOutput::from),
+            )
+        }
         "model.spend_reset_now" => {
             let (p0,) = crate::wire::call_input::<model::SpendResetNowInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -2290,6 +2297,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model.limit_reads" => Some(&super::model::LIMIT_READS),
         "model.check_limits" => Some(&super::model::CHECK_LIMITS),
         "model.resets" => Some(&super::model::RESETS),
+        "model.spend_reset" => Some(&super::model::SPEND_RESET),
         "model.spend_reset_now" => Some(&super::model::SPEND_RESET_NOW),
         "model_rows.accounts" => Some(&super::model_rows::ACCOUNTS),
         "model_rows.choice" => Some(&super::model_rows::CHOICE),

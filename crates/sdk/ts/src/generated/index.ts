@@ -293,6 +293,7 @@ export const CAPABILITIES: readonly Capability[] = [
   model.LIMIT_READS,
   model.CHECK_LIMITS,
   model.RESETS,
+  model.SPEND_RESET,
   model.SPEND_RESET_NOW,
   model_rows.ACCOUNTS,
   model_rows.CHOICE,

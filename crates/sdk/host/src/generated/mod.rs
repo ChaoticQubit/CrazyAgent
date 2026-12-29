@@ -1593,6 +1593,17 @@ impl model::Serve for Unserved {
         })
     }
 
+    fn spend_reset(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn spend_reset_now(
         &self,
         _host: &dyn sdk::Host,
@@ -6936,6 +6947,27 @@ impl sdk::Host for Bound<'_, '_> {
                 self.served.model.resets(&host, self.caller.plugin())
             },
             model::check_resets_output,
+        )
+    }
+
+    /// Calls model.spend_reset (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_spend_reset(&self, account: u64) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SPEND_RESET,
+            account,
+            model::check_spend_reset_input,
+            |provider, account| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .spend_reset(&host, self.caller.plugin(), account)
+            },
+            model::check_spend_reset_output,
         )
     }
 

@@ -430,6 +430,8 @@ fn a_reset_is_used_only_by_the_owners_choice() {
         );
         let off = call("model.spend_reset_now", spend);
         assert_eq!(off["code"], "usage_spend_off", "{off}");
+        let asked = call("model.spend_reset", spend);
+        assert_eq!(asked["code"], "usage_spend_off", "{asked}");
         assert_eq!(attempts(&db), 0);
         call(
             "model.set_money",
@@ -451,4 +453,43 @@ fn a_reset_is_used_only_by_the_owners_choice() {
         assert_eq!(held["state"], "queued", "{held}");
     });
     assert_eq!(attempts(&db), 1);
+}
+
+/// The host runs no confirmed spend verb for a call the owner did not confirm.
+#[test]
+fn a_spend_with_a_sheet_needs_the_owners_confirm() {
+    let root = tempfile::tempdir().unwrap();
+    let writer = store::open(root.path()).unwrap();
+    seed_resets(&writer);
+    let grants: &'static Grants = Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                (
+                    "model-access",
+                    Tier::T1,
+                    &["model_rows.read", "model_rows.write"],
+                ),
+                ("usage-ui", Tier::T3, &["model.write"]),
+            ],
+            &[("model", "model-access")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ));
+    let dispatch = Dispatch::new(
+        root.path().to_path_buf(),
+        grants,
+        HostSwitches::load(&writer),
+        writer,
+        std::sync::Arc::new(crate::serving::Serving::default()),
+    );
+    for (verb, input) in [("model.spend_reset", r#"{"account":"1"}"#)] {
+        let reply = dispatch.call("usage-ui", Phase::Act, verb, input.as_bytes(), None);
+        let reply: Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(
+            reply["refusal"]["code"], "capability_needs_owner",
+            "{reply}"
+        );
+    }
+    assert_eq!(attempts(&store::open(root.path()).unwrap()), 0);
 }
