@@ -188,11 +188,11 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Serve
                 false => ServerState::NeedsApproval,
             },
             on_here: project.is_none_or(|here| !record.off_in.iter().any(|off| off == here)),
+            on: record.on && !own_off(&record),
             id,
             project: record.project,
             runs: record.form.runs,
             url: record.form.url,
-            on: record.on,
             version: record.version,
         })
         .collect())
@@ -261,7 +261,16 @@ pub(crate) fn remove(store: &mut dyn Store, id: &str) -> Result<(), Refusal> {
     store.remove(&format!("{KEY}{id}"))
 }
 
-/// Turns a server on or off, for one project or everywhere. The approval stays.
+/// Whether a project's own server is listed as off in that project, which reads as off.
+fn own_off(record: &Record) -> bool {
+    record
+        .project
+        .as_ref()
+        .is_some_and(|own| record.off_in.contains(own))
+}
+
+/// Turns a server on or off, for one project or everywhere. For a project's own server both
+/// places set its one switch. The approval stays.
 pub(crate) fn set_on(
     store: &mut dyn Store,
     id: &str,
@@ -269,10 +278,11 @@ pub(crate) fn set_on(
     on: bool,
 ) -> Result<(), Refusal> {
     let mut record = record(store, id)?;
+    if let Some(project) = project {
+        project_id(project)?;
+    }
     match project {
-        None => record.on = on,
-        Some(project) => {
-            project_id(project)?;
+        Some(project) if record.project.as_deref() != Some(project) => {
             record.off_in.retain(|off| off != project);
             if !on {
                 if record.off_in.len() >= OFF_MAX {
@@ -280,6 +290,11 @@ pub(crate) fn set_on(
                 }
                 record.off_in.push(project.into());
             }
+        }
+        _ => {
+            record.on = on;
+            let own = record.project.as_deref();
+            record.off_in.retain(|off| Some(off.as_str()) != own);
         }
     }
     save(store, id, &record)

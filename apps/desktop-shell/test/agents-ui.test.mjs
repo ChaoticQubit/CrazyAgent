@@ -273,6 +273,13 @@ test("a task over the bus bound says how long it may be", async () => {
   assert.ok(texts(await draw(plugin)).includes("That text is too long. Use 8 KB or less."));
 });
 
+test("a project with more than an agent can take says what to turn off", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": rejected("agents_bundle_too_large") }));
+  await draw(plugin);
+  await plugin.act("start", { harness: "claude-code", "task.0": "do" });
+  assert.ok(texts(await draw(plugin)).includes("This project gives agents more MCP servers, skills or hooks than one agent can take. Turn some off, then start again."));
+});
+
 test("each long list turns its own page", async () => {
   const items = [agent("ag-1", "accepted")];
   const plugin = await loadPlugin("agents-ui", fixtures({

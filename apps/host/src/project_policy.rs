@@ -1,6 +1,6 @@
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use kernel_sandbox::access::AccessHooks;
@@ -85,6 +85,31 @@ impl LaunchPaths {
     /// the socket. Output: the paths with it.
     pub(crate) fn reaching(mut self, socket: PathBuf) -> Self {
         self.asking = Some(socket);
+        self
+    }
+
+    /// Adds the folder of each program the launch starts, read as an extra read folder:
+    /// checked the same way, with credential names under it kept closed. A folder reached
+    /// by a link or through `..`, or that holds the project or sits in it, is not added.
+    /// Inputs: the programs and the project's folders. Output: the paths with them.
+    pub(crate) fn starting<'a>(
+        mut self,
+        programs: impl Iterator<Item = &'a Path>,
+        project: [&Path; 2],
+    ) -> Self {
+        for folder in programs.filter_map(Path::parent) {
+            let written = folder.components().all(|part| part != Component::ParentDir)
+                && !folder.ancestors().any(Path::is_symlink);
+            let apart = project
+                .iter()
+                .all(|root| !folder.starts_with(root) && !root.starts_with(folder));
+            let Some(text) = folder.to_str().filter(|_| written && apart) else {
+                continue;
+            };
+            if !self.reads.iter().any(|held| held == text) {
+                self.reads.push(text.to_owned());
+            }
+        }
         self
     }
 

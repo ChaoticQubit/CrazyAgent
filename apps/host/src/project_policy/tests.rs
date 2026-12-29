@@ -493,3 +493,28 @@ fn an_instruction_file_is_read_only_from_inside_the_project() {
         }
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn a_started_programs_folder_is_read_only_when_it_is_named_plainly_and_apart_from_the_project() {
+    let root = tempfile::tempdir().expect("a folder");
+    let base = std::fs::canonicalize(root.path()).expect("a path");
+    for folder in ["project/bin", "tools"] {
+        std::fs::create_dir_all(base.join(folder)).expect("made");
+    }
+    std::os::unix::fs::symlink(base.join("tools"), base.join("linked")).expect("linked");
+    let project = base.join("project");
+    let programs = [
+        base.join("tools/one"),
+        base.join("tools/two"),
+        base.join("linked/one"),
+        base.join("tools/../tools/one"),
+        base.join("project/bin/one"),
+        base.join("one"),
+    ];
+    let paths = LaunchPaths::default().starting(
+        programs.iter().map(std::path::PathBuf::as_path),
+        [&project, &project],
+    );
+    assert_eq!(paths.reads, [base.join("tools").display().to_string()]);
+}

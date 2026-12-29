@@ -153,3 +153,62 @@ test("a command cannot pass for the page's own words or hide characters", async 
   const rows = kinds(reply).find((part) => part.kind === "kv").rows;
   assert.deepEqual(rows.map((entry) => entry.key), ["Command", "Argument", "For"]);
 });
+
+test("the form says a command runs outside the sandbox in a project with Full access", async () => {
+  const plugin = await served([]);
+  await plugin.render(settings);
+  await plugin.act("add");
+  const form = await plugin.render(settings);
+  assert.ok(texts(form.page).some((said) => said.includes("sandbox") && said.includes("Full access")));
+});
+
+test("a project's own server that is off keeps its switch on that project's page", async () => {
+  const plugin = await served([command({ project: "p1", state: "approved", on: false })]);
+  const reply = await plugin.render(project);
+  assert.ok(reply.page.nodes.some(({ component }) => component.kind === "switch" && component.on === false));
+  assert.ok(!texts(reply.page).includes("Turned off for every project in Settings."));
+  await plugin.act("toggle:docs", { "on.docs": "true" });
+  assert.deepEqual(writes(plugin), [["mcp.set_on", { id: "docs", project: "p1", on: true }]]);
+});
+
+test("a server on this computer says which projects reach it", async () => {
+  const said = async (url) => {
+    const plugin = await served([command({ runs: null, url })]);
+    return texts((await plugin.render(settings)).page).some((line) => line.startsWith("On this computer:"));
+  };
+  for (const url of ["http://127.0.0.1:8931/mcp", "http://localhost/mcp", "https://[::1]:9/mcp"]) assert.equal(await said(url), true, url);
+  for (const url of ["https://docs.example/mcp", "https://127.0.0.1.example.com/mcp"]) assert.equal(await said(url), false, url);
+});
+
+test("switching the type and back keeps everything typed, and so does a refused save", async () => {
+  const plugin = await served([], { "mcp.add": refused("mcp_command_invalid") });
+  await plugin.render(settings);
+  await plugin.act("add");
+  const value = async (id) => (await plugin.render(settings)).page.nodes.map(({ component }) => component)
+    .find((part) => part.kind === "field" && part.id === id).value;
+  await plugin.act("kind", { kind: "url", name: "docs", command: "/bin/docs", args: "--port\n8" });
+  await plugin.act("kind", { kind: "command", name: "docs", url: "https://docs.example/mcp" });
+  assert.deepEqual([await value("name"), await value("command"), await value("args")], ["docs", "/bin/docs", "--port\n8"]);
+  await plugin.act("save", { name: "docs", kind: "command", command: "docs", args: "--x" });
+  assert.deepEqual([await value("command"), await value("args")], ["docs", "--x"]);
+  await plugin.act("kind", { kind: "url", name: "docs", command: "docs", args: "--x" });
+  assert.equal(await value("url"), "https://docs.example/mcp");
+});
+
+test("a waiting server shows a long argument and address whole", async () => {
+  const long = `--filter=${"a".repeat(1000)}`;
+  const address = `https://docs.example/${"b".repeat(1500)}`;
+  for (const over of [{ runs: ["/bin/docs", long] }, { runs: null, url: address }]) {
+    const plugin = await served([command(over)]);
+    const reply = await plugin.render(settings);
+    assert.ok(texts(reply.page).includes(over.url ?? long));
+  }
+});
+
+test("Settings names the project a server is for", async () => {
+  const projects = ok({ items: [{ id: "p1", name: "Website" }], more: false });
+  const plugin = await served([command({ project: "p1" })], { "projects.list": projects });
+  assert.ok(texts((await plugin.render(settings)).page).includes("Website"));
+  const unread = await served([command({ project: "p1" })], { "projects.list": refused("offline") });
+  assert.ok(texts((await unread.render(settings)).page).includes("One project"));
+});

@@ -199,7 +199,7 @@ fn hidden(c: char) -> bool {
 }
 
 /// Whether any word holds what looks like a key: a known service's key, a signed token, a
-/// private key, or a value given to a setting named for one.
+/// private key, a password inside an address, or a value given to a setting named for one.
 fn has_key(words: &[&str]) -> bool {
     let pairs = words
         .windows(2)
@@ -207,6 +207,7 @@ fn has_key(words: &[&str]) -> bool {
     pairs
         || words.iter().any(|word| {
             word.contains("PRIVATE KEY")
+                || has_password(word)
                 || word
                     .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
                     .any(known_key)
@@ -215,6 +216,17 @@ fn has_key(words: &[&str]) -> bool {
                         .is_some_and(|(name, value)| secret_name(name) && secret_value(value))
                 })
         })
+}
+
+/// Whether an address anywhere in a word names a password before its host.
+fn has_password(word: &str) -> bool {
+    word.split("://").skip(1).any(|rest| {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        authority.rsplit_once('@').is_some_and(|(user, _)| {
+            user.split_once(':')
+                .is_some_and(|(_, password)| !password.is_empty())
+        })
+    })
 }
 
 fn known_key(token: &str) -> bool {
@@ -233,7 +245,7 @@ fn known_key(token: &str) -> bool {
 
 fn secret_name(name: &str) -> bool {
     let name = name.trim().trim_start_matches('-').to_ascii_lowercase();
-    SECRET_NAMES.iter().any(|end| name.ends_with(end))
+    name == "key" || SECRET_NAMES.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether a value could be a key itself, not a path, a flag or a short word.

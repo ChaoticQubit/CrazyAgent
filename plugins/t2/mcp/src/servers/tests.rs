@@ -245,7 +245,7 @@ fn a_form_a_harness_would_not_take_as_written_is_refused() {
     for bad in [
         "http://example.com",
         "http://127.0.0.1.example.com",
-        "https://user:pass@example.com",
+        "https://user@example.com",
         "https://",
         "ftp://example.com",
         "https://exa mple.com",
@@ -316,6 +316,68 @@ fn a_value_that_looks_like_a_key_is_refused_and_never_stored_or_echoed() {
         ]),
     )
     .expect("ordinary words are not keys");
+}
+
+#[test]
+fn a_password_in_an_address_argument_or_a_key_setting_is_refused() {
+    let mut store = Kept::default();
+    let database = "postgres://app:Zq3vT9xLm2@db.example.com/app";
+    let attached = "--url=redis://:Zq3vT9xLm2@127.0.0.1:6379";
+    for run in [
+        &["/bin/x", database][..],
+        &["/bin/x", attached],
+        &["/bin/x", "--key", "Zq3vT9xLm2"],
+        &["/bin/x", "--key=Zq3vT9xLm2"],
+        &["/bin/x", "https://example.com/mcp?key=Zq3vT9xLm2"],
+    ] {
+        let refused = add(&mut store, "x", None, command(run));
+        assert_eq!(code(refused), "mcp_looks_like_key", "{run:?}");
+    }
+    let query = "https://example.com/mcp?v=1&key=Zq3vT9xLm2";
+    assert_eq!(
+        code(add(&mut store, "x", None, url(query))),
+        "mcp_looks_like_key"
+    );
+    assert!(store.0.is_empty());
+    add(
+        &mut store,
+        "x",
+        None,
+        command(&[
+            "/usr/bin/npx",
+            "git+ssh://git@example.com/a/b.git",
+            "postgres://app@db.example.com/app",
+            "https://example.com/u:p@h",
+            "--hotkey",
+            "ctrl+shift+k",
+            "--monkey=business-as-usual",
+        ]),
+    )
+    .expect("no password in these");
+}
+
+#[test]
+fn a_projects_own_server_switched_off_on_its_page_reads_off_in_settings_and_comes_back() {
+    let mut store = Kept::default();
+    add(&mut store, "one", Some("p1".into()), command(&["/bin/one"])).expect("added");
+    approve_shown(&mut store, "one").expect("approved");
+    let shown = |store: &Kept| {
+        let server = list(store, None).expect("listed").remove(0);
+        (server.on, launched(store, "p1").len())
+    };
+    set_on(&mut store, "one", Some("p1"), false).expect("off on its page");
+    assert_eq!(shown(&store), (false, 0));
+    set_on(&mut store, "one", None, true).expect("on in Settings");
+    assert_eq!(shown(&store), (true, 1));
+    set_on(&mut store, "one", None, false).expect("off in Settings");
+    set_on(&mut store, "one", Some("p1"), true).expect("on on its page");
+    assert_eq!(shown(&store), (true, 1));
+    let mut kept = record(&store, "one").expect("kept");
+    kept.off_in.push("p1".into());
+    save(&mut store, "one", &kept).expect("stored the old way");
+    assert_eq!(shown(&store), (false, 0));
+    set_on(&mut store, "one", None, true).expect("on in Settings");
+    assert_eq!(shown(&store), (true, 1));
 }
 
 #[test]

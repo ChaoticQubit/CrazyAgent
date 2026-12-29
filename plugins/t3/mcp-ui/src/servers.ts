@@ -2,16 +2,21 @@ import { actionable, button, clean, el, heading, icon, row, stack, text } from "
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Server } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
 
-function facts(server: Server, here: string | null): Tree {
+/** A value cleaned in pieces, so a card never cuts what the owner approves. */
+const whole = (value: string): string => (value.match(/.{1,200}/gsu) ?? []).map((part) => clean(part)).join("");
+
+function facts(server: Server, here: string | null, name: string | undefined): Tree {
   const runs = server.runs ?? [];
   const what: readonly (readonly [string, string])[] = server.url !== null ? [["Address", server.url]]
     : runs.map((word, at) => [at === 0 ? "Command" : "Argument", word] as const);
-  const place = server.project === null ? "Every project" : here === null ? "One project" : "This project";
+  const place = server.project === null ? "Every project" : here === null ? name ?? "One project" : "This project";
   return el({
     kind: "kv",
-    rows: [...what, ["For", place] as const].map(([key, value]) => ({ key, value: clean(value), tone: "normal" as const })),
+    rows: [...what, ["For", place] as const].map(([key, value]) => ({ key, value: whole(value), tone: "normal" as const })),
   });
 }
+
+const LOOPBACK = /^https?:\/\/(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$)/iu;
 
 function status(server: Server, here: string | null): Tree {
   const off = !server.on || (here !== null && !server.on_here);
@@ -21,18 +26,21 @@ function status(server: Server, here: string | null): Tree {
 }
 
 function toggle(server: Server, here: string | null): readonly Tree[] {
-  if (here !== null && !server.on) return [text("Turned off for every project in Settings.", "muted")];
+  const own = here !== null && server.project === here;
+  if (here !== null && !own && !server.on) return [text("Turned off for every project in Settings.", "muted")];
+  const on = here === null ? server.on : server.on_here && (!own || server.on);
   const label = here !== null ? "On in this project" : server.project === null ? "On for every project" : "On";
   return [el({
-    kind: "switch", id: `on.${server.id}`, label, on: here === null ? server.on : server.on_here,
+    kind: "switch", id: `on.${server.id}`, label, on,
     change: { id: `toggle:${server.id}`, inputs: [`on.${server.id}`] },
   })];
 }
 
 /** One server's card: what it runs or where it is, whether agents get it, and what the owner
  * can do with it. A server for every project is changed and removed in Settings only.
- * Inputs: the server and the project looked at, none in Settings. Output: the card. */
-export function card(server: Server, here: string | null): Tree {
+ * Inputs: the server, the project looked at, none in Settings, and the name of the server's
+ * project when known. Output: the card. */
+export function card(server: Server, here: string | null, name?: string): Tree {
   if (!actionable(server.id)) return text("A server with an unreadable name is stored.", "warning");
   const waiting = server.state === "needs_approval";
   const owned = here === null || server.project === here;
@@ -46,7 +54,9 @@ export function card(server: Server, here: string | null): Tree {
     { kind: "card" },
     stack(
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
-      facts(server, here),
+      facts(server, here, name),
+      ...(LOOPBACK.test(server.url ?? "")
+        ? [text("On this computer: agents reach it when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
       row(...approve, ...toggle(server, here), ...manage),
     ),

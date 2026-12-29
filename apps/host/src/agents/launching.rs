@@ -250,7 +250,7 @@ impl AgentCaps {
             return Err(failed("agent_access_lowered"));
         }
         let choice = paths.policy().network;
-        let reach = match access {
+        let mut reach = match access {
             AgentAccess::Full => reach::unbounded(),
             AgentAccess::Sandboxed | AgentAccess::OwnBranch => reach::reach(
                 choice,
@@ -282,6 +282,10 @@ impl AgentCaps {
         let servers = bundle::Servers::of(channel.as_ref().map(Channel::server), &added.servers)
             .reached(bounded)
             .switched(&added.off);
+        let servers = match bounded {
+            Some(_) => servers.opening(&mut reach),
+            None => servers,
+        };
         let mut argv = built.argv;
         let paths = match &channel {
             Some(channel) => paths.reaching(channel.socket()),
@@ -311,6 +315,7 @@ impl AgentCaps {
         )
         .map_err(unapplied)?;
         let program = argv.first().expect("a launch has a program").clone();
+        let paths = paths.starting(servers.programs(&added.servers), [&record.root, &worktree]);
         let installed = agent_sandbox_running(
             &self.layout,
             &record.root,

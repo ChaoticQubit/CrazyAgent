@@ -5,13 +5,16 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
 
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::policy::AgentNetwork;
+use kernel_sandbox::ports::{BRIDGE_PORT_MIN, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX};
 use sdk::Refusal;
 use sdk::launch::{Bundle, Runs, Server, ToolOff};
 use serde_json::{Map, Value, json};
 
 use super::briefed::{WORD_BYTES_MAX, toml_text};
 use super::channel::tool::SERVER_NAME;
+use super::reach::Reach;
 
 mod codex_hooks;
 #[cfg(all(test, unix))]
@@ -274,10 +277,24 @@ impl Servers {
         }
     }
 
+    /// The programs of the plugins' command servers that are given. Input: the bundle's
+    /// servers. Output: their programs.
+    pub(super) fn programs<'a>(&'a self, servers: &'a [Server]) -> impl Iterator<Item = &'a Path> {
+        servers.iter().filter_map(|server| match &server.runs {
+            Runs::Command { program, .. }
+                if self.given.iter().any(|entry| entry.name == server.name) =>
+            {
+                Some(Path::new(program))
+            }
+            _ => None,
+        })
+    }
+
     /// Leaves out each server by URL the run's network does not reach, so approving one
-    /// opens nothing the project closed: none under None, and else only https on another
-    /// computer, at port 443 unless the choice is Open. Input: the project's choice, none
-    /// for Full access, which bounds no network. Output: the servers left.
+    /// opens nothing the project closed: none under None, and else https, or an address of
+    /// this computer [`Self::opening`] can open, at port 443 unless the choice is Open.
+    /// Input: the project's choice, none for Full access, which bounds no network. Output:
+    /// the servers left.
     pub(super) fn reached(mut self, choice: Option<AgentNetwork>) -> Self {
         let Some(choice) = choice else {
             return self;
@@ -300,6 +317,34 @@ impl Servers {
     }
 
     /// Switches tools off. Input: the bundle's switches. Output: the servers with them.
+    /// Opens a sandbox to the port of each given server on this computer, and has that
+    /// address reached without the proxy. A server past the ports a sandbox holds is left
+    /// out. Input: the reach of a sandboxed run. Output: the servers left.
+    pub(super) fn opening(mut self, reach: &mut Reach) -> Self {
+        let SandboxNetwork::Only(remotes) = &mut reach.network else {
+            return self;
+        };
+        let (direct, left_out) = (&mut reach.direct, &mut self.left_out);
+        self.given.retain(|entry| {
+            let url = entry.claude.get("url").and_then(Value::as_str);
+            let Some(port) = url.and_then(local_port) else {
+                return true;
+            };
+            let remote = SandboxRemote::Loopback(port);
+            if !remotes.contains(&remote) {
+                if remotes.len() >= REMOTES_MAX {
+                    let why = "too many ports of this computer are open already";
+                    left_out.push((entry.name.clone(), why));
+                    return false;
+                }
+                remotes.push(remote);
+            }
+            *direct = true;
+            true
+        });
+        self
+    }
+
     pub(super) fn switched(mut self, off: &[ToolOff]) -> Self {
         self.off = off.to_vec();
         self
@@ -424,21 +469,41 @@ impl Servers {
 
 /// Whether a sandboxed run reaches a server's address under a network choice.
 fn carries(url: &str, choice: AgentNetwork) -> bool {
-    let Ok(url) = url::Url::parse(url) else {
+    let Ok(parsed) = url::Url::parse(url) else {
         return false;
     };
-    let this_computer = match url.host() {
+    let port = match choice {
+        AgentNetwork::None => false,
+        AgentNetwork::Https => parsed.port_or_known_default() == Some(443),
+        AgentNetwork::Open => true,
+    };
+    let this_computer = match parsed.host() {
         Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(address)) => address.is_loopback(),
         Some(url::Host::Ipv6(address)) => address.is_loopback(),
         None => return false,
     };
-    let port = match choice {
-        AgentNetwork::None => false,
-        AgentNetwork::Https => url.port_or_known_default() == Some(443),
-        AgentNetwork::Open => true,
+    match this_computer {
+        true => port && local_port(url).is_some(),
+        false => port && parsed.scheme() == "https",
+    }
+}
+
+/// The port a sandbox is opened to for an address of this computer: one written as
+/// `localhost`, `127.0.0.1` or `::1`. Never a port the app's proxies or relays listen on,
+/// none on Windows, whose sandbox reaches nothing on this computer, and on Linux only a port
+/// a bridge carries.
+fn local_port(url: &str) -> Option<u16> {
+    let url = url::Url::parse(url).ok()?;
+    let named = match url.host()? {
+        url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(address) => address == std::net::Ipv4Addr::LOCALHOST,
+        url::Host::Ipv6(address) => address.is_loopback(),
     };
-    port && !this_computer && url.scheme() == "https"
+    let port = url.port_or_known_default()?;
+    let kept = PROXY_PORTS.contains(&port) || RELAY_PORTS.contains(&port);
+    let carried = !cfg!(target_os = "linux") || port >= BRIDGE_PORT_MIN;
+    (named && !kept && carried && !cfg!(windows) && port != 0).then_some(port)
 }
 
 /// A tool's name as Claude Code writes it in a rule: one `_` for each UTF-16 unit of any

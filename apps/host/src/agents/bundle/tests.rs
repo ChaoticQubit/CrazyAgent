@@ -1,4 +1,7 @@
+use crate::agents::reach::Reach;
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::policy::AgentNetwork;
+use kernel_sandbox::ports::{PROXY_PORTS, REMOTES_MAX};
 use sdk::launch::{Bundle, FolderId, Hook, Runs, Section, Server, Skill, ToolOff};
 
 use super::*;
@@ -263,7 +266,7 @@ mod launched {
             "\"${CLAUDE_PLUGIN_ROOT}/run.sh\"".clone_into(&mut started.command);
             started.folder = FolderId(self.hook.clone());
             let local = Server {
-                runs: Runs::Url("http://127.0.0.1:9/mcp".to_owned()),
+                runs: Runs::Url("http://docs.example:9/mcp".to_owned()),
                 ..command("local")
             };
             joined([Bundle {
@@ -962,21 +965,79 @@ fn a_server_by_url_is_given_only_where_the_network_choice_reaches_it() {
         at("web", "https://docs.example/mcp"),
         at("port", "https://docs.example:8443/mcp"),
         at("local", "http://127.0.0.1:3000/mcp"),
+        at("name", "http://localhost:443/mcp"),
         command("notes"),
     ];
     let named = |choice| {
         let listed = Servers::of(None, &all)
             .reached(choice)
             .listed(&Packs::default());
-        ["web", "port", "local", "notes"]
+        ["web", "port", "local", "name", "notes"]
             .into_iter()
             .filter(|name| listed.contains(&format!("- {name}\n")))
             .collect::<Vec<_>>()
     };
-    assert_eq!(named(None), ["web", "port", "local", "notes"]);
-    assert_eq!(named(Some(AgentNetwork::Open)), ["web", "port", "notes"]);
-    assert_eq!(named(Some(AgentNetwork::Https)), ["web", "notes"]);
+    let [open, on_443]: [&[&str]; 2] = match (cfg!(target_os = "macos"), cfg!(windows)) {
+        (true, _) => [&["local", "name"], &["name"]],
+        (_, false) => [&["local"], &[]],
+        (_, true) => [&[], &[]],
+    };
+    let with = |first: &[&'static str], here: &[&'static str]| [first, here, &["notes"]].concat();
+    assert_eq!(named(None), ["web", "port", "local", "name", "notes"]);
+    assert_eq!(
+        named(Some(AgentNetwork::Open)),
+        with(&["web", "port"], open)
+    );
+    assert_eq!(named(Some(AgentNetwork::Https)), with(&["web"], on_443));
     assert_eq!(named(Some(AgentNetwork::None)), ["notes"]);
+}
+
+#[test]
+fn a_sandbox_is_opened_to_a_servers_port_on_this_computer_and_never_to_the_apps_own() {
+    let at = |name: &str, url: String| Server {
+        runs: Runs::Url(url),
+        ..command(name)
+    };
+    let proxy = *PROXY_PORTS.start();
+    let mut all: Vec<Server> = (0..REMOTES_MAX + 1)
+        .map(|at_port| {
+            at(
+                &format!("s{at_port}"),
+                format!("http://127.0.0.1:{}/mcp", 3000 + at_port),
+            )
+        })
+        .collect();
+    all.push(at("proxy", format!("http://127.0.0.1:{proxy}/mcp")));
+    all.push(at("other", "http://127.0.0.2:3000/mcp".to_owned()));
+    let mut reach = Reach {
+        network: SandboxNetwork::Only(vec![SandboxRemote::Loopback(3000)]),
+        proxy: None,
+        direct: false,
+    };
+    let listed = Servers::of(None, &all)
+        .reached(Some(AgentNetwork::Open))
+        .opening(&mut reach)
+        .listed(&Packs::default());
+    let SandboxNetwork::Only(remotes) = reach.network else {
+        panic!("bounded");
+    };
+    if cfg!(windows) {
+        assert_eq!(remotes.len(), 1);
+        return;
+    }
+    let opened: Vec<SandboxRemote> = (0..REMOTES_MAX)
+        .map(|at| SandboxRemote::Loopback(3000 + u16::try_from(at).expect("few")))
+        .collect();
+    assert_eq!(remotes, opened);
+    assert!(reach.direct);
+    assert!(listed.contains("- s7\n"), "{listed}");
+    assert!(
+        listed.contains("- s8: left out, too many ports"),
+        "{listed}"
+    );
+    for name in ["proxy", "other"] {
+        assert!(listed.contains(&format!("- {name}: left out")), "{listed}");
+    }
 }
 
 #[test]
@@ -1204,24 +1265,4 @@ fn what_a_harness_would_drop_or_rename_is_not_listed_as_given() {
     let mut argv = claude_launch();
     packs.apply(false, &home, &mut argv).expect("applied");
     assert!(!home.join("crazyagent-plugin/hooks").exists());
-}
-
-#[test]
-fn the_desk_asks_the_mcp_plugin_and_an_empty_store_gives_no_server() {
-    use std::sync::Arc;
-
-    use sdk::launch::{Asked, Role};
-
-    use crate::agents::desk::{Desk, HostDesk};
-    use crate::serving::Serving;
-
-    let root = tempfile::tempdir().expect("a folder");
-    drop(crate::store::open(root.path()).expect("a store"));
-    let desk = HostDesk::new(root.path().to_path_buf(), Arc::new(Serving::new()));
-    let asked = Asked {
-        project: "p1",
-        harness: "claude-code",
-        role: Role::Agent,
-    };
-    assert_eq!(desk.bundle(&asked), Ok(Bundle::default()));
 }
