@@ -271,14 +271,14 @@ pub(super) struct Servers {
 
 impl Servers {
     /// Gathers a launch's servers. Inputs: the ask channel's, when the run has one, the
-    /// bundle's, whether it is Codex, and the reader of a saved value by server id and the
+    /// bundle's, whether it is Codex, and the reader of a saved value by server and the
     /// name it is stored under. Output: them, those whose program is gone or one of whose
     /// keys has no value left out.
     pub(super) fn of(
         channel: Option<Entry>,
         servers: &[Server],
         codex: bool,
-        value: impl Fn(&str, &str) -> Option<SecretString>,
+        value: impl Fn(&Server, &str) -> Option<SecretString>,
     ) -> Self {
         let mut given: Vec<Entry> = channel.into_iter().collect();
         let mut left_out = Vec::new();
@@ -296,7 +296,7 @@ impl Servers {
                 .iter()
                 .map(|key| {
                     let kept = key.kept.as_deref()?;
-                    Some((key.name.clone(), value(&server.id, kept)?))
+                    Some((key.name.clone(), value(server, kept)?))
                 })
                 .collect();
             let Some(values) = values else {

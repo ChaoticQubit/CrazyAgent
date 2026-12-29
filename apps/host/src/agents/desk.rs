@@ -9,7 +9,7 @@ use kernel_storage::questions::{self, ClosedBy, NewQuestion, Status};
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::context_rows::{self, Edits};
-use sdk::launch::{Asked, Bundle};
+use sdk::launch::{Asked, Bundle, Runs, Server};
 use sdk_host::{Bound, Providers};
 
 use super::bundle;
@@ -45,7 +45,7 @@ pub(crate) struct Briefing {
 pub(crate) trait Desk: Send + Sync {
     /// The saved value of one key of an approved server, none when there is none. Inputs:
     /// the server and the name the value is stored under.
-    fn server_key(&self, _server: &str, _kept: &str) -> Option<SecretString> {
+    fn server_key(&self, _server: &Server, _kept: &str) -> Option<SecretString> {
         None
     }
 
@@ -162,8 +162,12 @@ fn unreadable() -> Refusal {
 }
 
 impl Desk for HostDesk {
-    fn server_key(&self, server: &str, kept: &str) -> Option<SecretString> {
-        self.keys.as_ref()?.server_key(server, kept)
+    fn server_key(&self, server: &Server, kept: &str) -> Option<SecretString> {
+        let url = match &server.runs {
+            Runs::Url(url) => Some(url.as_str()),
+            Runs::Command { .. } => None,
+        };
+        self.keys.as_ref()?.server_key(&server.id, url, kept)
     }
 
     fn briefing(&self, project: &str) -> Result<Briefing, Refusal> {

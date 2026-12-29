@@ -15,7 +15,7 @@ use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::shared_folders::SharedAccess;
 use sdk::Refusal;
-use sdk::launch::{Asked, Role};
+use sdk::launch::{Asked, Role, Server};
 
 use super::account_home::{self, Credential, Handoff, sign_in_home};
 use super::began::Began;
@@ -288,7 +288,7 @@ impl AgentCaps {
             .map_err(|_| failed("agents_channel_unavailable"))?;
         let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
         let bounded = (access != AgentAccess::Full).then_some(choice);
-        let saved = |id: &str, kept: &str| self.desk.as_deref()?.server_key(id, kept);
+        let saved = |server: &Server, kept: &str| self.desk.as_deref()?.server_key(server, kept);
         let ask = channel.as_ref().map(Channel::server);
         let servers = bundle::Servers::of(ask, &added.servers, codex, saved)
             .reached(bounded)
