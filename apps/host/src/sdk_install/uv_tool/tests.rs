@@ -317,3 +317,25 @@ fn headroom_installs_from_its_own_lock_beside_graphify() {
     assert_eq!(fs::read_link(case.link("headroom")).unwrap(), program);
     assert!(case.link("graphify").is_file());
 }
+
+#[test]
+fn a_new_environment_leaves_files_and_links_beside_the_old_ones() {
+    let case = Case::new();
+    case.run(&graphify()).expect("the first install");
+    let tool_home = case.setup().uv.join("tools/graphifyy");
+    let outside = case.owner.join("outside");
+    fs::create_dir_all(outside.join("inner")).expect("outside");
+    fs::write(tool_home.join("note"), "kept").expect("a file");
+    symlink(&outside, tool_home.join("pointer")).expect("a link");
+    let first = fs::read_link(case.link("graphify")).expect("a link");
+    fs::write(
+        first.parent().expect("bin").join("../../requirements.txt"),
+        "older pin",
+    )
+    .expect("an older lock");
+    case.run(&graphify()).expect("the second install");
+    assert!(tool_home.join("note").is_file());
+    assert!(tool_home.join("pointer").is_symlink());
+    assert!(outside.join("inner").is_dir());
+    assert!(!first.exists());
+}

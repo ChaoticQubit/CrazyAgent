@@ -1103,3 +1103,40 @@ fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) -> u64 {
     tx.commit().expect("committed");
     account
 }
+
+#[test]
+fn leftovers_are_sorted_folders_of_the_hosts_prefix_and_never_through_a_link() {
+    let case = Case::new();
+    finished(&case);
+    let folder = case.project.join(".crazyagent/worktrees");
+    for name in ["ag-b", "ag-a", "ag-c", "xg-d"] {
+        fs::create_dir(folder.join(name)).expect("a folder");
+    }
+    fs::write(folder.join("ag-file"), b"").expect("a file");
+    std::os::unix::fs::symlink(folder.join("ag-a"), folder.join("ag-link")).expect("a link");
+    let listed = |case: &Case| {
+        let found = case.caps.leftovers(PLUGIN, "p1".into(), 0);
+        found.expect("leftovers").items
+    };
+    assert_eq!(listed(&case), ["ag-a", "ag-b", "ag-c"]);
+    for n in 0..300 {
+        fs::create_dir(folder.join(format!("ag-n{n:03}"))).expect("a folder");
+    }
+    let mut all = 0;
+    loop {
+        let after = u32::try_from(all).expect("small");
+        let page = case
+            .caps
+            .leftovers(PLUGIN, "p1".into(), after)
+            .expect("a page");
+        all += page.items.len();
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(all, 256);
+    let moved = case.project.join("elsewhere");
+    fs::rename(&folder, &moved).expect("moved");
+    std::os::unix::fs::symlink(&moved, &folder).expect("a linked folder");
+    assert!(listed(&case).is_empty());
+}

@@ -31,10 +31,8 @@ const COMMANDS: [&str; 23] = [
 /// Whether a folder name is a bundle name: 1 to 64 of a-z, 0-9 and `-`, the names the plugin
 /// worker accepts.
 fn is_bundle_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    let accepted = |letter: char| matches!(letter, 'a'..='z' | '0'..='9' | '-');
+    !name.is_empty() && name.len() <= 64 && name.chars().all(accepted)
 }
 
 /// The index module the plugin worker checks a name against, one line listing every bundle.
@@ -74,11 +72,11 @@ fn copy_bundles() {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed={PLUGINS_DIR}");
-    println!("cargo:rerun-if-changed=capabilities");
-    println!("cargo:rerun-if-changed=tauri.conf.json");
+    for watched in [PLUGINS_DIR, "capabilities", "tauri.conf.json"] {
+        println!("cargo:rerun-if-changed={watched}");
+    }
     copy_bundles();
-    let manifest = tauri_build::AppManifest::new().commands(&COMMANDS);
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
-        .expect("tauri build metadata");
+    let commands = tauri_build::AppManifest::new().commands(&COMMANDS);
+    let attributes = tauri_build::Attributes::new().app_manifest(commands);
+    tauri_build::try_build(attributes).expect("tauri build metadata");
 }

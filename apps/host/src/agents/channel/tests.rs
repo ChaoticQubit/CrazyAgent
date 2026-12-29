@@ -679,3 +679,12 @@ fn a_sandboxed_agent_cannot_reach_a_full_access_agents_channel() {
         "the first still listens"
     );
 }
+
+#[test]
+fn every_run_gets_a_token_of_32_bytes_in_lower_hex() {
+    let one = minted().expect("a token");
+    let two = minted().expect("another");
+    assert_eq!(one.len(), 64);
+    assert!(one.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    assert_ne!(one, two);
+}

@@ -76,35 +76,46 @@ fn list(folder: &OwnedFd, path: &mut Vec<CString>, examined: &mut usize, found: 
     let Ok(entries) = Dir::read_from(folder) else {
         return;
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name == c"." || name == c".." {
-            continue;
-        }
+    let others = entries
+        .flatten()
+        .filter(|entry| ![c".", c".."].contains(&entry.file_name()));
+    for entry in others {
         if *examined >= ENTRIES_MAX {
             return;
         }
         *examined += 1;
-        let Ok(stat) = rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
-            continue;
-        };
-        path.push(name.to_owned());
-        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-            if path.len() < DEPTH_MAX
-                && let Ok(below) = rustix::fs::openat(folder, name, FOLDER, Mode::empty())
-            {
-                list(&below, path, examined, found);
-            }
-        } else if plain(&stat) && name.to_bytes().ends_with(b".jsonl") {
-            found.push(Found {
-                changed: (stat.st_mtime, stat.st_mtime_nsec as _),
-                path: path.clone(),
-                identity: identity(&stat),
-                size: u64::try_from(stat.st_size).unwrap_or(0),
-            });
-        }
-        path.pop();
+        look_at(folder, entry.file_name(), path, examined, found);
     }
+}
+
+/// Keeps one entry if it is a transcript and lists it if it is a folder within the depth.
+fn look_at(
+    folder: &OwnedFd,
+    name: &CStr,
+    path: &mut Vec<CString>,
+    examined: &mut usize,
+    found: &mut Vec<Found>,
+) {
+    let Ok(stat) = rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        return;
+    };
+    path.push(name.to_owned());
+    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+        let below = (path.len() < DEPTH_MAX)
+            .then(|| rustix::fs::openat(folder, name, FOLDER, Mode::empty()).ok())
+            .flatten();
+        if let Some(below) = below {
+            list(&below, path, examined, found);
+        }
+    } else if plain(&stat) && name.to_bytes().ends_with(b".jsonl") {
+        found.push(Found {
+            identity: identity(&stat),
+            size: u64::try_from(stat.st_size).unwrap_or(0),
+            changed: (stat.st_mtime, stat.st_mtime_nsec as _),
+            path: path.clone(),
+        });
+    }
+    path.pop();
 }
 
 impl Cursor {

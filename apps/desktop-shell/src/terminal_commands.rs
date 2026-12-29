@@ -194,10 +194,10 @@ const MESSAGE_BYTES_MAX: usize = 64 * 1024;
 ///
 /// `terminal_message_invalid` for no words or too many bytes.
 fn message(text: String) -> Result<Command, &'static str> {
-    if text.trim().is_empty() || text.len() > MESSAGE_BYTES_MAX {
-        return Err("terminal_message_invalid");
-    }
-    Ok(Command::Send(text))
+    let sendable = text.len() <= MESSAGE_BYTES_MAX && !text.trim().is_empty();
+    sendable
+        .then_some(Command::Send(text))
+        .ok_or("terminal_message_invalid")
 }
 
 /// Types the message the owner sent from the box into the view's program, then Enter.
@@ -257,6 +257,9 @@ mod tests {
     #[test]
     fn a_message_has_words_and_a_bounded_length() {
         assert!(matches!(message("go".into()), Ok(Command::Send(_))));
+        let longest = "a".repeat(MESSAGE_BYTES_MAX);
+        let kept = message(format!(" {}", &longest[1..]));
+        assert!(matches!(kept, Ok(Command::Send(text)) if text.starts_with(' ')));
         for wrong in [
             String::new(),
             " \n".into(),

@@ -547,11 +547,12 @@ fn refusal(code: &'static str) -> Refusal {
 /// finder maps to its script), and a name that already has an extension alone. Inputs: the
 /// name and whether this is Windows. Output: the names.
 fn program_names(name: &str, windows: bool) -> Vec<String> {
-    if !windows || Path::new(name).extension().is_some() {
-        vec![name.to_owned()]
-    } else {
-        vec![format!("{name}.exe"), format!("{name}.cmd")]
-    }
+    let bare = windows && Path::new(name).extension().is_none();
+    let endings: &[&str] = if bare { &[".exe", ".cmd"] } else { &[""] };
+    endings
+        .iter()
+        .map(|ending| format!("{name}{ending}"))
+        .collect()
 }
 
 /// Finds a program by each of its file names in turn ([`program_names`]): the first the

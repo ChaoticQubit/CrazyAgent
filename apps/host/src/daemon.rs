@@ -380,14 +380,20 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
 /// other end of a piped stdin closes it by exiting, however it exits. Output: the report, or
 /// the error starting the thread.
 fn stdin_end() -> std::io::Result<oneshot::Receiver<()>> {
-    let (ended, report) = oneshot::channel();
-    std::thread::Builder::new()
-        .name("host-stdin".to_owned())
-        .spawn(move || {
-            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-            let _ = ended.send(());
-        })?;
-    Ok(report)
+    drained_end(std::io::stdin())
+}
+
+/// Reads `input` to its end, or to its first failure, on a thread of its own and then reports.
+fn drained_end(
+    mut input: impl std::io::Read + Send + 'static,
+) -> std::io::Result<oneshot::Receiver<()>> {
+    let (tell, told) = oneshot::channel();
+    let watcher = std::thread::Builder::new().name("host-stdin".to_owned());
+    watcher.spawn(move || {
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
+        let _ = tell.send(());
+    })?;
+    Ok(told)
 }
 
 /// Runs `work` until it ends or the report arrives. Inputs: the report, if one is watched, and
@@ -592,5 +598,21 @@ mod hex_tests {
     fn a_path_is_written_as_its_bytes() {
         let path = Path::new(std::ffi::OsStr::from_bytes(b"/a b\xff"));
         assert_eq!(hex_of(path), "2f612062ff");
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    use super::drained_end;
+    use std::io::Write as _;
+
+    #[test]
+    fn the_end_is_reported_only_once_the_input_is_drained() {
+        let (read, mut write) = std::io::pipe().expect("a pipe");
+        let mut told = drained_end(read).expect("watching");
+        write.write_all(&[7; 200_000]).expect("taken in");
+        assert!(told.try_recv().is_err());
+        drop(write);
+        told.blocking_recv().expect("reported");
     }
 }

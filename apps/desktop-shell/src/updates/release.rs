@@ -40,20 +40,22 @@ impl Source {
 /// Input: the source. Output: `update_<channel>_not_published` on a 404, else
 /// `update_check_failed`.
 async fn unpublished(source: &Source) -> &'static str {
-    let endpoint = source.endpoint.clone();
-    let probe = tauri::async_runtime::spawn_blocking(move || {
+    let (address, channel) = (source.endpoint.clone(), source.channel);
+    let fetch = move || {
+        let mut discarded = std::io::sink();
         feeds::download(
-            &endpoint,
-            &mut std::io::sink(),
+            &address,
+            &mut discarded,
             feeds::MANIFEST_BYTES_MAX,
             CHECK_TIMEOUT,
         )
-    });
-    match probe.await {
-        Ok(Err(error)) if error.code == "update_download_missing" => {
-            feeds::not_published(source.channel).code
-        }
-        _ => "update_check_failed",
+    };
+    let answered = tauri::async_runtime::spawn_blocking(fetch).await;
+    let missing = matches!(answered, Ok(Err(refused)) if refused.code == "update_download_missing");
+    if missing {
+        feeds::not_published(channel).code
+    } else {
+        "update_check_failed"
     }
 }
 

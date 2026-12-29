@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -144,11 +145,11 @@ impl crate::agents::Keys for SavedKeys {
 /// never share an item.
 fn namespace(state_root: &Path) -> String {
     let digest = Sha256::digest(state_root.as_os_str().as_encoded_bytes());
-    let hex: String = digest[..6]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("dev.crazyagent.e{hex}")
+    let mut name = String::from("dev.crazyagent.e");
+    for byte in &digest[..6] {
+        let _ = write!(name, "{byte:02x}");
+    }
+    name
 }
 
 struct OsStore {
@@ -168,13 +169,13 @@ impl OsStore {
 /// The macOS Keychain, in the default keychain of the owner's `HOME`.
 #[cfg(target_os = "macos")]
 fn platform(namespace: &str) -> Result<Arc<dyn Store>, StoreError> {
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .ok_or_else(|| StoreError::code("credential_store_unavailable"))?;
-    Ok(Arc::new(kernel_security::store::macos::Keychain::in_home(
-        namespace, &home,
-    )?))
+    let unavailable = || StoreError::code("credential_store_unavailable");
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").ok_or_else(unavailable)?);
+    if !home.is_absolute() {
+        return Err(unavailable());
+    }
+    let keychain = kernel_security::store::macos::Keychain::in_home(namespace, &home)?;
+    Ok(Arc::new(keychain))
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -212,3 +213,6 @@ impl Store for OsStore {
         self.open()?.git_credential_helper(reference, username)
     }
 }
+
+#[cfg(test)]
+mod tests;

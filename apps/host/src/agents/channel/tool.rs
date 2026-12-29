@@ -1,4 +1,5 @@
 use kernel_storage::questions::{Kind, NewQuestion, OPTIONS_MAX};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agents::desk::Outcome;
@@ -11,9 +12,6 @@ pub(crate) const ASK_TOOL: &str = "ask";
 
 /// The MCP protocol versions the server speaks.
 const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
-
-/// The keys an `ask` call may carry.
-const ASK_KEYS: [&str; 5] = ["question", "kind", "options", "recommended", "context"];
 
 /// The most bytes of a request id the server echoes.
 const ID_BYTES_MAX: usize = 128;
@@ -104,45 +102,42 @@ fn ask_listing() -> Value {
     })
 }
 
+/// The arguments an `ask` call may carry, each with the type it must have.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    question: String,
+    kind: Option<String>,
+    options: Option<Vec<String>>,
+    recommended: Option<String>,
+    context: Option<String>,
+}
+
 /// The question an `ask` call carries. Inputs: its arguments, the run's project and the key.
 /// Output: the question, or none for an unknown key or a value of the wrong type. The store
 /// checks the texts and their sizes.
 fn question(arguments: &Value, project: &str, key: String) -> Option<NewQuestion> {
-    let arguments = arguments.as_object()?;
-    if arguments
-        .keys()
-        .any(|key| !ASK_KEYS.contains(&key.as_str()))
-    {
+    if !arguments.is_object() {
         return None;
     }
-    let text = |name: &str| match arguments.get(name) {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::String(text)) => Some(Some(text.clone())),
-        Some(_) => None,
-    };
-    let options = match arguments.get("options") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(items)) if items.len() <= OPTIONS_MAX => items
-            .iter()
-            .map(|item| item.as_str().map(str::to_owned))
-            .collect::<Option<_>>()?,
-        Some(_) => return None,
-    };
-    let kind = match text("kind")?.as_deref() {
-        None if options.is_empty() => Kind::Text,
-        None | Some("single") => Kind::Single,
+    let asked = Asked::deserialize(arguments).ok()?;
+    let options = asked.options.unwrap_or_default();
+    let kind = match asked.kind.as_deref() {
+        Some("single") => Kind::Single,
         Some("multi") => Kind::Multi,
         Some("text") => Kind::Text,
         Some(_) => return None,
+        None if options.is_empty() => Kind::Text,
+        None => Kind::Single,
     };
-    Some(NewQuestion {
+    (options.len() <= OPTIONS_MAX).then(|| NewQuestion {
         project: project.to_owned(),
         key,
-        question: text("question")??,
+        question: asked.question,
         kind,
         options,
-        recommended: text("recommended")?,
-        context: text("context")?,
+        recommended: asked.recommended,
+        context: asked.context,
     })
 }
 
@@ -178,3 +173,6 @@ pub(super) fn settled(id: &Value, question: u64, outcome: Option<Outcome>) -> Va
         json!({ "content": [{ "type": "text", "text": data.to_string() }], "isError": false }),
     )
 }
+
+#[cfg(test)]
+mod tests;

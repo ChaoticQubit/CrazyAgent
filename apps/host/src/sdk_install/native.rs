@@ -128,75 +128,102 @@ fn assert_component(name: &str) {
     );
 }
 
-fn open_dir_at<P: Arg + Copy>(parent: impl AsFd, path: P) -> Result<OwnedFd, &'static str> {
-    let found = match rustix::fs::statat(parent.as_fd(), path, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(found) => found,
-        Err(Errno::NOENT | Errno::NOTDIR) => return Err(MISSING),
-        Err(_) => return Err(KIND),
-    };
-    match FileType::from_raw_mode(found.st_mode) {
-        FileType::Symlink => return Err(LINK),
-        FileType::Directory => {}
-        _ => return Err(KIND),
+/// What the walk expects at a name: a folder to step into or a file to read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    Folder,
+    File,
+}
+
+impl Wanted {
+    fn kind(self) -> FileType {
+        match self {
+            Wanted::Folder => FileType::Directory,
+            Wanted::File => FileType::RegularFile,
+        }
     }
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match rustix::fs::openat(parent.as_fd(), path, flags, Mode::empty()) {
-        Ok(fd) => Ok(fd),
-        Err(Errno::LOOP) => Err(LINK),
-        Err(Errno::NOENT) => Err(MISSING),
-        Err(_) => Err(KIND),
+
+    fn flags(self) -> OFlags {
+        let own = match self {
+            Wanted::Folder => OFlags::DIRECTORY,
+            Wanted::File => OFlags::NONBLOCK,
+        };
+        own | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+    }
+
+    /// The code for a name that could not be looked at.
+    fn unseen(self, errno: Errno) -> &'static str {
+        match errno {
+            Errno::NOENT => MISSING,
+            Errno::NOTDIR if self == Wanted::Folder => MISSING,
+            _ => KIND,
+        }
     }
 }
 
+/// Opens `path` under `parent` only when it is what is wanted and not a link, looking
+/// before opening so that a wrong kind is never opened.
+fn open_as<P: Arg + Copy>(
+    parent: impl AsFd,
+    path: P,
+    wanted: Wanted,
+) -> Result<OwnedFd, &'static str> {
+    let seen = rustix::fs::statat(parent.as_fd(), path, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|errno| wanted.unseen(errno))?;
+    let kind = FileType::from_raw_mode(seen.st_mode);
+    if kind != wanted.kind() {
+        return Err(if kind == FileType::Symlink {
+            LINK
+        } else {
+            KIND
+        });
+    }
+    rustix::fs::openat(parent.as_fd(), path, wanted.flags(), Mode::empty()).map_err(|errno| {
+        match errno {
+            Errno::LOOP => LINK,
+            Errno::NOENT => MISSING,
+            _ => KIND,
+        }
+    })
+}
+
 pub(crate) fn open_root(path: &Path) -> Result<OwnedFd, &'static str> {
-    open_dir_at(rustix::fs::CWD, path)
+    open_as(rustix::fs::CWD, path, Wanted::Folder)
 }
 
 pub(crate) fn open_dir(parent: impl AsFd, name: &str) -> Result<OwnedFd, &'static str> {
     assert_component(name);
-    open_dir_at(parent, name)
+    open_as(parent, name, Wanted::Folder)
 }
 
+/// A regular file's handle and its length. The kind is read again from the handle, since
+/// the name can change between the look and the open.
 fn open_file(parent: impl AsFd, name: &str) -> Result<(File, u64), &'static str> {
     assert_component(name);
-    let found = match rustix::fs::statat(parent.as_fd(), name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(found) => found,
-        Err(Errno::NOENT) => return Err(MISSING),
-        Err(_) => return Err(KIND),
-    };
-    match FileType::from_raw_mode(found.st_mode) {
-        FileType::Symlink => return Err(LINK),
-        FileType::RegularFile => {}
-        _ => return Err(KIND),
+    let file = File::from(open_as(parent, name, Wanted::File)?);
+    match file.metadata() {
+        Ok(held) if held.is_file() => Ok((file, held.len())),
+        _ => Err(KIND),
     }
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let fd = match rustix::fs::openat(parent.as_fd(), name, flags, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(Errno::LOOP) => return Err(LINK),
-        Err(Errno::NOENT) => return Err(MISSING),
-        Err(_) => return Err(KIND),
-    };
-    let opened = rustix::fs::fstat(&fd).map_err(|_| KIND)?;
-    if FileType::from_raw_mode(opened.st_mode) != FileType::RegularFile {
-        return Err(KIND);
-    }
-    let size = u64::try_from(opened.st_size).map_err(|_| SIZE)?;
-    Ok((File::from(fd), size))
 }
 
 fn read_manifest<T: for<'de> Deserialize<'de>>(folder: impl AsFd) -> Result<T, &'static str> {
-    let (file, size) = open_file(folder, "package.json")?;
-    if size > MANIFEST_BYTES_MAX {
-        return Err(SIZE);
-    }
-    let mut bytes = Vec::new();
-    file.take(MANIFEST_BYTES_MAX + 1)
-        .read_to_end(&mut bytes)
+    let fits = |length: u64| {
+        if length <= MANIFEST_BYTES_MAX {
+            Ok(())
+        } else {
+            Err(SIZE)
+        }
+    };
+    let (manifest, listed) = open_file(folder, "package.json")?;
+    fits(listed)?;
+    let mut body = Vec::new();
+    let read = manifest
+        .take(MANIFEST_BYTES_MAX + 1)
+        .read_to_end(&mut body)
         .map_err(|_| MANIFEST)?;
-    if bytes.len() as u64 > MANIFEST_BYTES_MAX {
-        return Err(SIZE);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| MANIFEST)
+    fits(read as u64)?;
+    serde_json::from_slice(&body).map_err(|_| MANIFEST)
 }
 
 fn check_manifests(wrapper: &Wrapper, platform: &Platform, key: &str) -> Result<(), &'static str> {
@@ -229,14 +256,14 @@ fn staging_name() -> String {
     name
 }
 
+/// False only when the system says no process has this number; a number it cannot ask
+/// about counts as running.
 fn is_alive(pid: u32) -> bool {
-    let Some(pid) = i32::try_from(pid)
+    let asked = i32::try_from(pid)
         .ok()
         .and_then(rustix::process::Pid::from_raw)
-    else {
-        return true;
-    };
-    !matches!(rustix::process::test_kill_process(pid), Err(Errno::SRCH))
+        .map(rustix::process::test_kill_process);
+    !matches!(asked, Some(Err(Errno::SRCH)))
 }
 
 fn sweep_staging(bin: &OwnedFd) -> Result<(), &'static str> {
@@ -247,10 +274,7 @@ fn sweep_staging(bin: &OwnedFd) -> Result<(), &'static str> {
             continue;
         };
         if name == STAGING {
-            match rustix::fs::unlinkat(bin, name, AtFlags::empty()) {
-                Ok(()) | Err(Errno::NOENT) => {}
-                Err(_) => return Err(PLACE),
-            }
+            remove_if_there(bin, name)?;
             continue;
         }
         let Some(rest) = name
@@ -272,38 +296,64 @@ fn sweep_staging(bin: &OwnedFd) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn write_binary(bin: &OwnedFd, source: File) -> Result<(), &'static str> {
-    sweep_staging(bin)?;
-    let staging = staging_name();
-    match rustix::fs::unlinkat(bin, staging.as_str(), AtFlags::empty()) {
-        Ok(()) | Err(Errno::NOENT) => {}
-        Err(_) => return Err(PLACE),
-    }
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let fd = rustix::fs::openat(bin, staging.as_str(), flags, Mode::from_raw_mode(0o600))
-        .map_err(|_| PLACE)?;
-    let written = copy_and_rename(bin, &staging, File::from(fd), source);
-    if written.is_err() {
-        let _ = rustix::fs::unlinkat(bin, staging.as_str(), AtFlags::empty());
-    }
-    written
+/// A half made copy under its own name, removed on drop unless it took its place.
+struct Staged<'a> {
+    bin: &'a OwnedFd,
+    name: String,
+    placed: bool,
 }
 
-fn copy_and_rename(
-    bin: &OwnedFd,
-    staging: &str,
-    mut dest: File,
-    source: File,
-) -> Result<(), &'static str> {
-    let copied =
-        std::io::copy(&mut source.take(NATIVE_BYTES_MAX + 1), &mut dest).map_err(|_| PLACE)?;
-    if copied > NATIVE_BYTES_MAX || copied <= PLACEHOLDER_BYTES_MAX {
-        return Err(SIZE);
+impl<'a> Staged<'a> {
+    /// Claims a fresh staging name in `bin`, readable by the owner alone.
+    fn create(bin: &'a OwnedFd) -> Result<(Self, File), &'static str> {
+        let name = staging_name();
+        remove_if_there(bin, &name)?;
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = rustix::fs::openat(bin, name.as_str(), flags, Mode::RUSR | Mode::WUSR)
+            .map_err(|_| PLACE)?;
+        let staged = Staged {
+            bin,
+            name,
+            placed: false,
+        };
+        Ok((staged, File::from(fd)))
     }
-    assert!(copied <= NATIVE_BYTES_MAX);
-    dest.sync_all().map_err(|_| PLACE)?;
-    rustix::fs::fchmod(&dest, Mode::from_raw_mode(0o755)).map_err(|_| PLACE)?;
-    rustix::fs::renameat(bin, staging, bin, DEST).map_err(|_| PLACE)
+
+    /// Fills the copy, makes it durable and runnable, and renames it over the placeholder.
+    fn fill_and_place(mut self, mut copy: File, source: File) -> Result<(), &'static str> {
+        let mut bounded = source.take(NATIVE_BYTES_MAX + 1);
+        let length = std::io::copy(&mut bounded, &mut copy).map_err(|_| PLACE)?;
+        if !(PLACEHOLDER_BYTES_MAX + 1..=NATIVE_BYTES_MAX).contains(&length) {
+            return Err(SIZE);
+        }
+        copy.sync_all().map_err(|_| PLACE)?;
+        rustix::fs::fchmod(&copy, Mode::from_raw_mode(0o755)).map_err(|_| PLACE)?;
+        rustix::fs::renameat(self.bin, self.name.as_str(), self.bin, DEST).map_err(|_| PLACE)?;
+        self.placed = true;
+        Ok(())
+    }
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        if !self.placed {
+            let _ = rustix::fs::unlinkat(self.bin, self.name.as_str(), AtFlags::empty());
+        }
+    }
+}
+
+fn remove_if_there(folder: &OwnedFd, name: &str) -> Result<(), &'static str> {
+    match rustix::fs::unlinkat(folder, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(_) => Err(PLACE),
+    }
+}
+
+fn write_binary(bin: &OwnedFd, source: File) -> Result<(), &'static str> {
+    sweep_staging(bin)?;
+    let (staged, copy) = Staged::create(bin)?;
+    staged.fill_and_place(copy, source)
 }
 
 /// Copies the Claude Code platform binary over the wrapper's `bin/claude.exe` placeholder in

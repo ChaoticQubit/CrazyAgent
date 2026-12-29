@@ -82,3 +82,19 @@ fn the_role_a_record_was_written_with_outlives_a_reopen_and_an_old_one_is_read_b
     assert_eq!(read("ag-2"), (true, true));
     assert_eq!(read("ag-3"), (true, true));
 }
+
+#[test]
+fn a_workflow_start_is_kept_as_an_empty_file_of_the_owners_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().expect("tempdir");
+    let records = Records::open(folder.path()).expect("opens");
+    assert!(!records.workflow("ag-1"));
+    records.note_workflow("ag-1").expect("noted");
+    assert!(records.workflow("ag-1"));
+    let file = folder.path().join("ag-1.workflow");
+    let mode = std::fs::metadata(&file).expect("made").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    std::fs::write(&file, b"old").expect("old bytes");
+    records.note_workflow("ag-1").expect("noted again");
+    assert_eq!(std::fs::read(&file).expect("read"), b"");
+}

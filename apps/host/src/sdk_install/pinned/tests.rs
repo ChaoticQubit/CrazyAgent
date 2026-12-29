@@ -712,3 +712,54 @@ mod windows {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn the_prefix_lock_file_is_private_and_keeps_its_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("lock");
+    drop(super::PrefixLock::take(&path).expect("a new lock file"));
+    let mode = std::fs::metadata(&path).expect("made").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    std::fs::write(&path, b"kept").expect("bytes");
+    drop(super::PrefixLock::take(&path).expect("again"));
+    assert_eq!(std::fs::read(&path).expect("read"), b"kept");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_prefix_lock_file_that_is_not_the_owners_own_is_refused() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let at = |name: &str| dir.path().join(name);
+    let made = |name: &str, mode: u32| {
+        std::fs::write(at(name), b"").expect("a file");
+        std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(mode)).expect("mode");
+        at(name)
+    };
+    let shared = made("shared", 0o640);
+    let others = made("others", 0o601);
+    let twice = made("twice", 0o600);
+    std::fs::hard_link(&twice, at("second")).expect("a second name");
+    let target = made("target", 0o600);
+    symlink(&target, at("linked")).expect("a link");
+    std::fs::create_dir(at("folder")).expect("a folder");
+    let pipe = std::process::Command::new("/usr/bin/mkfifo")
+        .args(["-m", "600"])
+        .arg(at("pipe"))
+        .status()
+        .expect("mkfifo");
+    assert!(pipe.success());
+    for path in [
+        shared,
+        others,
+        twice,
+        at("linked"),
+        at("folder"),
+        at("pipe"),
+    ] {
+        let got = super::PrefixLock::try_take(&path).map(|lock| lock.is_some());
+        assert_eq!(got, Err("install_lock_failed"), "{}", path.display());
+    }
+}

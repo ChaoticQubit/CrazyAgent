@@ -291,16 +291,16 @@ pub(super) fn no_follow() -> i32 {
 /// Writes the copy as a new file only its owner reads, taking the place of any entry of
 /// that name without following it.
 fn place(file: &Path, bytes: &[u8]) -> Result<(), &'static str> {
-    match fs::remove_file(file) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(UNWRITTEN),
-        _ => {}
-    }
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(file)
-        .and_then(|mut file| file.write_all(bytes))
+    fs::remove_file(file)
+        .or_else(|refused| match refused.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(refused),
+        })
+        .and_then(|()| {
+            let mut fresh = OpenOptions::new();
+            fresh.write(true).create_new(true).mode(0o600).open(file)
+        })
+        .and_then(|mut made| made.write_all(bytes))
         .map_err(|_| UNWRITTEN)
 }
 
@@ -411,7 +411,7 @@ fn wiped(value: Value) {
 mod macos {
     use std::io::Read;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
     use kernel_security::keychain::{forget_record, fresh_profile_keychain, open_profile_keychain};
@@ -422,23 +422,14 @@ mod macos {
     const SECURITY: &str = "/usr/bin/security";
     const SECURITY_TIME: Duration = Duration::from_secs(10);
 
-    /// The item name Claude Code files the sign-in of a home under.
+    /// The item name Claude Code files the sign-in of a home under: a fixed prefix and the
+    /// first four bytes of the path's SHA-256. A path that is not ASCII has none.
     fn service(home: &Path) -> Result<String, &'static str> {
-        let text = home
-            .to_str()
-            .filter(|text| text.is_ascii())
-            .ok_or(UNREADABLE)?;
-        let digest = ring_digest(text.as_bytes());
-        Ok(format!("Claude Code-credentials-{digest}"))
-    }
-
-    fn ring_digest(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
-        Sha256::digest(bytes)
-            .iter()
-            .take(4)
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        let path = home.to_str().filter(|path| path.is_ascii());
+        let digest = Sha256::digest(path.ok_or(UNREADABLE)?);
+        let lead = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+        Ok(format!("Claude Code-credentials-{lead:08x}"))
     }
 
     /// The keychain an agent's home was given, and the item name of its copy.
@@ -450,12 +441,14 @@ mod macos {
 
     impl AgentKeychain {
         pub(super) fn new(agents: &Path, home: &Path) -> Result<Self, &'static str> {
-            let service = service(home)?;
-            let keychain = fresh_profile_keychain(agents, home, &[]).map_err(|_| UNWRITTEN)?;
-            Ok(Self {
-                home: home.to_path_buf(),
-                keychain,
-                service,
+            service(home).and_then(|service| {
+                fresh_profile_keychain(agents, home, &[])
+                    .map(|keychain| Self {
+                        home: home.to_owned(),
+                        keychain,
+                        service,
+                    })
+                    .map_err(|_| UNWRITTEN)
             })
         }
 
@@ -470,47 +463,54 @@ mod macos {
     /// Reads the account's Claude Code record from its sign-in home's own keychain.
     pub(super) fn keychain_record(home: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
         let keychain = open_profile_keychain(home).map_err(|_| MISSING)?;
-        let service = service(home)?;
-        let mut child = kernel_processes::spawn_gate::spawn(
-            Command::new(SECURITY)
-                .args(["find-generic-password", "-s", &service, "-w"])
-                .arg(&keychain)
-                .env_clear()
-                .env("HOME", home)
-                .env("PATH", "/usr/bin:/bin")
-                .current_dir(home)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null()),
-        )
-        .map_err(|_| UNREADABLE)?;
-        let deadline = Instant::now() + SECURITY_TIME;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(UNREADABLE);
-                }
-            }
-        };
-        let mut bytes = Zeroizing::new(Vec::with_capacity(RECORD_BYTES_MAX + 1));
-        if let Some(stdout) = child.stdout.take() {
-            stdout
-                .take(RECORD_BYTES_MAX as u64 + 1)
-                .read_to_end(&mut bytes)
+        let mut lookup = Command::new(SECURITY);
+        lookup
+            .args(["find-generic-password", "-s", &service(home)?, "-w"])
+            .arg(&keychain)
+            .current_dir(home)
+            .env_clear()
+            .envs([("PATH", "/usr/bin:/bin")])
+            .env("HOME", home)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped());
+        let mut asking =
+            kernel_processes::spawn_gate::spawn(&mut lookup).map_err(|_| UNREADABLE)?;
+        let status = exit_within(&mut asking, SECURITY_TIME).ok_or(UNREADABLE)?;
+        let limit = RECORD_BYTES_MAX + 1;
+        let mut record = Zeroizing::new(Vec::with_capacity(limit));
+        if let Some(printed) = asking.stdout.take() {
+            printed
+                .take(limit as u64)
+                .read_to_end(&mut record)
                 .map_err(|_| UNREADABLE)?;
         }
-        if !status.success() || bytes.len() > RECORD_BYTES_MAX {
+        if !status.success() || record.len() > RECORD_BYTES_MAX {
             return Err(MISSING);
         }
-        while bytes.last() == Some(&b'\n') {
-            bytes.pop();
+        let kept = record.iter().rposition(|byte| *byte != b'\n');
+        record.truncate(kept.map_or(0, |last| last + 1));
+        Ok(record)
+    }
+
+    /// The child's exit status, or none after killing and reaping one that outlasts `limit`
+    /// or cannot be asked.
+    fn exit_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+        let started = Instant::now();
+        while let Ok(state) = child.try_wait() {
+            match state {
+                Some(status) => return Some(status),
+                None if started.elapsed() < limit => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                None => break,
+            }
         }
-        Ok(bytes)
+        let _ = child.kill();
+        let _ = child.wait();
+        None
     }
 }
+
+#[cfg(test)]
+mod tests;

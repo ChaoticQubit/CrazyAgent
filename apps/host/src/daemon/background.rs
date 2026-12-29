@@ -16,13 +16,16 @@ pub(super) const LOG_NAME: &str = "host.log";
 #[cfg(unix)]
 pub(super) fn detach(state_root: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let log = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
+    let unfollowed = rustix::fs::OFlags::NOFOLLOW.bits().cast_signed();
+    let mut appending = std::fs::File::options();
+    appending
+        .custom_flags(unfollowed)
         .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
-        .open(state_root.join(LOG_NAME))?;
-    Ok(rustix::stdio::dup2_stderr(log)?)
+        .create(true)
+        .append(true);
+    let log = appending.open(state_root.join(LOG_NAME))?;
+    rustix::stdio::dup2_stderr(log)?;
+    Ok(())
 }
 
 /// No host runs in the background here, since stderr cannot be moved without unsafe code.
@@ -34,3 +37,6 @@ pub(super) fn detach(state_root: &Path) -> std::io::Result<()> {
 pub(super) fn detach(_: &Path) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
+
+#[cfg(all(test, unix))]
+mod tests;

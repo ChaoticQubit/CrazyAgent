@@ -1,3 +1,5 @@
+use super::{ENTRIES_MAX, FOLDER, list};
+use rustix::fs::Mode;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::symlink;
@@ -88,4 +90,64 @@ fn an_overlong_line_is_passed_over_and_a_small_budget_reaches_the_end() {
     }
     assert!(lines.ends_with(b"after\n"));
     assert!(lines.len() < WINDOW_BYTES, "{}", lines.len());
+}
+
+fn listed(home: &Path) -> (Vec<String>, usize) {
+    let folder = rustix::fs::openat(rustix::fs::CWD, home, FOLDER, Mode::empty()).expect("opened");
+    let (mut path, mut examined, mut found) = (Vec::new(), 0, Vec::new());
+    list(&folder, &mut path, &mut examined, &mut found);
+    assert!(path.is_empty());
+    let mut names: Vec<String> = found
+        .iter()
+        .map(|one| {
+            let parts: Vec<_> = one.path.iter().map(|part| part.to_string_lossy()).collect();
+            assert_eq!(
+                one.size,
+                fs::metadata(home.join(parts.join("/")))
+                    .expect("found")
+                    .len()
+            );
+            parts.join("/")
+        })
+        .collect();
+    names.sort();
+    (names, examined)
+}
+
+#[test]
+fn transcripts_are_listed_to_a_depth_and_nothing_else_is() {
+    let home = tempfile::tempdir().expect("a folder");
+    let at = |name: &str| home.path().join(name);
+    fs::create_dir_all(at("1/2/3/4/5/6")).expect("folders");
+    for name in [
+        "a.jsonl",
+        "a.json",
+        ".jsonl",
+        "1/2/3/4/5/b.jsonl",
+        "1/2/3/4/5/6/c.jsonl",
+    ] {
+        fs::write(at(name), name).expect("a file");
+    }
+    fs::create_dir(at("d.jsonl")).expect("a folder");
+    fs::write(at("d.jsonl/e.jsonl"), b"e").expect("below it");
+    std::os::unix::fs::symlink(at("a.jsonl"), at("linked.jsonl")).expect("a link");
+    std::os::unix::fs::symlink(at("1"), at("loop")).expect("a linked folder");
+    fs::write(at("twice.jsonl"), b"t").expect("a file");
+    fs::hard_link(at("twice.jsonl"), at("again")).expect("a second name");
+    let (names, examined) = listed(home.path());
+    assert_eq!(
+        names,
+        [".jsonl", "1/2/3/4/5/b.jsonl", "a.jsonl", "d.jsonl/e.jsonl"]
+    );
+    assert_eq!(examined, 16);
+}
+
+#[test]
+fn one_look_examines_a_bounded_number_of_entries() {
+    let home = tempfile::tempdir().expect("a folder");
+    for n in 0..ENTRIES_MAX + 5 {
+        fs::write(home.path().join(format!("{n}.jsonl")), b"").expect("a file");
+    }
+    let (names, examined) = listed(home.path());
+    assert_eq!((names.len(), examined), (ENTRIES_MAX, ENTRIES_MAX));
 }

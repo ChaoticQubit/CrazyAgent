@@ -332,11 +332,8 @@ struct Shelf {
 
 impl Shelf {
     fn of(state_root: &Path, id: &str) -> Self {
-        assert!(
-            id.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-            "a record id is a host-made name"
-        );
+        let host_made = |byte: u8| byte == b'-' || byte.is_ascii_alphanumeric();
+        assert!(id.bytes().all(host_made), "a record id is a host-made name");
         let base = state_root.join(KEPT_FOLDER);
         Self {
             kept: base.join(id),
@@ -448,3 +445,6 @@ impl AgentCaps {
         held.records.note_conversation(id, note);
     }
 }
+
+#[cfg(test)]
+mod tests;

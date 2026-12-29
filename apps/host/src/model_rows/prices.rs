@@ -42,27 +42,29 @@ fn table() -> &'static BTreeMap<String, Rates> {
 /// The rates of a model: its own name without a date, else the longest listed name it
 /// extends with something other than a later version.
 fn rates(model: &str) -> Option<&'static Rates> {
-    let name = model.split(['@', '[']).next().unwrap_or(model);
-    let name = match name.rsplit_once('-') {
-        Some((head, date)) if date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit()) => {
-            head
-        }
-        _ => name,
-    };
-    if let Some(found) = table().get(name) {
-        return Some(found);
-    }
-    let (rest, found) = table()
-        .iter()
-        .filter_map(|(key, found)| {
-            let rest = name.strip_prefix(key.as_str())?.strip_prefix('-')?;
-            Some((rest, found))
-        })
-        .min_by_key(|(rest, _)| rest.len())?;
+    let plain = undated(model.split(['@', '[']).next().unwrap_or(model));
+    table().get(plain).or_else(|| variant_rates(plain))
+}
+
+/// The name without a closing `-` and eight digits.
+fn undated(name: &str) -> &str {
+    let date = |tail: &str| tail.len() == 8 && tail.bytes().all(|byte| byte.is_ascii_digit());
+    name.rsplit_once('-')
+        .filter(|(_, tail)| date(tail))
+        .map_or(name, |(head, _)| head)
+}
+
+/// The rates of the longest listed name this one extends after a `-`, unless what follows
+/// starts with a version of one or two digits.
+fn variant_rates(name: &str) -> Option<&'static Rates> {
+    let (rest, base) = name.rmatch_indices('-').find_map(|(at, _)| {
+        let base = table().get(&name[..at])?;
+        Some((&name[at + 1..], base))
+    })?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    let version = (1..=2).contains(&digits)
-        && matches!(rest.as_bytes().get(digits), None | Some(b'-' | b'.'));
-    (!version).then_some(found)
+    let closed = matches!(rest.as_bytes().get(digits), None | Some(b'-' | b'.'));
+    let later_version = closed && (1..=2).contains(&digits);
+    (!later_version).then_some(base)
 }
 
 /// The tokens of one call: fresh input, output, cache reads and cache writes.
@@ -101,3 +103,6 @@ pub(super) fn one_hour_nanos(model: &str, prompt: u64, one_hour: u64) -> u64 {
     let written = cost_nanos(model, prompt, [0, 0, 0, one_hour]);
     written / 5 * 3
 }
+
+#[cfg(test)]
+mod tests;

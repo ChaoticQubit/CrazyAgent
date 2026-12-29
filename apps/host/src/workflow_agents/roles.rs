@@ -294,28 +294,34 @@ pub(crate) fn parse(role: &str, item: Option<&str>, reply: &str) -> Result<Reply
 /// holds is dropped, a block of another name is skipped and each tab is taken once.
 fn tabs(reply: &str) -> Vec<(OverviewTabId, String)> {
     let mut tabs: Vec<(OverviewTabId, String)> = Vec::new();
-    let mut open: Option<(Option<OverviewTabId>, String)> = None;
-    for line in reply.lines() {
-        let Some(name) = line.trim_end().strip_prefix(FENCE) else {
-            if let Some((Some(_), body)) = &mut open {
-                body.push_str(line);
-                body.push('\n');
-            }
+    for (name, body) in closed_blocks(reply) {
+        let Some(&(tab, _, _)) = TABS.iter().find(|(_, known, _)| *known == name) else {
             continue;
         };
-        if let Some((Some(tab), body)) = open.take() {
-            let text = clean(&body);
-            let taken = tabs.iter().any(|(held, _)| *held == tab);
-            if !taken && !text.is_empty() && text.len() < TEXT_BYTES_MAX {
-                tabs.push((tab, format!("{text}\n")));
-            }
-        }
-        if !name.is_empty() {
-            let tab = TABS.iter().find(|(_, known, _)| *known == name);
-            open = Some((tab.map(|(tab, _, _)| *tab), String::new()));
+        let text = clean(&body);
+        let fits = !text.is_empty() && text.len() < TEXT_BYTES_MAX;
+        if fits && tabs.iter().all(|(held, _)| *held != tab) {
+            tabs.push((tab, format!("{text}\n")));
         }
     }
     tabs
+}
+
+/// Each block of a reply that a later fence line closes: the name on its opening line and
+/// its lines. A fence line with a name closes one block and opens the next.
+fn closed_blocks(reply: &str) -> impl Iterator<Item = (&str, String)> {
+    let mut open: Option<(&str, String)> = None;
+    reply.lines().filter_map(move |line| {
+        if let Some(name) = line.trim_end().strip_prefix(FENCE) {
+            let next = (!name.is_empty()).then(|| (name, String::new()));
+            return std::mem::replace(&mut open, next);
+        }
+        if let Some((_, body)) = &mut open {
+            body.push_str(line);
+            body.push('\n');
+        }
+        None
+    })
 }
 
 /// The roadmap a planner's reply holds under its three headings, open questions last.

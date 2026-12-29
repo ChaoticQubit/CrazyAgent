@@ -178,12 +178,14 @@ fn place(program: &Path, link: &Path) -> Result<(), &'static str> {
 
 /// Removes every environment of a tool but the one in use; one that stays costs only disk.
 fn prune(home: &Path, keep: &Path) {
-    let Ok(entries) = fs::read_dir(home) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.path() != keep && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = fs::remove_dir_all(entry.path());
-        }
-    }
+    fs::read_dir(home)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|listed| listed.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|listed| listed.path())
+        .filter(|environment| environment != keep)
+        .for_each(|stale| {
+            let _ = fs::remove_dir_all(stale);
+        });
 }

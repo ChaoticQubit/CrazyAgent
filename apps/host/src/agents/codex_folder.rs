@@ -47,14 +47,14 @@ pub(super) fn terminal_trust(
 /// `start` and each parent up to and including the first one holding a `.git` file or
 /// folder, or up to the root. Input: an absolute folder. Output: the folders, nearest first.
 fn walk(start: &Path) -> Vec<&Path> {
-    let mut folders = Vec::new();
-    for folder in start.ancestors() {
-        folders.push(folder);
-        if fs::symlink_metadata(folder.join(".git")).is_ok_and(|found| !found.is_symlink()) {
-            break;
-        }
-    }
-    folders
+    let marked = |folder: &&Path| {
+        fs::symlink_metadata(folder.join(".git")).is_ok_and(|entry| !entry.is_symlink())
+    };
+    let below = start
+        .ancestors()
+        .take_while(|folder| !marked(folder))
+        .count();
+    start.ancestors().take(below + 1).collect()
 }
 
 /// Whether a folder has an entry named [`SETTINGS`], or it cannot be told: looked up by the

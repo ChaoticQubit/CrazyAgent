@@ -895,3 +895,39 @@ fn a_clock_set_back_a_little_keeps_the_slowest_wait() {
     assert!(!ahead(until, now - 2 * SLOWEST.as_millis() as u64));
     assert!(!ahead(now, now));
 }
+
+#[test]
+fn a_claude_window_is_read_only_from_its_own_shape() {
+    let read = |value: Value| {
+        claude_window(&value).map(|window| window.map(|one| (one.used_percent, one.resets_at_ms)))
+    };
+    assert_eq!(read(json!(null)), Ok(None));
+    assert_eq!(read(json!({"utilization": 9})), Ok(Some((9.0, None))));
+    assert_eq!(
+        read(json!({"utilization": 9, "resets_at": null})),
+        Ok(Some((9.0, None)))
+    );
+    assert_eq!(
+        read(json!({"utilization": 9, "resets_at": "1970-01-01T00:00:01Z"})),
+        Ok(Some((9.0, Some(1000))))
+    );
+    assert_eq!(
+        read(json!({"utilization": 9, "resets_at": 2})),
+        Ok(Some((9.0, Some(2000))))
+    );
+    for bad in [
+        json!(5),
+        json!({}),
+        json!({"resets_at": null}),
+        json!({"utilization": "9"}),
+        json!({"utilization": 9, "resets_at": 0}),
+        json!({"utilization": 9, "resets_at": -1}),
+        json!({"utilization": 9, "resets_at": 1.5}),
+        json!({"utilization": 9, "resets_at": u64::MAX}),
+        json!({"utilization": 9, "resets_at": true}),
+        json!({"utilization": 9, "resets_at": "soon"}),
+        json!({"utilization": 9, "resets_at": "1970-01-01T00:00:00Z"}),
+    ] {
+        assert_eq!(read(bad.clone()), Err(()), "{bad}");
+    }
+}

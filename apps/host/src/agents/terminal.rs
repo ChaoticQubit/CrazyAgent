@@ -285,17 +285,15 @@ const STARTUP: [&str; 20] = [
 /// both canonical. Output: unit, or a code when one stays; a home that is not strictly
 /// inside the state root is left as it is.
 pub(crate) fn remove_shell_startup(home: &Path, state_root: &Path) -> Result<(), &'static str> {
-    if home == state_root || !home.starts_with(state_root) {
-        return Ok(());
+    let strictly_inside = home != state_root && home.starts_with(state_root);
+    let stays = |name: &&str| {
+        std::fs::remove_file(home.join(name))
+            .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+    };
+    match strictly_inside.then(|| STARTUP.iter().find(|name| stays(name))) {
+        Some(Some(_)) => Err("terminal_home_unwritable"),
+        _ => Ok(()),
     }
-    for name in STARTUP {
-        match std::fs::remove_file(home.join(name)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err("terminal_home_unwritable"),
-        }
-    }
-    Ok(())
 }
 
 /// The reply to one terminal request: `{"terminal":..}` for an opening, `{"output":..}` with

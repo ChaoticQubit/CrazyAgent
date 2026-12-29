@@ -227,3 +227,39 @@ fn cleanup_preserves_hardlinked_capability() {
     assert!(directory.path().join(KEYS[0]).exists());
     assert!(directory.path().join("extra").exists());
 }
+
+#[test]
+fn a_packet_with_another_mark_or_slot_is_refused() {
+    let (_temp, root) = key_root();
+    let keys = made(&root);
+    for slot in 0..2 {
+        let good = packet(&root, slot);
+        assert!(keys.authenticate(&good, unchanged).is_ok(), "slot {slot}");
+        for (at, value) in [(0, b'c'), (1, b'a'), (2, b'o'), (3, b'2'), (4, 2), (4, 255)] {
+            let mut bad = owner_packet_copy(&good);
+            bad[at] = value;
+            assert_eq!(
+                refusal(keys.authenticate(&bad, unchanged)),
+                "owner_authentication_failed",
+                "byte {at} {value}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_removes_both_capabilities_even_after_one_fails() {
+    let (_temp, root) = key_root();
+    let keys = made(&root);
+    keys.cleanup().expect("both removed");
+    for name in KEYS {
+        assert!(!root.path().join(name).exists(), "{name}");
+    }
+    let (_temp, root) = key_root();
+    let keys = made(&root);
+    std::fs::hard_link(root.path().join(KEYS[0]), root.path().join("second")).unwrap();
+    assert!(keys.cleanup().is_err());
+    assert!(root.path().join(KEYS[0]).exists());
+    assert!(!root.path().join(KEYS[1]).exists());
+}

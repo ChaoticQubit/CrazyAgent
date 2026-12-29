@@ -1332,3 +1332,13 @@ fn a_step_that_ends_by_itself_ends_a_process_it_detached() {
     case.write(A, run, b"go\n").expect("the write lands");
     detached.assert_ends();
 }
+
+#[test]
+fn a_name_with_a_folder_or_a_leading_dot_is_still_given_its_extensions() {
+    use super::program_names;
+    assert_eq!(program_names("t.d/rg", true), ["t.d/rg.exe", "t.d/rg.cmd"]);
+    assert_eq!(program_names(".rg", true), [".rg.exe", ".rg.cmd"]);
+    assert_eq!(program_names("rg.", true), ["rg."]);
+    assert_eq!(program_names("", true), [".exe", ".cmd"]);
+    assert_eq!(program_names("", false), [""]);
+}

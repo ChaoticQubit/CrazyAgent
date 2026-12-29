@@ -380,3 +380,22 @@ fn an_open_sign_in_is_running_work_a_stop_needs_the_owners_word_for() {
         .sign_in(PLUGIN, "codex".into(), 3, true)
         .expect_err("closed");
 }
+
+#[test]
+fn the_browser_opener_is_given_the_address_and_nothing_else() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let page = dir.path().join("page");
+    let told = dir.path().join("told");
+    let script = format!(
+        "printf '%s|%s' \"$0\" \"$#\" > '{0}.new' && mv '{0}.new' '{0}'\n",
+        told.display()
+    );
+    std::fs::write(&page, script).expect("a page");
+    let address = page.to_str().expect("text").to_owned();
+    crate::agents::sign_in::opening("/bin/sh")(&address);
+    let wait = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let ran = crate::poll_support::poll_until(wait, || told.exists());
+    assert!(ran, "the opener ran");
+    let said = std::fs::read_to_string(&told).expect("told");
+    assert_eq!(said, format!("{address}|0"));
+}

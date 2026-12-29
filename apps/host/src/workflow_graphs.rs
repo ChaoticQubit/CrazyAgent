@@ -73,10 +73,8 @@ fn bundled(name: &str) -> Option<&'static (Vec<u8>, [u8; 32])> {
 /// Whether a graph name is 1 to the head's workflow bound of ASCII letters, digits, `-` and
 /// `_`, so no name can reach a path. Input: the name. Output: the answer.
 fn graph_name_ok(name: &str) -> bool {
-    (1..=HEAD_WORKFLOW_BYTES_MAX).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    let plain = |byte: u8| matches!(byte, b'-' | b'_') || byte.is_ascii_alphanumeric();
+    !name.is_empty() && name.len() <= HEAD_WORKFLOW_BYTES_MAX && name.bytes().all(plain)
 }
 
 /// The provider: it hands the workflow runtime a graph by name, never by path, with the

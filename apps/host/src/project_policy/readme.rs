@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::files::is_own_file;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -60,17 +62,16 @@ pub(super) fn read(project: &Path) -> Option<Readme> {
 #[cfg(unix)]
 fn found(project: &Path) -> Option<(&'static str, fs::File)> {
     use rustix::fs::{Mode, OFlags};
-    use std::os::unix::fs::MetadataExt;
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let root = rustix::fs::open(project, flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
-    NAMES.iter().find_map(|name| {
-        let file = fs::File::from(
-            rustix::fs::openat(&root, *name, flags | OFlags::NONBLOCK, Mode::empty()).ok()?,
-        );
-        let held = file.metadata().ok()?;
-        (held.is_file() && held.uid() == rustix::process::geteuid().as_raw())
-            .then_some((*name, file))
-    })
+    let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
+    let folder = rustix::fs::open(project, OFlags::DIRECTORY | flags, Mode::empty()).ok()?;
+    let readable = |name: &'static str| {
+        let opened = rustix::fs::openat(&folder, name, OFlags::NONBLOCK | flags, Mode::empty());
+        let file = fs::File::from(opened.ok()?);
+        is_own_file(&file)
+            .is_ok_and(|own| own)
+            .then_some((name, file))
+    };
+    NAMES.into_iter().find_map(readable)
 }
 
 /// The host has no judge of a file's owner on this system, so no README is read.
@@ -88,10 +89,11 @@ mod tests {
     use super::{README_BYTES_MAX, read};
 
     fn project() -> (tempfile::TempDir, PathBuf) {
-        let temp = tempfile::tempdir().unwrap();
-        let project = temp.path().canonicalize().unwrap().join("project");
-        fs::create_dir(&project).unwrap();
-        (temp, project)
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let made = fs::canonicalize(scratch.path()).map(|base| base.join("project"));
+        let made = made.expect("its canonical path");
+        fs::create_dir(&made).expect("the project");
+        (scratch, made)
     }
 
     fn shown(project: &std::path::Path) -> Option<(String, String, bool)> {
@@ -102,6 +104,22 @@ mod tests {
                 found.cut,
             )
         })
+    }
+
+    #[test]
+    fn a_folder_or_a_pipe_named_as_a_readme_is_passed_over() {
+        let (_temp, project) = project();
+        fs::create_dir(project.join("README.md")).unwrap();
+        let pipe = std::process::Command::new("/usr/bin/mkfifo")
+            .arg(project.join("README.markdown"))
+            .status()
+            .unwrap();
+        assert!(pipe.success());
+        fs::write(project.join("README.txt"), "third").unwrap();
+        assert_eq!(
+            shown(&project).map(|read| read.0),
+            Some("README.txt".to_owned())
+        );
     }
 
     #[test]
