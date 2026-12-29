@@ -15,13 +15,12 @@ pub(in crate::agents) struct KeyFiles(pub(super) Vec<PathBuf>);
 
 impl Drop for KeyFiles {
     fn drop(&mut self) {
-        for file in &self.0 {
-            match std::fs::remove_file(file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    eprintln!("agents_key_file_left kind={:?}", error.kind());
-                }
-                _ => {}
-            }
+        let failed = self
+            .0
+            .iter()
+            .filter_map(|file| std::fs::remove_file(file).err());
+        for error in failed.filter(|error| error.kind() != std::io::ErrorKind::NotFound) {
+            eprintln!("agents_key_file_left kind={:?}", error.kind());
         }
     }
 }

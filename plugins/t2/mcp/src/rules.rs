@@ -97,14 +97,14 @@ const KEYS_PER_SERVER: usize = 16;
 /// Checks one key's name, which is the variable a server is run with: 1 to 64 letters,
 /// digits, `_` or `-`, starting with a letter or `_`.
 fn key_name(name: &str) -> bool {
-    (1..=NAME_BYTES_MAX).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+    let word = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_';
+    let mut bytes = name.bytes();
+    match bytes.next() {
+        Some(first) if word(first) && name.len() <= NAME_BYTES_MAX => {
+            bytes.all(|byte| word(byte) || byte.is_ascii_digit() || byte == b'-')
+        }
+        _ => false,
+    }
 }
 
 /// Checks the keys a server is added with. Inputs: the names and whether the server is

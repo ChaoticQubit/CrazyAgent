@@ -27,11 +27,17 @@ pub(super) const PLUGIN: &str = "mcp";
 
 const CHANGED: (&str, &[u8]) = ("McpChanged", br#"{"changed":true}"#);
 
-/// The server an input names. Input: the call's input. Output: its `id`, else empty.
-fn named(input: &[u8]) -> String {
-    let input = serde_json::from_slice::<serde_json::Value>(input).ok();
-    let id = input.and_then(|input| input["id"].as_str().map(str::to_owned));
-    id.unwrap_or_default()
+/// The one member of a call's input that names its server.
+#[derive(serde::Deserialize, Default)]
+struct Target {
+    id: String,
+}
+
+/// The server a call is about. Input: the call's input. Output: its `id`, else empty.
+pub(super) fn server_of(input: &[u8]) -> String {
+    serde_json::from_slice::<Target>(input)
+        .unwrap_or_default()
+        .id
 }
 
 /// Runs one write of the host's own as the MCP plugin. Inputs: a writing connection, the
@@ -117,7 +123,7 @@ impl Dispatch {
             Ok(secret) => store.0.release(caller, secret.kernel_id()),
             Err(refusal) => return reply(Err(refusal), true),
         }
-        let id = named(input);
+        let id = server_of(input);
         let kept = self.as_mcp(|host, emits| {
             crazyagent_plugin_mcp::key_stored(host, &id, &name)?;
             told(emits);
@@ -146,7 +152,7 @@ impl Dispatch {
         confirmed: Option<Confirmed>,
         turn: &Turn,
     ) -> Vec<u8> {
-        let id = named(input);
+        let id = server_of(input);
         let before = self.kept_keys(&id);
         let (answer, committed) = self.write(plugin, capability, input, confirmed, turn);
         if !committed {

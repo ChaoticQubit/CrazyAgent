@@ -17,12 +17,16 @@ use super::{SEQ, bundle, reach};
 use crate::layout::{Checkout, HostLayout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{run_key, torn_down};
+use crate::sdk_folders::make_folder;
 
 /// How long one check may take from the server's start.
 pub(crate) const CHECK_TIME: Duration = Duration::from_secs(10);
 const LINE_BYTES_MAX: usize = 1024 * 1024;
 const OUTPUT_BYTES_MAX: u64 = 4 * 1024 * 1024;
 const PAGES_MAX: u64 = 8;
+/// The request ids: the handshake's, then one for each page.
+const GREETING: u64 = 1;
+const FIRST_PAGE: u64 = 2;
 const TOOLS_MAX: usize = 100;
 const TOOL_BYTES_MAX: usize = 128;
 /// The places in one line a reply is looked for, since a server's other output shares it.
@@ -103,17 +107,10 @@ impl Folder {
             work.join(".git"),
         ]);
         for part in parts {
-            private_folder(&part).map_err(|_| UNCONFINED)?;
+            make_folder(&part).map_err(|_| UNCONFINED)?;
         }
         Ok((made, seq))
     }
-}
-
-fn private_folder(folder: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder)
 }
 
 /// Checks one server. Inputs: the host's layout, the server and the time it has. Output: the
@@ -204,6 +201,12 @@ pub(crate) fn check(
     Ok(tools)
 }
 
+/// One entry of a tool list, of which only the name is read.
+#[derive(serde::Deserialize)]
+struct Listed {
+    name: String,
+}
+
 /// The exchange with one started server, under the check's deadline and output bound.
 struct Talk<'r> {
     runs: &'r Runs,
@@ -215,43 +218,55 @@ struct Talk<'r> {
 }
 
 impl Talk<'_> {
+    /// Every tool the server lists, a page at a time.
     fn tools(&mut self) -> Result<Vec<String>, &'static str> {
-        self.say(
-            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "crazyagent", "version": env!("CARGO_PKG_VERSION")},
-            }}),
-        )?;
-        self.answer(1)?;
-        self.say(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
-        let mut tools = Vec::new();
-        let mut cursor: Option<String> = None;
-        for id in 2..2 + PAGES_MAX {
-            let params = match &cursor {
-                Some(cursor) => json!({ "cursor": cursor }),
-                None => json!({}),
-            };
-            self.say(
-                &json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params}),
-            )?;
-            let result = self.answer(id)?;
-            let listed = result.get("tools").and_then(Value::as_array);
-            for tool in listed.ok_or(UNREADABLE)? {
-                let name = tool.get("name").and_then(Value::as_str);
-                let name = name.filter(|name| named(name)).ok_or(UNREADABLE)?;
-                if tools.len() == TOOLS_MAX {
-                    return Err(UNREADABLE);
-                }
-                tools.push(name.to_owned());
+        self.greet()?;
+        let mut found = Vec::new();
+        let mut after = None;
+        for page in 0..PAGES_MAX {
+            let (names, next) = self.page(FIRST_PAGE + page, after)?;
+            if found.len() + names.len() > TOOLS_MAX {
+                return Err(UNREADABLE);
             }
-            let next = result.get("nextCursor").and_then(Value::as_str);
-            cursor = next.map(str::to_owned);
-            if cursor.is_none() {
+            found.extend(names);
+            if next.is_none() {
                 break;
             }
+            after = next;
         }
-        Ok(tools)
+        Ok(found)
+    }
+
+    /// The handshake the protocol asks for before any other request.
+    fn greet(&mut self) -> Result<(), &'static str> {
+        let client = json!({"name": "crazyagent", "version": env!("CARGO_PKG_VERSION")});
+        let params =
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client});
+        self.request(GREETING, "initialize", params)?;
+        self.say(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+    }
+
+    /// One page of the list: its names, and where the next page starts when there is one.
+    fn page(
+        &mut self,
+        id: u64,
+        after: Option<Value>,
+    ) -> Result<(Vec<String>, Option<Value>), &'static str> {
+        let params = after.map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
+        let mut result = self.request(id, "tools/list", params)?;
+        let next = result.get_mut("nextCursor").map(Value::take);
+        let listed = result.get_mut("tools").map(Value::take).unwrap_or_default();
+        let listed: Vec<Listed> = serde_json::from_value(listed).map_err(|_| UNREADABLE)?;
+        let names = listed.into_iter().map(|tool| shown(tool.name));
+        Ok((
+            names.collect::<Result<_, _>>()?,
+            next.filter(Value::is_string),
+        ))
+    }
+
+    fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value, &'static str> {
+        self.say(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        self.answer(id)
     }
 
     fn say(&self, message: &Value) -> Result<(), &'static str> {
@@ -323,11 +338,13 @@ fn reply_to(line: &[u8], id: u64) -> Option<Value> {
     None
 }
 
-/// Whether a tool's name is one line of visible text of a length a switch can name.
-fn named(name: &str) -> bool {
-    (1..=TOOL_BYTES_MAX).contains(&name.len())
-        && !name.chars().any(char::is_control)
-        && !ui::hidden_text(name)
+/// A tool's name, taken only when it is one line of visible text short enough to switch.
+fn shown(name: String) -> Result<String, &'static str> {
+    let visible = !name.contains(char::is_control) && !ui::hidden_text(&name);
+    match name.len() {
+        1..=TOOL_BYTES_MAX if visible => Ok(name),
+        _ => Err(UNREADABLE),
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use bus_gateway::Confirmed;
 use sdk::Refusal;
 
-use super::mcp_keys::{as_mcp, told};
+use super::mcp_keys::{as_mcp, server_of, told};
 use super::paste::Turn;
 use super::security::server_key;
 use super::{Dispatch, Security};
@@ -61,10 +61,7 @@ impl Dispatch {
         if !committed {
             return answer;
         }
-        let id = serde_json::from_slice::<serde_json::Value>(input)
-            .ok()
-            .and_then(|input| input["id"].as_str().map(str::to_owned))
-            .unwrap_or_default();
+        let id = server_of(input);
         let taken = self.as_mcp(|host, _| Ok(crazyagent_plugin_mcp::taken(host, &id)));
         let Ok(Some(taken)) = taken else {
             return answer;

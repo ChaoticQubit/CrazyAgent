@@ -153,7 +153,8 @@ impl Tree {
     }
 }
 
-fn make_folder(folder: &Path) -> io::Result<()> {
+/// Makes one folder only this user can open, failing where one is there already.
+pub(crate) fn make_folder(folder: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
