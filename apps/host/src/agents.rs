@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
-use kernel_processes::exec::{Owner, RunId, Runs, Size, WRITE_BYTES_MAX};
+use kernel_processes::exec::{
+    KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RunId, Runs, Size, WRITE_BYTES_MAX,
+};
 use kernel_processes::finding::Places;
 use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
@@ -57,6 +59,7 @@ pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;
 mod usage;
+pub(crate) mod watch;
 
 use account_home::{Credential, sign_in_home};
 use briefed::Given;
@@ -153,6 +156,8 @@ pub trait Accounts: Send + Sync {
 struct Live {
     account: Option<u64>,
     run: RunId,
+    /// How far into the run's output its end has been looked for.
+    read_to: u64,
     driver: Driver,
     /// Records the run's usage until it ends.
     usage: Option<usage::Follower>,
@@ -377,15 +382,9 @@ impl AgentCaps {
     fn reap(&self, held: &mut Held) -> Result<(), Refusal> {
         let ended: Vec<(String, State)> = held
             .live
-            .iter()
+            .iter_mut()
             .filter(|(_, live)| live.account.is_some())
-            .filter_map(
-                |(id, live)| match self.runs.read(live.leaves.owner, live.run, 0) {
-                    Ok(read) if !read.ended => None,
-                    Ok(read) if read.exit_code == Some(0) => Some((id.clone(), State::Finished)),
-                    _ => Some((id.clone(), State::Stopped)),
-                },
-            )
+            .filter_map(|(id, live)| Some((id.clone(), self.ended(live)?)))
             .collect();
         for (id, state) in ended {
             if let Some(live) = held.live.get_mut(&id) {
@@ -400,6 +399,27 @@ impl AgentCaps {
             Self::put(held, record)?;
         }
         Ok(())
+    }
+
+    /// How a run ended, read on from where the last look stopped, since one read holds only
+    /// part of what a run can have printed. Output: the state, or none while it runs.
+    fn ended(&self, live: &mut Live) -> Option<State> {
+        for _ in 0..=KEPT_BYTES_MAX / READ_BYTES_MAX {
+            let Ok(read) = self.runs.read(live.leaves.owner, live.run, live.read_to) else {
+                return Some(State::Stopped);
+            };
+            live.read_to = read.next;
+            if read.ended {
+                return Some(match read.exit_code {
+                    Some(0) => State::Finished,
+                    _ => State::Stopped,
+                });
+            }
+            if read.data.is_empty() {
+                break;
+            }
+        }
+        None
     }
 
     /// The ids of the agents whose run has not ended.

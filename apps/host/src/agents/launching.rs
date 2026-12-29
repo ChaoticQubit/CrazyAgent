@@ -122,6 +122,7 @@ impl AgentCaps {
                     Live {
                         account: Some(picked.id),
                         run,
+                        read_to: 0,
                         driver,
                         credential,
                         given,
