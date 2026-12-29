@@ -50,6 +50,16 @@ impl List {
     }
 }
 
+/// Why git did not move a branch: it is no longer where the change found it, or git could not
+/// write it.
+fn not_moved(git: &Git<'_>, list: &List) -> &'static str {
+    let branch = list.branch.clone();
+    match git.id(&Verb::BranchCommit { branch }) {
+        Ok(now) if list.old.as_ref() == Some(&now) => "agents_branch_held",
+        _ => "agents_branch_moved",
+    }
+}
+
 /// Whether a change's branch holds what the change set out to do.
 fn moved(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
     let Some(new) = &list.new else {
@@ -117,7 +127,7 @@ impl AgentCaps {
             }
             match moved(git, &noted.list) {
                 Ok(true) => Ok(()),
-                Ok(false) => Err(ran.map_or_else(|why| why, |_| "agents_branch_moved")),
+                Ok(false) => Err(ran.map_or_else(|why| why, |_| not_moved(git, &noted.list))),
                 Err(_) => Err(UNSETTLED),
             }
         });

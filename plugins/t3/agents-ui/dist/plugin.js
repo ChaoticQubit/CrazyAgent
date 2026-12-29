@@ -277,6 +277,7 @@ function encodeDiff(value      )       {
     pages: value.pages,
     continued: value.continued,
     lines: encodeBytes(value.lines),
+    large: value.large,
   };
 }
 
@@ -293,6 +294,7 @@ function decodeDiff(value      )       {
     pages: record.pages          ,
     continued: record.continued           ,
     lines: decodeBytes(record.lines),
+    large: record.large                    ,
   };
 }
 
@@ -832,6 +834,7 @@ const WORDS                                      = {
   agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
   diff_too_large: "This change names more files than can be read, so it can't be shown or accepted.",
   agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
+  agents_branch_held: "Git couldn't move your branch, so your project is as it was. Another git command may be using it, or the disk may be full. Try again in a moment.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",

@@ -122,14 +122,14 @@ fn swapped_with_a_link(folder: &str, below: &str, target: &Path) {
     symlink(target, copy.join(folder)).expect("a link");
     let (before, there) = (on_disk(&case.project), on_disk(target));
     let refused = branch_held(&case, || accept(&case, &agent));
-    assert_eq!(refused, Err("agents_branch_moved".into()));
+    assert_eq!(refused, Err("agents_branch_held".into()));
     assert_eq!(on_disk(target), there);
     assert_eq!(on_disk(&case.project), before);
     accept(&case, &agent).expect("accepted");
     let landed = on_disk(&case.project);
     assert_eq!(landed[Path::new(folder)], Thing::Link(target.into()));
     let refused = branch_held(&case, || undo(&case, &agent));
-    assert_eq!(refused, Err("agents_branch_moved".into()));
+    assert_eq!(refused, Err("agents_branch_held".into()));
     assert_eq!(on_disk(target), there);
     assert_eq!(on_disk(&case.project), landed);
     undo(&case, &agent).expect("undone");
@@ -217,7 +217,7 @@ fn a_file_named_in_another_accent_form_comes_back_under_its_own_name() {
     let before = on_disk(&case.project);
     assert_eq!(before[Path::new(disk_form)], file("the owner's\n"));
     let refused = branch_held(&case, || accept(&case, &agent));
-    assert_eq!(refused, Err("agents_branch_moved".into()));
+    assert_eq!(refused, Err("agents_branch_held".into()));
     assert_eq!(on_disk(&case.project), before);
 }
 
@@ -236,7 +236,7 @@ fn a_file_named_in_another_letter_case_comes_back_under_its_own_name() {
     fs::remove_dir_all(copy.join("Docs")).expect("removed");
     let before = on_disk(&case.project);
     let refused = branch_held(&case, || accept(&case, &agent));
-    assert_eq!(refused, Err("agents_branch_moved".into()));
+    assert_eq!(refused, Err("agents_branch_held".into()));
     assert_eq!(on_disk(&case.project), before);
 }
 

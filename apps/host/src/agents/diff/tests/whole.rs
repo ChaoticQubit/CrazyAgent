@@ -344,7 +344,7 @@ fn a_branch_that_cannot_move_after_the_files_did_leaves_the_project_as_it_was() 
     fs::write(&held, "").expect("a held branch");
     assert_eq!(
         accept(&case, &agent, tree),
-        Err(failed("agents_branch_moved"))
+        Err(failed("agents_branch_held"))
     );
     fs::remove_file(held).expect("released");
     assert_eq!(on_disk(&case.project), before);
