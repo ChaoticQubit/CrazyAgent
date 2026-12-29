@@ -4453,8 +4453,11 @@ const OTHERS                                                                    
 
 const listed = SECTIONS.flatMap((section) => [...OTHERS.filter(({ before }) => before === section.page), section]);
 
-const links = (project        , page        )       => row(...listed.map((section) =>
-  section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`)));
+function links(project        , page        )       {
+  const all = listed.map((section) =>
+    section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`));
+  return stack(row(...all.slice(0, 4)), row(...all.slice(4)));
+}
 
 async function settingsPage(host      , page        , project        , client                                                       )                {
   const section = SECTIONS.find((each) => each.page === page) ?? SECTIONS[0] ;

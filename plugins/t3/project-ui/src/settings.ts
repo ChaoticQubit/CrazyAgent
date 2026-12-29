@@ -63,8 +63,12 @@ const OTHERS: readonly { readonly page: string; readonly label: string; readonly
 
 const listed = SECTIONS.flatMap((section) => [...OTHERS.filter(({ before }) => before === section.page), section]);
 
-const links = (project: string, page: string): Tree => row(...listed.map((section) =>
-  section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`)));
+/** The ways to the sections, in two rows so that a terminal of 80 columns shows them all. */
+function links(project: string, page: string): Tree {
+  const all = listed.map((section) =>
+    section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`));
+  return stack(row(...all.slice(0, 4)), row(...all.slice(4)));
+}
 
 /** One section of a project's Settings. The terminal app has no list beside the page, so there
  * the page starts with a way to the others. Inputs: the host, the page, the project id and

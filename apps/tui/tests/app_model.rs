@@ -145,12 +145,14 @@ fn a_projects_settings_lead_from_one_section_to_the_next() {
     };
     app.go(tab("settings"), Instant::now());
     settle(&mut app);
-    let shown = text(&mut app, 120);
+    let shown = text(&mut app, 80);
     for label in [
         "Overview",
         "Pool",
+        "MCP servers",
         "Agent access",
         "Sandbox",
+        "GitHub",
         "Remove project",
     ] {
         assert!(shown.contains(label), "{label}: {shown}");
