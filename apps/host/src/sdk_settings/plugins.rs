@@ -82,6 +82,8 @@ pub(super) fn words(permission: &str) -> Option<&'static str> {
         "context.read" => "See what agents are told",
         "context_rows.read" => "Read saved context",
         "context_rows.write" => "Save context",
+        "editor.approve" => "Approve what the editor's extensions and commands may do",
+        "editor.read" => "See the editor's extensions and settings",
         "folders.read" => "Read the folders it keeps",
         "folders.write" => "Change the folders it keeps",
         "fs.move" => "Move your projects folder",
