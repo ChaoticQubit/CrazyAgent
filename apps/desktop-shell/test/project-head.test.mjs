@@ -130,6 +130,25 @@ for (const count of [1, 3]) {
   });
 }
 
+for (const [mine, sentence, label] of [
+  [[], "This stops the project's terminal session. Its changes are kept.", "Stop terminal"],
+  [[agent("a")], "This stops 1 agent and the project's terminal session. Their changes are kept.", "Stop all"],
+]) {
+  test(`the terminal session is stopped by ${label} and is not called an agent`, async () => {
+    const session = { ...agent("s"), task: "Interactive session", terminal: true };
+    const plugin = await open({
+      "agent_desk.list": agents(...mine, session), "agent_desk.counts": working(mine.length), "agent_desk.stop": ok(null),
+    });
+    assert.deepEqual(chips(await head(plugin)), mine.length === 0 ? [] : ["1 agent working"]);
+    await plugin.act("head:stop-ask");
+    const page = await head(plugin);
+    assert.ok(texts(page).includes(sentence), texts(page).join("|"));
+    assert.ok(components(page, "button").some((each) => each.label === label));
+    await plugin.act("head:stop-confirm");
+    assert.deepEqual(stops(plugin), [...mine.map((each) => each.id), "s"]);
+  });
+}
+
 test("Cancel stops nothing, and the question leaves when nothing runs any more", async () => {
   let running = [agent("a")];
   const plugin = await open({ "agent_desk.list": () => agents(...running), "agent_desk.stop": ok(null) });
