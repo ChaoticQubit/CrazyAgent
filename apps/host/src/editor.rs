@@ -2,6 +2,8 @@
 pub mod bridge;
 /// The pinned editor build: what it is, where it stands and how it is fetched.
 pub mod build;
+/// The extension every editor is started with.
+pub mod builtin;
 /// The variables the editor server starts with.
 pub mod env;
 /// The parts of the pinned build that no setting can hide.
