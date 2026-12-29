@@ -170,15 +170,15 @@ fn an_open_reuses_the_server_until_the_saved_policy_changes() {
     assert_eq!(place.pid("grouped"), server);
     let root = place.launch.root.clone();
     let mut saved = place.launch.policy;
-    assert_eq!(servers.touch("p1", Some((saved, &root))), Ok(true));
+    assert_eq!(servers.touch("p1", Some((saved, &root)), true), Ok(true));
     saved.hooks = true;
-    assert_eq!(servers.touch("p1", Some((saved, &root))), Ok(false));
+    assert_eq!(servers.touch("p1", Some((saved, &root)), true), Ok(false));
     assert!(gone(server));
     place.launch.policy = saved;
     let second = servers.open(&place.launch).unwrap();
     assert_eq!(second.port, first.port, "the page keeps its origin");
     let server = place.pid("grouped");
-    assert_eq!(servers.touch("p1", None), Ok(false));
+    assert_eq!(servers.touch("p1", None, true), Ok(false));
     assert!(gone(server));
 }
 

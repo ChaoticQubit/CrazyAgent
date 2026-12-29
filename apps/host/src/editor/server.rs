@@ -239,9 +239,10 @@ impl Servers {
         info.ok_or(START)
     }
 
-    /// Keeps a project's editor from idling, and stops it when the saved policy or folder
-    /// is no longer the one it started with. Input: the project, its policy and folder, none
-    /// for a project that is gone. Output: whether it still runs.
+    /// Stops a project's editor when the saved policy or folder is no longer the one it
+    /// started with, or its server is gone, and when `used` keeps it from idling. Inputs:
+    /// the project, its policy and folder, none for a project that is gone, and whether the
+    /// owner is using it. Output: whether it still runs.
     ///
     /// # Errors
     ///
@@ -250,6 +251,7 @@ impl Servers {
         &self,
         project: &str,
         saved: Option<(Policy, &Path)>,
+        used: bool,
     ) -> Result<bool, &'static str> {
         let slot = self.slot(project);
         let mut held = locked(&slot);
@@ -257,7 +259,9 @@ impl Servers {
             return Ok(false);
         };
         if saved.is_some_and(|(policy, root)| running.holds(policy, root)) && running.alive() {
-            running.touched = Instant::now();
+            if used {
+                running.touched = Instant::now();
+            }
             return Ok(true);
         }
         match held.take() {

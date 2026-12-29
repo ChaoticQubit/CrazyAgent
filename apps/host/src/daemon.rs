@@ -226,6 +226,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             Some(agents) => dispatch.with_agents(Arc::clone(agents)),
             None => dispatch,
         };
+        #[cfg(unix)]
+        let editor = dispatch.editor_host();
+        #[cfg(unix)]
+        editor.at_start(|name| std::env::var_os(name));
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
         let installs = dispatch.installs();
@@ -316,6 +320,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         )
         .await;
         running.stop();
+        #[cfg(unix)]
+        editor.close();
         let _ = ticking.await;
         git_remote::drain(&installs);
         #[cfg(unix)]

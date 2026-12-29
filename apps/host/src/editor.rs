@@ -8,6 +8,8 @@ pub mod hide;
 pub mod lock;
 /// The loopback proxy that stands in front of the editor server.
 pub mod proxy;
+/// The owner's requests about the editor.
+pub mod serve;
 /// The one confined editor server of each project.
 pub mod server;
 /// The connection token of one server launch.

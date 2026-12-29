@@ -87,7 +87,8 @@ struct Lenient {
 /// for one capability and input, after the owner's click; `paste` runs an `act` call with the
 /// key the owner typed, for the plugin that asked and the hosts the owner was shown; `pick`
 /// acts on a folder or name the owner chose; `terminal` is the owner's own use of a
-/// terminal, which no capability reaches. `version` answers the host's version, build and
+/// terminal, which no capability reaches; `editor` is the owner's own use of a project's
+/// editor, whose address and token file no capability and no plugin is given. `version` answers the host's version, build and
 /// running work with no session, and `stop` ends the host for the owner, so an app can
 /// replace a host of another build.
 #[derive(Deserialize)]
@@ -143,6 +144,10 @@ enum Request<'a> {
         value: String,
     },
     Terminal {
+        session: &'a str,
+        action: serde_json::Value,
+    },
+    Editor {
         session: &'a str,
         action: serde_json::Value,
     },
@@ -384,6 +389,15 @@ impl Requests {
                     return refused(session::SESSION_UNKNOWN);
                 }
                 self.dispatch.terminal(action)
+            }
+            Request::Editor { session, action } => {
+                let Some(id) = secret_from_hex(session.as_bytes()) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                if self.sessions.touch(&id, now).is_none() {
+                    return refused(session::SESSION_UNKNOWN);
+                }
+                self.dispatch.editor(action)
             }
             Request::Confirm {
                 session,

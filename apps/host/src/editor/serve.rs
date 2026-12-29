@@ -1,0 +1,226 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use sdk::Refusal;
+use sdk::generated::agents::Provide as _;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::build::{self, Builds, Pin, State};
+use super::server::{Launch, Policy, Servers, Timing};
+use super::workspace::Section;
+use crate::agents::AgentCaps;
+use crate::layout::HOST_HOOKS;
+use crate::sdk_storage::{HostLog, StorageCaps};
+use crate::{project_policy, store};
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;
+
+/// The caller name the host reads its agents under.
+const HOST: &str = "host";
+
+/// One thing the owner does with a project's editor. The shell sends it over the owner's
+/// own request; no capability and no plugin reaches it.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    State { project: String },
+    Fetch {},
+    Open { project: String },
+    Touch { project: String },
+    Stop { project: String },
+}
+
+/// The editor of one host: its build and its servers.
+pub struct EditorHost {
+    state: PathBuf,
+    pin: Result<Pin, &'static str>,
+    builds: Arc<Builds>,
+    servers: Arc<Servers>,
+}
+
+impl EditorHost {
+    /// The editor under one state root, which starts nothing until asked. Input: the root.
+    pub fn new(state: &Path) -> Self {
+        Self::with(state, build::pinned(), Timing::default())
+    }
+
+    fn with(state: &Path, pin: Result<Pin, &'static str>, timing: Timing) -> Self {
+        Self {
+            state: state.to_path_buf(),
+            pin,
+            builds: Arc::new(Builds::new(state)),
+            servers: Arc::new(Servers::new(state, &HOST_HOOKS, timing)),
+        }
+    }
+
+    /// Serves one action. Inputs: the host's agents, for the workspace's folders, and the
+    /// action. Output: the reply.
+    pub(crate) fn serve(&self, agents: Option<&AgentCaps>, action: Value) -> Vec<u8> {
+        let reply = serde_json::from_value::<Action>(action)
+            .map_err(|_| "editor_action_invalid".to_owned())
+            .and_then(|action| self.act(agents, action));
+        let reply = reply.unwrap_or_else(|code| json!({ "refused": code }));
+        reply.to_string().into_bytes()
+    }
+
+    fn act(&self, agents: Option<&AgentCaps>, action: Action) -> Result<Value, String> {
+        match action {
+            Action::State { project } => {
+                let running = self.servers.running().contains(&project);
+                self.state_reply(running)
+            }
+            Action::Fetch {} => {
+                let pin = self.pin.clone()?;
+                self.builds.ensure(pin);
+                self.state_reply(false)
+            }
+            Action::Open { project } => {
+                let pin = self.pin.clone()?;
+                let (root, policy) = self.saved(&project)?;
+                let build = self.builds.root(&pin).ok_or("editor_build_missing")?;
+                let info = self.servers.open(&Launch {
+                    agents: agents
+                        .map_or_else(Vec::new, |agents| sections(agents, &project, &root)),
+                    project,
+                    root,
+                    build,
+                    policy,
+                })?;
+                Ok(json!({
+                    "address": info.address,
+                    "webview_port": info.port,
+                    "token_file": info.token_file,
+                    "workspace": info.workspace,
+                }))
+            }
+            Action::Touch { project } => {
+                let running = self.held(&project, true)?;
+                Ok(json!({ "running": running }))
+            }
+            Action::Stop { project } => {
+                self.servers.stop(&project)?;
+                Ok(json!({ "running": false }))
+            }
+        }
+    }
+
+    fn state_reply(&self, running: bool) -> Result<Value, String> {
+        let state: State = self.builds.state(&self.pin.clone()?);
+        let mut reply = serde_json::to_value(state).map_err(|_| "editor_state_unavailable")?;
+        reply["running"] = json!(running);
+        Ok(reply)
+    }
+
+    fn held(&self, project: &str, used: bool) -> Result<bool, &'static str> {
+        let saved = self.saved(project).ok();
+        let saved = saved
+            .as_ref()
+            .map(|(root, policy)| (*policy, root.as_path()));
+        self.servers.touch(project, saved, used)
+    }
+
+    /// A project's folder and editor policy as the host's records say them now.
+    fn saved(&self, project: &str) -> Result<(PathBuf, Policy), String> {
+        let code = |refusal: Refusal| match refusal {
+            Refusal::Failed { code } | Refusal::Rejected { code } => code,
+            _ => "editor_project_unreadable".to_owned(),
+        };
+        let mut db = store::reader(&self.state).map_err(|_| "editor_project_unreadable")?;
+        let tx = db.transaction().map_err(|_| "editor_project_unreadable")?;
+        let log = HostLog::reading(&tx);
+        let storage = StorageCaps::new(&log, now_ms());
+        let paths = project_policy::launch_paths(&storage, project).map_err(code)?;
+        let root = project_policy::project_folder(&storage, &tx, project).map_err(code)?;
+        let saved = paths.policy();
+        let policy = Policy {
+            access: saved.access,
+            network: saved.network,
+            hooks: saved.ide_git_hooks,
+            agent_files: saved.ide_agent_files,
+        };
+        Ok((root, policy))
+    }
+
+    /// Stops every running editor whose saved policy or folder changed, or whose project is
+    /// gone, after a change to either.
+    pub(crate) fn enforce(&self) {
+        for project in self.servers.running() {
+            if let Err(code) = self.held(&project, false) {
+                eprintln!("{code}");
+            }
+        }
+    }
+
+    /// The host's start: ends what an earlier host left, and fetches the build nobody has
+    /// asked for yet, only for this account's own state root, so a host on any other never
+    /// downloads, and not soon after a failure. Input: the host's environment. Output: true
+    /// when a fetch started.
+    pub fn at_start(&self, var: impl Fn(&str) -> Option<OsString>) -> bool {
+        self.servers.sweep_left();
+        let Ok(pin) = self.pin.clone() else {
+            return false;
+        };
+        cfg!(target_os = "macos")
+            && var("XDG_DATA_HOME").is_none()
+            && account_home().is_some_and(|home| {
+                self.state.starts_with(&home) && var("HOME").is_some_and(|given| home == given)
+            })
+            && !self.builds.backing_off()
+            && self.builds.ensure(pin)
+    }
+
+    /// Ends the running fetch and every editor, and refuses any later one.
+    pub fn close(&self) {
+        self.builds.stop();
+        self.servers.close();
+    }
+}
+
+/// The home folder this account's record names, which a changed `HOME` does not change.
+fn account_home() -> Option<PathBuf> {
+    let mut id = Command::new("/usr/bin/id");
+    id.arg("-P")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let ran = kernel_processes::spawn_gate::output(&mut id).ok()?;
+    let record = String::from_utf8(ran.stdout).ok()?;
+    let home = PathBuf::from(record.split(':').nth(8)?);
+    (ran.status.success() && home.is_absolute()).then_some(home)
+}
+
+/// The project's agents as workspace folders, newest first.
+fn sections(agents: &AgentCaps, project: &str, root: &Path) -> Vec<Section> {
+    let mut listed = agents
+        .list(HOST, project.to_owned(), 0)
+        .map_or_else(|_| Vec::new(), |list| list.items);
+    listed.sort_by_key(|agent| std::cmp::Reverse(agent.started_ms));
+    let worktrees = root
+        .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
+        .join("worktrees");
+    listed
+        .into_iter()
+        .map(|agent| Section {
+            name: agent
+                .task
+                .lines()
+                .next()
+                .filter(|line| !line.trim().is_empty())
+                .unwrap_or(&agent.id)
+                .to_owned(),
+            path: worktrees.join(&agent.id),
+        })
+        .collect()
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
