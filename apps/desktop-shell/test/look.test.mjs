@@ -27,7 +27,7 @@ const SURFACES = ["bg", "surface", "surface-2"];
 const TEXT = [
   ...["text", "text-2", "text-3"].flatMap((ink) => SURFACES.map((under) => [ink, under])),
   ["text", "surface-3"], ["text-2", "surface-3"], ["on-primary", "primary"], ["on-primary", "primary-hover"],
-  ["on-danger", "danger-solid"],
+  ["on-danger", "danger-solid"], ["text-2", "accent-soft"],
   ["accent-text", "bg"], ["accent-text", "surface"], ["accent-text", "accent-soft"],
   ...["ok", "warn", "danger", "running"].flatMap((tone) => [[tone, "bg"], [tone, "surface"], [tone, `${tone}-soft`]]),
 ];
@@ -149,4 +149,17 @@ test("the words of a list row keep at least two fifths of it beside a wide contr
 test("a list row's choices move under its words while the Settings list still takes a column", () => {
   const under = css.split("\n").findIndex((line) => line.includes(":is(.input, .select, .segmented) { grid-column: 1 / -1;"));
   assert.match(css.split("\n")[under - 1], /^@media \(max-width: 1000px\) \{$/u);
+});
+
+test("the open row of a list is filled with the accent and keeps the fill under the pointer", () => {
+  assert.match(css, /\.ui-list-row\[aria-current\], \.frame-main button\.ui-list-row\[aria-current\]:hover \{ background: var\(--accent-soft\); \}/u);
+  assert.match(css, /\.ui-list-row\[aria-current\] > \.ui-text:not\(\.ui-tone-muted\) \{ color: var\(--accent-text\);/u);
+});
+
+test("a form that is one row keeps its button in that row and lets it wrap", () => {
+  assert.match(css, /\.ui-form:has\(> \.ui-row:first-child:nth-last-child\(2\)\) \{ display: flex; flex-wrap: wrap; align-items: flex-end; \}/u);
+});
+
+test("a list above other content in a card keeps clear of it", () => {
+  assert.match(css, /\.ui-card > :is\(\.ui-list, \.ui-table\):not\(:last-child\) \{ margin-bottom: 0;/u);
 });

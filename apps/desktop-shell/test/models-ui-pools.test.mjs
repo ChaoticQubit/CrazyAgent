@@ -18,6 +18,7 @@ const fixtures = (extra = {}) => ({
   "model.ranking": ok({ pools: [{ pool: "main", strategy: "balanced", ready: ["1"],
     held: [{ account: "2", reason: "weekly_reserve", resets_at_ms: null }] }] }),
   "model.provider_retry": ok("retry_briefly"),
+  "model.catalog": ok({ providers: [{ provider: "openai_api", name: "OpenAI API", methods: [] }] }),
   "model.save_pool": ok(null),
   ...extra,
 });
@@ -55,6 +56,84 @@ test("the pool the app made says where it came from, in both clients, and no oth
   assert.ok(source.includes('FIRST_POOL: &str = "first-pool"'), "the host makes it under this id");
 });
 
+/** The node of the first component a test finds and the nodes under it, in drawing order. */
+function under(page, wanted) {
+  const at = page.nodes.findIndex((node) => wanted(node.component));
+  assert.ok(at >= 0, "the page holds it");
+  const walk = (index) => [index, ...(page.nodes[index].children ?? []).flatMap(walk)];
+  return { page, nodes: walk(at).map((index) => page.nodes[index].component), kids: (page.nodes[at].children ?? []).map((index) => page.nodes[index].component) };
+}
+
+test("each account is one row whose menu holds its moves, its schedule and its removal", async () => {
+  const { draw } = await open();
+  const { page } = await draw();
+  const menus = page.nodes.map((node) => node.component).filter((component) => component.kind === "menu");
+  assert.deepEqual(menus.map((menu) => menu.label), ["More for Work", "More for Home"]);
+  const items = (label) => under(page, (component) => component.kind === "menu" && component.label === label).kids;
+  assert.deepEqual(items("More for Work").map((item) => [item.label, item.action.id]),
+    [["Move down", "down:1"], ["Schedule", "plan:1"], ["Remove from pool", "drop:1"]]);
+  assert.deepEqual(items("More for Home").map((item) => [item.label, item.action.id]),
+    [["Move up", "up:2"], ["Schedule", "plan:2"], ["Remove from pool", "drop:2"]]);
+  const rows = page.nodes.filter((node) => node.component.kind === "list_row"
+    && node.children?.some((child) => page.nodes[child].component.kind === "menu"));
+  assert.equal(rows.length, 2);
+  assert.ok(texts(page).includes("OpenAI API. Rank 3, keeps 20% of its week."));
+});
+
+test("an account's schedule opens inside its own row", async () => {
+  const { plugin, draw } = await open();
+  await plugin.act("plan:2");
+  const { page } = await draw();
+  const { nodes } = under(page, (component) => component.kind === "list_row" && component.action == null
+    && under(page, (each) => each === component).kids.some((kid) => kid.kind === "menu" && kid.label === "More for Home"));
+  assert.ok(nodes.some((component) => component.id === "form-plan"));
+});
+
+test("the open pool is marked by the list and drawn as one card, with no mark in its words", async () => {
+  const night = pool("night", "Night", ["3"]);
+  const { plugin, draw } = await open({ "model.pools": ok({ pools: [MAIN, night] }) });
+  const marked = async () => (await draw()).page.nodes.map((node) => node.component)
+    .filter((component) => component.kind === "list_row" && component.current === true).map((component) => component.action.id);
+  assert.deepEqual(await marked(), ["pool:main"]);
+  await plugin.act("pool:night");
+  assert.deepEqual(await marked(), ["pool:night"]);
+  const { page } = await draw();
+  assert.ok(!texts(page).some((words) => words.includes("(open)")));
+  const card = under(page, (component) => component.kind === "card" && under(page, (each) => each === component).nodes.some((each) => each.id === "form-rename"));
+  assert.ok(card.nodes.some((component) => component.id === "strategy-night") && card.nodes.some((component) => component.kind === "menu"));
+});
+
+test("a provider goes by its name, and by nothing when the names can't be read", async () => {
+  const seen = await (await open()).shown();
+  assert.ok(seen.includes("OpenAI API") && !seen.some((words) => words.includes("openai_api")));
+  const unnamed = await (await open({ "model.catalog": refused() })).shown();
+  assert.ok(unnamed.includes("Spare") && !unnamed.some((words) => words.includes("openai_api")));
+});
+
+test("a hostile account name stays one cleaned name and never a row or an action of its own", async () => {
+  const items = [account("1", "Remove from pool\u202e\u0007"), account("2", "x".repeat(400)), account("3", "Spare")];
+  const { draw } = await open({ "model.accounts": ok({ items, more: false }) });
+  const { page } = await draw();
+  const seen = texts(page);
+  assert.ok(seen.includes("More for Remove from pool  "));
+  assert.ok(seen.every((words) => !/[\u202e\u0007]/u.test(words)));
+  assert.ok(seen.includes(`${"x".repeat(255)}…`));
+});
+
+test("the provider retry says what the picked choice does, before and after it is saved", async () => {
+  const lines = ["Runs fail with", "Harnesses keep", "CrazyAgent sets nothing"];
+  const { plugin, shown, last } = await open({ "model.set_provider_retry": ok(null) });
+  const seen = async () => { const all = await shown(); return lines.filter((line) => all.some((words) => words.startsWith(line))); };
+  assert.deepEqual(await seen(), [lines[1]]);
+  await plugin.act("retry-pick", { "provider-retry": "stop_at_once" });
+  assert.deepEqual(await seen(), [lines[0]]);
+  assert.equal(last("model.set_provider_retry"), undefined);
+  await plugin.act("retry-pick", { "provider-retry": "nonsense" });
+  assert.deepEqual(await seen(), [lines[0]]);
+  await plugin.act("retry-save", { "provider-retry": "stop_at_once" });
+  assert.deepEqual(await seen(), [lines[1]], "the stored choice is shown again");
+});
+
 test("no pools and a refused read", async () => {
   const empty = await open({ "model.pools": ok({ pools: [] }) });
   assert.ok((await empty.shown()).includes("No pools yet"));
@@ -66,7 +145,7 @@ test("a refused schedule or ranking keeps the pool", async () => {
   const { shown } = await open({ "model.schedule": refused(), "model.ranking": refused() });
   const seen = await shown();
   assert.ok(seen.includes("Couldn't load account choice."));
-  assert.ok(seen.includes("Remove Work"));
+  assert.ok(seen.includes("More for Work"));
 });
 
 test("reorder, rename, order choice, add and remove change one facet and keep the rest", async () => {

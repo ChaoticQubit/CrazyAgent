@@ -1890,7 +1890,7 @@ return { accountsPage, accountsAct };
 
 const __m11 = (() => {
 const { schedule, setLiveMaster, setPlan, setStrategy } = __m4;
-const { el, heading, stack } = __m0;
+const { heading, list, listRow, row, stack } = __m0;
 const { ELSEWHERE, picks } = __m5;
 const { field, form, hint, picker, pickRefused, why } = __m6;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -1949,15 +1949,19 @@ function appChoices(view              )       {
   const master = LIVE_MASTER.find((item) => item.value === view.live_master);
   made.drawn("app-strategy", view.strategy);
   made.drawn("live-master", view.live_master);
-  return stack(
-    heading("How every pool picks an account"),
-    picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy,
-      `app-strategy:${view.strategy}`),
-    hint(strategy?.hint ?? ""),
-    heading("Live master account"),
-    picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master,
-      `live-master:${view.live_master}`),
-    hint(master?.hint ?? ""),
+  return list(
+    listRow(
+      null,
+      picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy,
+        `app-strategy:${view.strategy}`),
+      hint(strategy?.hint ?? ""),
+    ),
+    listRow(
+      null,
+      picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master,
+        `live-master:${view.live_master}`),
+      hint(master?.hint ?? ""),
+    ),
   );
 }
 
@@ -1967,13 +1971,13 @@ function planPanel(view              , account        , name        )       {
   const reserve = `reserve-${account}`;
   const pin = plan.pin ?? "none";
   made.drawn(`pin:${account}`, pin);
-  return el(
-    { kind: "card", action: null },
+  return stack(
     heading(`Schedule for ${name}`),
-    hint(`${planLine(plan)}. Applies in every pool this account is in.`),
-    form("form-plan", "Save schedule", "plan-save", [rank, reserve],
+    hint("Applies in every pool this account is in."),
+    form("form-plan", "Save schedule", "plan-save", [rank, reserve], row(
       field(rank, "Rank", plan.rank === null ? "" : String(plan.rank)),
-      field(reserve, "Reserve %", String(plan.reserve_percent))),
+      field(reserve, "Reserve %", String(plan.reserve_percent)),
+    )),
     picker("segmented", `pin-${account}`, `Pin for ${name}`, PINS, pin, `pin:${account}:${pin}`),
   );
 }
@@ -2023,12 +2027,12 @@ async function saveChoice(host      , id        , inputs        )               
     : verb === "app-strategy" ? "Every pool now defaults to it." : "Live master account saved.";
   return { ok: true, words: done };
 }
-return { STRATEGIES, made, strategyLabel, planOf, heldLine, appChoices, planPanel, savePlan, saveChoice };
+return { STRATEGIES, made, strategyLabel, planOf, planLine, heldLine, appChoices, planPanel, savePlan, saveChoice };
 })();
 
 const __m12 = (() => {
 const { providerRetry, setProviderRetry } = __m4;
-const { el, heading, stack } = __m0;
+const { el, heading } = __m0;
 const { form, hint, picker, why } = __m6;
 const CHOICES = [
   { value: "stop_at_once", label: "Stop at once", summary: "Runs fail with the provider's error instead of retrying, where the harness allows it." },
@@ -2036,31 +2040,40 @@ const CHOICES = [
   { value: "harness_default", label: "Harness default", summary: "CrazyAgent sets nothing, so each harness does what it does on its own." },
 ];
 
+let picked                = null;
+
+function pickRetry(value        )       {
+  if (CHOICES.some((choice) => choice.value === value)) picked = value;
+}
+
 async function retrySection(host      )                {
   const read = await providerRetry(host);
   if (!read.ok) return el({ kind: "load_error", text: "Couldn't load the setting for model providers that can't be reached." });
-  return stack(
+  const value = picked ?? read.value;
+  return el(
+    { kind: "card", action: null },
     heading("When a model provider can't be reached"),
     form("form-retry", "Save changes", "retry-save", ["provider-retry"],
-      picker("segmented", "provider-retry", "What harnesses do", CHOICES.map(({ value, label }) => ({ value, label })), read.value)),
-    ...CHOICES.map((choice) => hint(`${choice.label}: ${choice.summary}`)),
+      picker("segmented", "provider-retry", "What harnesses do", CHOICES, value, "retry-pick"),
+      hint(CHOICES.find((choice) => choice.value === value)?.summary ?? "")),
     hint("New runs take the choice; runs already going keep theirs."),
   );
 }
 
 async function saveRetry(host      , choice        )                                                            {
   const saved = await setProviderRetry(host, choice);
+  if (saved.ok) picked = null;
   return saved.ok ? { ok: true, words: "Model provider setting saved." } : { ok: false, words: why(saved.refusal) };
 }
-return { retrySection, saveRetry };
+return { pickRetry, retrySection, saveRetry };
 })();
 
 const __m13 = (() => {
-const { pools, ranking, removePool, savePool, schedule } = __m4;
-const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const { appChoices, heldLine, made, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m11;
+const { catalog, pools, ranking, removePool, savePool, schedule } = __m4;
+const { actionable, button, clean, el, heading, list: rowsOf, listRow, row, stack, text } = __m0;
+const { appChoices, heldLine, made, planOf, planLine, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m11;
 const { allAccounts, andList, failed, field, form, hint, note, picker, pickRefused, why } = __m6;
-const { retrySection, saveRetry } = __m12;
+const { pickRetry, retrySection, saveRetry } = __m12;
 const { ELSEWHERE } = __m5;
 const MEMBERS_MAX = 15;
 const FIRST_POOL = "first-pool";
@@ -2074,8 +2087,10 @@ let scheduling                = null;
 let message = "";
 let problem = "";
 
-const names = (accounts                    )                              =>
-  new Map(accounts.map((account) => [account.id, clean(account.label)]));
+async function providerNames(host      )                     {
+  const read = await catalog(host);
+  return new Map(read.ok ? read.value.providers.map((each) => [each.provider, clean(each.name)]) : []);
+}
 
 const used = (count        )         =>
   count === 0 ? "Not used" : count === 1 ? "Used by 1 project" : `Used by ${count} projects`;
@@ -2090,7 +2105,8 @@ function newPool(accounts                    )       {
       row(button("Add account", "go:settings:accounts"), button("Cancel", "new-cancel")),
     );
   }
-  return stack(
+  return el(
+    { kind: "card", action: null },
     heading("New pool"),
     hint("This pool is created with its first account."),
     form("form-new", "Create pool", "new-save", ["new-name", "new-first"],
@@ -2112,12 +2128,11 @@ function orderLine(view              , pool      )         {
   return `${line} ${own === 1 ? "1 project using this pool sets its own order." : `${own} projects using this pool set their own order.`}`;
 }
 
-function place(account        , ranked                         , view                     )         {
-  if (ranked === undefined) return "";
-  const at = ranked.ready.indexOf(account);
-  if (at >= 0) return `Position ${at + 1}`;
-  const held = ranked.held.find((each) => each.account === account);
-  return held === undefined ? "" : heldLine(held, view === null ? 0 : planOf(view, account).reserve_percent);
+function place(account        , ranked                         , view                     )                                                   {
+  const at = ranked?.ready.indexOf(account) ?? -1;
+  if (at >= 0) return { chip: `Position ${at + 1}`, line: "" };
+  const held = ranked?.held.find((each) => each.account === account);
+  return { chip: "", line: held === undefined ? "" : heldLine(held, view === null ? 0 : planOf(view, account).reserve_percent) };
 }
 
 function member(
@@ -2125,38 +2140,42 @@ function member(
   account        ,
   at        ,
   name        ,
+  provider        ,
   ranked                         ,
   view                     ,
 )       {
-  const moves         = [];
-  if (at > 0) moves.push(button(`Move up ${name}`, `up:${account}`));
-  if (at < pool.members.length - 1) moves.push(button(`Move down ${name}`, `down:${account}`));
-  return stack(
-    text(name),
-    hint(place(account, ranked, view)),
-    row(
-      ...moves,
-      ...(view === null ? [] : [button(`Schedule for ${name}`, `plan:${account}`)]),
-      button(`Remove ${name}`, `drop:${account}`),
-    ),
+  const { chip, line } = place(account, ranked, view);
+  const items         = [];
+  if (at > 0) items.push(button("Move up", `up:${account}`));
+  if (at < pool.members.length - 1) items.push(button("Move down", `down:${account}`));
+  if (view !== null) items.push(button("Schedule", `plan:${account}`));
+  items.push(button("Remove from pool", `drop:${account}`, [], { look: "danger" }));
+  const about = [provider, view === null ? "" : planLine(planOf(view, account))].filter((part) => part !== "");
+  return listRow(
+    null,
+    row(text(name), ...(chip === "" ? [] : [el({ kind: "status_chip", text: chip, tone: "muted" })])),
+    ...(about.length === 0 ? [] : [hint(`${about.join(". ")}.`)]),
+    ...(line === "" ? [] : [text(line, "warning")]),
+    el({ kind: "menu", label: `More for ${name}` }, ...items),
+    ...(view !== null && scheduling === account ? [planPanel(view, account, name)] : []),
   );
 }
 
-function additions(pool      , accounts                    )                  {
+function additions(pool      , accounts                    , providers           )                  {
   if (pool.members.length >= MEMBERS_MAX) return [hint(FULL)];
   const open = accounts.filter((account) => !pool.members.includes(account.id));
   if (open.length === 0) return [];
-  return [
-    heading("Add account"),
-    el({
-      kind: "table",
-      columns: [{ label: "Account" }, { label: "Provider" }],
-      rows: open.map((account) => ({
-        cells: [clean(account.label), clean(account.provider)],
-        action: { id: `join:${account.id}` },
-      })),
-    }),
-  ];
+  return [el(
+    { kind: "fold", title: "Add account", open: pool.members.length === 0 },
+    rowsOf(...open.map((account) => {
+      const provider = providers.get(account.provider);
+      return el(
+        { kind: "list_row", action: { id: `join:${account.id}` }, icon: "plus" },
+        text(clean(account.label)),
+        ...(provider === undefined ? [] : [hint(provider)]),
+      );
+    })),
+  )];
 }
 
 function confirmDelete(pool      )       {
@@ -2176,11 +2195,11 @@ function confirmDelete(pool      )       {
 function detail(
   pool      ,
   accounts                    ,
+  providers           ,
   view                     ,
   ranked                         ,
 )       {
-  const known = names(accounts);
-  const name = (account        )         => known.get(account) ?? `Account ${account}`;
+  const known = new Map(accounts.map((account) => [account.id, account]));
   const strategy = `strategy-${pool.id}`;
   const rename = `name-${pool.id}`;
   const stored = pool.strategy ?? "default";
@@ -2193,21 +2212,22 @@ function detail(
     ], stored, `order:${pool.id}:${stored}`),
     hint(orderLine(view, pool)),
   ];
-  const scheduled = view !== null && scheduling !== null && pool.members.includes(scheduling)
-    ? [planPanel(view, scheduling, name(scheduling))] : [];
-  return stack(
-    heading(clean(pool.name)),
+  return el(
+    { kind: "card", action: null },
+    row(heading(clean(pool.name)), button("Delete pool", `delete:${pool.id}`, [], { look: "quiet" })),
     hint(`${used(pool.projects.length)}. ${size(pool.members.length)}. Shown on each project's pool picker.`),
     ...(pool.id === FIRST_POOL ? [hint(MADE)] : []),
     ...(confirming === pool.id ? [confirmDelete(pool)] : []),
-    form("form-rename", "Rename pool", "rename-save", [rename], field(rename, "Pool name", pool.name)),
+    form("form-rename", "Rename pool", "rename-save", [rename], row(field(rename, "Pool name", pool.name))),
     ...order,
     ...(pool.members.length === 0 ? [text("No accounts yet. Use Add account to put one in this pool.")] : []),
-    ...(none ? [text("No account can take work now.")] : []),
-    ...pool.members.map((account, at) => member(pool, account, at, name(account), ranked, view)),
-    ...scheduled,
-    ...additions(pool, accounts),
-    row(button("Delete pool", `delete:${pool.id}`)),
+    ...(none ? [text("No account can take work now.", "warning")] : []),
+    rowsOf(...pool.members.map((id, at) => {
+      const account = known.get(id);
+      const name = account === undefined ? `Account ${id}` : clean(account.label);
+      return member(pool, id, at, name, providers.get(account?.provider ?? "") ?? "", ranked, view);
+    })),
+    ...additions(pool, accounts, providers),
   );
 }
 
@@ -2234,18 +2254,18 @@ async function poolsPage(host      )                {
     }
   } else {
     body.push(
-      row(heading("Your pools"), button("New pool", "new")),
-      ...list.map((pool) => el(
-        { kind: "card", action: { id: `pool:${pool.id}` } },
-        text(`${clean(pool.name)}${pool.id === current?.id ? " (open)" : ""}`),
+      row(heading("Your pools"), button("New pool", "new", [], { icon: "plus" })),
+      el({ kind: "list", selectable: true }, ...list.map((pool) => el(
+        { kind: "list_row", action: { id: `pool:${pool.id}` }, current: pool.id === current?.id },
+        text(clean(pool.name)),
         hint(`${size(pool.members.length)}. ${used(pool.projects.length)}.`),
-      )),
+      ))),
     );
   }
   if (current !== undefined) {
     const order = ranked.ok ? ranked.value.pools.find((each) => each.pool === current.id) : undefined;
     if (!ranked.ok) body.push(hint("Couldn't load the account order."));
-    body.push(detail(current, items, view, order));
+    body.push(detail(current, items, await providerNames(host), view, order));
   }
   const retry = await retrySection(host);
   const whole = accounts.ok && scheduled.ok && ranked.ok && retry.component.kind !== "load_error";
@@ -2254,8 +2274,8 @@ async function poolsPage(host      )                {
     hint("A pool is a group of accounts for a project. When one account runs out, agents move to the next one in the pool."),
     ...note(problem, "danger"),
     ...note(message, "success"),
-    ...(view === null ? [hint("Couldn't load account choice.")] : [appChoices(view)]),
     ...body,
+    ...(view === null ? [hint("Couldn't load account choice.")] : [appChoices(view)]),
     retry,
     ...(whole ? [] : [button("Try again", "retry")]),
   );
@@ -2408,6 +2428,7 @@ async function poolsAct(host      , id        , inputs        )                {
     const outcome = await saveChoice(host, id, inputs);
     if (outcome !== null) said(outcome);
   }
+  else if (id === "retry-pick") pickRetry(inputs["provider-retry"] ?? "");
   else if (id === "retry-save") said(await saveRetry(host, inputs["provider-retry"] ?? ""));
   else if (id !== "retry" && id !== "delete-no") await onPool(host, id, inputs);
 }

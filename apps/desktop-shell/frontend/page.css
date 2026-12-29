@@ -502,6 +502,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-list-row.ui-has-icon { grid-template-columns: auto minmax(40%, 1fr) minmax(0, max-content); }
 .frame-main .ui-list-row > :is(.badge, .btn, .ui-menu) ~ :is(.badge, .btn, .ui-menu) { grid-column: 1; grid-row: auto; justify-self: start; margin: 6px 0 0; }
 .frame-main .ui-list-row > :is(.field, .segmented-field) ~ :is(.field, .segmented-field) { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) auto; margin-top: 10px; }
+.frame-main .ui-list-row > .ui-column:not(:first-child) { margin-top: var(--space-3); }
 .frame-main .ui-list-row > .icon { margin-right: var(--space-3); }
 .frame-main li:first-child > button.ui-list-row { border-radius: var(--radius-panel) var(--radius-panel) 0 0; }
 .frame-main li:last-child > button.ui-list-row { border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
@@ -523,6 +524,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-list-row > :is(.field:has(> .textarea), .ui-kv, .ui-table, .ui-list, .empty-state) { grid-column: 1 / -1; max-width: none; }
 .frame-main .ui-list-row > .switch-label { grid-column: 1 / -1; flex-direction: row-reverse; justify-content: space-between; }
 .frame-main .ui-card > :is(.ui-list, .ui-table) { margin: var(--space-1) calc(-1 * var(--space-4)) calc(-1 * var(--space-3)); width: auto; border-width: 1px 0 0; border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
+.frame-main .ui-card > :is(.ui-list, .ui-table):not(:last-child) { margin-bottom: 0; border-bottom-width: 1px; border-radius: 0; }
 .frame-main .ui-card > .ui-text:first-child + .ui-heading { font-size: 22px; line-height: 28px; font-variant-numeric: tabular-nums; }
 .frame-main .ui-card > .ui-row:first-child:has(> .icon:first-child) { flex-wrap: nowrap; }
 .frame-main .ui-row > .icon { flex: none; }
@@ -537,6 +539,9 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-table .num { text-align: right; }
 .frame-main .ui-table tr.ui-pressable:is(:hover, :focus-visible) { background: var(--surface-2); }
 .frame-main .ui-table tr.ui-pressable:focus-visible { outline-offset: -2px; }
+.frame-main .ui-form:has(> .ui-row:first-child:nth-last-child(2)) { display: flex; flex-wrap: wrap; align-items: flex-end; }
+.frame-main .ui-form > .ui-row:first-child:nth-last-child(2) { flex: 1 1 240px; }
+.frame-main .ui-form > .ui-row > .field { flex: 1 1 110px; }
 .frame-main .ui-kv { grid-template-columns: fit-content(38%) minmax(0, 1fr); }
 .frame-main .ui-list-row > .ui-kv { margin-top: var(--space-2); font-size: var(--font-secondary); line-height: 18px; color: var(--text-2); }
 .frame-main .ui-kv dt { font-size: var(--font-secondary); }

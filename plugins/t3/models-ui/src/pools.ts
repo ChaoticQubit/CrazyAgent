@@ -1,11 +1,11 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { pools, ranking, removePool, savePool, schedule } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { catalog, pools, ranking, removePool, savePool, schedule } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account, Pool, PoolRanking, ScheduleView } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, button, clean, el, heading, list as rowsOf, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { appChoices, heldLine, made, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } from "./choice.ts";
+import { appChoices, heldLine, made, planOf, planLine, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } from "./choice.ts";
 import { allAccounts, andList, failed, field, form, hint, note, picker, pickRefused, why } from "./common.ts";
-import { retrySection, saveRetry } from "./retry.ts";
+import { pickRetry, retrySection, saveRetry } from "./retry.ts";
 import { ELSEWHERE } from "../../../../crates/sdk/ts/src/picks.ts";
 
 const MEMBERS_MAX = 15;
@@ -20,8 +20,14 @@ let scheduling: bigint | null = null;
 let message = "";
 let problem = "";
 
-const names = (accounts: readonly Account[]): ReadonlyMap<bigint, string> =>
-  new Map(accounts.map((account) => [account.id, clean(account.label)]));
+type Providers = ReadonlyMap<string, string>;
+
+/** The names of the providers, none when they cannot be read. Input: the host. Output: each
+ * provider's name by its id. */
+async function providerNames(host: Host): Promise<Providers> {
+  const read = await catalog(host);
+  return new Map(read.ok ? read.value.providers.map((each) => [each.provider, clean(each.name)]) : []);
+}
 
 const used = (count: number): string =>
   count === 0 ? "Not used" : count === 1 ? "Used by 1 project" : `Used by ${count} projects`;
@@ -36,7 +42,8 @@ function newPool(accounts: readonly Account[]): Tree {
       row(button("Add account", "go:settings:accounts"), button("Cancel", "new-cancel")),
     );
   }
-  return stack(
+  return el(
+    { kind: "card", action: null },
     heading("New pool"),
     hint("This pool is created with its first account."),
     form("form-new", "Create pool", "new-save", ["new-name", "new-first"],
@@ -60,51 +67,59 @@ function orderLine(view: ScheduleView, pool: Pool): string {
   return `${line} ${own === 1 ? "1 project using this pool sets its own order." : `${own} projects using this pool set their own order.`}`;
 }
 
-function place(account: bigint, ranked: PoolRanking | undefined, view: ScheduleView | null): string {
-  if (ranked === undefined) return "";
-  const at = ranked.ready.indexOf(account);
-  if (at >= 0) return `Position ${at + 1}`;
-  const held = ranked.held.find((each) => each.account === account);
-  return held === undefined ? "" : heldLine(held, view === null ? 0 : planOf(view, account).reserve_percent);
+/** Where an account stands in the pool's order: its place, or why it is held. Inputs: the
+ * account, the pool's ranking and the schedule. Output: the chip, or the line. */
+function place(account: bigint, ranked: PoolRanking | undefined, view: ScheduleView | null): { readonly chip: string; readonly line: string } {
+  const at = ranked?.ready.indexOf(account) ?? -1;
+  if (at >= 0) return { chip: `Position ${at + 1}`, line: "" };
+  const held = ranked?.held.find((each) => each.account === account);
+  return { chip: "", line: held === undefined ? "" : heldLine(held, view === null ? 0 : planOf(view, account).reserve_percent) };
 }
 
+/** One account of the open pool: its name, its place and its plan, a menu for what can be done
+ * with it, and its schedule while that is open. */
 function member(
   pool: Pool,
   account: bigint,
   at: number,
   name: string,
+  provider: string,
   ranked: PoolRanking | undefined,
   view: ScheduleView | null,
 ): Tree {
-  const moves: Tree[] = [];
-  if (at > 0) moves.push(button(`Move up ${name}`, `up:${account}`));
-  if (at < pool.members.length - 1) moves.push(button(`Move down ${name}`, `down:${account}`));
-  return stack(
-    text(name),
-    hint(place(account, ranked, view)),
-    row(
-      ...moves,
-      ...(view === null ? [] : [button(`Schedule for ${name}`, `plan:${account}`)]),
-      button(`Remove ${name}`, `drop:${account}`),
-    ),
+  const { chip, line } = place(account, ranked, view);
+  const items: Tree[] = [];
+  if (at > 0) items.push(button("Move up", `up:${account}`));
+  if (at < pool.members.length - 1) items.push(button("Move down", `down:${account}`));
+  if (view !== null) items.push(button("Schedule", `plan:${account}`));
+  items.push(button("Remove from pool", `drop:${account}`, [], { look: "danger" }));
+  const about = [provider, view === null ? "" : planLine(planOf(view, account))].filter((part) => part !== "");
+  return listRow(
+    null,
+    row(text(name), ...(chip === "" ? [] : [el({ kind: "status_chip", text: chip, tone: "muted" })])),
+    ...(about.length === 0 ? [] : [hint(`${about.join(". ")}.`)]),
+    ...(line === "" ? [] : [text(line, "warning")]),
+    el({ kind: "menu", label: `More for ${name}` }, ...items),
+    ...(view !== null && scheduling === account ? [planPanel(view, account, name)] : []),
   );
 }
 
-function additions(pool: Pool, accounts: readonly Account[]): readonly Tree[] {
+/** The accounts the pool can still take, each a row that adds it, open while the pool is empty. */
+function additions(pool: Pool, accounts: readonly Account[], providers: Providers): readonly Tree[] {
   if (pool.members.length >= MEMBERS_MAX) return [hint(FULL)];
   const open = accounts.filter((account) => !pool.members.includes(account.id));
   if (open.length === 0) return [];
-  return [
-    heading("Add account"),
-    el({
-      kind: "table",
-      columns: [{ label: "Account" }, { label: "Provider" }],
-      rows: open.map((account) => ({
-        cells: [clean(account.label), clean(account.provider)],
-        action: { id: `join:${account.id}` },
-      })),
-    }),
-  ];
+  return [el(
+    { kind: "fold", title: "Add account", open: pool.members.length === 0 },
+    rowsOf(...open.map((account) => {
+      const provider = providers.get(account.provider);
+      return el(
+        { kind: "list_row", action: { id: `join:${account.id}` }, icon: "plus" },
+        text(clean(account.label)),
+        ...(provider === undefined ? [] : [hint(provider)]),
+      );
+    })),
+  )];
 }
 
 function confirmDelete(pool: Pool): Tree {
@@ -124,11 +139,11 @@ function confirmDelete(pool: Pool): Tree {
 function detail(
   pool: Pool,
   accounts: readonly Account[],
+  providers: Providers,
   view: ScheduleView | null,
   ranked: PoolRanking | undefined,
 ): Tree {
-  const known = names(accounts);
-  const name = (account: bigint): string => known.get(account) ?? `Account ${account}`;
+  const known = new Map(accounts.map((account) => [account.id, account]));
   const strategy = `strategy-${pool.id}`;
   const rename = `name-${pool.id}`;
   const stored = pool.strategy ?? "default";
@@ -141,21 +156,22 @@ function detail(
     ], stored, `order:${pool.id}:${stored}`),
     hint(orderLine(view, pool)),
   ];
-  const scheduled = view !== null && scheduling !== null && pool.members.includes(scheduling)
-    ? [planPanel(view, scheduling, name(scheduling))] : [];
-  return stack(
-    heading(clean(pool.name)),
+  return el(
+    { kind: "card", action: null },
+    row(heading(clean(pool.name)), button("Delete pool", `delete:${pool.id}`, [], { look: "quiet" })),
     hint(`${used(pool.projects.length)}. ${size(pool.members.length)}. Shown on each project's pool picker.`),
     ...(pool.id === FIRST_POOL ? [hint(MADE)] : []),
     ...(confirming === pool.id ? [confirmDelete(pool)] : []),
-    form("form-rename", "Rename pool", "rename-save", [rename], field(rename, "Pool name", pool.name)),
+    form("form-rename", "Rename pool", "rename-save", [rename], row(field(rename, "Pool name", pool.name))),
     ...order,
     ...(pool.members.length === 0 ? [text("No accounts yet. Use Add account to put one in this pool.")] : []),
-    ...(none ? [text("No account can take work now.")] : []),
-    ...pool.members.map((account, at) => member(pool, account, at, name(account), ranked, view)),
-    ...scheduled,
-    ...additions(pool, accounts),
-    row(button("Delete pool", `delete:${pool.id}`)),
+    ...(none ? [text("No account can take work now.", "warning")] : []),
+    rowsOf(...pool.members.map((id, at) => {
+      const account = known.get(id);
+      const name = account === undefined ? `Account ${id}` : clean(account.label);
+      return member(pool, id, at, name, providers.get(account?.provider ?? "") ?? "", ranked, view);
+    })),
+    ...additions(pool, accounts, providers),
   );
 }
 
@@ -182,18 +198,18 @@ export async function poolsPage(host: Host): Promise<Tree> {
     }
   } else {
     body.push(
-      row(heading("Your pools"), button("New pool", "new")),
-      ...list.map((pool) => el(
-        { kind: "card", action: { id: `pool:${pool.id}` } },
-        text(`${clean(pool.name)}${pool.id === current?.id ? " (open)" : ""}`),
+      row(heading("Your pools"), button("New pool", "new", [], { icon: "plus" })),
+      el({ kind: "list", selectable: true }, ...list.map((pool) => el(
+        { kind: "list_row", action: { id: `pool:${pool.id}` }, current: pool.id === current?.id },
+        text(clean(pool.name)),
         hint(`${size(pool.members.length)}. ${used(pool.projects.length)}.`),
-      )),
+      ))),
     );
   }
   if (current !== undefined) {
     const order = ranked.ok ? ranked.value.pools.find((each) => each.pool === current.id) : undefined;
     if (!ranked.ok) body.push(hint("Couldn't load the account order."));
-    body.push(detail(current, items, view, order));
+    body.push(detail(current, items, await providerNames(host), view, order));
   }
   const retry = await retrySection(host);
   const whole = accounts.ok && scheduled.ok && ranked.ok && retry.component.kind !== "load_error";
@@ -202,8 +218,8 @@ export async function poolsPage(host: Host): Promise<Tree> {
     hint("A pool is a group of accounts for a project. When one account runs out, agents move to the next one in the pool."),
     ...note(problem, "danger"),
     ...note(message, "success"),
-    ...(view === null ? [hint("Couldn't load account choice.")] : [appChoices(view)]),
     ...body,
+    ...(view === null ? [hint("Couldn't load account choice.")] : [appChoices(view)]),
     retry,
     ...(whole ? [] : [button("Try again", "retry")]),
   );
@@ -362,6 +378,7 @@ export async function poolsAct(host: Host, id: string, inputs: Inputs): Promise<
     const outcome = await saveChoice(host, id, inputs);
     if (outcome !== null) said(outcome);
   }
+  else if (id === "retry-pick") pickRetry(inputs["provider-retry"] ?? "");
   else if (id === "retry-save") said(await saveRetry(host, inputs["provider-retry"] ?? ""));
   else if (id !== "retry" && id !== "delete-no") await onPool(host, id, inputs);
 }
