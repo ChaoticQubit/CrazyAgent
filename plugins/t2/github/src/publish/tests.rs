@@ -294,22 +294,44 @@ fn a_refused_create_leaves_no_doubt_and_a_lost_one_is_looked_for_before_the_next
 
 #[test]
 fn a_repository_found_after_a_lost_answer_is_ours_only_when_it_is_new_empty_and_as_asked() {
-    let changes: [fn(&mut Repo); 4] = [
-        |repo| repo.created_at = "2026-12-31T23:54:58Z".into(),
-        |repo| repo.is_private = false,
-        |repo| repo.description = "Theirs".into(),
-        |repo| repo.branches.push("main".into()),
+    type Change = fn(&mut Repo);
+    let maybe = (Step::Creating, stop("github_repo_maybe_ours"));
+    let older = (Step::Committed, stop(create::NAME_TAKEN));
+    let changes: [(Change, (Step, Option<String>)); 4] = [
+        (
+            |repo| repo.created_at = "2026-12-31T23:54:58Z".into(),
+            older,
+        ),
+        (|repo| repo.is_private = false, maybe.clone()),
+        (|repo| repo.description = "Theirs".into(), maybe.clone()),
+        (|repo| repo.branches.push("main".into()), maybe),
     ];
-    for (at, change) in changes.iter().enumerate() {
+    for (at, (change, expected)) in changes.into_iter().enumerate() {
         let mut fake = Fake::new().started();
         fake.fault(Method::Post, "user/repos", Fault::LostAfter);
         fake.approved();
         change(&mut fake.repos[0]);
         let before = fake.repos[0].branches.clone();
-        let expected = (Step::Committed, stop(create::NAME_TAKEN));
         assert_eq!(fake.continued(), expected, "{at}");
         assert_eq!(fake.repos[0].branches, before);
+        discard(&mut fake, PROJECT).unwrap();
+        let left = (expected.0 == Step::Creating).then(|| "octo/shop".into());
+        assert_eq!(fake.shown().left, left, "{at}");
     }
+}
+
+#[test]
+fn a_repository_github_does_not_show_yet_is_not_taken_for_another_ones() {
+    let mut fake = Fake::new().started();
+    fake.fault(Method::Post, "user/repos", Fault::LostAfter);
+    fake.approved();
+    for status in [404, 301] {
+        fake.fault(Method::Get, "octo/shop", Fault::Says(status, "{}"));
+        let maybe = (Step::Creating, stop("github_repo_maybe_ours"));
+        assert_eq!(fake.continued(), maybe, "{status}");
+    }
+    assert_eq!(fake.continued(), (Step::Done, None));
+    assert_eq!(fake.repos.len(), 1);
 }
 
 #[test]
