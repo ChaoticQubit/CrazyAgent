@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sdk::Refusal;
-use sdk::generated::agents::Provide as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::bridge::Agents;
 use super::build::{self, Builds, Pin, State};
 use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
 use super::workspace::Section;
@@ -17,9 +17,6 @@ use crate::store;
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
-
-/// The caller name the host reads its agents under.
-const HOST: &str = "host";
 
 /// One thing the owner does with a project's editor. The shell sends it over the owner's
 /// own request; no capability and no plugin reaches it.
@@ -239,12 +236,10 @@ fn account_home() -> Option<PathBuf> {
     home.is_absolute().then_some(home)
 }
 
-/// The project's agents as workspace folders, newest first.
-fn sections(agents: &AgentCaps, project: &str, root: &Path) -> Vec<Section> {
-    let mut listed = agents
-        .list(HOST, project.to_owned(), 0)
-        .map_or_else(|_| Vec::new(), |list| list.items);
-    listed.sort_by_key(|agent| std::cmp::Reverse(agent.started_ms));
+/// The project's agents as workspace folders: those that run, then the rest, newest first.
+fn sections(agents: &dyn Agents, project: &str, root: &Path) -> Vec<Section> {
+    let mut listed = agents.listed(project).unwrap_or_default();
+    listed.sort_by_key(|agent| std::cmp::Reverse((agent.state == "running", agent.started_ms)));
     let worktrees = root
         .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
         .join("worktrees");

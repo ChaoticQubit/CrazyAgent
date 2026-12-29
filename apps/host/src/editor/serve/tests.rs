@@ -422,3 +422,44 @@ fn a_project_removed_during_a_start_leaves_no_server() {
     assert_eq!(ended, json!({"refused": "project_unknown"}));
     assert!(!rig.folder().join("token").exists());
 }
+
+/// Agents as the host lists them, a page at a time already put together.
+struct Listed(Vec<sdk::generated::agents::Agent>);
+
+impl crate::editor::bridge::Agents for Listed {
+    fn listed(&self, _: &str) -> Result<Vec<sdk::generated::agents::Agent>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn sent(&self, _: &str, _: String) -> Result<(), String> {
+        unreachable!("a list sends nothing")
+    }
+}
+
+#[test]
+fn an_agent_that_runs_is_in_the_explorer_however_long_ago_it_started() {
+    let agent = |id: String, state: &str, started_ms| sdk::generated::agents::Agent {
+        id,
+        project: "p1".into(),
+        harness: "claude".into(),
+        task: String::new(),
+        state: state.into(),
+        branch: String::new(),
+        base: String::new(),
+        target: String::new(),
+        terminal: true,
+        started_ms,
+        session: true,
+    };
+    let mut all: Vec<_> = (1..=200)
+        .map(|at| agent(format!("done-{at}"), "exited", at + 10))
+        .collect();
+    all.push(agent("old".into(), "running", 1));
+    let shown = sections(&Listed(all), "p1", Path::new("/w"));
+    let first: Vec<&str> = shown
+        .iter()
+        .take(crate::editor::workspace::AGENTS_MAX)
+        .map(|section| section.name.as_str())
+        .collect();
+    assert_eq!(first[..3], ["old", "done-200", "done-199"]);
+}
