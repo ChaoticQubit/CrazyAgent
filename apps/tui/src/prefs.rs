@@ -1,6 +1,7 @@
 //! The choices this terminal app keeps for itself: its colours and Shift-Enter.
 
-use std::io::{self, Write};
+use std::fs::{DirBuilder, File};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{
@@ -43,11 +44,12 @@ const COLOR_WORDS: [(Colors, &str); 4] = [
 ];
 
 fn read(path: &Path) -> Option<Value> {
-    let metadata = std::fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > FILE_BYTES_MAX {
-        return None;
-    }
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    let regular = path.is_file().then_some(path)?;
+    let mut text = Vec::new();
+    let held = File::open(regular).ok()?;
+    held.take(FILE_BYTES_MAX + 1).read_to_end(&mut text).ok()?;
+    let whole = u64::try_from(text.len()).is_ok_and(|bytes| bytes <= FILE_BYTES_MAX);
+    whole.then(|| serde_json::from_slice(&text).ok()).flatten()
 }
 
 /// The kept choices. Input: the file. Output: the choices, the default for each one the
@@ -65,36 +67,41 @@ pub fn load(path: &Path) -> Prefs {
     }
 }
 
+/// The folder of the choices, made for this user alone when it is missing.
+fn own_folder(folder: &Path) -> io::Result<()> {
+    let mut folders = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
+    folders.recursive(true).create(folder)
+}
+
+/// Writes `text` to a file that did not exist, readable by this user alone.
+fn write_private(file: &Path, text: &str) -> io::Result<()> {
+    let mut options = File::options();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut made = options.write(true).create_new(true).open(file)?;
+    made.write_all(text.as_bytes())
+}
+
 /// Keeps the choices in a file only this user can read, replaced in one step.
 ///
 /// # Errors
 ///
 /// The file system's refusal.
 pub fn save(path: &Path, prefs: Prefs) -> io::Result<()> {
-    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut folders = std::fs::DirBuilder::new();
-    folders.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
-    folders.create(folder)?;
-    let word = COLOR_WORDS
-        .iter()
-        .find(|(colors, _)| *colors == prefs.colors)
-        .map_or("system", |(_, word)| word);
-    let text = json!({ "colors": word, "shift_enter": prefs.shift_enter }).to_string();
+    own_folder(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let named = COLOR_WORDS.iter().find(|row| row.0 == prefs.colors);
+    let text = json!({
+        "colors": named.map_or("system", |row| row.1),
+        "shift_enter": prefs.shift_enter,
+    });
     let next = path.with_extension(format!("{}.new", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options
-        .open(&next)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .and_then(|()| std::fs::rename(&next, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&next);
-    }
-    written
+    write_private(&next, &text.to_string())
+        .and_then(|()| std::fs::rename(&next, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&next);
+        })
 }
 
 /// The terminal's report of Shift-Enter as a key of its own, asked for while it is wanted
@@ -146,17 +153,29 @@ mod tests {
             colors: Colors::Light,
             shift_enter: false,
         };
-        save(&file, chosen).unwrap();
-        save(&file, chosen).unwrap();
+        for _ in 0..2 {
+            save(&file, chosen).unwrap();
+        }
         assert_eq!(load(&file), chosen);
+        let names: Vec<_> = std::fs::read_dir(folder.path().join("host"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(names, ["terminal.json"], "no leftover of the replace");
+        assert!(for_this_user_alone(&file));
+    }
+
+    fn for_this_user_alone(file: &Path) -> bool {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
+            use std::os::unix::fs::MetadataExt;
+            file.metadata().is_ok_and(|kept| kept.mode() & 0o077 == 0)
         }
-        let beside = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
-        assert_eq!(beside, 1);
+        #[cfg(not(unix))]
+        {
+            file.is_file()
+        }
     }
 
     #[test]
