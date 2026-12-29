@@ -58,7 +58,7 @@ pub(super) fn settings_of(
 }
 
 /// The bytes of a file of the owner's, or none when nothing is there.
-fn own(path: &Path) -> Result<Option<Vec<u8>>, &'static str> {
+pub(super) fn own(path: &Path) -> Result<Option<Vec<u8>>, &'static str> {
     let opened = File::options()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())

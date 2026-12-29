@@ -283,7 +283,7 @@ fn name_byte(byte: u8) -> bool {
 
 /// Where a line has a run that starts with a known token prefix and goes on as a generated
 /// token does, with a digit and an uppercase letter. Output: the place of the prefix, or none.
-fn token(line: &str, pace: &Pace<'_>) -> Result<Option<Range<usize>>, &'static str> {
+pub(super) fn token(line: &str, pace: &Pace<'_>) -> Result<Option<Range<usize>>, &'static str> {
     let bytes = line.as_bytes();
     let mut start = 0;
     while start < bytes.len() {

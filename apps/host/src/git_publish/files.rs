@@ -339,7 +339,7 @@ pub(super) fn keep_pack(
     rustix::fs::fsync(&packs).map_err(|_| FAILED)
 }
 
-fn object_id(text: &str) -> Result<String, &'static str> {
+pub(super) fn object_id(text: &str) -> Result<String, &'static str> {
     if text.len() == 64 {
         return Err(UNSUPPORTED);
     }
