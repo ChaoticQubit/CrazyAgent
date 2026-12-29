@@ -4,7 +4,7 @@ import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const target = { kind: "project", id: "p1" };
 const agent = (id, state, task = `Task of ${id}`) => ({
-  id, project: "p1", harness: "claude-code", task, state, branch: `agent/${id}`, base: "b", target: "main",
+  id, project: "p1", harness: "claude-code", task, state, branch: `agent/${id}`, base: "b", target: "main", terminal: false, started_ms: "0",
 });
 const lines = (...records) => Buffer.from(records.map((record) => `${JSON.stringify(record)}\n`).join("")).toString("base64");
 const printed = lines(

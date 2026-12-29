@@ -4,8 +4,9 @@ use bus_gateway::{AllOn, Confirms, Gateway, Grants};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agent_desk;
 use sdk::generated::agents::{
-    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupMode,
-    CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing, LandingMode, LeftoverList,
+    self, Accepted, Agent, AgentCounts, AgentList, AgentOutput, BranchList, ChangeList,
+    CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing, LandingMode,
+    LeftoverList,
 };
 use sdk::{Refusal, Tier};
 use sdk_host::Bound;
@@ -62,6 +63,24 @@ fn absent() -> Refusal {
 }
 
 impl agents::Provide for Seen {
+    fn open(
+        &self,
+        _: &'static str,
+        project: String,
+        harness: String,
+        task: String,
+    ) -> Result<Agent, Refusal> {
+        self.agent(format!("open {project} {harness} {task}"))
+    }
+
+    fn counts(&self, _: &'static str) -> Result<AgentCounts, Refusal> {
+        self.note("counts".to_owned());
+        Ok(AgentCounts {
+            items: Vec::new(),
+            more: false,
+        })
+    }
+
     fn repository(
         &self,
         _: &'static str,
@@ -277,6 +296,8 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
         let id = || text("ag-1");
         let p = || text("p1");
         let _ = agent_desk::start(h, p(), text("claude-code"), text("do"));
+        let _ = agent_desk::open(h, p(), text("claude-code"), text("say"));
+        assert!(agent_desk::counts(h).expect("reads").items.is_empty());
         let _ = agent_desk::list(h, p(), 1);
         let _ = agent_desk::output(h, id(), 4);
         let _ = agent_desk::send(h, id(), text("go"));
@@ -305,6 +326,8 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
         seen.taken(),
         [
             "start p1 claude-code do",
+            "open p1 claude-code say",
+            "counts",
             "list p1 1",
             "output ag-1 4",
             "send ag-1 go",
@@ -388,6 +411,7 @@ fn a_bad_input_never_reaches_the_kernel() {
         assert!(agent_desk::stop(h, text("../x")).is_err());
         assert!(agent_desk::start(h, text("p1"), text("claude-code"), text(" ")).is_err());
         assert!(agent_desk::send(h, text("ag-1"), text("")).is_err());
+        assert!(agent_desk::open(h, text("p1"), text("claude-code"), text(" ")).is_err());
         let none = agent_desk::CleanupSettings {
             mode: agent_desk::CleanupMode::AfterDays,
             days: 0,

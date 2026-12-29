@@ -1,5 +1,9 @@
-type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text }
+events "Follow your agents starting and stopping"
+
+type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text, terminal: bool, started_ms: u64 }
 type AgentList { items: list<Agent>, more: bool }
+type AgentCount { project: text, running: u32 }
+type AgentCounts { items: list<AgentCount>, more: bool }
 type ChangedFile { path: text, status: text }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }
@@ -20,6 +24,17 @@ capability agent_desk.start(project: text, harness: text, task: text) -> Agent
   needs: agent_desk.write
   access: write
   words: "Start, steer and land your agents"
+  emits: AgentsChanged { changed: bool }
+capability agent_desk.open(project: text, harness: text, task: text) -> Agent
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.counts() -> AgentCounts
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
 capability agent_desk.list(project: text, after: u32) -> AgentList
   tier: t2
   needs: agent_desk.read

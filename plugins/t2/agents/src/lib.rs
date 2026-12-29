@@ -6,9 +6,9 @@ extern crate alloc;
 use alloc::string::String;
 use sdk::Refusal;
 use sdk::generated::agent_desk::{
-    Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, ChangedFile, CleanupMode,
-    CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing, LandingMode, LeftoverList,
-    Repository, Serve,
+    Accepted, Agent, AgentCount, AgentCounts, AgentList, AgentOutput, BranchList, ChangeList,
+    ChangedFile, CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing,
+    LandingMode, LeftoverList, Repository, Serve,
 };
 use sdk::generated::agents;
 
@@ -24,6 +24,8 @@ fn agent(from: agents::Agent) -> Agent {
         branch: from.branch,
         base: from.base,
         target: from.target,
+        terminal: from.terminal,
+        started_ms: from.started_ms,
     }
 }
 
@@ -95,6 +97,32 @@ impl Serve for AgentDesk {
         check::harness(&harness)?;
         check::task(&task)?;
         agents::start(host, project, harness, task).map(agent)
+    }
+
+    fn open(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+        harness: String,
+        task: String,
+    ) -> Result<Agent, Refusal> {
+        check::project(&project)?;
+        check::harness(&harness)?;
+        check::task(&task)?;
+        agents::open(host, project, harness, task).map(agent)
+    }
+
+    fn counts(&self, host: &dyn sdk::Host, _: &'static str) -> Result<AgentCounts, Refusal> {
+        let read = agents::counts(host)?;
+        let items = read.items.into_iter().map(|count| AgentCount {
+            project: count.project,
+            running: count.running,
+        });
+        Ok(AgentCounts {
+            items: items.collect(),
+            more: read.more,
+        })
     }
 
     fn list(

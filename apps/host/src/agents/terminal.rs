@@ -8,7 +8,8 @@ use sdk::Refusal;
 use serde::Deserialize;
 
 use super::{
-    AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, rejected, start_refused,
+    AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected,
+    start_refused,
 };
 use crate::layout::project_shell;
 use kernel_sandbox::model_proxy::{self, ModelProxy};
@@ -389,6 +390,8 @@ impl AgentCaps {
             .map_err(failed)?;
         let mut record = Self::record(&held, &id)?;
         record.account = picked.id;
+        record.terminal = true;
+        record.started_ms = now_ms();
         if let Err(refusal) = self.launch(&mut held, &record, &picked, Some(size)) {
             self.accounts.release(picked.id);
             return Err(refusal);

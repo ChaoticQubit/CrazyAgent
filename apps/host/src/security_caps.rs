@@ -567,6 +567,8 @@ impl update::Provide for Absent {
 }
 
 #[cfg(test)]
+mod github_tests;
+#[cfg(test)]
 mod tests;
 
 impl events::Provide for Absent {
@@ -645,6 +647,20 @@ impl questions::Provide for Absent {
 }
 
 impl agents::Provide for Absent {
+    fn open(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<agents::Agent, Refusal> {
+        Err(absent())
+    }
+
+    fn counts(&self, _: &'static str) -> Result<agents::AgentCounts, Refusal> {
+        Err(absent())
+    }
+
     fn repository(&self, _: &'static str, _: String) -> Result<agents::Repository, Refusal> {
         Err(absent())
     }

@@ -18,6 +18,8 @@ use crate::agents::AgentCaps;
 #[cfg(unix)]
 use crate::agents::desk::HostDesk;
 use crate::agents::host::{HostAccounts, HostProjects};
+#[cfg(unix)]
+use crate::agents::watch;
 use crate::gateway;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
@@ -258,6 +260,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             async move { jobs.serve(running).await }
         });
         #[cfg(unix)]
+        let watching = agents
+            .as_ref()
+            .and_then(|agents| watch::spawn(layout.state_root(), Arc::clone(agents), &running));
+        #[cfg(unix)]
         let working =
             agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
         serving(&endpoint);
@@ -278,6 +284,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         #[cfg(unix)]
         if let Some(working) = working {
             let _ = working.await;
+        }
+        #[cfg(unix)]
+        if let Some(watching) = watching {
+            let _ = watching.await;
         }
         unlink(&root, &created);
         match served {
