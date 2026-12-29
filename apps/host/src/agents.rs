@@ -1,17 +1,13 @@
 use began::Began;
 use std::collections::HashMap;
-use std::fs;
 use std::io;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
+use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
-use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues, Proxy};
 use kernel_processes::exec::{Owner, RunId, Runs, Size, WRITE_BYTES_MAX};
 use kernel_processes::finding::Places;
 use kernel_sandbox::model_proxy::ModelProxy;
@@ -25,9 +21,9 @@ use sdk::generated::agents::{
     GivenText, Landing, LeftoverList, SignIn,
 };
 
-use crate::layout::{Checkout, HostLayout, agent_sandbox_running};
+use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
-use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
+use crate::sdk_exec::{ExecCaps, Leaves, torn_down};
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 mod account_home;
@@ -49,6 +45,7 @@ mod land;
 mod landing_choice;
 #[cfg(all(test, unix))]
 mod landing_choice_tests;
+mod launching;
 mod own_branch;
 mod page;
 mod reach;
@@ -61,7 +58,7 @@ pub(crate) mod terminal;
 pub(crate) mod tests;
 mod usage;
 
-use account_home::{Credential, Handoff, sign_in_home};
+use account_home::{Credential, sign_in_home};
 use briefed::Given;
 use channel::Channel;
 use desk::Desk;
@@ -83,13 +80,6 @@ const EMPTY_TREES: [&str; 2] = [
     "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
     "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
 ];
-
-/// The endpoint a harness with its own sign-in or key and no address of its own reaches.
-const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
-
-/// The endpoints Codex's model traffic goes to with its own sign-in: ChatGPT and the OpenAI
-/// API.
-const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.com"];
 
 /// How the host talks to a live harness: Claude Code takes stream-json lines, Codex holds an
 /// app-server conversation.
@@ -156,21 +146,6 @@ pub trait Accounts: Send + Sync {
     /// Records whether an account's sign-in with its maker holds. Inputs: the account and
     /// whether it does.
     fn record_sign_in(&self, account: u64, signed_in: bool);
-}
-
-/// A harness that has started: its run and everything that lives as long as it.
-struct Spawned {
-    began: Began,
-    relay: Option<relay::Relay>,
-    run: RunId,
-    driver: Driver,
-    credential: Option<Credential>,
-    installed: InstalledSandbox,
-    proxy: Option<ModelProxy>,
-    /// What the harness was given, none without a desk.
-    given: Option<Given>,
-    /// The harness's way to ask the owner.
-    channel: Option<Channel>,
 }
 
 /// One started harness: its run, its files, the sandbox it runs in and the account it
@@ -326,323 +301,6 @@ impl AgentCaps {
         }
     }
 
-    /// Starts the harness of an agent in its sandbox and sends it its task.
-    fn launch(
-        &self,
-        held: &mut Held,
-        record: &Record,
-        picked: &Picked,
-        screen: Option<Size>,
-    ) -> Result<(), Refusal> {
-        if held.closing {
-            return Err(failed("agents_host_stopping"));
-        }
-        let spec = known_harness(&record.harness).map_err(rejected)?;
-        if held
-            .live
-            .values()
-            .filter(|live| live.account.is_some())
-            .count()
-            >= RUNNING_MAX
-        {
-            return Err(failed("agents_running_full"));
-        }
-        let name = spec.programs.first().expect("a harness names a program");
-        let (program, first) = self.exec.found(name).map_err(failed)?;
-        let program = std::fs::canonicalize(program)
-            .map_err(|_| failed("agents_program_unreadable"))?
-            .into_os_string();
-        let start = std::iter::once(program)
-            .chain(first)
-            .map(|word| word.into_string())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| failed("agents_program_path_not_text"))?;
-        held.owners += 1;
-        let owner = Owner(held.owners);
-        let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-        let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
-        match self.spawn(record, picked, start, &leaves, screen) {
-            Ok(Spawned {
-                run,
-                driver,
-                credential,
-                installed,
-                proxy,
-                began,
-                relay,
-                given,
-                channel,
-            }) => {
-                let codex = record.harness == "codex";
-                let followed = (codex || screen.is_none()).then(|| {
-                    usage::Follower::start(usage::Source {
-                        state_root: self.layout.state_root().to_path_buf(),
-                        runs: Arc::clone(&self.runs),
-                        owner,
-                        run,
-                        account: picked.id,
-                        project: record.project.clone(),
-                        agent: record.id.clone(),
-                        model: picked.model.clone(),
-                        rollouts: codex.then(|| leaves.home.clone()),
-                    })
-                });
-                let usage = match followed.transpose() {
-                    Ok(usage) => usage,
-                    Err(code) => {
-                        let _ = self.runs.stop(owner, run);
-                        drop(credential);
-                        torn_down(&leaves.folder, &leaves.profile);
-                        return Err(failed(code));
-                    }
-                };
-                held.live.insert(
-                    record.id.clone(),
-                    Live {
-                        account: Some(picked.id),
-                        run,
-                        driver,
-                        credential,
-                        given,
-                        channel,
-                        usage,
-                        leaves,
-                        _installed: installed,
-                        began,
-                        _proxy: proxy,
-                        _relay: relay,
-                    },
-                );
-                Ok(())
-            }
-            Err(refusal) => {
-                torn_down(&leaves.folder, &leaves.profile);
-                Err(refusal)
-            }
-        }
-    }
-
-    fn spawn(
-        &self,
-        record: &Record,
-        picked: &Picked,
-        start: Vec<String>,
-        leaves: &Leaves,
-        screen: Option<Size>,
-    ) -> Result<Spawned, Refusal> {
-        let text = |path: &Path| {
-            path.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| failed("agents_path_not_text"))
-        };
-        let worktree = Self::worktree(record);
-        let identity = landing::engine_identity();
-        let state = text(self.layout.state_root())?;
-        let owner_home = std::env::var("HOME").map_err(|_| failed("agents_home_unset"))?;
-        let relayed = picked
-            .key
-            .as_ref()
-            .map(|saved| relayed(saved, &leaves.home))
-            .transpose()
-            .map_err(failed)?;
-        let (relay, account) = match relayed {
-            Some((relay, account)) => (Some(relay), account),
-            None => (None, picked.account.clone()),
-        };
-        let built = build(&Launch {
-            harness: known_harness(&record.harness).map_err(rejected)?,
-            start,
-            working_dir: text(&worktree)?,
-            trust_folders: vec![text(&worktree)?],
-            agent_home: text(&leaves.home)?,
-            data_root_244: format!("{owner_home}/.crazyagent"),
-            owner_home,
-            data_root_25: state,
-            model: picked.model.clone(),
-            tools: true,
-            account: account.clone(),
-            git_identity: GitIdentity {
-                name: identity.name.clone(),
-                email: identity.email.clone(),
-            },
-        })
-        .map_err(rejected)?;
-        let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
-        let (harness, endpoints) = harness_of(codex, &account, picked.model.as_deref());
-        let paths = self.projects.launch_paths(&record.project)?;
-        let access = paths.policy().access;
-        if record.own_branch && access == AgentAccess::Sandboxed {
-            return Err(failed("agent_access_lowered"));
-        }
-        let choice = paths.policy().network;
-        let reach = match access {
-            AgentAccess::Full => reach::unbounded(),
-            AgentAccess::Sandboxed | AgentAccess::OwnBranch => reach::reach(
-                choice,
-                i64::try_from(leaves.owner.0).unwrap_or(i64::MAX),
-                &endpoints,
-            )
-            .map_err(failed)?,
-        };
-        let channel = self
-            .desk
-            .as_ref()
-            .filter(|_| cfg!(target_os = "macos"))
-            .map(|desk| Channel::open(Arc::clone(desk), &record.id, &record.project))
-            .transpose()
-            .map_err(|_| failed("agents_channel_unavailable"))?;
-        let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
-        let given = self
-            .desk
-            .as_deref()
-            .map(|desk| Given::read(desk, &record.project, &record.root, access, asking))
-            .transpose()?;
-        let mut argv = built.argv;
-        if let Some(channel) = &channel {
-            channel
-                .name_server(codex, &mut argv)
-                .map_err(|()| failed("agents_channel_unnamed"))?;
-        }
-        let paths = match &channel {
-            Some(channel) => paths.reaching(channel.socket()),
-            None => paths,
-        };
-        if let Some(given) = &given {
-            given
-                .hand_over(codex, &leaves.home, &mut argv)
-                .and_then(|()| given.keep(self.layout.state_root(), &record.id))
-                .map_err(|_| failed("agents_given_unwritten"))?;
-        }
-        let (program, words) = argv.split_first().expect("a launch has a program");
-        let installed = agent_sandbox_running(
-            &self.layout,
-            &record.root,
-            &worktree,
-            &leaves.home,
-            &leaves.folder.join("tmp"),
-            reach.network,
-            &leaves.profile,
-            Some(Path::new(program)),
-            &paths,
-            match record.own_branch {
-                true => Checkout::Own,
-                false => Checkout::Linked,
-            },
-        )
-        .map_err(|error| {
-            eprintln!("agents_sandbox_refused {error}");
-            failed("agents_sandbox_refused")
-        })?;
-        let credential = self.signed_in(record, picked, codex, &leaves.home, leaves.owner)?;
-        let mut command = match screen {
-            Some(_) => {
-                let mut command = terminal::shimmed(program);
-                command.args(terminal::interactive(codex, words));
-                command
-            }
-            None => {
-                let mut command = Command::new(program);
-                command.args(words);
-                command
-            }
-        };
-        command.current_dir(&worktree);
-        if screen.is_some() && !codex {
-            let first_run = terminal::claude_first_run(&text(&worktree)?);
-            std::fs::write(leaves.home.join(".claude.json"), first_run)
-                .map_err(|_| failed("agents_home_unwritten"))?;
-        }
-        let values = HarnessValues {
-            harness,
-            tools: true,
-            identity_name: &identity.name,
-            identity_email: &identity.email,
-            proxy: reach.proxy.as_ref().map(|proxy| Proxy {
-                port: proxy.port(),
-                direct_loopback: reach.direct,
-            }),
-        };
-        let wrap = match installed.is_unconfined() {
-            true => kernel_exec_cap::full_access_harness,
-            false => kernel_exec_cap::confined_harness,
-        };
-        let asking = match installed.is_unconfined() {
-            true => kernel_exec_cap::full_access_harness_asking,
-            false => kernel_exec_cap::confined_harness_asking,
-        };
-        let confined = match &channel {
-            Some(channel) => asking(&installed, &worktree, &command, &values, channel.token()),
-            None => wrap(&installed, &worktree, &command, &values),
-        }
-        .map_err(failed)?;
-        if let Some(size) = screen {
-            let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
-                .map_err(failed)?;
-            let driver = Driver::Terminal;
-            let proxy = reach.proxy;
-            return Ok(Spawned {
-                began: Began::under(paths.policy(), &record.root),
-                relay,
-                given,
-                channel,
-                run,
-                driver,
-                credential,
-                installed,
-                proxy,
-            });
-        }
-        let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
-        match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
-            Ok(driver) => Ok(Spawned {
-                began: Began::under(paths.policy(), &record.root),
-                relay,
-                given,
-                channel,
-                run,
-                driver,
-                credential,
-                installed,
-                proxy: reach.proxy,
-            }),
-            Err(code) => {
-                let _ = self.runs.stop(leaves.owner, run);
-                Err(failed(code))
-            }
-        }
-    }
-
-    /// The copy of the account's sign-in a subscription run gets in its own home; a keyed
-    /// account needs none. Inputs: the record, the account, whether it is Codex and the
-    /// agent's home. Output: the copy, or the refusal of the sign-in.
-    fn signed_in(
-        &self,
-        record: &Record,
-        picked: &Picked,
-        codex: bool,
-        agent_home: &Path,
-        owner: Owner,
-    ) -> Result<Option<Credential>, Refusal> {
-        if picked.account != Account::Subscription {
-            return Ok(None);
-        }
-        let source = sign_in_home(self.layout.state_root(), &record.harness, picked.id);
-        let handoff = Handoff {
-            source: &source,
-            agent_home,
-            agents: self.layout.agents(),
-            codex,
-        };
-        let handed = match Credential::hand(&handoff) {
-            Err(account_home::EXPIRED) => {
-                let (_, cli) = self.cli(&record.harness, picked.id)?;
-                sign_in::renew(&self.runs, owner, &cli).and_then(|()| Credential::hand(&handoff))
-            }
-            handed => handed,
-        };
-        self.noted(picked.id, handed).map(Some)
-    }
-
     /// Records the account as signed out when its sign-in is gone. Inputs: the account and
     /// what reading its sign-in answered. Output: the answer as a call's.
     fn noted<T>(&self, account: u64, answer: Result<T, &'static str>) -> Result<T, Refusal> {
@@ -676,25 +334,6 @@ impl AgentCaps {
             replaced => replaced,
         };
         self.noted(record.account, replaced)
-    }
-
-    /// Gives a started harness its task. Inputs: whether it is Codex, the run and its owner,
-    /// the worktree and the task. Output: the driver, or the refusal code.
-    fn drive(
-        &self,
-        codex: bool,
-        owner: Owner,
-        run: RunId,
-        worktree: String,
-        task: &str,
-    ) -> Result<Driver, &'static str> {
-        if codex {
-            let runs = Arc::clone(&self.runs);
-            return codex::Session::start(runs, owner, run, worktree, task.to_owned())
-                .map(Driver::Codex);
-        }
-        self.say(owner, run, task)?;
-        Ok(Driver::Claude)
     }
 
     /// Writes one user message to Claude Code in its stream-json shape.
@@ -1385,71 +1024,6 @@ fn write_line(
         runs.write(owner, run, chunk)?;
     }
     Ok(())
-}
-
-/// The file in an agent's home that holds its relay token, which is not a key.
-const TOKEN_FILE: &str = ".key-relay-token";
-
-/// Starts a keyed account's relay and writes the token the harness sends it into the
-/// agent's home. Inputs: the saved key and the home. Output: the relay and the account the
-/// harness is launched as, or a refusal code.
-fn relayed(saved: &SavedKey, home: &Path) -> Result<(relay::Relay, Account), &'static str> {
-    const UNWRITTEN: &str = "agents_home_unwritten";
-    let relay = relay::Relay::start(&saved.upstream, Arc::clone(&saved.value))?;
-    let file = home.join(TOKEN_FILE);
-    let _ = fs::remove_file(&file);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(&file)
-        .and_then(|mut open| open.write_all(relay.token().as_bytes()))
-        .map_err(|_| UNWRITTEN)?;
-    let account = Account::Keyed {
-        key_file: file.to_str().ok_or("agents_path_not_text")?.to_owned(),
-        base_url: Some(relay.base_url()),
-    };
-    Ok((relay, account))
-}
-
-/// The kernel's harness of a launch and the addresses it may reach. Inputs: whether it is
-/// Codex, the account and the model. Output: the harness and the endpoints.
-fn harness_of<'a>(
-    codex: bool,
-    account: &'a Account,
-    model: Option<&'a str>,
-) -> (Harness<'a>, Vec<&'a str>) {
-    let endpoint = match account {
-        Account::Subscription => None,
-        Account::Keyed { base_url, .. } => base_url.as_deref(),
-        Account::Endpoint { base_url, .. } => Some(base_url.as_str()),
-    };
-    if codex {
-        let endpoints = match (endpoint, account) {
-            (Some(endpoint), _) => vec![endpoint],
-            (None, Account::Subscription) => CODEX_ENDPOINTS.to_vec(),
-            (None, _) => vec![CODEX_ENDPOINTS[1]],
-        };
-        return (Harness::Codex, endpoints);
-    }
-    let claude = match account {
-        Account::Subscription => ClaudeAccount::Subscription,
-        Account::Keyed { .. } => ClaudeAccount::Keyed {
-            key_file: true,
-            base_url: endpoint,
-            model,
-        },
-        Account::Endpoint { key_file, .. } => ClaudeAccount::Keyed {
-            key_file: key_file.is_some(),
-            base_url: endpoint,
-            model,
-        },
-    };
-    (
-        Harness::Claude(claude),
-        vec![endpoint.unwrap_or(CLAUDE_ENDPOINT)],
-    )
 }
 
 fn rejected(code: &str) -> Refusal {
