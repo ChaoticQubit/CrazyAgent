@@ -3037,6 +3037,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 28] = [
         plugin: "first-run-ui",
         tier: Tier::T3,
         permissions: &[
+            "app_settings.write",
             "harness.events",
             "harness.read",
             "harness.write",
@@ -3048,6 +3049,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 28] = [
             "model.write",
             "projects.read",
             "projects.write",
+            "settings.read",
             "setup.events",
             "setup.read",
             "setup.write",

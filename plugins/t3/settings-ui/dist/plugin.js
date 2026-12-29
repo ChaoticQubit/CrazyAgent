@@ -1236,12 +1236,10 @@ async function shown(host      )                        {
   return { ...stored, stack: preferred_stack.join(", ") };
 }
 
-async function draw(host      )                {
-  const title = top("Profile", "About you. Kept on this computer.");
+async function form(host      , submit        )                                  {
   const now = await shown(host);
-  if (now === null) return stack(title, unread("Couldn't load your profile."));
-  return stack(
-    title,
+  if (now === null) return null;
+  return [
     card("You",
       field("name", "Name", now.name),
       field("role", "Role", now.role),
@@ -1253,8 +1251,14 @@ async function draw(host      )                {
       choice("initiative", "Before acting", INITIATIVES, now.initiative)),
     text("Agents don't read this. Keep passwords and keys out of it.", "muted"),
     ...noted(note),
-    button("Save changes", "profile:save", FIELDS, { look: "primary" }),
-  );
+    button(submit, "profile:save", FIELDS, { look: "primary" }),
+  ];
+}
+
+async function draw(host      )                {
+  const title = top("Profile", "About you. Kept on this computer.");
+  const parts = await form(host, "Save changes");
+  return parts === null ? stack(title, unread("Couldn't load your profile.")) : stack(title, ...parts);
 }
 
 async function save(host      , inputs                                  )                {
@@ -1277,7 +1281,7 @@ function forget()       {
   draft = null;
   note = null;
 }
-return { draw, save, forget };
+return { form, draw, save, forget };
 })();
 
 const __m10 = (() => {

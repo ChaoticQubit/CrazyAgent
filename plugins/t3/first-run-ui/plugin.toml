@@ -3,6 +3,7 @@ tier = "t3"
 kind = "ui"
 version = 1
 permissions = [
+  "app_settings.write",
   "harness.events",
   "harness.read",
   "harness.write",
@@ -14,6 +15,7 @@ permissions = [
   "model.write",
   "projects.read",
   "projects.write",
+  "settings.read",
   "setup.events",
   "setup.read",
   "setup.write",

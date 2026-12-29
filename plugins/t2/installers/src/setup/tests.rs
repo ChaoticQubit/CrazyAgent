@@ -107,6 +107,14 @@ fn a_skipped_step_is_kept_once_and_in_the_apps_order() {
 }
 
 #[test]
+fn the_profile_step_can_be_skipped_and_leads_the_others() {
+    let mut memory = pinned();
+    skip(&mut memory, "tools").unwrap();
+    skip(&mut memory, "profile").unwrap();
+    assert_eq!(skipped(&mut memory).unwrap(), ["profile", "tools"]);
+}
+
+#[test]
 fn a_step_the_app_does_not_have_is_not_stored() {
     let mut memory = pinned();
     for step in ["", "tool", "tools\naccounts"] {

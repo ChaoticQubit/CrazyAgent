@@ -42,13 +42,13 @@ async function shown(host: Host): Promise<Draft | null> {
   return { ...stored, stack: preferred_stack.join(", ") };
 }
 
-/** The Profile page. Input: the bound host. Output: the page. */
-export async function draw(host: Host): Promise<Tree> {
-  const title = top("Profile", "About you. Kept on this computer.");
+/** The profile's fields with what the last save said, and the button that saves them.
+ * Inputs: the bound host and the button's words. Output: the parts, or null when the profile
+ * can't be read. */
+export async function form(host: Host, submit: string): Promise<readonly Tree[] | null> {
   const now = await shown(host);
-  if (now === null) return stack(title, unread("Couldn't load your profile."));
-  return stack(
-    title,
+  if (now === null) return null;
+  return [
     card("You",
       field("name", "Name", now.name),
       field("role", "Role", now.role),
@@ -60,8 +60,15 @@ export async function draw(host: Host): Promise<Tree> {
       choice("initiative", "Before acting", INITIATIVES, now.initiative)),
     text("Agents don't read this. Keep passwords and keys out of it.", "muted"),
     ...noted(note),
-    button("Save changes", "profile:save", FIELDS, { look: "primary" }),
-  );
+    button(submit, "profile:save", FIELDS, { look: "primary" }),
+  ];
+}
+
+/** The Profile page. Input: the bound host. Output: the page. */
+export async function draw(host: Host): Promise<Tree> {
+  const title = top("Profile", "About you. Kept on this computer.");
+  const parts = await form(host, "Save changes");
+  return parts === null ? stack(title, unread("Couldn't load your profile.")) : stack(title, ...parts);
 }
 
 /** Saves the typed profile; a refused save keeps what was typed. Inputs: the bound host and

@@ -53,7 +53,7 @@ pub const SKIPPED_KEY: &str = "skipped_steps";
 pub const STEP_UNKNOWN: &str = "setup_step_unknown";
 
 /// The first-run steps the owner may skip.
-const STEPS: [&str; 3] = ["tools", "harnesses", "accounts"];
+const STEPS: [&str; 4] = ["profile", "tools", "harnesses", "accounts"];
 
 /// The steps the owner skipped, in the app's order. Input: the store. Output: the ids.
 pub(crate) fn skipped(keep: &mut dyn Runs) -> Result<Vec<String>, Refusal> {

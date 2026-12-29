@@ -149,6 +149,244 @@ return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, 
 })();
 
 const __m1 = (() => {
+const { call, decodeU64, encodeU64 } = __m0;
+function encodeReviewFile(value            )       {
+  return {
+    path: value.path,
+    bytes: encodeU64(value.bytes),
+    sha256: value.sha256,
+    change: value.change,
+  };
+}
+
+function decodeReviewFile(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_review_file");
+  }
+  const record = value                                    ;
+  return {
+    path: record.path          ,
+    bytes: decodeU64(record.bytes),
+    sha256: record.sha256          ,
+    change: record.change              ,
+  };
+}
+
+function encodeReview(value        )       {
+  return {
+    id: value.id,
+    name: value.name,
+    kind: value.kind,
+    tier: value.tier,
+    version: encodeU64(value.version),
+    source: value.source,
+    sha256: value.sha256,
+    replaces: value.replaces,
+    files: value.files.map(encodeReviewFile),
+    removed_files: value.removed_files,
+    permissions: value.permissions,
+  };
+}
+
+function decodeReview(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_review");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    name: record.name          ,
+    kind: record.kind          ,
+    tier: record.tier          ,
+    version: decodeU64(record.version),
+    source: record.source          ,
+    sha256: record.sha256          ,
+    replaces: record.replaces           ,
+    files: (record.files                   ).map(decodeReviewFile),
+    removed_files: record.removed_files                     ,
+    permissions: record.permissions                               ,
+  };
+}
+
+const SAVE_NOTIFY             = {
+  name: "settings.save_notify",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveNotify(host      , settings                )                        {
+  return call(host, SAVE_NOTIFY, { settings }, () => null);
+}
+
+const NOTIFY             = {
+  name: "settings.notify",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function notify(host      )                                  {
+  return call(host, NOTIFY, {}, (value) => value                  );
+}
+
+const SAVE_QUIT             = {
+  name: "settings.save_quit",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveQuit(host      , settings              )                        {
+  return call(host, SAVE_QUIT, { settings }, () => null);
+}
+
+const QUIT             = {
+  name: "settings.quit",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function quit(host      )                                {
+  return call(host, QUIT, {}, (value) => value                );
+}
+
+const PROFILE             = {
+  name: "settings.profile",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function profile(host      )                           {
+  return call(host, PROFILE, {}, (value) => value           );
+}
+
+const SAVE_PROFILE             = {
+  name: "settings.save_profile",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveProfile(host      , profile         )                        {
+  return call(host, SAVE_PROFILE, { profile }, () => null);
+}
+
+const GUIDE             = {
+  name: "settings.guide",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function guide(host      )                         {
+  return call(host, GUIDE, {}, (value) => value         );
+}
+
+const HIDE_GUIDE             = {
+  name: "settings.hide_guide",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function hideGuide(host      , hide         )                        {
+  return call(host, HIDE_GUIDE, { hide }, () => null);
+}
+
+const PLUGINS             = {
+  name: "settings.plugins",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function plugins(host      , after               )                              {
+  return call(host, PLUGINS, { after }, (value) => value              );
+}
+
+const SWITCH_PLUGIN             = {
+  name: "settings.switch_plugin",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function switchPlugin(
+  host      ,
+  id        ,
+  on         ,
+  stop_runs         ,
+)                        {
+  return call(host, SWITCH_PLUGIN, { id, on, stop_runs }, () => null);
+}
+
+const SAVE_WHEN_OFF             = {
+  name: "settings.save_when_off",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveWhenOff(host      , when_off         )                        {
+  return call(host, SAVE_WHEN_OFF, { when_off }, () => null);
+}
+
+const PLUGIN_REVIEW             = {
+  name: "settings.plugin_review",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function pluginReview(host      )                                 {
+  return call(host, PLUGIN_REVIEW, {}, (value) => value === null ? null : decodeReview(value));
+}
+
+const TRUST_PLUGIN             = {
+  name: "settings.trust_plugin",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function trustPlugin(host      , id        , sha256        )                        {
+  return call(host, TRUST_PLUGIN, { id, sha256 }, () => null);
+}
+
+const REMOVE_PLUGIN             = {
+  name: "settings.remove_plugin",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function removePlugin(host      , id        )                        {
+  return call(host, REMOVE_PLUGIN, { id }, () => null);
+}
+
+const LOCK_ADVANCED             = {
+  name: "settings.lock_advanced",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function lockAdvanced(host      )                        {
+  return call(host, LOCK_ADVANCED, {}, () => null);
+}
+
+const UNLOCK_ESSENTIAL             = {
+  name: "settings.unlock_essential",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function unlockEssential(host      , on         )                        {
+  return call(host, UNLOCK_ESSENTIAL, { on }, () => null);
+}
+
+const SETTINGS_EVENT_KINDS = ["AgentQuitSaved"]         ;
+
+function decodeSettingsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "AgentQuitSaved":
+      return { kind: "AgentQuitSaved", body: body                   };
+    default:
+      return null;
+  }
+}
+return { encodeReviewFile, decodeReviewFile, encodeReview, decodeReview, SAVE_NOTIFY, saveNotify, NOTIFY, notify, SAVE_QUIT, saveQuit, QUIT, quit, PROFILE, profile, SAVE_PROFILE, saveProfile, GUIDE, guide, HIDE_GUIDE, hideGuide, PLUGINS, plugins, SWITCH_PLUGIN, switchPlugin, SAVE_WHEN_OFF, saveWhenOff, PLUGIN_REVIEW, pluginReview, TRUST_PLUGIN, trustPlugin, REMOVE_PLUGIN, removePlugin, LOCK_ADVANCED, lockAdvanced, UNLOCK_ESSENTIAL, unlockEssential, SETTINGS_EVENT_KINDS, decodeSettingsEvent };
+})();
+
+const __m2 = (() => {
 const { call, encodeU64 } = __m0;
 const LIST             = {
   name: "harness.list",
@@ -288,7 +526,7 @@ function decodeHarnessEvent(kind        , body      )                      {
 return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
-const __m2 = (() => {
+const __m3 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeOverviewTab(value             )       {
   return {
@@ -709,7 +947,7 @@ function decodeProjectsEvent(kind        , body      )                       {
 return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
-const __m3 = (() => {
+const __m4 = (() => {
 const { call } = __m0;
 const STATUS             = {
   name: "setup.status",
@@ -766,7 +1004,7 @@ function decodeSetupEvent(kind        , body      )                    {
 return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
-const __m4 = (() => {
+const __m5 = (() => {
 const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
 const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
 const TEXT_MAX = 256;
@@ -810,7 +1048,7 @@ function reply(root      , kinds                    = [], asks       = {})      
 return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeEnded(value       )       {
   return {
@@ -980,9 +1218,9 @@ function decodeInstallerEvent(kind        , body      )                        {
 return { encodeEnded, decodeEnded, SETTINGS, settings, SAVE_SETTINGS, saveSettings, INSTALL, install, UPDATE, update, INSTALL_MANY, installMany, QUEUED, queued, LAST, last, TAKE, take, RUN, run, FINISH, finish, decodeHarnessInstallEnded, decodeHarnessUpdateEnded, INSTALLER_EVENT_KINDS, decodeInstallerEvent };
 })();
 
-const __m6 = (() => {
-const { last } = __m5;
-const { clean, text } = __m4;
+const __m7 = (() => {
+const { last } = __m6;
+const { clean, text } = __m5;
 const OUTPUT_SHOWN = 240;
 
 const WORDS                              = new Map([
@@ -1039,11 +1277,11 @@ function jobLines(found     )         {
 return { codeWords, refusalWords, marker, job, jobLines };
 })();
 
-const __m7 = (() => {
-const { last, queued } = __m5;
-const { run, status } = __m3;
-const { actionable, button, clean, el, heading, row, stack, text } = __m4;
-const { job, jobLines, refusalWords } = __m6;
+const __m8 = (() => {
+const { last, queued } = __m6;
+const { run, status } = __m4;
+const { actionable, button, clean, el, heading, row, stack, text } = __m5;
+const { job, jobLines, refusalWords } = __m7;
 const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
@@ -1187,8 +1425,137 @@ async function installTool(host      , _id        )                  {
 return { toolName, recall, held, forgetInstalls, keepDrawing, installing, ask, follow, failedWords, stallLines, toolSection, installTool };
 })();
 
-const __m8 = (() => {
-const { button, clean, el, heading, stack, text } = __m4;
+const __m9 = (() => {
+const { call } = __m0;
+const SAVE_NOTIFY             = {
+  name: "app_settings.save_notify",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveNotify(host      , settings              )                        {
+  return call(host, SAVE_NOTIFY, { settings }, () => null);
+}
+
+const SAVE_QUIT             = {
+  name: "app_settings.save_quit",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveQuit(host      , settings            )                        {
+  return call(host, SAVE_QUIT, { settings }, () => null);
+}
+
+const CHECK_UPDATE             = {
+  name: "app_settings.check_update",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function checkUpdate(host      )                                      {
+  return call(host, CHECK_UPDATE, {}, (value) => value                      );
+}
+
+const SET_CHANNEL             = {
+  name: "app_settings.set_channel",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function setChannel(host      , channel               )                        {
+  return call(host, SET_CHANNEL, { channel }, () => null);
+}
+
+const SAVE_PROFILE             = {
+  name: "app_settings.save_profile",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveProfile(host      , profile         )                        {
+  return call(host, SAVE_PROFILE, { profile }, () => null);
+}
+
+const HIDE_GUIDE             = {
+  name: "app_settings.hide_guide",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function hideGuide(host      , hide         )                        {
+  return call(host, HIDE_GUIDE, { hide }, () => null);
+}
+
+const SWITCH_PLUGIN             = {
+  name: "app_settings.switch_plugin",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function switchPlugin(
+  host      ,
+  id        ,
+  on         ,
+  stop_runs         ,
+)                        {
+  return call(host, SWITCH_PLUGIN, { id, on, stop_runs }, () => null);
+}
+
+const SAVE_WHEN_OFF             = {
+  name: "app_settings.save_when_off",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveWhenOff(host      , when_off         )                        {
+  return call(host, SAVE_WHEN_OFF, { when_off }, () => null);
+}
+
+const TRUST_PLUGIN             = {
+  name: "app_settings.trust_plugin",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function trustPlugin(host      , id        , sha256        )                        {
+  return call(host, TRUST_PLUGIN, { id, sha256 }, () => null);
+}
+
+const REMOVE_PLUGIN             = {
+  name: "app_settings.remove_plugin",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function removePlugin(host      , id        )                        {
+  return call(host, REMOVE_PLUGIN, { id }, () => null);
+}
+
+const LOCK_ADVANCED             = {
+  name: "app_settings.lock_advanced",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function lockAdvanced(host      )                        {
+  return call(host, LOCK_ADVANCED, {}, () => null);
+}
+
+const UNLOCK_ESSENTIAL             = {
+  name: "app_settings.unlock_essential",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function unlockEssential(host      , on         )                        {
+  return call(host, UNLOCK_ESSENTIAL, { on }, () => null);
+}
+return { SAVE_NOTIFY, saveNotify, SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate, SET_CHANNEL, setChannel, SAVE_PROFILE, saveProfile, HIDE_GUIDE, hideGuide, SWITCH_PLUGIN, switchPlugin, SAVE_WHEN_OFF, saveWhenOff, TRUST_PLUGIN, trustPlugin, REMOVE_PLUGIN, removePlugin, LOCK_ADVANCED, lockAdvanced, UNLOCK_ESSENTIAL, unlockEssential };
+})();
+
+const __m10 = (() => {
+const { button, clean, el, heading, stack, text } = __m5;
 function codeOf(refusal         )         {
   return "code" in refusal ? refusal.code : refusal.kind;
 }
@@ -1207,10 +1574,95 @@ const unread = (sentence        )       =>
 return { codeOf, failed, top, noted, unread };
 })();
 
-const __m9 = (() => {
-const { home } = __m2;
-const { button, clean, list, listRow, row, stack, text } = __m4;
-const { codeOf, failed, noted, top, unread } = __m8;
+const __m11 = (() => {
+const { profile } = __m1;
+const { saveProfile } = __m9;
+const { button, el, heading, stack, text } = __m5;
+const { failed, noted, top, unread } = __m10;
+const DETAILS                                               = [["terse", "Short"], ["detailed", "Detailed"]];
+const INITIATIVES                                             = [["ask_first", "Ask first"], ["act_first", "Act first"]];
+const FIELDS = ["name", "role", "bio", "stack", "detail", "initiative"]         ;
+const REFUSALS = {
+  owner_profile_name: "Enter your name on one line, up to 100 bytes, with no hidden characters.",
+  owner_profile_role: "Keep your role on one line, up to 100 bytes, with no hidden characters.",
+  owner_profile_bio: "Keep your bio to 1000 bytes, with no tabs, special or hidden characters.",
+  owner_profile_stack: "List up to 12 technologies, each up to 40 bytes, with no hidden characters.",
+};
+
+let draft               = null;
+let note       = null;
+
+const field = (id        , label        , value        , multiline = false)       =>
+  el({ kind: "field", id, label, value, multiline });
+
+const choice = (id        , label        , choices                                        , picked        )       =>
+  el({ kind: "segmented", id, label,
+    choices: choices.map(([value, words]) => ({ value, label: words })),
+    selected: Math.max(0, choices.findIndex(([value]) => value === picked)) });
+
+const card = (title        , ...kids                 )       =>
+  el({ kind: "card", action: null }, stack(heading(title), ...kids));
+
+async function shown(host      )                        {
+  if (draft !== null) return draft;
+  const read = await profile(host);
+  if (!read.ok) return null;
+  const { preferred_stack, ...stored } = read.value;
+  return { ...stored, stack: preferred_stack.join(", ") };
+}
+
+async function form(host      , submit        )                                  {
+  const now = await shown(host);
+  if (now === null) return null;
+  return [
+    card("You",
+      field("name", "Name", now.name),
+      field("role", "Role", now.role),
+      field("bio", "Short bio", now.bio, true),
+      field("stack", "Preferred stack", now.stack),
+      text("Separate technologies with commas.", "muted")),
+    card("How you like to work",
+      choice("detail", "Replies", DETAILS, now.detail),
+      choice("initiative", "Before acting", INITIATIVES, now.initiative)),
+    text("Agents don't read this. Keep passwords and keys out of it.", "muted"),
+    ...noted(note),
+    button(submit, "profile:save", FIELDS, { look: "primary" }),
+  ];
+}
+
+async function draw(host      )                {
+  const title = top("Profile", "About you. Kept on this computer.");
+  const parts = await form(host, "Save changes");
+  return parts === null ? stack(title, unread("Couldn't load your profile.")) : stack(title, ...parts);
+}
+
+async function save(host      , inputs                                  )                {
+  const detail = DETAILS.find(([value]) => value === inputs.detail)?.[0];
+  const initiative = INITIATIVES.find(([value]) => value === inputs.initiative)?.[0];
+  if (detail === undefined || initiative === undefined) return;
+  const { name = "", role = "", bio = "", stack: typed = "" } = inputs;
+  const items = typed.split(",").map((item) => item.trim()).filter((item) => item !== "");
+  const saved = await saveProfile(host, {
+    name: name.trim(), role: role.trim(), bio: bio.trim(),
+    preferred_stack: [...new Set(items)], detail, initiative,
+  });
+  draft = saved.ok ? null : { name, role, bio, stack: typed, detail, initiative };
+  note = saved.ok
+    ? { tone: "success", text: "Profile saved." }
+    : failed("Couldn't save your profile.", saved.refusal, REFUSALS);
+}
+
+function forget()       {
+  draft = null;
+  note = null;
+}
+return { form, draw, save, forget };
+})();
+
+const __m12 = (() => {
+const { home } = __m3;
+const { button, clean, list, listRow, row, stack, text } = __m5;
+const { codeOf, failed, noted, top, unread } = __m10;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
   projects_home_unset: "Choose your projects folder first.",
@@ -1291,7 +1743,7 @@ function forget()       {
 return { chooseFolder, draw, change, end, forget };
 })();
 
-const __m10 = (() => {
+const __m13 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
@@ -1992,7 +2444,7 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m11 = (() => {
+const __m14 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -2014,10 +2466,10 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m12 = (() => {
-const { accounts } = __m10;
-const { button, clean, el, stack, text } = __m4;
-const { UNWRITTEN } = __m11;
+const __m15 = (() => {
+const { accounts } = __m13;
+const { button, clean, el, stack, text } = __m5;
+const { UNWRITTEN } = __m14;
 const PAGE_SIZE = 32;
 const PAGES_MAX = 2;
 
@@ -2109,10 +2561,10 @@ const form = (id        , label        , action        , inputs                 
 return { why, pickRefused, allAccounts, andList, note, failed, field, hint, picker, form };
 })();
 
-const __m13 = (() => {
-const { signIn, signInCancel, signInCode, signInStatus } = __m1;
-const { button, clean, el, heading, row, stack, text } = __m4;
-const { field, form, hint, note, why } = __m12;
+const __m16 = (() => {
+const { signIn, signInCancel, signInCode, signInStatus } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m5;
+const { field, form, hint, note, why } = __m15;
 const MAKERS                                                                                        = {
   chatgpt: { harness: "codex", maker: "ChatGPT" },
   claude: { harness: "claude-code", maker: "Claude" },
@@ -2231,12 +2683,12 @@ async function signInAct(
 return { subscriptionProvider, harnessOf, openPanel, waitsOnSignIn, forgetWait, starts, readSignIn, signInPanel, signInAct };
 })();
 
-const __m14 = (() => {
-const { add, catalog, check, localModels, pools, remove, savePool } = __m10;
-const { button, clean, el, heading, row, stack, text } = __m4;
-const { signInStatus } = __m1;
-const { allAccounts, failed, field, form, hint, note, picker, why } = __m12;
-const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } = __m13;
+const __m17 = (() => {
+const { add, catalog, check, localModels, pools, remove, savePool } = __m13;
+const { button, clean, el, heading, row, stack, text } = __m5;
+const { signInStatus } = __m2;
+const { allAccounts, failed, field, form, hint, note, picker, why } = __m15;
+const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } = __m16;
 const MODELS_MAX = 64;
 const MEMBERS_MAX = 15;
 
@@ -2518,16 +2970,16 @@ async function addAct(host      , id        , inputs        )                {
 return { adding, addPage, addAct };
 })();
 
-const __m15 = (() => {
+const __m18 = (() => {
 const TICK = "clock.Tick";
 return { TICK };
 })();
 
-const __m16 = (() => {
-const { install, installMany, queued, settings } = __m5;
-const { actionable, button, clean, el, heading, row, text } = __m4;
-const { job, jobLines, refusalWords } = __m6;
-const { ask, failedWords, follow, keepDrawing, stallLines } = __m7;
+const __m19 = (() => {
+const { install, installMany, queued, settings } = __m6;
+const { actionable, button, clean, el, heading, row, text } = __m5;
+const { job, jobLines, refusalWords } = __m7;
+const { ask, failedWords, follow, keepDrawing, stallLines } = __m8;
 async function harnessesDone(host      , listed                       )                   {
   const waiting = await queued(host);
   let landed = false;
@@ -2592,8 +3044,8 @@ async function installHarnesses(host      , id        , inputs                  
 return { harnessesDone, harnessStep, installHarnesses };
 })();
 
-const __m17 = (() => {
-const { accounts } = __m10;
+const __m20 = (() => {
+const { accounts } = __m13;
 const ACCOUNTS_PAGE = 32;
 const ACCOUNT_PAGES = 2;
 
@@ -2617,9 +3069,11 @@ function firstRun(
   tools                        ,
   skipped                   ,
   picked = false,
+  profiled                 = null,
 )           {
   const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
   const done                                 = {
+    profile: profiled,
     tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
     harnesses: harnesses === null
       ? null
@@ -2627,24 +3081,26 @@ function firstRun(
     accounts: signedIn,
   };
   const over = harnesses === null || (signedIn !== false && harnesses.some((one) => one.path !== null));
-  const order                    = ["tools", "harnesses", "accounts"];
+  const order                    = ["profile", "tools", "harnesses", "accounts"];
   const current = over ? undefined : order.find((step) => done[step] === false && !skipped.includes(step));
   return { done, current: current ?? null };
 }
 return { firstAccounts, firstRun };
 })();
 
-const { list } = __m1;
-const { home } = __m2;
-const { skip, skipped, status } = __m3;
-const { button, clean, heading, reply, row, stack, text } = __m4;
-const { forgetInstalls, held, installing, installTool, recall, toolSection } = __m7;
-const { chooseFolder } = __m9;
-const { addAct, adding, addPage } = __m14;
-const { forgetWait, waitsOnSignIn } = __m13;
-const { TICK } = __m15;
-const { harnessesDone, harnessStep, installHarnesses } = __m16;
-const { firstAccounts, firstRun } = __m17;
+const { profile } = __m1;
+const { list } = __m2;
+const { home } = __m3;
+const { skip, skipped, status } = __m4;
+const { button, clean, heading, reply, row, stack, text } = __m5;
+const { forgetInstalls, held, installing, installTool, recall, toolSection } = __m8;
+const { form, save: saveProfile } = __m11;
+const { chooseFolder } = __m12;
+const { addAct, adding, addPage } = __m17;
+const { forgetWait, waitsOnSignIn } = __m16;
+const { TICK } = __m18;
+const { harnessesDone, harnessStep, installHarnesses } = __m19;
+const { firstAccounts, firstRun } = __m20;
 
 const KINDS = [
   "harness.HarnessPathChosen",
@@ -2656,6 +3112,10 @@ const KINDS = [
 ];
 
 const STEPS                                                                         = [
+  {
+    id: "profile", label: "Profile", title: "Tell CrazyAgent about you",
+    intro: "You can change it later in Settings, Profile.",
+  },
   {
     id: "tools", label: "Tools", title: "Set up tools",
     intro: "CrazyAgent installs uv, Node.js, graphify and headroom when they're missing, at pinned versions it checks before running.",
@@ -2672,23 +3132,26 @@ const STEPS                                                                     
 
 let note = "";
 
+function folderStep()              {
+  return reply(stack(
+    heading("Choose your projects folder"),
+    text("Start here. CrazyAgent keeps each project in its own folder inside the one you choose.", "muted"),
+    ...(note === "" ? [] : [text(clean(note), "warning")]),
+    button("Choose folder", "folder"),
+  ), KINDS);
+}
+
 async function render(host      , input             )                       {
   recall(input.keep);
   forgetInstalls();
   const folder = await home(host);
-  if (folder.ok && !folder.value.set) {
-    return reply(stack(
-      heading("Choose your projects folder"),
-      text("Start here. CrazyAgent keeps each project in its own folder inside the one you choose.", "muted"),
-      ...(note === "" ? [] : [text(clean(note), "warning")]),
-      button("Choose folder", "folder"),
-    ), KINDS);
-  }
   const listed = await list(host);
   const owned = await firstAccounts(host);
   const tools = await status(host);
   const left = await skipped(host);
-  if (!listed.ok) return reply(stack(), KINDS);
+  const about = await profile(host);
+  const choosing = folder.ok && !folder.value.set ? folderStep() : null;
+  if (!listed.ok) return choosing ?? reply(stack(), KINDS);
   const present = listed.value.filter((one) => one.path !== null).length;
   const { done, current: at } = firstRun(
     listed.value,
@@ -2696,12 +3159,16 @@ async function render(host      , input             )                       {
     tools.ok ? tools.value : null,
     left.ok ? left.value : [],
     present > 0 && present < listed.value.length && await harnessesDone(host, listed.value),
+    about.ok ? about.value.name !== "" : null,
   );
+  if (choosing !== null && at !== "profile") return choosing;
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => step.id === at);
   if (current === undefined) return reply(stack(), KINDS, { keep: "" });
   forgetWait();
-  const body         = current.id === "tools"
+  const body                  = current.id === "profile"
+    ? await form(host, "Save and continue") ?? []
+    : current.id === "tools"
     ? [await toolSection(host, ", and it carries on if you skip this step")]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
@@ -2734,7 +3201,8 @@ async function act(host      , action                                           
       const kept = await skip(host, step.id);
       if (!kept.ok) note = "Couldn't skip this step. Try again.";
     }
-  } else if (action.id === "folder") note = (await chooseFolder(host))?.text ?? "";
+  } else if (action.id === "profile:save") await saveProfile(host, action.inputs ?? {});
+  else if (action.id === "folder") note = (await chooseFolder(host))?.text ?? "";
   else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
   else if (action.id.startsWith("install")) note = await installHarnesses(host, action.id, action.inputs ?? {});
 }
