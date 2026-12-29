@@ -116,7 +116,8 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
     },
     workspace: {
       workspaceFolders,
-      getWorkspaceFolder: (of) => workspaceFolders.find((folder) => folder.uri.fsPath === of.fsPath),
+      getWorkspaceFolder: (of) =>
+        workspaceFolders.find(({ uri: { fsPath } }) => of.fsPath === fsPath || of.fsPath.startsWith(`${fsPath}/`)),
       onDidChangeWorkspaceFolders: moved.event,
       onDidChangeConfiguration: configured.event,
       createFileSystemWatcher: () => ({

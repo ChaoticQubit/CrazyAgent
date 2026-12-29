@@ -108,7 +108,7 @@ async function reveal(node) {
         await vscode.commands.executeCommand("revealInExplorer", folder);
     }
     else {
-        void vscode.window.showInformationMessage("This worktree is not a folder of this workspace.");
+        void vscode.window.showInformationMessage("This worktree is outside this workspace.");
     }
 }
 function agentsView(call) {

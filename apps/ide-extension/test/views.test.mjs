@@ -94,7 +94,7 @@ test("a message that was refused or unconfirmed says which", async (t) => {
   ]);
 });
 
-test("a worktree in the workspace is shown in the Explorer", async (t) => {
+test("a worktree inside a folder of the workspace is shown in the Explorer", async (t) => {
   const peer = await host(t, listing([agent({ worktree: "/w/a1" }), agent({ id: "a2", worktree: "/w/a2" })]));
   const stand = editor({ folders: [["Fix the parser", "/w/a1"]] });
   const { agents } = await started(t, stand, peer.env);
@@ -102,7 +102,7 @@ test("a worktree in the workspace is shown in the Explorer", async (t) => {
   await stand.commands.get("crazyagent.agents.worktree")(inside.node);
   await stand.commands.get("crazyagent.agents.worktree")(outside.node);
   assert.deepEqual(stand.ran.map(([name, of]) => [name, of.fsPath]), [["revealInExplorer", "/w/a1"]]);
-  assert.deepEqual(stand.said, [["info", "This worktree is not a folder of this workspace."]]);
+  assert.deepEqual(stand.said, [["info", "This worktree is outside this workspace."]]);
 });
 
 test("the list is read again on a timer while the view shows, and only then", async (t) => {
