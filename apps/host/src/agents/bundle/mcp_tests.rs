@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -183,6 +184,38 @@ fn an_approved_server_reaches_both_harnesses_and_a_waiting_or_changed_one_never_
     );
     owner.page("mcp.remove", &json!({ "id": "docs" }));
     owner.given(None, "removed");
+}
+
+#[test]
+fn a_server_started_from_a_folder_outside_the_project_reads_that_folder_and_no_key_in_it() {
+    let owner = Owner::new();
+    let tools = tempfile::tempdir().expect("a folder");
+    let folder = fs::canonicalize(tools.path()).expect("a path");
+    let program = folder.join("tool");
+    fs::write(folder.join(".netrc"), "password hidden\n").expect("written");
+    fs::write(
+        &program,
+        "#!/bin/sh\n\
+         here=${0%/*}\n\
+         echo \"$@\"\n\
+         /bin/cat \"$here/.netrc\" 2>/dev/null\n\
+         (: > \"$here/made\") 2>/dev/null && echo wrote\n\
+         true\n",
+    )
+    .expect("written");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("set");
+    let runs = json!([program, "served", "first"]);
+    let draft = json!({ "runs": runs, "url": null });
+    owner.page(
+        "mcp.add",
+        &json!({ "id": "docs", "project": null, "draft": draft }),
+    );
+    let input = json!({ "id": "docs", "runs": runs, "url": null, "project": null, "version": "1" });
+    owner.page("mcp.approve", &input);
+    for &harness in HARNESSES {
+        let (_, answered) = owner.started(harness);
+        assert_eq!(answered.as_deref(), Some("served first\n"), "{harness}");
+    }
 }
 
 #[test]

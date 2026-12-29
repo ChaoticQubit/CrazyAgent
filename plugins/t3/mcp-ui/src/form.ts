@@ -30,7 +30,7 @@ export function formTree({ server, kind, typed: kept }: Form, said: readonly Tre
     ? [field("url", "URL", kept["url"] ?? server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")]
     : [
       field("command", "Command", kept["command"] ?? runs[0] ?? ""),
-      text("The full path, such as /opt/homebrew/bin/npx. A program in your home folder starts only where the project lets agents read that folder.", "muted"),
+      text("The full path, such as /opt/homebrew/bin/npx. Sandboxed agents can then read the folder it is in. One placed straight in your home folder, in a folder with keys or behind a linked folder may not start for them.", "muted"),
       field("args", "Arguments", kept["args"] ?? runs.slice(1).join("\n"), true),
       text("One per line. Agents run it exactly as written, inside their sandbox, or with your own permissions in a project with Full access.", "muted"),
     ];

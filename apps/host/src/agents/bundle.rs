@@ -277,6 +277,19 @@ impl Servers {
         }
     }
 
+    /// The programs of the plugins' command servers that are given. Input: the bundle's
+    /// servers. Output: their programs.
+    pub(super) fn programs<'a>(&'a self, servers: &'a [Server]) -> impl Iterator<Item = &'a Path> {
+        servers.iter().filter_map(|server| match &server.runs {
+            Runs::Command { program, .. }
+                if self.given.iter().any(|entry| entry.name == server.name) =>
+            {
+                Some(Path::new(program))
+            }
+            _ => None,
+        })
+    }
+
     /// Leaves out each server by URL the run's network does not reach, so approving one
     /// opens nothing the project closed: none under None, and else https, or an address of
     /// this computer [`Self::opening`] can open, at port 443 unless the choice is Open.
