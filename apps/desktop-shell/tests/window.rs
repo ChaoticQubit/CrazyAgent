@@ -133,6 +133,7 @@ fn the_window_loads_a_bundled_asset_and_no_dev_server() {
         main.contains("WebviewWindowBuilder::new(app, \"main\", WebviewUrl::App(\"index.html\"")
     );
     assert!(main.contains(".on_web_resource_request(secure)"));
+    assert!(main.contains(".min_inner_size(760.0, 560.0)"));
     assert!(root().join("frontend/index.html").is_file());
 }
 
