@@ -9,17 +9,18 @@ const PACKAGES: [&str; 4] = [
     "crates/host_client",
 ];
 /// The files that may build places from what this computer has.
-const OWN_SEARCH: [&str; 3] = [
+const OWN_SEARCH: [&str; 2] = [
     "apps/host/src/search_places.rs",
     "apps/host/src/layout/search/tests.rs",
-    "apps/host/src/git_remote_tests.rs",
 ];
-/// The test files that may name a Homebrew folder: the two that start the installed agents on
-/// purpose, and the live driver, which links the installed tmux.
-const HOMEBREW: [&str; 3] = [
+/// The test files that may name a folder of installed programs: the two that start the
+/// installed agents on purpose, the live driver, which links the installed tmux, and a row
+/// whose path is only text.
+const INSTALLED: [&str; 4] = [
     "apps/host/src/agents/tests/installed.rs",
     "apps/desktop-shell/test/live/agents.mjs",
     "apps/desktop-shell/test/live/harness.mjs",
+    "apps/desktop-shell/test/mcp-ui.test.mjs",
 ];
 const THIS_FILE: &str = "apps/host/tests/test_hosts.rs";
 const BUILD_WORDS_CHARS: usize = 200;
@@ -53,7 +54,10 @@ fn faults(path: &str, text: &str) -> Vec<String> {
         faults.push(format!("{path} tests with a host without test-support"));
     }
     let test = path.contains("/test/") || path.contains("/tests/") || path.ends_with("tests.rs");
-    if test && text.contains("/opt/homebrew") && !HOMEBREW.contains(&path) {
+    let installed = ["/opt/homebrew", "/usr/local/bin"]
+        .iter()
+        .any(|folder| text.contains(folder));
+    if test && installed && !INSTALLED.contains(&path) {
         faults.push(format!("{path} names a folder of installed programs"));
     }
     faults
@@ -93,11 +97,21 @@ fn every_test_host_searches_only_named_folders() {
             read.push(path);
         }
     }
-    let named = OWN_SEARCH.iter().chain(&HOMEBREW);
+    let named = OWN_SEARCH.iter().chain(&INSTALLED);
     for path in named {
         assert!(read.iter().any(|read| read == path), "{path} is gone");
     }
     assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn the_host_these_tests_start_reads_the_named_folders() {
+    let host = fs::read(env!("CARGO_BIN_EXE_crazyagent-host")).expect("the host");
+    let name = b"CRAZYAGENT_TEST_SEARCH";
+    assert!(
+        host.windows(name.len()).any(|bytes| bytes == name),
+        "the host under test searches this computer"
+    );
 }
 
 #[test]

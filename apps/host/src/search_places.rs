@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use kernel_processes::finding::{FindingSeed, Places};
 
 use crate::layout::{HostLayout, host_finding_seed};
@@ -35,7 +33,7 @@ fn named(folders: Option<std::ffi::OsString>, seed: FindingSeed) -> Places {
     let folders = folders
         .map(|folders| std::env::split_paths(&folders).collect())
         .unwrap_or_default();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     Places::new(folders, home, seed)
 }
 
@@ -44,6 +42,7 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::sync::OnceLock;
 
     use kernel_processes::finding;

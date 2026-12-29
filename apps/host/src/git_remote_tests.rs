@@ -299,8 +299,11 @@ fn the_git_the_host_finds_starts() {
     let _scope = LayoutScope::enter(&layout);
 
     let seed = crate::layout::host_finding_seed(&layout);
-    let places =
-        kernel_processes::finding::Places::from_environment(Some(layout.state_root()), seed);
+    let folders = match std::env::var_os("ProgramFiles") {
+        Some(files) if cfg!(windows) => vec![std::path::Path::new(&files).join("Git").join("cmd")],
+        _ => vec!["/usr/bin".into(), "/bin".into()],
+    };
+    let places = kernel_processes::finding::Places::new(folders, None, seed);
 
     let words = git_in(&places).expect("this computer has a git");
 
