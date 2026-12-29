@@ -35,20 +35,6 @@ pub trait Manager {
 /// The real OS service manager.
 pub struct OsManager;
 
-impl crate::service_words::Control for OsManager {
-    fn uninstall(&self, service: &Service) -> Result<(), ServiceError> {
-        service.uninstall()
-    }
-
-    fn start(&self, service: &Service) -> Result<(), ServiceError> {
-        service.start()
-    }
-
-    fn stop(&self, service: &Service) -> Result<(), ServiceError> {
-        service.stop()
-    }
-}
-
 impl Manager for OsManager {
     fn status(&self, service: &Service) -> Result<Status, ServiceError> {
         service.status()

@@ -13,6 +13,10 @@ use std::time::{Duration, SystemTime};
 
 use bus_gateway::listener;
 use host::daemon::ENDPOINT_NAME;
+#[cfg(unix)]
+use host::sdk_service::{OsManager, host_service};
+#[cfg(unix)]
+use host::service_words::Control;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::{host_root, spawn_gate};
 #[cfg(unix)]
@@ -820,4 +824,20 @@ fn a_start_makes_the_pool_of_the_one_account_an_earlier_build_left() {
     let mut third = Host::start(&base);
     third.serving();
     assert_eq!(held(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_engine_the_app_started_is_found_and_ended_without_the_service_manager() {
+    let (_temp, base) = fixture_base();
+    let root = state_root(&base);
+    let mut app = Host::start(&base);
+    app.serving();
+    let service =
+        host_service(PathBuf::from(env!("CARGO_BIN_EXE_crazyagent-host")), &root).unwrap();
+    let engine = OsManager.engine(&service).unwrap();
+    assert_eq!(engine.pid, Some(app.pid()));
+    assert_eq!(engine.work, Some(0));
+    OsManager.end(&service, &engine).unwrap();
+    assert_eq!(OsManager.engine(&service), None);
 }

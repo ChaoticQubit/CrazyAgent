@@ -65,7 +65,7 @@ sudo apt install ./CrazyAgent_<version>_amd64.deb
 crazyagent service install
 ```
 
-The service is a launchd agent on macOS, a systemd user unit on Linux and a logon task on Windows. `crazyagent service status` shows whether it runs, and `crazyagent service uninstall` removes it.
+The service is a launchd agent on macOS, a systemd user unit on Linux and a logon task on Windows. `crazyagent service status` shows whether it runs, and `crazyagent service uninstall` removes it. When another copy of CrazyAgent runs the service, or an engine the app started is running, `install` says so and changes nothing; `crazyagent service install --replace` puts this copy in its place and ends the work that runs.
 
 ## Build requirements
 
