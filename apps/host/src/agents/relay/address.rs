@@ -87,15 +87,16 @@ fn dot_segment(path: &str) -> bool {
 /// Input: the bytes. Output: whether anything was decoded.
 fn decode_once(bytes: &mut Vec<u8>) -> bool {
     let before = bytes.len();
-    let (mut read, mut write) = (0, 0);
+    let Some(first) = bytes.iter().position(|byte| *byte == b'%') else {
+        return false;
+    };
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let (mut read, mut write) = (first, first);
     while read < before {
-        let digit = |at: usize| {
-            bytes
-                .get(at)
-                .and_then(|byte| char::from(*byte).to_digit(16))
-        };
-        let escaped = match (bytes[read], digit(read + 1), digit(read + 2)) {
-            (b'%', Some(high), Some(low)) => u8::try_from(high * 16 + low).ok(),
+        let escaped = match bytes[read..] {
+            [b'%', high, low, ..] => digit(high)
+                .zip(digit(low))
+                .and_then(|(high, low)| u8::try_from(high * 16 + low).ok()),
             _ => None,
         };
         bytes[write] = escaped.unwrap_or(bytes[read]);
