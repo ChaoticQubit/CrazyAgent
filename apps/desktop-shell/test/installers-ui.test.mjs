@@ -51,7 +51,7 @@ test("lists each harness and tool without inventing a latest version", async () 
   }
   assert.ok(!seen.some((line) => /up to date/iu.test(line)));
   const ids = actions(page);
-  for (const id of ["update:claude-code", "install:codex", "tool:node", "save", "check"]) assert.ok(ids.includes(id), id);
+  for (const id of ["update:claude-code", "install:codex", "tool:all", "save", "check"]) assert.ok(ids.includes(id), id);
   assert.ok(!ids.includes("tool:git") && !ids.includes("install:claude-code") && !ids.includes("install-many"));
 });
 
@@ -73,7 +73,7 @@ test("update and tool install call their own verbs", async () => {
   const { plugin } = await open();
   await plugin.act("update:claude-code");
   assert.deepEqual(plugin.calls.at(-1), ["installer.update", { id: "claude-code" }]);
-  await plugin.act("tool:node");
+  await plugin.act("tool:all");
   assert.deepEqual(plugin.calls.at(-1), ["setup.run", { id: "node" }]);
 });
 
@@ -133,11 +133,11 @@ test("no harnesses and no tools draws the page with only its own controls", asyn
 test("a Python tool is offered by name and says when uv has to come first", async () => {
   const tools = [tool("uv"), tool("graphify")];
   const { state, draw, plugin } = await open(undefined, { "setup.status": ok(tools) });
-  assert.ok(actions(await draw()).includes("tool:graphify"));
-  await plugin.act("tool:graphify");
+  assert.ok(actions(await draw()).includes("tool:all"));
+  await plugin.act("tool:all");
   state.queue = [];
   state.ends.graphify = ended("graphify", 5, { ok: false, code: "install_uv_missing", output: "" });
   const seen = texts(await draw());
-  assert.ok(seen.includes("Install uv from this page first."), seen.join("\n"));
+  assert.ok(seen.includes("Couldn't install graphify because uv isn't installed."), seen.join("\n"));
   assert.ok(!seen.some((line) => /agent/iu.test(line) && /graphify/iu.test(line)));
 });

@@ -43,8 +43,8 @@ test("starts at tools and installs the missing one", async () => {
   const { plugin, draw } = await open();
   const page = await draw();
   assert.ok(texts(page).includes("Set up tools"));
-  assert.ok(actions(page).includes("tool:node"));
-  await plugin.act("tool:node");
+  assert.ok(actions(page).includes("tool:all"));
+  await plugin.act("tool:all");
   assert.deepEqual(plugin.calls.at(-1), ["setup.run", { id: "node" }]);
   assert.ok(texts(await draw()).includes("Waiting to install."));
 });
@@ -169,4 +169,145 @@ test("a sign-in waiting on the accounts step is redrawn by itself", async () => 
     await plugin.act(id, { "account-name": "Mine" });
   }
   assert.ok((await reply()).kinds.includes("clock.Tick"));
+});
+
+const failure = (id, code, output = "") => ({ id, ok: false, code, output: Buffer.from(output).toString("base64"), ended_ms: "7" });
+const bare = [tool("uv"), tool("node"), tool("git", "/bin/git")];
+const kept = async (plugin, keep) => (await plugin.renderBoth({ ...PAGE, ...(keep === undefined ? {} : { keep }) })).desktop;
+
+test("one press sets up every missing tool and the page follows until the next step opens", async () => {
+  const { plugin, state, draw } = await open({ tools: bare });
+  const first = await draw();
+  assert.deepEqual(actions(first), ["tool:all", "skip:tools"]);
+  assert.ok(texts(first).includes("Set up tools"));
+  assert.ok(!plugin.calls.some(([name]) => name === "setup.run"), "nothing is installed before the press");
+  await plugin.act("tool:all");
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "setup.run").map(([, input]) => input.id), ["uv", "node"]);
+  state.queue = ["node"];
+  const running = await kept(plugin);
+  assert.ok(texts(running.page).includes("Installing now.") && texts(running.page).includes("Waiting to install."));
+  assert.deepEqual(actions(running.page), ["skip:tools"]);
+  assert.ok(running.kinds.includes("clock.Tick"));
+  state.queue = [];
+  state.tools = [tool("uv", "/bin/uv"), tool("node", "/bin/node"), tool("git", "/bin/git")];
+  const next = await kept(plugin);
+  assert.ok(texts(next.page).includes("Choose your harnesses"));
+  assert.ok(!next.kinds.includes("clock.Tick"));
+});
+
+test("no step offers Check again", async () => {
+  for (const change of [{ tools: bare }, { skipped: ["tools"] }, { skipped: ["tools", "harnesses"] }]) {
+    const { draw } = await open(change);
+    assert.ok(!actions(await draw()).includes("check"));
+  }
+});
+
+test("an install still running when the app closed shows as running after it opens again", async () => {
+  const first = await open({ tools: bare });
+  await first.draw();
+  await first.plugin.act("tool:all");
+  const { keep } = await kept(first.plugin);
+  const second = await open({ tools: bare });
+  const again = await kept(second.plugin, keep);
+  assert.equal(texts(again.page).filter((line) => line === "Installing now.").length, 2);
+  assert.deepEqual(actions(again.page), ["skip:tools"]);
+});
+
+test("a tool the host already has under way counts as asked", async () => {
+  const { plugin } = await open({ tools: bare, fixtures: { "setup.run": refused("installer_queued") } });
+  await plugin.act("tool:all");
+  const drawn = await kept(plugin);
+  assert.ok(texts(drawn.page).includes("Installing now."));
+  assert.ok(!texts(drawn.page).some((line) => line.includes("installer_queued") || line.includes("already")));
+});
+
+test("a failed tool install is one sentence with one way on", async () => {
+  const ends = {};
+  const { plugin, state, draw } = await open({ tools: bare, fixtures: { "installer.last": ({ id }) => ok(ends[id] ?? null) } });
+  await plugin.act("tool:all");
+  state.queue = [];
+  ends.uv = failure("uv", "installer_exit_1", "curl: (6) could not resolve");
+  ends.node = failure("node", "installer_exit_1");
+  const page = await draw();
+  const seen = texts(page);
+  assert.ok(seen.includes("Couldn't install uv.") && seen.includes("Couldn't install Node.js."), seen.join("\n"));
+  assert.ok(!seen.some((line) => line.includes("curl") || line.includes("installer_exit_1")));
+  assert.ok(seen.includes("Try again"));
+  assert.deepEqual(actions(page), ["tool:all", "skip:tools"]);
+});
+
+test("an install with no progress for twenty minutes says so and keeps being followed", async () => {
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  try {
+    const { plugin } = await open({ tools: bare });
+    await plugin.act("tool:all");
+    assert.ok(!texts((await kept(plugin)).page).some((line) => line.includes("longer than usual")));
+    now += 21 * 60 * 1000;
+    const late = await kept(plugin);
+    assert.ok(texts(late.page).includes("uv is taking longer than usual, and it carries on if you skip this step."));
+    assert.ok(late.kinds.includes("clock.Tick"));
+  } finally {
+    Date.now = real;
+  }
+});
+
+test("the harness step moves on once the picked harness is installed", async () => {
+  const ends = {};
+  const { plugin, state, draw } = await open({ skipped: ["tools"], fixtures: { "installer.last": ({ id }) => ok(ends[id] ?? null) } });
+  await draw();
+  await plugin.act("install-picked", { "pick-claude-code": "true", "pick-codex": "false" });
+  state.queue = [];
+  const running = await kept(plugin);
+  assert.ok(texts(running.page).includes("Installing now.") && running.kinds.includes("clock.Tick"));
+  state.rows = [harness("claude-code", "Claude Code", "/bin/claude"), harness("codex", "Codex")];
+  ends["claude-code"] = { ...failure("claude-code", null), ok: true };
+  assert.ok(texts(await draw()).includes("Add an account"));
+});
+
+test("a failed harness install is one sentence with Try again and holds the step", async () => {
+  const ends = {};
+  const { plugin, state, draw } = await open({ skipped: ["tools"], fixtures: { "installer.last": ({ id }) => ok(ends[id] ?? null) } });
+  await draw();
+  await plugin.act("install-picked", { "pick-claude-code": "true", "pick-codex": "true" });
+  state.queue = [];
+  state.rows = [harness("claude-code", "Claude Code", "/bin/claude"), harness("codex", "Codex")];
+  ends["claude-code"] = { ...failure("claude-code", null), ok: true };
+  ends.codex = failure("codex", "installer_exit_1", "npm ERR! offline");
+  const page = await draw();
+  const seen = texts(page);
+  assert.ok(seen.includes("Choose your harnesses") && seen.includes("Couldn't install Codex."), seen.join("\n"));
+  assert.ok(!seen.some((line) => line.includes("npm ERR") || line.includes("installer_exit_1")));
+  assert.ok(actions(page).includes("install:codex"));
+});
+
+test("with installs from the app off, the harness step waits for one installed by hand", async () => {
+  const off = ok({ mode: "check_and_update", when: "on_button", online: "off", install: "off" });
+  const { plugin } = await open({ skipped: ["tools"], fixtures: { "installer.settings": off } });
+  const drawn = await kept(plugin);
+  assert.ok(texts(drawn.page).includes("Install one yourself. This step moves on when CrazyAgent finds it."));
+  assert.ok(drawn.kinds.includes("clock.Tick"));
+});
+
+test("a sign-in that finishes while the page is being drawn still ends the account step", async () => {
+  const methods = [{ method: "subscription", label: "Sign in with Claude", url: "hidden", url_preset: null, key: "hidden", model: "hidden" }];
+  const { plugin, state, draw } = await open({
+    rows: [harness("claude-code", "Claude Code", "/bin/claude")],
+    skipped: ["tools", "harnesses"],
+    fixtures: {
+      "model.catalog": ok({ providers: [{ provider: "claude", name: "Claude", methods }] }),
+      "model.add": ok("1"),
+      "harness.sign_in": ok({ state: "starting", url: "", code: "", wants_code: false, error: "" }),
+      "harness.sign_in_status": () => {
+        state.accounts = account(true);
+        return ok({ state: "done", url: "", code: "", wants_code: false, error: "" });
+      },
+    },
+  });
+  for (const id of ["add-open", "add-pick:claude", "signin-start"]) {
+    await draw();
+    await plugin.act(id, { "account-name": "Mine" });
+  }
+  assert.deepEqual(actions(await draw()), []);
 });

@@ -1007,20 +1007,100 @@ return { codeWords, refusalWords, marker, job, jobLines };
 })();
 
 const __m7 = (() => {
-const { queued } = __m5;
+const { last, queued } = __m5;
 const { run, status } = __m3;
 const { actionable, button, clean, el, heading, row, stack, text } = __m4;
-const { job, jobLines, marker, refusalWords } = __m6;
+const { job, jobLines, refusalWords } = __m6;
 const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
 const toolName = (id        )         => NAMES.get(id) ?? clean(id);
 
-async function card(host      , one      , waiting                          )                {
-  const found = one.id === STATUS_ONLY ? null : await job(host, one.id, waiting ?? []);
+const STALL_MS = 20 * 60 * 1000;
+const ALREADY_UNDER_WAY = "installer_queued";
+const CAUSES                              = new Map([
+  ["install_uv_missing", " because uv isn't installed"],
+  ["install_installer_missing", " because Node.js isn't installed"],
+]);
+
+const asked = new Map                ();
+let recalled = false;
+let progressed = Date.now();
+let drawing = false;
+
+const endedAt = (ended                                      )         => String(ended?.ended_ms ?? "");
+
+function recall(kept                    )       {
+  if (recalled) return;
+  recalled = true;
+  progressed = Date.now();
+  let rows         ;
+  try {
+    rows = JSON.parse(kept ?? "[]");
+  } catch {
+    return;
+  }
+  if (!Array.isArray(rows)) return;
+  for (const one of rows) {
+    if (Array.isArray(one) && typeof one[0] === "string" && typeof one[1] === "string") asked.set(one[0], one[1]);
+  }
+}
+
+function held()         {
+  return asked.size === 0 ? "" : JSON.stringify([...asked]);
+}
+
+function forgetInstalls()       {
+  drawing = false;
+}
+
+function keepDrawing()       {
+  drawing = true;
+}
+
+const installing = ()          => drawing;
+
+async function ask(host      , ids                   )                                {
+  const before = new Map                ();
+  for (const id of ids) {
+    const read = await last(host, id);
+    before.set(id, endedAt(read.ok ? read.value : null));
+  }
+  return (id) => {
+    asked.set(id, before.get(id) ?? "");
+    progressed = Date.now();
+  };
+}
+
+function follow(id        , found     , present         )      {
+  const before = asked.get(id);
+  if (before === undefined) return found;
+  if (present || endedAt(found.ended) !== before) {
+    asked.delete(id);
+    progressed = Date.now();
+    return found;
+  }
+  return found.state === "idle" ? { state: "installing", ended: found.ended } : found;
+}
+
+function failedWords(name        , code               )         {
+  return `Couldn't install ${name}${CAUSES.get(code ?? "") ?? ""}.`;
+}
+
+function stallLines(names                   , onward        )         {
+  const first = names[0];
+  if (first === undefined) progressed = Date.now();
+  if (first === undefined || Date.now() - progressed <= STALL_MS) return [];
+  return [text(`${first} is taking longer than usual${onward}.`, "warning")];
+}
+
+async function card(host      , one      , waiting                          )                 {
   const present = one.path !== null;
-  const offer = !present && one.installable && one.id !== STATUS_ONLY && waiting !== null && found?.state === "idle";
-  return el(
+  const found = one.id === STATUS_ONLY ? null : follow(one.id, await job(host, one.id, waiting ?? []), present);
+  const busy = !present && found !== null && found.state !== "idle";
+  const missing = !present && one.installable && one.id !== STATUS_ONLY;
+  const failed = missing && !busy && found?.ended?.ok === false;
+  const tree = el(
     { kind: "card", action: null },
     row(heading(toolName(one.id)), el({
       kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
@@ -1032,30 +1112,47 @@ async function card(host      , one      , waiting                          )   
       ]
       : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
-    ...(found === null ? [] : jobLines(found)),
-    ...(offer ? [button(`Install ${toolName(one.id)}`, `tool:${one.id}`)] : []),
+    ...(busy ? jobLines(found) : []),
+    ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
   );
+  return { tree, busy: busy ? toolName(one.id) : null, missing, failed };
 }
 
-async function toolSection(host      )                {
+async function toolSection(host      , onward = "")                {
   const read = await status(host);
   if (!read.ok) return stack(heading("Tools"), text("Couldn't check tools.", "danger"));
   const waiting = await queued(host);
-  const cards         = [];
+  const cards          = [];
   for (const one of read.value.filter((tool) => actionable(tool.id))) {
     cards.push(await card(host, one, waiting.ok ? waiting.value : null));
   }
-  return stack(heading("Tools"), ...cards);
+  const busy = cards.flatMap((one) => (one.busy === null ? [] : [one.busy]));
+  if (busy.length > 0) keepDrawing();
+  const offer = waiting.ok && busy.length === 0 && cards.some((one) => one.missing);
+  return stack(
+    heading("Tools"),
+    ...(offer ? [button(cards.some((one) => one.failed) ? "Try again" : "Set up tools", "tool:all")] : []),
+    ...stallLines(busy, onward),
+    ...cards.map((one) => one.tree),
+  );
 }
 
-async function installTool(host      , id        )                  {
-  const keep = await marker(host, [id]);
-  const done = await run(host, id);
-  if (!done.ok) return refusalWords(done.refusal);
-  keep();
-  return "";
+async function installTool(host      , _id        )                  {
+  const read = await status(host);
+  if (!read.ok) return "Couldn't check tools.";
+  const ids = read.value
+    .filter((one) => one.installable && one.path === null && one.id !== STATUS_ONLY && actionable(one.id))
+    .map((one) => one.id);
+  const accepted = await ask(host, ids);
+  let note = "";
+  for (const id of ids) {
+    const done = await run(host, id);
+    if (done.ok || ("code" in done.refusal && done.refusal.code === ALREADY_UNDER_WAY)) accepted(id);
+    else note ||= refusalWords(done.refusal);
+  }
+  return note;
 }
-return { toolName, toolSection, installTool };
+return { toolName, recall, held, forgetInstalls, keepDrawing, installing, ask, follow, failedWords, stallLines, toolSection, installTool };
 })();
 
 const __m8 = (() => {
@@ -2298,32 +2395,54 @@ return { TICK };
 const __m15 = (() => {
 const { install, installMany, queued, settings } = __m5;
 const { actionable, button, clean, el, heading, row, text } = __m4;
-const { job, jobLines, marker, refusalWords } = __m6;
+const { job, jobLines, refusalWords } = __m6;
+const { ask, failedWords, follow, keepDrawing, stallLines } = __m7;
+async function harnessesDone(host      , listed                       )                   {
+  const waiting = await queued(host);
+  let landed = false;
+  let unsettled = false;
+  for (const one of listed.filter((each) => actionable(each.id))) {
+    const present = one.path !== null;
+    const found = follow(one.id, await job(host, one.id, waiting.ok ? waiting.value : []), present);
+    if (present) landed ||= found.ended?.ok === true;
+    else unsettled ||= found.state !== "idle" || found.ended?.ok === false;
+  }
+  return landed && !unsettled;
+}
+
 async function harnessStep(host      , listed                       )                  {
   const rules = await settings(host);
   const waiting = await queued(host);
   const offered = rules.ok && waiting.ok && rules.value.install === "on";
   const picks           = [];
   const cards         = [];
+  const busy           = [];
   for (const one of listed.filter((each) => actionable(each.id))) {
     const present = one.path !== null;
-    const found = await job(host, one.id, waiting.ok ? waiting.value : []);
+    const found = follow(one.id, await job(host, one.id, waiting.ok ? waiting.value : []), present);
     const offer = offered && !present && found.state === "idle";
-    const failed = found.ended !== null && !found.ended.ok;
+    const failed = !present && found.state === "idle" && found.ended?.ok === false;
+    if (!present && found.state !== "idle") {
+      keepDrawing();
+      busy.push(clean(one.name));
+    }
     if (offer && !failed) picks.push(one.id);
     cards.push(el(
       { kind: "card", action: null },
       row(heading(clean(one.name)), el({
         kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
       })),
-      ...(present ? [] : jobLines(found)),
+      ...(!present && found.state !== "idle" ? jobLines(found) : []),
+      ...(failed ? [text(failedWords(clean(one.name), found.ended?.code ?? null), "danger")] : []),
       ...(offer && failed ? [button(`Try again: ${clean(one.name)}`, `install:${one.id}`)] : []),
       ...(offer && !failed ? [el({ kind: "switch", id: `pick-${one.id}`, label: `Install ${clean(one.name)}`, on: true })] : []),
     ));
   }
+  if (!offered) keepDrawing();
   return [
+    ...stallLines(busy, ", and it carries on if you skip this step"),
     ...cards,
-    ...(offered ? [] : [text("Installing from the app isn't available. Install them yourself, then choose Check again.", "muted")]),
+    ...(offered ? [] : [text("Install one yourself. This step moves on when CrazyAgent finds it.", "muted")]),
     ...(picks.length === 0 ? [] : [button("Install picked harnesses", "install-picked", picks.map((id) => `pick-${id}`))]),
   ];
 }
@@ -2333,13 +2452,13 @@ async function installHarnesses(host      , id        , inputs                  
     ? Object.keys(inputs).filter((key) => key.startsWith("pick-") && inputs[key] === "true").map((key) => key.slice("pick-".length))
     : [id.slice("install:".length)];
   if (picked.length === 0) return "Pick a harness to install.";
-  const keep = await marker(host, picked);
+  const accepted = await ask(host, picked);
   const done = picked.length === 1 ? await install(host, picked[0] ) : await installMany(host, picked);
   if (!done.ok) return refusalWords(done.refusal);
-  keep();
+  picked.forEach(accepted);
   return "";
 }
-return { harnessStep, installHarnesses };
+return { harnessesDone, harnessStep, installHarnesses };
 })();
 
 const __m16 = (() => {
@@ -2366,11 +2485,14 @@ function firstRun(
   owned                           ,
   tools                        ,
   skipped                   ,
+  picked = false,
 )           {
   const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
   const done                                 = {
     tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
-    harnesses: harnesses === null ? null : harnesses.every((one) => one.path !== null),
+    harnesses: harnesses === null
+      ? null
+      : harnesses.every((one) => one.path !== null) || picked,
     accounts: signedIn,
   };
   const over = harnesses === null || (signedIn !== false && harnesses.some((one) => one.path !== null));
@@ -2385,12 +2507,12 @@ const { list } = __m1;
 const { home } = __m2;
 const { skip, skipped, status } = __m3;
 const { button, clean, heading, reply, row, stack, text } = __m4;
-const { installTool, toolSection } = __m7;
+const { forgetInstalls, held, installing, installTool, recall, toolSection } = __m7;
 const { chooseFolder } = __m9;
 const { addAct, adding, addPage } = __m13;
 const { forgetWait, waitsOnSignIn } = __m12;
 const { TICK } = __m14;
-const { harnessStep, installHarnesses } = __m15;
+const { harnessesDone, harnessStep, installHarnesses } = __m15;
 const { firstAccounts, firstRun } = __m16;
 
 const KINDS = [
@@ -2419,7 +2541,9 @@ const STEPS                                                                     
 
 let note = "";
 
-async function render(host      , _input             )                       {
+async function render(host      , input             )                       {
+  recall(input.keep);
+  forgetInstalls();
   const folder = await home(host);
   if (folder.ok && !folder.value.set) {
     return reply(stack(
@@ -2434,21 +2558,27 @@ async function render(host      , _input             )                       {
   const tools = await status(host);
   const left = await skipped(host);
   if (!listed.ok) return reply(stack(), KINDS);
+  const present = listed.value.filter((one) => one.path !== null).length;
   const { done, current: at } = firstRun(
     listed.value,
     owned,
     tools.ok ? tools.value : null,
     left.ok ? left.value : [],
+    present > 0 && present < listed.value.length && await harnessesDone(host, listed.value),
   );
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => step.id === at);
-  if (current === undefined) return reply(stack(), KINDS);
+  if (current === undefined) return reply(stack(), KINDS, { keep: "" });
   forgetWait();
   const body         = current.id === "tools"
-    ? [await toolSection(host)]
+    ? [await toolSection(host, ", and it carries on if you skip this step")]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
       : [adding() ? await addPage(host) : button("Add account", "add-open")];
+  if (current.id === "accounts" && adding() && !waitsOnSignIn()) {
+    const after = await firstAccounts(host);
+    if (after?.some((account) => account.signed_in) === true) return reply(stack(), KINDS, { keep: "" });
+  }
   return reply(stack(
     row(...shown.map((step) => text(
       `${step.label}${done[step.id] === true ? ": done" : ""}`,
@@ -2458,11 +2588,8 @@ async function render(host      , _input             )                       {
     text(current.intro, "muted"),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     ...body,
-    row(
-      ...(current.id === "accounts" ? [] : [button("Check again", "check")]),
-      button("Skip for now", `skip:${current.id}`),
-    ),
-  ), waitsOnSignIn() ? [...KINDS, TICK] : KINDS);
+    row(button("Skip for now", `skip:${current.id}`)),
+  ), waitsOnSignIn() || installing() ? [...KINDS, TICK] : KINDS, { keep: held() });
 }
 
 async function act(host      , action                                                                                )                {

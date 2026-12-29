@@ -59,7 +59,7 @@ try {
   await go("#/home");
   await press("Choose folder", ".frame-main", "asks you to choose a folder");
   await press("Choose folder", ".ask-panel", "Confirm");
-  await press("Confirm", ".ask-panel", "Install graphify");
+  await press("Confirm", ".ask-panel", "Set up tools");
   await press("Skip for now", ".frame-main", "Add an account");
   signIn();
   await press("New project", ".frame-main", "Create project");
