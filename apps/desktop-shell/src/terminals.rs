@@ -95,10 +95,8 @@ fn plain(text: &str, most: usize) -> bool {
 
 /// Whether a text is a SHA-256 digest in lowercase hex.
 fn is_digest(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    let lower_hex = |byte: u8| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase();
+    text.len() == 64 && text.bytes().all(lower_hex)
 }
 
 impl Target {

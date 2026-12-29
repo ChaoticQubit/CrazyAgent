@@ -16,11 +16,9 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     pub(crate) fn block_on<T>(work: impl std::future::Future<Output = T>) -> T {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(work)
+        let mut single = tokio::runtime::Builder::new_current_thread();
+        let runtime = single.enable_all().build().expect("a test runtime");
+        runtime.block_on(work)
     }
 
     /// Cargo's target folder, the one above this test binary that holds `CACHEDIR.TAG`.
@@ -102,17 +100,15 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_symlinked_launch_finds_the_host_beside_the_target() {
-        let real = tempfile::tempdir().unwrap();
-        let links = tempfile::tempdir().unwrap();
-        let exe = real.path().join("shell");
-        std::fs::write(&exe, b"").unwrap();
-        let link = links.path().join("shell");
-        std::os::unix::fs::symlink(&exe, &link).unwrap();
-        let resolved = real.path().canonicalize().unwrap();
-        assert_eq!(
-            host_program_for(&link).unwrap().parent(),
-            Some(resolved.as_path())
-        );
+        let installed = tempfile::tempdir().expect("an install folder");
+        let shell = installed.path().join("shell");
+        std::fs::File::create(&shell).expect("the shell");
+        let elsewhere = tempfile::tempdir().expect("a launch folder");
+        let launcher = elsewhere.path().join("shell");
+        std::os::unix::fs::symlink(&shell, &launcher).expect("a launcher");
+        let found = host_program_for(&launcher).expect("a host");
+        let beside = installed.path().canonicalize().expect("its canonical path");
+        assert_eq!(found.parent(), Some(beside.as_path()));
     }
 
     #[test]
