@@ -1,3 +1,5 @@
+use core::fmt::Write as _;
+
 use crate::{DiffKind, DiffLine, TEXT_BYTES_MAX, is_bidi_control, is_refused_control};
 
 /// The columns between two tab stops in [`plain_text`].
@@ -90,16 +92,24 @@ pub fn plain_text(raw: &str) -> String {
     out
 }
 
+/// Every character of the text with whether it is one [`hidden_text`] finds.
+fn marked(text: &str) -> impl Iterator<Item = (char, bool)> + '_ {
+    let mut before = [None; 2];
+    let mut rest = text.chars().peekable();
+    core::iter::from_fn(move || {
+        let c = rest.next()?;
+        let hidden = hidden_char(c) && !joins_emoji(before, c, rest.peek().copied());
+        before = [Some(c), before[0]];
+        Some((c, hidden))
+    })
+}
+
 /// Finds characters a reviewer cannot see or that reorder what they see: controls other
 /// than line breaks and tabs, bidi marks, zero-width, tag and other default-ignorable code
 /// points, and line or paragraph separators. One emoji selector or joiner inside an emoji
 /// stays allowed. Input: the text. Output: true when the text holds any other one.
 pub fn hidden_text(text: &str) -> bool {
-    if !text.chars().any(hidden_char) {
-        return false;
-    }
-    let chars: Vec<char> = text.chars().collect();
-    (0..chars.len()).any(|at| hidden_at(&chars, at))
+    text.chars().any(hidden_char) && marked(text).any(|(_, hidden)| hidden)
 }
 
 /// Takes out every character [`hidden_text`] finds; line breaks, tabs and an emoji
@@ -108,10 +118,8 @@ pub fn without_hidden(text: &str) -> String {
     if !hidden_text(text) {
         return text.to_owned();
     }
-    let chars: Vec<char> = text.chars().collect();
-    let out: String = (0..chars.len())
-        .filter(|at| !hidden_at(&chars, *at))
-        .map(|at| chars[at])
+    let out: String = marked(text)
+        .filter_map(|(c, hidden)| (!hidden).then_some(c))
         .collect();
     assert!(out.len() < text.len());
     assert!(!hidden_text(&out));
@@ -125,24 +133,20 @@ pub fn visible_text(text: &str) -> String {
     if !hidden_text(text) {
         return text.to_owned();
     }
-    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len() + 16);
-    for at in 0..chars.len() {
-        let point = u32::from(chars[at]);
-        if !hidden_at(&chars, at) {
-            out.push(chars[at]);
+    for (c, hidden) in marked(text) {
+        let point = u32::from(c);
+        let written = if !hidden {
+            out.write_char(c)
         } else if point > 0xffff {
-            out.push_str(&format!("\\u{{{point:x}}}"));
+            write!(out, "\\u{{{point:x}}}")
         } else {
-            out.push_str(&format!("\\u{point:04x}"));
-        }
+            write!(out, "\\u{point:04x}")
+        };
+        written.expect("a string takes any write");
     }
     assert!(!hidden_text(&out));
     out
-}
-
-fn hidden_at(chars: &[char], at: usize) -> bool {
-    hidden_char(chars[at]) && !emoji_part(chars, at)
 }
 
 pub fn hidden_char(c: char) -> bool {
@@ -195,21 +199,13 @@ fn emoji_base(c: char) -> bool {
     )
 }
 
-fn emoji_part(chars: &[char], at: usize) -> bool {
-    let before = at.checked_sub(1).map(|i| chars[i]);
-    let after = chars.get(at + 1).copied();
-    match chars[at] {
-        '\u{fe0e}' | '\u{fe0f}' => {
-            before.is_some_and(emoji_base)
-                && !after.is_some_and(|c| matches!(c, '\u{fe00}'..='\u{fe0f}'))
-        }
-        '\u{200d}' => {
-            let base = match before {
-                Some('\u{fe0f}') => at.checked_sub(2).map(|i| chars[i]),
-                other => other,
-            };
-            base.is_some_and(emoji_base) && after.is_some_and(emoji_base)
-        }
+/// Whether a hidden character is the selector right after an emoji, or the joiner between
+/// two. Inputs: the two characters before it, the nearer first, itself and the one after.
+fn joins_emoji([near, far]: [Option<char>; 2], c: char, after: Option<char>) -> bool {
+    let base = |found: Option<char>| found.is_some_and(emoji_base);
+    match c {
+        '\u{fe0e}' | '\u{fe0f}' => base(near) && !matches!(after, Some('\u{fe00}'..='\u{fe0f}')),
+        '\u{200d}' => base(if near == Some('\u{fe0f}') { far } else { near }) && base(after),
         _ => false,
     }
 }
