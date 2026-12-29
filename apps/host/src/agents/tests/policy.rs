@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use sdk::Refusal;
@@ -217,7 +218,7 @@ fn a_sandbox_that_cannot_be_built_starts_nothing() {
 }
 
 /// A project whose saved policy record is the given bytes, read as the host reads it.
-struct Recorded(PathBuf, Mutex<TestStorage>);
+struct Recorded(PathBuf, Arc<Mutex<TestStorage>>);
 
 impl Projects for Recorded {
     fn root(&self, _: &str) -> Option<PathBuf> {
@@ -236,7 +237,8 @@ fn recorded(bytes: &[u8]) -> Case {
         .put("host_policy", "p1".to_owned(), bytes.to_vec())
         .expect("saved");
     let mut case = Case::new();
-    case.caps.projects = Box::new(Recorded(case.project.clone(), Mutex::new(storage)));
+    let storage = Arc::new(Mutex::new(storage));
+    case.caps.projects = Box::new(Recorded(case.project.clone(), storage));
     case.fake("claude", "#!/bin/sh\necho ran > ran.txt\n");
     case
 }
@@ -255,5 +257,217 @@ fn a_record_that_does_not_read_starts_nothing() {
         let case = recorded(bytes);
         case.start().expect_err("an unreadable record");
         assert!(!case.project.join("ran.txt").exists());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn narrowing_the_shared_folders_stops_a_running_agent_and_keeps_the_project_shell() {
+    use kernel_sandbox::shared_folders::SharedScope;
+
+    let (case, saved) = under(new_project_policy());
+    case.fake(
+        "claude",
+        "#!/bin/sh\nread -r task\necho ready\nwhile read -r line; do :; done\n",
+    );
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    let shell = crate::agents::terminal::Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    case.caps.terminal(shell).expect("a shell");
+    let state = || {
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        listed.items[0].state.clone()
+    };
+    saved.lock().expect("policy").shared_folders.scope = SharedScope::None;
+    case.caps.enforce_access();
+    assert_eq!(state(), "stopped");
+    assert_eq!(case.caps.held().shells.len(), 1);
+}
+
+const WAITS: &str = "#!/bin/sh\nread -r task\necho ready\n\
+    while read -r line; do case \"$line\" in *quit*) exit 0;; esac; done\n";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hiding_a_folder_or_removing_a_read_folder_stops_the_agent_and_the_shell() {
+    let outside = tempfile::tempdir().expect("a folder");
+    let outside = kernel_sandbox::paths::canonical(outside.path()).expect("resolves");
+    let extra = outside.join("extra/inner");
+    std::fs::create_dir_all(&extra).expect("a folder");
+    let extra = extra.display().to_string();
+    let above = outside.join("extra").display().to_string();
+    type Saved<'a> = (&'a [&'a str], &'a [&'a str]);
+    let steps: [(&str, Saved<'_>, Saved<'_>, bool); 7] = [
+        ("hidden added", (&[], &[]), (&["private"], &[]), true),
+        (
+            "hidden widened",
+            (&["private/inner"], &[]),
+            (&["private"], &[]),
+            true,
+        ),
+        (
+            "hidden narrowed",
+            (&["private"], &[]),
+            (&["private/inner"], &[]),
+            false,
+        ),
+        ("hidden removed", (&["private"], &[]), (&[], &[]), false),
+        ("read removed", (&[], &[&extra]), (&[], &[]), true),
+        ("read widened", (&[], &[&extra]), (&[], &[&above]), false),
+        ("read added", (&[], &[]), (&[], &[&extra]), false),
+    ];
+    for (name, before, after, stops) in steps {
+        let mut case = Case::new();
+        let inner = case.project.join("private/inner");
+        std::fs::create_dir_all(&inner).expect("a folder");
+        let record = |(hidden, reads): Saved<'_>| {
+            let hidden: Vec<PathBuf> = hidden.iter().map(|path| case.project.join(path)).collect();
+            serde_json::to_vec(&serde_json::json!({
+                "policy": null, "read_paths": reads, "hidden_paths": hidden, "version": 1,
+            }))
+            .expect("a record")
+        };
+        let (first, second) = (record(before), record(after));
+        let storage = Arc::new(Mutex::new(TestStorage::new()));
+        let save = |bytes: Vec<u8>| {
+            let storage = storage.lock().expect("storage");
+            storage.writable.set(true);
+            storage
+                .put("host_policy", "p1".to_owned(), bytes)
+                .expect("saved");
+        };
+        save(first);
+        case.caps.projects = Box::new(Recorded(case.project.clone(), storage.clone()));
+        case.fake("claude", WAITS);
+        let agent = case.start().expect("started");
+        case.printed(&agent, "ready");
+        let shell = crate::agents::terminal::Action::Shell {
+            project: "p1".into(),
+            rows: 24,
+            cols: 80,
+        };
+        case.caps.terminal(shell).expect("a shell");
+        case.caps.enforce_access();
+        assert_eq!(case.caps.held().shells.len(), 1, "{name}: unchanged");
+        save(second);
+        case.caps.enforce_access();
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        let state = if stops { "stopped" } else { "running" };
+        assert_eq!(listed.items[0].state, state, "{name}");
+        let shells = usize::from(!stops);
+        assert_eq!(case.caps.held().shells.len(), shells, "{name}");
+    }
+}
+
+#[test]
+fn an_agent_stops_though_another_ended_agents_record_cannot_be_written() {
+    let (case, saved) = under(AgentPolicy {
+        network: AgentNetwork::None,
+        ..AgentPolicy::default()
+    });
+    case.fake("claude", WAITS);
+    let ending = case.start().expect("started");
+    case.printed(&ending, "ready");
+    saved.lock().expect("policy").network = AgentNetwork::default();
+    let losing = case.start().expect("started");
+    case.printed(&losing, "ready");
+    case.caps
+        .send(PLUGIN, ending.id.clone(), "quit".into())
+        .expect("sent");
+    let ended = || {
+        let out = case.caps.output(PLUGIN, ending.id.clone(), 0);
+        out.expect("output").ended
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    assert!(crate::poll_support::poll_until(deadline, ended));
+    let record = case.records_folder().join(format!("{}.json", ending.id));
+    std::fs::remove_file(&record).expect("removed");
+    std::fs::create_dir(&record).expect("in the way");
+    saved.lock().expect("policy").network = AgentNetwork::None;
+    case.caps.enforce_access();
+    let held = case.caps.held();
+    assert!(!held.live.contains_key(&losing.id), "it still runs");
+}
+
+/// A project whose first policy read after `armed` waits for a save that comes meanwhile.
+struct Racing {
+    root: PathBuf,
+    saved: Arc<Mutex<AgentPolicy>>,
+    armed: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+}
+
+impl Projects for Racing {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        Some(self.root.clone())
+    }
+
+    fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        let paths = LaunchPaths::under(self.saved.lock().expect("policy").clone());
+        let armed = self.armed.lock().expect("armed").take();
+        if let Some((reading, enforced)) = armed {
+            reading.send(()).expect("the save waits");
+            let _ = enforced.recv_timeout(std::time::Duration::from_secs(2));
+        }
+        Ok(paths)
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_project_shell_opened_during_a_save_gets_the_saved_access() {
+    let mut case = Case::new();
+    let saved = Arc::new(Mutex::new(AgentPolicy::default()));
+    let (reading, read) = channel();
+    let (done, enforced) = channel();
+    case.caps.projects = Box::new(Racing {
+        root: case.project.clone(),
+        saved: saved.clone(),
+        armed: Mutex::new(Some((reading, enforced))),
+    });
+    std::thread::scope(|scope| {
+        let caps = &case.caps;
+        scope.spawn(move || {
+            let shell = crate::agents::terminal::Action::Shell {
+                project: "p1".into(),
+                rows: 24,
+                cols: 80,
+            };
+            caps.terminal(shell).expect("a shell");
+        });
+        read.recv().expect("the shell reads");
+        saved.lock().expect("policy").network = AgentNetwork::None;
+        caps.enforce_access();
+        let _ = done.send(());
+    });
+    assert_eq!(case.caps.held().shells.len(), 0, "it kept the old network");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn read_only_stops_only_an_agent_that_could_write_a_shared_folder() {
+    use kernel_sandbox::shared_folders::SharedAccess;
+
+    for (untracked, state) in [(false, "running"), (true, "stopped")] {
+        let mut policy = AgentPolicy::default();
+        policy.shared_folders.access = SharedAccess::ReadWrite;
+        let (case, saved) = under(policy);
+        if untracked {
+            std::fs::create_dir(case.project.join("data")).expect("a folder");
+            std::fs::write(case.project.join("data/x"), "x").expect("a file");
+        }
+        case.fake("claude", WAITS);
+        let agent = case.start().expect("started");
+        case.printed(&agent, "ready");
+        saved.lock().expect("policy").shared_folders.access = SharedAccess::ReadOnly;
+        case.caps.enforce_access();
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        assert_eq!(
+            listed.items[0].state, state,
+            "untracked folder: {untracked}"
+        );
     }
 }

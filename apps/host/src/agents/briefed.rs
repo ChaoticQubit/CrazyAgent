@@ -18,8 +18,14 @@ const CLAUDE_FILE: &str = "crazyagent-instructions.md";
 /// The Claude Code flag that adds a file's text to the system prompt.
 const CLAUDE_APPEND: &str = "--append-system-prompt-file";
 
+/// What the owner reads first when Read-write opened no folder because the search for the
+/// files git runs could not finish.
+pub(super) const HELD_READ_ONLY_LINE: &str = "Shared folders are read-only for this agent, not \
+    Read-write: CrazyAgent could not check every file Git runs in this project.\n\n";
+
 /// What one launch gives an agent, and what its follow-ups are compared with.
 pub(super) struct Given {
+    note: &'static str,
     set: String,
     pub(super) owner: String,
     /// The plugins' sections, which follow the app's own text.
@@ -39,11 +45,18 @@ impl Given {
         ask_rule: &str,
     ) -> Result<Self, Refusal> {
         Ok(Self {
+            note: "",
             set: brief::instruction_set(root, policy.access, &policy.shared_folders, ask_rule),
             owner: desk.briefing(project)?.owner,
             added: String::new(),
             listed: String::new(),
         })
+    }
+
+    /// Adds a line for the owner to what is kept, which the agent is not given. Input: the
+    /// line. Output: the same with it.
+    pub(super) fn saying(self, note: &'static str) -> Self {
+        Self { note, ..self }
     }
 
     /// Adds what a launch's bundle gives. Inputs: its sections, which the agent is told,
@@ -56,10 +69,12 @@ impl Given {
         self.listed = listed;
     }
 
-    /// The text kept for the owner under the given owner's text. Input: that text.
+    /// The text kept for the owner under the given owner's text, the line for them first.
+    /// Input: that text.
     fn record(&self, owner: &str) -> String {
         format!(
-            "{}{}{}",
+            "{}{}{}{}",
+            self.note,
             brief::whole(&self.set, owner),
             self.added,
             self.listed

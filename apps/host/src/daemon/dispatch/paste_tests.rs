@@ -1,12 +1,14 @@
+use super::paste::{Asking, Turn};
 use super::tests::{MemoryStore, over};
-use super::{Dispatch, Phase};
+use super::{Dispatch, Phase, secrets_of};
 use bus_gateway::Grants;
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use kernel_security::error::StoreError;
 use kernel_security::secret::SecretString;
 use kernel_security::secrets::OwnerEntry;
 use kernel_security::store::{SecretRef, Store};
-use sdk::Tier;
+use sdk::secrets;
+use sdk::{Refusal, Tier};
 use serde_json::{Value, json};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -352,4 +354,36 @@ fn a_secret_store_that_hangs_on_a_paste_stops_no_other_write() {
     assert_eq!(kept.len(), 1, "queued to be deleted by the worker");
     let value = String::from_utf8_lossy(kept.values().next().unwrap()).into_owned();
     assert!(value.contains("api.github.com,github.com") && value.ends_with(TOKEN));
+}
+
+#[test]
+fn a_paste_under_the_store_lock_reaches_no_keychain() {
+    let (_root, dispatch, store) = rig();
+    let entry = || OwnerEntry {
+        plugin: "model-access",
+        hosts: vec!["openrouter.ai".to_owned()],
+        value: SecretString::new(KEY.as_bytes().to_vec()).unwrap(),
+    };
+    let put = |turn: &Turn| {
+        let secrets = secrets_of(&dispatch.security, Some(entry()));
+        let asking = Asking {
+            inner: &secrets,
+            turn,
+        };
+        secrets::Provide::put_from_owner(&asking, "model-access", "account-1".to_owned())
+    };
+    let turn = Turn::pasting(entry());
+    let rename = br#"{"account":"1","name":"Other"}"#;
+    dispatch.write("viewer", "model.rename", rename, None, &turn);
+    let refused = put(&turn).err();
+    assert!(
+        matches!(&refused, Some(Refusal::Rejected { code }) if code == "secret_paste_unserved"),
+        "{refused:?}"
+    );
+    assert!(store.0.lock().unwrap().is_empty());
+    assert!(
+        put(&Turn::pasting(entry())).is_ok(),
+        "a paste outside the lock is stored"
+    );
+    assert_eq!(store.0.lock().unwrap().len(), 1);
 }

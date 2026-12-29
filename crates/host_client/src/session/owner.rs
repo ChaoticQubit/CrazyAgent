@@ -1,6 +1,9 @@
+mod parts;
+mod words;
+
 use super::{Phase, Session, Slot, Waiting, answer_of, code_of, failed, lock};
 use crate::picker::Title;
-use kernel_plugin_host::generated::permissions::{CONFIRMED, WORDS};
+use kernel_plugin_host::generated::permissions::CONFIRMED;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -12,6 +15,16 @@ pub const ASKS_MAX: usize = 8;
 
 /// The most bytes of a key the owner types, the kernel's own cap on a secret.
 pub const KEY_BYTES_MAX: usize = 1_024;
+
+/// The capability whose sheet says the warning the call writes.
+const FULL_ACCESS: &str = "project_policy.save_full_access";
+
+/// The rows as the frame takes them, each a label and a value.
+fn shown_rows(rows: Vec<(&'static str, String)>) -> Value {
+    rows.into_iter()
+        .map(|(label, value)| json!([label, value]))
+        .collect()
+}
 
 /// The capability whose words name a request for a key.
 const PUT_KEY: &str = "secrets.put_from_owner";
@@ -55,17 +68,6 @@ impl Folder {
             "owner.trash_project" => Some(Self::Trash),
             MOVE_HOME => Some(Self::MoveHome),
             _ => None,
-        }
-    }
-
-    fn words(self) -> &'static str {
-        match self {
-            Self::SetHome => "Choose the folder that holds your projects",
-            Self::New => "Make a new folder in your projects folder",
-            Self::MoveHome => "Move your projects and your projects folder to a folder you pick",
-            Self::CopyIn => "Copy a folder you pick into your projects folder",
-            Self::KeepPlace => "Add a folder you pick as a project where it is",
-            Self::Trash => "Move this project's folder to the Trash",
         }
     }
 
@@ -160,7 +162,7 @@ impl Session {
     /// Holds a call the host refused until the owner confirms it or types its key. Inputs: the call as sent,
     /// its capability and input text and the host's reply. Output: the ask for the frame, or
     /// none when the reply asks nothing of the owner or too many calls already wait.
-    pub(super) fn ask_of(
+    pub(super) async fn ask_of(
         &self,
         sent: Sent,
         capability: &str,
@@ -173,9 +175,34 @@ impl Session {
             Want::Key { .. } => PUT_KEY,
             Want::Folder { .. } => return None,
         };
-        let words = WORDS.iter().find(|(name, _)| *name == named)?.1;
-        let detail = serde_json::from_str::<Value>(input).ok()?;
-        let detail = serde_json::to_string_pretty(&detail).ok()?;
+        let action = words::action_of(named)?;
+        let sent_input = serde_json::from_str::<Value>(input).ok()?;
+        let detail = serde_json::to_string_pretty(&sent_input).ok()?;
+        if lock(&self.asks).held.len() >= ASKS_MAX {
+            return None;
+        }
+        let sheet = match &want {
+            Want::Key { asker, .. } => {
+                let label = if words::bundled(asker) {
+                    "Built-in plugin"
+                } else {
+                    "Outside plugin"
+                };
+                let mut sheet = parts::Sheet::default();
+                sheet.say(label, asker.as_str());
+                sheet.unnamed = sent_input.as_object().is_some_and(|sent| !sent.is_empty());
+                sheet
+            }
+            Want::Confirm | Want::Folder { .. } => self.rows(action, &sent_input).await,
+        };
+        let mut shows_all = !sheet.unnamed;
+        let mut change = action.change;
+        if capability == FULL_ACCESS {
+            match sent_input["access_warning"].as_str() {
+                Some(warning) if !warning.is_empty() => change = warning,
+                _ => shows_all = false,
+            }
+        }
         let mut asks = lock(&self.asks);
         if asks.held.len() >= ASKS_MAX {
             return None;
@@ -187,8 +214,11 @@ impl Session {
             "kind": "confirm",
             "plugin": sent.plugin,
             "capability": capability,
-            "words": words,
+            "action": action.action,
+            "words": change,
+            "rows": shown_rows(sheet.rows),
             "detail": detail,
+            "open": !shows_all,
         });
         if let Want::Key { asker, hosts } = &want {
             ask["kind"] = Value::from("secret");
@@ -221,6 +251,9 @@ impl Session {
         let Ok(slot) = self.slot(plugin) else {
             return answered(failed("sdk_input_invalid"));
         };
+        let Some(action) = words::action_of(capability) else {
+            return answered(failed("sdk_input_invalid"));
+        };
         let detail = match folder {
             Folder::New => match input["name"].as_str() {
                 Some(name) => name.to_owned(),
@@ -237,6 +270,10 @@ impl Session {
         }
         asks.last += 1;
         let ticket = asks.last;
+        let rows = match folder {
+            Folder::New => json!([["Folder name", detail]]),
+            _ => json!([]),
+        };
         let kind = match folder.title() {
             Some(_) => "folder",
             None => "confirm",
@@ -246,8 +283,11 @@ impl Session {
             "kind": kind,
             "plugin": plugin,
             "capability": capability,
-            "words": folder.words(),
+            "action": action.action,
+            "words": action.change,
+            "rows": rows,
             "detail": detail,
+            "review": folder == Folder::MoveHome,
         });
         let held = Held {
             plugin: plugin.to_owned(),
@@ -293,6 +333,9 @@ impl Session {
         let Some(path) = planned["path"].as_str() else {
             return answered(failed(code_of(&planned["refused"]).code()));
         };
+        let Some(action) = words::action_of("owner.trash_project") else {
+            return answered(failed("sdk_input_invalid"));
+        };
         let mut asks = lock(&self.asks);
         if asks.held.len() >= ASKS_MAX {
             return answered(failed("owner_asks_full"));
@@ -304,7 +347,9 @@ impl Session {
             "kind": "confirm",
             "plugin": plugin,
             "capability": "owner.trash_project",
-            "words": Folder::Trash.words(),
+            "action": action.action,
+            "words": action.change,
+            "rows": [["Folder", path]],
             "detail": path,
         });
         let held = Held {

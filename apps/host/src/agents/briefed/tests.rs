@@ -17,7 +17,7 @@ use crate::project_policy::new_project_policy;
 #[cfg(target_os = "macos")]
 use kernel_sandbox::policy::AgentPolicy;
 #[cfg(target_os = "macos")]
-use kernel_sandbox::shared_folders::{SharedFolders, SharedScope};
+use kernel_sandbox::shared_folders::{SharedAccess, SharedFolders, SharedScope};
 
 const PLUGIN: &str = "agents";
 
@@ -176,6 +176,7 @@ fn a_codex_launch_gets_the_set_as_developer_instructions_and_the_owners_text_as_
 fn instructions_too_long_for_one_word_are_refused_and_never_cut() {
     let home = tempfile::tempdir().expect("a folder");
     let told = Given {
+        note: "",
         set: "x".repeat(WORD_BYTES_MAX),
         owner: "mine".to_owned(),
         added: String::new(),
@@ -241,4 +242,33 @@ fn an_agent_reaches_and_is_told_the_shared_folders_saved_when_it_starts() {
     let refused = case.start().expect_err("a folder spelled otherwise");
     let code = "shared_folders_missing".into();
     assert_eq!(refused, Refusal::Failed { code });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_agent_held_read_only_is_told_so_and_the_owner_reads_why() {
+    let (mut case, _) = under(AgentPolicy {
+        shared_folders: SharedFolders {
+            access: SharedAccess::ReadWrite,
+            ..SharedFolders::default()
+        },
+        ..new_project_policy()
+    });
+    let mut caps = case.restarted().with_desk(Arc::new(Words::of("mine")));
+    std::mem::swap(&mut caps.projects, &mut case.caps.projects);
+    case.caps = caps;
+    case.fake("claude", CLAUDE);
+    fs::create_dir_all(case.project.join("data")).expect("a folder");
+    fs::write(case.project.join("data/x"), "x").expect("a file");
+    fs::write(case.project.join(".git/config.worktree"), "[core\n").expect("junk");
+
+    let agent = case.start().expect("started");
+    case.printed(&agent, "END");
+
+    let given = kept(&case, &agent.id);
+    assert!(given.starts_with(HELD_READ_ONLY_LINE), "{given}");
+    assert!(given.contains("They are read-only to you."), "{given}");
+    let shown = case.caps.given(PLUGIN, agent.id).expect("given");
+    let first = shown.chunks.first().expect("a first part");
+    assert!(format!("{first:?}").contains("not Read-write"), "{first:?}");
 }

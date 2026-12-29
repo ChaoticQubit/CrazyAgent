@@ -150,12 +150,16 @@ function markChoices(node, value) {
   };
 }
 
-/** A segmented control: a radio group of buttons. Inputs: key and component. */
-export function segmented(key, component) {
+/** A segmented control: its name above a radio group of buttons. A name the page printed
+ * just before is not drawn again, and the group then carries it unseen. Inputs: key,
+ * component, the DOM id scope and the last heading or text drawn. */
+export function segmented(key, component, scope, said) {
   const first = firstValue(component);
   const values = component.choices.map((choice) => choice.value);
-  const group = h("div", key, "segmented", {
-    attrs: { role: "radiogroup", "aria-label": component.label },
+  const nameId = domId(scope, "segmentedname", component.id);
+  const shown = said !== component.label;
+  const group = h("div", "control", "segmented", {
+    attrs: { role: "radiogroup", ...(shown ? { "aria-labelledby": nameId } : { "aria-label": component.label }) },
     on: "arrows",
     arg: saving({ id: component.id, values }, component),
     input: choiceInput(component, first),
@@ -166,7 +170,8 @@ export function segmented(key, component) {
       arg: saving({ id: component.id, value: choice.value }, component),
     })),
   });
-  return markChoices(group, first);
+  const name = shown ? [h("span", "name", "label", { attrs: { id: nameId }, text: component.label })] : [];
+  return h("div", key, "segmented-field", { kids: [...name, markChoices(group, first)] });
 }
 
 /** A switch: a button with the on or off word and its label. Inputs: key, component, scope. */

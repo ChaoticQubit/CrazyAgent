@@ -6,7 +6,7 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { ProjectView } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { pickProject, projectFilter } from "./filter.ts";
 import { limitsAct, limitsSection } from "./limits.ts";
-import { choice, saveNotice, stored } from "./money.ts";
+import { choice, saveNotice, segmented, stored } from "./money.ts";
 import type { Option } from "./money.ts";
 
 const ACCOUNTS_PER_READ = 32;
@@ -18,9 +18,6 @@ const DAY_MS = 86_400_000;
 
 const RANGES: readonly Option[] = [["today", "Today"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]];
 const DAYS_BACK: Readonly<Record<string, number>> = { today: 0, "7d": 6, "30d": 29 };
-const MAIN: readonly Option[] = [["dollars", "Dollars"], ["tokens", "Tokens"]];
-const PRICES: readonly Option[] = [["bundled", "Bundled"], ["off", "Off"]];
-const LIMITS: readonly Option[] = [["hidden", "Hidden"], ["shown", "Shown"]];
 const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
@@ -139,7 +136,7 @@ async function byProject(host: Host, since: bigint, total: UsageTable, listed: r
   ];
 }
 
-/** The app Metrics page: the range, project and money switches, what each account and model
+/** The app Metrics page: the range and money choices in one row, the project filter, what each account and model
  * used, and each account's used share of its windows, which a picked project hides until the
  * owner shows them. Every project also splits the total by project. Inputs: the host and the
  * kept project pick. Output: the tree and the pick to keep. */
@@ -150,22 +147,22 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
   const since = rangeStart(Date.now());
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
-  const picks = RANGES.map(([value, label]) => value === range
-    ? el({ kind: "status_chip", text: label, tone: "accent" })
-    : button(label, `range:${value}`));
-  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), row(...picks), ...filter];
+  const priced = settings !== null && settings.prices !== "off";
+  const choices = row(
+    segmented("range", "Range", RANGES, range, "range:pick"),
+    ...(settings === null ? [] : [choice("prices", "Prices", settings.prices)]),
+    ...(settings === null || !priced ? [] : [choice("main_number", "Main number", settings.main_number)]),
+  );
+  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), choices, ...filter];
   if (settings === null || !usage.ok || all === null) {
     return { ...asked, tree: stack(...head, el({ kind: "load_error", text: "Couldn't load usage." }), button("Try again", "retry")) };
   }
-  const priced = settings.prices !== "off";
   const inDollars = priced && settings.main_number === "dollars";
   const accountWide = project === null || settings.project_limits === "shown";
   const split = project === null ? await byProject(host, since, usage.value, listed, cut, priced) : [];
   return { ...asked, tree: stack(
     ...head,
-    ...(priced ? [choice("main_number", "Main number", MAIN, settings.main_number)] : []),
-    choice("prices", "Prices", PRICES, settings.prices),
-    ...(project === null ? [] : [choice("project_limits", "Account limits here", LIMITS, settings.project_limits)]),
+    ...(project === null ? [] : [choice("project_limits", "Account limits here", settings.project_limits)]),
     ...saveNotice(),
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
@@ -176,8 +173,8 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
 
 /** One press on the Metrics page. Inputs: the host, the action id and the typed inputs. */
 export async function metricsAct(host: Host, id: string, inputs: Readonly<Record<string, unknown>>): Promise<void> {
-  const [verb, first = ""] = id.split(":");
+  const [verb] = id.split(":");
   if (verb === "project") pickProject(String(inputs.project ?? ""));
-  else if (verb === "range") range = first;
+  else if (verb === "range" && RANGES.some(([value]) => value === inputs.range)) range = String(inputs.range);
   await limitsAct(host, id, inputs);
 }

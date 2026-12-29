@@ -124,6 +124,15 @@ capability projects.overview(project: text) -> Overview
   needs: projects.read
   access: read
   words: "See your projects' overview pages"
+enum CommandProblem { part_of_longer_command, too_long, line_break, hidden_character, look_alike_character, chaining, redirect, variable, substitution, backslash, wildcard, comment, history, open_quote, leading_dash, assignment, keyword, not_a_program }
+type ProjectCommand { text: text, problem: option<CommandProblem> }
+enum CommandMode { type_and_run, type_only, off }
+type CommandList { items: list<ProjectCommand>, mode: CommandMode, version: u64 }
+capability projects.commands(project: text) -> CommandList
+  tier: t1
+  needs: projects.read
+  access: read
+  words: "See your projects' overview pages"
 capability projects.overview_save(project: text, tab: OverviewTabId, text: bytes, version: u64) -> u64
   tier: t1
   needs: projects.write

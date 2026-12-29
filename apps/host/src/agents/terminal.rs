@@ -512,8 +512,8 @@ impl AgentCaps {
 
     fn shell(&self, project: &str, size: Size) -> Result<Answer, Refusal> {
         let root = self.project_root(project)?;
-        let paths = self.projects.launch_paths(project)?;
         let mut held = self.held();
+        let paths = self.projects.launch_paths(project)?;
         if held.closing {
             return Err(failed("agents_host_stopping"));
         }
@@ -529,7 +529,7 @@ impl AgentCaps {
         let choice = paths.policy().network;
         let run = i64::try_from(owner.0).unwrap_or(i64::MAX);
         let access = paths.policy().access;
-        let began = super::Began::under(paths.policy(), &root);
+        let began = super::Began::shell(&paths, &root);
         let reach = match access {
             AgentAccess::Full => reach::unbounded(),
             AgentAccess::Sandboxed | AgentAccess::OwnBranch => {

@@ -23,12 +23,6 @@ pub const USER_PLUGINS_MAX: usize = 64;
 /// The one file a plugin folder holds.
 pub const MANIFEST_FILE: &str = "plugin.toml";
 
-const BUNDLED: [(&str, &str); 3] = [
-    ("openai", include_str!("../bundled/openai/plugin.toml")),
-    ("voyage", include_str!("../bundled/voyage/plugin.toml")),
-    ("ollama", include_str!("../bundled/ollama/plugin.toml")),
-];
-
 /// The most plugins that exist at once: the bundled ones and the listed folders of the
 /// owner's plugins folder.
 pub const PLUGINS_MAX: usize = BUNDLED.len() + USER_PLUGINS_MAX;
@@ -46,11 +40,8 @@ pub struct Engine<'a> {
     pub handed_out: Option<RangeInclusive<u16>>,
 }
 
-/// The plugins that ship with the app, in screen order, as (name, plugin.toml text) pairs.
-/// They are trusted by shipping, start off, and turn on and off but are never removed.
-pub fn bundled() -> &'static [(&'static str, &'static str)] {
-    &BUNDLED
-}
+use crate::shipped::BUNDLED;
+pub use crate::shipped::bundled;
 
 /// One plugin as read: its name, where it is from, the manifest or the problem refusing
 /// it, the SHA-256 of its bytes, and the kind its text declares, which a refused plugin

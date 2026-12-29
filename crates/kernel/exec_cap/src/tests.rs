@@ -80,6 +80,11 @@ mod macos {
         Some(Vec::new())
     }
 
+    /// No paths repositories lead into. Input: the root. Output: an empty list.
+    fn nothing_led(_root: &Path) -> Option<Vec<PathBuf>> {
+        Some(Vec::new())
+    }
+
     /// A home entry removal that removes nothing. Inputs: the folder, name and code.
     /// Output: done.
     fn removed(
@@ -154,6 +159,8 @@ mod macos {
         harness_folders,
         state_folder,
         untracked: nothing_untracked,
+        tracked: nothing_untracked,
+        led_to: nothing_led,
     };
 
     static TOOLCHAIN: ToolchainHooks = ToolchainHooks {

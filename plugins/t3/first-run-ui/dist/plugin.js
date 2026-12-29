@@ -384,6 +384,26 @@ function decodeRoadmap(value      )          {
   };
 }
 
+function encodeCommandList(value             )       {
+  return {
+    items: value.items,
+    mode: value.mode,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeCommandList(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_command_list");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                             ,
+    mode: record.mode               ,
+    version: decodeU64(record.version),
+  };
+}
+
 const LIST             = {
   name: "projects.list",
   tier: "t1",
@@ -586,6 +606,16 @@ function overview(host      , project        )                            {
   return call(host, OVERVIEW, { project }, decodeOverview);
 }
 
+const COMMANDS             = {
+  name: "projects.commands",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function commands(host      , project        )                               {
+  return call(host, COMMANDS, { project }, decodeCommandList);
+}
+
 const OVERVIEW_SAVE             = {
   name: "projects.overview_save",
   tier: "t1",
@@ -676,7 +706,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -1898,8 +1928,31 @@ return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeA
 })();
 
 const __m11 = (() => {
+const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
+
+const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
+
+function picks() {
+  const saved = new Map                ();
+  return {
+    drawn(key        , stored        )       {
+      if (saved.get(key) !== stored) saved.delete(key);
+    },
+    older(key        , seen                    , stored        )          {
+      return seen !== stored && saved.get(key) !== stored;
+    },
+    wrote(key        , value        )       {
+      saved.set(key, value);
+    },
+  };
+}
+return { ELSEWHERE, UNWRITTEN, picks };
+})();
+
+const __m12 = (() => {
 const { accounts } = __m10;
 const { button, clean, el, stack, text } = __m4;
+const { UNWRITTEN } = __m11;
 const PAGE_SIZE = 32;
 const PAGES_MAX = 2;
 
@@ -1935,6 +1988,11 @@ const WORDS                                      = {
 function why(refusal         )         {
   const code = "code" in refusal ? refusal.code : refusal.kind;
   return Object.hasOwn(WORDS, code) ? WORDS[code]           : `It didn't work (${clean(code)}).`;
+}
+
+function pickRefused(refusal         )         {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return Object.hasOwn(WORDS, code) ? `Your pick wasn't saved. ${WORDS[code]          }` : UNWRITTEN;
 }
 
 async function allAccounts(
@@ -1974,21 +2032,22 @@ function picker(
   label        ,
   offered                   ,
   value        ,
+  change         ,
 )       {
   const choices = offered.map((choice) => ({ value: choice.value, label: choice.label }));
   const selected = Math.max(0, choices.findIndex((choice) => choice.value === value));
-  return el({ kind, id, label, choices, selected });
+  return el({ kind, id, label, choices, selected, ...(change === undefined ? {} : { change: { id: change, inputs: [id] } }) });
 }
 
 const form = (id        , label        , action        , inputs                   , ...kids                 )       =>
   el({ kind: "form", id, label, submit: { id: action, inputs } }, ...kids);
-return { why, allAccounts, andList, note, failed, field, hint, picker, form };
+return { why, pickRefused, allAccounts, andList, note, failed, field, hint, picker, form };
 })();
 
-const __m12 = (() => {
+const __m13 = (() => {
 const { signIn, signInCancel, signInCode, signInStatus } = __m1;
 const { button, clean, el, heading, row, stack, text } = __m4;
-const { field, form, hint, note, why } = __m11;
+const { field, form, hint, note, why } = __m12;
 const MAKERS                                                                                        = {
   chatgpt: { harness: "codex", maker: "ChatGPT" },
   claude: { harness: "claude-code", maker: "Claude" },
@@ -2107,12 +2166,12 @@ async function signInAct(
 return { subscriptionProvider, harnessOf, openPanel, waitsOnSignIn, forgetWait, starts, readSignIn, signInPanel, signInAct };
 })();
 
-const __m13 = (() => {
+const __m14 = (() => {
 const { add, catalog, check, localModels, pools, remove, savePool } = __m10;
 const { button, clean, el, heading, row, stack, text } = __m4;
 const { signInStatus } = __m1;
-const { allAccounts, failed, field, form, hint, note, picker, why } = __m11;
-const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } = __m12;
+const { allAccounts, failed, field, form, hint, note, picker, why } = __m12;
+const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } = __m13;
 const MODELS_MAX = 64;
 const MEMBERS_MAX = 15;
 
@@ -2390,12 +2449,12 @@ async function addAct(host      , id        , inputs        )                {
 return { adding, addPage, addAct };
 })();
 
-const __m14 = (() => {
+const __m15 = (() => {
 const TICK = "clock.Tick";
 return { TICK };
 })();
 
-const __m15 = (() => {
+const __m16 = (() => {
 const { install, installMany, queued, settings } = __m5;
 const { actionable, button, clean, el, heading, row, text } = __m4;
 const { job, jobLines, refusalWords } = __m6;
@@ -2464,7 +2523,7 @@ async function installHarnesses(host      , id        , inputs                  
 return { harnessesDone, harnessStep, installHarnesses };
 })();
 
-const __m16 = (() => {
+const __m17 = (() => {
 const { accounts } = __m10;
 const ACCOUNTS_PAGE = 32;
 const ACCOUNT_PAGES = 2;
@@ -2512,11 +2571,11 @@ const { skip, skipped, status } = __m3;
 const { button, clean, heading, reply, row, stack, text } = __m4;
 const { forgetInstalls, held, installing, installTool, recall, toolSection } = __m7;
 const { chooseFolder } = __m9;
-const { addAct, adding, addPage } = __m13;
-const { forgetWait, waitsOnSignIn } = __m12;
-const { TICK } = __m14;
-const { harnessesDone, harnessStep, installHarnesses } = __m15;
-const { firstAccounts, firstRun } = __m16;
+const { addAct, adding, addPage } = __m14;
+const { forgetWait, waitsOnSignIn } = __m13;
+const { TICK } = __m15;
+const { harnessesDone, harnessStep, installHarnesses } = __m16;
+const { firstAccounts, firstRun } = __m17;
 
 const KINDS = [
   "harness.HarnessPathChosen",

@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use bus_gateway::{Confirmed, Emits};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
@@ -14,11 +16,20 @@ use super::{Dispatch, now_ms, refused, reply, secrets_of};
 use crate::model_rows::{ModelRows, PLUGIN};
 use crate::sdk_emit::HostEmits;
 use crate::security_caps::SecretsCaps;
-use crate::serving;
+use crate::serving::{self, Serving};
 use crate::session::STORE_FAILED;
 use crate::store;
 
 const ADD: &str = "model.add";
+
+/// The pause between tries of a last write the store refused.
+const RETRY: Duration = Duration::from_secs(1);
+
+/// How long a press waits for that write before it is answered.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// The answer to an add whose key is saved and whose last write is still being tried.
+const SAVING: &str = "account_busy";
 
 /// The calls whose keychain step runs between two writes, so it holds no lock of the store.
 pub(super) const KEYED_CALLS: [&str; 2] = [ADD, "model.remove"];
@@ -158,8 +169,11 @@ fn mark(tx: &Transaction<'_>, adds: bool, account: i64) -> Result<(), Refusal> {
 impl Dispatch {
     /// Runs a call of [`KEYED_CALLS`]: a write that marks the account, the keychain step with
     /// no lock held, then a write that ends the mark. A marked account is in no read, and one
-    /// left marked by a stopped host is cleared by [`LeftKeys`]. Inputs: as [`Self::call`].
-    /// Output: the reply, a success only once the keychain step and both writes are done.
+    /// left marked by a stopped host is cleared by [`LeftKeys`]. A store that refuses the
+    /// last write is tried again until it takes it or the host stops; the reply waits a
+    /// bounded time for that. Inputs: as [`Self::call`]. Output: the reply. An add succeeds
+    /// only once its account can be read and answers `account_busy` while its last write is
+    /// still being tried; a removal succeeds once its key is gone.
     pub(super) fn keyed(
         &self,
         plugin: &'static str,
@@ -190,31 +204,28 @@ impl Dispatch {
         if capability != ADD {
             let gone = forgotten(&secrets, caller, &name);
             let end = if gone { End::Dropped } else { End::Kept };
-            return match self.settle(account, end) {
-                Err(code) => refused(code),
-                Ok(_) if gone => done,
-                Ok(_) => failed("account_key_kept"),
+            self.settle(account, end);
+            return if gone {
+                done
+            } else {
+                failed("account_key_kept")
             };
         }
         if secrets::Provide::put_from_owner(&secrets, caller, name.clone()).is_ok() {
             return match self.settle(account, End::Saved) {
-                Ok(true) => done,
-                Ok(false) => {
-                    if forgotten(&secrets, caller, &name)
-                        && let Err(code) = self.settle(account, End::Dropped)
-                    {
-                        return refused(code);
+                Some(true) => done,
+                Some(false) => {
+                    if forgotten(&secrets, caller, &name) {
+                        self.settle(account, End::Dropped);
                     }
                     failed("account_key_unsaved")
                 }
-                Err(code) => refused(code),
+                None => failed(SAVING),
             };
         }
         let gone = forgotten(&secrets, caller, &name);
         let end = if gone { End::Dropped } else { End::Left };
-        if let Err(code) = self.settle(account, end) {
-            return refused(code);
-        }
+        self.settle(account, end);
         failed("account_key_unsaved")
     }
 
@@ -262,25 +273,58 @@ impl Dispatch {
         Ok((reply(result, healthy), step))
     }
 
-    /// The second write of a keyed call, which tells watchers of the accounts. Inputs: the
-    /// account and how its step ended. Output: as [`end_step`].
-    fn settle(&self, account: i64, end: End) -> Result<bool, &'static str> {
-        let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| STORE_FAILED)?;
-        let ended = end_step(&tx, account, end)?;
-        {
-            let log = serving::writing(&tx, &self.serving);
-            let told = HostEmits::bundled(&log, now_ms()).emitted(PLUGIN, &[CHANGED]);
-            if told.is_err() {
-                eprintln!("host_model_change_untold");
-            }
-            log.healthy().map_err(|_| STORE_FAILED)?;
+    /// The second write of a keyed call, tried at once and then, while the store refuses it,
+    /// on a thread and a connection of their own until the host stops. Inputs: the account
+    /// and how its step ended. Output: as [`end_step`], or none when no try had committed
+    /// within [`PATIENCE`].
+    fn settle(&self, account: i64, end: End) -> Option<bool> {
+        let first = {
+            let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            settled(&mut db, &self.serving, account, end)
+        };
+        if let Ok(ended) = first {
+            return Some(ended);
         }
-        tx.commit().map_err(|_| STORE_FAILED)?;
-        Ok(ended)
+        eprintln!("host_model_account_unsettled");
+        let (done, waiting) = channel();
+        let state_root = self.state_root.clone();
+        let serving = Arc::clone(&self.serving);
+        std::thread::spawn(move || {
+            let attempt = || {
+                let mut db = store::open(&state_root).map_err(|_| STORE_FAILED)?;
+                settled(&mut db, &serving, account, end)
+            };
+            if let Some(ended) = serving.until_done(RETRY, attempt, drop) {
+                let _ = done.send(ended);
+            }
+        });
+        waiting.recv_timeout(PATIENCE).ok()
     }
+}
+
+/// Ends an account's step in one write, which tells watchers of the accounts. Inputs: a
+/// writing connection, the serving flag, the account and how its step ended. Output: as
+/// [`end_step`].
+fn settled(
+    db: &mut Connection,
+    serving: &Arc<Serving>,
+    account: i64,
+    end: End,
+) -> Result<bool, &'static str> {
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| STORE_FAILED)?;
+    let ended = end_step(&tx, account, end)?;
+    {
+        let log = serving::writing(&tx, serving);
+        let told = HostEmits::bundled(&log, now_ms()).emitted(PLUGIN, &[CHANGED]);
+        if told.is_err() {
+            eprintln!("host_model_change_untold");
+        }
+        log.healthy().map_err(|_| STORE_FAILED)?;
+    }
+    tx.commit().map_err(|_| STORE_FAILED)?;
+    Ok(ended)
 }
 
 /// The keychain steps a stopped host left unfinished: an add that never ended and a removal

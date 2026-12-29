@@ -313,6 +313,7 @@ pub struct Plan {
     pub writes: Vec<PathBuf>,
     pub revealed: Vec<PathBuf>,
     pub open_tops: Option<Vec<String>>,
+    pub held_read_only: bool,
 }
 
 /// Works out what a launch's sandbox gets from `shared` in the project folder `root`, for
@@ -322,8 +323,10 @@ pub struct Plan {
 /// keep out, and under Read-write every shared top-level folder git does not track at all to
 /// write, but one [`holds_checkout`] cannot clear. Chosen folders and None also keep open only [`open_tops`], so a top-level entry made after
 /// launch stays closed, and keep out by path only what lies below an open one; an empty folder needs no git. Takes the hooks, the project folder, canonical,
-/// and the choice. Returns the plan, or [`UNLISTED`] when git cannot list the paths and
-/// [`TOO_MANY`] past the bounds.
+/// and the choice. Under Read-write a folder a repository's linked parts or hooks path lead
+/// into is not written either, and when that search cannot finish nothing is written and the
+/// plan says it held the folders read-only. Returns the plan, or [`UNLISTED`] when git cannot
+/// list the paths or what it tracks, and [`TOO_MANY`] past the bounds.
 pub fn plan(
     hooks: &AccessHooks,
     root: &Path,
@@ -360,7 +363,12 @@ pub fn plan(
         (hooks.untracked)(root).ok_or(UNLISTED)?
     };
     let engine = engine_names(hooks, root);
-    let open_tops = present.map(|present| open_tops(hooks, root, shared, &present, &listed));
+    let tracked = match present.as_ref().is_some_and(|present| !present.is_empty()) {
+        true => (hooks.tracked)(root).ok_or(UNLISTED)?,
+        false => Vec::new(),
+    };
+    let open_tops =
+        present.map(|present| open_tops(hooks, root, shared, &present, &tracked, &listed));
     if open_tops
         .as_ref()
         .is_some_and(|open| open.len() > OPEN_TOPS_MAX)
@@ -406,6 +414,16 @@ pub fn plan(
             writes.push(folder);
         }
     }
+    let mut held_read_only = false;
+    if !writes.is_empty() {
+        match (hooks.led_to)(root) {
+            Some(led) => clear_of(&mut writes, &led),
+            None => {
+                writes.clear();
+                held_read_only = true;
+            }
+        }
+    }
     if kept_out.len() > LOCAL_PATHS_MAX {
         return Err(TOO_MANY);
     }
@@ -415,7 +433,31 @@ pub fn plan(
         writes,
         revealed,
         open_tops,
+        held_read_only,
     })
+}
+
+/// Drops each of `folders` that is one of the paths `led`, compared as the same file, so any
+/// spelling of its name counts.
+#[cfg(unix)]
+fn clear_of(folders: &mut Vec<PathBuf>, led: &[PathBuf]) {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = |path: &PathBuf| {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|found| (found.dev(), found.ino()))
+    };
+    let held: std::collections::HashSet<_> = led.iter().filter_map(file).collect();
+    folders.retain(|folder| file(folder).is_some_and(|folder| !held.contains(&folder)));
+}
+
+/// Off unix no launch writes a shared folder, so any path led to clears every folder.
+#[cfg(not(unix))]
+fn clear_of(folders: &mut Vec<PathBuf>, led: &[PathBuf]) {
+    if !led.is_empty() {
+        folders.clear();
+    }
 }
 
 /// Tells whether `folder` is, or holds below it, a git checkout as it is when this looks:
@@ -496,14 +538,15 @@ fn top_names(root: &Path) -> Result<Vec<String>, &'static str> {
 }
 
 /// The top-level names a Chosen folders or None launch keeps open in `root`: the engine's, the
-/// present picked ones and each present one git tracks something in, so any other entry stays
-/// closed, one made later included. Takes the hooks, the folder, the choice, the present names and git's
-/// untracked paths. Returns the names, sorted, each [`crate::paths::plain_top`].
+/// present picked ones and each present one git tracks something in and does not list whole as
+/// untracked, so any other entry stays closed, one made later included. Takes the hooks, the
+/// folder, the choice, the present names, the tracked names and git's untracked paths. Returns the names, sorted, each [`crate::paths::plain_top`].
 fn open_tops(
     hooks: &AccessHooks,
     root: &Path,
     shared: &SharedFolders,
     present: &[String],
+    tracked: &[String],
     listed: &[String],
 ) -> Vec<String> {
     let whole: Vec<&str> = listed
@@ -517,7 +560,10 @@ fn open_tops(
         .chain(
             present
                 .iter()
-                .filter(|name| shared.shares(name) || !whole.contains(&name.as_str()))
+                .filter(|name| {
+                    shared.shares(name)
+                        || (tracked.contains(name) && !whole.contains(&name.as_str()))
+                })
                 .cloned(),
         )
         .filter(|name| crate::paths::plain_top(name))

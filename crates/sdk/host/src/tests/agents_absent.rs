@@ -44,12 +44,14 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
             "plugin",
             String::new(),
             String::new(),
+            String::new(),
         )
         .map(drop),
     );
     seen(sdk::generated::agents::Provide::discard(
         none.agents,
         "plugin",
+        String::new(),
         String::new(),
     ));
     seen(sdk::generated::agents::Provide::restore(

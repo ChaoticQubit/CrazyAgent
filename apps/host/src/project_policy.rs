@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 mod choices;
 mod files;
 #[cfg(all(test, target_os = "macos"))]
+mod led_tests;
+#[cfg(all(test, target_os = "macos"))]
 mod reach_tests;
 mod readme;
 mod shared;
@@ -30,7 +32,7 @@ mod shared_tests;
 mod tests;
 
 pub use self::files::{NAME_REFUSED, PROJECT_FILES};
-pub(crate) use self::shared::{Reader, refusal, untracked};
+pub(crate) use self::shared::{Reader, led_to, refusal, tracked, untracked};
 
 /// The namespace of the saved policies. A plugin id cannot hold `_`, so no plugin's
 /// `storage.*` calls reach it.
@@ -94,6 +96,16 @@ impl LaunchPaths {
     /// The access level, network and toolchain choices of the launch.
     pub(crate) fn policy(&self) -> &AgentPolicy {
         &self.policy
+    }
+
+    /// The folders the launch's agents are kept out of, as saved.
+    pub(crate) fn hidden_folders(&self) -> &[String] {
+        &self.hidden
+    }
+
+    /// The extra folders the launch's agents may read, as saved.
+    pub(crate) fn read_folders(&self) -> &[String] {
+        &self.reads
     }
 
     /// Test helper: paths that carry one policy and no folder. Input: the policy.

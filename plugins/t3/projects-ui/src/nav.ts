@@ -18,7 +18,7 @@ const COUNT_PAGES = 4;
 
 export type Card = { readonly id: string; readonly name: string };
 type Cards = { readonly cards: readonly Card[]; readonly more: boolean };
-type Counts = ReadonlyMap<string, number>;
+export type Counts = ReadonlyMap<string, number>;
 
 function isCard(value: Wire): value is Card {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -58,16 +58,16 @@ async function listed(host: Host): Promise<Cards | null> {
   return { cards, more: true };
 }
 
-/** The running agents of each project. Input: the host. Output: the counts, empty when the
+/** The running agents of each project. Input: the host. Output: the counts, or null when the
  * read is refused. */
-async function agentsRunning(host: Host): Promise<Counts> {
+export async function agentsRunning(host: Host): Promise<Counts | null> {
   const found = await running(host);
-  return new Map(found.ok ? found.value.items.map((item) => [item.project, item.running]) : []);
+  return found.ok ? new Map(found.value.items.map((item) => [item.project, item.running])) : null;
 }
 
 /** The questions that wait in each project, over the first pages of counts. Input: the host.
  * Output: the counts read before the end or the first refusal. */
-async function questionsWaiting(host: Host): Promise<Counts> {
+export async function questionsWaiting(host: Host): Promise<Counts> {
   const found = new Map<string, number>();
   let after: string | null = null;
   for (let page = 0; page < COUNT_PAGES; page += 1) {
@@ -78,6 +78,15 @@ async function questionsWaiting(host: Host): Promise<Counts> {
     if (after === null) break;
   }
   return found;
+}
+
+/** A project's running agents, then its waiting questions, each only when there are some.
+ * Inputs: the two counts. Output: the parts. */
+export function liveParts(working: number, asked: number): Tree[] {
+  return [
+    ...counted(working, "success", working === 1 ? "agent working" : "agents working"),
+    ...counted(asked, "warning", asked === 1 ? "question" : "questions"),
+  ];
 }
 
 /** A count after a project's name, with the words that say what it counts. Inputs: the count,
@@ -94,13 +103,10 @@ export async function navPage(host: Host): Promise<Tree> {
   const agents = await agentsRunning(host);
   const questions = await questionsWaiting(host);
   const rows = page.cards.map((project) => {
-    const working = agents.get(project.id) ?? 0;
-    const asked = questions.get(project.id) ?? 0;
     return el(
       { kind: "list_row", action: actionable(project.id) ? { id: opens(project.id) } : null, icon: "folder" },
       text(clean(project.name)),
-      ...counted(working, "success", working === 1 ? "agent working" : "agents working"),
-      ...counted(asked, "warning", asked === 1 ? "question" : "questions"),
+      ...liveParts(agents?.get(project.id) ?? 0, questions.get(project.id) ?? 0),
     );
   });
   return stack(

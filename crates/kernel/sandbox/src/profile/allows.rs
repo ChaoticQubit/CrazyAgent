@@ -598,6 +598,20 @@ impl ProjectSandbox {
         self.project_secrets.as_deref()
     }
 
+    /// Records that the Read-write choice gave no folder because the search for the files
+    /// git runs could not finish. Output: the sandbox.
+    #[must_use]
+    pub fn hold_shared_read_only(mut self) -> Self {
+        assert!(self.shared.is_empty());
+        self.shared_held_read_only = true;
+        self
+    }
+
+    /// Whether [`Self::hold_shared_read_only`] was recorded.
+    pub fn shared_held_read_only(&self) -> bool {
+        self.shared_held_read_only
+    }
+
     /// The shared top-level project folders this sandbox lets the agent write.
     pub fn shared_writes(&self) -> &[PathBuf] {
         &self.shared_writes

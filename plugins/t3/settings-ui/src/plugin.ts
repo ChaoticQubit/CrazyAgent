@@ -24,7 +24,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
  * host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs: Readonly<Record<string, string>> }): Promise<void> {
   if (action.id === "quit:save") await saveQuitting(host, action.inputs);
-  if (action.id === "notify:save") await saveNotifications(host, action.inputs);
+  if (action.id.startsWith("notify:save:")) await saveNotifications(host, action.inputs);
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
