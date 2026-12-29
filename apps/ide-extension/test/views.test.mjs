@@ -174,8 +174,18 @@ test("a report the host did not take is sent again", async (t) => {
   answer = { kind: "ok", data: null };
   t.mock.timers.tick(5_000);
   await reaches(2);
-  t.mock.timers.tick(5_000);
-  await reaches(2);
+});
+
+test("whether files are unsaved is told again every five seconds, though nothing changed", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const peer = await host(t, (call) => (call.name === "ide.unsaved" ? { kind: "ok", data: null } : listing([])(call)));
+  const told = () => peer.calls.filter((call) => call.name === "ide.unsaved").map((call) => call.args.unsaved);
+  await started(t, editor(), peer.env);
+  for (const count of [1, 2, 3]) {
+    await turns(told, count);
+    assert.equal(told().length, count);
+    t.mock.timers.tick(5_000);
+  }
 });
 
 test("a worktree inside a folder of the workspace is shown in the Explorer", async (t) => {
