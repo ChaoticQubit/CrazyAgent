@@ -193,3 +193,18 @@ fn keys_invalid() -> Refusal {
         code: "projects_keys_invalid".into(),
     }
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{ID_BYTES_MAX, is_id};
+
+    #[test]
+    fn an_id_is_lowercase_digits_and_hyphens_within_its_bytes() {
+        assert!(is_id("a-9"));
+        assert!(is_id(&"a".repeat(ID_BYTES_MAX)));
+        assert!(!is_id(&"a".repeat(ID_BYTES_MAX + 1)));
+        for text in ["", "A", "a_b", "a b", "é", "a/"] {
+            assert!(!is_id(text), "{text:?}");
+        }
+    }
+}

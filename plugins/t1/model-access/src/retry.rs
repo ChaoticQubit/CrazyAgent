@@ -101,3 +101,30 @@ pub fn harness_line(retry: Retry, harness: Harness) -> &'static str {
         (_, Harness::Listed) => LISTED_OWN_RETRIES,
     }
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{CODEX_UNBOUNDED_OFF, CodexProvider, Retry, codex_settings};
+
+    #[test]
+    fn codex_takes_no_setting_one_or_three() {
+        let own = CodexProvider::Custom("mine_1");
+        assert!(codex_settings(Retry::HarnessDefault, own).is_empty());
+        assert_eq!(
+            codex_settings(Retry::RetryBriefly, own),
+            [CODEX_UNBOUNDED_OFF]
+        );
+        assert_eq!(
+            codex_settings(Retry::StopAtOnce, CodexProvider::BuiltIn),
+            [CODEX_UNBOUNDED_OFF]
+        );
+        assert_eq!(
+            codex_settings(Retry::StopAtOnce, own),
+            [
+                CODEX_UNBOUNDED_OFF,
+                "model_providers.mine_1.request_max_retries=0",
+                "model_providers.mine_1.stream_max_retries=0",
+            ]
+        );
+    }
+}

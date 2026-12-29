@@ -535,3 +535,18 @@ fn close(host: &dyn sdk::Host, run: u64, bytes: &[u8], reason: &str) -> Result<(
     )?;
     end(host, run)
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{PAUSED_BYTES_MAX, is_code};
+
+    #[test]
+    fn a_code_is_lowercase_digits_and_underscores_within_its_bytes() {
+        assert!(is_code("a_9"));
+        assert!(is_code(&"a".repeat(PAUSED_BYTES_MAX)));
+        assert!(!is_code(&"a".repeat(PAUSED_BYTES_MAX + 1)));
+        for text in ["", "A", "a-b", "a b", "é", "a."] {
+            assert!(!is_code(text), "{text:?}");
+        }
+    }
+}

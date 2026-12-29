@@ -480,3 +480,18 @@ impl Serve for Projects {
         told(host, save_refresh(host, project, settings))
     }
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::plain;
+
+    #[test]
+    fn a_folder_name_has_no_separator_drive_or_leading_dot() {
+        assert!(plain("a b.c"));
+        assert!(plain(&"a".repeat(255)));
+        assert!(!plain(&"a".repeat(256)));
+        for name in ["", ".", "..", ".a", "a/b", "a\\b", "a\0", "c:"] {
+            assert!(!plain(name), "{name:?}");
+        }
+    }
+}

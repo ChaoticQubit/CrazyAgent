@@ -364,3 +364,49 @@ pub fn model_names(body: &[u8], max: usize) -> Vec<String> {
     }
     names
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{Field, spec};
+
+    #[test]
+    fn each_offered_method_asks_for_its_own_fields() {
+        let asks = |provider, method| {
+            spec(provider, method).map(|spec| (spec.url, spec.preset, spec.key, spec.model))
+        };
+        let (hidden, required) = (Field::Hidden, Field::Required);
+        let keyed = |preset| Some((hidden, Some(preset), required, required));
+        for provider in ["chatgpt", "claude"] {
+            assert_eq!(
+                asks(provider, "subscription"),
+                Some((hidden, None, hidden, hidden))
+            );
+        }
+        for (provider, preset) in [
+            ("chatgpt", "https://api.openai.com/v1"),
+            ("openai_api", "https://api.openai.com/v1"),
+            ("claude", "https://api.anthropic.com/v1"),
+            ("anthropic_api", "https://api.anthropic.com/v1"),
+            ("openrouter", "https://openrouter.ai/api/v1"),
+            ("gemini", "https://generativelanguage.googleapis.com"),
+        ] {
+            assert_eq!(asks(provider, "api_key"), keyed(preset), "{provider}");
+        }
+        assert_eq!(
+            asks("openai_compatible", "url"),
+            Some((required, None, Field::Optional, required))
+        );
+        assert_eq!(
+            asks("local", "url"),
+            Some((
+                required,
+                Some("http://127.0.0.1:11434/v1"),
+                hidden,
+                required
+            ))
+        );
+        for (provider, method) in [("gemini", "url"), ("local", "api_key"), ("x", "url")] {
+            assert_eq!(asks(provider, method), None);
+        }
+    }
+}

@@ -413,3 +413,20 @@ fn reaching_end(graph: &Graph) -> u64 {
     }
     unreachable!("each pass adds a block or stops, so the passes stay within the blocks")
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{NAME_BYTES_MAX, name_fits};
+
+    #[test]
+    fn a_name_is_ascii_within_its_bytes() {
+        let longest = "a".repeat(NAME_BYTES_MAX);
+        for name in ["a", "A-9_.", longest.as_str()] {
+            assert_eq!(name_fits(name), Ok(()), "{name:?}");
+        }
+        let over = "a".repeat(NAME_BYTES_MAX + 1);
+        for name in ["", "a b", "a/b", "é", "a\n", over.as_str()] {
+            assert_eq!(name_fits(name), Err("workflow_name_bounds"), "{name:?}");
+        }
+    }
+}

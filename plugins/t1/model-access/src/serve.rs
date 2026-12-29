@@ -514,3 +514,24 @@ impl Serve for Model {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{order::Window, window_use};
+
+    #[test]
+    fn a_passed_reset_takes_the_share_but_keeps_the_time() {
+        let read = |override_ms, now| {
+            let window = Window {
+                used_percent: 41.999_999_999_9,
+                resets_at_ms: Some(50),
+            };
+            let shown = window_use(Some(window), override_ms, now).unwrap();
+            (shown.percent, shown.resets_at_ms)
+        };
+        assert!(window_use(None, Some(1), 0).is_none());
+        assert_eq!(read(None, 49), (Some(42), Some(50)));
+        assert_eq!(read(None, 50), (None, Some(50)));
+        assert_eq!(read(Some(90), 50), (Some(42), Some(90)));
+    }
+}
