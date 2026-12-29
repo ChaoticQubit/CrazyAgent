@@ -189,6 +189,23 @@ test("the card and the form say port 443 works under Port 443 only on macOS", as
   assert.ok(says((await plugin.render(settings)).page));
 });
 
+test("the form says who reaches a server for each access level, network choice and system", async () => {
+  const plugin = await served([], { "mcp.add": refused("mcp_url_unkeyed") });
+  await plugin.render(settings);
+  await plugin.act("add");
+  await plugin.act("kind", { kind: "url" });
+  const said = texts((await plugin.render(settings)).page).join("\n");
+  for (const words of [
+    "http://[::1]", "localhost means 127.0.0.1.",
+    "With Full access agents reach it whatever the project's network is. Without it, under None no agent gets it, under Port 443 only it needs port 443, and under Open any port works.",
+    "on Linux only at port 1024 or higher", "On Windows, only with Full access.",
+    "with a key, write its number, as a name that leads there gets no key. Without a key, agents reach it only with Full access.",
+    "at least 16 characters",
+  ]) assert.ok(said.includes(words), words);
+  await plugin.act("save", { name: "web", kind: "url", url: "https://docs.example./mcp", headers: "Authorization" });
+  assert.ok(texts((await plugin.render(settings)).page).join("\n").includes("No key is ever sent to that address."));
+});
+
 test("switching the type and back keeps everything typed, and so does a refused save", async () => {
   const plugin = await served([], { "mcp.add": refused("mcp_command_invalid") });
   await plugin.render(settings);

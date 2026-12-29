@@ -103,7 +103,7 @@ export function card(server: Server, here: string | null, name?: string, tools: 
       ...checked(server, tools.length > 0),
       ...tools,
       ...(LOOPBACK.test(server.url ?? "")
-        ? [text(`On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only.${server.keys.length === 0 ? " On Windows, only with Full access." : ""}`, "muted")] : []),
+        ? [text(`On this computer: agents reach it with Full access, or when the project's network is Open, on Linux only at port 1024 or higher, and on macOS also at port 443 under Port 443 only.${server.keys.length === 0 ? " On Windows, only with Full access." : ""}`, "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
       row(...approve, ...check, ...toggle(server, here), ...manage),
     ),
