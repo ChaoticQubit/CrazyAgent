@@ -1,9 +1,10 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { setLiveMaster, setPlan, setStrategy } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { schedule, setLiveMaster, setPlan, setStrategy } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { AccountPlan, Held, ScheduleView } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { el, heading, stack } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { field, form, hint, picker, why } from "./common.ts";
+import { ELSEWHERE, picks } from "../../../../crates/sdk/ts/src/picks.ts";
+import { field, form, hint, picker, pickRefused, why } from "./common.ts";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -23,6 +24,8 @@ const PINS = [
   { value: "use_last", label: "Use last" },
   { value: "never_use", label: "Never use" },
 ];
+
+export const made = picks();
 
 export const strategyLabel = (word: string): string =>
   STRATEGIES.find((item) => item.value === word)?.label ?? word;
@@ -60,14 +63,16 @@ export function heldLine(held: Held, reserve: number): string {
 export function appChoices(view: ScheduleView): Tree {
   const strategy = STRATEGIES.find((item) => item.value === view.strategy);
   const master = LIVE_MASTER.find((item) => item.value === view.live_master);
+  made.drawn("app-strategy", view.strategy);
+  made.drawn("live-master", view.live_master);
   return stack(
     heading("How every pool picks an account"),
-    form("form-app", "Save for every pool", "app-strategy", ["app-strategy"],
-      picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy)),
+    picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy,
+      `app-strategy:${view.strategy}`),
     hint(strategy?.hint ?? ""),
     heading("Live master account"),
-    form("form-master", "Save for live masters", "live-master", ["live-master"],
-      picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master)),
+    picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master,
+      `live-master:${view.live_master}`),
     hint(master?.hint ?? ""),
   );
 }
@@ -76,46 +81,70 @@ export function planPanel(view: ScheduleView, account: bigint, name: string): Tr
   const plan = planOf(view, account);
   const rank = `rank-${account}`;
   const reserve = `reserve-${account}`;
-  const pin = `pin-${account}`;
+  const pin = plan.pin ?? "none";
+  made.drawn(`pin:${account}`, pin);
   return el(
     { kind: "card", action: null },
     heading(`Schedule for ${name}`),
     hint(`${planLine(plan)}. Applies in every pool this account is in.`),
-    form("form-plan", "Save schedule", "plan-save", [rank, reserve, pin],
+    form("form-plan", "Save schedule", "plan-save", [rank, reserve],
       field(rank, "Rank", plan.rank === null ? "" : String(plan.rank)),
-      field(reserve, "Reserve %", String(plan.reserve_percent)),
-      picker("segmented", pin, `Pin for ${name}`, PINS, plan.pin ?? "none")),
+      field(reserve, "Reserve %", String(plan.reserve_percent))),
+    picker("segmented", `pin-${account}`, `Pin for ${name}`, PINS, pin, `pin:${account}:${pin}`),
   );
 }
 
 type Inputs = { readonly [id: string]: string };
 
-/** Checks and stores one account's typed plan. Inputs: the host, the account and the values.
- * Output: what to say: a problem, or the saved words. */
-export async function savePlan(host: Host, account: bigint, inputs: Inputs): Promise<{ readonly ok: boolean; readonly words: string }> {
+type Said = { readonly ok: boolean; readonly words: string };
+
+/** Checks and stores one account's typed rank and reserve, keeping its stored pin. Inputs: the
+ * host, the account and the values. Output: what to say: a problem, or the saved words. */
+export async function savePlan(host: Host, account: bigint, inputs: Inputs): Promise<Said> {
   const rankText = (inputs[`rank-${account}`] ?? "").trim();
   const reserveText = (inputs[`reserve-${account}`] ?? "").trim().replace(/%$/u, "").trim();
-  const pin = inputs[`pin-${account}`] ?? "none";
   if (rankText !== "" && !(/^\d{1,3}$/u.test(rankText) && Number(rankText) >= 1)) {
     return { ok: false, words: "Use a rank from 1 to 999, or leave it empty." };
   }
   if (reserveText !== "" && !/^\d{1,2}$/u.test(reserveText)) {
     return { ok: false, words: "Use a reserve from 0 to 99 percent." };
   }
+  const read = await schedule(host);
+  if (!read.ok) return { ok: false, words: why(read.refusal) };
   const saved = await setPlan(host, {
     account,
     rank: rankText === "" ? null : Number(rankText),
     reserve_percent: Number(reserveText),
-    pin: pin === "none" ? null : pin,
+    pin: planOf(read.value, account).pin,
   });
   return saved.ok ? { ok: true, words: "Schedule saved." } : { ok: false, words: why(saved.refusal) };
 }
 
-export async function saveChoice(host: Host, id: string, inputs: Inputs): Promise<{ readonly ok: boolean; readonly words: string }> {
-  const saved = id === "app-strategy"
-    ? await setStrategy(host, null, inputs["app-strategy"] ?? "")
-    : await setLiveMaster(host, inputs["live-master"] ?? "");
-  if (!saved.ok) return { ok: false, words: why(saved.refusal) };
-  return { ok: true, words: id === "app-strategy" ? "Every pool now defaults to it." : "Live master account saved." };
+/** Stores one picked choice: the order every pool defaults to, the live master's account or one
+ * account's pin. Inputs: the host, the action id, whose last part is the value the pick was made
+ * on, and the values. Output: what to say, or null when the pick asks for nothing. */
+export async function saveChoice(host: Host, id: string, inputs: Inputs): Promise<Said | null> {
+  const [verb, first, second] = id.split(":");
+  const account = verb === "pin" && /^\d+$/u.test(first ?? "") ? BigInt(first as string) : null;
+  const [key, seen, input, offered] = account !== null
+    ? [`pin:${account}`, second, `pin-${account}`, PINS] as const
+    : verb === "app-strategy" ? ["app-strategy", first, "app-strategy", STRATEGIES] as const
+    : ["live-master", first, "live-master", LIVE_MASTER] as const;
+  const value = inputs[input];
+  if (value === undefined || !offered.some((choice) => choice.value === value)) return null;
+  const read = await schedule(host);
+  if (!read.ok) return { ok: false, words: pickRefused(read.refusal) };
+  const plan = account === null ? null : planOf(read.value, account);
+  const stored = plan !== null ? plan.pin ?? "none"
+    : verb === "app-strategy" ? read.value.strategy : read.value.live_master;
+  if (value === stored) return null;
+  if (made.older(key, seen, stored)) return { ok: false, words: ELSEWHERE };
+  const saved = plan !== null ? await setPlan(host, { ...plan, pin: value === "none" ? null : value })
+    : verb === "app-strategy" ? await setStrategy(host, null, value)
+    : await setLiveMaster(host, value);
+  if (!saved.ok) return { ok: false, words: pickRefused(saved.refusal) };
+  made.wrote(key, value);
+  const done = plan !== null ? "Pin saved."
+    : verb === "app-strategy" ? "Every pool now defaults to it." : "Live master account saved.";
+  return { ok: true, words: done };
 }
-
