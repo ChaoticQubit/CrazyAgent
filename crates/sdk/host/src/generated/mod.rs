@@ -79,6 +79,17 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn given(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::GivenText, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn output(
         &self,
         _host: &dyn sdk::Host,
@@ -1499,6 +1510,30 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agent_desk.given (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_given(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::GivenText, Refusal> {
+        self.caller.serve(
+            &agent_desk::GIVEN,
+            id,
+            |id| agent_desk::check_given_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .given(&host, self.caller.plugin(), id)
+            },
+            agent_desk::check_given_output,
+        )
+    }
+
     /// Calls agent_desk.output (agent_desk.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_output(
@@ -2103,6 +2138,21 @@ impl sdk::Host for Bound<'_, '_> {
                     .list(self.caller.plugin(), project, after)
             },
             agents::check_list_output,
+        )
+    }
+
+    /// Calls agents.given (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_given(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<sdk::generated::agents::GivenText, Refusal> {
+        self.caller.call(
+            &agents::GIVEN,
+            id,
+            |id| agents::check_given_input(id),
+            |id| self.providers.agents.given(self.caller.plugin(), id),
+            agents::check_given_output,
         )
     }
 
