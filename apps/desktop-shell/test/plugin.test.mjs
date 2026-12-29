@@ -29,7 +29,7 @@ test("opening shows loading, posts a checked render as call 0 and arms the wall 
   });
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, PLUGIN_WALL_MS_MAX);
-  assert.equal(PLUGIN_WALL_MS_MAX, 2000);
+  assert.equal(PLUGIN_WALL_MS_MAX, 8000);
 });
 
 test("a checked reply is drawn and clears the wall cap", () => {
@@ -200,17 +200,18 @@ test("an uncertain act is raised even when the plugin was stopped before its ans
   handle.act("go", {});
   send(hostCall(0, 1));
   timers.at(-1).run();
+  assert.equal(raised, 1);
   answers[0]({ reply: OFFLINE, uncertain: true });
   await settled();
-  assert.equal(raised, 1);
+  assert.equal(raised, 2);
   assert.equal(worker.posted.filter((message) => message.type === "host_reply").length, 0);
 });
 
 test("the wall cap stops a call that runs too long and ends the worker", () => {
   const { timers, last, worker, handle } = harness();
   timers[0].run();
-  assert.deepEqual(last().stop, { kind: "time" });
   assert.equal(worker.ended, 1);
+  assert.equal(last().kind, "loading");
   assert.equal(handle.render([]), false);
 });
 
@@ -366,8 +367,8 @@ test("time waiting for a host reply is not the plugin's running time", async () 
   assert.equal(worker.ended, 0);
 });
 
-test("a plugin that spins between host calls is stopped at its own 2 s in total", async () => {
-  const { send, pass, live, answer, last } = clocked();
+test("a plugin that spins between host calls is stopped at its own cap in total", async () => {
+  const { send, pass, live, answer, worker } = clocked();
   for (let id = 0; id < 3; id += 1) {
     pass(600);
     send(hostCall(id));
@@ -376,18 +377,18 @@ test("a plugin that spins between host calls is stopped at its own 2 s in total"
   }
   assert.equal(live().ms, PLUGIN_WALL_MS_MAX - 1800);
   live().run();
-  assert.deepEqual(last().stop, { kind: "time" });
+  assert.equal(worker.ended, 1);
 });
 
 test("host calls one after another share one wait bound", async () => {
-  const { send, pass, live, answer, last } = clocked();
+  const { send, pass, live, answer, worker } = clocked();
   send(hostCall(0));
   pass(HOST_WAIT_MS_MAX - 1000);
   await answer();
   send(hostCall(1));
   assert.equal(live().ms, 1000);
   live().run();
-  assert.deepEqual(last().stop, { kind: "time" });
+  assert.equal(worker.ended, 1);
 });
 
 test("endless host calls stop at the call budget even when each is answered at once", async () => {

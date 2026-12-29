@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { GO, actsOf, page, place, rendersOf, setup, texts, where } from "./frame-support.mjs";
+import { fakeWorker, hostCall, rendered, settled } from "./support.mjs";
+
+const FRONTEND = new URL("../frontend/", import.meta.url);
+const {
+  PLUGIN_CALM_MS, PLUGIN_RESTART_WAITS_MS, PLUGIN_WALL_MS_MAX, openPlugin,
+} = await import(new URL("plugin.js", FRONTEND).href);
+
+/** A plugin over a clock the test drives, with a new worker for each start. Input: what to add
+ * to the opening. Output: the handle, the workers, what was shown and the clock. */
+function opened(extra = {}) {
+  let at = 0;
+  let ids = 0;
+  const armed = new Map();
+  const workers = [];
+  const shown = [];
+  const raised = [];
+  const handle = openPlugin({
+    title: "T",
+    modifier: "Cmd",
+    name: "demo",
+    start: () => {
+      workers.push(fakeWorker());
+      return workers.at(-1);
+    },
+    timers: {
+      set: (run, ms) => (armed.set(++ids, { run, ms }), ids),
+      clear: (id) => armed.delete(id),
+      now: () => at,
+    },
+    show: (state) => shown.push(state),
+    uncertain: () => raised.push(true),
+    keep: () => ({ open: "tab" }),
+    ...extra,
+  }, []);
+  const waits = () => [...armed.values()].map((timer) => timer.ms);
+  const fire = () => {
+    assert.equal(armed.size, 1, "one timer");
+    const [[id, timer]] = armed;
+    armed.delete(id);
+    at += timer.ms;
+    timer.run();
+  };
+  const worker = () => workers.at(-1);
+  const send = (data) => worker().onmessage({ data });
+  const draw = () => send(rendered(worker().posted.findLast((message) => message.type === "render").call));
+  const pass = (ms) => { at += ms; };
+  return { handle, workers, worker, shown, raised, waits, fire, send, draw, pass };
+}
+
+const kinds = (shown) => shown.map((state) => state.kind);
+
+test("a draw stopped for time shows nothing new and is started again after a wait", () => {
+  const { workers, worker, shown, waits, fire, draw } = opened();
+  assert.deepEqual(waits(), [PLUGIN_WALL_MS_MAX]);
+  fire();
+  assert.equal(workers[0].ended, 1);
+  assert.deepEqual(kinds(shown), ["loading"]);
+  assert.deepEqual(waits(), [PLUGIN_RESTART_WAITS_MS[0]]);
+  fire();
+  assert.equal(workers.length, 2);
+  assert.deepEqual(worker().posted, [{ ...workers[0].posted[0], call: 1 }]);
+  draw();
+  assert.deepEqual(kinds(shown), ["loading", "drawn"]);
+});
+
+test("the waits grow, and after the last one the stopped page shows and nothing is armed", () => {
+  const { workers, shown, waits, fire, handle } = opened();
+  for (const wait of PLUGIN_RESTART_WAITS_MS) {
+    fire();
+    assert.deepEqual(waits(), [wait]);
+    fire();
+  }
+  assert.deepEqual(kinds(shown), ["loading"]);
+  fire();
+  assert.deepEqual(kinds(shown), ["loading", "stopped"]);
+  assert.deepEqual(shown.at(-1).stop, { kind: "time" });
+  assert.deepEqual(waits(), []);
+  assert.equal(workers.length, PLUGIN_RESTART_WAITS_MS.length + 1);
+  assert.equal(workers.reduce((sum, each) => sum + each.ended, 0), workers.length);
+  assert.equal(handle.render([]), false);
+});
+
+test("the count starts anew only after a while without a time stop", () => {
+  const { shown, waits, fire, draw, pass, handle } = opened();
+  draw();
+  const stop = () => {
+    assert.equal(handle.render([]), true);
+    fire();
+    const wait = waits()[0];
+    if (wait !== undefined) {
+      fire();
+      draw();
+    }
+    return wait;
+  };
+  assert.equal(stop(), PLUGIN_RESTART_WAITS_MS[0]);
+  assert.equal(stop(), PLUGIN_RESTART_WAITS_MS[1]);
+  pass(PLUGIN_CALM_MS);
+  assert.equal(stop(), PLUGIN_RESTART_WAITS_MS[0]);
+  for (const wait of PLUGIN_RESTART_WAITS_MS.slice(1)) assert.equal(stop(), wait);
+  assert.equal(stop(), undefined);
+  assert.equal(shown.at(-1).kind, "stopped");
+});
+
+test("a call that acts is never sent again, and is raised as unconfirmed", () => {
+  const { workers, raised, fire, draw, handle, shown } = opened();
+  draw();
+  assert.equal(handle.act("go", {}), true);
+  fire();
+  assert.equal(raised.length, 1);
+  fire();
+  assert.deepEqual(workers[1].posted.map((message) => message.type), ["render"]);
+  assert.equal(shown.at(-1).kind, "drawn");
+});
+
+test("while it waits to start a draw again it takes no call and reads as drawing", () => {
+  const { handle, fire, workers } = opened();
+  fire();
+  assert.equal(handle.running(), "render");
+  assert.equal(handle.render([]), false);
+  assert.equal(handle.act("go", {}), false);
+  assert.equal(workers.length, 1);
+});
+
+test("closing it during a wait starts no worker", () => {
+  const { handle, fire, waits, workers } = opened();
+  fire();
+  handle.close();
+  assert.deepEqual(waits(), []);
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].ended, 1);
+});
+
+test("a host answer for the stopped worker reaches no later one", async () => {
+  const answers = [];
+  const { fire, send, workers } = opened({ answer: () => new Promise((resolve) => answers.push(resolve)) });
+  send(hostCall(0));
+  fire();
+  fire();
+  answers[0]({ reply: { ok: 1 }, uncertain: false });
+  await settled();
+  assert.equal(workers[1].posted.filter((message) => message.type === "host_reply").length, 0);
+});
+
+test("every other reason to stop still stops at once", () => {
+  for (const message of [{ type: "failed", call: 0 }, rendered(0, {}), { type: "nonsense" }]) {
+    const { send, shown, waits, workers } = opened();
+    send(message);
+    assert.equal(shown.at(-1).kind, "stopped");
+    assert.deepEqual(waits(), []);
+    assert.equal(workers.length, 1);
+  }
+});
+
+test("in the frame a slow draw keeps the page, and a press made meanwhile is sent once after it", () => {
+  const armed = [];
+  const timers = {
+    set: (run, ms) => armed.push({ run, ms, live: true }) - 1,
+    clear: (at) => { if (armed[at]) armed[at].live = false; },
+  };
+  const fire = (ms) => {
+    for (const timer of armed.filter((each) => each.live && each.ms === ms)) {
+      timer.live = false;
+      timer.run();
+    }
+  };
+  const { root, workers, frame } = setup({ places: place({}), hash: "#/home", timers });
+  workers[0].reply({ ...page("Kept", [GO]), kinds: ["runs"] });
+  frame.feed(["runs"]);
+  fire(PLUGIN_WALL_MS_MAX);
+  assert.ok(texts(root).includes("Kept"));
+  where(root, (node) => node.tag === "button" && node.own === "Go")[0].click();
+  fire(PLUGIN_RESTART_WAITS_MS[0]);
+  assert.equal(workers.length, 2);
+  assert.equal(rendersOf(workers[1]), 1);
+  assert.equal(actsOf(workers[1]).length, 0);
+  workers[1].reply({ ...page("Kept", [GO]), kinds: ["runs"] });
+  assert.equal(actsOf(workers[1]).length, 1);
+  assert.equal(actsOf(workers[0]).length, 0);
+  assert.ok(!texts(root).some((text) => text.includes("stopped")));
+});
+
+test("a press made while a stopped act waits to start again is never sent", () => {
+  const armed = [];
+  const timers = {
+    set: (run, ms) => armed.push({ run, ms, live: true }) - 1,
+    clear: (at) => { if (armed[at]) armed[at].live = false; },
+  };
+  const fire = (ms) => {
+    for (const timer of armed.filter((each) => each.live && each.ms === ms)) {
+      timer.live = false;
+      timer.run();
+    }
+  };
+  const { root, workers } = setup({ places: place({}), hash: "#/home", timers });
+  const press = () => where(root, (node) => node.tag === "button" && node.own === "Go")[0].click();
+  workers[0].reply(page("Kept", [GO]));
+  press();
+  fire(PLUGIN_WALL_MS_MAX);
+  assert.ok(texts(root).some((text) => text.includes("couldn't confirm")));
+  press();
+  fire(PLUGIN_RESTART_WAITS_MS[0]);
+  press();
+  workers[1].reply(page("Kept", [GO]));
+  assert.equal(actsOf(workers[0]).length, 1);
+  assert.equal(actsOf(workers[1]).length, 0);
+});
