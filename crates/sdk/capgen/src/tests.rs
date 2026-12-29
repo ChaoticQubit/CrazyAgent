@@ -1309,6 +1309,7 @@ const SHIPPED_ACCESS: [(&str, Access); 299] = [
     ("project_rows.page", Access::Read),
     ("projects.adopt", Access::Write),
     ("projects.cards", Access::Read),
+    ("projects.commands", Access::Read),
     ("projects.end_move", Access::Write),
     ("projects.found", Access::Read),
     ("projects.home", Access::Read),

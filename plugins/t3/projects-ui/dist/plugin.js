@@ -244,6 +244,26 @@ function decodeRoadmap(value      )          {
   };
 }
 
+function encodeCommandList(value             )       {
+  return {
+    items: value.items,
+    mode: value.mode,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeCommandList(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_command_list");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                             ,
+    mode: record.mode               ,
+    version: decodeU64(record.version),
+  };
+}
+
 const LIST             = {
   name: "projects.list",
   tier: "t1",
@@ -446,6 +466,16 @@ function overview(host      , project        )                            {
   return call(host, OVERVIEW, { project }, decodeOverview);
 }
 
+const COMMANDS             = {
+  name: "projects.commands",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function commands(host      , project        )                               {
+  return call(host, COMMANDS, { project }, decodeCommandList);
+}
+
 const OVERVIEW_SAVE             = {
   name: "projects.overview_save",
   tier: "t1",
@@ -536,7 +566,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m2 = (() => {

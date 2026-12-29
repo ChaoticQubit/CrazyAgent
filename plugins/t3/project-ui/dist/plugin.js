@@ -1518,6 +1518,26 @@ function decodeRoadmap(value      )          {
   };
 }
 
+function encodeCommandList(value             )       {
+  return {
+    items: value.items,
+    mode: value.mode,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeCommandList(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_command_list");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                             ,
+    mode: record.mode               ,
+    version: decodeU64(record.version),
+  };
+}
+
 const LIST             = {
   name: "projects.list",
   tier: "t1",
@@ -1720,6 +1740,16 @@ function overview(host      , project        )                            {
   return call(host, OVERVIEW, { project }, decodeOverview);
 }
 
+const COMMANDS             = {
+  name: "projects.commands",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function commands(host      , project        )                               {
+  return call(host, COMMANDS, { project }, decodeCommandList);
+}
+
 const OVERVIEW_SAVE             = {
   name: "projects.overview_save",
   tier: "t1",
@@ -1810,7 +1840,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m6 = (() => {
@@ -2386,6 +2416,53 @@ return { HEAD_KINDS, headPage, headAct };
 })();
 
 const __m10 = (() => {
+const { commands } = __m5;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf } = __m8;
+const REASONS                                                   = {
+  part_of_longer_command: "it may be part of a longer command above it.",
+  too_long: "it is longer than 512 bytes.",
+  line_break: "it holds a line break.",
+  hidden_character: "it holds a hidden or direction character.",
+  look_alike_character: "it holds a character that is not plain English text and can look like another.",
+  chaining: "it chains, pipes or runs in the background.",
+  redirect: "it redirects to or from a file.",
+  variable: "the shell would replace part of it with something else.",
+  substitution: "it runs another command inside it.",
+  backslash: "it holds a backslash.",
+  wildcard: "it holds wildcards or braces the shell expands.",
+  comment: "a # can hide part of it.",
+  history: "it can repeat an earlier command.",
+  open_quote: "a quote is not closed.",
+  leading_dash: "it starts with a dash.",
+  assignment: "it starts by setting a variable.",
+  keyword: "it is shell syntax, not one command.",
+  not_a_program: "it does not start with a program's name.",
+};
+
+async function commandsSection(host      , project        , selected        )                  {
+  if (selected !== "install_and_use") return [];
+  const read = await commands(host, project);
+  if (!read.ok) {
+    const words = `Couldn't load the commands. (${clean(codeOf(read.refusal))})`;
+    return [el({ kind: "load_error", text: words }), button("Try again", "retry")];
+  }
+  const { items, version } = read.value;
+  if (version === 0n) return [];
+  const rows = items.map((item) =>
+    row(text(item.text), ...(item.problem === null ? [] : [text(`Not offered: ${REASONS[item.problem]}`, "muted")])),
+  );
+  return [
+    stack(
+      heading("Commands"),
+      ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : rows),
+    ),
+  ];
+}
+return { commandsSection };
+})();
+
+const __m11 = (() => {
 const { readme } = __m4;
 const { clean, el, stack, text } = __m0;
 const { codeOf, fromUtf8, prose } = __m8;
@@ -2408,7 +2485,7 @@ async function readmePanel(host      , id        )                              
 return { readmePanel };
 })();
 
-const __m11 = (() => {
+const __m12 = (() => {
 const { roadmap, roadmapAccept, roadmapReject } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, fromUtf8, prose } = __m8;
@@ -2486,7 +2563,7 @@ async function roadmapAct(host      , id        )                {
 return { roadmapSection, roadmapAct };
 })();
 
-const __m12 = (() => {
+const __m13 = (() => {
 const { accounts, money, projectUsage } = __m3;
 const { clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -2576,13 +2653,14 @@ async function usageCard(host      , project        )                {
 return { usageCard };
 })();
 
-const __m13 = (() => {
+const __m14 = (() => {
 const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
+const { commandsSection } = __m10;
 const { PLATFORMS, codeOf, fromUtf8, prose, utf8 } = __m8;
-const { readmePanel } = __m10;
-const { roadmapAct, roadmapSection } = __m11;
-const { usageCard } = __m12;
+const { readmePanel } = __m11;
+const { roadmapAct, roadmapSection } = __m12;
+const { usageCard } = __m13;
 const TABS                                                                    = [
   { id: "quick_info", label: "Quick info" },
   { id: "features", label: "Features" },
@@ -2703,6 +2781,7 @@ async function overviewPage(host      , id        )                {
     heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
+    ...(read.ok ? await commandsSection(host, id, selected) : []),
     plan.tree,
     await usageCard(host, id),
     fields.ok ? facts(fields.value) : refused("project details", fields),
@@ -2757,7 +2836,7 @@ async function overviewAct(host      , id        , inputs                       
 return { overviewPage, overviewAct };
 })();
 
-const __m14 = (() => {
+const __m15 = (() => {
 const { choices, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -2864,10 +2943,10 @@ async function saveChoices(host      , project        , held              , inpu
 return { forgetChoices, choicesSection, saveChoices };
 })();
 
-const __m15 = (() => {
+const __m16 = (() => {
 const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { choicesSection, forgetChoices, saveChoices } = __m14;
+const { choicesSection, forgetChoices, saveChoices } = __m15;
 const { codeOf } = __m8;
 const LISTS
 
@@ -3001,7 +3080,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { forgetAccess, accessSection, accessAct };
 })();
 
-const __m16 = (() => {
+const __m17 = (() => {
 const { button, el, stack, text } = __m0;
 const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
@@ -3087,10 +3166,10 @@ function failed(what        , refusal         )       {
 return { words, failed };
 })();
 
-const __m17 = (() => {
+const __m18 = (() => {
 const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m16;
+const { words } = __m17;
 const MODES                                                                     = [
   { value: "squash", label: "Squash" },
   { value: "merge", label: "Merge commit" },
@@ -3138,7 +3217,7 @@ async function landingAct(host      , project        , id        , inputs       
 return { forgetLanding, landingSection, landingAct };
 })();
 
-const __m18 = (() => {
+const __m19 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -3160,7 +3239,7 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m19 = (() => {
+const __m20 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3211,7 +3290,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m20 = (() => {
+const __m21 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3274,15 +3353,15 @@ async function removeAct(host      , project        , id        )               
 return { forgetRemove, removedPage, removeSection, removeAct };
 })();
 
-const __m21 = (() => {
+const __m22 = (() => {
 const { overview, saveRefresh, saveSetup, setup } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
-const { accessAct, accessSection, forgetAccess } = __m15;
-const { forgetLanding, landingAct, landingSection } = __m17;
-const { ELSEWHERE, UNWRITTEN, picks } = __m18;
+const { accessAct, accessSection, forgetAccess } = __m16;
+const { forgetLanding, landingAct, landingSection } = __m18;
+const { ELSEWHERE, UNWRITTEN, picks } = __m19;
 const { PLATFORMS, codeOf, prose } = __m8;
-const { poolSection, savePoolChoice } = __m19;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m20;
+const { poolSection, savePoolChoice } = __m20;
+const { forgetRemove, removeAct, removeSection, removedPage } = __m21;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
   { value: "refresh_only", label: "Refresh only" },
@@ -3428,8 +3507,8 @@ return { settingsPage, settingsAct };
 
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
-const { overviewAct, overviewPage } = __m13;
-const { settingsAct, settingsPage } = __m21;
+const { overviewAct, overviewPage } = __m14;
+const { settingsAct, settingsPage } = __m22;
 
 const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
 
