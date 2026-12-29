@@ -12,6 +12,7 @@ use ratatui::text::{Line, Span};
 use super::confirm::Prompt;
 use super::places::{LATER_AREA, LATER_TITLE};
 use super::route::Route;
+use super::terminal_area::{TERMINAL_AREA, TERMINAL_TITLE};
 use super::view::FOCUS_MARK;
 use super::{App, Instance, Item};
 use crate::glyphs::Glyphs;
@@ -194,7 +195,10 @@ fn body(app: &App, width: u16, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'stat
     if matches!(&app.route, Route::Settings { area } if area == LATER_AREA) {
         main.push(styled(LATER_TITLE, Role::Heading, theme));
         let names = app.places.later.iter();
+        let names = names.filter(|name| *name != TERMINAL_TITLE);
         main.extend(names.map(|name| Line::raw(plain(name))));
+    } else if matches!(&app.route, Route::Settings { area } if area == TERMINAL_AREA) {
+        main.extend(app.terminal_lines(main_cells, theme, glyphs));
     } else if main.is_empty() {
         main.push(styled(
             "This page comes in a later build.",

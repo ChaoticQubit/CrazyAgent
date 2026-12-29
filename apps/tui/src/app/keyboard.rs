@@ -7,6 +7,7 @@ use host_client::session::Phase;
 
 use super::go_to::GoTo;
 use super::route::{DEFAULT_AREA, Route};
+use super::terminal_area::{TERMINAL_AREA, TERMINAL_TITLE};
 use super::view::{Activation, Stop};
 use super::{App, Effect, Instance, Item};
 use crate::keys::{Global, Key};
@@ -30,6 +31,7 @@ impl App {
         }
         let mut items = vec![Item::Home, Item::Settings];
         items.extend(self.sections().into_iter().map(|(item, ..)| item));
+        items.extend(self.own_items());
         for slot in ["main", "nav"] {
             let placed = self.pages.iter().filter(|page| page.slot == slot);
             items.extend(placed.flat_map(stops));
@@ -49,9 +51,10 @@ impl App {
                     super::places::LATER_AREA.to_owned(),
                     super::places::LATER_TITLE.to_owned(),
                 );
+                let terminal = (TERMINAL_AREA.to_owned(), TERMINAL_TITLE.to_owned());
                 areas
                     .map(|area| (area.id.clone(), area.label.clone()))
-                    .chain([later])
+                    .chain([terminal, later])
                     .map(|(id, label)| {
                         let current = id == *open;
                         (Item::Area(id), label, current)
@@ -86,7 +89,9 @@ impl App {
         let items = self.items();
         let held = self.focus.as_ref().filter(|&item| items.contains(item));
         held.cloned().or_else(|| {
-            let page = items.iter().find(|item| matches!(item, Item::Page { .. }));
+            let page = items
+                .iter()
+                .find(|item| matches!(item, Item::Page { .. } | Item::Choice(_)));
             page.or(items.first()).cloned()
         })
     }
@@ -191,6 +196,10 @@ impl App {
     }
 
     fn activate(&mut self, item: Item, now: Instant) {
+        if let Item::Choice(choice) = item {
+            self.turn_choice(choice, 1);
+            return;
+        }
         let Item::Page { page: serial, stop } = item else {
             self.open_section(item, now);
             return;
@@ -351,10 +360,12 @@ impl App {
             Key::Char('[') => self.section(-1, now),
             Key::Char(']') => self.section(1, now),
             Key::Left | Key::Right => {
-                if let Some(Item::Page { page, stop }) = focused
+                let step = if *key == Key::Left { -1 } else { 1 };
+                if let Some(Item::Choice(choice)) = focused {
+                    self.turn_choice(choice, step);
+                } else if let Some(Item::Page { page, stop }) = focused
                     && let Some(at) = self.page_of(page)
                 {
-                    let step = if *key == Key::Left { -1 } else { 1 };
                     let page = &mut self.pages[at];
                     page.values.turn(page.shown.page(), stop, step);
                 }

@@ -1,10 +1,12 @@
 //! The terminal loop: keys in, effects to the host, the screen out.
 
 use std::io;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event};
+use crossterm::terminal::supports_keyboard_enhancement;
 use host_client::feed::Feed;
 use host_client::session::Session;
 use ratatui::DefaultTerminal;
@@ -16,7 +18,8 @@ use super::places::Places;
 use super::{App, Effect, screen};
 use crate::glyphs::Glyphs;
 use crate::keys::Key;
-use crate::theme::{self, Colors, Depth, Theme};
+use crate::prefs::{self, ShiftEnter};
+use crate::theme::{self, Appearance, Colors, Depth, Theme};
 
 const TICK: Duration = Duration::from_millis(30);
 const PULL: Duration = Duration::from_millis(500);
@@ -37,6 +40,7 @@ pub struct Driver {
     answers: mpsc::Receiver<Done>,
     pulling: bool,
     pulled_at: Option<Instant>,
+    kept_in: Option<PathBuf>,
 }
 
 impl Driver {
@@ -51,7 +55,16 @@ impl Driver {
             answers,
             pulling: false,
             pulled_at: None,
+            kept_in: None,
         }
+    }
+
+    /// The same client taking its terminal choices from `file` and keeping them there.
+    /// Input: the file.
+    pub fn keeping(mut self, file: PathBuf) -> Self {
+        self.app.kept_prefs(prefs::load(&file));
+        self.kept_in = Some(file);
+        self
     }
 
     /// One turn: takes in what came back, runs the pages and starts what they ask for. Runs
@@ -123,6 +136,12 @@ impl Driver {
             Effect::Close { plugin, release } => {
                 tokio::task::spawn_local(async move { session.close(&plugin, release).await });
             }
+            Effect::Keep(chosen) => {
+                if let Some(file) = &self.kept_in {
+                    let saved = prefs::save(file, chosen);
+                    self.app.prefs_unsaved(saved.is_err());
+                }
+            }
             Effect::Quit => return true,
         }
         false
@@ -154,12 +173,16 @@ fn key_of(event: Event) -> Option<Key> {
 async fn serve(
     terminal: &mut DefaultTerminal,
     mut driver: Driver,
-    theme: &Theme,
+    look: Look,
     glyphs: &Glyphs,
 ) -> io::Result<()> {
     let mut events = keyboard();
     let mut tick = tokio::time::interval(TICK);
+    let mut report = ShiftEnter::new(io::stdout());
+    let mut chosen = driver.app.prefs();
+    let mut theme = look.theme(chosen.colors);
     loop {
+        report.want(chosen.shift_enter && look.reports);
         tokio::select! {
             _ = tick.tick() => {}
             event = events.recv() => {
@@ -172,23 +195,43 @@ async fn serve(
         if driver.turn(Instant::now()) {
             return Ok(());
         }
+        if driver.app.prefs() != chosen {
+            chosen = driver.app.prefs();
+            theme = look.theme(chosen.colors);
+            terminal.clear()?;
+        }
         terminal.draw(|frame| {
             let area = frame.area();
-            screen::draw(&mut driver.app, frame.buffer_mut(), area, theme, glyphs);
+            screen::draw(&mut driver.app, frame.buffer_mut(), area, &theme, glyphs);
         })?;
     }
 }
 
+/// What a theme is made from, apart from the owner's choice, and whether this terminal can
+/// report Shift-Enter.
+#[derive(Clone, Copy)]
+struct Look {
+    depth: Depth,
+    system: Appearance,
+    reports: bool,
+}
+
+impl Look {
+    fn theme(self, colors: Colors) -> Theme {
+        Theme::new(self.depth, colors, self.system)
+    }
+}
+
 /// Runs the client on this terminal until the user leaves, then restores the terminal.
-/// Input: the session.
+/// Input: the session and the file that keeps the terminal app's choices, if it has one.
 ///
 /// # Errors
 ///
 /// When the terminal cannot be set up or drawn to, or the runtime cannot start.
-pub fn run(session: Session) -> io::Result<()> {
+pub fn run(session: Session, kept_in: Option<PathBuf>) -> io::Result<()> {
     let env = |name: &str| std::env::var(name).ok();
     let depth = theme::depth(env).unwrap_or(Depth::Ansi16);
-    let theme = Theme::new(depth, Colors::FollowSystem, theme::system_appearance());
+    let system = theme::system_appearance();
     let glyphs = Glyphs::detect(env);
     let arrows = ::ui::Arrows {
         left: glyphs.left.into(),
@@ -201,9 +244,19 @@ pub fn run(session: Session) -> io::Result<()> {
         .build()?;
     let mut terminal = ratatui::try_init()?;
     let _ = crossterm::execute!(io::stdout(), event::EnableBracketedPaste);
+    let reports = matches!(supports_keyboard_enhancement(), Ok(true));
+    let look = Look {
+        depth,
+        system,
+        reports,
+    };
     let served = LocalSet::new().block_on(&runtime, async {
         let app = App::new(Places::shipped(), arrows, Instant::now());
-        serve(&mut terminal, Driver::new(app, session), &theme, glyphs).await
+        let mut driver = Driver::new(app, session);
+        if let Some(file) = kept_in {
+            driver = driver.keeping(file);
+        }
+        serve(&mut terminal, driver, look, glyphs).await
     });
     let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();

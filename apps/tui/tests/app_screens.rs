@@ -4,7 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use crazyagent_tui::app::places::Places;
+use crazyagent_tui::app::places::{Place, Places};
+use crazyagent_tui::app::route::Route;
 use crazyagent_tui::app::run::Driver;
 use crazyagent_tui::app::{App, screen};
 use crazyagent_tui::glyphs::UNICODE;
@@ -200,4 +201,95 @@ fn a_subscription_account_shows_its_sign_in_state_and_asks_the_owner_to_start() 
             "{bare}"
         );
     });
+}
+
+/// Turns a client that has no host until its effects are carried.
+fn carried(driver: &mut Driver) -> String {
+    driver.turn(Instant::now());
+    text(driver)
+}
+
+#[test]
+fn a_kept_light_survives_a_restart() {
+    let (_folder, base) = fixture_base();
+    let file = crazyagent_tui::prefs::path(&base.join("kept"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let terminal = Route::Settings {
+        area: "terminal".to_owned(),
+    };
+    LocalSet::new().block_on(&runtime, async {
+        let mut first = driver(&base).keeping(file.clone());
+        first.app.go(terminal.clone(), Instant::now());
+        let shown = carried(&mut first);
+        assert!(shown.contains("Colors"), "{shown}");
+        assert!(shown.contains("Shift-Enter"), "{shown}");
+        assert!(!shown.contains("comes in a later build"), "{shown}");
+        first.app.key(&Key::Right, Instant::now());
+        first.app.key(&Key::Right, Instant::now());
+        first.app.key(&Key::Down, Instant::now());
+        first.app.key(&Key::Enter, Instant::now());
+        carried(&mut first);
+        let mut second = driver(&base).keeping(file.clone());
+        second.app.go(terminal.clone(), Instant::now());
+        let kept = second.app.prefs();
+        assert_eq!(kept.colors, Colors::Light);
+        assert!(!kept.shift_enter);
+        let shown = carried(&mut second);
+        assert!(shown.contains("Light"), "{shown}");
+        std::fs::write(&file, "{").unwrap();
+        let third = driver(&base).keeping(file.clone());
+        assert_eq!(third.app.prefs(), Default::default());
+    });
+}
+
+const CLOCK: &str = "export async function render() {\n\
+    const offset = String(new Date(0).getTimezoneOffset());\n\
+    return { page: { root: 0, nodes: [{ component:\n\
+    { kind: \"text\", tone: \"muted\", text: \"offset \" + offset } }] }, kinds: [] };\n\
+    }\n\
+    export async function act() {}\n";
+
+#[test]
+fn a_pages_clock_reads_local_time() {
+    const ZONE: &str = "Asia/Kolkata";
+    if std::env::var("TZ").as_deref() != Ok(ZONE) {
+        let again = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_pages_clock_reads_local_time", "--nocapture"])
+            .env("TZ", ZONE)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&again.stdout);
+        let why = String::from_utf8_lossy(&again.stderr);
+        assert!(
+            again.status.success() && said.contains("1 passed"),
+            "{said}{why}"
+        );
+        return;
+    }
+    let mut places = Places::default();
+    places.rows.push(Place {
+        route: "home".into(),
+        slot: "main".into(),
+        plugin: "clock-ui".into(),
+        page: "main".into(),
+        label: "Clock".into(),
+        target: None,
+    });
+    let mut app = App::with_bundles(places, |_| Some(CLOCK), arrows(), Instant::now());
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let theme = Theme::new(Depth::NoColor, Colors::Dark, Appearance::Dark);
+    let mut shown = String::new();
+    for _ in 0..1_000 {
+        app.pump(Instant::now());
+        let mut buffer = Buffer::empty(area);
+        screen::draw(&mut app, &mut buffer, area, &theme, &UNICODE);
+        shown = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        if !app.busy() {
+            break;
+        }
+    }
+    assert!(shown.contains("offset -330"), "{shown}");
 }

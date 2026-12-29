@@ -10,6 +10,7 @@ pub mod places;
 pub mod route;
 pub mod run;
 pub mod screen;
+pub mod terminal_area;
 pub mod view;
 
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use host_client::session::Phase;
 use serde_json::{Value, json};
 
 use crate::js_host::{HostCall, JsPlugin, Limits, Pump, loading_page, plugin_title, stopped_page};
+use crate::prefs::Prefs;
 use places::{Place, Places};
 use route::Route;
 use view::{Stop, Values};
@@ -51,6 +53,8 @@ pub enum Effect {
     },
     /// The plugin's session stops; `release` when no page of it is shown any more.
     Close { plugin: String, release: bool },
+    /// Keep the terminal app's choices.
+    Keep(Prefs),
     /// Leave the app.
     Quit,
 }
@@ -78,6 +82,7 @@ pub enum Item {
     Settings,
     Tab(String),
     Area(String),
+    Choice(terminal_area::Choice),
     Page { page: u64, stop: Stop },
 }
 
@@ -126,6 +131,8 @@ pub struct App {
     pub(crate) follow: bool,
     arrows: Arrows,
     keys: Vec<KeyHint>,
+    prefs: Prefs,
+    unsaved: bool,
     effects: Vec<Effect>,
     pub(crate) asks: confirm::Asks,
     next: u64,
@@ -178,6 +185,8 @@ impl App {
             follow: true,
             arrows,
             keys: hints(),
+            prefs: Prefs::default(),
+            unsaved: false,
             effects: Vec::new(),
             asks: confirm::Asks::default(),
             next: 0,
