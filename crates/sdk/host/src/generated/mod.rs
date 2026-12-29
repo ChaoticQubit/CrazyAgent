@@ -203,6 +203,7 @@ impl agent_desk::Serve for Unserved {
         _caller: &'static str,
         _id: alloc::string::String,
         _tree: alloc::string::String,
+        _message: alloc::string::String,
     ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -214,6 +215,7 @@ impl agent_desk::Serve for Unserved {
         _host: &dyn sdk::Host,
         _caller: &'static str,
         _id: alloc::string::String,
+        _tree: alloc::string::String,
     ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -2204,11 +2206,37 @@ impl sdk::Host for Bound<'_, '_> {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
         self.caller.serve(
             &agent_desk::ACCEPT,
+            (id, tree, message),
+            |(id, tree, message)| agent_desk::check_accept_input(id, tree, message),
+            |provider, (id, tree, message)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .accept(&host, self.caller.plugin(), id, tree, message)
+            },
+            agent_desk::check_accept_output,
+        )
+    }
+
+    /// Calls agent_desk.discard (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &agent_desk::DISCARD,
             (id, tree),
-            |(id, tree)| agent_desk::check_accept_input(id, tree),
+            |(id, tree)| agent_desk::check_discard_input(id, tree),
             |provider, (id, tree)| {
                 let host = Bound {
                     caller: provider,
@@ -2217,28 +2245,7 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .agent_desk
-                    .accept(&host, self.caller.plugin(), id, tree)
-            },
-            agent_desk::check_accept_output,
-        )
-    }
-
-    /// Calls agent_desk.discard (agent_desk.cap) through the gateway.
-    /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn agent_desk_discard(&self, id: alloc::string::String) -> Result<(), Refusal> {
-        self.caller.serve(
-            &agent_desk::DISCARD,
-            id,
-            |id| agent_desk::check_discard_input(id),
-            |provider, id| {
-                let host = Bound {
-                    caller: provider,
-                    providers: self.providers,
-                    served: self.served,
-                };
-                self.served
-                    .agent_desk
-                    .discard(&host, self.caller.plugin(), id)
+                    .discard(&host, self.caller.plugin(), id, tree)
             },
             agent_desk::check_discard_output,
         )
@@ -2802,24 +2809,37 @@ impl sdk::Host for Bound<'_, '_> {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<sdk::generated::agents::Accepted, Refusal> {
         self.caller.call(
             &agents::ACCEPT,
-            (id, tree),
-            |(id, tree)| agents::check_accept_input(id, tree),
-            |(id, tree)| self.providers.agents.accept(self.caller.plugin(), id, tree),
+            (id, tree, message),
+            |(id, tree, message)| agents::check_accept_input(id, tree, message),
+            |(id, tree, message)| {
+                self.providers
+                    .agents
+                    .accept(self.caller.plugin(), id, tree, message)
+            },
             agents::check_accept_output,
         )
     }
 
     /// Calls agents.discard (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal> {
+    fn agents_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal> {
         self.caller.call(
             &agents::DISCARD,
-            id,
-            |id| agents::check_discard_input(id),
-            |id| self.providers.agents.discard(self.caller.plugin(), id),
+            (id, tree),
+            |(id, tree)| agents::check_discard_input(id, tree),
+            |(id, tree)| {
+                self.providers
+                    .agents
+                    .discard(self.caller.plugin(), id, tree)
+            },
             agents::check_discard_output,
         )
     }

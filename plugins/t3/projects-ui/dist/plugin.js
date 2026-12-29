@@ -429,8 +429,13 @@ const ACCEPT             = {
   needs: "agent_desk.write",
 };
 
-function accept(host      , id        , tree        )                            {
-  return call(host, ACCEPT, { id, tree }, (value) => value            );
+function accept(
+  host      ,
+  id        ,
+  tree        ,
+  message        ,
+)                            {
+  return call(host, ACCEPT, { id, tree, message }, (value) => value            );
 }
 
 const DISCARD             = {
@@ -439,8 +444,8 @@ const DISCARD             = {
   needs: "agent_desk.confirm",
 };
 
-function discard(host      , id        )                        {
-  return call(host, DISCARD, { id }, () => null);
+function discard(host      , id        , tree        )                        {
+  return call(host, DISCARD, { id, tree }, () => null);
 }
 
 const RESTORE             = {

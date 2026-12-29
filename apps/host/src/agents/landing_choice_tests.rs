@@ -25,7 +25,7 @@ fn accept(case: &Case, agent: &Agent) -> Result<String, sdk::Refusal> {
         .expect("a diff")
         .tree;
     case.caps
-        .accept(PLUGIN, agent.id.clone(), tree)
+        .accept(PLUGIN, agent.id.clone(), tree, "agent: work".into())
         .map(|accepted| accepted.commit)
 }
 

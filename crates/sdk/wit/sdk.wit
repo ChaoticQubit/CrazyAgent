@@ -185,9 +185,9 @@ interface agent-desk {
 
   diff: func(id: string, after: u32) -> result<agent-desk-diff, refusal>;
 
-  accept: func(id: string, tree: string) -> result<accepted, refusal>;
+  accept: func(id: string, tree: string, message: string) -> result<accepted, refusal>;
 
-  discard: func(id: string) -> result<_, refusal>;
+  discard: func(id: string, tree: string) -> result<_, refusal>;
 
   restore: func(id: string) -> result<_, refusal>;
 
@@ -408,9 +408,9 @@ interface agents {
 
   diff: func(id: string, after: u32) -> result<agents-diff, refusal>;
 
-  accept: func(id: string, tree: string) -> result<accepted, refusal>;
+  accept: func(id: string, tree: string, message: string) -> result<accepted, refusal>;
 
-  discard: func(id: string) -> result<_, refusal>;
+  discard: func(id: string, tree: string) -> result<_, refusal>;
 
   restore: func(id: string) -> result<_, refusal>;
 

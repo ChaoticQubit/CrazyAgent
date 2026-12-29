@@ -56,7 +56,7 @@ function choices(agent: Agent, shown: Shown, acceptable: boolean): Tree[] {
   if (agent.state === "discarded") return [...newer, button("Restore", `restore:${id}`)];
   const update = agent.state === "running" ? [] : [button("Update from your branch", `update:${id}`)];
   const take = acceptable ? [button("Accept", `accept:${id}`)] : [];
-  const drop = shown.newer ? [] : [button("Discard", `discard:${id}`)];
+  const drop = shown.newer || shown.read === null ? [] : [button("Discard", `discard:${id}`)];
   return [...newer, ...take, ...update, ...drop];
 }
 

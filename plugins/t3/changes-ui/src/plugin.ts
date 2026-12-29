@@ -9,6 +9,8 @@ import { button, el, heading, reply, row, stack, text } from "../../../../crates
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { failed, words } from "../../agents-ui/src/words.ts";
 import { detail } from "./detail.ts";
+import { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } from "./message.ts";
+import type { Draft } from "./message.ts";
 import { turn, unchanged, unseen } from "./diff.ts";
 import type { Shown } from "./diff.ts";
 import type { Paging } from "./detail.ts";
@@ -20,17 +22,21 @@ const page = {
   project: "",
   note: "",
   problem: "",
-  blocked: "",
+  blocked: { id: "", message: "" },
   turn: 0,
   older: 0,
   agent: null as Agent | null,
+  draft: none() as Draft,
   shown: unseen("") as Shown,
   paging: { after: 0, earlier: [], read: null } as Paging,
 };
 
 /** Takes a set, or reads the taken one again. */
 function pick(id: string): void {
-  if (id !== page.shown.id) page.agent = null;
+  if (id !== page.shown.id) {
+    page.agent = null;
+    page.draft.open = false;
+  }
   page.paging = { after: 0, earlier: [], read: null };
   page.shown = unseen(id);
 }
@@ -75,8 +81,11 @@ async function changesPage(host: Host, project: string): Promise<{ tree: Tree; w
     : [el(
       { kind: "split", direction: "row", ratio: 28, fill: true },
       stack(...aside),
-      await detail(host, shown, page.paging, page.shown, page.blocked === shown.id ? commitForm(shown.id) : []),
+      await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []),
     )];
+  const accepting = shown !== null && page.draft.open && page.draft.id === shown.id
+    && shown.state !== "accepted" && shown.state !== "discarded";
+  if (accepting) body.push(dialog(page.draft, page.shown.newer));
   const waiting = shown === null
     ? agents.some((agent) => agent.state === "running")
     : shown.state === "running" && !page.shown.newer;
@@ -93,8 +102,9 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     page.project = input.target.id;
     page.note = "";
     page.problem = "";
-    page.blocked = "";
+    page.blocked = { id: "", message: "" };
     page.older = 0;
+    page.draft = none(page.draft.turn);
     pick("");
   }
   const { tree, waiting } = await changesPage(host, page.project);
@@ -110,14 +120,26 @@ function settled(result: Result<unknown>, note: string): boolean {
   return result.ok;
 }
 
-/** Discards only the changes the owner has seen: newer ones are shown to them first. */
+/** Shows a set's newer changes and says why it was not discarded. */
+function movedSince(id: string): void {
+  page.note = "";
+  page.problem = "The agent's files changed since you read them, so nothing was discarded. These are the new changes.";
+  pick(id);
+}
+
+/** Discards only the changes on screen: the host refuses a set that is no longer them. */
 async function discardChanges(host: Host, id: string): Promise<void> {
-  if (page.shown.id !== id) {
+  const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
+  if (tree === "") {
     page.problem = "Read the changes, then discard them.";
-  } else if (!await unchanged(host, page.shown)) {
-    page.problem = "The agent's files changed since you read them. Read the new diff, then discard.";
-    page.note = "";
-  } else if (settled(await discard(host, id), "Discarded. You can restore these changes.")) pick(id);
+  } else if (!await unchanged(host, page.shown) && page.shown.newer) {
+    movedSince(id);
+  } else {
+    const discarded = await discard(host, id, tree);
+    if (!discarded.ok && "code" in discarded.refusal && discarded.refusal.code === "agents_changes_moved") {
+      movedSince(id);
+    } else if (settled(discarded, "Discarded. You can restore these changes.")) pick(id);
+  }
 }
 
 /** Runs a write on one set and reads it again when it passed. */
@@ -125,20 +147,50 @@ async function wrote(result: Result<unknown>, id: string, note: string): Promise
   if (settled(result, note) && page.shown.id === id) pick(id);
 }
 
-async function acceptChanges(host: Host, id: string): Promise<void> {
+/** Says why the set was not accepted, in the dialog while it is open. */
+function unaccepted(sentence: string): void {
+  if (page.draft.open) page.draft.problem = sentence;
+  else page.problem = sentence;
+}
+
+async function acceptChanges(host: Host, id: string, message: string): Promise<void> {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
   if (tree === "") {
-    page.problem = "Read the changes, then accept them.";
+    unaccepted("Read the changes, then accept them.");
     return;
   }
-  const accepted = await accept(host, id, tree);
+  const accepted = await accept(host, id, tree, message);
   const code = !accepted.ok && "code" in accepted.refusal ? accepted.refusal.code : "";
   if (code === "agents_changes_moved") page.shown.newer = true;
-  page.blocked = code === "agents_your_files_in_the_way" ? id : "";
-  if (settled(accepted, "") && accepted.ok) {
+  const inTheWay = code === "agents_your_files_in_the_way";
+  page.blocked = inTheWay ? { id, message } : { id: "", message: "" };
+  if (inTheWay) page.draft.open = false;
+  if (accepted.ok) {
+    page.draft = none(page.draft.turn);
+    settled(accepted, "");
     pick(id);
     page.note = `Accepted as commit ${accepted.value.commit.replace(/[^0-9a-f]/gu, "").slice(0, 8)}.`;
+    return;
   }
+  page.note = "";
+  page.problem = "";
+  unaccepted(code === "agents_commit_message_invalid" ? INVALID : code === "agents_changes_moved" ? MOVED : words(accepted.refusal));
+}
+
+/** Runs a press of the Accept dialog: keeps what was typed, then closes it, shows the newer
+ * changes or accepts. */
+async function answered(host: Host, verb: string, id: string, typed: string): Promise<void> {
+  if (page.draft.id !== id) return;
+  page.draft.typed = typed;
+  page.draft.problem = "";
+  if (verb !== "send") {
+    page.draft.open = false;
+    if (verb === "review") pick(id);
+  } else if (page.shown.newer) {
+    page.draft.problem = MOVED;
+  } else if (!mayCommit(typed)) {
+    page.draft.problem = INVALID;
+  } else await acceptChanges(host, id, typed);
 }
 
 /** Runs one press: pick a set, turn its file pages or diff parts, show newer changes,
@@ -164,12 +216,23 @@ export async function act(
     page.paging = { after: Number(id), earlier: [...page.paging.earlier, page.paging.after], read: null };
   } else if (verb === "previous") {
     page.paging = { after: page.paging.earlier.at(-1) ?? 0, earlier: page.paging.earlier.slice(0, -1), read: null };
-  } else if (verb === "accept") await acceptChanges(host, id);
+  } else if (verb === "accept") {
+    if ((page.shown.id === id ? page.shown.read?.tree ?? "" : "") === "") {
+      page.problem = "Read the changes, then accept them.";
+    } else {
+      page.draft = opened(page.draft, id, page.agent?.task ?? "");
+      page.note = "";
+      page.problem = "";
+    }
+  } else if (verb === "send" || verb === "keep" || verb === "review") {
+    await answered(host, verb, id, action.inputs?.[fieldId(page.draft)] ?? page.draft.typed);
+  }
   else if (verb === "discard") await discardChanges(host, id);
   else if (verb === "restore") await wrote(await restore(host, id), id, "Restored. The changes are ready to review again.");
   else if (verb === "undo") await wrote(await undo(host, id), id, "Taken off your branch. The changes are kept.");
   else if (verb === "update") await wrote(await update(host, id), id, "Your branch is merged into the agent's copy.");
-  else if (verb === "commit") {
+  else if (verb === "commit" && page.blocked.id === id) {
+    const kept = page.blocked.message;
     const message = action.inputs?.[`commit.${page.turn}`] ?? "";
     if (message.trim() === "") {
       page.problem = "Write a commit message for your files.";
@@ -177,7 +240,7 @@ export async function act(
     }
     if (settled(await commitOwnerFiles(host, page.project, message), "")) {
       page.turn += 1;
-      await acceptChanges(host, id);
+      await acceptChanges(host, id, kept);
     }
   }
 }
