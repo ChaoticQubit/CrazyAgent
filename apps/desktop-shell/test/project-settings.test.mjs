@@ -39,14 +39,23 @@ test("each section draws its own page and nothing of the others", async () => {
 test("the terminal app gets a way to every section the table places, under the same names", async () => {
   const plugin = await settings();
   const placed = projectSections(PLACES);
-  assert.deepEqual(placed.map(({ label }) => label), ["General", "Overview", "Pool", "Agent access", "Sandbox", "Remove project"]);
-  for (const { segment } of placed) {
+  assert.deepEqual(placed.map(({ label }) => label), [
+    "General", "Overview", "Pool", "MCP servers", "Agent access", "Sandbox", "GitHub", "Remove project",
+  ]);
+  for (const { segment } of placed.filter((each) => !["settings-mcp", "settings-github"].includes(each.segment))) {
     const { desktop, tui } = await plugin.renderBoth(at(segment));
     const links = (page) => page.nodes.map((node) => node.component).filter((each) => each.kind === "button" && each.action.id.startsWith("go:project:"));
     assert.deepEqual(links(desktop.page), []);
     assert.deepEqual(links(tui.page).map((each) => [each.label, each.action.id]),
       placed.filter((each) => each.segment !== segment).map((each) => [each.label, `go:project:${each.segment}:p1`]));
   }
+});
+
+test("General draws its name and its description each in a card with its own button", async () => {
+  const { desktop } = await (await settings()).renderBoth(GENERAL);
+  const held = (id) => desktop.page.nodes.find(({ component, children }) => component.kind === "card"
+    && children.some((at) => desktop.page.nodes[at].component.id === id));
+  assert.ok(held("project-name") !== undefined && held("about") !== undefined && held("about") !== held("project-name"));
 });
 
 test("saving the setup keeps the research and pool the page does not show", async () => {

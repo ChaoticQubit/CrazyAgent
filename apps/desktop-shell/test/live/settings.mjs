@@ -11,8 +11,8 @@ import { close, dispose, home, passProfile, settled, start, until } from "./harn
  * `node apps/desktop-shell/test/live/settings.mjs <folder>`. */
 const shots = resolve(process.argv[2]);
 const SECTIONS = [
-  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"],
-  ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-remove", "Remove project"],
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
 ];
 const SIZES = [[760, 560], [900, 640], [1100, 760], [1600, 900]];
 
@@ -76,9 +76,9 @@ try {
     assert.deepEqual(await current(), [label, "Settings"]);
   }
   await app.page("history.back(); return null");
-  await until("the section before", async () => (await hash()).endsWith("/settings-sandbox"));
+  await until("the section before", async () => (await hash()).endsWith("/settings-github"));
   await settled(app);
-  assert.deepEqual(await current(), ["Sandbox", "Settings"]);
+  assert.deepEqual(await current(), ["GitHub", "Settings"]);
   await app.page(`location.hash = ${JSON.stringify(`${root}-team`)}; return null`);
   await until("an unknown section to open General", async () => (await hash()) === root);
 
