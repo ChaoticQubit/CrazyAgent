@@ -18,6 +18,7 @@ const NOTICE_ICONS = Object.freeze({ warn: "triangle-alert", info: "info", ok: "
 const GAP_CLASS_MAX = 6;
 const DEPTH_GUARD = 64;
 const BUTTON_ICON = 15;
+const NAME_WORDS = 64;
 const WORKING = /^(Running|Signing in\.\.\.|Starting|Thinking\.\.\.|Writing|Working|Installing|Reading|Downloading|Adding|Checking|Finishing|Deleting|Agent is updating|Agent is fixing conflicts with main)$/u;
 const NOT_READY_BODY = "This part of CrazyAgent's engine isn't in this build yet. Nothing here is saved or shown until it is.";
 
@@ -39,9 +40,61 @@ function noticeTone(tone) {
   return badge === "neutral" ? "info" : badge;
 }
 
-function nodeKey(component, at) {
-  const id = component.id ?? component.action?.id;
-  return id === undefined ? `${at}` : `${at}:${id}`;
+const ownId = (component) => component.id ?? component.action?.id
+  ?? (component.kind === "diff" ? component.path : undefined);
+
+/** What tells each node of a page from those beside it, by its place in the page: the first id
+ * and the first words in it. Input: the checked page. Output: ids and words. */
+function namesOf(page) {
+  const ids = new Array(page.nodes.length);
+  const words = new Array(page.nodes.length);
+  const visit = (at, depth) => {
+    invariant(depth < DEPTH_GUARD, "a checked page is shallow");
+    const node = page.nodes[at];
+    invariant(node !== undefined, "a child is in the page");
+    const component = node.component;
+    let id = ownId(component);
+    let said = component.text ?? component.title ?? component.label ?? component.author;
+    if (node.children !== undefined) {
+      for (const child of node.children) {
+        visit(child, depth + 1);
+        id ??= ids[child];
+        said ??= words[child];
+      }
+    }
+    ids[at] = id;
+    words[at] = said;
+  };
+  visit(page.root, 0);
+  return { ids, words };
+}
+
+/** A key no sibling has: the name, with a count after it when siblings before had it. Inputs:
+ * the keys given in this row of siblings, each with how often it was asked for, and the name.
+ * Output: the key. */
+function numbered(seen, name) {
+  let count = seen.get(name);
+  if (count === undefined) {
+    seen.set(name, 0);
+    return name;
+  }
+  let key;
+  do {
+    count += 1;
+    key = `${name} ${count}`;
+  } while (seen.has(key));
+  seen.set(name, count);
+  seen.set(key, 0);
+  return key;
+}
+
+/** A node's key among its siblings: its kind with its id, else with the first id or words in
+ * it, never its place. Inputs: the page's names, the component, its place in the page and the
+ * counts of its siblings. Output: the key. */
+function nodeKey(names, component, at, seen) {
+  const own = ownId(component);
+  if (own !== undefined) return numbered(seen, `${component.kind} #${own}`);
+  return numbered(seen, `${component.kind} ${names.ids[at] ?? (names.words[at] ?? "").slice(0, NAME_WORDS)}`);
 }
 
 function keyList(key, component) {
@@ -62,10 +115,13 @@ function keyList(key, component) {
 
 function table(key, component) {
   const head = component.columns.map((column, at) => h("th", `th${at}`, "", { text: column.label }));
-  const rows = component.rows.map((row, at) => {
+  const seen = new Map();
+  const rows = component.rows.map((row) => {
     const { cls, parts } = rowParts(row.action);
-    return h("tr", `r${at}`, cls, {
+    const name = row.action ? `act #${row.action.id}` : `row ${row.cells[0]}`;
+    return h("tr", numbered(seen, name), cls, {
       ...parts,
+      loose: row.action ? null : "row",
       kids: row.cells.map((cell, cellAt) => h("td", `c${cellAt}`, "", { text: cell })),
     });
   });
@@ -119,27 +175,30 @@ function iconRow(key, component, kids) {
   return { ...drawn, cls: `${drawn.cls} ui-has-icon`, kids: [spanned, ...drawn.kids] };
 }
 
-/** A name for a fold or menu that survives its moving in the page: its kind, its title and
- * how many of that title came before. A leading space keeps it apart from every input id. */
-function openName(kind, title, seen) {
-  const base = ` ${kind} ${title}`;
-  const at = seen.get(base) ?? 0;
-  seen.set(base, at + 1);
-  return `${base} ${at}`;
+const opens = (component) => component.kind === "menu" || component.kind === "fold";
+
+/** What names the part of the page a node holds: the first id in it, else its first words. A
+ * fold or menu has no name of its own, since its title may repeat. Inputs: the page's names, the
+ * component and its place. Output: the name or undefined. */
+function nearOf(names, component, at) {
+  return names.ids[at] ?? (opens(component) ? undefined : names.words[at]);
 }
 
-function folded(component, kids, seen) {
+/** A fold or menu. Its open state goes by a name that survives its moving in the page: its
+ * kind, its title and what names the part of the page it is in. A leading space keeps that name
+ * apart from every input id. */
+function folded(key, component, kids, budget) {
   const menu = component.kind === "menu";
-  const title = menu ? component.label : component.title;
-  const id = openName(component.kind, title, seen);
-  const parts = { on: "popup", arg: { id }, input: { id, kind: component.kind, first: String(component.open === true) } };
+  const title = ` ${component.kind} ${menu ? component.label : component.title}`;
+  const id = numbered(budget.folds, `${title} ${budget.near ?? ""}`);
+  const parts = { on: "popup", arg: { id }, input: { id, kind: component.kind, title, first: String(component.open === true) } };
   const attrs = component.open === true ? { open: "" } : {};
   if (!menu) {
-    const summary = h("summary", "title", "", { text: title });
-    return h("details", id, "ui-fold", { ...parts, attrs, kids: [summary, ...kids] });
+    const summary = h("summary", "title", "", { text: component.title });
+    return h("details", key, "ui-fold", { ...parts, attrs, kids: [summary, ...kids] });
   }
   const summary = h("summary", "title", "btn icon-only", {
-    attrs: { "aria-label": title, title, "aria-haspopup": "menu", "aria-expanded": "false" },
+    attrs: { "aria-label": component.label, title: component.label, "aria-haspopup": "menu", "aria-expanded": "false" },
     kids: [icon("icon", "ellipsis")],
   });
   const items = kids.map((kid) => ({
@@ -147,7 +206,7 @@ function folded(component, kids, seen) {
     cls: kid.cls.replace(/^btn/u, "menu-item"),
     attrs: { ...kid.attrs, role: "menuitem" },
   }));
-  return h("details", id, "ui-menu", { ...parts, attrs, kids: [summary, h("div", "list", "menu-list", { kids: items })] });
+  return h("details", key, "ui-menu", { ...parts, attrs, kids: [summary, h("div", "list", "menu-list", { kids: items })] });
 }
 
 function split(key, component, kids) {
@@ -184,7 +243,7 @@ function drawComponent(component, key, kids, scope, budget) {
     case "split": return split(key, component, kids);
     case "list":
       return h("ul", key, "ui-list", {
-        kids: kids.map((kid) => h("li", `li:${kid.key}`, "", { kids: [kid] })),
+        kids: kids.map((kid) => h("li", `li:${kid.key}`, "", { loose: kid.loose, kids: [kid] })),
       });
     case "list_row": return iconRow(key, component, kids);
     case "card": return pressable(component.kind, key, component, kids);
@@ -196,7 +255,7 @@ function drawComponent(component, key, kids, scope, budget) {
     case "tabs": return tabs(key, component, kids);
     case "form": return form(key, component, kids);
     case "dialog": case "drawer": return overlay(key, component, kids);
-    case "menu": case "fold": return folded(component, kids, budget.folds);
+    case "menu": case "fold": return folded(key, component, kids, budget);
     case "heading": return printed(budget, h("h3", key, "ui-heading", { text: component.text }));
     case "text": return printed(budget, h("p", key, textClass(component.tone), { text: component.text }));
     case "status_chip": {
@@ -256,6 +315,7 @@ function drawComponent(component, key, kids, scope, budget) {
 }
 
 function ownCost(drawn, charged) {
+  if (drawn.kids.length === 0) return 1;
   let cost = 0;
   const pending = [drawn];
   while (pending.length > 0) {
@@ -272,25 +332,29 @@ function arityBroken(component, kids) {
   return component.kind === "tabs" && kids.length !== component.labels.length;
 }
 
-function build(page, at, depth, scope, budget) {
-  invariant(depth < DEPTH_GUARD, "a checked page is shallow");
+function build(page, at, scope, budget, seen) {
   const node = page.nodes[at];
-  invariant(node !== undefined, "a child is in the page");
   if (budget.exhausted) return null;
+  const near = budget.near;
+  budget.near = nearOf(budget.names, node.component, at) ?? near;
   const kids = [];
-  for (const child of node.children ?? []) {
-    const kid = build(page, child, depth + 1, scope, budget);
+  const children = node.children ?? [];
+  const among = children.length > 0 ? new Map() : null;
+  for (const child of children) {
+    const kid = build(page, child, scope, budget, among);
     if (kid === null) break;
     kids.push(kid);
   }
-  const key = nodeKey(node.component, at);
-  const whole = kids.length === (node.children ?? []).length;
+  const key = nodeKey(budget.names, node.component, at, seen);
+  const whole = kids.length === children.length;
   const drawn = whole || !arityBroken(node.component, kids)
     ? drawComponent(node.component, key, kids, scope, budget)
     : h("div", key, "ui-stack ui-column ui-gap-2", { kids });
+  budget.near = near;
+  if (ownId(node.component) === undefined) drawn.loose = node.component.kind;
   if (node.component.kind === "markdown" && budget.exhausted) return null;
-  invariant(new Set(drawn.kids.map((kid) => kid.key)).size === drawn.kids.length, "sibling keys differ");
-  const container = (node.children ?? []).length > 0;
+  invariant(drawn.kids.length < 2 || new Set(drawn.kids.map((kid) => kid.key)).size === drawn.kids.length, "sibling keys differ");
+  const container = children.length > 0;
   const cost = ownCost(drawn, budget.charged);
   if (cost > budget.nodes - (container ? 0 : CONTAINER_HOLD)) {
     budget.exhausted = true;
@@ -307,8 +371,8 @@ function build(page, at, depth, scope, budget) {
  * every DOM id. Output: the root view node. */
 export function view(page, scope = "ui") {
   invariant(page.root < page.nodes.length, "the root is in the page");
-  const budget = { ...newBudget(), charged: new WeakSet(), folds: new Map() };
-  const root = build(page, page.root, 0, scope, budget);
+  const budget = { ...newBudget(), charged: new WeakSet(), folds: new Map(), names: namesOf(page), near: undefined };
+  const root = build(page, page.root, scope, budget, new Map());
   if (!budget.exhausted) return root;
   const kids = root === null ? [] : [root];
   return h("div", "page", "ui-stack ui-column ui-gap-2", { kids: [...kids, pageNotice("budget")] });

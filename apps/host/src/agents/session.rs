@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use crazyagent_plugin_harnesses::spec::{catalog, harness as known_harness};
 use kernel_processes::exec::Size;
 use sdk::Refusal;
+use sdk::launch::Role;
 
 use super::records::{Record, State};
 use super::terminal::{Answer, SESSION_TASK};
@@ -174,6 +175,7 @@ impl AgentCaps {
             root,
             harness,
             task: SESSION_TASK.to_owned(),
+            role: Role::Agent,
         };
         let agent = self.started(held, asked, &picked, Some(size))?;
         held.records

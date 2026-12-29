@@ -289,6 +289,47 @@ pub fn hfs_ignored_deny() -> String {
     rule
 }
 
+/// The Seatbelt rule that refuses reading, looking up, writing, linking or cloning any path
+/// with a part named `name`, in any letter case and with any code point HFS+ ignores in names,
+/// wherever it lies. A folder of `kept` whose own path has such a part stays reachable with
+/// everything below it that names none again, as does each part leading to it. Inputs: a name
+/// of ASCII letters and dots with no fold of two letters into one, and canonical folders.
+/// Output: the rule, ending in a line break.
+pub fn unread_name_deny(name: &str, kept: &[PathBuf]) -> String {
+    let ignored: Vec<String> = crate::paths::HFS_IGNORED
+        .iter()
+        .map(char::to_string)
+        .collect();
+    let ignored = format!("({})*", ignored.join("|"));
+    let mut part = ignored.clone();
+    for letter in name.chars() {
+        part.push_str(&any_case(&letter.to_string()));
+        part.push_str(&ignored);
+    }
+    let named = |path: &Path| {
+        path.file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|last| crate::paths::same_name(last, name))
+    };
+    let mut exempt = String::new();
+    for folder in kept.iter().filter(|folder| folder.ancestors().any(named)) {
+        let path = folder.display().to_string();
+        exempt.push_str(&format!(
+            "\n    (require-not (require-all (subpath \"{path}\") (require-not (regex #\"^{}/(.*/)?{part}(/.*)?$\"))))",
+            regex_escape(&path)
+        ));
+        for leading in folder.ancestors().skip(1).filter(|leading| named(leading)) {
+            exempt.push_str(&format!(
+                "\n    (require-not (literal \"{}\"))",
+                leading.display()
+            ));
+        }
+    }
+    format!(
+        "(deny file-read* file-write* file-link file-clone\n  (require-all\n    (regex #\"^(.*/)?{part}(/.*)?$\"){exempt}))\n"
+    )
+}
+
 /// The Seatbelt profile the engine primes a uv tool cache under: the system's read-only roots and
 /// the uv binary to read and run, the fresh priming folder as the only place to write, `/dev/null`
 /// and the random devices, no network and no user folder. Inputs: the canonical priming folder and

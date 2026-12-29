@@ -1,18 +1,24 @@
-//! The one writer of the servers a launch gives an agent and of the words that name them.
+//! The one writer of what a launch gives an agent and of the words that name it.
+//! Codex is named them by `-c` words, which a project's `.codex/config.toml` cannot replace.
 
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
 
+use kernel_sandbox::policy::AgentNetwork;
 use sdk::Refusal;
-use sdk::launch::{Bundle, Runs, Server};
+use sdk::launch::{Bundle, Runs, Server, ToolOff};
 use serde_json::{Map, Value, json};
 
-use super::briefed::toml_text;
+use super::briefed::{WORD_BYTES_MAX, toml_text};
 use super::channel::tool::SERVER_NAME;
 
+mod codex_hooks;
+mod packs;
 #[cfg(test)]
 mod tests;
+
+pub(super) use packs::Packs;
 
 /// The most servers, skills, hooks and switched-off tools one launch is given.
 const SERVERS_MAX: usize = 50;
@@ -21,19 +27,31 @@ const HOOKS_MAX: usize = 100;
 const OFF_MAX: usize = 256;
 
 const NAME_BYTES_MAX: usize = 64;
+const TOOL_BYTES_MAX: usize = 128;
+const COMMAND_BYTES_MAX: usize = 4096;
+
+/// The most instruction sections of one launch and their bytes together: the lists of
+/// memories, skills, tools and memory tools a plugin keeps within 13, 8, 3 and a half KB.
+const SECTIONS_MAX: usize = 16;
+const SECTION_BYTES_MAX: usize = 32 * 1024;
+
+/// Claude Code's flag before the tools an agent may not use.
+const CLAUDE_DENIED: &str = "--disallowedTools";
 
 /// The file in a Claude Code agent's home its servers are named from.
 const CLAUDE_SERVERS: &str = "crazyagent-mcp.json";
 
-/// The Codex settings file in an agent's home.
-const CODEX_CONFIG: &str = "config.toml";
+/// The seconds a plugin's server has to start, and one call of it to answer, under Codex.
+const START_SECONDS: u64 = 60;
+const CALL_SECONDS: u64 = 600;
 
 /// The word each harness's launch names an empty server list with, after its flag.
 const CLAUDE_NONE: [&str; 2] = ["--mcp-config", "{\"mcpServers\":{}}"];
 const CODEX_NONE: [&str; 2] = ["-c", "mcp_servers={}"];
 
 /// Joins what each plugin gives. Input: their bundles. Output: one, or the refusal of a
-/// launch past a bound, or with a server name that is malformed, taken or the app's own.
+/// launch past a bound, with a name that is malformed, taken or the app's own, or with text
+/// that holds hidden characters.
 pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, Refusal> {
     let mut whole = Bundle::default();
     for part in parts {
@@ -43,25 +61,79 @@ pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, 
         whole.hooks.extend(part.hooks);
         whole.sections.extend(part.sections);
     }
-    let failed = |code: &str| Refusal::Failed {
-        code: code.to_owned(),
+    let failed = |code: &str| {
+        Err(Refusal::Failed {
+            code: code.to_owned(),
+        })
     };
+    let texts: usize = whole
+        .sections
+        .iter()
+        .map(|section| section.title.len() + section.text.len())
+        .sum();
     if whole.servers.len() > SERVERS_MAX
         || whole.skills.len() > SKILLS_MAX
         || whole.hooks.len() > HOOKS_MAX
         || whole.off.len() > OFF_MAX
+        || whole.sections.len() > SECTIONS_MAX
+        || texts > SECTION_BYTES_MAX
+        || whole
+            .hooks
+            .iter()
+            .any(|hook| hook.command.len() > COMMAND_BYTES_MAX)
     {
-        return Err(failed("agents_bundle_too_large"));
+        return failed("agents_bundle_too_large");
     }
     let mut names = HashSet::from([SERVER_NAME]);
+    let mut skills = HashSet::new();
     if !whole
         .servers
         .iter()
         .all(|server| named(&server.name) && names.insert(&server.name))
+        || !whole
+            .skills
+            .iter()
+            .all(|skill| named(&skill.name) && skills.insert(&skill.name))
+        || !whole.off.iter().all(|off| {
+            (1..=TOOL_BYTES_MAX).contains(&off.tool.len()) && !off.tool.contains(['\n', '\t'])
+        })
+        || !whole.hooks.iter().all(|hook| {
+            (1..=NAME_BYTES_MAX).contains(&hook.event.len())
+                && hook.event.bytes().all(|byte| byte.is_ascii_alphabetic())
+        })
     {
-        return Err(failed("agents_bundle_name_refused"));
+        return failed("agents_bundle_name_refused");
+    }
+    if shown(&whole).any(ui::hidden_text) {
+        return failed("agents_bundle_text_refused");
     }
     Ok(whole)
+}
+
+/// Every text of a bundle that is shown or handed on, names already checked aside.
+fn shown(bundle: &Bundle) -> impl Iterator<Item = &str> {
+    let servers = bundle.servers.iter().flat_map(|server| match &server.runs {
+        Runs::Command { program, args } => std::iter::once(program)
+            .chain(args)
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        Runs::Url(url) => vec![url.as_str()],
+    });
+    let off = bundle.off.iter().map(|off| off.tool.as_str());
+    let skills = bundle.skills.iter().map(|skill| skill.line.as_str());
+    let hooks = bundle
+        .hooks
+        .iter()
+        .flat_map(|hook| std::iter::once(hook.command.as_str()).chain(hook.matcher.as_deref()));
+    let sections = bundle
+        .sections
+        .iter()
+        .flat_map(|section| [section.title.as_str(), section.text.as_str()]);
+    servers
+        .chain(off)
+        .chain(skills)
+        .chain(hooks)
+        .chain(sections)
 }
 
 /// Whether a server name is safe as a JSON key, a TOML key and part of a tool name.
@@ -80,7 +152,7 @@ pub(super) struct Entry {
     pub(super) tools: Vec<String>,
     /// Its value under Claude Code's `mcpServers`.
     pub(super) claude: Value,
-    /// The lines of its Codex `mcp_servers` table.
+    /// The `key = value` lines of its Codex `mcp_servers` table.
     pub(super) codex: String,
 }
 
@@ -92,7 +164,7 @@ impl Entry {
                 (
                     json!({ "command": program, "args": args }),
                     format!(
-                        "command = {}\nargs = [{}]\n",
+                        "command = {}\nargs = [{}]\nenv_vars = []\n",
                         toml_text(program),
                         words.join(", ")
                     ),
@@ -107,7 +179,9 @@ impl Entry {
             name: server.name.clone(),
             tools: Vec::new(),
             claude,
-            codex,
+            codex: format!(
+                "{codex}startup_timeout_sec = {START_SECONDS}\ntool_timeout_sec = {CALL_SECONDS}\n"
+            ),
         }
     }
 }
@@ -115,60 +189,122 @@ impl Entry {
 /// Why the servers were not put in a launch.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Unapplied {
-    /// The launch words do not name one empty server list.
+    /// The launch words do not have the place a part is named at.
     Unnamed,
     Unwritten,
+    /// A word would be longer than one argument can be.
+    TooLong,
 }
 
 /// The servers of one launch.
 pub(super) struct Servers {
     given: Vec<Entry>,
-    /// The names of those whose keys the host cannot hand over.
-    left_out: Vec<String>,
+    /// The names of those not given, each with why.
+    left_out: Vec<(String, &'static str)>,
+    /// The tools switched off.
+    off: Vec<ToolOff>,
 }
 
 impl Servers {
     /// Gathers a launch's servers. Inputs: the ask channel's, when the run has one, and the
-    /// bundle's. Output: them, those that need a saved key left out.
+    /// bundle's. Output: them, those that need a saved key or whose program is gone left
+    /// out.
     pub(super) fn of(channel: Option<Entry>, servers: &[Server]) -> Self {
-        let (keyed, plain): (Vec<&Server>, Vec<&Server>) = servers
-            .iter()
-            .partition(|server| !server.secrets.is_empty());
+        let mut given: Vec<Entry> = channel.into_iter().collect();
+        let mut left_out = Vec::new();
+        for server in servers {
+            let gone = matches!(&server.runs, Runs::Command { program, .. }
+                if Path::new(program).is_absolute() && !Path::new(program).is_file());
+            if !server.secrets.is_empty() {
+                left_out.push((server.name.clone(), "its keys cannot be handed over yet"));
+            } else if gone {
+                left_out.push((server.name.clone(), "its program is gone"));
+            } else {
+                given.push(Entry::of(server));
+            }
+        }
         Self {
-            given: channel
-                .into_iter()
-                .chain(plain.into_iter().map(Entry::of))
-                .collect(),
-            left_out: keyed.iter().map(|server| server.name.clone()).collect(),
+            given,
+            left_out,
+            off: Vec::new(),
         }
     }
 
-    /// What the owner reads of them: server and tool names only. Output: the text, empty
-    /// for no server.
-    pub(super) fn listed(&self) -> String {
-        let given = self.given.iter().map(|entry| match entry.tools.is_empty() {
-            true => format!("- {}\n", entry.name),
-            false => format!("- {}: {}\n", entry.name, entry.tools.join(", ")),
+    /// Leaves out each server by URL the run's network does not reach, so approving one
+    /// opens nothing the project closed: none under None, and else only https on another
+    /// computer, at port 443 unless the choice is Open. Input: the project's choice, none
+    /// for Full access, which bounds no network. Output: the servers left.
+    pub(super) fn reached(mut self, choice: Option<AgentNetwork>) -> Self {
+        let Some(choice) = choice else {
+            return self;
+        };
+        let left_out = &mut self.left_out;
+        self.given.retain(|entry| {
+            let Some(url) = entry.claude.get("url").and_then(Value::as_str) else {
+                return true;
+            };
+            let carried = carries(url, choice);
+            if !carried {
+                left_out.push((
+                    entry.name.clone(),
+                    "the project's network choice does not reach its address",
+                ));
+            }
+            carried
+        });
+        self
+    }
+
+    /// Switches tools off. Input: the bundle's switches. Output: the servers with them.
+    pub(super) fn switched(mut self, off: &[ToolOff]) -> Self {
+        self.off = off.to_vec();
+        self
+    }
+
+    /// The tools switched off on one server.
+    fn off_of<'a>(&'a self, server: &'a str) -> impl Iterator<Item = &'a str> {
+        self.off
+            .iter()
+            .filter(move |off| off.server == server)
+            .map(|off| off.tool.as_str())
+    }
+
+    /// What the owner reads of the launch: server, tool, skill and hook names only. Input:
+    /// the skills and hooks. Output: the text, empty when nothing was given.
+    pub(super) fn listed(&self, packs: &Packs) -> String {
+        let given = self.given.iter().map(|entry| {
+            let tools = match entry.tools.is_empty() {
+                true => String::new(),
+                false => format!(": {}", entry.tools.join(", ")),
+            };
+            let off: Vec<&str> = self.off_of(&entry.name).collect();
+            let off = match off.is_empty() {
+                true => String::new(),
+                false => format!(" (off: {})", off.join(", ")),
+            };
+            format!("- {}{tools}{off}\n", entry.name)
         });
         let left = self
             .left_out
             .iter()
-            .map(|name| format!("- {name}: left out, its keys cannot be handed over yet\n"));
-        let lines: String = given.chain(left).collect();
+            .map(|(name, why)| format!("- {name}: left out, {why}\n"));
+        let packs = packs.lines.iter().map(|line| format!("{line}\n"));
+        let lines: String = given.chain(left).chain(packs).collect();
         match lines.is_empty() {
             true => lines,
             false => format!("\n## Given at launch\n\n{lines}"),
         }
     }
 
-    /// Names the servers to the harness in files only the owner's account reads: Claude
-    /// Code's word for its empty list becomes a file's path, and Codex's setting of an empty
-    /// list goes, its servers added to its settings file. Inputs: whether it is Codex, the
-    /// agent's home and the launch words. Output: nothing, with no server nothing is
-    /// changed, or why not.
+    /// Names the servers to the harness: Claude Code's word for its empty list becomes the
+    /// path of a file only the owner's account reads, and Codex's setting of an empty list
+    /// becomes one that holds them. Inputs: whether it is Codex, the agent's worktree and
+    /// home and the launch words. Output: nothing, with no server nothing is changed, or why
+    /// not.
     pub(super) fn apply(
         &self,
         codex: bool,
+        folder: &Path,
         home: &Path,
         words: &mut Vec<String>,
     ) -> Result<(), Unapplied> {
@@ -181,9 +317,12 @@ impl Servers {
             return Err(Unapplied::Unnamed);
         };
         if codex {
-            self.settings(&home.join(CODEX_CONFIG))
-                .map_err(|_| Unapplied::Unwritten)?;
-            words.drain(at..at + 2);
+            let folder = folder.to_str().ok_or(Unapplied::Unwritten)?;
+            let setting = self.codex_setting(folder);
+            if setting.len() > WORD_BYTES_MAX {
+                return Err(Unapplied::TooLong);
+            }
+            words[at + 1] = setting;
             return Ok(());
         }
         let file = home.join(CLAUDE_SERVERS);
@@ -195,21 +334,79 @@ impl Servers {
         private(&file, &json!({ "mcpServers": servers }).to_string())
             .map_err(|_| Unapplied::Unwritten)?;
         words[at + 1] = file.to_str().ok_or(Unapplied::Unwritten)?.to_owned();
+        let denied: Vec<String> = self
+            .given
+            .iter()
+            .flat_map(|entry| {
+                self.off_of(&entry.name)
+                    .map(|tool| format!("mcp__{}__{}", entry.name, claude_tool(tool)))
+            })
+            .collect();
+        if !denied.is_empty() {
+            let at = words
+                .iter()
+                .position(|word| word == CLAUDE_DENIED)
+                .ok_or(Unapplied::Unnamed)?;
+            words.splice(at + 1..at + 1, denied);
+        }
         Ok(())
     }
 
-    /// Adds each server's table after what the settings file already holds.
-    fn settings(&self, file: &Path) -> io::Result<()> {
-        let mut text = match std::fs::read_to_string(file) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error),
-        };
-        for entry in &self.given {
-            text.push_str(&format!("\n[mcp_servers.{}]\n{}", entry.name, entry.codex));
-        }
-        private(file, &text)
+    /// The `mcp_servers` setting that holds every server, each with the keys a project could
+    /// otherwise set for it: that it is on, where it runs and which of its tools it has.
+    fn codex_setting(&self, folder: &str) -> String {
+        let tables: Vec<String> = self
+            .given
+            .iter()
+            .map(|entry| {
+                let mut pairs: Vec<String> = entry.codex.lines().map(str::to_owned).collect();
+                pairs.push("enabled = true".to_owned());
+                if entry.claude.get("url").is_none() {
+                    pairs.push(format!("cwd = {}", toml_text(folder)));
+                }
+                let off: Vec<String> = self.off_of(&entry.name).map(toml_text).collect();
+                pairs.push(format!("disabled_tools = [{}]", off.join(", ")));
+                if !entry.tools.is_empty() {
+                    let tools: Vec<String> =
+                        entry.tools.iter().map(|tool| toml_text(tool)).collect();
+                    pairs.push(format!("enabled_tools = [{}]", tools.join(", ")));
+                }
+                format!("{} = {{ {} }}", entry.name, pairs.join(", "))
+            })
+            .collect();
+        format!("mcp_servers={{ {} }}", tables.join(", "))
     }
+}
+
+/// Whether a sandboxed run reaches a server's address under a network choice.
+fn carries(url: &str, choice: AgentNetwork) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+    let this_computer = match url.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => return false,
+    };
+    let port = match choice {
+        AgentNetwork::None => false,
+        AgentNetwork::Https => url.port_or_known_default() == Some(443),
+        AgentNetwork::Open => true,
+    };
+    port && !this_computer && url.scheme() == "https"
+}
+
+/// A tool's name as Claude Code writes it in a rule.
+fn claude_tool(tool: &str) -> String {
+    tool.chars()
+        .map(
+            |c| match c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                true => c,
+                false => '_',
+            },
+        )
+        .collect()
 }
 
 /// Writes a new file that only the owner's account reads, in place of any there.

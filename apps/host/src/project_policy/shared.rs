@@ -341,6 +341,9 @@ impl LaunchPaths {
         for folder in &plan.writes {
             sandbox = sandbox.allow_shared_write(folder).map_err(refused)?;
         }
+        if plan.held_read_only {
+            sandbox = sandbox.hold_shared_read_only();
+        }
         Ok(sandbox)
     }
 }
