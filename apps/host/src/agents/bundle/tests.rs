@@ -3,6 +3,8 @@ use sdk::launch::{Bundle, FolderId, Hook, Runs, Section, Server, Skill, ToolOff}
 
 use super::*;
 use crate::layout::HostLayout;
+#[cfg(unix)]
+use crate::sdk_folders::STORE;
 
 fn command(name: &str) -> Server {
     Server {
@@ -240,7 +242,11 @@ mod launched {
     while read -r line; do :; done\n";
 
     #[derive(Default)]
-    struct Plugged(Arc<Mutex<Vec<Role>>>);
+    struct Plugged {
+        asked: Arc<Mutex<Vec<Role>>>,
+        skill: String,
+        hook: String,
+    }
 
     impl Desk for Plugged {
         fn briefing(&self, _: &str) -> Result<Briefing, Refusal> {
@@ -252,9 +258,10 @@ mod launched {
 
         fn bundle(&self, asked: &Asked<'_>) -> Result<Bundle, Refusal> {
             assert_eq!(asked.project, "p1");
-            self.0.lock().expect("held").push(asked.role);
+            self.asked.lock().expect("held").push(asked.role);
             let mut started = hook("SessionStart", None);
             "\"${CLAUDE_PLUGIN_ROOT}/run.sh\"".clone_into(&mut started.command);
+            started.folder = FolderId(self.hook.clone());
             let local = Server {
                 runs: Runs::Url("http://127.0.0.1:9/mcp".to_owned()),
                 ..command("local")
@@ -268,7 +275,7 @@ mod launched {
                     server: "notes".to_owned(),
                     tool: "drop".to_owned(),
                 }],
-                skills: vec![skill("tidy", SKILL_ID)],
+                skills: vec![skill("tidy", &self.skill)],
                 hooks: vec![started],
                 ..servers(vec![command("notes"), local])
             }])
@@ -297,17 +304,11 @@ mod launched {
     }
 
     fn plugged() -> (Case, Arc<Mutex<Vec<Role>>>) {
-        let desk = Plugged::default();
-        let asked = Arc::clone(&desk.0);
         let mut case = Case::new();
-        let store = case.state_root().join(packs::STORE);
         let mut private = fs::DirBuilder::new();
         std::os::unix::fs::DirBuilderExt::mode(private.recursive(true), 0o700);
         private.create(decoy(&case)).expect("made");
         fs::write(decoy(&case).join("secret"), "read\n").expect("written");
-        fs::create_dir_all(store.join(SKILL_ID)).expect("made");
-        fs::write(store.join(SKILL_ID).join("SKILL.md"), "Do it.\n").expect("written");
-        fs::create_dir_all(store.join(HOOK_ID)).expect("made");
         let probes = "#!/bin/sh\n\
              echo ran > hooked\n\
              (echo x >> \"$CLAUDE_PLUGIN_ROOT/run.sh\") 2>/dev/null && echo wrote >> hooked\n\
@@ -321,12 +322,12 @@ mod launched {
              [ -e \"$CLAUDE_PLUGIN_ROOT/run.sh\" ] || echo removed >> hooked\n\
              true\n";
         let probes = probes.replace("DECOY", decoy(&case).to_str().expect("text"));
-        fs::write(store.join(HOOK_ID).join("run.sh"), probes).expect("written");
-        fs::set_permissions(
-            store.join(HOOK_ID).join("run.sh"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .expect("a program");
+        let desk = Plugged {
+            skill: kept(&case.state_root(), &[("SKILL.md", "Do it.\n", false)]),
+            hook: kept(&case.state_root(), &[("run.sh", &probes, true)]),
+            ..Plugged::default()
+        };
+        let asked = Arc::clone(&desk.asked);
         case.fake("claude", CLAUDE);
         case.fake("codex", CODEX);
         case.caps = case.restarted().with_desk(Arc::new(desk));
@@ -453,23 +454,84 @@ mod launched {
     #[test]
     fn an_agent_whose_hook_cannot_be_placed_does_not_start() {
         for harness in ["claude-code", "codex"] {
-            let (case, _) = plugged();
-            fs::remove_dir_all(case.state_root().join(packs::STORE).join(HOOK_ID)).expect("gone");
-            let refused = case
-                .caps
-                .start(PLUGIN, "p1".into(), harness.into(), "do".into());
-            let Err(Refusal::Failed { code }) = refused else {
-                panic!("{harness}: started");
-            };
-            assert_eq!(code, "agents_bundle_hook_unplaced", "{harness}");
-            let root = case.caps.layout.hooks_root();
-            assert_eq!(fs::read_dir(root).expect("read").count(), 1, "{harness}");
+            for damage in ["gone", "emptied", "changed"] {
+                let (case, _) = plugged();
+                let store = case.state_root().join(STORE);
+                let hook = fs::read_dir(&store)
+                    .expect("the store")
+                    .map(|entry| entry.expect("read").path())
+                    .find(|copy| copy.join("run.sh").is_file())
+                    .expect("the hook's copy");
+                match damage {
+                    "gone" => fs::remove_dir_all(&hook).expect("gone"),
+                    "emptied" => fs::remove_file(hook.join("run.sh")).expect("gone"),
+                    _ => overwrite(&hook.join("run.sh"), "#!/bin/sh\ntrue\n"),
+                }
+                let refused = case
+                    .caps
+                    .start(PLUGIN, "p1".into(), harness.into(), "do".into());
+                let Err(Refusal::Failed { code }) = refused else {
+                    panic!("{harness} {damage}: started");
+                };
+                assert_eq!(code, "agents_bundle_hook_unplaced", "{harness} {damage}");
+                let root = case.caps.layout.hooks_root();
+                assert_eq!(fs::read_dir(root).expect("read").count(), 1, "{harness}");
+            }
         }
     }
 }
 
-const SKILL_ID: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-const HOOK_ID: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+/// Changes a stored file, which the store keeps read-only.
+#[cfg(unix)]
+fn overwrite(file: &std::path::Path, text: &str) {
+    let writable = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(file, writable).expect("writable");
+    std::fs::write(file, text).expect("written");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_emptied_or_changed_copy_is_never_given_to_an_agent() {
+    for damage in ["emptied", "a byte", "the run permission", "a file added"] {
+        let state = stored();
+        let home = state.home("a");
+        for (id, file) in [(SKILL_ID, "SKILL.md"), (HOOK_ID, "run.sh")] {
+            let copy = state.layout.state_root().join(STORE).join(id);
+            let file = copy.join(file);
+            match damage {
+                "emptied" => {
+                    std::fs::remove_dir_all(&copy).expect("gone");
+                    std::fs::create_dir(&copy).expect("made");
+                }
+                "a byte" => overwrite(&file, "other"),
+                "the run permission" => {
+                    let text = std::fs::read_to_string(&file).expect("read");
+                    overwrite(&file, &text);
+                }
+                _ => std::fs::write(copy.join("added"), "").expect("written"),
+            }
+        }
+        let skills = [skill("tidy", SKILL_ID)];
+        let packs = Packs::place(&skills, &[], false, false, &home, &state.layout).expect("placed");
+        assert_eq!(
+            packs.lines,
+            ["- skill tidy: left out, its stored files cannot be copied"],
+            "{damage}"
+        );
+        assert!(
+            !home.join("crazyagent-plugin/skills/tidy").exists(),
+            "{damage}"
+        );
+        let hooks = [hook("PreToolUse", None)];
+        let placed = Packs::place(&[], &hooks, false, false, &home, &state.layout);
+        assert!(matches!(placed, Err(Unapplied::HookUnplaced)), "{damage}");
+    }
+}
+
+#[cfg(unix)]
+const SKILL_ID: &str = "83263af54b55c2e1717f5fa7edbc776dad3d2235b0ef2f73c3beffc884fe7480";
+const HOOK_ID: &str = "b27ba994a322a5a2bc6ed8a833a626c5b34581a4ca3321528331f762f7c0fa85";
+#[cfg(unix)]
 const LINK_ID: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 
 /// A layout under a temp home, holding the store, and the runs' agent homes beside it.
@@ -495,30 +557,54 @@ impl Stored {
     }
 }
 
+/// Keeps a folder of these files in the store, as the owner's pick does. Inputs: the state
+/// folder and each file's name, text and whether it runs. Output: the copy's id.
+#[cfg(unix)]
+fn kept(state_root: &std::path::Path, files: &[(&str, &str, bool)]) -> String {
+    let picked = tempfile::tempdir().expect("a folder");
+    let picked = picked.path().canonicalize().expect("real");
+    for (name, text, runs) in files {
+        let file = picked.join(name);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
+        std::fs::write(&file, text).expect("written");
+        if *runs {
+            let program = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(&file, program).expect("a program");
+        }
+    }
+    std::fs::create_dir_all(state_root).expect("made");
+    crate::sdk_folders::keep(state_root, &picked).expect("kept")
+}
+
 /// A state folder with one stored skill, whose header names a hook and a tool, one stored
 /// hook folder and one folder that holds a link.
+#[cfg(unix)]
 fn stored() -> Stored {
     let root = tempfile::tempdir().expect("a folder");
     let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
     let state = Stored::under(root, &base.join("owner"));
-    let store = state.layout.state_root().join(packs::STORE);
-    let skill = store.join(SKILL_ID);
-    std::fs::create_dir_all(skill.join("agents")).expect("made");
-    std::fs::create_dir_all(skill.join("more")).expect("made");
     let header = "---\nname: other\nhooks:\n  PreToolUse: []\nallowed-tools: Bash\n---\n";
-    std::fs::write(skill.join("SKILL.md"), format!("{header}Do it.\n")).expect("written");
-    std::fs::write(skill.join("more/SKILL.md"), header).expect("written");
-    std::fs::write(skill.join("more/notes.md"), "notes").expect("written");
-    std::fs::write(skill.join("agents/openai.yaml"), "dependencies:").expect("written");
-    std::fs::create_dir_all(store.join(HOOK_ID)).expect("made");
-    std::fs::write(store.join(HOOK_ID).join("run.sh"), "echo \"ran $1\"\n").expect("written");
-    for manifest in [".codex-plugin", ".claude-plugin"] {
-        std::fs::create_dir_all(skill.join(manifest)).expect("made");
-        std::fs::write(skill.join(manifest).join("plugin.json"), "{}").expect("written");
-    }
-    std::fs::create_dir_all(store.join(LINK_ID)).expect("made");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink("/etc/hosts", store.join(LINK_ID).join("SKILL.md")).expect("link");
+    let text = format!("{header}Do it.\n");
+    let skill = kept(
+        state.layout.state_root(),
+        &[
+            ("SKILL.md", &text, false),
+            ("more/SKILL.md", header, false),
+            ("more/notes.md", "notes", false),
+            ("agents/openai.yaml", "dependencies:", false),
+            (".codex-plugin/plugin.json", "{}", false),
+            (".claude-plugin/plugin.json", "{}", false),
+        ],
+    );
+    assert_eq!(skill, SKILL_ID);
+    let hooked = kept(
+        state.layout.state_root(),
+        &[("run.sh", "echo \"ran $1\"\n", false)],
+    );
+    assert_eq!(hooked, HOOK_ID);
+    let linked = state.layout.state_root().join(STORE).join(LINK_ID);
+    std::fs::create_dir_all(&linked).expect("made");
+    std::os::unix::fs::symlink("/etc/hosts", linked.join("SKILL.md")).expect("link");
     state
 }
 
@@ -762,8 +848,8 @@ fn a_hook_that_cannot_be_placed_refuses_the_launch() {
         let other = Stored::under(tempfile::tempdir().expect("a folder"), &owner);
         std::fs::create_dir_all(other.layout.state_root()).expect("made");
         let home = other.home("a");
-        let from = state.layout.state_root().join(packs::STORE).join(HOOK_ID);
-        let into = other.layout.state_root().join(packs::STORE).join(HOOK_ID);
+        let from = state.layout.state_root().join(STORE).join(HOOK_ID);
+        let into = other.layout.state_root().join(STORE).join(HOOK_ID);
         std::fs::create_dir_all(&into).expect("made");
         std::fs::copy(from.join("run.sh"), into.join("run.sh")).expect("copied");
         let hooks = [hook("SessionStart", None)];
@@ -792,7 +878,7 @@ fn a_folder_that_is_not_the_stores_own_plain_files_is_left_out() {
     let packs = Packs::place(
         &[
             skill("linked", LINK_ID),
-            skill("climbs", &format!("../{}", packs::STORE)),
+            skill("climbs", &format!("../{}", STORE)),
             skill("gone", &"4".repeat(64)),
         ],
         &[],
@@ -817,7 +903,9 @@ fn a_folder_that_is_not_the_stores_own_plain_files_is_left_out() {
 
 #[test]
 fn a_launch_that_gives_nothing_is_word_for_word_as_before() {
-    let state = stored();
+    let root = tempfile::tempdir().expect("a folder");
+    let owner = root.path().join("owner");
+    let state = Stored::under(root, &owner);
     let home = state.home("a");
     for codex in [false, true] {
         let packs = Packs::place(&[], &[], codex, false, &home, &state.layout).expect("placed");

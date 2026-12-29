@@ -3,7 +3,7 @@
 //! them. Nothing else becomes a hook, and a hook that cannot be placed refuses the launch.
 
 use std::fs;
-use std::io::{self, Read as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use sdk::launch::{FolderId, Hook, Skill};
@@ -12,9 +12,7 @@ use serde_json::{Map, Value, json};
 use super::{Unapplied, codex_hooks, private};
 use crate::agents::briefed::{WORD_BYTES_MAX, toml_text};
 use crate::layout::{HostLayout, NoHookFolder};
-
-/// The app's copies of picked folders, under the state folder, which no agent can open.
-pub(super) const STORE: &str = "plugin-folders";
+use crate::sdk_folders::{self, Tree};
 
 /// The plugin folder a Claude Code agent's skills and hooks are in, inside its home.
 const CLAUDE_PLUGIN: &str = "crazyagent-plugin";
@@ -67,7 +65,6 @@ const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
 /// The bounds of the copies one launch makes.
 const FILES_MAX: usize = 2000;
 const BYTES_MAX: u64 = 32 * 1024 * 1024;
-const DEPTH_MAX: usize = 8;
 
 const UNREADABLE: &str = "left out, its stored files cannot be copied";
 
@@ -200,8 +197,7 @@ impl Packs {
         let target = files.join(&hook.folder.0);
         let root = target.to_str().ok_or(Unapplied::HooksPath)?;
         if !target.is_dir() {
-            copy(&from, &target, DEPTH_MAX, budget, &|_| false)
-                .map_err(|_| Unapplied::HookUnplaced)?;
+            copy(&from, &target, budget, &|_| false).map_err(|_| Unapplied::HookUnplaced)?;
         }
         let command = format!(
             "export CLAUDE_PLUGIN_ROOT={root}; {}",
@@ -288,40 +284,37 @@ impl Packs {
     }
 }
 
-/// The stored folder an id names. An id is the host's own: 64 lowercase hex digits, never a
-/// path.
-fn stored(state_root: &Path, folder: &FolderId) -> io::Result<PathBuf> {
-    let id = &folder.0;
-    let shaped = id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    let path = state_root.join(STORE).join(id);
-    match shaped && fs::symlink_metadata(&path)?.is_dir() {
-        true => Ok(path),
-        false => Err(io::ErrorKind::InvalidInput.into()),
-    }
+/// The stored folder an id names, read whole and only while it still has the id's content.
+fn stored(state_root: &Path, folder: &FolderId) -> io::Result<Tree> {
+    sdk_folders::stored(state_root, &folder.0).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-/// Copies a skill's folder and writes its `SKILL.md` anew: the header from the bundle, the
-/// stored file's text after its own header. Any other `SKILL.md`, a plugin manifest, which
-/// renames the skill, and Codex's `agents/openai.yaml`, which can ask for a server of its
-/// own, are not copied.
-fn copy_skill(skill: &Skill, from: &Path, to: &Path, budget: &mut Budget) -> io::Result<()> {
-    copy(from, to, DEPTH_MAX, budget, &|file| {
-        file.file_name().is_some_and(|name| {
+/// Writes a skill's folder and its `SKILL.md` anew: the header from the bundle, the stored
+/// file's text after its own header. Any other `SKILL.md`, a plugin manifest, which renames
+/// the skill, and Codex's `agents/openai.yaml`, which can ask for a server of its own, are
+/// not copied.
+fn copy_skill(skill: &Skill, from: &Tree, to: &Path, budget: &mut Budget) -> io::Result<()> {
+    copy(from, to, budget, &|path| {
+        path.split('/').any(|name| {
             name.eq_ignore_ascii_case("SKILL.md")
                 || MANIFEST_FOLDERS
                     .iter()
                     .any(|folder| name.eq_ignore_ascii_case(folder))
-        }) || file
-            .strip_prefix(from)
-            .is_ok_and(|rest| rest.as_os_str().eq_ignore_ascii_case("agents/openai.yaml"))
+        }) || path.eq_ignore_ascii_case("agents/openai.yaml")
     })?;
-    let text = String::from_utf8(read(&from.join("SKILL.md"), budget)?)
-        .map_err(|_| io::ErrorKind::InvalidData)?;
+    let file = from
+        .entries()
+        .iter()
+        .find(|entry| entry.path.eq_ignore_ascii_case("SKILL.md"))
+        .and_then(|entry| entry.file.as_ref())
+        .ok_or(io::ErrorKind::NotFound)?;
+    spend(budget, file.data.len())?;
+    let text = std::str::from_utf8(&file.data).map_err(|_| io::ErrorKind::InvalidData)?;
     let text = format!(
         "---\nname: {}\ndescription: {}\n---\n{}",
         toml_text(&skill.name),
         toml_text(&skill.line),
-        body(&text)
+        body(text)
     );
     private(&to.join("SKILL.md"), &text)
 }
@@ -343,57 +336,46 @@ fn body(text: &str) -> &str {
     text
 }
 
-/// Reads one plain file within what is left of the bytes.
-fn read(file: &Path, budget: &mut Budget) -> io::Result<Vec<u8>> {
-    if !fs::symlink_metadata(file)?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(file)?
-        .take(budget.bytes + 1)
-        .read_to_end(&mut bytes)?;
+/// Takes bytes from what is left of the bounds.
+fn spend(budget: &mut Budget, bytes: usize) -> io::Result<()> {
     budget.bytes = budget
         .bytes
-        .checked_sub(bytes.len() as u64)
+        .checked_sub(bytes as u64)
         .ok_or(io::ErrorKind::FileTooLarge)?;
-    Ok(bytes)
+    Ok(())
 }
 
-/// Copies a folder of plain files and folders, owner-only, a program staying one. A link or
-/// anything else in it refuses the copy.
+/// Writes a stored folder, owner-only, a program staying one, leaving out the paths the
+/// caller names.
 fn copy(
-    from: &Path,
+    from: &Tree,
     to: &Path,
-    depth: usize,
     budget: &mut Budget,
-    skipped: &dyn Fn(&Path) -> bool,
+    skipped: &dyn Fn(&str) -> bool,
 ) -> io::Result<()> {
     fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let (source, target) = (entry.path(), to.join(entry.file_name()));
+    for entry in from.entries() {
         budget.files = budget
             .files
             .checked_sub(1)
             .ok_or(io::ErrorKind::FileTooLarge)?;
-        if skipped(&source) {
+        if skipped(&entry.path) {
             continue;
         }
-        if entry.file_type()?.is_dir() {
-            let deeper = depth.checked_sub(1).ok_or(io::ErrorKind::FileTooLarge)?;
-            copy(&source, &target, deeper, budget, skipped)?;
+        let target = to.join(&entry.path);
+        let Some(file) = &entry.file else {
+            fs::create_dir_all(&target)?;
             continue;
-        }
-        let bytes = read(&source, budget)?;
+        };
+        spend(budget, file.data.len())?;
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let program = entry.metadata()?.permissions().mode() & 0o100 != 0;
-            options.mode(if program { 0o700 } else { 0o600 });
-        }
-        io::Write::write_all(&mut options.open(&target)?, &bytes)?;
+        std::os::unix::fs::OpenOptionsExt::mode(
+            &mut options,
+            if file.runs { 0o700 } else { 0o600 },
+        );
+        io::Write::write_all(&mut options.open(&target)?, &file.data)?;
     }
     Ok(())
 }
