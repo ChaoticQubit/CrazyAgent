@@ -113,7 +113,7 @@ pub(crate) async fn running_work(endpoint: &Path) -> Option<u64> {
 }
 
 /// Stops the client's host, its running work with it, and starts this client's own once the
-/// old one no longer answers.
+/// old one no longer answers, again until the started host serves.
 ///
 /// Inputs: the sidecar, the endpoint it serves, the client's owner slot and how to start
 /// this client's host. Output: the sidecar and link now in use; a failed link when the old
@@ -126,7 +126,7 @@ pub fn restart(
     sidecar: Option<Sidecar>,
     endpoint: &Path,
     slot: u8,
-    start: impl FnOnce() -> (Option<Sidecar>, Link),
+    start: impl Fn() -> (Option<Sidecar>, Link),
 ) -> (Option<Sidecar>, Link) {
     block_on(stop(endpoint, slot, true));
     drop(sidecar);
@@ -137,7 +137,22 @@ pub fn restart(
         }
         std::thread::sleep(REPLACE_STEP);
     }
-    start()
+    loop {
+        let (sidecar, link) = start();
+        if let Link::Serving(started) = &link
+            && block_on(look(started)) == Found::Same
+        {
+            return (sidecar, link);
+        }
+        if Instant::now() >= deadline {
+            let link = match link {
+                Link::Serving(_) => Link::Failed(STUCK.to_owned()),
+                failed => failed,
+            };
+            return (None, link);
+        }
+        std::thread::sleep(REPLACE_STEP);
+    }
 }
 
 /// The link a client starts with, once the host behind it is one it may use.
