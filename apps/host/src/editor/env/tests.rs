@@ -11,7 +11,7 @@ fn names(env: &[(OsString, OsString)]) -> Vec<&str> {
 
 #[test]
 fn no_key_or_socket_of_the_host_reaches_the_server() {
-    let source = pairs(&[
+    let mut source = pairs(&[
         "PATH",
         "LC_CTYPE",
         "LC_evil",
@@ -20,10 +20,11 @@ fn no_key_or_socket_of_the_host_reaches_the_server() {
         "CRAZYAGENT_HOME",
         "GIT_CONFIG_GLOBAL",
     ]);
+    source.push(("HOME".into(), "x".repeat(VALUE_BYTES_MAX + 1).into()));
     let env = server(source, Path::new("/s/locked"), AgentAccess::Full, None);
     assert_eq!(
         names(&env),
-        ["PATH", "LC_CTYPE", LOCKED_VARIABLE, ACCESS_VARIABLE]
+        ["LC_CTYPE", "PATH", LOCKED_VARIABLE, ACCESS_VARIABLE]
     );
 }
 

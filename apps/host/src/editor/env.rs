@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -11,7 +12,6 @@ mod tests;
 const ALLOWED: [&str; 8] = [
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR",
 ];
-const LOCALES_MAX: usize = 16;
 const VALUE_BYTES_MAX: usize = 16 * 1024;
 
 /// Names the locked-keys file for the built-in extension.
@@ -87,6 +87,12 @@ pub fn git_config(identity: Option<(&str, &str)>) -> String {
     text
 }
 
+/// Whether the server may inherit a variable by its name alone.
+fn inherited(name: &str) -> bool {
+    let locale = |rest: &str| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_uppercase());
+    ALLOWED.contains(&name) || name.strip_prefix("LC_").is_some_and(locale)
+}
+
 /// The editor server's whole environment: the allowed variables of the host's own, the
 /// locked-keys file and level, and for a confined server its git settings. It names no host
 /// socket and no owner key. Inputs: the host's variables, the locked-keys file, the level and
@@ -97,45 +103,42 @@ pub fn server(
     access: AgentAccess,
     git: Option<Git<'_>>,
 ) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = Vec::new();
-    let mut locales = 0;
-    for (name, value) in source {
-        let Some(text) = name.to_str() else {
-            continue;
-        };
-        let locale = text.strip_prefix("LC_").is_some_and(|rest| {
-            !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_uppercase())
-        });
-        if !(ALLOWED.contains(&text) || locale && locales < LOCALES_MAX)
-            || value.len() > VALUE_BYTES_MAX
-            || env.iter().any(|(known, _)| *known == name)
-        {
-            continue;
-        }
-        locales += usize::from(locale);
-        env.push((name, value));
-    }
+    let kept: BTreeMap<OsString, OsString> = source
+        .into_iter()
+        .filter(|(_, value)| value.len() <= VALUE_BYTES_MAX)
+        .filter(|(name, _)| name.to_str().is_some_and(inherited))
+        .collect();
     let level = match access {
         AgentAccess::Sandboxed => "sandboxed",
         AgentAccess::OwnBranch => "own_branch",
         AgentAccess::Full => "full",
     };
-    let mut set = |name: &str, value: &OsStr| env.push((name.into(), value.to_owned()));
-    set(LOCKED_VARIABLE, locked.as_os_str());
-    set(ACCESS_VARIABLE, OsStr::new(level));
-    if let Some(git) = git {
-        set("GIT_CEILING_DIRECTORIES", git.ceiling);
-        set("GIT_CONFIG_GLOBAL", git.config.as_os_str());
-        set("GIT_CONFIG_NOSYSTEM", OsStr::new("1"));
-        let keys: Vec<_> = GIT_KEYS
-            .into_iter()
-            .chain((!git.hooks).then_some(HOOKS))
-            .collect();
-        set("GIT_CONFIG_COUNT", OsStr::new(&keys.len().to_string()));
-        for (index, (key, value)) in keys.into_iter().enumerate() {
-            set(&format!("GIT_CONFIG_KEY_{index}"), OsStr::new(key));
-            set(&format!("GIT_CONFIG_VALUE_{index}"), OsStr::new(value));
-        }
-    }
-    env
+    let ours = [
+        (LOCKED_VARIABLE.into(), locked.into()),
+        (ACCESS_VARIABLE.into(), level.into()),
+    ];
+    kept.into_iter()
+        .chain(ours)
+        .chain(git.into_iter().flat_map(confined))
+        .collect()
+}
+
+/// The variables that hand git its settings: where it stops looking, the config the host
+/// wrote in place of the owner's and the system's, and each fixed key by its number.
+fn confined(git: Git<'_>) -> Vec<(OsString, OsString)> {
+    let unhooked = (!git.hooks).then_some(HOOKS);
+    let keys: Vec<(&str, &str)> = GIT_KEYS.into_iter().chain(unhooked).collect();
+    let numbered = keys.iter().enumerate().flat_map(|(at, (key, value))| {
+        [
+            (format!("GIT_CONFIG_KEY_{at}").into(), key.into()),
+            (format!("GIT_CONFIG_VALUE_{at}").into(), value.into()),
+        ]
+    });
+    let fixed = [
+        ("GIT_CEILING_DIRECTORIES".into(), git.ceiling.into()),
+        ("GIT_CONFIG_GLOBAL".into(), git.config.into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_CONFIG_COUNT".into(), keys.len().to_string().into()),
+    ];
+    fixed.into_iter().chain(numbered).collect()
 }
