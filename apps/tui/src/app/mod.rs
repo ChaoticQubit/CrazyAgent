@@ -4,6 +4,7 @@
 
 pub mod confirm;
 pub mod go_to;
+mod go_to_live;
 mod keep;
 mod keyboard;
 pub mod owner_entry;
@@ -135,6 +136,7 @@ pub struct App {
     pub(crate) overlay: bool,
     pub(crate) go_to: Option<go_to::GoTo>,
     wants_new_project: bool,
+    chosen: Option<go_to_live::Chosen>,
     pub(crate) focus: Option<Item>,
     pub(crate) link: Link,
     pub(crate) scroll: usize,
@@ -190,6 +192,7 @@ impl App {
             overlay: false,
             go_to: None,
             wants_new_project: false,
+            chosen: None,
             focus: None,
             link: Link::default(),
             scroll: 0,
@@ -243,13 +246,15 @@ impl App {
             (Some(kind), Route::Project { id, .. }) if kind == "id" => Some(id.clone()),
             _ => None,
         };
-        let slots: &[&str] = if self.overlay {
-            &["nav", "head", "main", "overlay"]
-        } else {
-            &["nav", "head", "main"]
+        let slots = ["nav", "head", "main", "overlay", "goto"];
+        let placed = |slot: &&str| match *slot {
+            "overlay" => self.overlay,
+            "goto" => self.go_to.is_some(),
+            _ => true,
         };
         let rows = slots
             .iter()
+            .filter(|slot| placed(slot))
             .flat_map(|slot| self.places.rows.iter().filter(move |row| row.slot == *slot));
         let every_tab = matches!(self.route, Route::Project { .. });
         rows.filter(|row| row.slot != "overlay" || row.plugin == KEYS_HELP)
@@ -410,6 +415,8 @@ impl App {
         self.pump_leaving(now);
         self.obey(asked, now);
         self.start_new_project(now);
+        self.ask_go_to(now);
+        self.hand_over(now);
     }
 
     /// Runs the acts of pages the owner has left, then releases them.

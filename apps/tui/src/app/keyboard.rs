@@ -5,7 +5,6 @@ use std::time::Instant;
 use ::ui::Component;
 use host_client::session::Phase;
 
-use super::go_to::GoTo;
 use super::route::{DEFAULT_AREA, Route};
 use super::terminal_area::{TERMINAL_AREA, TERMINAL_TITLE};
 use super::view::{Activation, Stop};
@@ -326,7 +325,7 @@ impl App {
 
     fn press_key(&mut self, key: &Key, now: Instant) {
         if crate::keys::global(key, false) == Some(Global::GoTo) {
-            self.go_to = Some(GoTo::default());
+            self.open_go_to(now);
             return;
         }
         match key {
