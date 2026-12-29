@@ -203,6 +203,8 @@ try {
   assert.equal(read("pasted"), null);
   assert.doesNotMatch(read("probed"), /private clipboard/u, "a page reads no clipboard by itself");
   editor.probe(false);
+  assert.equal(await app.send("editortype", "@"), true);
+  await until("the link of a press in the browser", () => kept(home, "links") === "https://pressed.example.invalid/\n");
 
   const [before, ownLoads] = [(await shownEditor()).pid, read("loads")];
   assert.ok(before > 1, "the editor's web process is known");

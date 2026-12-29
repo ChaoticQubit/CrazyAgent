@@ -76,12 +76,9 @@ pub(super) fn paste(text: &str) -> Option<Vec<u8>> {
 /// A text as one line with nothing in it that presses a key, for a program that would read a
 /// line break as Enter. Input: the text. Output: the bytes, or none when nothing is left.
 pub(super) fn one_line(text: &str) -> Option<Vec<u8>> {
-    let words: Vec<&str> = text
-        .split(char::is_control)
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect();
-    (!words.is_empty()).then(|| words.join(" ").into_bytes())
+    let flat = text.replace("\r\n", " ").replace(char::is_control, " ");
+    let line = flat.trim();
+    (!line.is_empty()).then(|| line.as_bytes().to_vec())
 }
 
 /// A terminal's output drawn on a screen to be read. Input: the output.

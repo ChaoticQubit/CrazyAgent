@@ -6,7 +6,9 @@ const LATER: &str = "Not now";
 const INSTALL: &str = "Install and restart";
 const VERSION_CHARS_MAX: usize = 64;
 const TITLE: &str = "CrazyAgent";
+#[cfg(target_os = "macos")]
 const WORK_ON: &str = "Keep working";
+#[cfg(target_os = "macos")]
 const LOSE: &str = "Close anyway";
 
 /// The environment name a debug build's test sets to a file that holds the pressed button's
@@ -14,20 +16,20 @@ const LOSE: &str = "Close anyway";
 #[cfg(debug_assertions)]
 const SCRIPTED: &str = "CRAZYAGENT_TEST_DIALOG_ANSWER";
 
+/// Adds a line to a file a test reads. Inputs: the file and the line.
+#[cfg(debug_assertions)]
+pub fn note(file: &std::ffi::OsStr, line: &str) {
+    let earlier = std::fs::read_to_string(file).unwrap_or_default();
+    let _ = std::fs::write(file, format!("{earlier}{line}\n"));
+}
+
 /// A test's answer in the dialog's place. Output: none when no test gives one.
 #[cfg(debug_assertions)]
 fn scripted(text: &str, yes: &str) -> Option<bool> {
-    use std::io::Write;
     let file = std::env::var_os(SCRIPTED)?;
     let mut asked = file.clone();
     asked.push(".asked");
-    let written = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(asked);
-    if let Ok(mut asked) = written {
-        let _ = writeln!(asked, "{text}");
-    }
+    note(&asked, text);
     Some(std::fs::read_to_string(file).is_ok_and(|answer| answer.trim() == yes))
 }
 
@@ -114,6 +116,7 @@ pub fn install(version: &str) -> bool {
 /// Asks the owner whether an editor may close with files that are not saved. Input: whether
 /// it is every editor, because the app or its engine ends, or one project's. Output: true only
 /// for an explicit yes.
+#[cfg(target_os = "macos")]
 pub fn lose_unsaved(every: bool) -> bool {
     let text = if every {
         "An open editor has files that are not saved, or could not say whether it has. Close \

@@ -184,21 +184,11 @@ fn link(next: &Url, last: &Mutex<Option<Instant>>, now: Instant) -> Option<Strin
 fn browse(link: String) {
     #[cfg(debug_assertions)]
     if let Some(file) = std::env::var_os("CRAZYAGENT_TEST_LINKS") {
-        use std::io::Write;
-        let opened = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(file);
-        if let Ok(mut opened) = opened {
-            let _ = writeln!(opened, "{link}");
-        }
-        return;
+        return crate::updates::dialog::note(&file, &link);
     }
-    std::thread::spawn(move || {
-        let _ = std::process::Command::new("/usr/bin/open")
-            .arg(link)
-            .status();
-    });
+    let mut open = std::process::Command::new("/usr/bin/open");
+    open.arg(link);
+    std::thread::spawn(move || open.status());
 }
 
 /// Where the view goes in the window, counted from the top of the window's content, title bar

@@ -33,6 +33,9 @@ const tell = () => {
 };
 field.addEventListener("input", tell);
 window.addEventListener("focus", () => field.focus());
+field.addEventListener("keydown", (event) => {
+  if (event.key === "@") window.open("https://pressed.example.invalid/");
+});
 field.focus();
 tell();
 const note = (what) => fetch("/probe?tkn=" + token + "&v=" + encodeURIComponent(what)).catch(() => {});
