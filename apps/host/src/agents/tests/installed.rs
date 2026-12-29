@@ -171,6 +171,7 @@ fn each_installed(check: impl Fn(&Installed, &Stored, &str)) {
 }
 
 #[test]
+#[ignore = "starts the installed agents, which reach their providers"]
 fn the_installed_harnesses_start_as_agents_at_every_access_level() {
     each_installed(|harness, case, what| {
         let agent = case
@@ -193,6 +194,7 @@ fn the_installed_harnesses_start_as_agents_at_every_access_level() {
 }
 
 #[test]
+#[ignore = "starts the installed agents, which reach their providers"]
 fn the_installed_harnesses_open_their_own_screen_at_every_access_level() {
     each_installed(|harness, case, what| {
         let opened = case.agents.terminal(Action::Session {
