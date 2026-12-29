@@ -30,7 +30,16 @@ pub fn cut(text: &str, limit: usize, ellipsis: &str) -> String {
         cells += char_width(character);
         cells > room
     });
-    [&text[..end.unwrap_or(text.len())], ellipsis].concat()
+    let mut kept = end.unwrap_or(text.len());
+    let mut shown = [&text[..kept], ellipsis].concat();
+    while kept > 0 && width(&shown) > limit {
+        kept = text[..kept]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(at, _)| at);
+        shown = [&text[..kept], ellipsis].concat();
+    }
+    shown
 }
 
 /// Breaks text into lines of a width, at spaces where it can.

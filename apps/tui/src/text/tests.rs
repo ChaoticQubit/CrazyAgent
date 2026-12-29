@@ -136,3 +136,12 @@ fn a_styled_line_takes_its_role_from_the_theme() {
     assert_eq!(contents(&line), ["late"]);
     assert_eq!(line.spans[0].style, theme.warning);
 }
+
+#[test]
+fn a_cut_fits_even_where_joined_characters_draw_wider_than_each_alone() {
+    let text = "\u{2602}\u{fe0f}".repeat(6);
+    for limit in 0..=12 {
+        let shown = cut(&text, limit, "…");
+        assert!(width(&shown) <= limit, "{limit}: {shown:?}");
+    }
+}

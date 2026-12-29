@@ -230,3 +230,20 @@ fn a_modal_declared_four_wide_draws_nothing_in_a_wide_area() {
     };
     assert_draws_nothing(&narrow, 20, 10);
 }
+
+#[test]
+fn a_title_the_terminal_joins_wider_than_its_letters_still_fits_the_box() {
+    for title in ["\u{2602}\u{fe0f}\u{2602}\u{fe0f}\u{2602}\u{fe0f}", "a\u{2602}\u{fe0f}b"] {
+        for width in 8..=12 {
+            let area = Rect::new(0, 0, width, 6);
+            let mut buffer = Buffer::empty(area);
+            let modal = Modal {
+                width,
+                title: title.repeat(3),
+                body: vec![Line::raw("body")],
+                top: None,
+            };
+            modal.draw(&mut buffer, area, &plain(), &UNICODE);
+        }
+    }
+}
