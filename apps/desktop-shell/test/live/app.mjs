@@ -23,10 +23,8 @@ try {
   await app.shows("How every pool picks an account");
   assert.ok(!(await app.text()).includes(SAVED), "a fresh home has another order");
   await app.tap("Balanced");
-  await until("the save, pressed again while the page drops presses after a redraw", async () => {
-    await app.tap("Save for every pool");
-    return (await app.text()).includes("Every pool now defaults to it.");
-  });
+  await app.tap("Save for every pool");
+  await app.shows("Every pool now defaults to it.");
   await app.snapshot("saved");
   const served = app.host;
   await close(app);

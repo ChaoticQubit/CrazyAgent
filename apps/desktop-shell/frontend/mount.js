@@ -1,4 +1,5 @@
 import { SVG_NS, SVG_TAGS } from "./icons.js";
+import { pair, same, still } from "./match.js";
 import { collect, resolve, settle } from "./view-inputs.js";
 
 const HANDLERS = Object.freeze({
@@ -44,25 +45,6 @@ function checkNode(node) {
   invariant(new Set(node.kids.map((kid) => kid.key)).size === node.kids.length, "sibling keys differ");
 }
 
-function sameMap(left, right) {
-  const names = Object.keys(left);
-  return names.length === Object.keys(right).length
-    && names.every((name) => Object.hasOwn(right, name) && left[name] === right[name]);
-}
-
-function same(left, right) {
-  return left === right || (
-    left.tag === right.tag && left.key === right.key && left.cls === right.cls
-    && (left.ns ?? null) === (right.ns ?? null)
-    && left.text === right.text && left.on === right.on
-    && (left.value ?? null) === (right.value ?? null)
-    && JSON.stringify(left.arg ?? null) === JSON.stringify(right.arg ?? null)
-    && sameMap(left.attrs, right.attrs) && sameMap(left.style, right.style)
-    && left.kids.length === right.kids.length
-    && left.kids.every((kid, at) => same(kid, right.kids[at]))
-  );
-}
-
 /** The words a control shows. A form is known by its submit button. Input: its view node. */
 function words(node) {
   if (node.text !== null) return node.text;
@@ -84,6 +66,40 @@ const menusOf = new WeakMap();
 function within(element, target) {
   for (let at = target; at !== null && at !== undefined; at = at.parentNode) if (at === element) return true;
   return false;
+}
+
+/** Keeps what the owner is reading while a page is redrawn: how far each part of it is scrolled
+ * and the text they selected, which an element loses when it is moved. Inputs: the document and
+ * the page's container. Output: a function that notes both and answers one that brings back
+ * what was lost. */
+function reading(document, container) {
+  const scrolled = new Set();
+  container.addEventListener("scroll", (event) => scrolled.add(event.target), true);
+
+  const fits = (node, offset) => node.isConnected && offset <= (node.length ?? node.childNodes.length);
+
+  return () => {
+    const places = [];
+    for (const element of scrolled) {
+      const { scrollTop, scrollLeft } = element;
+      if (element.isConnected && (scrollTop !== 0 || scrollLeft !== 0)) places.push({ element, scrollTop, scrollLeft });
+      else scrolled.delete(element);
+    }
+    const chosen = document.getSelection?.() ?? null;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = chosen ?? {};
+    const text = chosen !== null && !chosen.isCollapsed && within(container, anchorNode) && within(container, focusNode);
+    return () => {
+      for (const { element, scrollTop, scrollLeft } of places) {
+        if (scrollTop !== 0 && element.scrollTop === 0) element.scrollTop = scrollTop;
+        if (scrollLeft !== 0 && element.scrollLeft === 0) element.scrollLeft = scrollLeft;
+      }
+      if (!text || TYPING_TAGS.has(document.activeElement?.tagName)) return;
+      if (chosen.anchorNode === anchorNode && chosen.focusNode === focusNode) return;
+      if (fits(anchorNode, anchorOffset) && fits(focusNode, focusOffset)) {
+        chosen.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+      }
+    };
+  };
 }
 
 /** The mounts of one document with an open menu, each told of every press so it can close
@@ -111,6 +127,7 @@ export function createMount(document, container, host) {
   const held = new Map();
   const recs = new WeakMap();
   const menus = openMenus(document);
+  const note = reading(document, container);
   const returns = [];
   let before = new Map();
 
@@ -413,22 +430,31 @@ export function createMount(document, container, host) {
     return rec;
   }
 
+  /** Brings an element's children to the new nodes. A child whose content did not change keeps
+   * its element, and as many as can stay in place are not moved. Inputs: the element's record
+   * and its new node. Output: the children's records. */
   function reconcile(rec, node) {
     const element = rec.element;
-    const olds = new Map(rec.kids.map((kid) => [kid.node.key, kid]));
-    const kids = node.kids.map((next) => {
-      const old = olds.get(next.key);
-      olds.delete(next.key);
-      if (old === undefined) return build(next);
+    const { from, head, tail } = pair(rec.kids.map((kid) => kid.node), node.kids);
+    const gone = new Set(rec.kids);
+    const kids = node.kids.map((next, at) => {
+      if (from[at] < 0) return build(next);
+      const old = rec.kids[from[at]];
+      gone.delete(old);
+      if (at < head || at >= node.kids.length - tail) {
+        old.node = next;
+        return old;
+      }
       const patched = patch(old, next);
       if (patched !== old) element.replaceChild(patched.element, old.element);
       return patched;
     });
-    for (const gone of olds.values()) element.removeChild(gone.element);
+    for (const old of gone) element.removeChild(old.element);
+    const stays = still(from);
     let ref = null;
     for (let at = kids.length - 1; at >= 0; at -= 1) {
       const kid = kids[at].element;
-      if (kid.parentNode !== element || kid.nextSibling !== ref) element.insertBefore(kid, ref);
+      if (!stays[at] && (kid.parentNode !== element || kid.nextSibling !== ref)) element.insertBefore(kid, ref);
       ref = kid;
     }
     invariant(element.childNodes.length === kids.length, "the element holds exactly its children");
@@ -469,7 +495,7 @@ export function createMount(document, container, host) {
     const next = find(root, was.name);
     if (next === null) return;
     const { selectionStart, selectionEnd } = was.rec.element;
-    if (document.activeElement !== next) next.focus();
+    if (document.activeElement !== next) next.focus({ preventScroll: true });
     if (next !== was.rec.element && typeof selectionStart === "number") {
       next.setSelectionRange(selectionStart, selectionEnd);
     }
@@ -484,12 +510,14 @@ export function createMount(document, container, host) {
       keepModal(was);
       return;
     }
+    const restore = note();
     const patched = patch(root, node);
     if (patched !== root) container.replaceChild(patched.element, root.element);
     root = patched;
     invariant(container.childNodes.length === 1, "the container holds the page");
     refocus(was);
     keepModal(was);
+    restore();
   }
 
   /** The first drawn field that asks for focus and was not in the page before, or null. */
