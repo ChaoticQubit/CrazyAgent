@@ -1132,6 +1132,87 @@ return { draw, save, forget };
 })();
 
 const __m8 = (() => {
+const { profile } = __m5;
+const { saveProfile } = __m6;
+const { button, el, heading, stack, text } = __m0;
+const { failed, noted, top, unread } = __m3;
+const DETAILS                                               = [["terse", "Short"], ["detailed", "Detailed"]];
+const INITIATIVES                                             = [["ask_first", "Ask first"], ["act_first", "Act first"]];
+const FIELDS = ["name", "role", "bio", "stack", "detail", "initiative"]         ;
+const REFUSALS = {
+  owner_profile_name: "Enter your name on one line, up to 100 bytes, with no hidden characters.",
+  owner_profile_role: "Keep your role on one line, up to 100 bytes, with no hidden characters.",
+  owner_profile_bio: "Keep your bio to 1000 bytes, with no tabs, special or hidden characters.",
+  owner_profile_stack: "List up to 12 technologies, each up to 40 bytes, with no hidden characters.",
+};
+
+let draft               = null;
+let note       = null;
+
+const field = (id        , label        , value        , multiline = false)       =>
+  el({ kind: "field", id, label, value, multiline });
+
+const choice = (id        , label        , choices                                        , picked        )       =>
+  el({ kind: "segmented", id, label,
+    choices: choices.map(([value, words]) => ({ value, label: words })),
+    selected: Math.max(0, choices.findIndex(([value]) => value === picked)) });
+
+const card = (title        , ...kids                 )       =>
+  el({ kind: "card", action: null }, stack(heading(title), ...kids));
+
+async function shown(host      )                        {
+  if (draft !== null) return draft;
+  const read = await profile(host);
+  if (!read.ok) return null;
+  const { preferred_stack, ...stored } = read.value;
+  return { ...stored, stack: preferred_stack.join(", ") };
+}
+
+async function draw(host      )                {
+  const title = top("Profile", "About you. Kept on this computer.");
+  const now = await shown(host);
+  if (now === null) return stack(title, unread("Couldn't load your profile."));
+  return stack(
+    title,
+    card("You",
+      field("name", "Name", now.name),
+      field("role", "Role", now.role),
+      field("bio", "Short bio", now.bio, true),
+      field("stack", "Preferred stack", now.stack),
+      text("Separate technologies with commas.", "muted")),
+    card("How you like to work",
+      choice("detail", "Replies", DETAILS, now.detail),
+      choice("initiative", "Before acting", INITIATIVES, now.initiative)),
+    text("Agents don't read this yet. Keep passwords and keys out of it.", "muted"),
+    ...noted(note),
+    button("Save changes", "profile:save", FIELDS, { look: "primary" }),
+  );
+}
+
+async function save(host      , inputs                                  )                {
+  const detail = DETAILS.find(([value]) => value === inputs.detail)?.[0];
+  const initiative = INITIATIVES.find(([value]) => value === inputs.initiative)?.[0];
+  if (detail === undefined || initiative === undefined) return;
+  const { name = "", role = "", bio = "", stack: typed = "" } = inputs;
+  const items = typed.split(",").map((item) => item.trim()).filter((item) => item !== "");
+  const saved = await saveProfile(host, {
+    name: name.trim(), role: role.trim(), bio: bio.trim(),
+    preferred_stack: [...new Set(items)], detail, initiative,
+  });
+  draft = saved.ok ? null : { name, role, bio, stack: typed, detail, initiative };
+  note = saved.ok
+    ? { tone: "success", text: "Profile saved." }
+    : failed("Couldn't save your profile.", saved.refusal, REFUSALS);
+}
+
+function forget()       {
+  draft = null;
+  note = null;
+}
+return { draw, save, forget };
+})();
+
+const __m9 = (() => {
 const { saveQuit } = __m6;
 const { quit } = __m5;
 const { button, el, list, listRow, stack, text } = __m0;
@@ -1205,7 +1286,7 @@ function forget()       {
 return { draw, save, forget };
 })();
 
-const __m9 = (() => {
+const __m10 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeStoredSandboxSettings(value                       )       {
   return {
@@ -1262,8 +1343,8 @@ function decodeSandboxEvent(kind        , body      )                      {
 return { encodeStoredSandboxSettings, decodeStoredSandboxSettings, SAVE_SETTINGS, saveSettings, SETTINGS, settings, SANDBOX_EVENT_KINDS, decodeSandboxEvent };
 })();
 
-const __m10 = (() => {
-const { saveSettings, settings: readSandbox } = __m9;
+const __m11 = (() => {
+const { saveSettings, settings: readSandbox } = __m10;
 const { button, el, list, listRow, stack, text } = __m0;
 const { failed, noted, top, unread } = __m3;
 const SOCKETS                        = [
@@ -1341,7 +1422,7 @@ function forget()       {
 return { draw, save, forget };
 })();
 
-const __m11 = (() => {
+const __m12 = (() => {
 const { call } = __m1;
 const STATUS             = {
   name: "service.status",
@@ -1385,8 +1466,8 @@ function uninstall(host      )                        {
 return { STATUS, status, REPAIR, repair, INSTALL, install, UNINSTALL, uninstall };
 })();
 
-const __m12 = (() => {
-const { repair, status } = __m11;
+const __m13 = (() => {
+const { repair, status } = __m12;
 const { button, el, stack } = __m0;
 const { failed, noted, top, unread } = __m3;
 const SENTENCES                                   = {
@@ -1428,7 +1509,7 @@ function forget()       {
 return { draw, fix, forget };
 })();
 
-const __m13 = (() => {
+const __m14 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeUpdateProgress(value                )       {
   return {
@@ -1536,9 +1617,9 @@ function restartEngine(host      )                        {
 return { encodeUpdateProgress, decodeUpdateProgress, SETTINGS, settings, CHECK, check, SET_CHANNEL, setChannel, PROGRESS, progress, INSTALL, install, RESTART, restart, LINK_CLI, linkCli, RESTART_ENGINE, restartEngine };
 })();
 
-const __m14 = (() => {
+const __m15 = (() => {
 const { checkUpdate, setChannel } = __m6;
-const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, settings: readUpdates } = __m13;
+const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, settings: readUpdates } = __m14;
 const { button, clean, el, heading, list, listRow, row, stack, text } = __m0;
 const { codeOf, failed, noted, top, unread } = __m3;
 const CHANNELS                                                = [["stable", "Stable"], ["dev", "Dev"]];
@@ -1714,12 +1795,13 @@ return { draw, check, install, restart, linkTerminal, change, forget };
 const { reply } = __m0;
 const { change: changeHome, draw: drawHome, end: endMove, forget: forgetHome } = __m4;
 const { draw: drawNotify, forget: forgetNotify, save: saveNotifications } = __m7;
-const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m8;
-const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m10;
-const { draw: drawService, fix: repairService, forget: forgetService } = __m12;
-const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates, install: installUpdate, linkTerminal, restart: restartApp } = __m14;
+const { draw: drawProfile, forget: forgetProfile, save: saveProfile } = __m8;
+const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m9;
+const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m11;
+const { draw: drawService, fix: repairService, forget: forgetService } = __m13;
+const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates, install: installUpdate, linkTerminal, restart: restartApp } = __m15;
 
-const PAGES = { notify: drawNotify, quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome }         ;
+const PAGES = { notify: drawNotify, quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome, profile: drawProfile }         ;
 
 async function render(host      , input             )                       {
   const page = Object.hasOwn(PAGES, input.page) ? PAGES[input.page                      ] : drawQuitting;
@@ -1729,6 +1811,7 @@ async function render(host      , input             )                       {
 async function act(host      , action                                                                            )                {
   if (action.id === "quit:save") await saveQuitting(host, action.inputs);
   if (action.id.startsWith("notify:save:")) await saveNotifications(host, action.inputs);
+  else if (action.id === "profile:save") await saveProfile(host, action.inputs);
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
@@ -1740,7 +1823,7 @@ async function act(host      , action                                           
   else if (action.id === "home:move") await changeHome(host, true);
   else if (action.id === "home:finish") await endMove(host, true);
   else if (action.id === "home:undo") await endMove(host, false);
-  else if (action.id === "retry") [forgetNotify, forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome].forEach((forget) => forget());
+  else if (action.id === "retry") [forgetNotify, forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome, forgetProfile].forEach((forget) => forget());
 }
 
 export { render, act };
