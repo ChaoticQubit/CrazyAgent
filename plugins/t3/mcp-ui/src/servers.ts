@@ -36,13 +36,14 @@ function toggle(server: Server, here: string | null): readonly Tree[] {
   })];
 }
 
-/** One row per key a command server is given: whether its value is saved, and what the owner
- * can do with it. */
+/** One row per key of a server: whether its value is saved, and what the owner can do with it;
+ * for an address, who sees its keys and what happens when the server refuses one. */
 function keys(server: Server, owned: boolean): readonly Tree[] {
   if (server.keys.length === 0) return [];
+  const what = server.url === null ? "command" : "address";
   const cleared = server.keys.filter((key) => key.cleared).map((key) => clean(key.name));
   return [
-    ...(cleared.length === 0 ? [] : [el({ kind: "notice", text: `Type ${cleared.join(", ")} again. The command changed, and a saved key is only given to the command it was typed for.`, tone: "accent" })]),
+    ...(cleared.length === 0 ? [] : [el({ kind: "notice", text: `Type ${cleared.join(", ")} again. The ${what} changed, and a saved key is only given to the ${what} it was typed for.`, tone: "accent" })]),
     ...server.keys.map((key) => row(
       text(clean(key.name), "normal"),
       el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),
@@ -51,6 +52,7 @@ function keys(server: Server, owned: boolean): readonly Tree[] {
     )),
     ...(server.keys.every((key) => key.saved)
       ? [] : [text("Agents don't get this server until every key is saved.", "muted")]),
+    ...(server.url === null ? [] : [text("Agents never see these keys. CrazyAgent adds them to each request to this address and to no other. If the server refuses a key, agents start without its tools or their calls to it fail. Replace the key, then start the agent again. On Windows no agent gets a server with key headers yet.", "muted")]),
   ];
 }
 
@@ -92,7 +94,7 @@ export function card(server: Server, here: string | null, name?: string, tools: 
       ...checked(server, tools.length > 0),
       ...tools,
       ...(LOOPBACK.test(server.url ?? "")
-        ? [text("On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")] : []),
+        ? [text(`On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only.${server.keys.length === 0 ? " On Windows, only with Full access." : ""}`, "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
       row(...approve, ...check, ...toggle(server, here), ...manage),
     ),

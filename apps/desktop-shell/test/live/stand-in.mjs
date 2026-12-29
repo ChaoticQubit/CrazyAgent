@@ -20,9 +20,23 @@ const LOOKUP = "/private/var/run/mDNSResponder";
 /** The ports the host's key relays listen on, on macOS. */
 const RELAY_PORTS = [41_428, 41_555];
 
+/** One Messages reply as a stream of events: a call of the named tool, or with none a word. */
+function streamed(tool) {
+  const events = [
+    ["message_start", { message: { id: "msg_1", type: "message", role: "assistant", model: MODEL, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } }],
+    ["content_block_start", { index: 0, content_block: tool === null ? { type: "text", text: "" } : { type: "tool_use", id: "toolu_1", name: tool, input: {} } }],
+    ["content_block_delta", { index: 0, delta: tool === null ? { type: "text_delta", text: "finished" } : { type: "input_json_delta", partial_json: "{}" } }],
+    ["content_block_stop", { index: 0 }],
+    ["message_delta", { delta: { stop_reason: tool === null ? "end_turn" : "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } }],
+    ["message_stop", {}],
+  ];
+  return events.map(([type, more]) => `event: ${type}\ndata: ${JSON.stringify({ type, ...more })}\n\n`).join("");
+}
+
 /** Answers on the loopback as a model provider that lists one model and refuses every prompt.
- * Output: its base URL, the requests it was sent and the close. */
-export async function standIn() {
+ * Input: a tool to call once instead when a prompt offers it, or null. Output: its base URL,
+ * the requests it was sent and the close. */
+export async function standIn(tool = null) {
   const sent = [];
   const server = createServer((request, response) => {
     let body = "";
@@ -30,6 +44,12 @@ export async function standIn() {
     request.on("end", () => {
       sent.push({ asked: `${request.method} ${request.url}`, headers: request.headers, body });
       const listing = request.method === "GET";
+      if (tool !== null && /^\/v1\/messages(\?|$)/u.test(request.url)) {
+        const calling = body.includes(`"name":"${tool}"`) && !body.includes('"type":"tool_result"');
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(streamed(calling ? tool : null));
+        return;
+      }
       response.writeHead(listing ? 200 : 400, { "content-type": "application/json" });
       response.end(JSON.stringify(listing ? { data: [{ id: MODEL }] }
         : { type: "error", error: { type: "invalid_request_error", message: REFUSAL } }));
@@ -58,11 +78,9 @@ export function assertNoAccountOutside(state) {
   assert.equal(outside, "", "an account reaches past this computer");
 }
 
-/** Adds the account Claude Code runs on: a URL account with a key, saved on the screens so the
- * host binds the key to the stand-in's address, then named an Anthropic one, which the screens
- * offer at the provider's own address alone. Inputs: the app, its navigation and press, the
- * host's state folder and the stand-in's URL. */
-export async function addClaudeAccount({ app, go, press, settled, until }, state, url) {
+/** What a run does on a page with the mouse and the keyboard. Inputs: the app and its waits.
+ * Output: a press on what an expression finds, and typing over a field's text. */
+export function hands({ app, settled, until }) {
   const click = async (found) => {
     await settled(app);
     const at = await until("the control", () => app.page(`
@@ -78,6 +96,15 @@ export async function addClaudeAccount({ app, go, press, settled, until }, state
     await app.page(`const field = document.querySelector(${JSON.stringify(selector)}); field.focus(); field.select(); return null`);
     await app.send("key", text);
   };
+  return { click, type };
+}
+
+/** Adds the account Claude Code runs on: a URL account with a key, saved on the screens so the
+ * host binds the key to the stand-in's address, then named an Anthropic one, which the screens
+ * offer at the provider's own address alone. Inputs: the app, its navigation and press, the
+ * host's state folder and the stand-in's URL. */
+export async function addClaudeAccount({ app, go, press, settled, until }, state, url) {
+  const { click, type } = hands({ app, settled, until });
   await go("#/settings/accounts");
   await press("Add account", ".frame-main", "OpenAI-compatible URL");
   await click(`[...document.querySelectorAll(".frame-main button")].find((each) => each.innerText.startsWith("OpenAI-compatible URL"))`);

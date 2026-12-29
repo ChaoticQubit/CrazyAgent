@@ -107,20 +107,30 @@ impl SavedKeys {
 }
 
 impl SavedKeys {
-    /// The saved value of one key of a command server. Inputs: the server and the name the
-    /// value is stored under. Output: the value, or none when it is not there or was stored
-    /// for another server.
-    pub(crate) fn server_key(&self, server: &str, kept: &str) -> Option<SecretString> {
-        server_key(&self.0, server, kept)
+    /// The saved value of one key of an MCP server. Inputs: the server, its address, none for
+    /// a command, and the name the value is stored under. Output: the value, or none when it
+    /// is not there or was stored for another server or address.
+    pub(crate) fn server_key(
+        &self,
+        server: &str,
+        url: Option<&str>,
+        kept: &str,
+    ) -> Option<SecretString> {
+        server_key(&self.0, server, url, kept)
     }
 }
 
-/// Reads the saved value of one key of a command server, as [`SavedKeys::server_key`] says.
-pub(super) fn server_key(security: &Security, server: &str, kept: &str) -> Option<SecretString> {
+/// Reads the saved value of one key of an MCP server, as [`SavedKeys::server_key`] says.
+pub(super) fn server_key(
+    security: &Security,
+    server: &str,
+    url: Option<&str>,
+    kept: &str,
+) -> Option<SecretString> {
     const OWNER: &str = "mcp";
     let secrets = security.secrets(None);
     let id = secrets.find(OWNER, kept).ok()??;
-    let value = secrets.value(OWNER, id, &super::paste::server_host(server));
+    let value = secrets.value(OWNER, id, &super::paste::server_host(server, url));
     secrets.release(OWNER, id);
     value.ok()
 }

@@ -87,7 +87,7 @@ fn started(
     for (name, kept) in &taken.keys {
         let value = kept
             .as_deref()
-            .and_then(|kept| server_key(security, id, kept));
+            .and_then(|kept| server_key(security, id, None, kept));
         keys.push((name.clone(), value.ok_or(NO_KEY)?));
     }
     let mut words = taken.runs.iter();

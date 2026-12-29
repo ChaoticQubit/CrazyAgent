@@ -25,9 +25,9 @@ pub(crate) fn number(store: &mut dyn Store, counter: &str, spent: &str) -> Resul
     Ok(next)
 }
 
-/// Readies one key to be stored. Inputs: the server, the key's name and the command line the
-/// owner's dialog shows. Output: the name its value is stored under, or a refusal for a
-/// server that does not run exactly that or is given no key of that name.
+/// Readies one key to be stored. Inputs: the server, the key's name and the command line or
+/// address the owner's dialog shows. Output: the name its value is stored under, or a refusal
+/// for a server that does not run or reach exactly that or has no key of that name.
 pub(crate) fn begin(
     store: &mut dyn Store,
     id: &str,
@@ -36,7 +36,8 @@ pub(crate) fn begin(
 ) -> Result<String, Refusal> {
     let mut found = record(store, id)?;
     let runs = found.form.runs.as_ref().map(|words| words.join(" "));
-    if runs.as_deref() != Some(reaches) || !found.form.keys.iter().any(|key| key == name) {
+    let shown = runs.as_deref().or(found.form.url.as_deref());
+    if shown != Some(reaches) || !found.form.keys.iter().any(|key| key == name) {
         return Err(refused("mcp_server_changed"));
     }
     if let Some(held) = found.held.iter().find(|held| held.name == name) {

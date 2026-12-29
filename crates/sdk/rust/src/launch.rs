@@ -26,8 +26,8 @@ pub enum Runs {
     Url(String),
 }
 
-/// A key a command server is given: the variable it is set in and the name its value is
-/// stored under, none when the owner has not saved it.
+/// A key of a server: the variable a command is given it in or the header an address is
+/// sent it in, and the name its value is stored under, none when the owner has not saved it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
     pub name: String,
