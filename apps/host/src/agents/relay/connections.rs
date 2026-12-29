@@ -3,6 +3,7 @@ use std::net::{Shutdown, TcpStream};
 use std::process::Child;
 use std::sync::{Mutex, MutexGuard};
 
+/// The most connections one model relay holds.
 pub(super) const CONNECTIONS_MAX: usize = 16;
 
 /// One harness connection the relay is serving: its accept number, a handle to shut it
@@ -16,21 +17,32 @@ pub(super) struct Open {
 }
 
 /// The open connections of one relay, oldest first.
-#[derive(Default)]
-pub(super) struct Connections(Mutex<Vec<Open>>);
+pub(super) struct Connections {
+    open: Mutex<Vec<Open>>,
+    most: usize,
+}
 
 impl Connections {
-    pub(super) fn lock(&self) -> MutexGuard<'_, Vec<Open>> {
-        held(&self.0)
+    /// No open connection yet. Input: the most there may be at once.
+    pub(super) fn of(most: usize) -> Self {
+        assert!(most > 0);
+        Self {
+            open: Mutex::default(),
+            most,
+        }
     }
 
-    /// Takes a slot for a new connection. When all 16 are taken, the oldest connection
+    pub(super) fn lock(&self) -> MutexGuard<'_, Vec<Open>> {
+        held(&self.open)
+    }
+
+    /// Takes a slot for a new connection. When all are taken, the oldest connection
     /// whose request has not shown the token is shut down to make room, so callers
     /// without the token cannot starve the agent's own requests.
     /// Output: false when every slot holds an authorized request.
     pub(super) fn admit(&self, id: u64, stream: TcpStream) -> bool {
         let mut open = self.lock();
-        if open.len() == CONNECTIONS_MAX {
+        if open.len() == self.most {
             let Some(oldest) = open.iter().position(|one| !one.authorized) else {
                 return false;
             };
@@ -43,7 +55,7 @@ impl Connections {
             authorized: false,
             upstream: None,
         });
-        assert!(open.len() <= CONNECTIONS_MAX);
+        assert!(open.len() <= self.most);
         true
     }
 

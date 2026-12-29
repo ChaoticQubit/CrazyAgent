@@ -712,7 +712,7 @@ fn dropping_the_relay_aborts_a_provider_request_still_in_flight() {
         ended.send((closed, Instant::now())).unwrap();
     });
     let relay = Relay::start(&provider.origin(), Arc::new(key())).unwrap();
-    let shared = Arc::clone(&relay.shared);
+    let shared = Arc::clone(&relay.door.shared);
     let mut harness =
         kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", relay.port())).unwrap();
     harness.set_read_timeout(Some(WAIT)).unwrap();
@@ -1269,6 +1269,7 @@ fn a_caller_is_turned_away_when_every_slot_holds_the_token() {
         .collect();
     let deadline = Instant::now() + WAIT;
     while relay
+        .door
         .shared
         .open()
         .iter()
