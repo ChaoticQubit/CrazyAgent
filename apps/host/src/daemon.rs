@@ -44,6 +44,7 @@ use crate::workflow_agents;
 
 mod background;
 pub(crate) mod dispatch;
+mod leaving;
 mod requests;
 #[cfg(unix)]
 mod signals;
@@ -297,6 +298,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             watch::spawn(layout.state_root(), Arc::clone(agents), &running, &switches)
         });
         #[cfg(unix)]
+        let closing = agents.clone();
+        #[cfg(unix)]
         let working = agents.and_then(|agents| {
             workflow_agents::spawn(layout.state_root(), agents, &running, &switches)
         });
@@ -327,6 +330,17 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         )
         .await;
         running.stop();
+        let by_owner = served.is_none();
+        let by_signal = matches!(served, Some(Some(None)));
+        if !by_signal && let Err(error) = leaving::bound(i32::from(!by_owner)) {
+            eprintln!("host_leaving_unbounded {error}");
+        }
+        #[cfg(unix)]
+        if !by_owner {
+            let installs = Arc::clone(&installs);
+            let ended = move || leaving::end_agents(closing.as_deref(), &installs);
+            let _ = tokio::task::spawn_blocking(ended).await;
+        }
         let _ = ticking.await;
         git_remote::drain(&installs);
         #[cfg(unix)]
