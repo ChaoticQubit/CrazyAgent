@@ -15,6 +15,8 @@ use zeroize::Zeroizing;
 
 mod owner;
 
+pub use owner::KEY_BYTES_MAX;
+
 /// What shows the owner a folder dialog and answers what was picked.
 type Picker = dyn Fn(picker::Title) -> Result<Option<String>, &'static str> + Send + Sync;
 

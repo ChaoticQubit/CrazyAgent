@@ -16,6 +16,9 @@ pub const ASKS_MAX: usize = 8;
 /// The most bytes of a key the owner types, the kernel's own cap on a secret.
 pub const KEY_BYTES_MAX: usize = 1_024;
 
+/// The most bytes of a folder path the owner types.
+const PATH_BYTES_MAX: usize = 4_096;
+
 /// The capability whose sheet says the warning the call writes.
 const FULL_ACCESS: &str = "project_policy.save_full_access";
 
@@ -531,6 +534,30 @@ impl Session {
                 json!({ "path": path })
             }
             _ => cancelled,
+        }
+    }
+
+    /// Keeps a path the owner typed for a held folder call, where a shell would have kept the
+    /// dialog's pick. The host checks it as it checks a picked one.
+    ///
+    /// Inputs: the ticket and the path. Output: `{"path":..}`, or `{"failed":..}` for a
+    /// ticket that takes no folder or a text that is no full path of one line.
+    pub fn type_folder(&self, ticket: u64, typed: &str) -> Value {
+        let failed = |code: &str| json!({ "failed": code });
+        let full = std::path::Path::new(typed).is_absolute();
+        if !full || typed.chars().any(char::is_control) || typed.len() > PATH_BYTES_MAX {
+            return failed("folder_path_invalid");
+        }
+        match lock(&self.asks)
+            .held
+            .get_mut(&ticket)
+            .map(|held| &mut held.want)
+        {
+            Some(Want::Folder { folder, chosen }) if folder.title().is_some() => {
+                *chosen = Some(typed.to_owned());
+                json!({ "path": typed })
+            }
+            _ => failed("owner_ask_gone"),
         }
     }
 

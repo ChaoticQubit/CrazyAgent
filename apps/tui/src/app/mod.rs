@@ -6,10 +6,12 @@ pub mod confirm;
 pub mod go_to;
 mod keep;
 mod keyboard;
+pub mod owner_entry;
 pub mod places;
 pub mod route;
 pub mod run;
 pub mod screen;
+pub mod terminal_area;
 pub mod view;
 
 use std::time::{Duration, Instant};
@@ -19,6 +21,7 @@ use host_client::session::Phase;
 use serde_json::{Value, json};
 
 use crate::js_host::{HostCall, JsPlugin, Limits, Pump, loading_page, plugin_title, stopped_page};
+use crate::prefs::Prefs;
 use places::{Place, Places};
 use route::Route;
 use view::{Stop, Values};
@@ -51,6 +54,17 @@ pub enum Effect {
     },
     /// The plugin's session stops; `release` when no page of it is shown any more.
     Close { plugin: String, release: bool },
+    /// Answer the session's ask `ticket` for one call, with the owner's choice and the
+    /// folder path typed for it. A typed key is taken from the app by [`App::take_key`].
+    Settle {
+        page: u64,
+        call: u64,
+        ticket: u64,
+        approve: bool,
+        folder: Option<String>,
+    },
+    /// Keep the terminal app's choices.
+    Keep(Prefs),
     /// Leave the app.
     Quit,
 }
@@ -78,6 +92,7 @@ pub enum Item {
     Settings,
     Tab(String),
     Area(String),
+    Choice(terminal_area::Choice),
     Page { page: u64, stop: Stop },
 }
 
@@ -126,8 +141,11 @@ pub struct App {
     pub(crate) follow: bool,
     arrows: Arrows,
     keys: Vec<KeyHint>,
+    prefs: Prefs,
+    unsaved: bool,
     effects: Vec<Effect>,
     pub(crate) asks: confirm::Asks,
+    owner: owner_entry::Owner,
     next: u64,
 }
 
@@ -178,8 +196,11 @@ impl App {
             follow: true,
             arrows,
             keys: hints(),
+            prefs: Prefs::default(),
+            unsaved: false,
             effects: Vec::new(),
             asks: confirm::Asks::default(),
+            owner: owner_entry::Owner::default(),
             next: 0,
         };
         app.go(Route::Home, now);
@@ -366,6 +387,7 @@ impl App {
 
     /// Runs every page's plugin as far as it can go. Input: the time.
     pub fn pump(&mut self, now: Instant) {
+        self.expire_asks(now);
         let mut pages = std::mem::take(&mut self.pages);
         let mut stopped = Vec::new();
         let mut asked = Asked::default();
@@ -433,7 +455,7 @@ impl App {
         stopped: &mut Vec<String>,
         asked: &mut Asked,
     ) {
-        if self.asks.holds(page.serial) {
+        if self.asks.holds(page.serial) || self.owner.holds(page.serial) {
             return;
         }
         let (Some(js), Some(phase)) = (page.js.as_mut(), page.running) else {

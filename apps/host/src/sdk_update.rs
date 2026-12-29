@@ -139,13 +139,13 @@ impl update::Provide for UpdateCaps<'_> {
     }
 }
 
-/// Links `~/.local/bin/crazyagent` to the terminal app that ships beside the host, as 2.4.4
-/// linked its command line tool. A file there that is not a link is kept.
+/// Links `~/.local/bin/crazyagent` to the `crazyagent` command that ships beside the host, as
+/// 2.4.4 linked its command line tool. A file there that is not a link is kept.
 ///
 /// Inputs: the host executable, the home folder and the AppImage mount, if the app runs from
 /// one. Output: the link's path, `update_link_cli_failed`, or `update_link_cli_unserved` on
 /// Windows and from an AppImage, whose files vanish when it closes.
-fn link_terminal(
+pub(crate) fn link_terminal(
     host: Option<PathBuf>,
     home: Option<OsString>,
     appimage: Option<OsString>,
@@ -160,7 +160,7 @@ fn link_terminal(
     let tool = host
         .and_then(|host| host.canonicalize().ok())
         .ok_or_else(failed)?
-        .with_file_name(format!("crazyagent-tui{}", std::env::consts::EXE_SUFFIX));
+        .with_file_name(format!("crazyagent{}", std::env::consts::EXE_SUFFIX));
     let home = home.filter(|home| !home.is_empty()).ok_or_else(failed)?;
     let bin = PathBuf::from(home).join(".local").join("bin");
     let link = link_cli(&tool, &bin).map_err(|_| failed())?;

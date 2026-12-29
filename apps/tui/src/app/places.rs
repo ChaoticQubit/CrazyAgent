@@ -4,6 +4,8 @@
 use rquickjs::{Context, Function, Module, Runtime, Value};
 use serde::Deserialize;
 
+use super::terminal_area::TERMINAL_AREA;
+
 const PLACES_JS: &str = include_str!("../../../desktop-shell/frontend/places.js");
 const SETTINGS_JS: &str = include_str!("../../../desktop-shell/frontend/settings.js");
 
@@ -90,7 +92,8 @@ impl Places {
     /// when a page is placed on it, else the first placed one, else the later list.
     pub fn open_area(&self, asked: &str) -> String {
         let shown = self.groups.iter().flat_map(|group| &group.areas);
-        if asked == LATER_AREA || shown.clone().any(|area| area.id == asked) {
+        let own = [LATER_AREA, TERMINAL_AREA];
+        if own.contains(&asked) || shown.clone().any(|area| area.id == asked) {
             return asked.into();
         }
         let first = shown.map(|area| area.id.clone()).next();

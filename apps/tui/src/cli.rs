@@ -12,6 +12,8 @@ use host_client::session::{Session, TERMINAL_SLOT, Timing};
 use host_client::sidecar::{self, Sidecar};
 use kernel_processes::host_root;
 
+use crate::prefs;
+
 /// What the client prints for its help form and for any other argument.
 const USAGE: &str = "usage: crazyagent-tui [SOCKET]\n";
 
@@ -172,6 +174,7 @@ fn stop_work(running: u64) -> bool {
 /// Runs the screens over a started link. Input: the sidecar, held until the screens close, and
 /// the link. Output: the exit code.
 fn screens(host: Option<Sidecar>, started: sidecar::Link) -> ExitCode {
+    let kept_in = host_root::host_data_root().map(|root| prefs::path(&root));
     let endpoint = match started {
         sidecar::Link::Serving(endpoint) => Ok(endpoint),
         sidecar::Link::Failed(reason) => Err(reason),
@@ -184,7 +187,7 @@ fn screens(host: Option<Sidecar>, started: sidecar::Link) -> ExitCode {
             .is_some_and(Sidecar::exited)
     };
     let session = Session::new(endpoint, Box::new(exited), Timing::default());
-    match crate::app::run::run(session.for_terminal()) {
+    match crate::app::run::run(session.for_terminal(), kept_in) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("tui_terminal_failed {error}");

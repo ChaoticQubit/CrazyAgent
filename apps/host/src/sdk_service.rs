@@ -35,6 +35,20 @@ pub trait Manager {
 /// The real OS service manager.
 pub struct OsManager;
 
+impl crate::service_words::Control for OsManager {
+    fn uninstall(&self, service: &Service) -> Result<(), ServiceError> {
+        service.uninstall()
+    }
+
+    fn start(&self, service: &Service) -> Result<(), ServiceError> {
+        service.start()
+    }
+
+    fn stop(&self, service: &Service) -> Result<(), ServiceError> {
+        service.stop()
+    }
+}
+
 impl Manager for OsManager {
     fn status(&self, service: &Service) -> Result<Status, ServiceError> {
         service.status()
@@ -49,7 +63,7 @@ impl Manager for OsManager {
     }
 }
 
-static HOOKS: Hooks = Hooks {
+pub(crate) static HOOKS: Hooks = Hooks {
     reported_version: |_| None,
     prepare_root: |root| private_folder(&root.join(LOG_FOLDER)),
     private_folder,
