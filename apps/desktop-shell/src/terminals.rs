@@ -265,7 +265,9 @@ impl Terminals {
     /// `shells`. A row of the wrong shape is left out.
     pub fn restore(&self, reply: &Value) {
         let mut held = self.held();
-        for row in reply["shells"].as_array().into_iter().flatten() {
+        let mut rows: Vec<&Value> = reply["shells"].as_array().into_iter().flatten().collect();
+        rows.sort_by_key(|row| row["terminal"].as_str().map(|id| (id.len(), id)));
+        for row in rows {
             let named = |key: &str| row[key].as_str().filter(|text| plain(text, NAME_BYTES_MAX));
             let (Some(terminal), Some(project)) = (named("terminal"), named("project")) else {
                 continue;

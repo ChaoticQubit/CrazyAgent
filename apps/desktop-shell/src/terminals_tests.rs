@@ -554,3 +554,22 @@ fn restoring_stops_at_the_most_terminals_the_app_holds() {
     terminals.restore(&json!({ "shells": shells }));
     assert_eq!(terminals.list().len(), TERMINALS_MAX);
 }
+
+#[test]
+fn restored_shells_are_named_in_the_order_they_were_opened() {
+    let terminals = Terminals::default();
+    terminals.restore(&json!({ "shells": [
+        { "terminal": "shell-10", "project": "p1" },
+        { "terminal": "shell-2", "project": "p1" },
+    ] }));
+    let titles: Vec<(String, String)> = terminals
+        .list()
+        .into_iter()
+        .map(|each| (each.terminal, each.title))
+        .collect();
+    let row = |id: &str, title: &str| (id.to_owned(), title.to_owned());
+    assert_eq!(
+        titles,
+        [row("shell-10", "Shell 2"), row("shell-2", "Shell")]
+    );
+}
