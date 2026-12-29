@@ -210,3 +210,47 @@ fn a_message_to_a_projects_own_session_counts_as_its_use() {
     assert_eq!(real.message(&id, "hello")["kind"], "ok");
     assert_eq!(used(), 1, "an unused session is ended by itself");
 }
+
+/// Claude Code's input box with something half typed in it.
+const DRAFTED: &str = r"\033[?2004h\342\224\200\342\224\200\r\n\342\235\257 half a thought\r\n\342\224\200\342\224\200\r\nbypass permissions on\r\n";
+
+fn owner_types(real: &Real, id: &str, text: &str) {
+    let data_hex = text.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let typed = real.caps.terminal(Action::Input {
+        id: id.to_owned(),
+        data_hex,
+    });
+    assert_eq!(typed.expect("typed"), Answer::Done);
+}
+
+fn kept(real: &Real, id: &str) -> Vec<u8> {
+    let reads = real.reads(id).unwrap_or_default();
+    reads.into_iter().flat_map(|(_, bytes)| bytes).collect()
+}
+
+#[test]
+fn a_draft_the_owner_left_in_the_box_is_neither_joined_nor_sent() {
+    let real = Real::new(&KEEPS.replace("SCREEN", DRAFTED));
+    let id = real.terminal("bypass permissions on");
+    owner_types(&real, &id, "half a thought");
+    assert!(poll_until(Instant::now() + WAIT, || kept(&real, &id).len() >= 14));
+    let reply = real.message(&id, "stop");
+    assert_eq!(reply, refused("agents_terminal_draft"));
+    assert_eq!(kept(&real, &id), b"half a thought");
+}
+
+#[test]
+fn what_the_owner_types_while_a_message_goes_in_arrives_after_its_enter() {
+    let real = Real::new(&KEEPS.replace("SCREEN", r"\033[?2004hbypass permissions on\r\n"));
+    let id = real.terminal("bypass permissions on");
+    let expected = format!("\x1b[200~{FRAME_WORDS}\r> stop\x1b[201~\rz");
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| real.message(&id, "stop"));
+        assert!(poll_until(Instant::now() + WAIT, || !kept(&real, &id).is_empty()));
+        owner_types(&real, &id, "z");
+        assert_eq!(sent.join().expect("sent")["kind"], "ok");
+    });
+    assert!(poll_until(Instant::now() + WAIT, || kept(&real, &id).len()
+        >= expected.len()));
+    assert_eq!(String::from_utf8_lossy(&kept(&real, &id)), expected);
+}

@@ -435,12 +435,14 @@ impl AgentCaps {
     }
 
     /// Types into a terminal. A session stops being untouched, for good, before the first
-    /// byte of the owner's reaches it.
+    /// byte of the owner's reaches it. The owner's keys wait while a message goes in.
     fn type_in(&self, id: &str, data_hex: &str, by_owner: bool) -> Result<Answer, Refusal> {
         let data = bytes(data_hex)?;
         if data.is_empty() {
             return Err(rejected("terminal_input_invalid"));
         }
+        let gate = by_owner.then(|| self.inputs.of(id));
+        let mut typed = gate.as_deref().map(super::input_gate::hold);
         let mut held = self.held();
         if by_owner {
             Self::typed_in(&mut held, id)?;
@@ -450,6 +452,9 @@ impl AgentCaps {
         }
         let (owner, run) = self.opened(&held, id)?;
         self.runs.write(owner, run, &data).map_err(failed)?;
+        if let Some(typed) = typed.as_mut() {
+            typed.owner(run, Instant::now());
+        }
         Ok(Answer::Done)
     }
 

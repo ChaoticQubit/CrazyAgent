@@ -406,7 +406,10 @@ fn a_report_the_editor_stopped_repeating_counts_as_unknown() {
     place.ask(&session, "ide.unsaved", json!({"unsaved": false}));
     let after = Instant::now();
     let at = |now| place.bridge.unsaved_at(now);
-    assert_eq!(at(before + UNSAVED_KEPT - Duration::from_millis(1)), Some(false));
+    assert_eq!(
+        at(before + UNSAVED_KEPT - Duration::from_millis(1)),
+        Some(false)
+    );
     assert_eq!(at(after + UNSAVED_KEPT), None);
     assert_eq!(UNSAVED_KEPT, Duration::from_secs(15));
 }
