@@ -1,11 +1,12 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { found, home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { createAct, createPage, creating } from "./create.ts";
 import { adding, existingAct, existingPage } from "./existing.ts";
-import { CARDS_PER_PAGE, NAV_KINDS, navPage, opens, read } from "./nav.ts";
-import type { Card } from "./nav.ts";
+import { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } from "./nav.ts";
+import type { Card, Counts } from "./nav.ts";
 import { runAct, runsSection } from "./runs.ts";
 
 const KINDS = ["projects.ProjectsChanged"];
@@ -16,14 +17,51 @@ const RUN_KINDS = [
   "workflow.WorkflowRunEnded",
 ];
 
+const HOME_KINDS = [...NAV_KINDS, "window.Focused"];
+
 const COLUMNS = 3;
+const FOLDERS_PAGE = 64;
+const FOLDER_PAGES = 8;
+const FOLDERS_LISTED_MAX = 512;
 
 let after: string | null = null;
 
-function card(project: Card): Tree {
-  const name = clean(project.name);
+/** The names of the cards' projects whose folder is not there. Nothing is claimed unless the
+ * whole folder list was read from a saved, readable folder with no move left unfinished.
+ * Inputs: the host and the cards. Output: the names. */
+async function folderless(host: Host, cards: readonly Card[]): Promise<ReadonlySet<string>> {
+  const folders = new Set<string>();
+  let from: string | null = null;
+  let more = true;
+  for (let page = 0; more && page < FOLDER_PAGES; page += 1) {
+    const listed: Awaited<ReturnType<typeof found>> = await found(host, from, FOLDERS_PAGE);
+    if (!listed.ok || !listed.value.readable) return new Set();
+    for (const folder of listed.value.folders) folders.add(folder);
+    from = listed.value.folders.at(-1) ?? null;
+    more = listed.value.more && from !== null;
+  }
+  if (more || folders.size >= FOLDERS_LISTED_MAX) return new Set();
+  const absent = cards.filter((card) => !folders.has(card.name)).map((card) => card.name);
+  if (absent.length === 0) return new Set();
+  const saved = await home(host);
+  return new Set(saved.ok && saved.value.set && !saved.value.unfinished ? absent : []);
+}
+
+function card(project: Card, agents: Counts | null, asked: number, gone: boolean): Tree {
   const action = actionable(project.id) ? { id: opens(project.id) } : null;
-  return el({ kind: "card", action }, heading(name), text("Open project", "muted"));
+  const working = agents?.get(project.id) ?? 0;
+  const lost = gone
+    ? [el({ kind: "status_chip", tone: "warning", text: "Folder missing" }), text("Its folder can't be found.", "warning")]
+    : [];
+  const live = liveParts(working, asked);
+  return el(
+    { kind: "card", action },
+    heading(clean(project.name)),
+    ...lost,
+    ...(agents !== null && working === 0 ? [text("No agents working", "muted")] : []),
+    ...(live.length > 0 ? [row(...live)] : []),
+    text("Open project", "muted"),
+  );
 }
 
 function failed(): Tree {
@@ -33,7 +71,7 @@ function failed(): Tree {
 async function grid(host: Host): Promise<Tree> {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
-  const create = row(button("New project", "new:open"), button("Add an existing folder", "existing:open"));
+  const create = row(button("New project", "new:open", [], { look: "primary" }), button("Add an existing folder", "existing:open"));
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
@@ -45,7 +83,11 @@ async function grid(host: Host): Promise<Tree> {
   const pager: Tree[] = [];
   if (after !== null) pager.push(button("First projects", "first"));
   if (page.more && last !== undefined && actionable(last)) pager.push(button("More projects", `more:${last}`));
-  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...page.cards.map(card)), row(...pager));
+  const agents = await agentsRunning(host);
+  const questions = await questionsWaiting(host);
+  const gone = await folderless(host, page.cards);
+  const cards = page.cards.map((project) => card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name)));
+  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
 }
 
 /** Draws the sidebar's project list for the page "nav", a project's open runs for "runs",
@@ -58,7 +100,8 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     const { tree, go } = await createPage(host);
     return reply(tree, KINDS, go === null ? {} : { go });
   }
-  return reply(adding() ? existingPage() : await grid(host), KINDS);
+  if (adding()) return reply(existingPage(), KINDS);
+  return reply(await grid(host), HOME_KINDS);
 }
 
 /** Runs New project and turns the pages of the cards; "retry" changes nothing and the redraw

@@ -10,6 +10,7 @@ const served = (all) => ({
   },
   "agent_desk.counts": ok({ items: [], more: false }),
   "questions.counts": ok({ counts: [], next: null }),
+  "projects.found": ok({ folders: all.map((card) => card.name), more: false, readable: true }),
 });
 
 test("33 projects show 32 cards and More reads after the 32nd", async () => {
@@ -21,13 +22,16 @@ test("33 projects show 32 cards and More reads after the 32nd", async () => {
   assert.ok(actions(first).includes("more:p32"));
   await plugin.act("more:p32");
   const second = (await plugin.render({ page: "projects" })).page;
-  assert.deepEqual(plugin.calls.at(-1), ["projects.cards", { after: "p32", limit: 32 }]);
+  assert.deepEqual(plugin.calls.findLast(([name]) => name === "projects.cards"), ["projects.cards", { after: "p32", limit: 32 }]);
   assert.ok(texts(second).includes("Project 33"));
   assert.ok(actions(second).includes("first"));
 });
 
 test("a refused projects.cards falls back to projects.list, on the desktop and the TUI", async () => {
   const plugin = await loadPlugin("projects-ui", {
+    "agent_desk.counts": ok({ items: [] }),
+    "questions.counts": ok({ counts: [], next: null }),
+    "projects.found": ok({ folders: ["a\u202eb"], more: false, readable: true }),
     "projects.cards": refused("unknown_capability"),
     "projects.list": ok({ items: [{ id: "p1", name: "a\u202eb", repository_count: 1 }], more: false }),
   });
@@ -353,4 +357,56 @@ test("an opened project with no commit says so, offers it and says research is n
   await plugin.act("run:git:p1");
   assert.deepEqual(plugin.calls.at(-1), ["agent_desk.create_repository", { project: "p1", commit: [], left_out: [], digest: "d0" }]);
   assert.ok(texts((await plugin.render(RUNS)).page).some((line) => line.startsWith("Couldn't make the first commit.")));
+});
+
+const home = (extra = {}) => ({
+  "projects.cards": ok({ cards: [{ id: "p1", name: "atlas" }, { id: "p2", name: "beta" }], more: false }),
+  "agent_desk.counts": ok({ items: [{ project: "p1", running: 2 }] }),
+  "questions.counts": ok({ counts: [{ project: "p2", pending: 1 }], next: null }),
+  "projects.found": ok({ folders: ["atlas", "beta"], more: false, readable: true }),
+  "projects.home": ok({ set: true, readable: true, unfinished: false }),
+  ...extra,
+});
+const under = (page, at) => [page.nodes[at].component.text ?? [], ...(page.nodes[at].children ?? []).map((child) => under(page, child))].flat();
+const cardTexts = (page) => page.nodes.flatMap((node, at) => (node.component.kind === "card" ? [under(page, at)] : []));
+
+test("a card says what runs in its project with the sidebar's own counts", async () => {
+  const plugin = await loadPlugin("projects-ui", home());
+  const { desktop, tui } = await plugin.renderBoth({ page: "projects" });
+  for (const shown of [desktop.page, tui.page]) {
+    const [atlas, beta] = cardTexts(shown);
+    assert.deepEqual(atlas, ["atlas", "2", "agents working", "Open project"]);
+    assert.deepEqual(beta, ["beta", "No agents working", "1", "question", "Open project"]);
+  }
+  const sidebar = await (await loadPlugin("projects-ui", home())).render({ page: "nav" });
+  for (const words of ["2", "agents working", "1", "question"]) assert.ok(texts(sidebar.page).includes(words), words);
+});
+
+test("a card says nothing about agents when the count is refused", async () => {
+  const plugin = await loadPlugin("projects-ui", home({ "agent_desk.counts": refused() }));
+  const [atlas] = cardTexts((await plugin.render({ page: "projects" })).page);
+  assert.deepEqual(atlas, ["atlas", "Open project"]);
+});
+
+test("a project whose folder is gone still has a card that says so", async () => {
+  const gone = await loadPlugin("projects-ui", home({ "projects.found": ok({ folders: ["atlas"], more: false, readable: true }) }));
+  const [atlas, beta] = cardTexts((await gone.render({ page: "projects" })).page);
+  assert.ok(!atlas.includes("Folder missing"));
+  assert.ok(beta.includes("Folder missing"));
+  for (const unsure of [
+    { "projects.found": refused() },
+    { "projects.found": ok({ folders: [], more: false, readable: false }) },
+    { "projects.found": ok({ folders: [], more: false, readable: true }), "projects.home": ok({ set: true, readable: true, unfinished: true }) },
+  ]) {
+    const plugin = await loadPlugin("projects-ui", home(unsure));
+    assert.ok(!texts((await plugin.render({ page: "projects" })).page).includes("Folder missing"));
+  }
+});
+
+test("Home's cards follow agents, questions and the window's focus, with New project the one main button", async () => {
+  const plugin = await loadPlugin("projects-ui", home({ "projects.cards": ok({ cards: [], more: false }) }));
+  const shown = await plugin.render({ page: "projects" });
+  for (const kind of ["projects.ProjectsChanged", "agent_desk.AgentsChanged", "questions.QuestionAsked", "window.Focused"]) assert.ok(shown.kinds.includes(kind), kind);
+  const primary = shown.page.nodes.filter((node) => node.component.look === "primary");
+  assert.deepEqual(primary.map((node) => node.component.label), ["New project"]);
 });

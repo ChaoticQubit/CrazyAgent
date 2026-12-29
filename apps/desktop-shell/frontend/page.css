@@ -524,3 +524,10 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .terminal-tabs .btn[aria-pressed="true"] { border-color: var(--text); }
 .terminal-screen { height: 320px; border-radius: var(--radius-control); background: var(--terminal-bg); }
 .terminal-box [hidden] { display: none; }
+.frame-main > :is([data-plugin="first-run-ui"], [data-plugin="dashboard-ui"]):has(> .frame-view > .ui-column:empty):has(> .frame-error:empty) { display: none; }
+.frame-main [data-plugin="projects-ui"] .ui-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)) !important; }
+@media (min-width: 1101px) {
+  .frame-main:has([data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"] .ui-column > *) { grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: repeat(3, max-content) 1fr; }
+  .frame-main:has([data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"] .ui-column > *) > * { grid-column: 1; }
+  .frame-main:has(.ui-column > *) > [data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"]:has(.ui-column > *) { grid-column: 2; grid-row: 1 / span 4; align-self: start; }
+}
