@@ -1,7 +1,8 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
+import { shell } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { commands } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { CommandProblem } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf } from "./common.ts";
 
@@ -26,24 +27,53 @@ const REASONS: { readonly [problem in CommandProblem]: string } = {
   not_a_program: "it does not start with a program's name.",
 };
 
-/** The command lines of a project's Install & use tab, each on its own row, drawn exactly as
- * listed, with why a line is not offered. Inputs: the host, the project id and the tab being
- * shown. Output: the part to draw under the tab's text, none on another tab. */
-export async function commandsSection(host: Host, project: string, selected: string): Promise<Tree[]> {
+const OFF = "Running commands is turned off for this project.";
+const ELSEWHERE = "To run a command, use the desktop app.";
+const NOT_ON_THIS_SYSTEM = "Run is not offered: project shells run only on macOS in this version.";
+const NO_SHELL = "Run is not offered: a project shell cannot open on this computer.";
+
+/** Whether the rows get a Run button, and what is said once above them when they do not.
+ * Inputs: the host, the project id and whether the page is drawn by the desktop app. */
+async function offer(host: Host, project: string, desktop: boolean): Promise<{ readonly run: boolean; readonly why: Tree[] }> {
+  const no = (...why: Tree[]) => ({ run: false, why });
+  if (!desktop) return no(text(ELSEWHERE, "muted"));
+  if (!actionable(project)) return no();
+  const read = await shell(host, project);
+  if (!read.ok) {
+    return no(el({ kind: "load_error", text: "Couldn't tell whether commands can run here." }), button("Try again", "retry"));
+  }
+  if (read.value === null) return { run: true, why: [] };
+  return no(text(read.value === "terminal_shell_unserved" ? NOT_ON_THIS_SYSTEM : NO_SHELL, "muted"));
+}
+
+/** The Install & use tab's command lines, each on its own row with why it is not offered or a
+ * Run button that names the list's version and the line's place, never its text. Inputs: the
+ * host, the project id, the tab shown and whether the desktop app draws it. Output: the part
+ * drawn under the tab's text, none on another tab. */
+export async function commandsSection(host: Host, project: string, selected: string, desktop: boolean): Promise<Tree[]> {
   if (selected !== "install_and_use") return [];
   const read = await commands(host, project);
   if (!read.ok) {
     const words = `Couldn't load the commands. (${clean(codeOf(read.refusal))})`;
     return [el({ kind: "load_error", text: words }), button("Try again", "retry")];
   }
-  const { items, version } = read.value;
+  const { items, mode, version } = read.value;
   if (version === 0n) return [];
-  const rows = items.map((item) =>
-    row(text(item.text), ...(item.problem === null ? [] : [text(`Not offered: ${REASONS[item.problem]}`, "muted")])),
+  const offered = items.some((item) => item.problem === null);
+  const { run, why } = !offered ? { run: false, why: [] }
+    : mode === "off" ? { run: false, why: [text(OFF, "muted")] }
+    : await offer(host, project, desktop);
+  const rows = items.map((item, at) =>
+    row(
+      text(item.text),
+      ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
+        : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
+    ),
   );
   return [
     stack(
       heading("Commands"),
+      ...why,
       ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : rows),
     ),
   ];

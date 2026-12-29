@@ -952,7 +952,12 @@ fn github_grants() -> &'static Grants {
                 (
                     "screen",
                     Tier::T3,
-                    &["github.account", "github.read", "github.write"],
+                    &[
+                        "github.account",
+                        "github.clone",
+                        "github.read",
+                        "github.write",
+                    ],
                 ),
             ],
             &[("github", "github")],
@@ -978,18 +983,31 @@ fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
         Some(_) => "signed_out",
     };
     assert_eq!(status["output"]["state"], state, "{status}");
-    let unready = call(
+    let idle = call(
         &dispatch,
         "screen",
         Phase::Render,
         "github.clone_status",
         "{}",
     );
+    assert_eq!(idle["output"]["state"], "idle", "{idle}");
+    let unready = call(
+        &dispatch,
+        "screen",
+        Phase::Render,
+        "github.publish",
+        r#"{"project":"p"}"#,
+    );
     assert_eq!(unready["refusal"]["code"], "github_not_ready", "{unready}");
-    let long = format!(r#"{{"full_name":"{}"}}"#, "a".repeat(141));
-    let clone = call(&dispatch, "screen", Phase::Act, "github.clone", &long);
+    let clone = call(
+        &dispatch,
+        "screen",
+        Phase::Act,
+        "github.clone",
+        r#"{"full_name":"o/n"}"#,
+    );
     assert_eq!(
-        clone["refusal"]["code"], "github_input_too_large",
+        clone["refusal"]["code"], "capability_needs_owner",
         "{clone}"
     );
     let approve = call(

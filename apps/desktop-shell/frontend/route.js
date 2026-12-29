@@ -2,6 +2,7 @@ export const DEFAULT_TAB = "overview";
 export const DEFAULT_AREA = "accounts";
 export const HOME = Object.freeze({ name: "home" });
 const METRICS = Object.freeze({ name: "metrics" });
+const CLONE = Object.freeze({ name: "clone" });
 const ID_CHARS_MAX = 256;
 const SEGMENT = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -43,6 +44,7 @@ export function parseRoute(hash) {
     const area = parts[1] ?? DEFAULT_AREA;
     return SEGMENT.test(area) ? { name: "settings", area } : HOME;
   }
+  if (parts.length === 1 && parts[0] === "clone") return CLONE;
   return parts.length === 1 && parts[0] === "metrics" ? METRICS : HOME;
 }
 
@@ -58,7 +60,8 @@ export function formatRoute(route) {
     return `#/settings/${route.area}`;
   }
   if (route.name === "metrics") return "#/metrics";
-  invariant(route.name === "home", "a route is home, metrics, a project or settings");
+  if (route.name === "clone") return "#/clone";
+  invariant(route.name === "home", "a route is home, metrics, clone, a project or settings");
   return "#/home";
 }
 
@@ -67,7 +70,7 @@ export function formatRoute(route) {
 export function routeKey(route) {
   if (route.name === "project") return `project/${route.tab}`;
   if (route.name === "settings") return `settings/${route.area}`;
-  return route.name === "metrics" ? "metrics" : "home";
+  return route.name === "metrics" || route.name === "clone" ? route.name : "home";
 }
 
 /** Whether a placement pattern covers a route: "*" covers every route, "project/*" every tab

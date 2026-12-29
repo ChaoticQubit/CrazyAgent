@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS model_limit_polls (
     account INTEGER PRIMARY KEY, five_used REAL, five_resets INTEGER,
     week_used REAL, week_resets INTEGER, code TEXT
 );
+CREATE TABLE IF NOT EXISTS model_limit_reads (
+    account INTEGER PRIMARY KEY, read_ms INTEGER, tried_ms INTEGER,
+    next_ms INTEGER NOT NULL DEFAULT 0, asked INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS model_key_steps (
     account INTEGER PRIMARY KEY, step TEXT NOT NULL CHECK(step IN ('save','forget'))
 );
@@ -201,6 +205,10 @@ const COLUMNS: &str = "a.seq, a.provider, a.method, a.reserve_percent, a.pin,
 /// or removed.
 const SETTLED: &str = "a.seq NOT IN (SELECT account FROM model_key_steps)";
 
+/// The accounts of `model_accounts a` whose provider is asked for limits.
+pub(crate) const POLLED: &str =
+    "a.method='subscription' AND a.signed_in=1 AND a.provider IN ('claude','chatgpt')";
+
 /// Records whether a subscription account's sign-in holds, and with a sign-in makes the first
 /// pool when it is due, in one write; any other account is left as it is. Inputs: a writing
 /// connection, the account and whether it does.
@@ -214,6 +222,11 @@ pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> Result<
     if !signed_in {
         tx.execute("DELETE FROM model_limit_polls WHERE account=?1", [account])
             .map_err(failed)?;
+        tx.execute(
+            "UPDATE model_limit_reads SET read_ms=NULL, tried_ms=NULL, asked=0 WHERE account=?1",
+            [account],
+        )
+        .map_err(failed)?;
         tx.execute(
             "INSERT OR IGNORE INTO model_signed_out SELECT seq FROM model_accounts
              WHERE seq=?1 AND signed_in=1 AND method='subscription'",

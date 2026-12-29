@@ -26,6 +26,17 @@ const SKILLS_MAX: usize = 100;
 const HOOKS_MAX: usize = 100;
 const OFF_MAX: usize = 256;
 
+/// Server names Claude Code keeps for its own and does not load.
+const CLAUDE_RESERVED: [&str; 3] = ["workspace", "claude-in-chrome", "computer-use"];
+
+/// What Claude Code reads as the end of a skill's header wherever it stands, and then lists
+/// no such skill.
+const HEADER_END: &str = "---";
+
+/// What Claude Code replaces with a variable's value in a server's program, arguments and
+/// address.
+const VARIABLE: &str = "${";
+
 const NAME_BYTES_MAX: usize = 64;
 const TOOL_BYTES_MAX: usize = 128;
 const COMMAND_BYTES_MAX: usize = 4096;
@@ -50,8 +61,9 @@ const CLAUDE_NONE: [&str; 2] = ["--mcp-config", "{\"mcpServers\":{}}"];
 const CODEX_NONE: [&str; 2] = ["-c", "mcp_servers={}"];
 
 /// Joins what each plugin gives. Input: their bundles. Output: one, or the refusal of a
-/// launch past a bound, with a name that is malformed, taken or the app's own, or with text
-/// that holds hidden characters.
+/// launch past a bound, with a name that is malformed, taken, the app's own or one a harness
+/// drops, or with text that holds hidden characters, a line break where one line is meant, a
+/// variable for Claude Code to fill in or nothing where a harness needs words.
 pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, Refusal> {
     let mut whole = Bundle::default();
     for part in parts {
@@ -85,18 +97,19 @@ pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, 
         return failed("agents_bundle_too_large");
     }
     let mut names = HashSet::from([SERVER_NAME]);
+    names.extend(CLAUDE_RESERVED);
     let mut skills = HashSet::new();
     if !whole
         .servers
         .iter()
         .all(|server| named(&server.name) && names.insert(&server.name))
-        || !whole
-            .skills
-            .iter()
-            .all(|skill| named(&skill.name) && skills.insert(&skill.name))
-        || !whole.off.iter().all(|off| {
-            (1..=TOOL_BYTES_MAX).contains(&off.tool.len()) && !off.tool.contains(['\n', '\t'])
+        || !whole.skills.iter().all(|skill| {
+            named(&skill.name) && !skill.name.contains(HEADER_END) && skills.insert(&skill.name)
         })
+        || !whole
+            .off
+            .iter()
+            .all(|off| (1..=TOOL_BYTES_MAX).contains(&off.tool.len()) && one_line(&off.tool))
         || !whole.hooks.iter().all(|hook| {
             (1..=NAME_BYTES_MAX).contains(&hook.event.len())
                 && hook.event.bytes().all(|byte| byte.is_ascii_alphabetic())
@@ -104,21 +117,44 @@ pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, 
     {
         return failed("agents_bundle_name_refused");
     }
-    if shown(&whole).any(ui::hidden_text) {
+    let titles = whole.sections.iter().map(|section| section.title.as_str());
+    let matchers = whole
+        .hooks
+        .iter()
+        .filter_map(|hook| hook.matcher.as_deref());
+    let mut lines = whole.skills.iter().map(|skill| skill.line.as_str());
+    let mut run = whole.servers.iter().flat_map(run_words);
+    if shown(&whole).any(ui::hidden_text)
+        || !titles.chain(matchers).all(one_line)
+        || lines.any(|line| line.trim().is_empty() || line.contains(HEADER_END))
+        || run.any(|word| word.contains(VARIABLE))
+    {
         return failed("agents_bundle_text_refused");
     }
     Ok(whole)
 }
 
-/// Every text of a bundle that is shown or handed on, names already checked aside.
-fn shown(bundle: &Bundle) -> impl Iterator<Item = &str> {
-    let servers = bundle.servers.iter().flat_map(|server| match &server.runs {
+/// Whether a text stays on the line it is written on.
+fn one_line(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+/// The words a server is run or reached by: its program and arguments, or its address.
+fn run_words(server: &Server) -> Vec<&str> {
+    match &server.runs {
         Runs::Command { program, args } => std::iter::once(program)
             .chain(args)
             .map(String::as_str)
-            .collect::<Vec<_>>(),
+            .collect(),
         Runs::Url(url) => vec![url.as_str()],
-    });
+    }
+}
+
+/// Every text of a bundle that is shown or handed on, names already checked aside.
+fn shown(bundle: &Bundle) -> impl Iterator<Item = &str> {
+    let servers = bundle.servers.iter().flat_map(run_words);
     let off = bundle.off.iter().map(|off| off.tool.as_str());
     let skills = bundle.skills.iter().map(|skill| skill.line.as_str());
     let hooks = bundle
@@ -194,6 +230,12 @@ pub(super) enum Unapplied {
     Unwritten,
     /// A word would be longer than one argument can be.
     TooLong,
+    /// The home's path cannot be written into a hook's command.
+    HooksPath,
+    /// The folder hooks are copied to is not the owner's alone, or cannot be made.
+    HooksUnsafe,
+    /// An approved hook cannot be copied, or the harness has no event for it.
+    HookUnplaced,
 }
 
 /// The servers of one launch.
@@ -397,13 +439,14 @@ fn carries(url: &str, choice: AgentNetwork) -> bool {
     port && !this_computer && url.scheme() == "https"
 }
 
-/// A tool's name as Claude Code writes it in a rule.
+/// A tool's name as Claude Code writes it in a rule: one `_` for each UTF-16 unit of any
+/// other character.
 fn claude_tool(tool: &str) -> String {
     tool.chars()
-        .map(
+        .flat_map(
             |c| match c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                true => c,
-                false => '_',
+                true => std::iter::repeat_n(c, 1),
+                false => std::iter::repeat_n('_', c.len_utf16()),
             },
         )
         .collect()

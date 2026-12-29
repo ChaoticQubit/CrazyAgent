@@ -39,6 +39,9 @@ fn only_running_agents_are_counted_each_in_its_own_project() {
     ] {
         records.put(record(id, project, state)).expect("written");
     }
+    let mut session = record("ag-6", "three", State::Running);
+    session.task = "Interactive session".into();
+    records.put(session).expect("written");
     let counted: Vec<(&str, u32)> = records.running().into_iter().collect();
     assert_eq!(counted, [("one", 2), ("two", 1)]);
 }

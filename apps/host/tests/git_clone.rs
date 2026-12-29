@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[path = "../../../crates/test_support/poll_support/mod.rs"]
+mod poll_support;
 
 use base64::Engine as _;
 use host::git_remote::{Cli, GitRemote, Limits, Setup};
@@ -640,4 +643,34 @@ fn nothing_the_owner_has_set_up_for_git_is_read_or_run() {
     assert!(!shown.contains(TOKEN), "the token was printed");
     assert!(!marker.exists(), "{:?}", std::fs::read_to_string(&marker));
     assert!(!decoy.join("trace").exists(), "git traced");
+}
+
+#[test]
+fn a_running_clone_records_the_group_git_leads() {
+    let rig = Arc::new(Rig::new());
+    let records = rig.root.join("records");
+    let seen = Arc::new(Mutex::new(None));
+    let (asked, told) = (Arc::clone(&rig), Arc::clone(&seen));
+    let server = Server::with_hook(Answer::Silent, move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let _ = poll_support::poll_until(deadline, || {
+            let record = std::fs::read_dir(&records).unwrap().next().unwrap();
+            let text = std::fs::read_to_string(record.unwrap().path()).unwrap();
+            let [_, group, started] = text.split('\0').collect::<Vec<_>>()[..] else {
+                return false;
+            };
+            let mut ps = Command::new("/bin/ps");
+            ps.args(["-o", "pgid=", "-o", "command=", "-p", group]);
+            let listed = String::from_utf8_lossy(&piped(&mut ps).stdout).into_owned();
+            *told.lock().unwrap() = Some((group.to_owned(), started.to_owned(), listed));
+            true
+        });
+        asked.stopped.store(true, Ordering::SeqCst);
+    });
+    let failed = rig.fetch(server.web(), &[server.host()]).unwrap_err();
+    assert_eq!(failed, "github_clone_stopped");
+    let (group, started, listed) = seen.lock().unwrap().take().expect("a recorded group");
+    assert!(listed.trim_start().starts_with(&group), "{listed}");
+    assert!(listed.contains("clone"), "{listed}");
+    assert!(!started.is_empty());
 }

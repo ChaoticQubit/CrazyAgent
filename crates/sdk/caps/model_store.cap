@@ -84,3 +84,15 @@ capability model_store.set_reset(account: u64, window: text, at_ms: option<u64>)
   needs: model_rows.write
   access: write
   words: "Save when one account's limit resets"
+type LimitReadRow { account: u64, read_ms: option<u64>, tried_ms: option<u64>, failed: option<text>, asked: bool, next_ms: u64 }
+type LimitReadRows { items: list<LimitReadRow> }
+capability model_store.limit_reads() -> LimitReadRows
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read when your accounts' limits were last read"
+capability model_store.ask_limits() -> unit
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Ask for your accounts' limits to be read"

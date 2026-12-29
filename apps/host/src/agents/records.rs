@@ -102,6 +102,8 @@ pub(crate) struct Records {
     /// The agents with a marker file saying nobody has typed into their session. An agent
     /// without one counts as typed into.
     untouched: BTreeSet<String>,
+    /// The agents found recorded as running when the folder was opened.
+    cut_off: Vec<String>,
 }
 
 impl Records {
@@ -115,6 +117,7 @@ impl Records {
             .create(folder)?;
         let mut held = BTreeMap::new();
         let mut untouched = BTreeSet::new();
+        let mut cut_off = Vec::new();
         for entry in fs::read_dir(folder)?.take(RECORDS_MAX) {
             let path = entry?.path();
             if path.extension().is_none_or(|extension| extension != "json") {
@@ -132,6 +135,7 @@ impl Records {
             };
             if record.state == State::Running {
                 record.state = State::Stopped;
+                cut_off.push(record.id.clone());
             }
             record.terminal |= record.task == SESSION_TASK;
             if folder.join(marker(&record.id)).is_file() {
@@ -143,7 +147,13 @@ impl Records {
             folder: folder.to_path_buf(),
             held,
             untouched,
+            cut_off,
         })
+    }
+
+    /// The agents an ended host left recorded as running, given once.
+    pub(crate) fn take_cut_off(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.cut_off)
     }
 
     /// Whether the host started an agent's session and nobody has typed into it. Input: the
@@ -233,13 +243,13 @@ impl Records {
         self.held.values()
     }
 
-    /// The running agents of each project, without untouched sessions. Output: the project
-    /// ids in order with their counts, none with zero.
+    /// The agents at work in each project: its running agents, its terminal session not
+    /// counted. Output: the project ids in order with their counts, none with zero.
     pub(crate) fn running(&self) -> BTreeMap<&str, u32> {
         let mut counted = BTreeMap::new();
         let work = self
             .all()
-            .filter(|record| record.state == State::Running && !self.untouched(&record.id));
+            .filter(|record| record.state == State::Running && record.task != SESSION_TASK);
         for record in work {
             *counted.entry(record.project.as_str()).or_insert(0) += 1;
         }

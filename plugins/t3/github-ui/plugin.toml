@@ -2,6 +2,6 @@ plugin = "github-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["github.account", "github.events", "github.read"]
+permissions = ["github.account", "github.clone", "github.events", "github.read"]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]

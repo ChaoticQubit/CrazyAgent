@@ -290,7 +290,7 @@ impl AgentCaps {
         message: &str,
     ) -> Result<Accepted, Refusal> {
         open(&Self::record(held, id)?)?;
-        self.halt(held, id)?;
+        self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
@@ -390,7 +390,7 @@ impl AgentCaps {
     /// refused unless they are the tree `shown`, the one the caller's diff was read at.
     pub(super) fn discarded(&self, held: &mut Held, id: &str, shown: &str) -> Result<(), Refusal> {
         open(&Self::record(held, id)?)?;
-        self.halt(held, id)?;
+        self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;

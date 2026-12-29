@@ -10,8 +10,10 @@ import { waitUntil } from "./wait.mjs";
  * account added and no pool made or picked by hand, the Agents tab opens the project's session
  * with no press, and the Pools page says where the pool came from. The Terminals tab opens a
  * shell the same way. A project added beside a second account has no pool: its Agents tab names
- * what is missing and starts nothing. A started agent shows its own
- * screen with its task typed into it. Codex, when installed, takes its task with no question in
+ * what is missing and starts nothing. A started agent shows its own screen with its task typed
+ * into it, and is still the one shown on the next visit. The whole terminal must be in the
+ * window at every size, with every place taken by agents with long names and more rows than the
+ * window holds. Codex, when installed, takes its task with no question in
  * an ordinary project, and once the project carries Codex settings of its own it asks about the
  * folder first and is typed nothing. The accounts are made up and name a stand-in on this
  * computer, which refuses every prompt. The run fails when the network is not saved as None,
@@ -21,7 +23,6 @@ import { waitUntil } from "./wait.mjs";
 const CLAUDE = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"].find((path) => existsSync(path));
 assert.ok(CLAUDE, "Claude Code is not installed here");
 const CODEX = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"].find((path) => existsSync(path));
-const NO_POOL = "This project has no account pool";
 const NO_ACCOUNT = "Sign in to an account to start agents.";
 const PICK_A_POOL = "No pool. Pick a pool to start.";
 const MADE = "CrazyAgent made this pool when you had one account";
@@ -73,11 +74,11 @@ try {
     await app.page(`[...document.querySelectorAll(".frame-main select")].find((each) => [...each.options].some((one) => one.text === ${JSON.stringify(label)})).focus(); return null`);
     await app.send("key", label);
   };
-  const shot = async (name, down = 0) => {
+  const shot = async (name) => {
     for (const theme of ["light", "dark"]) {
       await app.page(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; return null`);
       await settled(app);
-      await app.page(`for (const moving of document.getAnimations()) if (moving.effect.getComputedTiming().endTime !== Infinity) moving.finish(); document.querySelector(".frame-main").scrollTop = ${down}; return null`);
+      await app.page(`for (const moving of document.getAnimations()) if (moving.effect.getComputedTiming().endTime !== Infinity) moving.finish(); return null`);
       await app.snapshot(`${name}-${theme}`);
     }
   };
@@ -124,6 +125,22 @@ try {
   const claudeScreen = () => until("Claude Code's words on the terminal", async () =>
     (await views()).find((view) => !view.hidden && view.height > 100 && /claude/iu.test(view.text)))
     .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
+  /** Waits until the terminal shown is wholly over its box and the box in the window, and holds
+   * that nothing around the box can scroll it out of there. Input: when this is. */
+  const inSight = async (when) => {
+    await settled(app);
+    const place = JSON.parse(await app.page(`const screen = document.querySelector("section.terminal-box .terminal-screen"); const { left, top, width, height } = screen.getBoundingClientRect();
+      const loose = []; for (let each = screen.parentElement; each !== null; each = each.parentElement) if (getComputedStyle(each).overflowY !== "visible" && (each.scrollHeight > each.clientHeight || each.scrollTop !== 0)) loose.push(each.className);
+      return JSON.stringify({ left, top, width, height, loose, inner: [innerWidth, innerHeight] })`));
+    const { left, top, width, height, loose, inner } = place;
+    assert.deepEqual(loose, [], `${when}: nothing around the terminal scrolls`);
+    assert.ok(width >= 200 && height >= 160 && top >= 0 && left + width <= inner[0] && top + height <= inner[1], `${when}: ${JSON.stringify(place)}`);
+    const near = (a, b) => Math.abs(a - b) <= 2;
+    await until(`the whole terminal in sight, ${when}`, async () => (await views()).some((view) =>
+      !view.hidden && near(view.x, left) && near(view.width, width) && near(view.height, height)))
+      .catch(async (error) => { console.error(JSON.stringify([place, await views()])); throw error; });
+    console.log(`${when}: ${inner.join("x")}, terminal ${Math.round(width)}x${Math.round(height)} at ${Math.round(left)},${Math.round(top)}`);
+  };
   const load = () => execFileSync("/usr/sbin/sysctl", ["-n", "vm.loadavg"], { encoding: "utf8" }).trim();
   const tab = () => app.tap("Agents", ".frame-body");
   const sessions = () => running().map((line) => Number.parseInt(line, 10)).sort();
@@ -135,10 +152,8 @@ try {
   console.log(`terminal ${drawn.class} ${drawn.width}x${drawn.height} at ${drawn.x},${drawn.y}\n${drawn.text}`);
   assert.equal(running().length, 1, "one session, and no press asked for it");
   assert.ok(!running()[0].includes("native-default"), "the account's own model is not named");
-  assert.ok(!(await sees(PICK_A_POOL)) && !(await sees(NO_POOL)), "the page followed by itself");
-  assert.equal(await app.page(`return document.querySelector(".frame-main").scrollTop`), 0, "the page did not scroll");
-  const whole = await app.page(`const box = document.querySelector(".terminal-screen").getBoundingClientRect(); return box.height > 100 && box.bottom <= innerHeight`);
-  assert.ok(whole, "the whole terminal is in the window");
+  assert.ok(!(await sees(PICK_A_POOL)), "the page followed by itself");
+  await inSight("the session");
   const before = sessions();
   await shot("session");
 
@@ -165,7 +180,6 @@ try {
   await app.page(`document.getElementById("typed").remove(); return null`);
 
   const agentScreen = async (words) => {
-    await app.page(`document.querySelector("section.terminal-box .terminal-screen").scrollIntoView({ block: "end" }); return null`);
     return until(`"${words}" on the agent's screen`, async () =>
       (await views()).find((view) => !view.hidden && view.height > 100 && view.text.includes(words)))
       .catch(async (error) => { console.error(JSON.stringify(await views())); console.error(await app.text()); throw error; });
@@ -197,6 +211,12 @@ try {
     assert.ok(!(await agentScreen("Folder access")).text.includes("say hi"), "nothing is typed into Codex's question");
     assert.equal(sent.length, already, "Codex sent the model nothing");
     console.log(readFileSync(join(state, "agent-records", unsent()[0]), "utf8"));
+    await until("the page saying the task was not typed", () => sees("its task was not typed"));
+    assert.equal(await app.page(`return document.querySelector(".frame-main textarea").value`), "say hi from codex again", "the task to copy");
+    await inSight("an untyped task");
+    await shot("untyped");
+    await app.tap("Done", ".frame-main");
+    await until("the note gone", async () => !(await sees("its task was not typed")));
     await pick("Claude Code");
     await settled(app);
   }
@@ -221,27 +241,75 @@ try {
   await until("the whole task in Claude Code's own record with no view of its terminal", () => recorded(long).length > 0);
   console.log(`Claude Code took the task ${Date.now() - unseen} ms after Start, with its terminal out of sight`);
   await go(`#/project/${project}/agents`);
-  await until("the new agent's row", () => sees("Claude Code on agent/"));
-  await app.tap("Show terminal", ".frame-main");
+  const pressAt = async (find) => {
+    await settled(app);
+    await app.send("mouse", `${await app.page(`const found = ${find}; found.scrollIntoView({ block: "center" }); const box = found.getBoundingClientRect(); return Math.round(box.x + 20) + " " + Math.round(box.y + 14)`)} 0`);
+  };
+  const rowOf = (name) => `[...document.querySelectorAll(".ui-split-rest .ui-list-row")].find((each) => each.innerText.split("\\n")[0] === ${JSON.stringify(name)})`;
+  await until("the new agent's row", () => app.page(`return ${rowOf("say hi")} !== undefined`));
+  await pressAt(rowOf("say hi"));
+  await until("the new agent's name", async () => (await app.page(`return document.querySelector("section.terminal-box").getAttribute("aria-label")`)) === "say hi");
   const answered = await agentScreen(REFUSAL);
   assert.ok(sent.some((each) => each.asked.startsWith("POST /v1/messages") && each.body.includes("say hi")), "Claude Code's task reached the stand-in");
   console.log(`Claude Code's screen\n${answered.text}`);
   assert.equal(recorded(long).length, 1, "the task is typed once");
   assert.ok(recorded(long)[0].includes("say hi\\n"), "its lines arrive as lines");
-  await shot("with-agent");
-  await shot("with-agent-list", 100000);
-  await app.size(720, 520);
-  await settled(app);
-  await shot("small");
-  assert.ok(await app.page(`return document.querySelector(".terminal-screen").getBoundingClientRect().height >= 160`), "the box keeps a height");
-  await app.size(1200, 800);
+  await go(`#/project/${project}/overview`);
+  await tab();
+  await until("the same agent on the next visit", async () => (await app.page(`return document.querySelector("section.terminal-box")?.getAttribute("aria-label") ?? ""`)) === "say hi");
+  await inSight("a session and its agents");
+  await shot("with-agents");
+  await app.size(1440, 900);
+  await inSight("a wide window");
+  await shot("with-agents-wide");
+  await app.size(900, 640);
+
+  const rowsNamed = (name) => app.page(`return [...document.querySelectorAll(".frame-main .ui-list-row")].filter((row) => row.innerText.startsWith(${JSON.stringify(name)})).length`);
+  const FULL = "8 agents are running, the most at once.";
+  for (let each = 1; !(await sees(FULL)); each += 1) {
+    assert.ok(each <= 8, "the limit is said");
+    const name = `Task ${each} with a name`;
+    await typeTask(`${name} that is far too long for any tab or row of a small window to hold in full`);
+    await settled(app);
+    await app.tap("Start agent", ".frame-main");
+    await until(`the row of ${name}`, async () => (await rowsNamed(name)) === 1);
+  }
+  const stops = `[...document.querySelectorAll(".ui-split-rest .ui-row > .btn")].filter((each) => each.innerText === "Stop")`;
+  assert.ok(await app.page(`return ${stops}.length`) >= 8, "Stop is on every running row");
+  await inSight("every place taken");
+  await shot("limit");
+  await app.page(`const list = document.querySelector(".ui-split-rest"); const row = list.querySelector(".ui-row:has(> .ui-list)"); for (let each = 0; each < 40; each += 1) list.append(row.cloneNode(true)); return null`);
+  for (const [width, height] of [[900, 640], [760, 560], [1440, 900]]) {
+    await app.size(width, height);
+    await app.page(`document.querySelector(".ui-split-rest").scrollTop = 100000; return null`);
+    await inSight("more rows than fit, scrolled to the last");
+    await shot(`many-${width}`);
+  }
+  await app.size(900, 640);
+  await go(`#/project/${project}/overview`);
+  await go(`#/project/${project}/agents`);
+  await pressAt(`[...document.querySelectorAll(".ui-split-rest .ui-list-row")].find((each) => each.innerText.startsWith("Task 1 with a name"))`);
+  await until("the picked agent's terminal", async () => (await app.page(`return document.querySelector("section.terminal-box")?.getAttribute("aria-label") ?? ""`)).startsWith("Task 1 with a name"));
+  await inSight("a picked agent");
+  const count = running().length;
+  await pressAt(`${stops}.find((each) => each.parentElement.innerText.startsWith("Task 1 with a name"))`);
+  await until("room again after one Stop", async () => !(await sees(FULL)) && running().length < count);
+  await until("Start again in the same place", () => sees("Start again"));
+  await shot("stopped");
+  await app.tap("Start again", ".terminal-box");
+  await until("the same agent running again", () => running().length === count);
+  await inSight("an agent started again");
 
   await go(`#/project/${project}/terminals`);
   const shell = await until("a shell with no press", async () =>
     (await views()).find((view) => !view.hidden && view.height > 100 && view.text.trim() !== "" && !/claude code/iu.test(view.text)))
     .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
   console.log(`shell by itself:\n${shell.text}`);
-  assert.equal(await app.page(`return document.querySelectorAll(".terminal-tabs button").length`), CODEX === undefined ? 3 : 5);
+  await inSight("a shell with every agent's tab over it");
+  const tabs = JSON.parse(await app.page(`return JSON.stringify([...document.querySelectorAll(".terminal-tabs button")].map((each) => each.innerText))`));
+  for (const name of ["Interactive session", "say hi", "Shell"]) assert.ok(tabs.includes(name), `${name} in ${tabs}`);
+  assert.ok(!tabs.some((each) => /\bag-\d/u.test(each)), `no tab is named by an id: ${tabs}`);
+
 
   if (CODEX === undefined) addCodexAccount(state, model.url);
   const second = join(home, "Second");
@@ -265,9 +333,7 @@ try {
   assert.equal(await boxes(), 0, "no terminal box");
   await shot("no-pool");
   assert.equal(log().split("what=project_session").length, tried, "no session was tried");
-  await typeTask("say hi");
-  await press("Start agent", ".frame-main", NO_POOL);
-  assert.match(log(), /agents_start_refused what=agent code=agents_project_no_pool/u);
+  assert.equal(await app.page(`return document.querySelectorAll(".frame-main form").length`), 0, "no start that cannot work");
   assert.deepEqual(sessions(), kept, "nothing started");
   assertSealed(state, model.url);
   assertNoAccountOutside(state);

@@ -14,6 +14,29 @@ impl ProjectSandbox {
         Ok(self)
     }
 
+    /// Opens one folder inside a retained root for reading, which that root's guard denies
+    /// otherwise; nothing beside it is opened and it is never written. Input: a canonical
+    /// existing folder strictly inside a retained root. Output: the sandbox, or a refusal.
+    pub fn allow_read_in_retained(mut self, folder: &Path) -> Result<Self, SandboxError> {
+        if self.read_roots.len() >= READ_ROOTS_MAX {
+            return Err(invalid("too many read roots"));
+        }
+        let inside = self
+            .retained
+            .iter()
+            .any(|root| folder != root && folder.starts_with(root));
+        if !inside || !clean_absolute(folder) || canonical(folder).ok().as_deref() != Some(folder) {
+            return Err(invalid("only a folder inside a retained root is opened"));
+        }
+        assert!(
+            self.writable_roots()
+                .all(|root| !folder.starts_with(root) && !root.starts_with(folder))
+        );
+        self.read_roots.push(folder.to_path_buf());
+        self.opened.push(folder.to_path_buf());
+        Ok(self)
+    }
+
     /// Lets a Node script harness find the `node` beside it, as its sign-in does: under an npm
     /// prefix ([`crate::harnesses::node_prefix`]) only `bin`, the harness's package folder and
     /// the real file `bin/node` links to become readable, Seatbelt denying credential names
@@ -1003,6 +1026,12 @@ impl ProjectSandbox {
     #[cfg(target_os = "linux")]
     pub(crate) fn carved_home(&self) -> Option<&(PathBuf, PathBuf)> {
         self.carved_home.as_ref()
+    }
+
+    /// The folders opened inside retained roots. Output: the folders.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn opened(&self) -> &[PathBuf] {
+        &self.opened
     }
 
     /// The worktree [`Self::confine_to_worktree`] confines the agent to, with its admin folder

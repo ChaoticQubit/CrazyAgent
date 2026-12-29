@@ -611,18 +611,16 @@ fn as_installers<T>(
     answer
 }
 
-/// An install queued while no host runs is taken by the next host's tick and run through
-/// the npm of the setup folder.
+/// Queues one install in the store of a host that ran and stopped, with `script` as the npm
+/// of the setup folder, for the next host's tick to run. Input: the home and the script.
 #[cfg(unix)]
-#[test]
-fn a_queued_install_is_run_by_the_hosts_tick() {
+fn queue_install(base: &Path, script: &str) {
     use crazyagent_plugin_installers::INSTALLER;
     use sdk::generated::installer::{self, Serve as _};
     use std::os::unix::fs::PermissionsExt;
 
-    let (_folder, base) = fixture_base();
-    let root = state_root(&base);
-    let mut first = Host::start(&base);
+    let root = state_root(base);
+    let mut first = Host::start(base);
     first.serving();
     drop(first);
 
@@ -631,11 +629,102 @@ fn a_queued_install_is_run_by_the_hosts_tick() {
     for folder in [root.join("setup"), root.join("setup/node"), bin.clone()] {
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    fs::write(bin.join("npm"), "#!/bin/sh\necho fake npm \"$@\"\n").unwrap();
+    fs::write(bin.join("npm"), script).unwrap();
     fs::set_permissions(bin.join("npm"), fs::Permissions::from_mode(0o755)).unwrap();
     as_installers(&root, &installer::INSTALL_MANY, |host| {
         INSTALLER.install_many(host, "host", vec!["codex".to_owned()])
     });
+}
+
+/// A host running an install that will not end on its own for a minute. Output: its home's
+/// folder, the home, the host and the process group of the install.
+#[cfg(unix)]
+fn installing_host() -> (tempfile::TempDir, PathBuf, Host, rustix::process::Pid) {
+    let (folder, base) = fixture_base();
+    let started = base.join("npm-pid");
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{0}.part' && mv '{0}.part' '{0}'\n/bin/sleep 60\n",
+        started.display()
+    );
+    queue_install(&base, &script);
+    let mut host = Host::start(&base);
+    host.serving();
+    let found = poll_support::poll_until(std::time::Instant::now() + WAIT, || started.exists());
+    assert!(found, "the install never started");
+    let pid = fs::read_to_string(&started)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let group = rustix::process::Pid::from_raw(pid).unwrap();
+    (folder, base, host, group)
+}
+
+#[cfg(unix)]
+fn terminate(host: &Host) {
+    let pid = i32::try_from(host.pid()).unwrap();
+    let pid = rustix::process::Pid::from_raw(pid).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+}
+
+/// Asserts that the host ends within `bound`, with the exit a supervisor restarts, and that
+/// nothing of the install's group outlives it.
+#[cfg(unix)]
+fn left_within(host: &mut Host, group: rustix::process::Pid, bound: std::time::Duration) {
+    let mut status = None;
+    let ended = poll_support::poll_until(std::time::Instant::now() + bound, || {
+        status = host.child.try_wait().unwrap();
+        status.is_some()
+    });
+    assert!(ended, "the host was still running after {bound:?}");
+    assert_eq!(status.unwrap().code(), Some(1));
+    let gone = poll_support::poll_until(std::time::Instant::now() + WAIT, || {
+        rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH)
+    });
+    assert!(gone, "the install outlived the host");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminated_host_ends_a_running_install_within_thirty_seconds() {
+    use crazyagent_plugin_installers::INSTALLER;
+    use sdk::generated::installer::{self, Serve as _};
+
+    let (_folder, base, mut host, group) = installing_host();
+    terminate(&host);
+
+    left_within(&mut host, group, std::time::Duration::from_secs(29));
+
+    let last = as_installers(&state_root(&base), &installer::LAST, |host| {
+        INSTALLER.last(host, "host", "codex".to_owned())
+    });
+    assert!(last.is_none(), "a cut install is run again, not recorded");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_sigterm_leaves_at_once() {
+    let (_folder, _base, mut host, group) = installing_host();
+    terminate(&host);
+    let heard = std::iter::from_fn(|| host.lines.recv_timeout(WAIT).ok())
+        .find(|line| line.contains("host_stopping"));
+    assert!(heard.is_some(), "the host did not say it is stopping");
+    terminate(&host);
+
+    left_within(&mut host, group, std::time::Duration::from_secs(5));
+}
+
+/// An install queued while no host runs is taken by the next host's tick and run through
+/// the npm of the setup folder.
+#[cfg(unix)]
+#[test]
+fn a_queued_install_is_run_by_the_hosts_tick() {
+    use crazyagent_plugin_installers::INSTALLER;
+    use sdk::generated::installer::{self, Serve as _};
+
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    queue_install(&base, "#!/bin/sh\necho fake npm \"$@\"\n");
 
     let mut second = Host::start(&base);
     second.serving();
@@ -652,6 +741,23 @@ fn a_queued_install_is_run_by_the_hosts_tick() {
     assert!(ended.ok, "{:?} {output}", ended.code);
     assert!(output.contains("fake npm install"), "{output}");
     assert!(output.contains("--ignore-scripts"), "{output}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminated_host_stops_as_it_does_when_asked() {
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    let (endpoint, _) = host.serving();
+    let pid = i32::try_from(host.pid()).unwrap();
+    let pid = rustix::process::Pid::from_raw(pid).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let said = std::iter::from_fn(|| host.lines.recv_timeout(WAIT).ok())
+        .find(|line| line.contains("host_terminated"));
+    assert!(said.is_some(), "the host did not say why it stopped");
+    let status = host.child.wait().unwrap();
+    assert_eq!(status.code(), Some(1), "a supervisor starts it again");
+    assert!(!endpoint.exists() || std::os::unix::net::UnixStream::connect(&endpoint).is_err());
 }
 
 /// A store an earlier build left, with one account, one project and no pool, has its pool once

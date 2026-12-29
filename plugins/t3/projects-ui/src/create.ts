@@ -8,6 +8,7 @@ import { actionable, button, clean, el, heading, row, stack, text } from "../../
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { PLATFORMS, codeOf, prose } from "../../project-ui/src/common.ts";
 import { chooseFolder } from "../../settings-ui/src/home.ts";
+import { blocker } from "./reasons.ts";
 import { startInput } from "./runs.ts";
 import { start } from "../../../../crates/sdk/ts/src/generated/workflow.ts";
 
@@ -182,6 +183,7 @@ async function finish(host: Host, draft: Draft, project: Added, pooled: Result<u
   const committed = await firstCommit(host, project.id);
   const wanted = draft.research.length > 0;
   const researched = wanted && committed && chosenPool(draft) !== null && pooled?.ok === true
+    && await blocker(host, project.id) === null
     && (await start(host, project.id, "research", startInput(draft.research))).ok;
   const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
   return { step: "created", id: project.id, name: project.name, missed, note, open: true };

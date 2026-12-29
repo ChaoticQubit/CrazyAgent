@@ -112,9 +112,9 @@ function refused(what: string, result: Result<unknown>): Tree {
 }
 
 /** The Overview page of one project: the four Overview tabs with their text,
- * proposal and editor, and the setup facts. Inputs: the host and the project id. Output: the
- * page's tree. */
-export async function overviewPage(host: Host, id: string): Promise<Tree> {
+ * proposal and editor, and the setup facts. Inputs: the host, the project id and whether the
+ * desktop app draws it. Output: the page's tree. */
+export async function overviewPage(host: Host, id: string, desktop: boolean): Promise<Tree> {
   if (id !== project) {
     project = id;
     selected = "quick_info";
@@ -135,7 +135,7 @@ export async function overviewPage(host: Host, id: string): Promise<Tree> {
     heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
-    ...(read.ok ? await commandsSection(host, id, selected) : []),
+    ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
     plan.tree,
     await usageCard(host, id),
     fields.ok ? facts(fields.value) : refused("project details", fields),

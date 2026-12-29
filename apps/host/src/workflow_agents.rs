@@ -272,7 +272,10 @@ impl Runner {
             }
             Err(refusal) => {
                 eprintln!("workflow_agent_refused run={} {refusal:?}", step.run);
-                binding.end = Some(failed("workflow_agent_refused"));
+                binding.end = Some(match &refusal {
+                    Refusal::Failed { code } | Refusal::Rejected { code } => failed(code),
+                    _ => failed("workflow_agent_refused"),
+                });
                 self.keep(binding.clone())?;
                 self.finish(store, &binding)
             }
@@ -316,24 +319,32 @@ impl Runner {
     /// Finishes the step of an ended run. The workflow takes a step's finish once, so doing
     /// this again after a restart changes nothing.
     fn finish(&mut self, store: &Store<'_>, binding: &Binding) -> Result<(), Refusal> {
-        let outcome = match binding.end.as_ref().expect("only an ended run finishes") {
+        let ended = match binding.end.as_ref().expect("only an ended run finishes") {
             End::Replied(reply) => texts::keep(store, binding, reply)?,
             End::Failed(code) => {
                 eprintln!("workflow_agent_failed run={} {code}", binding.run);
-                Outcome::Failed
+                Some(code.clone())
             }
         };
         store.write(&workflow::BLOCK_DONE, |host| {
-            serve::block_done(
-                host,
-                binding.run,
-                binding.step,
-                binding.block.clone(),
-                binding.item,
-                outcome,
-                encode_delta(&Delta { sets: Vec::new() }),
-                Caller::Plugin,
-            )
+            let output = encode_delta(&Delta { sets: Vec::new() });
+            let (run, step, item) = binding.key();
+            let block = binding.block.clone();
+            match &ended {
+                Some(code) => {
+                    serve::block_failed(host, run, step, block, item, output, Caller::Plugin, code)
+                }
+                None => serve::block_done(
+                    host,
+                    run,
+                    step,
+                    block,
+                    item,
+                    Outcome::Done,
+                    output,
+                    Caller::Plugin,
+                ),
+            }
         })?;
         self.release(binding)
     }

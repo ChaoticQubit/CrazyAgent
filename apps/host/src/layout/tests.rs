@@ -16,6 +16,8 @@ use super::HOST_HOOKS;
 use super::HostLayout;
 use super::INSTANCE_LOCK;
 use super::LayoutScope;
+#[cfg(unix)]
+use super::NoHookFolder;
 use super::agent_sandbox;
 #[cfg(windows)]
 use super::grants_folder_in;
@@ -989,4 +991,94 @@ fn a_shared_state_root_is_refused_before_any_lock_file_is_made() {
     assert_eq!(layout.lock_instance().err(), Some("layout_folder_unsafe"));
 
     assert!(fs::symlink_metadata(layout.state_root().join(INSTANCE_LOCK)).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_folders_sit_in_the_owners_home_outside_every_cleaned_place() {
+    let Fixture { _temp, root } = fixture();
+    let layout = layout_at(&root);
+    let expected = if cfg!(target_os = "macos") {
+        root.join("Library/CrazyAgent-hooks")
+    } else {
+        root.join(".local/state/crazyagent-hooks")
+    };
+    assert_eq!(layout.hooks_root(), expected);
+    let state = root.join("state");
+    let moved = HostLayout::from_env(env(&[(BASE, os(&root)), ("XDG_STATE_HOME", os(&state))]));
+    let expected = if cfg!(target_os = "macos") {
+        expected
+    } else {
+        state.join("crazyagent-hooks")
+    };
+    assert_eq!(moved.unwrap().hooks_root(), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_folder_is_made_only_where_every_part_is_the_owners_own_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let Fixture { _temp, root } = fixture();
+    let owner = root.join("owner");
+    fs::create_dir(&owner).unwrap();
+    let layout = layout_at(&owner);
+    let home = root.join("run-1/home");
+    let made = layout.make_hook_folder(&home).unwrap();
+    for folder in [layout.hooks_root(), &made] {
+        let mode = fs::metadata(folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{folder:?}");
+    }
+    assert_eq!(layout.make_hook_folder(&home), Err(NoHookFolder::Unsafe));
+
+    let next = root.join("run-2/home");
+    fs::set_permissions(layout.hooks_root(), PermissionsExt::from_mode(0o750)).unwrap();
+    assert_eq!(layout.make_hook_folder(&next), Err(NoHookFolder::Unsafe));
+    assert_eq!(layout.hook_leftovers(8), Vec::<String>::new());
+
+    let moved = root.join("moved");
+    fs::rename(layout.hooks_root(), &moved).unwrap();
+    fs::set_permissions(&moved, PermissionsExt::from_mode(0o700)).unwrap();
+    link(&moved, layout.hooks_root());
+    assert_eq!(layout.make_hook_folder(&next), Err(NoHookFolder::Unsafe));
+
+    let linked = root.join("linked");
+    link(&owner, &linked);
+    let through = layout_at(&linked);
+    assert_eq!(through.make_hook_folder(&next), Err(NoHookFolder::Unsafe));
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_start_sweep_removes_only_this_hosts_hook_folders() {
+    let Fixture { _temp, root } = fixture();
+    let layout = layout_at(&root);
+    layout.prepare().unwrap();
+    let _scope = LayoutScope::enter(&layout);
+    let made = layout
+        .make_hook_folder(&layout.agents().join("7-1/home"))
+        .unwrap();
+    fs::write(made.join("script"), "value").unwrap();
+    let others = ["0000000000000000-7-1", "notes", "7-1"];
+    let others = others.map(|name| layout.hooks_root().join(name));
+    let mine_but_no_run = made.with_file_name(format!(
+        "{}-notes",
+        made.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split('-')
+            .next()
+            .unwrap()
+    ));
+    for folder in others.iter().chain([&mine_but_no_run]) {
+        fs::create_dir(folder).unwrap();
+    }
+
+    assert_eq!(crate::sdk_exec::sweep_leftovers(&layout), 1);
+
+    assert!(!made.exists());
+    for folder in others.iter().chain([&mine_but_no_run]) {
+        assert!(folder.is_dir(), "{folder:?}");
+    }
 }

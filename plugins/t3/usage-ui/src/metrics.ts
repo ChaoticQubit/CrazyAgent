@@ -1,5 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { accounts, projectUsage, usageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { accounts, limitReads, projectUsage, usageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account, ModelUsage, UsageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -147,6 +147,7 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
   const since = rangeStart(Date.now());
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
+  const reads = await limitReads(host);
   const priced = settings !== null && settings.prices !== "off";
   const choices = row(
     segmented("range", "Range", RANGES, range, "range:pick"),
@@ -167,7 +168,7 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
     ...split,
-    ...(accountWide ? limitsSection(all, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
+    ...(accountWide ? limitsSection(all, reads.ok ? reads.value.items : null, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   ) };
 }
 

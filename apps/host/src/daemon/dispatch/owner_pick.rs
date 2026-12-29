@@ -1,11 +1,12 @@
 use super::{Dispatch, Phase};
 use crate::daemon::requests::refused;
+use crate::github_worker;
 use crate::sdk_fs::FsCaps;
-use bus_gateway::{Confirmed, Gateway};
+use bus_gateway::{Confirmed, Gateway, Switches};
 use kernel_storage::fs_home::home::{self, PendingHome};
 use kernel_storage::fs_home::pick::{PICKS, PickHeld, PickKind};
 use kernel_storage::fs_home::{add, move_home, watch};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::envelope::call_wire;
 use sdk_host::{Bound, Providers};
@@ -131,12 +132,22 @@ fn end_move(db: &Connection, state_root: &Path) -> Result<(), &'static str> {
     })
 }
 
+/// Refuses a move of the projects folder while a clone into it is queued or running.
+fn no_clone(tx: &Transaction<'_>, switches: &dyn Switches) -> Result<(), &'static str> {
+    match github_worker::clone_under_way(tx, switches) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err("home_clone_running"),
+        Err(_) => Err(crate::session::STORE_FAILED),
+    }
+}
+
 /// Checks a home move and records it as pending. Output: the new home.
 fn plan_move(
     db: &mut Connection,
     state_root: &Path,
     path: &str,
     exchange: u64,
+    switches: &dyn Switches,
 ) -> Result<PathBuf, &'static str> {
     let failed = |_| crate::session::STORE_FAILED;
     let target = safe_folder(path, state_root)?;
@@ -164,6 +175,7 @@ fn plan_move(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| crate::session::STORE_FAILED)?;
+    no_clone(&tx, switches)?;
     let pending = PendingHome {
         request: format!("pick-{exchange}"),
         exchange,
@@ -276,7 +288,9 @@ impl Dispatch {
                 *moving = None;
                 let exchange = super::now_ms();
                 end_move(&db, &self.state_root)
-                    .and_then(|()| plan_move(&mut db, &self.state_root, value, exchange))
+                    .and_then(|()| {
+                        plan_move(&mut db, &self.state_root, value, exchange, &self.switches)
+                    })
                     .and_then(|target| {
                         PICKS
                             .mint("projects", PickKind::HomeTarget, exchange, target)
@@ -308,7 +322,20 @@ impl Dispatch {
     ) -> Vec<u8> {
         let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let still = (capability == MOVE_HOME).then(|| self.agents_closed());
-        if let Some(Err(code)) = still {
+        let cloning = (capability == MOVE_HOME)
+            .then(|| {
+                let tx = db
+                    .unchecked_transaction()
+                    .map_err(|_| crate::session::STORE_FAILED)?;
+                no_clone(&tx, &self.switches)
+            })
+            .and_then(Result::err);
+        if let Some(code) = still
+            .as_ref()
+            .and_then(|still| still.as_ref().err())
+            .copied()
+            .or(cloning)
+        {
             let code = code.to_owned();
             return super::reply(Err::<Vec<u8>, _>(Refusal::Rejected { code }), true);
         }

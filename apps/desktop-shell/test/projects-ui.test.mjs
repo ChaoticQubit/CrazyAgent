@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
+const READY = { "harness.list": ok([{ id: "claude-code", path: "/bin/claude" }]), "model.pick": ok({ account: "1" }) };
 const projects = (count) => Array.from({ length: count }, (_, at) => ({ id: `p${at + 1}`, name: `Project ${at + 1}` }));
 const served = (all) => ({
   "projects.cards": ({ after, limit }) => {
@@ -11,6 +12,7 @@ const served = (all) => ({
   "agent_desk.counts": ok({ items: [], more: false }),
   "questions.counts": ok({ counts: [], next: null }),
   "projects.found": ok({ folders: all.map((card) => card.name), more: false, readable: true }),
+  "workflow.recovery": ok({ runs: [] }),
 });
 
 test("33 projects show 32 cards and More reads after the 32nd", async () => {
@@ -18,7 +20,7 @@ test("33 projects show 32 cards and More reads after the 32nd", async () => {
   const first = (await plugin.render({ page: "projects" })).page;
   assert.equal(first.nodes.filter((node) => node.component.kind === "card").length, 32);
   assert.ok(texts(first).includes("Project 32") && !texts(first).includes("Project 33"));
-  assert.deepEqual(actions(first).slice(0, 3), ["new:open", "existing:open", "go:project:overview:p1"]);
+  assert.deepEqual(actions(first).slice(0, 4), ["new:open", "clone:open", "existing:open", "go:project:overview:p1"]);
   assert.ok(actions(first).includes("more:p32"));
   await plugin.act("more:p32");
   const second = (await plugin.render({ page: "projects" })).page;
@@ -34,6 +36,7 @@ test("a refused projects.cards falls back to projects.list, on the desktop and t
     "projects.found": ok({ folders: ["a\u202eb"], more: false, readable: true }),
     "projects.cards": refused("unknown_capability"),
     "projects.list": ok({ items: [{ id: "p1", name: "a\u202eb", repository_count: 1 }], more: false }),
+    "workflow.recovery": ok({ runs: [] }),
   });
   const { desktop, tui } = await plugin.renderBoth({ page: "projects" });
   for (const drawn of [desktop, tui]) assert.ok(texts(drawn.page).includes("a b"));
@@ -98,6 +101,7 @@ test("refused counts still list the projects, with names kept as text", async ()
 
 const creation = (more = {}) => ({
   ...served([]),
+  ...READY,
   "projects.home": ok({ set: true, readable: true }),
   "owner.set_projects_folder": ok({}),
   "model.pools": ok({ pools: [{ id: "pool-1", name: "Work", members: [], projects: [], strategy: null, fallback_allowed: true }] }),
@@ -241,6 +245,7 @@ const view = (run, project, workflow, paused = null) => ({
 });
 const setup = (research) => ({ about: "", tech_stack: [], platforms: [], research, pool: null });
 const workflows = (more = {}) => ({
+  ...READY,
   "agent_desk.repository": ok({ state: "ready", files: 1, commit: [], left_out: [], digest: "d" }),
   "workflow.runs": ok({ runs: [{ run: "1", gaps: 0 }, { run: "2", gaps: 0 }, { run: "3", gaps: 0 }], more: false }),
   "workflow.status": ({ run }) => ok(view(run, run === "2" ? "other" : "p1", run === "3" ? "planning" : "research", run === "3" ? "x" : null)),
@@ -260,10 +265,10 @@ test("a project's Overview shows its own open runs and the failed ones", async (
     assert.deepEqual(actions(drawn.page), ["run:cancel:1", "run:cancel:3"]);
   }
   const failed = await loadPlugin("projects-ui", workflows({
-    "workflow.recovery": ok({ runs: [{ run: "1", project: "p1", workflow: "research", block: "researcher", reason: "agent_failed", retry: true }] }),
+    "workflow.recovery": ok({ runs: [{ run: "1", project: "p1", workflow: "research", block: "researcher", reason: "agents_project_unknown", retry: true }] }),
   }));
   const lines = texts((await failed.render(RUNS)).page);
-  assert.ok(lines.includes("Failed") && lines.includes("agent_failed") && !lines.includes("Running"));
+  assert.ok(lines.includes("Failed") && lines.includes("This project is no longer listed.") && !lines.includes("Running"));
   assert.deepEqual(actions((await failed.render(RUNS)).page), ["run:cancel:3", "run:retry:1", "run:dismiss:1"]);
 });
 
@@ -284,6 +289,7 @@ test("the runs section is drawn again when a run starts, moves or ends", async (
     "workflow.WorkflowBlockStarted",
     "workflow.WorkflowStepped",
     "workflow.WorkflowRunEnded",
+    "model.ModelChanged",
   ]);
 });
 
@@ -375,6 +381,7 @@ const home = (extra = {}) => ({
   "questions.counts": ok({ counts: [{ project: "p2", pending: 1 }], next: null }),
   "projects.found": ok({ folders: ["atlas", "beta"], more: false, readable: true }),
   "projects.home": ok({ set: true, readable: true, unfinished: false }),
+  "workflow.recovery": ok({ runs: [] }),
   ...extra,
 });
 const under = (page, at) => [page.nodes[at].component.text ?? [], ...(page.nodes[at].children ?? []).map((child) => under(page, child))].flat();
@@ -419,4 +426,24 @@ test("Home's cards follow agents, questions and the window's focus, with New pro
   for (const kind of ["projects.ProjectsChanged", "agent_desk.AgentsChanged", "questions.QuestionAsked", "window.Focused"]) assert.ok(shown.kinds.includes(kind), kind);
   const primary = shown.page.nodes.filter((node) => node.component.look === "primary");
   assert.deepEqual(primary.map((node) => node.component.label), ["New project"]);
+});
+
+test("Clone from GitHub loads the list and opens its page in one press", async () => {
+  for (const all of [[], projects(1)]) {
+    const plugin = await loadPlugin("projects-ui", { ...served(all), "github.repos_load": ok(null) });
+    const before = await plugin.render({ page: "projects" });
+    assert.ok(texts(before.page).includes("Clone from GitHub"));
+    assert.equal(before.go, undefined);
+    await plugin.act("clone:open");
+    assert.deepEqual(plugin.calls.at(-1), ["github.repos_load", { page: 1 }]);
+    assert.equal((await plugin.render({ page: "projects" })).go, "go:clone");
+    await plugin.act("retry");
+    assert.equal((await plugin.render({ page: "projects" })).go, undefined);
+  }
+});
+
+test("Clone from GitHub opens its page when nothing could be read, so the page says why", async () => {
+  const plugin = await loadPlugin("projects-ui", { ...served([]), "github.repos_load": refused("github_not_signed_in") });
+  await plugin.act("clone:open");
+  assert.equal((await plugin.render({ page: "projects" })).go, "go:clone");
 });

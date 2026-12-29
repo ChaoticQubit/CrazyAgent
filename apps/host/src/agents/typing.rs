@@ -51,6 +51,12 @@ pub(super) fn note_file(state_root: &Path, id: &str) -> PathBuf {
     state_root.join(RECORDS_FOLDER).join(format!("{id}.unsent"))
 }
 
+/// Whether an agent's last run was left without its task. Inputs: the host's state folder and
+/// the id of an agent held.
+pub(super) fn is_unsent(state_root: &Path, id: &str) -> bool {
+    note_file(state_root, id).is_file()
+}
+
 /// The bytes of one paste of a text. Every control character but tab and line breaks is
 /// dropped, so no text can end the paste, and line breaks become carriage returns, as a
 /// terminal sends them. Input: the text. Output: the bytes, or none when nothing is left.
@@ -70,7 +76,8 @@ pub(super) fn paste(text: &str) -> Option<Vec<u8>> {
 /// Whether a screen takes a task: its program turned bracketed paste on and its input box is
 /// shown. A question shown in the box's place has no such line. Codex draws a box before it
 /// asks about the folder, so its box counts only with the model and folder line it gets once
-/// it has started. Inputs: whether the harness is Codex and the screen.
+/// it has started, and a narrow screen leaves the shortcuts out of the line under it. Inputs:
+/// whether the harness is Codex and the screen.
 fn ready(codex: bool, screen: &vt100::Screen) -> bool {
     if !screen.bracketed_paste() {
         return false;
@@ -78,7 +85,8 @@ fn ready(codex: bool, screen: &vt100::Screen) -> bool {
     let text = screen.contents();
     if codex {
         let started = text.contains(" \u{b7} /") || text.contains(" \u{b7} ~");
-        return started && text.contains("? for shortcuts");
+        let boxed = text.contains("? for shortcuts") || text.contains("\u{2190} for agents");
+        return started && boxed;
     }
     text.contains("bypass permissions on")
 }
@@ -197,8 +205,9 @@ mod tests {
         let claude = "  bypass permissions on (shift+tab to cycle)";
         let codex = "  model default \u{b7} /copy\r\n  ? for shortcuts";
         let starting = "\x1b[?2004h\u{203a} Ask Codex to do anything\r\n  ? for shortcuts";
+        let narrow = "  model default \u{b7} /private/tmp/\r\n  a/b\r\n  \u{2190} for agents \u{26a0} 2 warnings";
         assert!(!takes(true, starting));
-        for (is_codex, shown) in [(false, claude), (true, codex)] {
+        for (is_codex, shown) in [(false, claude), (true, codex), (true, narrow)] {
             assert!(!takes(is_codex, shown));
             assert!(takes(is_codex, &format!("\x1b[?2004h{shown}")));
             assert!(!takes(is_codex, &format!("\x1b[?2004h{shown}\x1b[?2004l")));

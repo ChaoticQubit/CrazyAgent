@@ -18,7 +18,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
   return reply(page === "settings"
     ? await settingsPage(host, input.target.id, input.modifier === "Cmd")
-    : await overviewPage(host, input.target.id), KINDS);
+    : await overviewPage(host, input.target.id, input.client === "desktop"), KINDS);
 }
 
 /** Carries out one action of the page last drawn. Inputs: the bound host and the action.

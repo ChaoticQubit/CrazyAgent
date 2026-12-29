@@ -28,7 +28,7 @@ test("the page is placed in Settings and follows GitHub's events", async () => {
   assert.deepEqual(desktop.kinds, ["github.GithubChanged"]);
   assert.deepEqual(tui.kinds, ["github.GithubChanged"]);
   const manifest = readFileSync(new URL("../../../plugins/t3/github-ui/plugin.toml", import.meta.url), "utf8");
-  assert.match(manifest, /^permissions = \["github\.account", "github\.events", "github\.read"\]$/mu);
+  assert.match(manifest, /^permissions = \["github\.account", "github\.clone", "github\.events", "github\.read"\]$/mu);
 });
 
 test("signed out offers one press to sign in and one to paste, and no field", async () => {
@@ -76,7 +76,7 @@ test("signed in names the account and how it signed in, and signs out", async ()
     const { plugin, desktop } = await open(status({ state: "signed_in", login: "octocat", method }), { "github.sign_out": ok(null) });
     assert.ok(words(desktop).includes("Signed in as octocat"));
     assert.ok(words(desktop).includes(said), method);
-    assert.deepEqual(actions(desktop.page), ["sign-out"]);
+    assert.deepEqual(actions(desktop.page), ["clone-open", "sign-out"]);
     await plugin.act("sign-out");
     assert.deepEqual(plugin.calls.at(-1), ["github.sign_out", {}]);
   }
@@ -89,7 +89,7 @@ test("a login is data: no markup, no direction marks, bounded, in no action", as
   assert.ok(!drawn.includes("\u202e"));
   assert.ok(!components(desktop).some((part) => part.kind === "markdown"));
   assert.ok([...drawn.split("\n").find((line) => line.startsWith("Signed in as"))].length <= 270);
-  assert.deepEqual(actions(desktop.page), ["sign-out"]);
+  assert.deepEqual(actions(desktop.page), ["clone-open", "sign-out"]);
 });
 
 test("Linux says sign-in is off and offers no button", async () => {

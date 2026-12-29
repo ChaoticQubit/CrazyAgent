@@ -393,6 +393,18 @@ impl agent_desk::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn activity(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::agent_desk::ActivityList, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl app_settings::Serve for Unserved {
@@ -712,6 +724,17 @@ impl github::Serve for Unserved {
         _caller: &'static str,
         _page: u32,
     ) -> Result<sdk::generated::github::RepoPage, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn repos_load(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _page: u32,
+    ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
@@ -1424,6 +1447,22 @@ impl model::Serve for Unserved {
         _window: alloc::string::String,
         _at_ms: core::option::Option<u64>,
     ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn limit_reads(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model::LimitReads, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn check_limits(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
@@ -2621,6 +2660,31 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agent_desk.activity (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<sdk::generated::agent_desk::ActivityList, Refusal> {
+        self.caller.serve(
+            &agent_desk::ACTIVITY,
+            (project, after),
+            |(project, after)| agent_desk::check_activity_input(project, after),
+            |provider, (project, after)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .activity(&host, self.caller.plugin(), project, after)
+            },
+            agent_desk::check_activity_output,
+        )
+    }
+
     /// Calls agents.start (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_start(
@@ -3212,6 +3276,26 @@ impl sdk::Host for Bound<'_, '_> {
                     .sign_out(self.caller.plugin(), harness, account)
             },
             agents::check_sign_out_output,
+        )
+    }
+
+    /// Calls agents.activity (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<sdk::generated::agents::ActivityList, Refusal> {
+        self.caller.call(
+            &agents::ACTIVITY,
+            (project, after),
+            |(project, after)| agents::check_activity_input(project, after),
+            |(project, after)| {
+                self.providers
+                    .agents
+                    .activity(self.caller.plugin(), project, after)
+            },
+            agents::check_activity_output,
         )
     }
 
@@ -4363,6 +4447,27 @@ impl sdk::Host for Bound<'_, '_> {
                 self.served.github.repos(&host, self.caller.plugin(), page)
             },
             github::check_repos_output,
+        )
+    }
+
+    /// Calls github.repos_load (github.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_repos_load(&self, page: u32) -> Result<(), Refusal> {
+        self.caller.serve(
+            &github::REPOS_LOAD,
+            page,
+            github::check_repos_load_input,
+            |provider, page| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .github
+                    .repos_load(&host, self.caller.plugin(), page)
+            },
+            github::check_repos_load_output,
         )
     }
 
@@ -6190,6 +6295,44 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls model.limit_reads (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_limit_reads(&self) -> Result<sdk::generated::model::LimitReads, Refusal> {
+        self.caller.serve(
+            &model::LIMIT_READS,
+            (),
+            |_| model::check_limit_reads_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.limit_reads(&host, self.caller.plugin())
+            },
+            model::check_limit_reads_output,
+        )
+    }
+
+    /// Calls model.check_limits (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_check_limits(&self) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::CHECK_LIMITS,
+            (),
+            |_| model::check_check_limits_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.check_limits(&host, self.caller.plugin())
+            },
+            model::check_check_limits_output,
+        )
+    }
+
     /// Calls model_rows.accounts (model_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
@@ -6513,6 +6656,32 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls model_store.limit_reads (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_limit_reads(
+        &self,
+    ) -> Result<sdk::generated::model_store::LimitReadRows, Refusal> {
+        self.caller.call(
+            &model_store::LIMIT_READS,
+            (),
+            |_| model_store::check_limit_reads_input(),
+            |_| self.providers.model_store.limit_reads(self.caller.plugin()),
+            model_store::check_limit_reads_output,
+        )
+    }
+
+    /// Calls model_store.ask_limits (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_ask_limits(&self) -> Result<(), Refusal> {
+        self.caller.call(
+            &model_store::ASK_LIMITS,
+            (),
+            |_| model_store::check_ask_limits_input(),
+            |_| self.providers.model_store.ask_limits(self.caller.plugin()),
+            model_store::check_ask_limits_output,
+        )
+    }
+
     /// Calls net.request (net.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(
@@ -6704,6 +6873,25 @@ impl sdk::Host for Bound<'_, '_> {
                     .instruction_file(self.caller.plugin(), project, name)
             },
             project_policy::check_instruction_file_output,
+        )
+    }
+
+    /// Calls project_policy.shell (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_shell(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        self.caller.call(
+            &project_policy::SHELL,
+            project,
+            |project| project_policy::check_shell_input(project),
+            |project| {
+                self.providers
+                    .project_policy
+                    .shell(self.caller.plugin(), project)
+            },
+            project_policy::check_shell_output,
         )
     }
 

@@ -184,6 +184,13 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<(), Refusal>;
 
+    /// Calls agent_desk.activity (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<agent_desk::ActivityList, Refusal>;
+
     /// Calls agents.start (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_start(
         &self,
@@ -370,6 +377,13 @@ pub trait Host {
 
     /// Calls agents.sign_out (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_sign_out(&self, harness: alloc::string::String, account: u64) -> Result<(), Refusal>;
+
+    /// Calls agents.activity (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<agents::ActivityList, Refusal>;
 
     /// Calls app_settings.save_notify (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn app_settings_save_notify(&self, settings: app_settings::NotifyChoice)
@@ -645,6 +659,9 @@ pub trait Host {
 
     /// Calls github.repos (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_repos(&self, page: u32) -> Result<github::RepoPage, Refusal>;
+
+    /// Calls github.repos_load (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_repos_load(&self, page: u32) -> Result<(), Refusal>;
 
     /// Calls github.clone (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_clone(&self, full_name: alloc::string::String) -> Result<(), Refusal>;
@@ -1056,6 +1073,12 @@ pub trait Host {
         at_ms: core::option::Option<u64>,
     ) -> Result<(), Refusal>;
 
+    /// Calls model.limit_reads (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_limit_reads(&self) -> Result<model::LimitReads, Refusal>;
+
+    /// Calls model.check_limits (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_check_limits(&self) -> Result<(), Refusal>;
+
     /// Calls model_rows.accounts (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
         &self,
@@ -1145,6 +1168,12 @@ pub trait Host {
         at_ms: core::option::Option<u64>,
     ) -> Result<bool, Refusal>;
 
+    /// Calls model_store.limit_reads (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_limit_reads(&self) -> Result<model_store::LimitReadRows, Refusal>;
+
+    /// Calls model_store.ask_limits (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_ask_limits(&self) -> Result<(), Refusal>;
+
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;
 
@@ -1205,6 +1234,12 @@ pub trait Host {
         project: alloc::string::String,
         name: alloc::string::String,
     ) -> Result<project_policy::InstructionFile, Refusal>;
+
+    /// Calls project_policy.shell (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_shell(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
 
     /// Calls project_policy.readme (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_readme(

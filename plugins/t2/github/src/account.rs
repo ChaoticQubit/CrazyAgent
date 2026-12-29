@@ -21,7 +21,7 @@ const USER_URL: &str = "https://api.github.com/user";
 /// The one address a code is typed at; a reply that names another is refused, so nothing
 /// GitHub echoes reaches a row or a page.
 const VERIFY_URL: &str = "https://github.com/login/device";
-const TOKEN: &str = "token";
+pub(crate) const TOKEN: &str = "token";
 const NOT_DELETED: &str = "github_token_not_deleted";
 const DEVICE: &str = "device";
 const SIGN_IN_KEY: &str = "signin";
@@ -168,12 +168,12 @@ struct SignIn {
     pasted: bool,
 }
 
-struct Account {
-    login: String,
+pub(crate) struct Account {
+    pub(crate) login: String,
     method: SignInMethod,
 }
 
-fn text_of(value: &Json, name: &str) -> String {
+pub(crate) fn text_of(value: &Json, name: &str) -> String {
     value
         .field(name)
         .and_then(Json::as_text)
@@ -181,18 +181,18 @@ fn text_of(value: &Json, name: &str) -> String {
         .into()
 }
 
-fn number_of(value: &Json, name: &str) -> u64 {
+pub(crate) fn number_of(value: &Json, name: &str) -> u64 {
     value
         .field(name)
         .and_then(Json::as_unsigned)
         .unwrap_or_default()
 }
 
-fn number(value: u64) -> Json {
+pub(crate) fn number(value: u64) -> Json {
     Json::number(i64::try_from(value).unwrap_or(i64::MAX))
 }
 
-fn stored(kernel: &dyn Kernel, key: &str) -> Result<Option<Json>, Refusal> {
+pub(crate) fn stored(kernel: &dyn Kernel, key: &str) -> Result<Option<Json>, Refusal> {
     kernel.get(key)?.map(|bytes| json::read(&bytes)).transpose()
 }
 
@@ -295,7 +295,7 @@ fn method_word(pasted: bool) -> &'static str {
     }
 }
 
-fn account(kernel: &dyn Kernel) -> Result<Option<Account>, Refusal> {
+pub(crate) fn account(kernel: &dyn Kernel) -> Result<Option<Account>, Refusal> {
     Ok(stored(kernel, ACCOUNT_KEY)?.map(|value| Account {
         login: text_of(&value, "login"),
         method: match text_of(&value, "method") == "token" {
@@ -539,14 +539,14 @@ impl From<Refusal> for Learned {
     }
 }
 
-fn field(name: &str, value: &str) -> Field {
+pub(crate) fn field(name: &str, value: &str) -> Field {
     Field {
         name: name.into(),
         value: value.into(),
     }
 }
 
-fn request(method: Method, url: &str, accept: &str) -> net::Request {
+pub(crate) fn request(method: Method, url: &str, accept: &str) -> net::Request {
     net::Request {
         method,
         url: url.into(),

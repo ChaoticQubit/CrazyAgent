@@ -288,6 +288,15 @@ impl agents::Provide for Unprovided {
     ) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn activity(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::agents::ActivityList, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl context_rows::Provide for Unprovided {
@@ -750,6 +759,17 @@ impl model_store::Provide for Unprovided {
     ) -> Result<bool, Refusal> {
         Err(unprovided())
     }
+
+    fn limit_reads(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model_store::LimitReadRows, Refusal> {
+        Err(unprovided())
+    }
+
+    fn ask_limits(&self, _caller: &'static str) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl net::Provide for Unprovided {
@@ -838,6 +858,14 @@ impl project_policy::Provide for Unprovided {
         _project: alloc::string::String,
         _name: alloc::string::String,
     ) -> Result<sdk::generated::project_policy::InstructionFile, Refusal> {
+        Err(unprovided())
+    }
+
+    fn shell(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
         Err(unprovided())
     }
 

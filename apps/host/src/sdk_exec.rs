@@ -1,6 +1,6 @@
 #[cfg(unix)]
 use crate::layout::SANDBOXED_GIT;
-use crate::layout::{HOST_HOOKS, HostLayout, agent_sandbox};
+use crate::layout::{HOST_HOOKS, HostLayout, agent_sandbox, remove_hooks};
 use crate::project_policy::LaunchPaths;
 use kernel_exec_cap::{ENV_ALLOWED, ENV_REFUSED, OUTSIDE_GRANT, UNCONFINED_REFUSED, WRAP_REFUSED};
 use kernel_processes::exec::{
@@ -683,7 +683,7 @@ fn sweepable(folder: &Path) -> bool {
 
 /// Removes the leftover runs of an earlier host in a layout's folders, whatever process id a
 /// name carries, which the host runs at start under its instance lock: it collects the run
-/// keys of both folders, keeps every name of another shape or one [`sweepable`] refuses, and
+/// keys of both folders and of this host's hook folders, keeps every name of another shape or one [`sweepable`] refuses, and
 /// removes the rest as [`torn_down`] does. Input: the layout, which must be the recorded
 /// one. Output: how many keys [`torn_down`] removed in full.
 pub(crate) fn sweep_leftovers(layout: &HostLayout) -> usize {
@@ -696,6 +696,9 @@ pub(crate) fn sweep_leftovers(layout: &HostLayout) -> usize {
         keys.extend(key);
     }
     for name in swept_names(layout.agents()) {
+        keys.extend(key_of(&name));
+    }
+    for name in layout.hook_leftovers(SWEEP_ENTRIES_MAX) {
         keys.extend(key_of(&name));
     }
     let mut count = 0;
@@ -768,7 +771,7 @@ fn ended(live: Live) {
 }
 
 /// Removes a run's files in order: the agent's short temp folder while its run folder still
-/// names it, then the profile file, then the run folder. Each failure is logged and the
+/// names it, its hook files, then the profile file, then the run folder. Each failure is logged and the
 /// rest still run. Inputs: the run folder, which holds the agent home, and the profile file.
 /// Output: whether every removal succeeded or found nothing.
 pub(crate) fn torn_down(folder: &Path, profile: &Path) -> bool {
@@ -776,9 +779,10 @@ pub(crate) fn torn_down(folder: &Path, profile: &Path) -> bool {
         "tmp",
         toolchains::remove_tmp(HOST_HOOKS.toolchain, &folder.join("home")),
     );
+    let hooks = removed("hooks", remove_hooks(&folder.join("home")));
     let profile = removed("profile", fs::remove_file(profile));
     let folder = removed("folder", (HOST_HOOKS.toolchain.remove_agent_tree)(folder));
-    tmp && profile && folder
+    tmp && hooks && profile && folder
 }
 
 /// Logs a removal that failed for a reason other than the file being gone already.

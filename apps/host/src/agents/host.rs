@@ -12,6 +12,7 @@ use sdk::generated::model_store::Provide as _;
 
 use super::{Accounts, Keys, Picked, Projects, SavedKey};
 use crate::model_rows::{ModelRows, NO_POOL};
+use crate::project_policy::PROJECT_UNKNOWN;
 use crate::project_policy::{LaunchPaths, launch_paths};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
@@ -38,6 +39,14 @@ impl Projects for HostProjects {
             let log = HostLog::reading(tx);
             crate::project_policy::project_folder(&StorageCaps::new(&log, 0), tx, project).ok()
         })?
+    }
+
+    fn removed(&self, project: &str) -> bool {
+        let found = reading(&self.0, |tx| {
+            let log = HostLog::reading(tx);
+            crate::project_policy::project_folder(&StorageCaps::new(&log, 0), tx, project)
+        });
+        matches!(found, Some(Err(Refusal::Rejected { code })) if code == PROJECT_UNKNOWN)
     }
 
     fn launch_paths(&self, project: &str) -> Result<LaunchPaths, Refusal> {

@@ -1217,6 +1217,7 @@ const SENTENCES                                   = {
   projects_home_unsafe: "Choose a separate folder for your projects, not your home folder or a system folder.",
   home_move_agents_open: "Some agents have work that isn't accepted or discarded yet. Accept or discard it in each project, then move the folder.",
   home_move_agents_unknown: "CrazyAgent can't check your agents, so it won't move the folder. Restart CrazyAgent, then try again.",
+  home_clone_running: "A repository is being cloned into your projects folder. Try again when it is done.",
   home_move_same: "This is already your projects folder.",
   home_move_nested: "Choose a projects folder that isn't inside the current one.",
   home_destination_exists: "The new folder already has a folder with one of your project names. Rename one of them first.",
@@ -1616,6 +1617,48 @@ function decodeUsageTable(value      )             {
   };
 }
 
+function encodeLimitRead(value           )       {
+  return {
+    account: encodeU64(value.account),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    tried_ms: value.tried_ms === null ? null : encodeU64(value.tried_ms),
+    failed: value.failed,
+    asked: value.asked,
+    next_ms: encodeU64(value.next_ms),
+  };
+}
+
+function decodeLimitRead(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_read");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    tried_ms: record.tried_ms === null ? null : decodeU64(record.tried_ms),
+    failed: record.failed                 ,
+    asked: record.asked           ,
+    next_ms: decodeU64(record.next_ms),
+  };
+}
+
+function encodeLimitReads(value            )       {
+  return {
+    items: value.items.map(encodeLimitRead),
+  };
+}
+
+function decodeLimitReads(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_reads");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeLimitRead),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -1914,6 +1957,26 @@ function setReset(
   );
 }
 
+const LIMIT_READS             = {
+  name: "model.limit_reads",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function limitReads(host      )                              {
+  return call(host, LIMIT_READS, {}, decodeLimitReads);
+}
+
+const CHECK_LIMITS             = {
+  name: "model.check_limits",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function checkLimits(host      )                        {
+  return call(host, CHECK_LIMITS, {}, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -1924,7 +1987,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m11 = (() => {

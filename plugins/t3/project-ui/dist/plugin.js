@@ -225,6 +225,48 @@ function decodeAgent(value      )        {
   };
 }
 
+function encodeActivity(value          )       {
+  return {
+    at_ms: encodeU64(value.at_ms),
+    agent: value.agent,
+    kind: value.kind,
+    goal: value.goal,
+    text: value.text,
+  };
+}
+
+function decodeActivity(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity");
+  }
+  const record = value                                    ;
+  return {
+    at_ms: decodeU64(record.at_ms),
+    agent: record.agent          ,
+    kind: record.kind          ,
+    goal: record.goal          ,
+    text: record.text          ,
+  };
+}
+
+function encodeActivityList(value              )       {
+  return {
+    items: value.items.map(encodeActivity),
+    more: value.more,
+  };
+}
+
+function decodeActivityList(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeActivity),
+    more: record.more           ,
+  };
+}
+
 function encodeAgentList(value           )       {
   return {
     items: value.items.map(encodeAgent),
@@ -622,6 +664,20 @@ function removeLeftover(host      , project        , name        )              
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
 
+const ACTIVITY             = {
+  name: "agent_desk.activity",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function activity(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, ACTIVITY, { project, after }, decodeActivityList);
+}
+
 const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
 
 function decodeAgentDeskEvent(kind        , body      )                        {
@@ -632,7 +688,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m3 = (() => {
@@ -963,6 +1019,48 @@ function decodeUsageTable(value      )             {
   };
 }
 
+function encodeLimitRead(value           )       {
+  return {
+    account: encodeU64(value.account),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    tried_ms: value.tried_ms === null ? null : encodeU64(value.tried_ms),
+    failed: value.failed,
+    asked: value.asked,
+    next_ms: encodeU64(value.next_ms),
+  };
+}
+
+function decodeLimitRead(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_read");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    tried_ms: record.tried_ms === null ? null : decodeU64(record.tried_ms),
+    failed: record.failed                 ,
+    asked: record.asked           ,
+    next_ms: decodeU64(record.next_ms),
+  };
+}
+
+function encodeLimitReads(value            )       {
+  return {
+    items: value.items.map(encodeLimitRead),
+  };
+}
+
+function decodeLimitReads(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_reads");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeLimitRead),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -1261,6 +1359,26 @@ function setReset(
   );
 }
 
+const LIMIT_READS             = {
+  name: "model.limit_reads",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function limitReads(host      )                              {
+  return call(host, LIMIT_READS, {}, decodeLimitReads);
+}
+
+const CHECK_LIMITS             = {
+  name: "model.check_limits",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function checkLimits(host      )                        {
+  return call(host, CHECK_LIMITS, {}, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -1271,7 +1389,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m4 = (() => {
@@ -1410,6 +1528,16 @@ function instructionFile(
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
 
+const SHELL             = {
+  name: "project_policy.shell",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function shell(host      , project        )                                 {
+  return call(host, SHELL, { project }, (value) => value                 );
+}
+
 const README             = {
   name: "project_policy.readme",
   tier: "kernel",
@@ -1419,7 +1547,7 @@ const README             = {
 function readme(host      , project        )                                 {
   return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, README, readme };
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, README, readme };
 })();
 
 const __m5 = (() => {
@@ -2237,6 +2365,8 @@ const LEVELS                                        = {
   full: "Full access",
 };
 
+const SESSION_TASK = "Interactive session";
+
 let project                = null;
 let asking = false;
 let drawn                    = [];
@@ -2254,15 +2384,18 @@ const chip = (words        , tone                       )       => el({ kind: "s
 
 async function runningAgents(host      , id        )                          {
   const ids           = [];
+  let sessions = 0;
   let after = 0;
   for (let page = 0; page < AGENT_PAGES; page += 1) {
     const read = await list(host, id, after);
     if (!read.ok) return null;
-    ids.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => agent.id));
+    const running = read.value.items.filter((agent) => agent.state === "running");
+    ids.push(...running.map((agent) => agent.id));
+    sessions += running.filter((agent) => agent.task === SESSION_TASK).length;
     after += read.value.items.length;
-    if (!read.value.more || read.value.items.length === 0) return { ids, more: false };
+    if (!read.value.more || read.value.items.length === 0) return { ids, sessions, more: false };
   }
-  return { ids, more: true };
+  return { ids, sessions, more: true };
 }
 
 async function waitingIn(host      , id        )                         {
@@ -2348,16 +2481,39 @@ function menu(id        , running                )       {
   );
 }
 
+function stopWords(running         )                                                                              {
+  const agents = running.ids.length - running.sessions;
+  const count = many(agents, "agent");
+  if (running.sessions === 0) {
+    return {
+      title: "Stop all agents?",
+      body: `This stops ${count} in this project, open terminal sessions included. Their changes are kept.`,
+      confirm: `Stop ${count}`,
+    };
+  }
+  if (agents === 0) {
+    return {
+      title: "Stop the terminal?",
+      body: "This stops the project's terminal session. Its changes are kept.",
+      confirm: "Stop terminal",
+    };
+  }
+  return {
+    title: "Stop all?",
+    body: `This stops ${count} and the project's terminal session. Their changes are kept.`,
+    confirm: "Stop all",
+  };
+}
 function question(running         )       {
-  const count = many(running.ids.length, "agent");
+  const ask = stopWords(running);
   return el(
-    { kind: "dialog", title: "Stop all agents?", close: "head:stop-cancel" },
-    text(`This stops ${count} in this project, open terminal sessions included. Their changes are kept.`),
+    { kind: "dialog", title: ask.title, close: "head:stop-cancel" },
+    text(ask.body),
     ...(running.more ? [text("More are running. Choose Stop all again for the rest.", "muted")] : []),
     line(
       2,
       button("Cancel", "head:stop-cancel"),
-      button(`Stop ${count}`, "head:stop-confirm", [], { look: "danger" }),
+      button(ask.confirm, "head:stop-confirm", [], { look: "danger" }),
     ),
   );
 }
@@ -2416,8 +2572,9 @@ return { HEAD_KINDS, headPage, headAct };
 })();
 
 const __m10 = (() => {
+const { shell } = __m4;
 const { commands } = __m5;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
 const REASONS                                                   = {
   part_of_longer_command: "it may be part of a longer command above it.",
@@ -2440,21 +2597,47 @@ const REASONS                                                   = {
   not_a_program: "it does not start with a program's name.",
 };
 
-async function commandsSection(host      , project        , selected        )                  {
+const OFF = "Running commands is turned off for this project.";
+const ELSEWHERE = "To run a command, use the desktop app.";
+const NOT_ON_THIS_SYSTEM = "Run is not offered: project shells run only on macOS in this version.";
+const NO_SHELL = "Run is not offered: a project shell cannot open on this computer.";
+
+async function offer(host      , project        , desktop         )                                                           {
+  const no = (...why        ) => ({ run: false, why });
+  if (!desktop) return no(text(ELSEWHERE, "muted"));
+  if (!actionable(project)) return no();
+  const read = await shell(host, project);
+  if (!read.ok) {
+    return no(el({ kind: "load_error", text: "Couldn't tell whether commands can run here." }), button("Try again", "retry"));
+  }
+  if (read.value === null) return { run: true, why: [] };
+  return no(text(read.value === "terminal_shell_unserved" ? NOT_ON_THIS_SYSTEM : NO_SHELL, "muted"));
+}
+
+async function commandsSection(host      , project        , selected        , desktop         )                  {
   if (selected !== "install_and_use") return [];
   const read = await commands(host, project);
   if (!read.ok) {
     const words = `Couldn't load the commands. (${clean(codeOf(read.refusal))})`;
     return [el({ kind: "load_error", text: words }), button("Try again", "retry")];
   }
-  const { items, version } = read.value;
+  const { items, mode, version } = read.value;
   if (version === 0n) return [];
-  const rows = items.map((item) =>
-    row(text(item.text), ...(item.problem === null ? [] : [text(`Not offered: ${REASONS[item.problem]}`, "muted")])),
+  const offered = items.some((item) => item.problem === null);
+  const { run, why } = !offered ? { run: false, why: [] }
+    : mode === "off" ? { run: false, why: [text(OFF, "muted")] }
+    : await offer(host, project, desktop);
+  const rows = items.map((item, at) =>
+    row(
+      text(item.text),
+      ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
+        : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
+    ),
   );
   return [
     stack(
       heading("Commands"),
+      ...why,
       ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : rows),
     ),
   ];
@@ -2760,7 +2943,7 @@ function refused(what        , result                 )       {
   return el({ kind: "load_error", text: `Couldn't load ${what}.${code}` });
 }
 
-async function overviewPage(host      , id        )                {
+async function overviewPage(host      , id        , desktop         )                {
   if (id !== project) {
     project = id;
     selected = "quick_info";
@@ -2781,7 +2964,7 @@ async function overviewPage(host      , id        )                {
     heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
-    ...(read.ok ? await commandsSection(host, id, selected) : []),
+    ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
     plan.tree,
     await usageCard(host, id),
     fields.ok ? facts(fields.value) : refused("project details", fields),
@@ -3520,7 +3703,7 @@ async function render(host      , input             )                       {
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
   return reply(page === "settings"
     ? await settingsPage(host, input.target.id, input.modifier === "Cmd")
-    : await overviewPage(host, input.target.id), KINDS);
+    : await overviewPage(host, input.target.id, input.client === "desktop"), KINDS);
 }
 
 async function act(host      , action                                                                              )                {

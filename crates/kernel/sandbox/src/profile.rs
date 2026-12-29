@@ -278,6 +278,8 @@ pub struct ProjectSandbox {
     owner_home: PathBuf,
     engine_secrets: Vec<PathBuf>,
     retained: Vec<PathBuf>,
+    /// Each folder inside a retained root that this launch reads all the same.
+    opened: Vec<PathBuf>,
     /// The walks this build took of the owner home, the harness homes and each secret, and of
     /// each path it granted, from [`Self::new`] until its install, which walks every secret
     /// again and checks each granted path against them; it is never shared with another build.
@@ -391,6 +393,7 @@ impl ProjectSandbox {
             owner_home: owner,
             engine_secrets: Vec::new(),
             retained: Vec::new(),
+            opened: Vec::new(),
             kept,
             carved_home: None,
             checkout: None,

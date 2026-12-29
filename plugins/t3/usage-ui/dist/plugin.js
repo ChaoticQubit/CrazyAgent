@@ -517,6 +517,48 @@ function decodeUsageTable(value      )             {
   };
 }
 
+function encodeLimitRead(value           )       {
+  return {
+    account: encodeU64(value.account),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    tried_ms: value.tried_ms === null ? null : encodeU64(value.tried_ms),
+    failed: value.failed,
+    asked: value.asked,
+    next_ms: encodeU64(value.next_ms),
+  };
+}
+
+function decodeLimitRead(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_read");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    tried_ms: record.tried_ms === null ? null : decodeU64(record.tried_ms),
+    failed: record.failed                 ,
+    asked: record.asked           ,
+    next_ms: decodeU64(record.next_ms),
+  };
+}
+
+function encodeLimitReads(value            )       {
+  return {
+    items: value.items.map(encodeLimitRead),
+  };
+}
+
+function decodeLimitReads(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_reads");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeLimitRead),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -815,6 +857,26 @@ function setReset(
   );
 }
 
+const LIMIT_READS             = {
+  name: "model.limit_reads",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function limitReads(host      )                              {
+  return call(host, LIMIT_READS, {}, decodeLimitReads);
+}
+
+const CHECK_LIMITS             = {
+  name: "model.check_limits",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function checkLimits(host      )                        {
+  return call(host, CHECK_LIMITS, {}, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -825,7 +887,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m3 = (() => {
@@ -1302,11 +1364,18 @@ return { pickProject, projectFilter };
 })();
 
 const __m5 = (() => {
-const { setReset } = __m2;
+const { checkLimits, setReset } = __m2;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const NEAR_LIMIT_PERCENT = 80;
 const WEEKDAY_REACH_MS = 6 * 86_400_000;
 const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
+const WHY                                   = {
+  usage_sign_in_lapsed: "this account is signed out. Sign in again",
+  usage_rate_limited: "the provider got too many requests",
+  usage_unreachable: "no network, or the provider did not answer",
+  usage_reply_invalid: "the provider's answer could not be read",
+};
+const WHY_ELSE = "the provider could not give the limits";
 const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short" });
 
 let editing                                                               = null;
@@ -1352,7 +1421,18 @@ function windowRows(account        , window        , label        , use         
   return row(...said, set);
 }
 
-function accountCard(account         , now        )       {
+function readLines(read           , now        )         {
+  const when = (ms        )         => atText(Number(ms), now);
+  const lines = [text(read.read_ms === null ? "Not read yet" : `Last read ${when(read.read_ms)}`, "muted")];
+  if (read.failed !== null && read.tried_ms !== null) {
+    lines.push(text(`Check at ${when(read.tried_ms)} failed: ${WHY[read.failed] ?? WHY_ELSE}.`, "danger"));
+  }
+  if (read.asked) lines.push(text("Checking now", "muted"));
+  else if (Number(read.next_ms) > now) lines.push(text(`Can be checked again from ${when(read.next_ms)}`, "muted"));
+  return lines;
+}
+
+function accountCard(account         , read                       , now        )       {
   const id = String(account.id);
   const chips = [
     ...(account.limited ? [el({ kind: "status_chip", text: "At a limit", tone: "warning" })] : []),
@@ -1363,14 +1443,17 @@ function accountCard(account         , now        )       {
     row(heading(clean(account.label)), ...chips),
     windowRows(id, "five_hour", "5-hour", account.five_hour, now),
     windowRows(id, "weekly", "Weekly", account.weekly, now),
+    ...(read === undefined ? [] : readLines(read, now)),
   );
 }
 
-function limitsSection(all                    , now        )         {
+function limitsSection(all                    , reads                             , now        )         {
   return [
     heading("Account limits"),
+    ...(reads === null ? [text("Couldn't load when limits were last checked.", "muted")] : []),
+    ...(reads === null || reads.length === 0 ? [] : [row(button("Check limits now", "check", [], { icon: "refresh-cw" }))]),
     ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
-    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, now))),
+    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, reads?.find((read) => read.account === account.id), now))),
   ];
 }
 
@@ -1400,6 +1483,10 @@ async function limitsAct(host      , id        , inputs                         
   notice = null;
   if (verb === "edit") editing = { account, window };
   else if (verb === "cancel") editing = null;
+  else if (verb === "check") {
+    const asked = await checkLimits(host);
+    if (!asked.ok) notice = { words: "Couldn't check the limits.", tone: "danger" };
+  }
   else if (verb === "clear") await store(host, account, window, null);
   else if (verb === "save") {
     const typed = typedTime(String(inputs[`at-${account}-${window}`] ?? ""), Date.now());
@@ -1453,7 +1540,7 @@ return { stored, segmented, choice, saveNotice, save };
 })();
 
 const __m7 = (() => {
-const { accounts, projectUsage, usageTable } = __m2;
+const { accounts, limitReads, projectUsage, usageTable } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { pickProject, projectFilter } = __m4;
 const { limitsAct, limitsSection } = __m5;
@@ -1588,6 +1675,7 @@ async function metricsPage(host      , kept        )                            
   const since = rangeStart(Date.now());
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
+  const reads = await limitReads(host);
   const priced = settings !== null && settings.prices !== "off";
   const choices = row(
     segmented("range", "Range", RANGES, range, "range:pick"),
@@ -1608,7 +1696,7 @@ async function metricsPage(host      , kept        )                            
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
     ...split,
-    ...(accountWide ? limitsSection(all, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
+    ...(accountWide ? limitsSection(all, reads.ok ? reads.value.items : null, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   ) };
 }
 

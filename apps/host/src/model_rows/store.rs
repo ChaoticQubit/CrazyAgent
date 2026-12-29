@@ -1,9 +1,9 @@
-use super::{ModelRows, SETTLED, failed, rejected, signed, unsigned};
+use super::{ModelRows, POLLED, SETTLED, failed, rejected, signed, unsigned};
 use rusqlite::{OptionalExtension, params};
 use sdk::Refusal;
 use sdk::generated::model_store::{
-    self, LocalReply, ModelSumRows, ModelSums, NewAccount, PlanRow, PlanRows, PoolRow, PoolRows,
-    Setting, Settings, StoredAccount,
+    self, LimitReadRow, LimitReadRows, LocalReply, ModelSumRows, ModelSums, NewAccount, PlanRow,
+    PlanRows, PoolRow, PoolRows, Setting, Settings, StoredAccount,
 };
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -97,6 +97,9 @@ impl model_store::Provide for ModelRows<'_> {
             .execute("DELETE FROM model_limit_polls WHERE account=?1", [account])
             .map_err(failed)?;
         self.db
+            .execute("DELETE FROM model_limit_reads WHERE account=?1", [account])
+            .map_err(failed)?;
+        self.db
             .execute("DELETE FROM model_signed_out WHERE account=?1", [account])
             .map_err(failed)?;
         self.db
@@ -185,6 +188,54 @@ impl model_store::Provide for ModelRows<'_> {
     ) -> Result<ModelSumRows, Refusal> {
         Self::admit(caller)?;
         self.sums(Some(&project), since_ms)
+    }
+
+    fn limit_reads(&self, caller: &'static str) -> Result<LimitReadRows, Refusal> {
+        Self::admit(caller)?;
+        let mut statement = self
+            .db
+            .prepare(&format!(
+                "SELECT a.seq, r.read_ms, r.tried_ms, p.code, COALESCE(r.asked,0),
+                        COALESCE(r.next_ms,0)
+                 FROM model_accounts a LEFT JOIN model_limit_reads r ON r.account=a.seq
+                 LEFT JOIN model_limit_polls p ON p.account=a.seq
+                 WHERE {POLLED} AND {SETTLED} ORDER BY a.seq"
+            ))
+            .map_err(failed)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(LimitReadRow {
+                    account: unsigned(row.get(0)?),
+                    read_ms: row.get::<_, Option<i64>>(1)?.map(unsigned),
+                    tried_ms: row.get::<_, Option<i64>>(2)?.map(unsigned),
+                    failed: row.get(3)?,
+                    asked: row.get(4)?,
+                    next_ms: unsigned(row.get(5)?),
+                })
+            })
+            .map_err(failed)?;
+        Ok(LimitReadRows {
+            items: rows.collect::<Result<_, _>>().map_err(failed)?,
+        })
+    }
+
+    fn ask_limits(&self, caller: &'static str) -> Result<(), Refusal> {
+        Self::admit(caller)?;
+        self.db
+            .execute(
+                &format!(
+                    "INSERT INTO model_limit_reads(account, asked)
+                     SELECT a.seq, 1 FROM model_accounts a WHERE {POLLED} AND {SETTLED}
+                     ON CONFLICT(account) DO UPDATE SET asked=1
+                     WHERE next_ms<=?1 OR next_ms>?1+?2"
+                ),
+                params![
+                    signed(self.now_ms)?,
+                    signed(2 * crate::limits::SLOWEST.as_millis() as u64)?
+                ],
+            )
+            .map(|_| ())
+            .map_err(failed)
     }
 
     fn set_reset(

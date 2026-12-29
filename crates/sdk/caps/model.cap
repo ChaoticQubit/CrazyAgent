@@ -160,3 +160,16 @@ capability model.set_reset(account: u64, window: text, at_ms: option<u64>) -> un
   access: write
   words: "Say when one account's limit resets"
   emits: ModelChanged { changed: bool }
+type LimitRead { account: u64, read_ms: option<u64>, tried_ms: option<u64>, failed: option<text>, asked: bool, next_ms: u64 }
+type LimitReads { items: list<LimitRead> }
+capability model.limit_reads() -> LimitReads
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See when your accounts' limits were last read"
+capability model.check_limits() -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Read your accounts' limits now"
+  emits: ModelChanged { changed: bool }

@@ -39,7 +39,7 @@ pub(super) struct Action {
     pub(super) capability: &'static str,
     pub(super) action: &'static str,
     pub(super) change: &'static str,
-    fields: &'static [(&'static str, &'static str)],
+    pub(super) fields: &'static [(&'static str, &'static str)],
 }
 
 macro_rules! actions {
@@ -82,6 +82,9 @@ pub(super) const ACTIONS: &[Action] = actions![
         ["id" "Plugin", "sha256" "Fingerprint"];
     "app_settings.unlock_essential" "Change the lock on essential plugins"
         "Decides whether the plugins the app needs can be turned off." ["on" "Turning them off"];
+    "github.clone" "Clone a GitHub repository"
+        "The repository is copied from GitHub into your projects folder."
+        ["full_name" "Repository"];
     "github.publish_approve" "Publish a project to GitHub"
         "The project is sent to this GitHub repository."
         ["project" "Project", "full_name" "Repository", "is_private" "Visibility",
