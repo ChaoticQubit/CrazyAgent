@@ -110,15 +110,20 @@ async fn answer(client: TcpStream, door: &Arc<(Site, Gate)>) -> io::Result<()> {
 /// Reads a request's head and leaves what follows it in the reader. Output: the head without
 /// its blank line.
 async fn read_head(client: &mut BufReader<TcpStream>) -> io::Result<String> {
+    String::from_utf8(head_bytes(client).await?).map_err(io::Error::other)
+}
+
+/// [`read_head`] for a head in any encoding, such as a server's.
+async fn head_bytes(from: &mut BufReader<TcpStream>) -> io::Result<Vec<u8>> {
     let mut head = Vec::new();
-    let mut limited = client.take(HEAD_BYTES_MAX);
+    let mut limited = from.take(HEAD_BYTES_MAX);
     while !head.ends_with(BLANK_LINE) {
         if limited.read_until(b'\n', &mut head).await? == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
     }
     head.truncate(head.len() - BLANK_LINE.len());
-    String::from_utf8(head).map_err(io::Error::other)
+    Ok(head)
 }
 
 /// Opens one request's connection to the editor server, and hands it out only while the
@@ -149,7 +154,10 @@ async fn carry(
         if sent < body {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        tokio::io::copy(&mut server, &mut client).await?;
+        let mut server = BufReader::new(server);
+        let replied = reply::guarded(&head_bytes(&mut server).await?, false);
+        client.write_all(&replied).await?;
+        tokio::io::copy_buf(&mut server, &mut client).await?;
         return client.shutdown().await;
     }
     tokio::io::copy_bidirectional(&mut client, &mut server)

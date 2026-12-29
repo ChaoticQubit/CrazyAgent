@@ -460,5 +460,14 @@ fn no_reply_that_carries_the_token_may_be_kept() {
         assert_eq!(status(&reply), "302");
         assert!(reply.contains(TOKEN), "{reply}");
         assert_eq!(kept(&reply), once);
+        *stand.answer.lock().unwrap() = format!(
+            "HTTP/1.1 200 OK\r\nSet-Cookie: vscode-tkn={TOKEN}\r\nCache-Control: max-age=60\r\nContent-Length: 4\r\n\r\nfile"
+        );
+        let reply = stand.page("GET /file", "\r\n").await;
+        assert!(reply.ends_with("\r\n\r\nfile"), "{reply}");
+        assert_eq!(kept(&reply), once);
+        let plain = "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: 4\r\n\r\nfile";
+        *stand.answer.lock().unwrap() = plain.to_owned();
+        assert_eq!(stand.page("GET /file", "\r\n").await, plain);
     });
 }

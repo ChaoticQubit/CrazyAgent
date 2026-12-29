@@ -55,13 +55,26 @@ impl Reply {
     }
 }
 
-/// A server's reply that nothing may keep, its body as it came. Inputs: its status line, its
-/// fields and its body.
-fn unkept(start: &str, mut fields: Vec<Field>, body: &[u8]) -> Vec<u8> {
-    fields.retain(|field| field.name != "cache-control");
-    fields.push(Field::new("cache-control", "no-store"));
-    let head = format!("{start}\r\n{}\r\n", lines(&fields));
-    [head.as_bytes(), body].concat()
+/// A server's reply head, which says that nothing may keep the reply when it sets a cookie
+/// or `held` is set, and is otherwise as it came. Inputs: the head without its blank line and
+/// whether the reply is known to hold the token. Output: the head with its blank line.
+pub fn guarded(head: &[u8], held: bool) -> Vec<u8> {
+    let names = |line: &[u8], name: &[u8]| {
+        line.get(..name.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(name))
+    };
+    let lines = || {
+        head.split(|byte| *byte == b'\n')
+            .map(<[u8]>::trim_ascii_end)
+    };
+    let held = held || lines().any(|line| names(line, b"set-cookie:"));
+    let mut kept: Vec<&[u8]> = lines()
+        .filter(|line| !(held && names(line, b"cache-control:")))
+        .collect();
+    if held {
+        kept.push(b"cache-control: no-store");
+    }
+    [kept.join(&b"\r\n"[..]).as_slice(), super::BLANK_LINE].concat()
 }
 
 /// What the workbench page gets on its way to the browser.
@@ -96,12 +109,9 @@ impl Dress<'_> {
         let (_, status) = start.split_once(' ').ok_or(Malformed)?;
         if !page || !status.starts_with("200") {
             let token = self.token.as_bytes();
-            let carries = fields.iter().any(|field| field.name == "set-cookie")
-                || raw.windows(token.len()).any(|span| span == token);
-            return Ok(match carries {
-                true => unkept(start, fields, &raw[end + super::BLANK_LINE.len()..]),
-                false => raw,
-            });
+            let held = raw.windows(token.len()).any(|span| span == token);
+            let body = &raw[end + super::BLANK_LINE.len()..];
+            return Ok([guarded(&raw[..end], held).as_slice(), body].concat());
         }
         let encoded = ["transfer-encoding", "content-encoding"];
         if fields
