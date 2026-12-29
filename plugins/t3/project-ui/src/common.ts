@@ -1,7 +1,7 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { ProjectPlatform } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, clean, el } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, el, heading, row, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
 const NAME_PAGE = 32;
@@ -50,6 +50,24 @@ export function codeOf(refusal: Refusal): string {
 export function unread(what: string, refusal: Refusal): Tree[] {
   return [el({ kind: "load_error", text: `Couldn't load ${what}. (${clean(codeOf(refusal))})` }), button("Try again", "retry")];
 }
+
+/** A section's name with a quiet "Saved" beside it after a save. Inputs: the name and whether
+ * the last action saved. Output: the tree. */
+export const titled = (name: string, saved: boolean): Tree =>
+  (saved ? row(heading(name), text("Saved", "success")) : heading(name));
+
+/** One choice drawn as a card: its name, one short line and a mark on the selected one. Inputs:
+ * the name, the line, whether it is selected and the action a press runs. Output: the card. */
+export const option = (label: string, means: string, on: boolean, id: string): Tree =>
+  el(
+    { kind: "card", action: { id, inputs: [] } },
+    row(text(label), ...(on ? [el({ kind: "status_chip", text: "Selected", tone: "normal" })] : [])),
+    text(means, "muted"),
+  );
+
+/** Whether the owner said no to a change, which is an answer and not a failure. Input: the
+ * refusal's code. Output: the answer. */
+export const declined = (code: string): boolean => code === "owner_declined" || code === "confirm_refused";
 
 /** UTF-8 bytes of a text, without a TextEncoder, which a plugin host need not have. Input:
  * the text, a lone surrogate read as U+FFFD. Output: the bytes. */

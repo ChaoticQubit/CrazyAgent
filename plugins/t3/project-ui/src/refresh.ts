@@ -4,7 +4,7 @@ import type { ApplyWhen, RefreshWhen } from "../../../../crates/sdk/ts/src/gener
 import { el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { ELSEWHERE, UNWRITTEN, picks } from "../../../../crates/sdk/ts/src/picks.ts";
-import { unread } from "./common.ts";
+import { titled, unread } from "./common.ts";
 
 const WRITTEN: readonly { readonly value: RefreshWhen; readonly label: string }[] = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -17,6 +17,7 @@ const APPLIED: readonly { readonly value: ApplyWhen; readonly label: string }[] 
 ];
 
 let unsaved = "";
+let saved = false;
 const made = picks();
 
 /** The Overview section: when the Overview tabs are written and what a refresh does with one.
@@ -28,7 +29,7 @@ export async function refreshSection(host: Host, project: string): Promise<Tree>
   made.drawn("written", settings.overview);
   made.drawn("applied", settings.apply);
   return stack(
-    heading("Overview"),
+    titled("Overview", saved),
     text("The Overview tabs describe this project: Quick info, Features, Competitors and Install & use.", "muted"),
     el({
       kind: "segmented", id: "written", label: "Overview tabs", choices: WRITTEN,
@@ -63,9 +64,10 @@ async function pick(
   const stored = read.value.refresh[field];
   if (value === stored) return "";
   if (made.older(which, seen, stored)) return ELSEWHERE;
-  const saved = await saveRefresh(host, project, { ...read.value.refresh, [field]: value });
-  if (!saved.ok) return UNWRITTEN;
+  const done = await saveRefresh(host, project, { ...read.value.refresh, [field]: value });
+  if (!done.ok) return UNWRITTEN;
   made.wrote(which, value);
+  saved = true;
   return "";
 }
 
@@ -73,6 +75,7 @@ async function pick(
  * the named inputs. Output: none. */
 export async function refreshAct(host: Host, project: string, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
   unsaved = "";
+  saved = false;
   const [name, which, seen] = id.split(":");
   if (name === "overview") unsaved = await pick(host, project, which, seen, inputs);
 }

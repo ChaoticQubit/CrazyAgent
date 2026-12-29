@@ -438,6 +438,8 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-head .ui-fold > summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .frame-head .ui-fold > :not(summary) { max-height: 30vh; overflow: auto; }
 .frame-head .ui-menu { margin-left: auto; }
+.frame-head .ui-row > .btn.quiet { height: auto; min-width: 0; padding: 2px 0; color: var(--text-3); font-weight: inherit; white-space: normal; text-align: left; }
+.frame-head .ui-row > .btn.quiet:hover { background: none; color: var(--text); text-decoration: underline; }
 @media (max-height: 700px) {
   .frame-head { padding-top: var(--space-2); }
   .frame-head .frame-view { min-height: 60px; }
@@ -493,6 +495,11 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .with-sections > .frame-tabs { grid-column: 1 / -1; grid-row: 2; }
 .with-sections > :is(.settings-nav, .frame-main) { grid-row: 3; }
 .with-sections > .settings-nav { gap: 2px; }
+.with-sections .frame-main .frame-view > .ui-column > .ui-row:first-child > .ui-heading { font-size: var(--font-title); line-height: var(--leading-title); font-weight: var(--weight-title); }
+.with-sections .ui-column > .ui-row > :is(.ui-heading, .btn) + .ui-text { align-self: center; }
+.with-sections button.ui-card > .ui-row { align-items: center; }
+.with-sections button.ui-card > .ui-row > .ui-text { font-weight: var(--weight-ui); }
+.with-sections button.ui-card:has(> .ui-row > .badge) { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
 .settings-nav:empty { display: none; }
 .settings-nav { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-3); overflow: auto; border-right: 1px solid var(--border); }
 .settings-nav-title { font-size: 12px; font-weight: 600; color: var(--text-3); padding: 0 10px 4px; }
@@ -507,7 +514,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 }
 @media (max-width: 760px) {
   .frame { grid-template-columns: 176px minmax(0, 1fr); }
-  .frame-body.with-areas { display: flex; flex-direction: column; }
+  .frame-body:is(.with-areas, .with-sections) { display: flex; flex-direction: column; }
   .settings-nav { flex: none; flex-direction: row; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-right: 0; border-bottom: 1px solid var(--border); }
   .settings-nav > div { display: flex; flex-wrap: wrap; gap: var(--space-1); }
   .settings-nav-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

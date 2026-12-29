@@ -1,6 +1,6 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { remove } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf } from "./common.ts";
 
@@ -31,9 +31,17 @@ export async function removeSection(): Promise<Tree> {
   return stack(
     heading("Remove project"),
     text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),
-    text("Removing keeps the project folder on disk, with every file in it. Moving it to the Trash takes the folder too; you can put it back from the Trash.", "muted"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    row(button("Remove from dashboard (keep files)", "remove"), button("Move folder to Trash", "trash")),
+    el(
+      { kind: "card" },
+      text("The project folder stays on disk, with every file in it."),
+      button("Remove from dashboard (keep files)", "remove"),
+    ),
+    el(
+      { kind: "card" },
+      text("The project folder goes too. You can put it back from the Trash."),
+      button("Move folder to Trash", "trash", [], { look: "danger" }),
+    ),
   );
 }
 

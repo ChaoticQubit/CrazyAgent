@@ -3,36 +3,55 @@ import { get, save } from "../../../../crates/sdk/ts/src/generated/project_polic
 import type { StoredPolicy } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { codeOf, unread } from "./common.ts";
+import { codeOf, declined, titled, unread } from "./common.ts";
 
 type Kind = "read" | "hidden";
 type Draft = { readonly base: readonly string[]; readonly list: readonly string[] };
 
 const LISTS: readonly {
-  readonly kind: Kind; readonly title: string; readonly none: string; readonly add: string;
+  readonly kind: Kind; readonly title: string; readonly means: string; readonly none: string; readonly add: string;
   readonly save: string; readonly changed: string;
 }[] = [
   {
-    kind: "read", title: "Extra read-only folders", none: "No extra folders.", add: "Add folder", save: "Save folders",
+    kind: "read", title: "Extra read-only folders", means: "Agents can read these folders and never change them.",
+    none: "No extra folders.", add: "Add folder", save: "Save folders",
     changed: "These folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
   {
-    kind: "hidden", title: "Folders agents can't open", none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
+    kind: "hidden", title: "Folders agents can't open", means: "Folders inside this project that Git ignores and agents can't see into.",
+    none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
     changed: "These hidden folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
 ];
 
 const FAILURES: { readonly [code: string]: string } = {
   stale_revision: "Agent access changed since you opened it. The page now shows the saved access; make your change again.",
+  read_path_not_absolute: "Type the full path of a folder.",
+  read_path_missing: "That folder isn't there on this computer.",
+  read_path_not_folder: "That path is a file. Add a folder.",
+  read_path_holds_home: "Agents can't read your whole home folder. Add a folder inside it.",
+  read_path_credentials: "That folder holds or sits in a place for keys or sign-ins, such as .ssh or .aws, so agents can never read it.",
+  read_path_engine_data: "That folder holds CrazyAgent's own data, so agents can never read it.",
   read_path_refused: "Each folder must be one plain path of up to 1024 characters, without quotes or backslashes.",
+  read_path_owner_unknown: "CrazyAgent couldn't find your home folder, so it can't check that path.",
+  read_paths_too_many: "A project can share at most 8 extra folders.",
+  hidden_path_not_absolute: "Type the full path of a folder.",
+  hidden_path_missing: "That folder isn't there. Pick a folder that exists.",
+  hidden_path_not_folder: "That path isn't a folder. Pick a folder.",
+  hidden_path_outside_project: "A hidden folder must be inside the project. Pick a folder within it.",
   hidden_path_not_plain: "Each folder must be one plain path of up to 1024 characters, without quotes or backslashes.",
-  hidden_paths_too_many: "That list holds too many folders. Remove one and save again.",
+  hidden_path_tracked: "Git tracks files in that folder. Pick a folder Git ignores.",
+  hidden_path_unchecked: "CrazyAgent couldn't check that folder against Git. Try again.",
+  hidden_path_name_unchecked: "A folder path with non-English letters or symbols can't be checked against Git on this system yet. Pick another.",
+  hidden_paths_need_macos: "Hidden folders work only on macOS for now. Remove them all and save.",
+  hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
 
 let shown: StoredPolicy | null = null;
 let drafts: { [kind in Kind]?: Draft } = {};
 let typed = 0;
 let note = "";
+let saved = false;
 
 const stored = (held: StoredPolicy, kind: Kind): readonly string[] =>
   kind === "read" ? held.read_paths : held.hidden_paths;
@@ -46,13 +65,19 @@ function folders(held: StoredPolicy, each: (typeof LISTS)[number]): Tree {
   const field = `${each.kind}-path-${typed}`;
   return stack(
     heading(each.title),
-    ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
-      row(text(clean(path)), button("Remove", `${each.kind}-remove:${at}`)))),
-    el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
-    row(
-      button(each.add, `${each.kind}-add`, [field]),
-      ...(draft === undefined ? [] : [button(each.save, `${each.kind}-save`)]),
+    text(each.means, "muted"),
+    el(
+      { kind: "card" },
+      ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
+        row(text(clean(path)), button("Remove", `${each.kind}-remove:${at}`)))),
+      el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
+      row(button(each.add, `${each.kind}-add`, [field])),
     ),
+    ...(draft === undefined ? [] : [row(
+      button(each.save, `${each.kind}-save`, [], { look: "primary" }),
+      button("Undo", `${each.kind}-undo`),
+      text("Not saved yet.", "muted"),
+    )]),
   );
 }
 
@@ -74,7 +99,7 @@ export async function foldersSection(host: Host, project: string, mac: boolean):
     }
   }
   return stack(
-    heading("Sandbox"),
+    titled("Sandbox", saved),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     folders(read.value, LISTS[0]!),
     folders(read.value, LISTS[1]!),
@@ -91,7 +116,7 @@ function change(held: StoredPolicy, kind: Kind, list: readonly string[]): void {
 async function commit(host: Host, project: string, held: StoredPolicy, kind: Kind): Promise<void> {
   const draft = drafts[kind];
   if (draft === undefined) return;
-  const saved = await save(
+  const done = await save(
     host,
     project,
     held.policy,
@@ -99,11 +124,13 @@ async function commit(host: Host, project: string, held: StoredPolicy, kind: Kin
     kind === "hidden" ? draft.list : held.hidden_paths,
     held.version,
   );
-  if (saved.ok) {
+  if (done.ok) {
     delete drafts[kind];
+    saved = true;
     return;
   }
-  const code = codeOf(saved.refusal);
+  const code = codeOf(done.refusal);
+  if (declined(code)) return;
   if (code === "stale_revision") drafts = {};
   note = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
 }
@@ -115,6 +142,7 @@ export async function foldersAct(host: Host, project: string, id: string, inputs
   const kind: Kind | null = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
   if (kind === null || shown === null) return;
   note = "";
+  saved = false;
   const list = drafts[kind]?.list ?? stored(shown, kind);
   if (id === `${kind}-add`) {
     const path = (inputs[`${kind}-path-${typed}`] ?? "").trim();
@@ -129,5 +157,6 @@ export async function foldersAct(host: Host, project: string, id: string, inputs
     const at = Number(id.slice(`${kind}-remove:`.length));
     change(shown, kind, list.filter((_, index) => index !== at));
   }
+  if (id === `${kind}-undo`) delete drafts[kind];
   if (id === `${kind}-save`) await commit(host, project, shown, kind);
 }

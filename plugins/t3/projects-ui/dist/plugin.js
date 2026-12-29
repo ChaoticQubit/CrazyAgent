@@ -2191,7 +2191,7 @@ return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeA
 
 const __m6 = (() => {
 const { list } = __m2;
-const { button, clean, el } = __m3;
+const { button, clean, el, heading, row, text } = __m3;
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
@@ -2231,6 +2231,18 @@ function unread(what        , refusal         )         {
   return [el({ kind: "load_error", text: `Couldn't load ${what}. (${clean(codeOf(refusal))})` }), button("Try again", "retry")];
 }
 
+const titled = (name        , saved         )       =>
+  (saved ? row(heading(name), text("Saved", "success")) : heading(name));
+
+const option = (label        , means        , on         , id        )       =>
+  el(
+    { kind: "card", action: { id, inputs: [] } },
+    row(text(label), ...(on ? [el({ kind: "status_chip", text: "Selected", tone: "normal" })] : [])),
+    text(means, "muted"),
+  );
+
+const declined = (code        )          => code === "owner_declined" || code === "confirm_refused";
+
 function utf8(value        )             {
   const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
   const bytes           = [];
@@ -2248,7 +2260,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, codeOf, unread, utf8, fromUtf8 };
+return { PLATFORMS, projectName, prose, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m7 = (() => {

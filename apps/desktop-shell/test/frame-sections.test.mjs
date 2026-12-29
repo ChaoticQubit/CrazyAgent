@@ -90,8 +90,9 @@ test("Settings with one page draws no list, and the app's own Settings keeps its
   assert.equal(withClass(app.root, "frame-body")[0].className, "frame-body with-areas");
 });
 
-test("the head and the tabs span the list and the page", () => {
+test("the head and the tabs span the list and the page, and a narrow window stacks them", () => {
   assert.match(css, /\.frame-body\.with-sections \{[^}]*grid-template-rows: auto auto minmax\(0, 1fr\);/u);
   assert.match(css, /\.with-sections > \.frame-head \{[^}]*grid-column: 1 \/ -1;/u);
+  assert.match(css, /@media \(max-width: 760px\) \{[^@]*\.frame-body:is\(\.with-areas, \.with-sections\) \{ display: flex; flex-direction: column; \}/u);
   assert.match(css, /\.with-sections > \.frame-tabs \{[^}]*grid-column: 1 \/ -1;/u);
 });
