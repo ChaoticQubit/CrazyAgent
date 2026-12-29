@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 17] = [
+const PERMISSIONS_ALLOWED: [&str; 18] = [
     "allow-shell-status",
     "allow-host-call",
     "allow-session-close",
@@ -21,6 +21,7 @@ const PERMISSIONS_ALLOWED: [&str; 17] = [
     "allow-terminal-style",
     "allow-terminal-input",
     "allow-terminal-send",
+    "allow-window-theme",
 ];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
@@ -416,6 +417,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./session.js",
                 "./terminal-box.js",
                 "./terminal-settings.js",
+                "./theme.js",
             ]
         };
         for specifier in import_specifiers(text) {

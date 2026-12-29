@@ -35,6 +35,12 @@ function keepTheme(storage, choice) {
   }
 }
 
+/** Asks the shell to hold the window, its bar and its menus to a choice. Inputs: the shell's
+ * `invoke` and system, light or dark. Output: none. */
+export function holdWindow(invoke, choice) {
+  return invoke("window_theme", { choice }).catch(() => {});
+}
+
 /** A control holding one of a closed list, moved through with the arrows. Only trusted
  * events pick. Inputs: the document, the control's name, the choices as value and words, the
  * one held now and what a pick does. Output: the control. */

@@ -3,6 +3,7 @@ import { createFrame } from "./frame.js";
 import { createLinkBar, createSession } from "./session.js";
 import { createTerminalBox } from "./terminal-box.js";
 import { createTerminalSettings } from "./terminal-settings.js";
+import { holdWindow, readTheme } from "./theme.js";
 
 const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
 
@@ -48,6 +49,7 @@ async function main() {
   const storage = window.localStorage;
   const media = window.matchMedia("(prefers-color-scheme: dark)");
   const terminal = createTerminalSettings({ doc: document, storage, invoke, media });
+  holdWindow(invoke, readTheme(storage));
   await terminal.send();
   media.addEventListener("change", () => terminal.send());
   const terminals = createTerminalBox({ window, document, invoke, Channel, input: terminal.input });
@@ -60,7 +62,10 @@ async function main() {
     history: window.history,
     storage,
     terminal,
-    themed: () => terminal.send(),
+    themed: (choice) => {
+      holdWindow(invoke, choice);
+      terminal.send();
+    },
     start: startWorker,
     timers: { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer), now: () => performance.now() },
     modifier,

@@ -5,6 +5,7 @@ mod terminal_look;
 mod terminal_menu;
 mod terminals;
 mod updates;
+mod window_theme;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -168,7 +169,8 @@ fn main() {
             terminal_menu::terminal_menu,
             terminal_look::terminal_fonts,
             terminal_look::terminal_style,
-            terminal_look::terminal_input
+            terminal_look::terminal_input,
+            window_theme::window_theme
         ])
         .manage(terminal_menu::MenuTarget::default())
         .manage(terminal_look::Look::default())
