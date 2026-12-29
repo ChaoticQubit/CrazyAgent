@@ -5,7 +5,7 @@ import { button, clean, el, heading, stack, text } from "../../../../crates/sdk/
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { accessAct, accessSection, forgetAccess } from "./access.ts";
 import { forgetLanding, landingAct, landingSection } from "./landing.ts";
-import { PLATFORMS, codeOf, projectName, prose } from "./common.ts";
+import { PLATFORMS, codeOf, prose } from "./common.ts";
 import { poolSection, savePoolChoice } from "./pool.ts";
 import { forgetRemove, removeAct, removeSection, removedPage } from "./remove.ts";
 
@@ -80,11 +80,9 @@ export async function settingsPage(host: Host, id: string, mac: boolean): Promis
   }
   const gone = removedPage();
   if (gone !== null) return gone;
-  const name = await projectName(host, id);
   const fields = await setup(host, id);
   const read = await overview(host, id);
   return stack(
-    heading(name === null ? "Project settings" : clean(name)),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     fields.ok ? general(id, fields.value) : unread("project details", fields),
     await poolSection(host, id),

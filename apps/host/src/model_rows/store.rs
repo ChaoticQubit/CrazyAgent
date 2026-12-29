@@ -1,4 +1,4 @@
-use super::{ModelRows, failed, rejected, signed, unsigned};
+use super::{ModelRows, SETTLED, failed, rejected, signed, unsigned};
 use rusqlite::{OptionalExtension, params};
 use sdk::Refusal;
 use sdk::generated::model_store::{
@@ -27,8 +27,10 @@ impl model_store::Provide for ModelRows<'_> {
         Self::admit(caller)?;
         self.db
             .query_row(
-                "SELECT seq, provider, method, name, url, model, keyed, signed_in
-                 FROM model_accounts WHERE seq=?1",
+                &format!(
+                    "SELECT seq, provider, method, name, url, model, keyed, signed_in
+                     FROM model_accounts a WHERE seq=?1 AND {SETTLED}"
+                ),
                 [signed(account)?],
                 |row| {
                     Ok(StoredAccount {
@@ -143,10 +145,10 @@ impl model_store::Provide for ModelRows<'_> {
         Self::admit(caller)?;
         let mut statement = self
             .db
-            .prepare(
-                "SELECT seq, rank, reserve_percent, pin FROM model_accounts
-                 ORDER BY seq LIMIT 64",
-            )
+            .prepare(&format!(
+                "SELECT seq, rank, reserve_percent, pin FROM model_accounts a
+                 WHERE {SETTLED} ORDER BY seq LIMIT 64"
+            ))
             .map_err(failed)?;
         let plans = statement
             .query_map([], |row| {
@@ -346,7 +348,7 @@ impl ModelRows<'_> {
         for member in &pool.members {
             self.db
                 .query_row(
-                    "SELECT 1 FROM model_accounts WHERE seq=?1",
+                    &format!("SELECT 1 FROM model_accounts a WHERE seq=?1 AND {SETTLED}"),
                     [signed(*member)?],
                     |_| Ok(()),
                 )

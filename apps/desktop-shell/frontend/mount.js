@@ -385,7 +385,7 @@ export function createMount(document, container, host) {
     syncMap(old.style, node.style,
       (name, value) => element.style.setProperty(name, value), (name) => element.style.removeProperty(name));
     if (node.text !== null && old.text !== node.text) element.textContent = node.text;
-    if (node.text === null) rec.kids = reconcile(rec, node);
+    if (node.text === null && (rec.kids.length > 0 || node.kids.length > 0)) rec.kids = reconcile(rec, node);
     setValue(element, node.value);
     rec.node = node;
     return rec;
@@ -447,7 +447,7 @@ export function createMount(document, container, host) {
     const next = find(root, was.name);
     if (next === null) return;
     const { selectionStart, selectionEnd } = was.rec.element;
-    if (document.activeElement !== next) next.focus();
+    if (document.activeElement !== next) next.focus({ preventScroll: true });
     if (next !== was.rec.element && typeof selectionStart === "number") {
       next.setSelectionRange(selectionStart, selectionEnd);
     }

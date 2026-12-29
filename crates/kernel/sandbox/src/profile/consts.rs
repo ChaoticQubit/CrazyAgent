@@ -113,7 +113,7 @@ pub const EXECS_MAX: usize = 4;
 pub const GIT_LINK_BYTES_MAX: u64 = 2 * PATH_BYTES_MAX as u64;
 
 #[cfg(unix)]
-pub const PROFILE_BYTES_MAX: usize = 64 * 1024;
+pub const PROFILE_BYTES_MAX: usize = 512 * 1024;
 
 pub const AGENT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
 

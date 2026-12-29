@@ -1,12 +1,14 @@
 use std::path::Path;
 
 use super::*;
+use kernel_sandbox::shared_folders::SharedScope;
 
 #[test]
 fn the_set_is_the_2_4_4_text_in_its_order() {
     let set = instruction_set(
         Path::new("/w/projects/demo"),
         AgentAccess::Sandboxed,
+        &SharedFolders::default(),
         "\n## Asking the owner\n\nrule\n",
     );
     assert!(
@@ -22,6 +24,22 @@ fn the_set_is_the_2_4_4_text_in_its_order() {
     assert!(landing < shared && shared < asking);
     assert!(set.ends_with("rule\n"));
     assert!(!set.contains("Context folder"));
+}
+
+#[test]
+fn the_set_names_the_folders_the_project_shares() {
+    let told = |scope| {
+        let shared = SharedFolders {
+            scope,
+            chosen: vec!["data".to_owned()],
+            ..SharedFolders::default()
+        };
+        instruction_set(Path::new("/w/demo"), AgentAccess::Sandboxed, &shared, "")
+    };
+
+    assert!(told(SharedScope::All).contains("the folders git ignores. Read them there."));
+    assert!(told(SharedScope::Chosen).contains("only these are shared with you: `data`."));
+    assert!(told(SharedScope::None).contains("are not shared with you. Work in your worktree."));
 }
 
 #[test]

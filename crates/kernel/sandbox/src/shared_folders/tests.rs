@@ -308,3 +308,17 @@ fn a_joined_secret_path_stays_under_the_project_folder_on_windows() {
         }
     }
 }
+
+/// A search that runs out of entries, depth or reading answers as if it found a checkout.
+#[test]
+fn a_search_for_a_checkout_that_cannot_finish_counts_as_one_found() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("a/b")).unwrap();
+    std::fs::write(root.path().join("a/b/file"), "value").unwrap();
+
+    assert!(!holds_checkout(root.path(), &mut 3));
+    assert!(holds_checkout(root.path(), &mut 2));
+    assert!(holds_checkout(&root.path().join("gone"), &mut 3));
+    std::fs::create_dir_all(root.path().join("d/".repeat(SEARCH_DEPTH_MAX + 1))).unwrap();
+    assert!(holds_checkout(root.path(), &mut 1000));
+}
