@@ -7,7 +7,7 @@
 
 /** Loaded into the debug shell by `app.mjs`: the app never activates or shows a window.
  * Files in `CA_DRIVE` drive the page: `.js` an async body, `.shot` a snapshot path, `.mouse`
- * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.type` keys on the terminal view, `.picture` a path for the window, `.views` the
+ * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.type` keys on the terminal view, `.picture` a path for the window, `.responder` which view has the keys, `.views` the
  * windows and their native views, `.close`. Each answers in `.out`. */
 
 static void replace(Class type, SEL name, IMP with) {
@@ -187,6 +187,9 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
             [png writeToFile:text atomically:YES];
             answer(folder, stem, png ? text : nil, error);
         }];
+    } else if ([file.pathExtension isEqualToString:@"responder"]) {
+        NSResponder *keys = web.window.firstResponder;
+        answer(folder, stem, keys == web ? @"page" : NSStringFromClass(keys.class), nil);
     } else if ([file.pathExtension isEqualToString:@"views"]) {
         answer(folder, stem, windows(), nil);
     } else if ([file.pathExtension isEqualToString:@"type"]) {
@@ -234,7 +237,7 @@ static void poll(NSString *folder) {
             [pids writeToFile:ready atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
-            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close"] containsObject:file.pathExtension]) run(folder, file, web);
+            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close", @"responder"] containsObject:file.pathExtension]) run(folder, file, web);
         }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ poll(folder); });

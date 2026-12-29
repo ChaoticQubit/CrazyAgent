@@ -204,6 +204,8 @@ fn main() {
                 .min_inner_size(760.0, 560.0)
                 .on_web_resource_request(secure)
                 .build()?;
+            #[cfg(target_os = "macos")]
+            app.get_webview("main").ok_or("page_missing")?.set_focus()?;
             Ok(())
         })
         .build(tauri::generate_context!())
