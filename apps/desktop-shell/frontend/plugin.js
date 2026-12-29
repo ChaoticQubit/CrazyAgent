@@ -79,20 +79,24 @@ function plainInputs(inputs) {
   return Object.fromEntries(entries);
 }
 
-/** A dialog under the title holding one component, checked, or null when the title does
- * not pass. Inputs: the title and the component. Output: the checked page or null. */
+/** A heading of the title over one component, checked, or null when the title does not
+ * pass. Inputs: the title and the component. Output: the checked page or null. */
 function hostPage(title, component) {
   const verdict = checkReply({
     page: {
       root: 0,
-      nodes: [{ component: { kind: "dialog", title }, children: [1] }, { component }],
+      nodes: [
+        { component: { kind: "stack", direction: "column", gap: 2 }, children: [1, 2] },
+        { component: { kind: "heading", text: title } },
+        { component },
+      ],
     },
     kinds: [],
   });
   return verdict.ok ? verdict.reply.page : null;
 }
 
-/** The title the host draws for a plugin: its own when the checker passes it in a dialog,
+/** The title the host draws for a plugin: its own when the checker passes it in a heading,
  * else the fixed host title. Input: the title. Output: the title to draw. */
 export function pluginTitle(title) {
   const drawable = title.length > 0 && hostPage(title, { kind: "loading", text: "Loading" }) !== null;
@@ -116,7 +120,8 @@ export function stoppedPage(title, stop) {
 
 /** Opens a plugin in its own worker and starts its first render with the client's keys.
  * A name that is not a bundle name starts no worker. Inputs: the opening (title, modifier,
- * name, start, timers with set, clear and optionally now, show, and optionally page, target, settled, run when an act ends, an
+ * name, start, timers with set, clear and optionally now, show, and optionally page, target, keep, giving the text to hand
+ * back to a render, settled, run when an act ends, an
  * answer to host calls giving a promise of the reply and whether an act is uncertain, and
  * uncertain, run for such an act) and the keys. Output: the
  * handle with render, act and close, each false once the plugin is stopped or busy. */
@@ -177,7 +182,9 @@ class Running {
       this.stop({ kind: "refused", code: refused });
       return false;
     }
-    return this.start({ type: "render", call: this.next, input });
+    const keep = this.opening.keep?.();
+    const usable = keep !== undefined && checkInput({ ...input, keep }) === null;
+    return this.start({ type: "render", call: this.next, input: usable ? { ...input, keep } : input });
   }
 
   idle() {

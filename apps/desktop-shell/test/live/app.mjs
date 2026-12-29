@@ -41,11 +41,13 @@ try {
   const press = async (name, within, then) => {
     await settled(app);
     await app.tap(name, within);
-    await until(`"${then}" after ${name}`, () => sees(then));
+    await until(`"${then}" after ${name}`, () => sees(then))
+      .catch(async (error) => { console.error(await app.page(`return document.body.innerText`)); throw error; });
   };
   await press("Choose folder", ".frame-main", "asks you to choose a folder");
   await press("Choose folder", ".ask-panel", "Confirm");
-  await press("Confirm", ".ask-panel", "Add an account");
+  await press("Confirm", ".ask-panel", "Install graphify");
+  await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "Shells");
@@ -54,6 +56,31 @@ try {
   await press("Open project", ".frame-main", "Quick info");
   await press("Terminals", undefined, "New shell");
   await press("New shell", ".frame-main", "Close terminal");
+  const views = async () => (await app.send("views", "")).flatMap((window) => window.views)
+    .filter((view) => view.class === "CrazyAgentNativeTerminalView");
+  await until("a shell's prompt on a terminal the owner sees", async () =>
+    (await views()).some((view) => !view.hidden && view.text.trim() !== ""))
+    .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
+  const seen = async () => (await views()).some((view) => !view.hidden);
+  await app.page(`
+    const [{ createMount }, { view }] = [await import("./mount.js"), await import("./view.js")];
+    const at = document.querySelector(".frame-main").appendChild(document.createElement("div"));
+    const page = (nodes) => view({ root: 0, nodes }, "probe");
+    const empty = [{ component: { kind: "stack", direction: "column", gap: 2 } }];
+    const mount = createMount(document, at, { act: () => { mount.update(page(empty)); return true; }, retry() {} });
+    mount.update(page(empty));
+    mount.update(page([
+      { component: { kind: "drawer", title: "Probe drawer", close: "keep" }, children: [1] },
+      { component: { kind: "button", label: "Cancel", action: { id: "keep", inputs: [] } } },
+    ]));
+    return null`);
+  await until("the terminal hidden under a dialog", async () => !await seen());
+  assert.equal(await app.page(`return document.activeElement.getAttribute("role")`), "dialog", "the focus moved in");
+  await app.snapshot("drawer-over-terminal");
+  await app.send("key", "\u001b");
+  await until("Esc to close the dialog", () => app.page(`return document.querySelector(".page-overlay") === null`));
+  await until("the terminal back once the dialog closed", seen);
+  console.log("a dialog hid the native terminal and Esc brought it back");
   await close(app);
   app = null;
   console.log("live run passed: start, read, write, close, reopen, quit with a terminal");

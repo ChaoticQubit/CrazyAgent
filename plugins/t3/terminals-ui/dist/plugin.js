@@ -48,7 +48,7 @@ async function render(_host      , input             )                       {
     heading("Terminals"),
     text("A login shell confined to the project. It keeps running while you look elsewhere.", "muted"),
     ...(project === null ? [] : [row(button("New shell", `term:shell:${project}`))]),
-    el({ kind: "desktop_only", feature: "terminal", title: "Terminal" }),
+    el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: "shell" }),
   ));
 }
 

@@ -50,7 +50,7 @@ pub struct Warden {
 #[derive(Debug)]
 pub enum Warden {}
 
-/// Starts an agent command, with a warden when the command runs the session shim under
+/// Starts an agent command, with a warden when the command runs the session or pane shim under
 /// `sandbox-exec` with a profile that confines signals to its own sandbox, and waits for the
 /// warden's first report, so no signal to the harness group sent after this returns can
 /// reach the warden. Input: the command. Output: the child and its warden, or no warden for
@@ -76,22 +76,32 @@ pub fn spawn(command: &mut Command) -> io::Result<(Child, Option<Warden>)> {
     kernel_processes::spawn_gate::spawn(command).map(|child| (child, None))
 }
 
-/// Tells whether a command starts the session shim under `sandbox-exec -f <profile>` whose
-/// profile denies by default and allows signals only inside its own sandbox. Input: the
-/// command. Output: true only then, or the error reading the profile.
+/// Tells whether a command starts the session or pane shim under `sandbox-exec -f <profile>` whose
+/// profile denies by default and allows signals only inside its own sandbox, whether the
+/// command starts `sandbox-exec` itself or through
+/// [`kernel_processes::exec::TERMINAL_SHIM`]. Input: the command. Output: true only then,
+/// or the error reading the profile.
 #[cfg(target_os = "macos")]
 fn wardable(command: &Command) -> io::Result<bool> {
     use std::io::Read;
 
-    let arguments: Vec<&std::ffi::OsStr> = command.get_args().collect();
-    let shim = arguments.get(2..2 + crate::profile::command::SESSION_SHIM.len());
-    if command.get_program() != crate::profile::command::SANDBOX_EXEC
+    let mut argv: Vec<&std::ffi::OsStr> = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .collect();
+    let terminal = kernel_processes::exec::TERMINAL_SHIM;
+    if argv.len() > terminal.len() && argv.iter().zip(terminal).all(|(at, part)| *at == part) {
+        argv.drain(..terminal.len());
+    }
+    let arguments = &argv[1..];
+    let forks_warden = |shim: &[&str]| {
+        arguments
+            .get(2..2 + shim.len())
+            .is_some_and(|words| words.iter().zip(shim).all(|(at, part)| *at == *part))
+    };
+    if argv[0] != crate::profile::command::SANDBOX_EXEC
         || arguments.first().copied() != Some(std::ffi::OsStr::new("-f"))
-        || shim.is_none_or(|shim| {
-            shim.iter()
-                .zip(crate::profile::command::SESSION_SHIM)
-                .any(|(at, part)| *at != part)
-        })
+        || !(forks_warden(&crate::profile::command::SESSION_SHIM)
+            || forks_warden(&crate::profile::command::PANE_SHIM))
     {
         return Ok(false);
     }
@@ -106,7 +116,7 @@ fn wardable(command: &Command) -> io::Result<bool> {
 }
 
 /// Tells whether a Seatbelt profile denies by default and names signals only in the one rule
-/// that keeps them inside the sandbox. Input: the profile text. Output: true only then.
+/// that keeps them inside the sandbox; a quoted name, such as a path, names nothing. Input: the profile text. Output: true only then.
 #[cfg(target_os = "macos")]
 fn confines_signals(profile: &str) -> bool {
     let lines: Vec<&str> = profile.lines().map(str::trim).collect();
@@ -114,7 +124,12 @@ fn confines_signals(profile: &str) -> bool {
         && !profile.contains("(allow default")
         && lines
             .iter()
-            .filter(|line| line.contains("signal"))
+            .filter(|line| {
+                let escaped = line.contains("\\\"");
+                line.split('"')
+                    .step_by(if escaped { 1 } else { 2 })
+                    .any(|named| named.contains("signal"))
+            })
             .all(|line| *line == CONFINED_SIGNALS)
 }
 
@@ -220,6 +235,23 @@ impl Warden {
     pub fn fire(self, _wait: Duration) -> Result<(), &'static str> {
         match self {}
     }
+}
+
+impl kernel_processes::exec::Containment for Warden {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        (*self).fire(FIRE_TIME)
+    }
+}
+
+/// [`spawn`] as a process table's [`kernel_processes::exec::Spawn`]: ending the run then
+/// fires its warden. Input: the command. Output: the child and its warden, or none.
+pub fn contained(
+    command: &mut Command,
+) -> io::Result<(Child, Option<Box<dyn kernel_processes::exec::Containment>>)> {
+    let (child, warden) = spawn(command)?;
+    let held =
+        warden.map(|warden| Box::new(warden) as Box<dyn kernel_processes::exec::Containment>);
+    Ok((child, held))
 }
 
 /// Fires a run's warden, when it has one, for up to [`FIRE_TIME`] and reports on stderr when

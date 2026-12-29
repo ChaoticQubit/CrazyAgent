@@ -39,6 +39,8 @@ use crate::switches::HostSwitches;
 mod account_home;
 mod codex;
 #[cfg(target_os = "macos")]
+pub(crate) mod detached;
+#[cfg(target_os = "macos")]
 mod installed;
 mod keyed;
 pub(in crate::agents) mod policy;
@@ -232,6 +234,18 @@ impl Case {
 
     pub(super) fn worktree(&self, agent: &Agent) -> PathBuf {
         self.project.join(".crazyagent/worktrees").join(&agent.id)
+    }
+
+    /// Waits until the agent has moved a finished file into its worktree. Inputs: the agent and
+    /// the file name. Output: the file's text. A Codex run ends at a line outside its protocol,
+    /// so a fake Codex says it is ready with a file.
+    pub(super) fn made(&self, agent: &Agent, name: &str) -> String {
+        let file = self.worktree(agent).join(name);
+        assert!(
+            poll_until(Instant::now() + WAIT, || file.exists()),
+            "{name}"
+        );
+        fs::read_to_string(file).expect(name)
     }
 
     /// Waits until the agent has printed `text`.

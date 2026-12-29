@@ -63,6 +63,10 @@ CREATE TABLE IF NOT EXISTS model_usage (
     cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost_nanos INTEGER NOT NULL,
     PRIMARY KEY(account, hour_ms, project, model)
 );
+CREATE TABLE IF NOT EXISTS model_limit_polls (
+    account INTEGER PRIMARY KEY, five_used REAL, five_resets INTEGER,
+    week_used REAL, week_resets INTEGER, code TEXT
+);
 CREATE TABLE IF NOT EXISTS model_usage_seen (
     account INTEGER NOT NULL, session TEXT NOT NULL, item TEXT NOT NULL,
     input INTEGER NOT NULL, output INTEGER NOT NULL,
@@ -159,13 +163,17 @@ fn limits(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Limits>> {
     let weekly = window(7, 8)?;
     let five_over: Option<i64> = row.get(9)?;
     let week_over: Option<i64> = row.get(10)?;
-    let held = five_hour.is_some() || weekly.is_some();
+    let polled_five_hour = window(16, 17)?;
+    let polled_weekly = window(18, 19)?;
+    let held = [five_hour, weekly, polled_five_hour, polled_weekly]
+        .iter()
+        .any(Option::is_some);
     Ok(
         (held || five_over.is_some() || week_over.is_some()).then(|| Limits {
             five_hour,
             weekly,
-            polled_five_hour: None,
-            polled_weekly: None,
+            polled_five_hour,
+            polled_weekly,
             five_hour_reset_override_ms: five_over.map(unsigned),
             weekly_reset_override_ms: week_over.map(unsigned),
         }),
@@ -175,7 +183,11 @@ fn limits(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Limits>> {
 /// The columns of `model_accounts` the reads share: what [`limits`] reads starts at 5.
 const COLUMNS: &str = "a.seq, a.provider, a.method, a.reserve_percent, a.pin,
     a.five_used, a.five_resets, a.week_used, a.week_resets,
-    a.five_reset_override, a.week_reset_override, a.name, a.signed_in, a.keyed, a.model, a.rank";
+    a.five_reset_override, a.week_reset_override, a.name, a.signed_in, a.keyed, a.model, a.rank,
+    (SELECT five_used FROM model_limit_polls p WHERE p.account=a.seq),
+    (SELECT five_resets FROM model_limit_polls p WHERE p.account=a.seq),
+    (SELECT week_used FROM model_limit_polls p WHERE p.account=a.seq),
+    (SELECT week_resets FROM model_limit_polls p WHERE p.account=a.seq)";
 
 /// Records whether a subscription account's sign-in holds; any other account is left as it
 /// is. Inputs: a writing connection, the account and whether it does.
@@ -184,6 +196,12 @@ const COLUMNS: &str = "a.seq, a.provider, a.method, a.reserve_percent, a.pin,
 ///
 /// The store's own error.
 pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> rusqlite::Result<usize> {
+    if !signed_in {
+        db.execute(
+            "DELETE FROM model_limit_polls WHERE account=?1",
+            [i64::try_from(account).unwrap_or(i64::MAX)],
+        )?;
+    }
     db.execute(
         "UPDATE model_accounts SET signed_in=?2 WHERE seq=?1 AND method='subscription'",
         params![i64::try_from(account).unwrap_or(i64::MAX), signed_in],

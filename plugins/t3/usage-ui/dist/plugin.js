@@ -191,6 +191,24 @@ return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, 
 
 const __m2 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
+function encodeWindowUse(value           )       {
+  return {
+    percent: value.percent,
+    resets_at_ms: value.resets_at_ms === null ? null : encodeU64(value.resets_at_ms),
+  };
+}
+
+function decodeWindowUse(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_window_use");
+  }
+  const record = value                                    ;
+  return {
+    percent: record.percent                 ,
+    resets_at_ms: record.resets_at_ms === null ? null : decodeU64(record.resets_at_ms),
+  };
+}
+
 function encodeAccount(value         )       {
   return {
     id: encodeU64(value.id),
@@ -198,6 +216,8 @@ function encodeAccount(value         )       {
     label: value.label,
     limited: value.limited,
     signed_in: value.signed_in,
+    five_hour: value.five_hour === null ? null : encodeWindowUse(value.five_hour),
+    weekly: value.weekly === null ? null : encodeWindowUse(value.weekly),
   };
 }
 
@@ -212,6 +232,8 @@ function decodeAccount(value      )          {
     label: record.label          ,
     limited: record.limited           ,
     signed_in: record.signed_in           ,
+    five_hour: record.five_hour === null ? null : decodeWindowUse(record.five_hour),
+    weekly: record.weekly === null ? null : decodeWindowUse(record.weekly),
   };
 }
 
@@ -801,7 +823,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m3 = (() => {
@@ -1241,6 +1263,115 @@ return { pickProject, projectFilter };
 })();
 
 const __m5 = (() => {
+const { setReset } = __m2;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const NEAR_LIMIT_PERCENT = 80;
+const WEEKDAY_REACH_MS = 6 * 86_400_000;
+const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
+const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short" });
+
+let editing                                                               = null;
+let notice                                                                         = null;
+
+const pad = (value        )         => String(value).padStart(2, "0");
+
+function atText(atMs        , now        )         {
+  const at = new Date(atMs);
+  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  if (at.toDateString() === new Date(now).toDateString()) return time;
+  if (Math.abs(atMs - now) < WEEKDAY_REACH_MS) return `${WEEKDAY.format(at)} ${time}`;
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
+}
+
+function windowLine(label        , use                  , now        )         {
+  if (use === null) return `${label}: not reported`;
+  const at = use.resets_at_ms === null ? null : atText(Number(use.resets_at_ms), now);
+  if (use.percent === null) return `${label}: not reported since the reset at ${at}`;
+  if (at === null) return `${label}: ${use.percent}% used when last read, reset time not reported`;
+  return `${label}: ${use.percent}% used, resets ${at}`;
+}
+
+function editor(account        , window        )       {
+  const field = `at-${account}-${window}`;
+  return row(
+    el({ kind: "field", id: field, label: "Resets at (YYYY-MM-DD HH:MM)", value: "", multiline: false }),
+    button("Save", `save:${account}:${window}`, [field], { look: "primary" }),
+    button("Use provider's time", `clear:${account}:${window}`),
+    button("Cancel", "cancel", [], { look: "quiet" }),
+  );
+}
+
+function windowRows(account        , window        , label        , use                  , now        )       {
+  const near = use !== null && use.percent !== null && use.percent >= NEAR_LIMIT_PERCENT;
+  const said = [
+    text(windowLine(label, use, now)),
+    ...(near ? [el({ kind: "status_chip", text: "Near limit", tone: "warning" })] : []),
+  ];
+  if (!actionable(account)) return row(...said);
+  if (editing?.account === account && editing.window === window) return stack(row(...said), editor(account, window));
+  const set = button("Set reset time", `edit:${account}:${window}`, [], { look: "quiet", icon: "clock" });
+  return row(...said, set);
+}
+
+function accountCard(account         , now        )       {
+  const id = String(account.id);
+  const chips = [
+    ...(account.limited ? [el({ kind: "status_chip", text: "At a limit", tone: "warning" })] : []),
+    ...(account.signed_in ? [] : [el({ kind: "status_chip", text: "Not signed in", tone: "muted" })]),
+  ];
+  return el(
+    { kind: "card" },
+    row(heading(clean(account.label)), ...chips),
+    windowRows(id, "five_hour", "5-hour", account.five_hour, now),
+    windowRows(id, "weekly", "Weekly", account.weekly, now),
+  );
+}
+
+function limitsSection(all                    , now        )         {
+  return [
+    heading("Account limits"),
+    ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
+    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, now))),
+  ];
+}
+
+function typedTime(value        , now        )                                                     {
+  const parts = RESET_TEXT.exec(value.trim());
+  if (parts === null) return { why: "Pick a date and time." };
+  const [year, month, day, hour, minute] = parts.slice(1).map(Number)                                            ;
+  const at = new Date(year, month - 1, day, hour, minute);
+  if (at.getMonth() !== month - 1 || at.getDate() !== day || hour > 23 || minute > 59) {
+    return { why: "Pick a date and time." };
+  }
+  return at.getTime() > now ? { at: at.getTime() } : { why: "Pick a time in the future." };
+}
+
+async function store(host      , account        , window        , at               )                {
+  const saved = await setReset(host, BigInt(account), window, at);
+  if (!saved.ok) {
+    notice = { words: "Couldn't save the reset time.", tone: "danger" };
+    return;
+  }
+  editing = null;
+  notice = { words: at === null ? "Using the provider's reset time." : "Reset time saved.", tone: "success" };
+}
+
+async function limitsAct(host      , id        , inputs                                   )                {
+  const [verb, account = "", window = ""] = id.split(":");
+  notice = null;
+  if (verb === "edit") editing = { account, window };
+  else if (verb === "cancel") editing = null;
+  else if (verb === "clear") await store(host, account, window, null);
+  else if (verb === "save") {
+    const typed = typedTime(String(inputs[`at-${account}-${window}`] ?? ""), Date.now());
+    if ("why" in typed) notice = { words: typed.why, tone: "danger" };
+    else await store(host, account, window, BigInt(typed.at));
+  }
+}
+return { limitsSection, limitsAct };
+})();
+
+const __m6 = (() => {
 const { money, setMoney } = __m2;
 const { button, el, row, stack, text } = __m0;
 let refusedSave = "";
@@ -1269,11 +1400,12 @@ async function save(host      , id        )                {
 return { stored, choice, saveNotice, save };
 })();
 
-const __m6 = (() => {
-const { accounts, projectUsage, setReset, usageTable } = __m2;
-const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const __m7 = (() => {
+const { accounts, projectUsage, usageTable } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m0;
 const { pickProject, projectFilter } = __m4;
-const { choice, saveNotice, stored } = __m5;
+const { limitsAct, limitsSection } = __m5;
+const { choice, saveNotice, stored } = __m6;
 const ACCOUNTS_PER_READ = 32;
 const ACCOUNT_READS = 4;
 const BARS_MAX = 64;
@@ -1287,13 +1419,9 @@ const MAIN                    = [["dollars", "Dollars"], ["tokens", "Tokens"]];
 const PRICES                    = [["bundled", "Bundled"], ["off", "Off"]];
 const LIMITS                    = [["hidden", "Hidden"], ["shown", "Shown"]];
 const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
-const WINDOWS                                         = [["five_hour", "5-hour"], ["weekly", "Weekly"]];
-const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
 let range = "7d";
-let editing                                                               = null;
-let notice                                                                         = null;
 
 function rangeStart(now        )         {
   const back = DAYS_BACK[range];
@@ -1371,36 +1499,6 @@ function usageSection(usage            , all                    , priced        
   ];
 }
 
-function editor(account        , window        )       {
-  const field = `at-${account}-${window}`;
-  return row(
-    el({ kind: "field", id: field, label: "Resets at (YYYY-MM-DD HH:MM)", value: "", multiline: false }),
-    button("Save", `save:${account}:${window}`, [field]),
-    button("Use provider's time", `clear:${account}:${window}`),
-    button("Cancel", "cancel"),
-  );
-}
-
-function accountCard(account         )       {
-  const id = String(account.id);
-  const lines = WINDOWS.map(([window, label]) => editing?.account === id && editing.window === window
-    ? editor(id, window)
-    : row(text(`${label} reset`), button("Set reset time", `edit:${id}:${window}`)));
-  const chips = [
-    ...(account.limited ? [el({ kind: "status_chip", text: "At a limit", tone: "warning" })] : []),
-    ...(account.signed_in ? [] : [el({ kind: "status_chip", text: "Not signed in", tone: "muted" })]),
-  ];
-  return el({ kind: "card" }, row(heading(clean(account.label)), ...chips), ...(actionable(id) ? lines : []));
-}
-
-function limitsSection(all                    )         {
-  return [
-    heading("Account limits"),
-    ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
-    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map(accountCard)),
-  ];
-}
-
 async function metricsPage(host      )                {
   const settings = await stored(host);
   const { project, tree: filter } = await projectFilter(host);
@@ -1425,51 +1523,22 @@ async function metricsPage(host      )                {
     ...saveNotice(),
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
-    ...(accountWide ? limitsSection(all) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
+    ...(accountWide ? limitsSection(all, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   );
 }
 
-function typedTime(value        , now        )                                                     {
-  const parts = RESET_TEXT.exec(value.trim());
-  if (parts === null) return { why: "Pick a date and time." };
-  const [year, month, day, hour, minute] = parts.slice(1).map(Number)                                            ;
-  const at = new Date(year, month - 1, day, hour, minute);
-  if (at.getMonth() !== month - 1 || at.getDate() !== day || hour > 23 || minute > 59) {
-    return { why: "Pick a date and time." };
-  }
-  return at.getTime() > now ? { at: at.getTime() } : { why: "Pick a time in the future." };
-}
-
-async function store(host      , account        , window        , at               )                {
-  const saved = await setReset(host, BigInt(account), window, at);
-  if (!saved.ok) {
-    notice = { words: "Couldn't save the reset time.", tone: "danger" };
-    return;
-  }
-  editing = null;
-  notice = { words: at === null ? "Using the provider's reset time." : "Reset time saved.", tone: "success" };
-}
-
 async function metricsAct(host      , id        , inputs                                   )                {
-  const [verb, first = "", window = ""] = id.split(":");
-  notice = null;
+  const [verb, first = ""] = id.split(":");
   if (verb === "project") pickProject(String(inputs.project ?? ""));
   else if (verb === "range") range = first;
-  else if (verb === "edit") editing = { account: first, window };
-  else if (verb === "cancel") editing = null;
-  else if (verb === "clear") await store(host, first, window, null);
-  else if (verb === "save") {
-    const typed = typedTime(String(inputs[`at-${first}-${window}`] ?? ""), Date.now());
-    if ("why" in typed) notice = { words: typed.why, tone: "danger" };
-    else await store(host, first, window, BigInt(typed.at));
-  }
+  await limitsAct(host, id, inputs);
 }
 return { metricsPage, metricsAct };
 })();
 
-const __m7 = (() => {
+const __m8 = (() => {
 const { button, el, heading, stack, text } = __m0;
-const { choice, saveNotice, stored } = __m5;
+const { choice, saveNotice, stored } = __m6;
 const CONFIRM                    = [["confirm_each", "Confirm each"], ["one_click", "One click"], ["off", "Off"]];
 const ALL_LIMITED                    = [["notice", "Notice"], ["no_hint", "No hint"], ["auto_spend", "Spend on its own"]];
 const SOURCES                    = [
@@ -1515,9 +1584,9 @@ return { spendPage };
 })();
 
 const { reply } = __m0;
-const { metricsAct, metricsPage } = __m6;
-const { save } = __m5;
-const { spendPage } = __m7;
+const { metricsAct, metricsPage } = __m7;
+const { save } = __m6;
+const { spendPage } = __m8;
 
 const KINDS = ["model.ModelChanged"];
 

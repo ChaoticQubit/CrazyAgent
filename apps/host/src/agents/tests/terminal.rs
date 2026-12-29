@@ -38,7 +38,7 @@ fn refused(result: Result<Answer, Refusal>, expected: &str) {
     }
 }
 
-fn opened(case: &Case, action: Action) -> String {
+pub(super) fn opened(case: &Case, action: Action) -> String {
     match case.caps.terminal(action).expect("opened") {
         Answer::Opened(id) => id,
         other => panic!("{other:?}"),
@@ -63,7 +63,7 @@ fn shown(case: &Case, id: &str, text: &str) -> String {
     all
 }
 
-fn typed(case: &Case, id: &str, text: &str) {
+pub(super) fn typed(case: &Case, id: &str, text: &str) {
     let data_hex = text.bytes().map(|byte| format!("{byte:02x}")).collect();
     let answer = case.caps.terminal(Action::Input {
         id: id.to_owned(),
