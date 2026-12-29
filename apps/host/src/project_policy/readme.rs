@@ -33,7 +33,7 @@ pub(super) fn read(project: &Path) -> Option<Readme> {
         Ok(text) => text,
         Err(error) => {
             let broken = error.utf8_error();
-            if !cut || broken.error_len().is_some() {
+            if !cut || error.as_bytes().len() - broken.valid_up_to() > 3 {
                 return None;
             }
             let mut bytes = error.into_bytes();
@@ -145,9 +145,18 @@ mod tests {
         assert!(cut);
         assert_eq!(text, line.repeat(24));
         assert!(text.len() <= README_BYTES_MAX);
-        fs::write(project.join("README.md"), "é".repeat(20_000)).unwrap();
+        fs::write(
+            project.join("README.md"),
+            format!("a{}", "é".repeat(20_000)),
+        )
+        .unwrap();
         let (_, text, cut) = shown(&project).unwrap();
-        assert_eq!((text.len(), cut), (README_BYTES_MAX, true));
+        assert_eq!((text.len(), cut), (README_BYTES_MAX - 1, true));
+        let mut broken = vec![b'a'; README_BYTES_MAX + 10];
+        broken[README_BYTES_MAX - 2] = 0xff;
+        fs::write(project.join("README.md"), broken).unwrap();
+        let (_, text, cut) = shown(&project).unwrap();
+        assert_eq!((text.len(), cut), (README_BYTES_MAX - 2, true));
     }
 
     #[test]

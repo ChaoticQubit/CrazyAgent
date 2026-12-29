@@ -69,10 +69,18 @@ test("README text stays markdown and adds no action", async () => {
   assert.deepEqual(markdown(page), [hostile]);
 });
 
-test("an edit pressed on the README tab changes no other tab", async () => {
-  const { plugin } = await onReadme({ "project_policy.readme": ok(null) });
-  await plugin.act("edit");
-  await plugin.act("tab:features");
-  const { page } = await plugin.render(AT);
-  assert.ok(texts(page).includes("Not written yet."));
+test("accept and reject pressed on the README tab reach no other tab", async () => {
+  const tabs = TAB_IDS.map((id) => (id === "quick_info" ? { ...tab(id), proposal: wireBytes("new"), proposal_version: "1" } : tab(id)));
+  const plugin = await open({
+    "projects.overview": ok({ tabs, refresh: { overview: "after_landing", apply: "always_ask", roadmap: "off" } }),
+    "project_policy.readme": ok(null),
+    "projects.overview_accept": ok("1"),
+    "projects.overview_reject": ok(null),
+  });
+  await plugin.render(AT);
+  await plugin.act("tab:readme");
+  await plugin.render(AT);
+  await plugin.act("accept");
+  await plugin.act("reject");
+  assert.deepEqual(plugin.calls.filter(([name]) => /overview_(accept|reject)/u.test(name)), []);
 });
