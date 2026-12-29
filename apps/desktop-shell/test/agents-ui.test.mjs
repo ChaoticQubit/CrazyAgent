@@ -15,7 +15,7 @@ const printed = lines(
 );
 const ready = ok({ state: "ready", files: 0, commit: [], left_out: [], digest: "" });
 const harness = (id, path = `/bin/${id}`) => ({ id, name: id, path, version: null, chosen: false });
-const account = (signed_in) => ({ id: "1", provider: "claude", label: "Claude 1", limited: false, signed_in });
+const account = (signed_in) => ({ id: "1", provider: "claude", label: "Claude 1", limited: false, five_hour: null, weekly: null, signed_in });
 const rejected = (code) => ({ refused: { kind: "rejected", code } });
 const pool = { id: "mine", name: "Mine", members: ["1"], projects: [], strategy: null, fallback_allowed: false };
 const fixtures = (over = {}) => ({

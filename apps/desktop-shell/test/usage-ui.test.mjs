@@ -7,7 +7,7 @@ const settings = (changed = {}) => ({
   spend_confirm: "confirm_each", all_limited: "notice", resets_source: "off", ...changed,
 });
 const account = (id, label, changed = {}) => ({
-  id: String(id), provider: "claude", label, limited: false, signed_in: true,
+  id: String(id), provider: "claude", label, limited: false, five_hour: null, weekly: null, signed_in: true,
   five_hour: null, weekly: null, ...changed,
 });
 const used = (id, model, input, output, cents, unpriced = 0) => ({
