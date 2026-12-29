@@ -13,16 +13,18 @@ type View = {
   waiting: readonly Read[];
   askers: ReadonlyMap<string, string>;
   suggested: Set<string>;
-  picks: Map<string, ReadonlySet<number>>;
   single: ReadonlySet<string>;
   commenting: Set<string>;
 };
 
 const fresh = (project: string): View => ({
-  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), picks: new Map(), single: new Set(), commenting: new Set(),
+  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), single: new Set(), commenting: new Set(),
 });
 
 export const view: View = fresh("");
+
+/** The events that draw the page again. */
+export const KINDS = ["questions.QuestionAsked", "questions.QuestionSettled"];
 
 /** Forgets what belongs to another project's page. Input: the project now drawn. */
 export function enter(project: string): void {
@@ -32,23 +34,32 @@ export function enter(project: string): void {
 
 const fromTerminal = (question: Question): boolean => question.asker.startsWith("terminal:");
 
-function choices(question: Question, key: string): Tree {
-  const picked = view.picks.get(key);
-  return el({ kind: "list", selectable: false }, ...question.options.map((option, at) => {
-    const on = picked?.has(at) === true;
-    const mark = option === question.recommended ? [el({ kind: "status_chip", text: "Recommended", tone: "accent" })] : [];
-    return el(
-      { kind: "list_row", action: { id: `pick:${key}:${at}` }, icon: on ? "circle-check" : "circle-dashed", current: on },
-      text(clean(option)), ...mark,
-    );
-  }));
+/** The words of one option as a short mark of 16 hex digits (FNV-1a). */
+function mark(words: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (let at = 0; at < words.length; at += 1) hash = BigInt.asUintN(64, (hash ^ BigInt(words.charCodeAt(at))) * 0x100000001b3n);
+  return hash.toString(16).padStart(16, "0");
+}
+
+/** One switch per option, off until the owner turns it on. The client holds what is on, under
+ * an id of the question, its version and the option's place and words. */
+function choices(question: Question, key: string): { readonly ids: readonly string[]; readonly tree: Tree } {
+  const ids = question.options.map((option, at) => `pick-${key}-${at}-${mark(option)}`);
+  const rows = question.options.map((option, at) => el(
+    { kind: "list_row", action: null },
+    el({ kind: "switch", id: ids[at]!, label: clean(option), on: false }),
+    ...(option === question.recommended ? [el({ kind: "status_chip", text: "Recommended", tone: "accent" })] : []),
+  ));
+  return { ids, tree: el({ kind: "list", selectable: false }, ...rows) };
 }
 
 function form(question: Question): { readonly ids: readonly string[]; readonly trees: readonly Tree[] } {
   const key = `${question.id}.${question.version}`;
   const typing = question.kind === "text";
   const trees: Tree[] = [];
-  if (!typing) trees.push(text(question.kind === "multi" ? "Pick any" : "Pick one", "muted"), choices(question, key));
+  const offered = typing ? null : choices(question, key);
+  const ids = offered?.ids ?? [];
+  if (offered !== null) trees.push(text(question.kind === "multi" ? "Pick any" : "Pick one", "muted"), offered.tree);
   const suggestion = typing ? question.recommended : null;
   if (suggestion !== null) {
     trees.push(row(text(`Suggested: ${clean(suggestion)}`, "muted"), button("Use suggested answer", `suggest:${question.id}`)));
@@ -57,10 +68,10 @@ function form(question: Question): { readonly ids: readonly string[]; readonly t
   if (!typing) {
     trees.push(row(button(commenting ? "Remove comment" : "Add a comment", `comment:${key}`, [], { look: "quiet", icon: "message-square" })));
   }
-  if (!typing && !commenting) return { ids: [], trees };
+  if (!typing && !commenting) return { ids, trees };
   const value = suggestion !== null && view.suggested.has(String(question.id)) ? prose(suggestion) : "";
   trees.push(el({ kind: "field", id: `note-${key}`, label: typing ? "Your answer" : "Your comment", value, multiline: true }));
-  return { ids: [`note-${key}`], trees };
+  return { ids: [...ids, `note-${key}`], trees };
 }
 
 function card(question: Question, now: number): Tree {
@@ -86,17 +97,6 @@ function card(question: Question, now: number): Tree {
     body.push(text(`Answer: ${prose(question.answer)}`));
   }
   return el({ kind: "card", action: null }, ...body);
-}
-
-/** Picks an option, or unpicks a picked one; a single-pick question holds one. Inputs: the
- * question's input key and the option's position. */
-export function pick(key: string, at: number): void {
-  const held = new Set(view.picks.get(key));
-  if (!held.delete(at)) {
-    if (view.single.has(key)) held.clear();
-    held.add(at);
-  }
-  view.picks.set(key, held);
 }
 
 function body(page: QuestionPage, now: number): Tree[] {
@@ -133,7 +133,7 @@ export async function questions(host: Host, project: string): Promise<RenderRepl
       ...note,
       el({ kind: "load_error", text: `Couldn't load questions. ${refusalLine(codeOf(read.refusal))}` }),
       button("Try again", "retry"),
-    ));
+    ), KINDS);
   }
-  return reply(stack(heading("Questions"), ...note, ...body(read.value, Date.now())));
+  return reply(stack(heading("Questions"), ...note, ...body(read.value, Date.now())), KINDS);
 }

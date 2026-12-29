@@ -16,8 +16,11 @@ const components = (shown, kind) => shown.nodes.map((node) => node.component).fi
 const under = (shown, node) => (node.children ?? []).map((at) => shown.nodes[at]);
 const said = (shown, node) => [node.component.text, ...under(shown, node).flatMap((kid) => said(shown, kid))].filter(Boolean);
 const choices = (shown) => shown.nodes.filter((node) => node.component.kind === "list_row").map((node) => ({
-  words: said(shown, node), picked: node.component.current === true, press: node.component.action.id,
+  words: under(shown, node).map((kid) => kid.component.label ?? kid.component.text), on: under(shown, node)[0].component.on,
 }));
+const switches = (shown) => components(shown, "switch");
+/** The inputs an Answer press sends with the switches at these places on. */
+const turned = (shown, ...places) => Object.fromEntries(switches(shown).map((part, at) => [part.id, String(places.includes(at))]));
 const titles = (shown) => components(shown, "heading").map((heading) => heading.text).slice(1);
 
 test("a pending question shows who asked, its text, its context and its options", async () => {
@@ -28,11 +31,13 @@ test("a pending question shows who asked, its text, its context and its options"
       assert.ok(texts(shown).includes(words), words);
     }
     assert.deepEqual(choices(shown), [
-      { words: ["SQLite", "Recommended"], picked: false, press: "pick:5.3:0" },
-      { words: ["Postgres"], picked: false, press: "pick:5.3:1" },
+      { words: ["SQLite", "Recommended"], on: false },
+      { words: ["Postgres"], on: false },
     ]);
   }
-  assert.deepEqual(actions(desktop.page), ["pick:5.3:0", "pick:5.3:1", "comment:5.3", "answer:5:3", "dismiss:5:3"]);
+  assert.deepEqual(actions(desktop.page), ["comment:5.3", "answer:5:3", "dismiss:5:3"]);
+  const answer = components(desktop.page, "button").find((button) => button.label === "Answer");
+  assert.deepEqual(answer.action.inputs, switches(desktop.page).map((part) => part.id));
   assert.deepEqual(components(desktop.page, "field"), []);
   assert.equal(components(desktop.page, "button").find((button) => button.label === "Answer").look, "primary");
   assert.deepEqual(plugin.calls[0], ["questions.list", { project: "p1", after: null }]);
@@ -42,13 +47,10 @@ test("Answer sends the pick and the typed comment at the version read", async ()
   const plugin = await loadPlugin("questions-ui", {
     "questions.list": page([question(5)]), "questions.answer": ok("settled"),
   });
-  await drawn(plugin);
-  await plugin.act("pick:5.3:0");
-  await plugin.act("pick:5.3:1");
-  assert.deepEqual(choices(await drawn(plugin)).map((choice) => choice.picked), [false, true]);
+  const shown = await drawn(plugin);
   await plugin.act("comment:5.3");
   assert.equal(components(await drawn(plugin), "field")[0].label, "Your comment");
-  await plugin.act("answer:5:3", { "note-5.3": "  because of scale  " });
+  await plugin.act("answer:5:3", { ...turned(shown, 1), "note-5.3": "  because of scale  " });
   assert.deepEqual(plugin.calls.at(-1), ["questions.answer", { id: "5", version: "3", picks: [1], comment: "because of scale" }]);
   assert.ok(texts(await drawn(plugin)).includes("Answered. The agent that asked gets your answer once."));
 });
@@ -57,21 +59,21 @@ test("a multi question sends every picked option in order", async () => {
   const plugin = await loadPlugin("questions-ui", {
     "questions.list": page([question(5, { kind: "multi", options: ["a", "b", "c"] })]), "questions.answer": ok("stale"),
   });
-  assert.equal(choices(await drawn(plugin)).length, 3);
-  for (const at of [2, 1, 0, 1]) await plugin.act(`pick:5.3:${at}`);
-  assert.deepEqual(choices(await drawn(plugin)).map((choice) => choice.picked), [true, false, true]);
-  await plugin.act("answer:5:3");
+  const shown = await drawn(plugin);
+  assert.equal(choices(shown).length, 3);
+  await plugin.act("answer:5:3", turned(shown, 2, 0));
   assert.deepEqual(plugin.calls.at(-1), ["questions.answer", { id: "5", version: "3", picks: [0, 2], comment: null }]);
   assert.ok(texts(await drawn(plugin)).includes("This question changed. Review it again."));
 });
 
 test("an empty or over-long answer is not sent", async () => {
   const plugin = await loadPlugin("questions-ui", { "questions.list": page([question(5)]) });
-  await drawn(plugin);
-  await plugin.act("answer:5:3", { "note-5.3": "   " });
+  const shown = await drawn(plugin);
+  await plugin.act("answer:5:3", { ...turned(shown), "note-5.3": "   " });
   assert.ok(texts(await drawn(plugin)).some((words) => words.startsWith("Pick an option or add a comment.")));
-  await plugin.act("pick:5.3:0");
-  await plugin.act("answer:5:3", { "note-5.3": "é".repeat(1025) });
+  await plugin.act("answer:5:3", { ...turned(shown, 0, 1) });
+  assert.ok(texts(await drawn(plugin)).includes("Turn on one option only. This question takes one."));
+  await plugin.act("answer:5:3", { ...turned(shown, 0), "note-5.3": "é".repeat(1025) });
   assert.ok(texts(await drawn(plugin)).includes("Write at most 2048 bytes."));
   assert.ok(plugin.calls.every(([capability]) => capability === "questions.list"));
 });
