@@ -183,3 +183,12 @@ fn a_list_stops_at_the_bus_bound_and_says_more_follow() {
 }
 
 mod whole;
+
+#[test]
+fn a_link_target_longer_than_a_path_is_left_out_and_the_next_one_is_read() {
+    let long = "t".repeat(landing::PATH_BYTES_MAX + 1);
+    let printed = format!("aa blob {}\n{long}\nbb blob 3\n../\n", long.len());
+    let mut rest = printed.as_bytes();
+    let read = ["aa", "bb"].map(|oid| super::blob(&mut rest, oid).map(<[u8]>::to_vec));
+    assert_eq!(read, [None, Some(b"../".to_vec())]);
+}

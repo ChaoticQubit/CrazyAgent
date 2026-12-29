@@ -1,4 +1,4 @@
-use landing::Verb;
+use landing::{PATH_BYTES_MAX, Verb};
 use landing::diff::{self, FileDiff, FileStatus, LineKind, Page, Patch, RawChange, Status};
 use sdk::generated::agents::{Diff, DiffFile, DiffLarge, DiffLink, DiffStatus};
 use sdk::{LIST_ITEMS_MAX, Refusal};
@@ -185,7 +185,7 @@ fn targets(git: &Git<'_>, files: &[RawChange<'_>]) -> Vec<Option<String>> {
 }
 
 /// Takes one blob off what `cat-file --batch` printed. Inputs: what is left of it and the
-/// blob's id. Output: its bytes, none when it is not next.
+/// blob's id. Output: its bytes, none when it is not next or is longer than a path can be.
 fn blob<'a>(rest: &mut &'a [u8], oid: &str) -> Option<&'a [u8]> {
     let end = rest.iter().position(|byte| *byte == b'\n')?;
     let head = std::str::from_utf8(&rest[..end]).ok()?;
@@ -194,7 +194,7 @@ fn blob<'a>(rest: &mut &'a [u8], oid: &str) -> Option<&'a [u8]> {
     let stop = start.checked_add(size.parse().ok()?)?;
     let bytes = rest.get(start..stop)?;
     *rest = rest.get(stop..)?.strip_prefix(b"\n")?;
-    Some(bytes)
+    (bytes.len() <= PATH_BYTES_MAX).then_some(bytes)
 }
 
 /// The page `after` of a patch. Inputs: the patch, the tree and the page. Output: the page,

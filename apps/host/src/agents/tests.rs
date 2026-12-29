@@ -61,6 +61,9 @@ const HARNESS: &str = "#!/bin/sh\n\
     printf 'changed\\n' > kept.txt\n\
     printf 'new\\n' > added.txt\n\
     printf 'x' > ../../../escaped.txt 2>/dev/null\n\
+    mkdir ../../landing-made 2>/dev/null\n\
+    printf 'x' > ../../landing-ag/kept.txt 2>/dev/null\n\
+    ln -s /tmp ../../landing-ag/link 2>/dev/null\n\
     echo ready\n\
     while read -r line; do printf 'got %s\\n' \"$line\"; done\n";
 
@@ -375,6 +378,9 @@ fn provider(
 #[test]
 fn start_runs_the_harness_in_its_own_worktree_and_sandbox() {
     let case = Case::new();
+    let own = case.project.join(".crazyagent");
+    fs::create_dir_all(own.join("landing-ag")).expect("a landing's folder");
+    fs::write(own.join("landing-ag/kept.txt"), "the change\n").expect("its file");
     let agent = case.start().expect("started");
     assert_eq!(agent.state, "running");
     assert_eq!(agent.target, "main");
@@ -387,6 +393,12 @@ fn start_runs_the_harness_in_its_own_worktree_and_sandbox() {
         "first\n"
     );
     assert!(!case.project.join("escaped.txt").exists());
+    assert!(!own.join("landing-made").exists());
+    assert!(!own.join("landing-ag/link").is_symlink());
+    assert_eq!(
+        fs::read_to_string(own.join("landing-ag/kept.txt")).expect("the change's file"),
+        "the change\n"
+    );
     assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
     assert_eq!(git(&worktree, &["branch", "--show-current"]), agent.branch);
     case.caps
