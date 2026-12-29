@@ -49,6 +49,59 @@ fn a_real_idle_host_of_another_build_is_replaced_by_this_builds() {
     block_on(stop(new.endpoint(), DESKTOP_SLOT, false));
 }
 
+/// A host that could not act on the first stop in time is asked again before the app gives up.
+#[test]
+fn an_older_host_that_let_a_stop_lapse_is_asked_again() {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let home = tempfile::tempdir().unwrap();
+    let run = home.path().canonicalize().unwrap().join("run");
+    std::fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
+    for name in bus_gateway::owner_client::KEYS {
+        let mut options = std::fs::OpenOptions::new();
+        let options = options.write(true).create_new(true).mode(0o600);
+        let mut file = options.open(run.join(name)).unwrap();
+        file.write_all(&[0xc3; 32]).unwrap();
+    }
+    let endpoint = listener::host_endpoint(&run);
+    let stops = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&stops);
+    let answer = move |frame: Vec<u8>| {
+        let request: Value = serde_json::from_slice(&frame[4..]).unwrap();
+        let asked = match request["op"] == "stop" {
+            true => count.fetch_add(1, Ordering::SeqCst) + 1,
+            false => count.load(Ordering::SeqCst),
+        };
+        let reply = match (request["op"] == "stop", asked) {
+            (true, 1) => serde_json::json!({ "refused": "host_stop_lapsed" }),
+            (true, _) => serde_json::json!({ "stopping": true }),
+            (false, 0 | 1) => serde_json::json!({ "version": "0.0.1", "build": "x", "agents": 0 }),
+            (false, _) => {
+                serde_json::json!({ "version": VERSION, "build": commit(), "agents": 0 })
+            }
+        };
+        async move { reply.to_string().into_bytes() }
+    };
+    let served = endpoint.clone();
+    let (bound, serving) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        block_on(async {
+            let limits = listener::ClientLimits::default();
+            let host = listener::bind(&served, &limits).await.unwrap();
+            bound.send(()).unwrap();
+            listener::serve(host, limits, answer).await
+        })
+    });
+    serving.recv().unwrap();
+    let link = || (None, Link::Serving(endpoint.clone()));
+    let (_, link) = settle(link(), DESKTOP_SLOT, |_| false, link);
+    assert!(matches!(link, Link::Serving(_)));
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn a_real_host_stopped_for_the_owner_exits_with_success_so_no_service_starts_it_again() {
     for slot in [DESKTOP_SLOT, TERMINAL_SLOT] {

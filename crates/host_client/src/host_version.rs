@@ -152,7 +152,8 @@ pub fn settle(
     }
     block_on(stop(&endpoint, slot, agents > 0));
     drop(sidecar);
-    let deadline = Instant::now() + REPLACE_WAIT;
+    let mut asked = Instant::now();
+    let deadline = asked + REPLACE_WAIT;
     loop {
         match seen(&endpoint) {
             Found::Gone => {
@@ -168,6 +169,10 @@ pub fn settle(
                 return (None, link);
             }
             Found::Other(_) | Found::Newer | Found::Mute => {}
+        }
+        if asked.elapsed() >= WAIT {
+            asked = Instant::now();
+            block_on(stop(&endpoint, slot, agents > 0));
         }
         if Instant::now() >= deadline {
             return (None, Link::Failed(OLDER.to_owned()));
