@@ -1176,7 +1176,7 @@ async function printed(host      , agent       , place       , read             
   read.set(agent.id, held);
   await follow(host, agent.id, held);
   if (!actionable(agent.id)) return [shown(held)];
-  const field = `message.${agent.id}.${place.turn}`;
+  const field = `message.${agent.id}.turn${place.turn}`;
   return [shown(held), el(
     { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
     el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
@@ -2166,7 +2166,7 @@ function startForm(unserved                     , installed                   , 
   const offered = HARNESSES.filter(({ value }) => !unserved.has(value) && (installed.length === 0 || installed.includes(value)));
   if (offered.length === 0) return el({ kind: "notice", text: "No harness can run agents in this build.", tone: "warning" });
   const last = agents.reduce                   ((newest, agent) => (newest === undefined || agent.started_ms > newest.started_ms ? agent : newest), undefined);
-  const task = `task.${turn}`;
+  const task = `task.turn${turn}`;
   return el(
     { kind: "form", id: "start", label: "Start agent", submit: { id: "start", inputs: ["harness", task] } },
     el({ kind: "select", id: "harness", label: "Harness", choices: [...offered],
@@ -2426,7 +2426,7 @@ async function commitFirst(host      )                {
 
 async function startAgent(host      , inputs                                   )                {
   const harness = inputs["harness"] ?? "";
-  const task = inputs[`task.${page.turn}`] ?? "";
+  const task = inputs[`task.turn${page.turn}`] ?? "";
   if (task.trim() === "") {
     page.problem = "Write what the agent should do.";
     page.poolless = false;
@@ -2460,7 +2460,7 @@ async function act(
   else if (verb === "git") await commitFirst(host);
   else if (verb === "send") {
     const turn = page.sent.get(id) ?? 0;
-    const message = action.inputs?.[`message.${id}.${turn}`] ?? "";
+    const message = action.inputs?.[`message.${id}.turn${turn}`] ?? "";
     if (message.trim() !== "" && settled(await send(host, id, message))) page.sent.set(id, turn + 1);
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));

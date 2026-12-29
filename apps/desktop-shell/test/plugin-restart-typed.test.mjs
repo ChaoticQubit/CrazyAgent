@@ -64,21 +64,21 @@ function world(first, answer = { reply: { ok: 1 }, uncertain: false }) {
 }
 
 test("typed text is in its box after a restart that counts the field from 0 again", () => {
-  const at = world(forms(["task.5", "start"]));
+  const at = world(forms(["task.turn5", "start"]));
   at.type("a long task");
   at.slowDraw();
-  at.worker().reply(forms(["task.0", "start"]));
+  at.worker().reply(forms(["task.turn0", "start"]));
   assert.deepEqual(at.values(), ["a long task"]);
 });
 
 test("text typed for one agent is not shown for another, and comes back to its own", () => {
-  const at = world(forms(["message.a.1", "send:a"]));
+  const at = world(forms(["message.a.turn1", "send:a"]));
   at.type("for a");
   at.slowDraw();
-  at.worker().reply(forms(["message.b.0", "send:b"]));
+  at.worker().reply(forms(["message.b.turn0", "send:b"]));
   assert.deepEqual(at.values(), [""]);
   at.frame.feed(["runs"]);
-  at.worker().reply(forms(["message.a.0", "send:a"]));
+  at.worker().reply(forms(["message.a.turn0", "send:a"]));
   assert.deepEqual(at.values(), ["for a"]);
 });
 
@@ -93,16 +93,16 @@ test("a form that is closed after a restart has its text back when it is opened 
 });
 
 test("text is not put into a field that now starts from other stored words", () => {
-  const at = world(forms(["name-3", "add", "first item"]));
+  const at = world(forms(["name.turn3", "add", "first item"]));
   at.type("first item, edited");
   at.slowDraw();
-  at.worker().reply(forms(["name-0", "add"]));
+  at.worker().reply(forms(["name.turn0", "add"]));
   assert.deepEqual(at.values(), [""]);
 });
 
 test("what was sent does not come back when the draw after it is stopped", async () => {
-  for (const next of ["task.0", "task.5"]) {
-    const at = world(forms(["task.5", "start"]));
+  for (const next of ["task.turn0", "task.turn5"]) {
+    const at = world(forms(["task.turn5", "start"]));
     at.type("sent words");
     await at.act();
     at.restart();
@@ -113,18 +113,18 @@ test("what was sent does not come back when the draw after it is stopped", async
 
 test("what was refused stays in its box when the draw after it is stopped", async () => {
   const refused = { reply: { refused: { kind: "rejected", code: "agents_no_account" } }, uncertain: false };
-  const at = world(forms(["task.5", "start"]), refused);
+  const at = world(forms(["task.turn5", "start"]), refused);
   at.type("refused words");
   await at.act();
   at.restart();
-  at.worker().reply(forms(["task.0", "start"]));
+  at.worker().reply(forms(["task.turn0", "start"]));
   assert.deepEqual(at.values(), ["refused words"]);
 });
 
 test("with no restart a renamed field starts empty, as the page asks", () => {
-  const at = world(forms(["task.0", "start"]));
+  const at = world(forms(["task.turn0", "start"]));
   at.type("old words");
   at.frame.feed(["runs"]);
-  at.worker().reply(forms(["task.1", "start"]));
+  at.worker().reply(forms(["task.turn1", "start"]));
   assert.deepEqual(at.values(), [""]);
 });

@@ -207,7 +207,7 @@ async function commitFirst(host: Host): Promise<void> {
 
 async function startAgent(host: Host, inputs: { readonly [id: string]: string }): Promise<void> {
   const harness = inputs["harness"] ?? "";
-  const task = inputs[`task.${page.turn}`] ?? "";
+  const task = inputs[`task.turn${page.turn}`] ?? "";
   if (task.trim() === "") {
     page.problem = "Write what the agent should do.";
     page.poolless = false;
@@ -244,7 +244,7 @@ export async function act(
   else if (verb === "git") await commitFirst(host);
   else if (verb === "send") {
     const turn = page.sent.get(id) ?? 0;
-    const message = action.inputs?.[`message.${id}.${turn}`] ?? "";
+    const message = action.inputs?.[`message.${id}.turn${turn}`] ?? "";
     if (message.trim() !== "" && settled(await send(host, id, message))) page.sent.set(id, turn + 1);
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));

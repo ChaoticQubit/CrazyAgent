@@ -15,7 +15,7 @@ export function startForm(unserved: ReadonlySet<string>, installed: readonly str
   const offered = HARNESSES.filter(({ value }) => !unserved.has(value) && (installed.length === 0 || installed.includes(value)));
   if (offered.length === 0) return el({ kind: "notice", text: "No harness can run agents in this build.", tone: "warning" });
   const last = agents.reduce<Agent | undefined>((newest, agent) => (newest === undefined || agent.started_ms > newest.started_ms ? agent : newest), undefined);
-  const task = `task.${turn}`;
+  const task = `task.turn${turn}`;
   return el(
     { kind: "form", id: "start", label: "Start agent", submit: { id: "start", inputs: ["harness", task] } },
     el({ kind: "select", id: "harness", label: "Harness", choices: [...offered],

@@ -276,7 +276,7 @@ function renamed(inputs, held) {
   return found;
 }
 
-const COUNTER = /[.-]\d+$/u;
+const COUNTER = /\.turn\d+$/u;
 const TYPED_KINDS = new Set(["field", "select", "segmented", "switch"]);
 export const KEPT_TYPED_MAX = 64;
 
@@ -289,8 +289,9 @@ function usesOf(node, takers, saving) {
   for (const kid of node.kids) usesOf(kid, takers, saving);
 }
 
-/** Whether an input is one the owner filled in before: the same kind and the same name less a
- * trailing counter, read by one of the same actions. Inputs: the kept entry, the input and
+/** Whether an input is one the owner filled in before: the same kind and the same id, read by
+ * one of the same actions. A page marks a counter of its turns by ending an id in `.turn<n>`,
+ * and only that ending may differ: any other number names a thing, as an account or an option. Inputs: the kept entry, the input and
  * the actions that read it. Output: a boolean. */
 function samePlace(kept, input, takers) {
   if (kept.kind !== input.kind || kept.id.replace(COUNTER, "") !== input.id.replace(COUNTER, "")) return false;
