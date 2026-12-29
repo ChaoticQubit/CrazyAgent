@@ -21,8 +21,8 @@ let note: Note = null;
 
 /** The typed hours as the kernel takes them. Input: the text. Output: 1 to 168, or null. */
 function typedHours(typed: string): number | null {
-  if (!/^\d{1,3}$/u.test(typed.trim())) return null;
-  const hours = Number(typed.trim());
+  const digits = typed.trim();
+  const hours = /^\d{1,3}$/u.test(digits) ? Number(digits) : Number.NaN;
   return hours >= HOURS_MIN && hours <= HOURS_MAX ? hours : null;
 }
 
