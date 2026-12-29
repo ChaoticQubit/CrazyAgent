@@ -392,26 +392,41 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "ask.js"
             || name == "terminals.js"
             || name == "tag.js"
+            || name == "dom.js"
+            || name == "held-picks.js"
+            || name == "freshness.js"
+            || name == "pull.js"
         {
             &[]
         } else if name == "switched.js" {
             &["./route.js", "./settings.js"]
         } else if name == "answers.js" {
             &["./ask.js"]
-        } else if name == "frame.js" {
+        } else if name == "notices.js" {
+            &["./answers.js", "./dom.js"]
+        } else if name == "pool.js" {
             &[
                 "./answers.js",
+                "./held-picks.js",
+                "./plugin.js",
+                "./press.js",
+            ]
+        } else if name == "frame.js" {
+            &[
                 "./ask.js",
                 "./copy.js",
+                "./dom.js",
+                "./freshness.js",
                 "./go.js",
                 "./goto.js",
                 "./goto-live.js",
                 "./keep.js",
                 "./keys.js",
                 "./mount.js",
-                "./plugin.js",
+                "./notices.js",
                 "./places.js",
-                "./press.js",
+                "./pool.js",
+                "./pull.js",
                 "./route.js",
                 "./sections.js",
                 "./settings.js",
@@ -459,10 +474,11 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert!(shell.contains("new Worker(\"plugin.worker.js\", { type: \"module\", name })"));
     assert!(shell.contains("createFrame("));
     let frame = source("frontend/frame.js");
-    assert!(frame.contains("openPlugin("));
+    assert!(source("frontend/pool.js").contains("openPlugin("));
     assert!(frame.contains("entry.mount.update(view(shown, entry.scope))"));
     assert!(frame.contains("event.isTrusted === true"));
-    assert!(frame.contains("textContent"));
+    assert!(source("frontend/dom.js").contains("node.textContent = text"));
+    assert!(source("frontend/notices.js").contains("event.isTrusted === true"));
     assert!(
         !shell.contains("createElement(\"h1\")"),
         "shell.js draws no page node itself"
