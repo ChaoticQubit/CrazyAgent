@@ -70,9 +70,11 @@ export function routeKey(route) {
   return route.name === "metrics" ? "metrics" : "home";
 }
 
-/** Whether a placement pattern covers a route: "*" covers every route, else the key must
- * equal the pattern. Inputs: the pattern and the route. Output: the answer. */
+/** Whether a placement pattern covers a route: "*" covers every route, "project/*" every tab
+ * of a project, else the key must equal the pattern. Inputs: the pattern and the route.
+ * Output: the answer. */
 export function matches(pattern, route) {
+  if (pattern === "project/*") return route.name === "project";
   return pattern === "*" || pattern === routeKey(route);
 }
 

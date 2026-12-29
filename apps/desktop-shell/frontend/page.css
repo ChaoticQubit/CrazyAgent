@@ -394,7 +394,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-link[aria-current="page"] { background: var(--surface-3); color: var(--text); }
 .frame-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .frame-body { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.frame-tabs { display: flex; flex: none; gap: var(--space-1); padding: var(--space-2) var(--space-4) 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.frame-tabs { display: flex; flex: none; gap: var(--space-1); padding: var(--space-2) var(--space-4) 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .frame-tabs .tab { flex: none; margin-bottom: 0; }
 .tab[aria-current="page"] { color: var(--text); border-bottom-color: var(--primary); }
 .frame-tabs .tab:focus-visible, .frame-nav-pages button:focus-visible { outline-offset: -2px; }
@@ -406,6 +406,8 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-nav-pages button.ui-list-row:hover { background: var(--surface-2); color: var(--text); }
 .frame-nav-pages .ui-list-row[aria-current] { background: var(--surface-3); color: var(--text); }
 .frame-tabs:empty { display: none; }
+.frame-head { flex: none; padding: var(--space-4) var(--space-6) 0; }
+.frame-head:empty { display: none; }
 .frame-main { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-10); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-content: start; }
 .frame-main > * { min-width: 0; }
 .frame-main :is(.ui-card, .ui-list, .empty-state, .notice, .ui-text, .frame-notice) { max-width: 760px; }
@@ -453,12 +455,12 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 @media (max-width: 760px) {
   .frame { grid-template-columns: 176px minmax(0, 1fr); }
   .frame-body.with-areas { display: flex; flex-direction: column; }
-  .frame-tabs { flex-wrap: wrap; }
   .settings-nav { flex: none; flex-direction: row; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-right: 0; border-bottom: 1px solid var(--border); }
   .settings-nav > div { display: flex; flex-wrap: wrap; gap: var(--space-1); }
   .settings-nav-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .settings-nav-item { flex: none; white-space: nowrap; }
   .frame-main { padding: var(--space-4) var(--space-4) var(--space-6); }
+  .frame-head { padding: var(--space-4) var(--space-4) 0; }
   .ui-grid { grid-template-columns: minmax(0, 1fr) !important; }
   .ui-split.ui-row { flex-wrap: wrap; }
   .ui-split-side { flex-basis: 100% !important; }
