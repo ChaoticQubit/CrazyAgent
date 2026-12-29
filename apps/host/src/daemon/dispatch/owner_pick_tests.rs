@@ -118,6 +118,40 @@ fn a_new_folder_is_one_name_inside_the_projects_folder() {
 }
 
 #[test]
+fn the_demo_folder_is_made_once_with_its_five_files() {
+    let rig = rig();
+    assert_eq!(
+        rig.pick(Picking::NewDemoFolder, ""),
+        json!({"refused": "projects_home_unset"})
+    );
+    assert_eq!(
+        rig.pick(Picking::SetHome, &rig.folder("home")),
+        json!({"done": true})
+    );
+    assert_eq!(rig.pick(Picking::NewDemoFolder, ""), json!({"done": true}));
+    let demo = rig.base.join("home").join("CrazyAgent demo");
+    let files = [
+        "README.md",
+        "app.js",
+        "index.html",
+        "style.css",
+        "test/app.test.js",
+    ];
+    for file in files {
+        assert!(demo.join(file).is_file(), "{file}");
+    }
+    std::fs::write(demo.join("app.js"), "mine").unwrap();
+    assert_eq!(
+        rig.pick(Picking::NewDemoFolder, ""),
+        json!({"refused": "home_folder_exists"})
+    );
+    assert_eq!(
+        std::fs::read_to_string(demo.join("app.js")).unwrap(),
+        "mine"
+    );
+}
+
+#[test]
 fn a_planned_move_runs_only_confirmed_and_only_to_its_pick() {
     let rig = rig();
     rig.pick(Picking::SetHome, &rig.folder("home"));
