@@ -15,7 +15,8 @@ const ROOT = resolve(HERE, "../../../..");
 const OWNER = userInfo().homedir;
 const STEP_MS = 30_000;
 const QUIET_READS = 7;
-export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8" });
+const LIST_BYTES_MAX = 64 * 1024 * 1024;
+export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8", maxBuffer: LIST_BYTES_MAX });
 run("cargo", ["build", "--locked", "-p", "crazyagent-host", "-p", "crazyagent-desktop-shell"]);
 export const built = join(JSON.parse(run("cargo", ["metadata", "--format-version=1", "--no-deps"])).target_directory, "debug");
 

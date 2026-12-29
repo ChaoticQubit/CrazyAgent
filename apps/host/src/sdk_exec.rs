@@ -4,8 +4,9 @@ use crate::layout::{HOST_HOOKS, HostLayout, agent_sandbox};
 use crate::project_policy::LaunchPaths;
 use kernel_exec_cap::{ENV_ALLOWED, ENV_REFUSED, OUTSIDE_GRANT, UNCONFINED_REFUSED, WRAP_REFUSED};
 use kernel_processes::exec::{
-    INPUT_CLOSED, INPUT_FULL, NOT_CONFINED, NOT_TERMINAL, Owner, POSITION_INVALID, RUN_ENDED,
-    RUN_UNKNOWN, RUNS_FULL, RunId, Runs, SPAWN_FAILED, WRITE_TOO_LARGE,
+    CLEANUP_UNCONFIRMED, INPUT_CLOSED, INPUT_FULL, NOT_CONFINED, NOT_TERMINAL, Owner,
+    POSITION_INVALID, RUN_ENDED, RUN_UNKNOWN, RUNS_FULL, RunId, Runs, SPAWN_FAILED,
+    WRITE_TOO_LARGE,
 };
 use kernel_processes::finding::{self, Places};
 use kernel_sandbox::lines::{MODEL_LOOPBACK_UNAVAILABLE_WINDOWS, refusal_code};
@@ -70,7 +71,8 @@ const REJECTED: [&str; 11] = [
 ];
 
 /// The codes the host met while serving a well-formed call.
-const FAILED: [&str; 16] = [
+const FAILED: [&str; 17] = [
+    CLEANUP_UNCONFIRMED,
     RUN_UNBOUND,
     PROGRAM_MISSING,
     RUNS_FULL,
@@ -199,7 +201,7 @@ impl ExecCaps {
             layout,
             places,
             git,
-            runs: Runs::default(),
+            runs: Runs::contained(kernel_sandbox::profile::warden::contained),
             seq: AtomicU64::new(1),
             held: Mutex::new(Held::default()),
             #[cfg(test)]

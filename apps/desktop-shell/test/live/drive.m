@@ -75,7 +75,8 @@ static void describe(NSView *view, NSMutableArray *into, NSView *root) {
     NSRect box = [view convertRect:view.bounds toView:root];
     CGFloat top = root.isFlipped ? box.origin.y : root.bounds.size.height - NSMaxY(box);
     [into addObject:@{@"class": NSStringFromClass(view.class), @"x": @(box.origin.x), @"y": @(top),
-        @"width": @(box.size.width), @"height": @(box.size.height), @"hidden": @(view.isHiddenOrHasHiddenAncestor)}];
+        @"width": @(box.size.width), @"height": @(box.size.height), @"hidden": @(view.isHiddenOrHasHiddenAncestor),
+        @"text": [view.accessibilityValue isKindOfClass:NSString.class] ? view.accessibilityValue : @""}];
     if ([view isKindOfClass:WKWebView.class]) return;
     for (NSView *child in view.subviews) describe(child, into, root);
 }

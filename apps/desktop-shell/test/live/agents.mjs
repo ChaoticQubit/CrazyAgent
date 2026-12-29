@@ -46,7 +46,8 @@ try {
   const press = async (name, within, then) => {
     await settled(app);
     await app.tap(name, within);
-    await until(`"${then}" after ${name}`, () => sees(then));
+    await until(`"${then}" after ${name}`, () => sees(then))
+      .catch(async (error) => { console.error(await app.page(`return document.body.innerText`)); throw error; });
   };
   const pick = async (label) => {
     await app.page(`[...document.querySelectorAll(".frame-main select")].find((each) => [...each.options].some((one) => one.text === ${JSON.stringify(label)})).focus(); return null`);
@@ -55,7 +56,8 @@ try {
   await go("#/home");
   await press("Choose folder", ".frame-main", "asks you to choose a folder");
   await press("Choose folder", ".ask-panel", "Confirm");
-  await press("Confirm", ".ask-panel", "Add an account");
+  await press("Confirm", ".ask-panel", "Install graphify");
+  await press("Skip for now", ".frame-main", "Add an account");
   signIn();
   await press("New project", ".frame-main", "Create project");
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
@@ -98,6 +100,7 @@ try {
     return false;
   });
   await go(`#/project/${project}/agents`);
+  await until("the old note gone once a pool is picked", async () => !(await sees("This project has no account pool")));
   await typeTask();
   await press("Start agent", ".frame-main", "Running");
   await until("Claude Code under the host", () => running().length === 1);
@@ -109,6 +112,11 @@ try {
   await app.snapshot("agent");
   await press("Open Claude Code terminal", ".frame-main", "Close terminal");
   await until("Claude Code's own screen beside the agent", () => running().length === 2);
+  const views = async () => (await app.send("views", "")).flatMap((window) => window.views);
+  const drawn = await until("Claude Code's words on the terminal", async () =>
+    (await views()).find((view) => !view.hidden && view.height > 100 && /claude/iu.test(view.text)))
+    .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
+  console.log(`terminal ${drawn.class} ${drawn.width}x${drawn.height} at ${drawn.x},${drawn.y}\n${drawn.text}`);
   await settled(app);
   assert.equal(running().length, 2, "the terminal's Claude Code stays up");
   await app.snapshot("terminal");
