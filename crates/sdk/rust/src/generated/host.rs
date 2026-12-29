@@ -1484,6 +1484,13 @@ pub trait Host {
         project: alloc::string::String,
     ) -> Result<projects::CommandList, Refusal>;
 
+    /// Calls projects.save_command_mode (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_save_command_mode(
+        &self,
+        project: alloc::string::String,
+        mode: projects::CommandMode,
+    ) -> Result<(), Refusal>;
+
     /// Calls projects.overview_save (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_overview_save(
         &self,

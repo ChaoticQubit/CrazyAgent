@@ -487,3 +487,20 @@ fn type_only_writes_no_enter() {
     shows(&fixture, &id, "\r\nran tail\r\n");
     fixture.caps.terminal(Action::Close { id }).expect("closed");
 }
+
+#[test]
+fn the_saved_choice_decides_what_run_does() {
+    let fixture = Fixture::new();
+    let version = fixture.saved(&block("make"), 0);
+    let choose = |mode| {
+        fixture.projects(&projects::SAVE_COMMAND_MODE, |host| {
+            crazyagent_plugin_projects::save_command_mode(host, fixture.project.clone(), mode)
+        });
+    };
+    choose(CommandMode::TypeOnly);
+    assert_eq!(fixture.plan(version, 0)["plan"]["mode"], "type_only");
+    choose(CommandMode::Off);
+    assert_eq!(fixture.plan(version, 0)["refused"], "terminal_command_off");
+    choose(CommandMode::TypeAndRun);
+    assert_eq!(fixture.plan(version, 0)["plan"]["mode"], "type_and_run");
+}

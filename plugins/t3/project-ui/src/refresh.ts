@@ -1,6 +1,6 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { overview, saveRefresh } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import type { ApplyWhen, RefreshWhen } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import { commands, overview, saveCommandMode, saveRefresh } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import type { ApplyWhen, CommandMode, RefreshWhen } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { ELSEWHERE, UNWRITTEN, picks } from "../../../../crates/sdk/ts/src/picks.ts";
@@ -16,6 +16,14 @@ const APPLIED: readonly { readonly value: ApplyWhen; readonly label: string }[] 
   { value: "when_unedited", label: "Apply when I have not edited the tab" },
 ];
 
+const RUN: readonly { readonly value: CommandMode; readonly label: string }[] = [
+  { value: "type_and_run", label: "Type and run" },
+  { value: "type_only", label: "Type only" },
+  { value: "off", label: "Off, Copy only" },
+];
+const RUN_HELP = "What Run does with a command on the Overview, after you confirm it. "
+  + "Type and run presses Enter for you. Type only leaves Enter to you. Off, Copy only shows no Run button.";
+
 let unsaved = "";
 let saved = false;
 const made = picks();
@@ -28,6 +36,7 @@ export async function refreshSection(host: Host, project: string): Promise<Tree>
   const settings = read.value.refresh;
   made.drawn("written", settings.overview);
   made.drawn("applied", settings.apply);
+  const run = await runChoice(host, project);
   return stack(
     titled("Overview", saved),
     text("The Overview tabs describe this project: Quick info, Features, Competitors and Install & use.", "muted"),
@@ -41,8 +50,39 @@ export async function refreshSection(host: Host, project: string): Promise<Tree>
       selected: APPLIED.findIndex((each) => each.value === settings.apply),
       change: { id: `overview:applied:${settings.apply}`, inputs: ["applied"] },
     }),
+    ...run,
     ...(unsaved === "" ? [] : [el({ kind: "notice", text: unsaved, tone: "warning" })]),
   );
+}
+
+/** The choice of what Run does, or why it could not be read. */
+async function runChoice(host: Host, project: string): Promise<Tree[]> {
+  const read = await commands(host, project);
+  if (!read.ok) return unread("what Run does", read.refusal);
+  made.drawn("run", read.value.mode);
+  return [
+    el({
+      kind: "segmented", id: "run", label: "Run a command", choices: RUN,
+      selected: RUN.findIndex((each) => each.value === read.value.mode),
+      change: { id: `overview:run:${read.value.mode}`, inputs: ["run"] },
+    }),
+    text(RUN_HELP, "muted"),
+  ];
+}
+
+/** Stores one picked Run choice. Inputs: the host, the project id, the value the pick was made
+ * on and the value picked. Output: why it was not saved, or "". */
+async function pickRun(host: Host, project: string, seen: string | undefined, wanted: string | undefined): Promise<string> {
+  const value = RUN.find((each) => each.value === wanted)?.value;
+  if (value === undefined) return "";
+  const read = await commands(host, project);
+  if (!read.ok) return UNWRITTEN;
+  if (value === read.value.mode) return "";
+  if (made.older("run", seen, read.value.mode)) return ELSEWHERE;
+  if (!(await saveCommandMode(host, project, value)).ok) return UNWRITTEN;
+  made.wrote("run", value);
+  saved = true;
+  return "";
 }
 
 /** Stores one picked choice, keeping the others as stored. Inputs: the host, the project id,
@@ -77,5 +117,6 @@ export async function refreshAct(host: Host, project: string, id: string, inputs
   unsaved = "";
   saved = false;
   const [name, which, seen] = id.split(":");
-  if (name === "overview") unsaved = await pick(host, project, which, seen, inputs);
+  if (name !== "overview") return;
+  unsaved = which === "run" ? await pickRun(host, project, seen, inputs.run) : await pick(host, project, which, seen, inputs);
 }

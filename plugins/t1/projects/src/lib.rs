@@ -9,9 +9,9 @@ use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
 use sdk::generated::project_rows::{self, RowsPage};
 use sdk::generated::projects::{
-    self, CardPage, CommandList, FoundPage, HomePick, HomeStatus, Overview, OverviewTabId,
-    ProjectCard, ProjectMoved, ProjectPage, ProjectView, ProjectsChanged, ProjectsHomeMoved,
-    RefreshSettings, Roadmap, RoadmapStatus, Serve, SetupFields,
+    self, CardPage, CommandList, CommandMode, FoundPage, HomePick, HomeStatus, Overview,
+    OverviewTabId, ProjectCard, ProjectMoved, ProjectPage, ProjectView, ProjectsChanged,
+    ProjectsHomeMoved, RefreshSettings, Roadmap, RoadmapStatus, Serve, SetupFields,
 };
 
 mod commands;
@@ -22,7 +22,7 @@ mod plan;
 mod record;
 mod roadmap_status;
 
-pub use crate::commands::commands;
+pub use crate::commands::{commands, save_command_mode};
 pub use crate::edit::{adopt, home, remove, save_setup, setup};
 pub use crate::overview::overview_propose;
 pub use crate::overview::{
@@ -334,6 +334,17 @@ impl Serve for Projects {
         project: String,
     ) -> Result<CommandList, Refusal> {
         commands(host, project)
+    }
+
+    /// Serves `save_command_mode`.
+    fn save_command_mode(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        mode: CommandMode,
+    ) -> Result<(), Refusal> {
+        told(host, save_command_mode(host, project, mode))
     }
 
     /// Serves `overview`.

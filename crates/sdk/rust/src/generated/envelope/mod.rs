@@ -1700,6 +1700,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(projects::CommandsOutput::from),
             )
         }
+        "projects.save_command_mode" => {
+            let (p0, p1) =
+                crate::wire::call_input::<projects::SaveCommandModeInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_save_command_mode(p0, p1)
+                    .map(projects::SaveCommandModeOutput::from),
+            )
+        }
         "projects.overview_save" => {
             let (p0, p1, p2, p3) =
                 crate::wire::call_input::<projects::OverviewSaveInput>(input)?.into_parts();
@@ -2309,6 +2317,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "projects.overview_refresh" => Some(&super::projects::OVERVIEW_REFRESH),
         "projects.overview" => Some(&super::projects::OVERVIEW),
         "projects.commands" => Some(&super::projects::COMMANDS),
+        "projects.save_command_mode" => Some(&super::projects::SAVE_COMMAND_MODE),
         "projects.overview_save" => Some(&super::projects::OVERVIEW_SAVE),
         "projects.overview_accept" => Some(&super::projects::OVERVIEW_ACCEPT),
         "projects.overview_reject" => Some(&super::projects::OVERVIEW_REJECT),

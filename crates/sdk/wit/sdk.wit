@@ -2515,6 +2515,7 @@ interface projects {
   use projects-types.{
     card-page,
     command-list,
+    command-mode,
     found-page,
     home-pick,
     home-status,
@@ -2571,6 +2572,8 @@ interface projects {
   overview: func(project: string) -> result<projects-overview, refusal>;
 
   commands: func(project: string) -> result<command-list, refusal>;
+
+  save-command-mode: func(project: string, mode: command-mode) -> result<_, refusal>;
 
   overview-save: func(
     project: string,

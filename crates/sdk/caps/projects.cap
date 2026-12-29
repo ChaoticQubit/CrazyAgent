@@ -133,6 +133,13 @@ capability projects.commands(project: text) -> CommandList
   needs: projects.read
   access: read
   words: "See your projects' overview pages"
+capability projects.save_command_mode(project: text, mode: CommandMode) -> unit
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
+  emits: ProjectsChanged { changed: bool }
+
 capability projects.overview_save(project: text, tab: OverviewTabId, text: bytes, version: u64) -> u64
   tier: t1
   needs: projects.write

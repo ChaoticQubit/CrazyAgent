@@ -1883,6 +1883,20 @@ function commands(host      , project        )                               {
   return call(host, COMMANDS, { project }, decodeCommandList);
 }
 
+const SAVE_COMMAND_MODE             = {
+  name: "projects.save_command_mode",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveCommandMode(
+  host      ,
+  project        ,
+  mode             ,
+)                        {
+  return call(host, SAVE_COMMAND_MODE, { project, mode }, () => null);
+}
+
 const OVERVIEW_SAVE             = {
   name: "projects.overview_save",
   tier: "t1",
@@ -1973,7 +1987,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, SAVE_COMMAND_MODE, saveCommandMode, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m6 = (() => {
@@ -3869,7 +3883,7 @@ return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
 const __m24 = (() => {
-const { overview, saveRefresh } = __m5;
+const { commands, overview, saveCommandMode, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
 const { ELSEWHERE, UNWRITTEN, picks } = __m23;
 const { titled, unread } = __m8;
@@ -3883,6 +3897,14 @@ const APPLIED                                                                   
   { value: "when_unedited", label: "Apply when I have not edited the tab" },
 ];
 
+const RUN                                                                     = [
+  { value: "type_and_run", label: "Type and run" },
+  { value: "type_only", label: "Type only" },
+  { value: "off", label: "Off, Copy only" },
+];
+const RUN_HELP = "What Run does with a command on the Overview, after you confirm it. "
+  + "Type and run presses Enter for you. Type only leaves Enter to you. Off, Copy only shows no Run button.";
+
 let unsaved = "";
 let saved = false;
 const made = picks();
@@ -3893,6 +3915,7 @@ async function refreshSection(host      , project        )                {
   const settings = read.value.refresh;
   made.drawn("written", settings.overview);
   made.drawn("applied", settings.apply);
+  const run = await runChoice(host, project);
   return stack(
     titled("Overview", saved),
     text("The Overview tabs describe this project: Quick info, Features, Competitors and Install & use.", "muted"),
@@ -3906,8 +3929,36 @@ async function refreshSection(host      , project        )                {
       selected: APPLIED.findIndex((each) => each.value === settings.apply),
       change: { id: `overview:applied:${settings.apply}`, inputs: ["applied"] },
     }),
+    ...run,
     ...(unsaved === "" ? [] : [el({ kind: "notice", text: unsaved, tone: "warning" })]),
   );
+}
+
+async function runChoice(host      , project        )                  {
+  const read = await commands(host, project);
+  if (!read.ok) return unread("what Run does", read.refusal);
+  made.drawn("run", read.value.mode);
+  return [
+    el({
+      kind: "segmented", id: "run", label: "Run a command", choices: RUN,
+      selected: RUN.findIndex((each) => each.value === read.value.mode),
+      change: { id: `overview:run:${read.value.mode}`, inputs: ["run"] },
+    }),
+    text(RUN_HELP, "muted"),
+  ];
+}
+
+async function pickRun(host      , project        , seen                    , wanted                    )                  {
+  const value = RUN.find((each) => each.value === wanted)?.value;
+  if (value === undefined) return "";
+  const read = await commands(host, project);
+  if (!read.ok) return UNWRITTEN;
+  if (value === read.value.mode) return "";
+  if (made.older("run", seen, read.value.mode)) return ELSEWHERE;
+  if (!(await saveCommandMode(host, project, value)).ok) return UNWRITTEN;
+  made.wrote("run", value);
+  saved = true;
+  return "";
 }
 
 async function pick(
@@ -3937,7 +3988,8 @@ async function refreshAct(host      , project        , id        , inputs       
   unsaved = "";
   saved = false;
   const [name, which, seen] = id.split(":");
-  if (name === "overview") unsaved = await pick(host, project, which, seen, inputs);
+  if (name !== "overview") return;
+  unsaved = which === "run" ? await pickRun(host, project, seen, inputs.run) : await pick(host, project, which, seen, inputs);
 }
 return { refreshSection, refreshAct };
 })();
