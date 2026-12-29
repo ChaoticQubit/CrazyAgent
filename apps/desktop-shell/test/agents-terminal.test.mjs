@@ -226,7 +226,7 @@ test("a project that cannot start one shows no box, one sentence, at most one bu
     ["no pool made", { "model.pick": rejected("model_rows_pool") },
       "No pool. Pick a pool to start.", "Open Pools", ["go:settings:pools"]],
     ["no pool picked", { "model.pick": rejected("model_rows_pool"), "model.pools": ok({ pools: [pool] }) },
-      "No pool. Pick a pool to start.", "Open project settings", ["go:project:settings:p1"]],
+      "No pool. Pick a pool to start.", "Open project settings", ["go:project:settings-pool:p1"]],
     ["pool with no usable account", { "model.pick": rejected("model_pick_none") },
       "No account in this project's pool is signed in for this harness. Check the pool's accounts.", "Open Pools", ["go:settings:pools"]],
   ];

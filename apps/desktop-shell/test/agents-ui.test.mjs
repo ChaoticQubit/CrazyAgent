@@ -357,7 +357,7 @@ test("a start refused for a missing pool says so and leads to the pools and the 
   await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
   const page = await draw(plugin);
   assert.ok(texts(page).some((text) => text.startsWith("This project has no account pool")));
-  assert.ok(actions(page).includes("go:settings:pools") && actions(page).includes("go:project:settings:p1"));
+  assert.ok(actions(page).includes("go:settings:pools") && actions(page).includes("go:project:settings-pool:p1"));
   await plugin.act("start", { harness: "claude-code", "task.0": " " });
   assert.ok(!actions(await draw(plugin)).includes("go:settings:pools"));
 });

@@ -134,8 +134,10 @@ try {
     await app.size(900, 640);
     await settled(app);
     await step("the Full access sheet", async () => {
-      await press("Full access", ".frame-main");
-      await press("Save access", ".frame-main");
+      await go(`#/project/${id}/settings-access`);
+      await app.card("Full access");
+      await settled(app);
+      await press("Save agent access", ".frame-main");
       await until("the sheet", () => app.page(`return document.querySelector(".ask-panel") !== null`));
       await shot("sheet-full-access");
       await app.size(640, 480);

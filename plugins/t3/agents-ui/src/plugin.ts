@@ -138,7 +138,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
-      ...(actionable(project) ? [button("Open project settings", `go:project:settings:${project}`)] : []))]),
+      ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown)),
     ...(full ? [limitNote()] : []),

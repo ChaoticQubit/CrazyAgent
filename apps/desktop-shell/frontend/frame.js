@@ -7,7 +7,7 @@ import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
 import { createPresses } from "./press.js";
-import { KEYS_HELP, PLACES, checkPlaces, projectTabs } from "./places.js";
+import { KEYS_HELP, PLACES, checkPlaces, openTab, projectTabs } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { createSections } from "./sections.js";
 import { openArea, shownGroups } from "./settings.js";
@@ -401,6 +401,7 @@ export function createFrame(env) {
     const before = formatRoute(route);
     route = parseRoute(hash);
     if (route.name === "settings") route = { name: "settings", area: openArea(route.area === THEME_AREA ? settings : places, route.area) };
+    if (route.name === "project") route = { ...route, tab: openTab(places, route.tab) };
     const canonical = formatRoute(route);
     if (hash !== canonical) env.history.replaceState(null, "", canonical);
     saveLastProject();

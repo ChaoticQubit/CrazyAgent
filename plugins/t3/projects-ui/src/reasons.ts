@@ -31,7 +31,8 @@ const SENTENCES: Readonly<Record<string, string>> = {
   roadmap_status_off: "The roadmap is off in Project settings.",
 };
 
-type Fix = "pool" | "pools" | "accounts" | "harnesses" | "settings";
+type Section = "settings-pool" | "settings-access" | "settings-sandbox" | "settings-overview";
+type Fix = "pool" | "pools" | "accounts" | "harnesses" | Exclude<Section, "settings-pool">;
 
 const FIXES: Readonly<Record<string, Fix>> = {
   agents_project_no_pool: "pool",
@@ -44,14 +45,14 @@ const FIXES: Readonly<Record<string, Fix>> = {
   exec_program_missing: "harnesses",
   agents_program_unreadable: "harnesses",
   agents_program_path_not_text: "harnesses",
-  agent_access_unavailable: "settings",
-  agent_policy_invalid: "settings",
-  shared_folders_missing: "settings",
-  shared_folders_link: "settings",
-  shared_folders_too_many: "settings",
-  shared_folders_need_macos: "settings",
-  overview_off: "settings",
-  roadmap_status_off: "settings",
+  agent_access_unavailable: "settings-access",
+  agent_policy_invalid: "settings-access",
+  shared_folders_missing: "settings-sandbox",
+  shared_folders_link: "settings-sandbox",
+  shared_folders_too_many: "settings-sandbox",
+  shared_folders_need_macos: "settings-sandbox",
+  overview_off: "settings-overview",
+  roadmap_status_off: "settings-overview",
 };
 
 const PAGES: Readonly<Record<"pools" | "accounts" | "harnesses", Tree>> = {
@@ -66,11 +67,11 @@ export function sentence(code: string): string {
   return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]! : words({ kind: "rejected", code });
 }
 
-const settings = (project: string): Tree => button("Open project settings", `go:project:settings:${project}`);
+const settings = (section: Section, project: string): Tree => button("Open project settings", `go:project:${section}:${project}`);
 
 async function poolButton(host: Host, project: string): Promise<Tree> {
   const made = await pools(host);
-  return made.ok && made.value.pools.length > 0 && actionable(project) ? settings(project) : PAGES.pools;
+  return made.ok && made.value.pools.length > 0 && actionable(project) ? settings("settings-pool", project) : PAGES.pools;
 }
 
 /** The button that opens where a run's reason is fixed. Inputs: the host, the project and the
@@ -79,8 +80,8 @@ export async function fix(host: Host, project: string, code: string): Promise<Tr
   const where = Object.hasOwn(FIXES, code) ? FIXES[code]! : null;
   if (where === null) return null;
   if (where === "pool") return poolButton(host, project);
-  if (where === "settings") return actionable(project) ? settings(project) : null;
-  return PAGES[where];
+  if (where === "pools" || where === "accounts" || where === "harnesses") return PAGES[where];
+  return actionable(project) ? settings(where, project) : null;
 }
 
 const blocked = (said: string, opens: Tree): Tree => stack(text(said, "warning"), row(opens));

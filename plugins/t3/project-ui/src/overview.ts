@@ -1,7 +1,7 @@
 import type { Host, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import { overview, overviewAccept, overviewReject, overviewSave, setup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Overview, OverviewTab, OverviewTabId, SetupFields } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { commandsSection } from "./commands.ts";
 import { PLATFORMS, codeOf, fromUtf8, prose, utf8 } from "./common.ts";
@@ -83,6 +83,14 @@ function proposed(tab: OverviewTab, proposal: Uint8Array): Tree {
   );
 }
 
+function unwritten(off: boolean): Tree[] {
+  if (!off) return [text("Not written yet.", "muted")];
+  const leads = project !== null && actionable(project)
+    ? [row(button("Open Overview settings", `go:project:settings-overview:${project}`))]
+    : [];
+  return [text("Overview tabs are off for this project.", "muted"), ...leads];
+}
+
 function panel(read: Overview, about: string): Tree {
   const tab = read.tabs.find((each) => each.tab === selected) ?? null;
   shown = tab;
@@ -94,7 +102,7 @@ function panel(read: Overview, about: string): Tree {
   const own = selected === "quick_info" && about.trim() !== "" ? [heading("About"), body(about)] : [];
   const written = tab.text.length > 0
     ? [body(fromUtf8(tab.text))]
-    : [text(read.refresh.overview === "off" ? "Overview tabs are off in Project settings." : "Not written yet.", "muted")];
+    : unwritten(read.refresh.overview === "off");
   return stack(
     ...own,
     ...(tab.proposal === null ? [] : [proposed(tab, tab.proposal)]),

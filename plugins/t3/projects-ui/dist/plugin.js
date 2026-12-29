@@ -2505,6 +2505,7 @@ return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeA
 
 const __m7 = (() => {
 const { list } = __m3;
+const { button, clean, el, heading, row, text } = __m4;
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
@@ -2540,6 +2541,22 @@ function codeOf(refusal         )         {
   return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
 }
 
+function unread(what        , refusal         )         {
+  return [el({ kind: "load_error", text: `Couldn't load ${what}. (${clean(codeOf(refusal))})` }), button("Try again", "retry")];
+}
+
+const titled = (name        , saved         )       =>
+  (saved ? row(heading(name), text("Saved", "success")) : heading(name));
+
+const option = (label        , means        , on         , id        )       =>
+  el(
+    { kind: "card", action: { id, inputs: [] } },
+    row(text(label), ...(on ? [el({ kind: "status_chip", text: "Selected", tone: "normal" })] : [])),
+    text(means, "muted"),
+  );
+
+const declined = (code        )          => code === "owner_declined" || code === "confirm_refused";
+
 function utf8(value        )             {
   const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
   const bytes           = [];
@@ -2557,7 +2574,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
+return { PLATFORMS, projectName, prose, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m8 = (() => {
@@ -2860,8 +2877,8 @@ const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
-  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
-  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again under Agent access in the project's Settings.",
   agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
   agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
@@ -2982,14 +2999,14 @@ const FIXES                                = {
   exec_program_missing: "harnesses",
   agents_program_unreadable: "harnesses",
   agents_program_path_not_text: "harnesses",
-  agent_access_unavailable: "settings",
-  agent_policy_invalid: "settings",
-  shared_folders_missing: "settings",
-  shared_folders_link: "settings",
-  shared_folders_too_many: "settings",
-  shared_folders_need_macos: "settings",
-  overview_off: "settings",
-  roadmap_status_off: "settings",
+  agent_access_unavailable: "settings-access",
+  agent_policy_invalid: "settings-access",
+  shared_folders_missing: "settings-sandbox",
+  shared_folders_link: "settings-sandbox",
+  shared_folders_too_many: "settings-sandbox",
+  shared_folders_need_macos: "settings-sandbox",
+  overview_off: "settings-overview",
+  roadmap_status_off: "settings-overview",
 };
 
 const PAGES                                                             = {
@@ -3002,19 +3019,19 @@ function sentence(code        )         {
   return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]  : words({ kind: "rejected", code });
 }
 
-const settings = (project        )       => button("Open project settings", `go:project:settings:${project}`);
+const settings = (section         , project        )       => button("Open project settings", `go:project:${section}:${project}`);
 
 async function poolButton(host      , project        )                {
   const made = await pools(host);
-  return made.ok && made.value.pools.length > 0 && actionable(project) ? settings(project) : PAGES.pools;
+  return made.ok && made.value.pools.length > 0 && actionable(project) ? settings("settings-pool", project) : PAGES.pools;
 }
 
 async function fix(host      , project        , code        )                       {
   const where = Object.hasOwn(FIXES, code) ? FIXES[code]  : null;
   if (where === null) return null;
   if (where === "pool") return poolButton(host, project);
-  if (where === "settings") return actionable(project) ? settings(project) : null;
-  return PAGES[where];
+  if (where === "pools" || where === "accounts" || where === "harnesses") return PAGES[where];
+  return actionable(project) ? settings(where, project) : null;
 }
 
 const blocked = (said        , opens      )       => stack(text(said, "warning"), row(opens));
