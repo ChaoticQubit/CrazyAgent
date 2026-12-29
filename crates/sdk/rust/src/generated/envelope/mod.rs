@@ -931,6 +931,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(model::UsageTableOutput::from),
             )
         }
+        "model.project_usage" => {
+            let (p0, p1) = crate::wire::call_input::<model::ProjectUsageInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_project_usage(p0, p1)
+                    .map(model::ProjectUsageOutput::from),
+            )
+        }
         "model.set_reset" => {
             let (p0, p1, p2) = crate::wire::call_input::<model::SetResetInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1047,6 +1054,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.model_store_usage_table(p0)
                     .map(model_store::UsageTableOutput::from),
+            )
+        }
+        "model_store.project_usage" => {
+            let (p0, p1) =
+                crate::wire::call_input::<model_store::ProjectUsageInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_project_usage(p0, p1)
+                    .map(model_store::ProjectUsageOutput::from),
             )
         }
         "model_store.set_reset" => {
@@ -1613,6 +1628,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model.money" => Some(&super::model::MONEY),
         "model.set_money" => Some(&super::model::SET_MONEY),
         "model.usage_table" => Some(&super::model::USAGE_TABLE),
+        "model.project_usage" => Some(&super::model::PROJECT_USAGE),
         "model.set_reset" => Some(&super::model::SET_RESET),
         "model_rows.accounts" => Some(&super::model_rows::ACCOUNTS),
         "model_rows.choice" => Some(&super::model_rows::CHOICE),
@@ -1630,6 +1646,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model_store.set_plan" => Some(&super::model_store::SET_PLAN),
         "model_store.plans" => Some(&super::model_store::PLANS),
         "model_store.usage_table" => Some(&super::model_store::USAGE_TABLE),
+        "model_store.project_usage" => Some(&super::model_store::PROJECT_USAGE),
         "model_store.set_reset" => Some(&super::model_store::SET_RESET),
         "net.request" => Some(&super::net::REQUEST),
         "process.install" => Some(&super::process::INSTALL),

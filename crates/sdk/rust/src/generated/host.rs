@@ -784,6 +784,13 @@ pub trait Host {
     /// Calls model.usage_table (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_usage_table(&self, since_ms: u64) -> Result<model::UsageTable, Refusal>;
 
+    /// Calls model.project_usage (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_project_usage(
+        &self,
+        project: alloc::string::String,
+        since_ms: u64,
+    ) -> Result<model::UsageTable, Refusal>;
+
     /// Calls model.set_reset (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_set_reset(
         &self,
@@ -865,6 +872,13 @@ pub trait Host {
 
     /// Calls model_store.usage_table (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_store_usage_table(&self, since_ms: u64) -> Result<model_store::ModelSumRows, Refusal>;
+
+    /// Calls model_store.project_usage (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_project_usage(
+        &self,
+        project: alloc::string::String,
+        since_ms: u64,
+    ) -> Result<model_store::ModelSumRows, Refusal>;
 
     /// Calls model_store.set_reset (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_store_set_reset(

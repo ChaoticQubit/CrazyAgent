@@ -630,6 +630,15 @@ impl model_store::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn project_usage(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _since_ms: u64,
+    ) -> Result<sdk::generated::model_store::ModelSumRows, Refusal> {
+        Err(unprovided())
+    }
+
     fn set_reset(
         &self,
         _caller: &'static str,

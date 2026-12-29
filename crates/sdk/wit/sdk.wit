@@ -1259,6 +1259,8 @@ interface model {
 
   usage-table: func(since-ms: u64) -> result<model-usage-table, refusal>;
 
+  project-usage: func(project: string, since-ms: u64) -> result<model-usage-table, refusal>;
+
   set-reset: func(account: u64, window: string, at-ms: option<u64>) -> result<_, refusal>;
 }
 
@@ -1456,6 +1458,8 @@ interface model-store {
   plans: func() -> result<plan-rows, refusal>;
 
   usage-table: func(since-ms: u64) -> result<model-sum-rows, refusal>;
+
+  project-usage: func(project: string, since-ms: u64) -> result<model-sum-rows, refusal>;
 
   set-reset: func(account: u64, window: string, at-ms: option<u64>) -> result<bool, refusal>;
 }

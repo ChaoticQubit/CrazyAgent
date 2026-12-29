@@ -999,6 +999,18 @@ impl model::Serve for Unserved {
         })
     }
 
+    fn project_usage(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _since_ms: u64,
+    ) -> Result<sdk::generated::model::UsageTable, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn set_reset(
         &self,
         _host: &dyn sdk::Host,
@@ -4544,6 +4556,31 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls model.project_usage (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_project_usage(
+        &self,
+        project: alloc::string::String,
+        since_ms: u64,
+    ) -> Result<sdk::generated::model::UsageTable, Refusal> {
+        self.caller.serve(
+            &model::PROJECT_USAGE,
+            (project, since_ms),
+            |(project, since_ms)| model::check_project_usage_input(project, since_ms),
+            |provider, (project, since_ms)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .project_usage(&host, self.caller.plugin(), project, since_ms)
+            },
+            model::check_project_usage_output,
+        )
+    }
+
     /// Calls model.set_reset (model.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn model_set_reset(
@@ -4849,6 +4886,26 @@ impl sdk::Host for Bound<'_, '_> {
                     .usage_table(self.caller.plugin(), since_ms)
             },
             model_store::check_usage_table_output,
+        )
+    }
+
+    /// Calls model_store.project_usage (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_project_usage(
+        &self,
+        project: alloc::string::String,
+        since_ms: u64,
+    ) -> Result<sdk::generated::model_store::ModelSumRows, Refusal> {
+        self.caller.call(
+            &model_store::PROJECT_USAGE,
+            (project, since_ms),
+            |(project, since_ms)| model_store::check_project_usage_input(project, since_ms),
+            |(project, since_ms)| {
+                self.providers
+                    .model_store
+                    .project_usage(self.caller.plugin(), project, since_ms)
+            },
+            model_store::check_project_usage_output,
         )
     }
 

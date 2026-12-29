@@ -414,6 +414,16 @@ impl Serve for Model {
         money::usage_table(host, since_ms)
     }
 
+    fn project_usage(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        since_ms: u64,
+    ) -> Result<UsageTable, Refusal> {
+        money::project_usage(host, project, since_ms)
+    }
+
     fn set_reset(
         &self,
         host: &dyn sdk::Host,

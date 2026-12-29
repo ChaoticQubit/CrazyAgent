@@ -1186,6 +1186,15 @@ fn each_none_provider_answers_provider_absent() {
         sdk::generated::model_store::Provide::usage_table(none.model_store, "plugin", 0).map(drop),
     );
     seen(
+        sdk::generated::model_store::Provide::project_usage(
+            none.model_store,
+            "plugin",
+            "p".into(),
+            0,
+        )
+        .map(drop),
+    );
+    seen(
         sdk::generated::model_store::Provide::set_reset(
             none.model_store,
             "plugin",
@@ -1343,5 +1352,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 117);
+    assert_eq!(kernel, 118);
 }
