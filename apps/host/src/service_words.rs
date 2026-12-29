@@ -169,8 +169,9 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
 fn link_cli() -> Result<String, String> {
     let var = |name: &str| std::env::var_os(name);
     let linked = link_terminal(std::env::current_exe().ok(), var("HOME"), var("APPDIR"));
-    let link = linked.map_err(
-        |_| "Couldn't link the crazyagent command. A file that is not a link may hold its place.",
-    )?;
+    let link = linked.map_err(|_| {
+        "Couldn't link the crazyagent command. CrazyAgent has to run from a folder that \
+         stays, and ~/.local/bin/crazyagent has to be free or a link."
+    })?;
     Ok(format!("Linked {link}"))
 }
