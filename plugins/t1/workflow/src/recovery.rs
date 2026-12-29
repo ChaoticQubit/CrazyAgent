@@ -105,10 +105,9 @@ fn tried(host: &dyn sdk::Host, run: u64) -> Result<Tried, Refusal> {
 /// Whether a text is a code a record may hold: lowercase letters, digits and underscores,
 /// never a message.
 fn is_code(text: &str) -> bool {
-    (1..=PAUSED_BYTES_MAX).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    let strange =
+        text.trim_start_matches(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    matches!((text.len(), strange), (1..=PAUSED_BYTES_MAX, ""))
 }
 
 /// Reads the codes record. Input: the host. Output: its entries.

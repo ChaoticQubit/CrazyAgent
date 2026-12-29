@@ -100,35 +100,45 @@ pub fn spec(provider: &str, method: &str) -> Option<Spec> {
     if !methods(provider).contains(&method) {
         return None;
     }
-    let keyed = |preset| Spec {
-        url: Field::Hidden,
-        preset: Some(preset),
-        key: Field::Required,
-        model: Field::Required,
+    let (url, preset, key) = match provider {
+        _ if method == "subscription" => (Field::Hidden, None, Field::Hidden),
+        "chatgpt" | "openai_api" => (
+            Field::Hidden,
+            Some("https://api.openai.com/v1"),
+            Field::Required,
+        ),
+        "claude" | "anthropic_api" => (
+            Field::Hidden,
+            Some("https://api.anthropic.com/v1"),
+            Field::Required,
+        ),
+        "openrouter" => (
+            Field::Hidden,
+            Some("https://openrouter.ai/api/v1"),
+            Field::Required,
+        ),
+        "gemini" => (
+            Field::Hidden,
+            Some("https://generativelanguage.googleapis.com"),
+            Field::Required,
+        ),
+        "openai_compatible" => (Field::Required, None, Field::Optional),
+        _ => (
+            Field::Required,
+            Some("http://127.0.0.1:11434/v1"),
+            Field::Hidden,
+        ),
     };
-    Some(match (provider, method) {
-        (_, "subscription") => Spec {
-            url: Field::Hidden,
-            preset: None,
-            key: Field::Hidden,
-            model: Field::Hidden,
-        },
-        ("chatgpt" | "openai_api", _) => keyed("https://api.openai.com/v1"),
-        ("claude" | "anthropic_api", _) => keyed("https://api.anthropic.com/v1"),
-        ("openrouter", _) => keyed("https://openrouter.ai/api/v1"),
-        ("gemini", _) => keyed("https://generativelanguage.googleapis.com"),
-        ("openai_compatible", _) => Spec {
-            url: Field::Required,
-            preset: None,
-            key: Field::Optional,
-            model: Field::Required,
-        },
-        _ => Spec {
-            url: Field::Required,
-            preset: Some("http://127.0.0.1:11434/v1"),
-            key: Field::Hidden,
-            model: Field::Required,
-        },
+    let model = if method == "subscription" {
+        Field::Hidden
+    } else {
+        Field::Required
+    };
+    Some(Spec {
+        url,
+        preset,
+        key,
+        model,
     })
 }
 

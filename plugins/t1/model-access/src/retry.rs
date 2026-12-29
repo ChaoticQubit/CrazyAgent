@@ -51,23 +51,21 @@ pub enum Harness {
 /// table the run uses. Output: the settings, in order; none under Harness default.
 #[inline]
 pub fn codex_settings(retry: Retry, provider: CodexProvider<'_>) -> Vec<String> {
-    let mut settings = Vec::new();
-    if retry == Retry::HarnessDefault {
-        return settings;
-    }
-    settings.push(String::from(CODEX_UNBOUNDED_OFF));
-    if let (Retry::StopAtOnce, CodexProvider::Custom(id)) = (retry, provider) {
+    let bounded = (retry != Retry::HarnessDefault).then(|| String::from(CODEX_UNBOUNDED_OFF));
+    let own = match (retry, provider) {
+        (Retry::StopAtOnce, CodexProvider::Custom(id)) => Some(id),
+        _ => None,
+    };
+    let stops = own.into_iter().flat_map(|id| {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
         assert!(
-            id != "openai"
-                && !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+            !id.is_empty() && id != "openai" && id.bytes().all(plain),
             "a custom Codex provider id is a plain name, never the built-in openai"
         );
-        settings.push(format!("model_providers.{id}.request_max_retries=0"));
-        settings.push(format!("model_providers.{id}.stream_max_retries=0"));
-    }
+        ["request_max_retries", "stream_max_retries"]
+            .map(|limit| format!("model_providers.{id}.{limit}=0"))
+    });
+    let settings: Vec<String> = bounded.into_iter().chain(stops).collect();
     assert!(settings.len() <= 3);
     settings
 }

@@ -57,13 +57,19 @@ fn window_use(
     override_ms: Option<i64>,
     now_ms: i64,
 ) -> Option<WindowUse> {
-    let observed = observed?;
-    assert!((0.0..=100.0).contains(&observed.used_percent));
-    let resets_at_ms = override_ms.or(observed.resets_at_ms);
-    let current = resets_at_ms.is_none_or(|at| at > now_ms);
+    let order::Window {
+        used_percent,
+        resets_at_ms,
+    } = observed?;
+    assert!((0.0..=100.0).contains(&used_percent));
+    let reset = override_ms.or(resets_at_ms);
+    let percent = match reset {
+        Some(at) if at <= now_ms => None,
+        _ => Some((used_percent + 1e-9) as u16),
+    };
     Some(WindowUse {
-        percent: current.then_some((observed.used_percent + 1e-9) as u16),
-        resets_at_ms: resets_at_ms.map(|at| at as u64),
+        percent,
+        resets_at_ms: reset.map(|at| at as u64),
     })
 }
 
