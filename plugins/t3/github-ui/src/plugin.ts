@@ -1,9 +1,10 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
-import { cancelSignIn, saveToken, signIn, signOut, status } from "../../../../crates/sdk/ts/src/generated/github.ts";
+import { cancelSignIn, reposLoad, saveToken, signIn, signOut, status } from "../../../../crates/sdk/ts/src/generated/github.ts";
 import type { Status } from "../../../../crates/sdk/ts/src/generated/github.ts";
 import { button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Client, RenderInput, RenderReply, Tone } from "../../../../crates/sdk/ts/src/ui.ts";
+import { cloneAct, clonePage } from "./clone.ts";
 
 const KINDS = ["github.GithubChanged"];
 const USER_CODE = /^[A-Z0-9-]{4,16}$/u;
@@ -43,6 +44,7 @@ const notice = (words: string, tone: Tone = "danger"): readonly Tree[] =>
 
 let failed = "";
 let copied = "";
+let toClone = false;
 
 function signedOut(): readonly Tree[] {
   return [
@@ -88,7 +90,7 @@ function body(read: Status, client: Client): readonly Tree[] {
     return [
       text(`Signed in as ${clean(read.login ?? "")}`),
       text(read.method === null ? "" : METHODS[read.method], "muted"),
-      row(button("Sign out of GitHub", "sign-out", [], { look: "danger" })),
+      row(button("Clone a repository", "clone-open", [], { look: "primary" }), button("Sign out of GitHub", "sign-out", [], { look: "danger" })),
     ];
   }
   if (read.state === "starting") return [...problem, text("Asking GitHub for a code..."), cancel()];
@@ -98,15 +100,20 @@ function body(read: Status, client: Client): readonly Tree[] {
 }
 
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
+  if (input.page === "clone") return clonePage(host);
   const read = await status(host);
   if (!read.ok) {
     return reply(stack(heading("GitHub"), el({ kind: "load_error", text: "Couldn't load your GitHub sign-in." })), KINDS);
   }
-  return reply(stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client)), KINDS);
+  const tree = stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client));
+  return reply(tree, KINDS, toClone ? { go: "go:clone" } : {});
 }
 
-export async function act(host: Host, press: { readonly id: string }): Promise<void> {
+export async function act(host: Host, press: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
   failed = "";
+  toClone = press.id === "clone-open";
+  if (toClone) await reposLoad(host, 1);
+  await cloneAct(host, press.id, press.inputs ?? {});
   copied = press.id.startsWith("copy:") ? press.id.slice("copy:".length) : "";
   const calls = { "sign-in": signIn, "cancel-sign-in": cancelSignIn, "save-token": saveToken, "sign-out": signOut };
   if (!Object.hasOwn(calls, press.id)) return;
