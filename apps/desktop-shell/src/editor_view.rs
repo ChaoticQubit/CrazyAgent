@@ -122,38 +122,33 @@ pub fn open<R: Runtime>(
 /// `<52 characters of 0-9 and a-v>.localhost` on the web view port, both plain http with no
 /// user name or password.
 fn navigation_allowed(next: &Url, server: &Url, webview_port: u16) -> bool {
-    let plain = next.scheme() == "http" && next.username().is_empty() && next.password().is_none();
-    if !plain {
+    if next.scheme() != "http" || !next.username().is_empty() || next.password().is_some() {
         return false;
     }
-    if next.origin() == server.origin() {
-        return true;
-    }
-    next.port() == Some(webview_port)
-        && next
-            .host_str()
-            .and_then(|host| host.strip_suffix(".localhost"))
-            .is_some_and(|label| {
-                label.len() == WEBVIEW_HOST_CHARS
-                    && label
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'v'))
-            })
+    let webview_host = || {
+        let label = next.host_str()?.strip_suffix(".localhost")?;
+        let base32 = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'v').contains(&byte);
+        Some(label.len() == WEBVIEW_HOST_CHARS && label.bytes().all(base32))
+    };
+    next.origin() == server.origin()
+        || (next.port() == Some(webview_port) && webview_host() == Some(true))
 }
 
 /// The link to hand to the browser, if it is `http` or `https` and none went within
 /// [`LINK_GAP`]. Inputs: the address a new window asked for, the time of the last link sent
 /// and now.
 fn link(next: &Url, last: &Mutex<Option<Instant>>, now: Instant) -> Option<String> {
-    if !matches!(next.scheme(), "http" | "https") {
+    if !["http", "https"].contains(&next.scheme()) {
         return None;
     }
     let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-    if last.is_some_and(|at| now.saturating_duration_since(at) < LINK_GAP) {
-        return None;
+    match last.map(|sent| now.saturating_duration_since(sent)) {
+        Some(waited) if waited < LINK_GAP => None,
+        _ => {
+            *last = Some(now);
+            Some(next.to_string())
+        }
     }
-    *last = Some(now);
-    Some(next.to_string())
 }
 
 /// Opens a link in the owner's browser.

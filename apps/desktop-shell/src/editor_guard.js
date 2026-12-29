@@ -1,19 +1,29 @@
+/** Keeps a control character, which a key may type by itself, out of the editor's fields. Tab,
+ * line feed and carriage return are text. */
 (() => {
-  const control = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u;
-  const controls = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/gu;
-  const typed = (target) => target instanceof HTMLTextAreaElement
-    || (target instanceof HTMLInputElement && ["", "text", "search", "url", "tel", "password"].includes(target.type));
-  addEventListener("beforeinput", (event) => {
-    if (!event.inputType.startsWith("insert") || !event.data || event.data.replace(controls, "") !== "") return;
-    if (!event.cancelable) return;
+  const TEXT_INPUTS = new Set(["", "text", "search", "url", "tel", "password"]);
+  const isControl = (char) => char < " " && !"\t\n\r".includes(char);
+  const clean = (text) => Array.from(text).filter((char) => !isControl(char)).join("");
+  const isTextField = (node) => node instanceof HTMLTextAreaElement
+    || (node instanceof HTMLInputElement && TEXT_INPUTS.has(node.type));
+
+  const refuseControlInsert = (event) => {
+    const { inputType, data, cancelable } = event;
+    if (!cancelable || !inputType.startsWith("insert") || !data || clean(data) !== "") return;
     event.preventDefault();
     event.stopImmediatePropagation();
-  }, true);
-  addEventListener("input", (event) => {
-    const target = event.target;
-    if (!typed(target) || !control.test(target.value)) return;
-    const caret = target.value.slice(0, target.selectionStart ?? target.value.length).replace(controls, "").length;
-    target.value = target.value.replace(controls, "");
-    target.setSelectionRange?.(caret, caret);
-  }, true);
+  };
+
+  const scrubField = ({ target: field }) => {
+    if (!isTextField(field)) return;
+    const { value } = field;
+    const kept = clean(value);
+    if (kept === value) return;
+    const caret = clean(value.slice(0, field.selectionStart ?? value.length)).length;
+    field.value = kept;
+    field.setSelectionRange?.(caret, caret);
+  };
+
+  addEventListener("beforeinput", refuseControlInsert, true);
+  addEventListener("input", scrubField, true);
 })();
