@@ -1,9 +1,9 @@
 //! The install of one pinned Python tool with the app's own uv, under the setup folder.
 
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -129,10 +129,6 @@ fn staged_install(
         .and_then(|mut file| file.write_all(pin.lock.as_bytes()))
         .map_err(|_| STORE)?;
     let venv = staged.join("venv");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&venv)
-        .map_err(|_| STORE)?;
     let paths = InstallPaths {
         program: Some(uv.to_path_buf()),
         venv_python: Some(venv.join("bin").join("python")),

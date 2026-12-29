@@ -1,7 +1,9 @@
 use crate::layout::{HostLayout, LayoutScope, SetupFolders};
 use crate::sdk_install::native::HOST_TARGET;
 use crate::sdk_install::pinned::run_on;
+use crate::sdk_install::programs::HostPrograms;
 use kernel_processes::install::{InstallRecipe as Recipe, Verb};
+use sdk::generated::programs::Provide as _;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -174,6 +176,11 @@ fn the_pinned_lock_installs_with_the_fixed_arguments_and_environment() {
         fs::read_link(case.link("graphify")).unwrap(),
         venv.join("bin/graphify")
     );
+    let found = HostPrograms::new(case.layout.clone())
+        .find("installers", "graphify".to_owned())
+        .expect("a listed name");
+    let listed: Vec<PathBuf> = found.into_iter().map(|one| one.path.into()).collect();
+    assert_eq!(listed, [case.link("graphify")]);
     assert_eq!(
         fs::read_dir(&case.owner)
             .unwrap()

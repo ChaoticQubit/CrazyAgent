@@ -44,13 +44,16 @@ impl Programs {
     fn of(layout: &HostLayout, program: &str) -> Self {
         let seed = layout::host_finding_seed(layout);
         let places = Places::from_environment(Some(layout.state_root()), seed.clone());
+        if installers::TOOL_PINS.iter().any(|pin| pin.id == program) {
+            #[cfg(unix)]
+            let own = vec![layout.setup().setup.join(super::uv_tool::PROGRAMS_FOLDER)];
+            #[cfg(not(unix))]
+            let own = Vec::new();
+            return Self::over(places, seed, own, probed);
+        }
         #[cfg(unix)]
         let mut folders = {
             let setup = layout.setup();
-            if installers::TOOL_PINS.iter().any(|pin| pin.id == program) {
-                let own = setup.setup.join(super::uv_tool::PROGRAMS_FOLDER);
-                return Self::over(places, seed, vec![own], probed);
-            }
             vec![setup.prefix.join("bin"), setup.node.join("bin"), setup.uv]
         };
         #[cfg(not(unix))]
