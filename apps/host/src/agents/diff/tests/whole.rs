@@ -191,24 +191,25 @@ fn a_change_of_more_files_than_one_run_keeps_is_listed_and_landed() {
     let agent = ready(&case);
     let folder = case.worktree(&agent).join("many-files-in-one-folder");
     fs::create_dir(&folder).expect("a folder");
-    for at in 0..9_000 {
-        fs::write(folder.join(format!("a-file-numbered-{at:05}.txt")), "x\n").expect("a file");
+    let long = "n".repeat(190);
+    for at in 0..3_600 {
+        fs::write(folder.join(format!("{at:05}-{long}")), "x\n").expect("a file");
     }
     let first = page(&case, &agent, 0);
-    assert_eq!(first.total, 9_003);
+    assert_eq!(first.total, 3_603);
     assert_eq!(
         case.caps
             .changes(PLUGIN, agent.id.clone(), 0)
             .expect("changes")
             .total,
-        9_003
+        3_603
     );
     accept(&case, &agent, first.tree).expect("accepted");
     assert_eq!(
         fs::read_dir(case.project.join("many-files-in-one-folder"))
             .expect("landed")
             .count(),
-        9_000
+        3_600
     );
 }
 
