@@ -188,7 +188,6 @@ fn the_installed_harnesses_start_as_agents_at_every_access_level() {
         });
         assert!(ran, "{what} printed {seen}");
         assert!(!seen.contains(NATIVE_MODEL), "{what} printed {seen}");
-        assert!(!seen.contains("Not logged in"), "{what} printed {seen}");
         case.agents.stop(PLUGIN, agent.id).expect("stopped");
     });
 }

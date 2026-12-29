@@ -28,6 +28,7 @@ use sdk::generated::agents::{
 use crate::layout::{Checkout, HostLayout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
+use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 mod account_home;
 mod began;
@@ -787,37 +788,16 @@ impl agents::Provide for AgentCaps {
 
     fn start(
         &self,
-        _: &'static str,
+        caller: &'static str,
         project: String,
         harness: String,
         task: String,
     ) -> Result<Agent, Refusal> {
-        if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
-            return Err(rejected("agents_task_invalid"));
+        let started = self.start_new(project, harness, task);
+        match caller {
+            WORKFLOW_PLUGIN => started,
+            _ => started.inspect_err(|refusal| start_refused("agent", refusal)),
         }
-        let spec = known_harness(&harness).map_err(rejected)?;
-        let root = self.project_root(&project)?;
-        let mut held = self.held();
-        self.reap(&mut held)?;
-        let picked = self
-            .accounts
-            .pick(spec.id, &project, &task)
-            .map_err(failed)?;
-        let started = self.started(
-            &mut held,
-            Asked {
-                project,
-                root,
-                harness,
-                task,
-            },
-            &picked,
-            None,
-        );
-        if started.is_err() {
-            self.accounts.release(picked.id);
-        }
-        started
     }
 
     fn list(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
@@ -900,27 +880,8 @@ impl agents::Provide for AgentCaps {
     }
 
     fn restart(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let mut held = self.held();
-        let record = Self::record(&held, &id)?;
-        if matches!(record.state, State::Accepted | State::Discarded) {
-            return Err(rejected("agents_already_closed"));
-        }
-        if record.task == terminal::SESSION_TASK {
-            return Err(rejected("agents_terminal_only"));
-        }
-        self.halt(&mut held, &id)?;
-        let picked = self
-            .accounts
-            .pick(&record.harness, &record.project, &record.task)
-            .map_err(failed)?;
-        let mut record = Self::record(&held, &id)?;
-        record.account = picked.id;
-        if let Err(refusal) = self.launch(&mut held, &record, &picked, None) {
-            self.accounts.release(picked.id);
-            return Err(refusal);
-        }
-        record.state = State::Running;
-        Self::put(&mut held, record)
+        self.start_again(&id)
+            .inspect_err(|refusal| start_refused("restart", refusal))
     }
 
     fn changes(&self, _: &'static str, id: String, after: u32) -> Result<ChangeList, Refusal> {
@@ -1129,6 +1090,63 @@ impl AgentCaps {
         }
     }
 
+    /// Starts a new agent on an account of the project's pool. Inputs: the project, the
+    /// harness and the task. Output: the agent, or the refusal, with nothing left behind.
+    fn start_new(&self, project: String, harness: String, task: String) -> Result<Agent, Refusal> {
+        if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
+            return Err(rejected("agents_task_invalid"));
+        }
+        let spec = known_harness(&harness).map_err(rejected)?;
+        let root = self.project_root(&project)?;
+        let mut held = self.held();
+        self.reap(&mut held)?;
+        let picked = self
+            .accounts
+            .pick(spec.id, &project, &task)
+            .map_err(failed)?;
+        let started = self.started(
+            &mut held,
+            Asked {
+                project,
+                root,
+                harness,
+                task,
+            },
+            &picked,
+            None,
+        );
+        if started.is_err() {
+            self.accounts.release(picked.id);
+        }
+        started
+    }
+
+    /// Starts the harness of an agent that is neither accepted nor discarded again. Input:
+    /// its id. Output: nothing, or the refusal.
+    fn start_again(&self, id: &str) -> Result<(), Refusal> {
+        let mut held = self.held();
+        let record = Self::record(&held, id)?;
+        if matches!(record.state, State::Accepted | State::Discarded) {
+            return Err(rejected("agents_already_closed"));
+        }
+        if record.task == terminal::SESSION_TASK {
+            return Err(rejected("agents_terminal_only"));
+        }
+        self.halt(&mut held, id)?;
+        let picked = self
+            .accounts
+            .pick(&record.harness, &record.project, &record.task)
+            .map_err(failed)?;
+        let mut record = Self::record(&held, id)?;
+        record.account = picked.id;
+        if let Err(refusal) = self.launch(&mut held, &record, &picked, None) {
+            self.accounts.release(picked.id);
+            return Err(refusal);
+        }
+        record.state = State::Running;
+        Self::put(&mut held, record)
+    }
+
     /// The rest of a start once an account is picked: record, worktree, harness.
     fn started(
         &self,
@@ -1227,6 +1245,16 @@ impl Drop for AgentCaps {
             torn_down(&live.leaves.folder, &live.leaves.profile);
         }
     }
+}
+
+/// Logs why something the owner started did not start, by its fixed code alone. Inputs: what
+/// was started and the refusal.
+fn start_refused(what: &'static str, refusal: &Refusal) {
+    let code = match refusal {
+        Refusal::Rejected { code } | Refusal::Failed { code } => code.as_str(),
+        _ => "not_allowed",
+    };
+    eprintln!("agents_start_refused what={what} code={code}");
 }
 
 /// The wall clock in milliseconds since the epoch, 0 before it.
