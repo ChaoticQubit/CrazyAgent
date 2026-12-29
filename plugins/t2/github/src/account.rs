@@ -693,11 +693,8 @@ fn poll(kernel: &mut dyn Kernel) -> Result<Learned, Learned> {
 }
 
 fn scope(word: &str) -> bool {
-    !word.is_empty()
-        && word.len() <= SCOPE_BYTES_MAX
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || matches!(byte, b':' | b'_'))
+    let strange = word.trim_start_matches(|c: char| c.is_ascii_lowercase() || ":_".contains(c));
+    matches!((word.len(), strange), (1..=SCOPE_BYTES_MAX, ""))
 }
 
 /// Asks GitHub whose the kept token is, then deletes the device code, which has served.

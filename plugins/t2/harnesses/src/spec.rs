@@ -121,11 +121,13 @@ pub fn version(output: &str) -> Result<Version, &'static str> {
     if output.len() > VERSION_LINE_BYTES_MAX {
         return Err(VERSION_TOO_LONG);
     }
-    let line = output.lines().next().unwrap_or("");
-    line.split_whitespace()
+    output
+        .lines()
+        .next()
+        .into_iter()
+        .flat_map(str::split_whitespace)
         .take(VERSION_WORDS_MAX)
-        .map(|word| word.strip_prefix('v').unwrap_or(word))
-        .find_map(plain)
+        .find_map(|word| plain(word.strip_prefix('v').unwrap_or(word)))
         .ok_or(VERSION_UNREADABLE)
 }
 

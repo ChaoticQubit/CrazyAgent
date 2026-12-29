@@ -60,10 +60,10 @@ fn with_parameters<'a>(kind: &str, fields: impl IntoIterator<Item = (&'a str, Js
 }
 
 fn sendable(checks: &[String]) -> bool {
-    checks.len() <= CHECKS_MAX
-        && checks.iter().all(|check| {
-            (1..=CHECK_BYTES_MAX).contains(&check.len()) && !check.chars().any(char::is_control)
-        })
+    let refused = |check: &String| {
+        check.is_empty() || check.len() > CHECK_BYTES_MAX || check.contains(char::is_control)
+    };
+    checks.len() <= CHECKS_MAX && !checks.iter().any(refused)
 }
 
 /// The ruleset of the app as GitHub holds it now, with the rule put into it: the bypass list,

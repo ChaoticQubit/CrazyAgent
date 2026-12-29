@@ -18,11 +18,9 @@ fn refuse(held: bool, code: &str) -> Result<(), Refusal> {
 }
 
 fn word(value: &str, max: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    let strange =
+        value.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    strange.is_empty() && (1..=max).contains(&value.len())
 }
 
 fn prose(value: &str, max: usize) -> bool {

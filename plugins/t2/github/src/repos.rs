@@ -246,24 +246,15 @@ pub(crate) fn load(kernel: &mut dyn Kernel, page: u32) -> Result<(), Refusal> {
 }
 
 pub(crate) fn owner_word(word: &str) -> bool {
-    !word.is_empty()
-        && word.len() <= OWNER_BYTES_MAX
-        && !word.starts_with('-')
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    let strange = word.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
+    matches!((word.len(), strange), (1..=OWNER_BYTES_MAX, "")) && !word.starts_with('-')
 }
 
 /// Whether a word is a repository name that is also a safe folder name, the host's own rule.
 fn name_word(word: &str) -> bool {
-    !word.is_empty()
-        && word.len() <= NAME_BYTES_MAX
-        && !word.starts_with(['.', '-'])
-        && !word.ends_with('.')
-        && !word.ends_with(".git")
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    let strange = word.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "._-".contains(c));
+    let framed = word.starts_with(['.', '-']) || word.ends_with('.') || word.ends_with(".git");
+    matches!((word.len(), strange), (1..=NAME_BYTES_MAX, "")) && !framed
 }
 
 pub(crate) fn split(full_name: &str) -> Option<(&str, &str)> {
