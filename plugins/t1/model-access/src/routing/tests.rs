@@ -242,3 +242,65 @@ fn the_routing_checks_read_any_catalog_and_targets_through_the_read_traits() {
     assert_eq!(pick(&ask(Some(&preferred), None, 6), true), exhausted);
     assert_eq!(pick(&ask(None, None, 1), false), Err("no_eligible_target"));
 }
+
+#[test]
+fn profiles_are_tried_once_each_required_alone_preferred_first() {
+    let (a, b, c) = (Id("a"), Id("b"), Id("c"));
+    let account = Id("account");
+    let preference = [Id("b"), Id("a"), Id("b")];
+    let allowed = [Id("a"), Id("c")];
+    let mut policy = Policy {
+        approved_accounts: &[],
+        preference_order: &preference,
+        fallback_allowed: true,
+        task_capacity: Budget([0; 7]),
+        allowed: &allowed,
+        revoked: &[],
+    };
+    let mut request = Request {
+        preferred: Some(&c),
+        required: None,
+        capabilities: &[],
+        account: &account,
+        resources: Budget([0; 7]),
+    };
+    assert_eq!(super::candidate_order(&request, &policy), [&c, &b, &a]);
+    policy.fallback_allowed = false;
+    assert_eq!(super::candidate_order(&request, &policy), [&c]);
+    request.preferred = None;
+    assert_eq!(super::candidate_order(&request, &policy), [&b]);
+    request.required = Some(&a);
+    assert_eq!(super::candidate_order(&request, &policy), [&a]);
+}
+
+#[test]
+fn the_queue_ranks_by_share_or_priority_then_revision_then_project() {
+    let key = |project, priority_weight, allocated_slots, queued_revision| super::QueueKey {
+        project,
+        priority_weight,
+        allocated_slots,
+        queued_revision,
+    };
+    let order = |a: super::QueueKey<'_>, b: super::QueueKey<'_>, fair: bool| {
+        let scheduling = if fair {
+            super::Scheduling::FairShare
+        } else {
+            super::Scheduling::StrictPriority
+        };
+        super::queue_order(&a, &b, scheduling)
+    };
+    use core::cmp::Ordering::{Equal, Greater, Less};
+    assert_eq!(order(key("a", 4, 2, 9), key("b", 1, 1, 1), true), Less);
+    assert_eq!(order(key("a", 1, 1, 1), key("b", 4, 9, 9), false), Greater);
+    assert_eq!(order(key("a", 2, 2, 2), key("b", 1, 1, 1), true), Greater);
+    assert_eq!(order(key("b", 1, 0, 1), key("a", 1, 0, 1), false), Greater);
+    assert_eq!(order(key("a", 1, 0, 1), key("a", 1, 0, 1), false), Equal);
+    assert_eq!(
+        order(
+            key("a", u16::MAX, u64::MAX, 1),
+            key("b", 1, u64::MAX, 1),
+            true
+        ),
+        Less
+    );
+}
