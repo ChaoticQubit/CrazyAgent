@@ -218,7 +218,7 @@ pub(super) fn oversize(
 /// Checks the config a clone wrote: its one origin address is the one cloned and it holds
 /// no `credential.` key, so the helper stayed out of the project. git lists the keys, so a
 /// name in any case compares alike.
-fn verify_config(
+pub(super) fn verify_config(
     git: &[OsString],
     empty: &Path,
     config: &Path,
@@ -259,7 +259,7 @@ fn verify_config(
 }
 
 /// Renames the finished clone into place, replacing nothing.
-fn place(from: &Path, to: &Path) -> Result<(), &'static str> {
+pub(super) fn place(from: &Path, to: &Path) -> Result<(), &'static str> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let renamed = rustix::fs::renameat_with(
         rustix::fs::CWD,
