@@ -131,16 +131,18 @@ const openFiles = (pid) => {
 
 const frontPid = () => Number(/"pid"=(\d+)/u.exec(run("lsappinfo", ["info", "-only", "pid", run("lsappinfo", ["front"]).trim()]))?.[1] ?? 0);
 
-/** Turns publishing off on the New project form, as an owner without a GitHub sign-in does,
- * and gives the name the keys again. Input: the running app, its form open. Output: nothing. */
+/** Leaves publishing off on the New project form, pressing its switch only when it is on, and
+ * gives the name the keys again. Input: the running app, its form open. Output: nothing. */
 export async function keepOffGitHub(app) {
   const find = `const found = [...document.querySelectorAll(".frame-main [role=switch]")]
     .find((each) => document.getElementById(each.getAttribute("aria-labelledby"))?.innerText === "Publish this project on GitHub");`;
   await settled(app);
-  await app.send("mouse", `${await app.page(`${find} found.scrollIntoView({ block: "center" });
-    const box = found.getBoundingClientRect(); return Math.round(box.x + box.width / 2) + " " + Math.round(box.y + box.height / 2)`)} 0`);
-  await until("publishing off", () => app.page(`${find} return found?.getAttribute("aria-checked") === "false"`));
-  await settled(app);
+  if (await app.page(`${find} return found?.getAttribute("aria-checked") === "true"`)) {
+    await app.send("mouse", `${await app.page(`${find} found.scrollIntoView({ block: "center" });
+      const box = found.getBoundingClientRect(); return Math.round(box.x + box.width / 2) + " " + Math.round(box.y + box.height / 2)`)} 0`);
+    await until("publishing off", () => app.page(`${find} return found?.getAttribute("aria-checked") === "false"`));
+    await settled(app);
+  }
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
 }
 

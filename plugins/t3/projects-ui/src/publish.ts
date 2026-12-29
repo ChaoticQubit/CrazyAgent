@@ -8,12 +8,13 @@ import { planFields, planInputs, readPlan, repositoryName } from "../../github-u
 
 const PREFIX = "repo-";
 const WAITS = "Sign in to GitHub, or turn publishing off.";
+const HOW = "To publish this project, sign in to GitHub first.";
 
 /** What New project holds about publishing: whether it is on, and the plan typed. */
 export type Publishing = { readonly on: boolean; readonly plan: Plan };
 
 export const PUBLISHING: Publishing = {
-  on: true,
+  on: false,
   plan: { owner: "", name: "", description: "", is_private: true, docs: false },
 };
 
@@ -29,9 +30,12 @@ async function signIn(host: Host): Promise<Status | null> {
 
 const signedIn = (read: Status): boolean => read.state === "signed_in" && read.login !== null;
 
-/** Reads the accounts the form offers. Input: the bound host. Output: none. */
-export async function loadAccounts(host: Host): Promise<void> {
+/** Reads the accounts the form offers and says how publishing starts: on only when signed in.
+ * Input: the bound host. Output: the starting choice. */
+export async function openPublishing(host: Host): Promise<Publishing> {
   await ownersLoad(host);
+  const read = await signIn(host);
+  return { ...PUBLISHING, on: read !== null && signedIn(read) };
 }
 
 /** The publishing part of the New project form. Inputs: the bound host and what it holds.
@@ -43,7 +47,7 @@ export async function publishingFields(host: Host, held: Publishing): Promise<{ 
   const top = [heading("GitHub"), toggle];
   if (!signedIn(read)) {
     return {
-      trees: [...top, text(WAITS, "muted"), row(button("Open GitHub settings", "go:settings:github", [], { look: "quiet" }))],
+      trees: [...top, text(HOW, "muted"), row(button("Open GitHub settings", "go:settings:github", [], { look: "quiet" }))],
       inputs: ["publish"],
     };
   }

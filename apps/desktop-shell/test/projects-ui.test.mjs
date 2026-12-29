@@ -514,6 +514,42 @@ test("signed out, Create waits with a sentence and makes nothing", async () => {
   assert.ok(actions(drawn.page).includes("go:settings:github"));
 });
 
+const publishSwitch = (page) => kinds(page, "switch").find((one) => one.id === "publish");
+const SIGN_IN_LINE = "To publish this project, sign in to GitHub first.";
+
+test("signed out, publishing starts off with a line saying how to sign in, and Create goes on", async () => {
+  const plugin = await loadPlugin("projects-ui", creation({ "github.status": github("signed_out") }));
+  await plugin.act("new:open");
+  const { page } = await plugin.render({ page: "projects" });
+  assert.equal(publishSwitch(page).on, false);
+  assert.ok(texts(page).includes(SIGN_IN_LINE));
+  assert.doesNotMatch(said(page), /turn publishing off/u);
+  assert.ok(actions(page).includes("go:settings:github"));
+  await plugin.act("new:create", { ...FILLED, publish: "false" });
+  assert.deepEqual(writes(plugin), STEPS);
+  assert.equal(sent(plugin, "github.publish_start").length, 0);
+});
+
+test("signing in while the form is open does not tick publishing", async () => {
+  let state = "signed_out";
+  const plugin = await loadPlugin("projects-ui", creation({ "github.status": () => github(state) }));
+  await plugin.act("new:open");
+  state = "signed_in";
+  const { page } = await plugin.render({ page: "projects" });
+  assert.equal(publishSwitch(page).on, false);
+  assert.equal(texts(page).includes(SIGN_IN_LINE), false);
+  assert.ok(form(page).submit.inputs.includes("repo-owner"));
+});
+
+test("signing out while the form is open leaves publishing as it was", async () => {
+  let state = "signed_in";
+  const plugin = await loadPlugin("projects-ui", creation({ "github.status": () => github(state) }));
+  await plugin.act("new:open");
+  state = "signed_out";
+  const { page } = await plugin.render({ page: "projects" });
+  assert.equal(publishSwitch(page).on, true);
+});
+
 test("with publishing off the project is looked at, so its Overview can offer it", async () => {
   const { plugin } = await opened({}, { ...FILLED, publish: "false" });
   assert.equal(sent(plugin, "github.publish_start").length, 0);
