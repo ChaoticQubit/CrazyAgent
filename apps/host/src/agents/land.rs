@@ -10,6 +10,9 @@ use sdk::{LIST_ITEMS_MAX, Refusal};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, SEQ, failed, now_ms, rejected};
+use in_the_way::Tracked;
+
+mod in_the_way;
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;
@@ -136,8 +139,9 @@ impl AgentCaps {
     }
 
     /// Moves the project's files and then its branch from `old` to `new`, keeping the
-    /// owner's uncommitted files and refusing when the change would overwrite one. A branch
-    /// that will not move puts the files back.
+    /// owner's uncommitted files and refusing, before any file is written, when the change
+    /// would overwrite one, ignored files included. A branch that will not move puts the
+    /// files back.
     fn land(
         git: &Git<'_>,
         branch: &str,
@@ -152,6 +156,7 @@ impl AgentCaps {
         git.run(&Verb::Refresh {
             lease: lease.clone(),
         })?;
+        in_the_way::clear(git, git.root, old, new, Tracked::OwnersIndex)?;
         let switch = |from: &str, to: &str| Verb::SwitchFiles {
             lease: Some(lease.clone()),
             from: from.to_owned(),
@@ -409,8 +414,11 @@ impl AgentCaps {
         git.worktrees_folder().map_err(failed)?;
         self.checkout(&record, &Self::worktree(&record))
             .map_err(failed)?;
+        let lease = Self::lease(&record);
+        in_the_way::clear(&git, &lease.path, &record.base, &kept, Tracked::FromTree)
+            .map_err(failed)?;
         git.output(&Verb::SwitchFiles {
-            lease: Some(Self::lease(&record)),
+            lease: Some(lease),
             from: record.base.clone(),
             to: kept.clone(),
         })
@@ -451,8 +459,10 @@ impl AgentCaps {
             "agents_update_conflict",
         )
         .map_err(failed)?;
+        let lease = Self::lease(&record);
+        in_the_way::clear(&git, &lease.path, &tree, &merged, Tracked::FromTree).map_err(failed)?;
         git.output(&Verb::SwitchFiles {
-            lease: Some(Self::lease(&record)),
+            lease: Some(lease),
             from: tree,
             to: merged,
         })
@@ -517,3 +527,7 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     }
     fs::remove_dir_all(folder).map_err(|_| "agents_copy_remove_failed")
 }
+
+#[cfg(test)]
+#[path = "land/in_the_way_tests.rs"]
+mod in_the_way_tests;
