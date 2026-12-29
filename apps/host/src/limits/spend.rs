@@ -283,12 +283,11 @@ pub(super) fn queued(db: &Connection) -> rusqlite::Result<Option<i64>> {
 /// The account a waiting attempt is for. Inputs: the store and the attempt. Output: it, none
 /// when the attempt no longer waits.
 pub(super) fn waiting(db: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
-    db.query_row(
-        "SELECT account FROM model_reset_spends WHERE id=?1 AND state='queued'",
-        [id],
-        |row| row.get(0),
-    )
-    .optional()
+    let mut found = db.prepare_cached(
+        "SELECT account FROM model_reset_spends WHERE state='queued' AND id=:attempt",
+    )?;
+    let mut accounts = found.query_map(&[(":attempt", &id)], |row| row.get(0))?;
+    accounts.next().transpose()
 }
 
 /// An attempt this caller alone may send: its key and whether it left before.
