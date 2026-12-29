@@ -564,6 +564,7 @@ pub(crate) fn publish(kernel: &dyn Kernel, project: &str) -> Result<Publish, Ref
         more: false,
         stopped: None,
         left: None,
+        rules: Vec::new(),
     };
     let Some(row) = Row::load(kernel, project)? else {
         return Ok(shown);
@@ -585,6 +586,7 @@ pub(crate) fn publish(kernel: &dyn Kernel, project: &str) -> Result<Publish, Ref
         })
         .collect();
     shown.plan = Some(row.plan);
+    shown.rules = row.rules.iter().map(|rule| rule.word().into()).collect();
     shown.step = row.step;
     shown.busy = row.phase != Phase::Over;
     shown.ready = row.ready && !shown.busy;

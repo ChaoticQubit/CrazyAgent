@@ -10,7 +10,7 @@ type OwnerList { logins: list<text>, more: bool, read_ms: option<u64>, loading: 
 type Plan { owner: text, name: text, description: text, is_private: bool, docs: bool }
 enum Step { not_started, lines, checking, blocked, committed, creating, created, pushed, done }
 type Finding { path: text, line: u32, kind: text }
-type Publish { plan: option<Plan>, step: Step, busy: bool, ready: bool, account: option<text>, full_name: option<text>, lines: text, sends: text, files: list<text>, file_count: option<u32>, older: list<text>, older_count: u32, findings: list<Finding>, more: bool, stopped: option<text>, left: option<text> }
+type Publish { plan: option<Plan>, step: Step, busy: bool, ready: bool, account: option<text>, full_name: option<text>, lines: text, sends: text, files: list<text>, file_count: option<u32>, older: list<text>, older_count: u32, findings: list<Finding>, more: bool, stopped: option<text>, left: option<text>, rules: list<text> }
 enum PromptAnswer { not_now, never }
 type RuleChoice { rule: text, on: bool }
 enum RuleStanding { applied, refused, not_applicable, waiting, unknown }
