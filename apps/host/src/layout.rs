@@ -837,8 +837,8 @@ pub(crate) fn looking_sandbox(
     agent_tmp: &Path,
     profile: &Path,
 ) -> Result<InstalledSandbox, SandboxError> {
-    let opened = |sandbox: ProjectSandbox| sandbox.allow_read(project_root);
-    scratch_sandbox(layout, scratch, opened, [agent_home, agent_tmp, profile])
+    let reads = Reads::Project(project_root);
+    scratch_sandbox(layout, scratch, reads, [agent_home, agent_tmp, profile])
 }
 
 /// Builds the installed sandbox a Python tool runs in over files the host put in a scratch
@@ -855,21 +855,25 @@ pub(crate) fn tool_sandbox(
     agent_tmp: &Path,
     profile: &Path,
 ) -> Result<InstalledSandbox, SandboxError> {
-    let opened = |sandbox: ProjectSandbox| match sandbox.allow_python_tool(tool)? {
-        (sandbox, true) => Ok(sandbox),
-        (_, false) => Err(invalid("layout_tool_not_granted")),
-    };
-    scratch_sandbox(layout, scratch, opened, [agent_home, agent_tmp, profile])
+    let reads = Reads::Tool(tool);
+    scratch_sandbox(layout, scratch, reads, [agent_home, agent_tmp, profile])
+}
+
+/// What a sandbox over a scratch folder reads beside it.
+#[cfg(unix)]
+enum Reads<'a> {
+    Project(&'a Path),
+    Tool(&'a PythonTool),
 }
 
 /// The sandbox [`looking_sandbox`] and [`tool_sandbox`] share: the scratch as the only folder
 /// written, the host's state guarded and no network. Inputs: the layout, the scratch, what
-/// else is opened, and the run's home and temp folders and profile.
+/// else is read, and the run's home and temp folders and profile.
 #[cfg(unix)]
 fn scratch_sandbox(
     layout: &HostLayout,
     scratch: &EngineScratch,
-    opened: impl FnOnce(ProjectSandbox) -> Result<ProjectSandbox, SandboxError>,
+    reads: Reads<'_>,
     [agent_home, agent_tmp, profile]: [&Path; 3],
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
@@ -890,7 +894,16 @@ fn scratch_sandbox(
     for root in layout.retained() {
         sandbox = sandbox.guard_retained(root)?;
     }
-    let sandbox = opened(sandbox)?;
+    match reads {
+        Reads::Project(root) => sandbox = sandbox.allow_read(root)?,
+        Reads::Tool(tool) => {
+            let granted;
+            (sandbox, granted) = sandbox.allow_python_tool(tool)?;
+            if !granted {
+                return Err(invalid("layout_tool_not_granted"));
+            }
+        }
+    }
     let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
         HOST_HOOKS.toolchain,
         agent_home,
