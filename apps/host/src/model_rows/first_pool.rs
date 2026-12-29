@@ -31,10 +31,9 @@ pub(crate) fn projects(tx: &Transaction<'_>) -> Result<Vec<String>, Refusal> {
     }
 }
 
-/// The owner's account when it is the only one and can take work now. An account whose
-/// sign-in or key was never finished is not counted; one that was signed in and no longer is
-/// still counts as an account. Input: the store. Output: its seq, or none.
-fn only_account(db: &Connection) -> Result<Option<i64>, Refusal> {
+/// The only account that is signed in, keeps a key or was signed out, with whether it can
+/// start an agent now. Input: the store. Output: it, or none with no such account or two.
+fn sole_account(db: &Connection) -> Result<Option<(i64, bool)>, Refusal> {
     let sql = format!(
         "SELECT a.seq, a.signed_in OR a.keyed OR a.method='url' AS usable
          FROM model_accounts a WHERE {SETTLED}
@@ -49,9 +48,16 @@ fn only_account(db: &Connection) -> Result<Option<i64>, Refusal> {
         })
         .map_err(failed)?;
     Ok(match found.as_slice() {
-        [(account, true)] => Some(*account),
+        [one] => Some(*one),
         _ => None,
     })
+}
+
+/// The owner's account when it is the only one and can take work now. An account whose
+/// sign-in or key was never finished is not counted; one that was signed in and no longer is
+/// still counts as an account. Input: the store. Output: its seq, or none.
+fn only_account(db: &Connection) -> Result<Option<i64>, Refusal> {
+    Ok(sole_account(db)?.and_then(|(account, usable)| usable.then_some(account)))
 }
 
 /// Records that the owner has had a pool, so [`make`] never makes one again. Input: the
@@ -125,7 +131,7 @@ pub(crate) fn start(db: &Connection) -> Result<(), Refusal> {
 /// only account and has room and the project is in no pool. Inputs: the transaction and the
 /// project. Output: nothing, or the store's refusal.
 pub(crate) fn join(tx: &Transaction<'_>, project: &str) -> Result<(), Refusal> {
-    let Some(account) = only_account(tx)? else {
+    let Some((account, _)) = sole_account(tx)? else {
         return Ok(());
     };
     tx.execute(

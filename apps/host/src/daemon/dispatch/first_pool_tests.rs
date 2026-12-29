@@ -529,3 +529,16 @@ fn filling_the_pool_happens_whole_and_once() {
     });
     assert_eq!(rig.pools(), [first(new, &[])]);
 }
+
+#[test]
+fn a_project_added_while_the_only_account_is_signed_out_uses_it() {
+    let rig = Rig::new();
+    let account = rig.account("Claude 1");
+    rig.signed(account, true);
+    let before = rig.project("alpha");
+    rig.signed(account, false);
+    let during = rig.project("beta");
+    rig.signed(account, true);
+    rig.start();
+    assert_eq!(rig.pools(), [first(account, &[&before, &during])]);
+}
