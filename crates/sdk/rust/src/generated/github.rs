@@ -270,7 +270,7 @@ pub const SIGN_OUT: Capability = Capability {
 pub const REPOS: Capability = Capability {
     name: "github.repos",
     tier: Tier::T2,
-    needs: "github.write",
+    needs: "github.clone",
     access: Access::Write,
     emits: &[],
 };
@@ -279,7 +279,7 @@ pub const REPOS: Capability = Capability {
 pub const CLONE: Capability = Capability {
     name: "github.clone",
     tier: Tier::T2,
-    needs: "github.write",
+    needs: "github.clone",
     access: Access::Write,
     emits: &["GithubChanged"],
 };
@@ -288,7 +288,7 @@ pub const CLONE: Capability = Capability {
 pub const CLONE_STATUS: Capability = Capability {
     name: "github.clone_status",
     tier: Tier::T2,
-    needs: "github.read",
+    needs: "github.clone",
     access: Access::Read,
     emits: &[],
 };

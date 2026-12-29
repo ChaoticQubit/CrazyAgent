@@ -54,18 +54,19 @@ capability github.sign_out() -> unit
   emits: GithubChanged { changed: bool }
 capability github.repos(page: u32) -> RepoPage
   tier: t2
-  needs: github.write
+  needs: github.clone
   access: write
   words: "List your GitHub repositories"
 capability github.clone(full_name: text) -> unit
   tier: t2
-  needs: github.write
+  needs: github.clone
   access: write
+  confirm: owner
   words: "Clone a GitHub repository into your projects folder"
   emits: GithubChanged { changed: bool }
 capability github.clone_status() -> CloneStatus
   tier: t2
-  needs: github.read
+  needs: github.clone
   access: read
   words: "See how the clone is going"
 capability github.owners() -> OwnerList

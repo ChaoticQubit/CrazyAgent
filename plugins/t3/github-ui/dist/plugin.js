@@ -265,7 +265,7 @@ function signOut(host      )                        {
 const REPOS             = {
   name: "github.repos",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.clone",
 };
 
 function repos(host      , page        )                            {
@@ -275,7 +275,7 @@ function repos(host      , page        )                            {
 const CLONE             = {
   name: "github.clone",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.clone",
 };
 
 function clone(host      , full_name        )                        {
@@ -285,7 +285,7 @@ function clone(host      , full_name        )                        {
 const CLONE_STATUS             = {
   name: "github.clone_status",
   tier: "t2",
-  needs: "github.read",
+  needs: "github.clone",
 };
 
 function cloneStatus(host      )                               {
