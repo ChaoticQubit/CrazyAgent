@@ -37,9 +37,8 @@ exports.contextView = contextView;
 const vscode = __importStar(require("vscode"));
 const panel_js_1 = require("./panel.js");
 function projectFolder() {
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    const found = folders.find((folder) => folder.name === "Project") ?? folders[0];
-    return found?.uri.scheme === "file" ? found.uri : undefined;
+    const first = vscode.workspace.workspaceFolders?.[0]?.uri;
+    return first?.scheme === "file" ? first : undefined;
 }
 async function kind(path) {
     try {
