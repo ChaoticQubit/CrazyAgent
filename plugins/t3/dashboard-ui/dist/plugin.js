@@ -1483,6 +1483,7 @@ function encodeModelUsage(value            )       {
     input_tokens: encodeU64(value.input_tokens),
     output_tokens: encodeU64(value.output_tokens),
     cents: encodeU64(value.cents),
+    unpriced_tokens: encodeU64(value.unpriced_tokens),
   };
 }
 
@@ -1497,6 +1498,7 @@ function decodeModelUsage(value      )             {
     input_tokens: decodeU64(record.input_tokens),
     output_tokens: decodeU64(record.output_tokens),
     cents: decodeU64(record.cents),
+    unpriced_tokens: decodeU64(record.unpriced_tokens),
   };
 }
 
@@ -1910,11 +1912,14 @@ function firstRun(
   owned                           ,
   tools                        ,
   skipped                   ,
+  picked = false,
 )           {
   const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
   const done                                 = {
     tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
-    harnesses: harnesses === null ? null : harnesses.every((one) => one.path !== null),
+    harnesses: harnesses === null
+      ? null
+      : harnesses.every((one) => one.path !== null) || picked,
     accounts: signedIn,
   };
   const over = harnesses === null || (signedIn !== false && harnesses.some((one) => one.path !== null));

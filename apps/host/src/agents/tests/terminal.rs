@@ -1,15 +1,21 @@
-use std::path::PathBuf;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use sdk::Refusal;
-use sdk::generated::agents::Provide;
+use sdk::generated::agents::{Agent, Provide};
 
-use super::{Case, PLUGIN};
-use crate::agents::Projects;
+use super::usage::{account, counted, counts};
+use super::{Case, PLUGIN, git, signed_in_as};
 use crate::agents::terminal::{Action, Answer, interactive, serve};
+use crate::agents::{Accounts, Picked, Projects};
 use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
+use crate::store;
+use crazyagent_plugin_harnesses::launch::Account;
 
 /// A fake harness on a terminal: it shows its words, terminal type and home, then echoes one
 /// typed line with the terminal's size.
@@ -381,7 +387,8 @@ fn a_terminal_request_that_is_not_one_is_refused_with_a_code() {
     assert_eq!(
         interactive(
             false,
-            &words(&["--print", "--input-format", "stream-json", "-x"])
+            &words(&["--print", "--input-format", "stream-json", "-x"]),
+            false
         ),
         words(&["-x"])
     );
@@ -406,4 +413,608 @@ fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
         "terminal_unknown",
     );
     refused(case.caps.terminal(shell()), "agents_host_stopping");
+}
+
+/// A fake Claude Code on a terminal that keeps transcripts: a message twice, a sub-agent's
+/// message and a line written in two parts. A later launch in the same worktree writes the
+/// first message again in another file, and one more.
+const TRANSCRIBING: &str = r#"#!/bin/sh
+dir="$CLAUDE_CONFIG_DIR/projects/-work"
+mkdir -p "$dir/s1/subagents"
+line() {
+  printf '{"type":"assistant","sessionId":"s1","message":{"id":"%s","model":"claude-opus-5","usage":{"input_tokens":%s,"output_tokens":10}}}\n' "$1" "$2"
+}
+if [ -e ran ]; then
+  { line m1 100; line m4 7; } > "$dir/s2.jsonl"
+  echo "ready"
+else
+  : > ran
+  { line m1 100; line m1 100; } > "$dir/s1.jsonl"
+  line m2 20 > "$dir/s1/subagents/agent-a.jsonl"
+  line m3 5 > part
+  head -c 40 part >> "$dir/s1.jsonl"
+  echo "ready"
+  read -r go
+  tail -c +41 part >> "$dir/s1.jsonl"
+fi
+while read -r line; do :; done
+"#;
+
+#[test]
+fn a_claude_terminal_counts_its_transcripts_once_also_when_opened_again() {
+    let mut case = Case::new();
+    case.fake("claude", TRANSCRIBING);
+    account(&case);
+    let id = opened(
+        &case,
+        Action::Session {
+            project: "p1".into(),
+            harness: "claude-code".into(),
+            rows: 24,
+            cols: 80,
+        },
+    );
+    shown(&case, &id, "ready");
+    counts(&case, [120, 20]);
+    typed(&case, &id, "go\r");
+    counts(&case, [125, 30]);
+    let next = case.restarted();
+    drop(std::mem::replace(&mut case.caps, next));
+    assert_eq!(counted(&case)[..2], [125, 30], "stopping counted again");
+    second_account(&mut case, "claude-code");
+    let id = opened(
+        &case,
+        Action::Agent {
+            id,
+            rows: 24,
+            cols: 80,
+        },
+    );
+    shown(&case, &id, "ready");
+    let cost = counts(&case, [132, 40]);
+    assert!(cost > 0);
+    case.caps.stop(PLUGIN, id).expect("stopped");
+    assert_eq!(counts(&case, [132, 40]), cost);
+}
+
+struct Second;
+
+impl Accounts for Second {
+    fn pick(&self, _: &str, _: &str, _: &str) -> Result<Picked, &'static str> {
+        Ok(Picked {
+            key: None,
+            id: 8,
+            account: Account::Subscription,
+            model: None,
+        })
+    }
+
+    fn release(&self, _: u64) {}
+
+    fn subscription(&self, _: &str, _: u64) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    fn record_sign_in(&self, _: u64, _: bool) {}
+}
+
+/// Has every later start run under account 8, signed in and known to the usage store.
+fn second_account(case: &mut Case, harness: &str) {
+    signed_in_as(&case.state_root(), harness, 8, u64::MAX / 2);
+    store::open(&case.state_root())
+        .expect("the store")
+        .execute_batch(
+            "INSERT INTO model_accounts(seq,provider,method,name,model,keyed,signed_in)
+               VALUES (8,'claude','subscription','Home','native-default',0,1)",
+        )
+        .expect("a second account");
+    case.caps.accounts = Arc::new(Second);
+}
+
+/// A fake Claude Code that keeps a conversation: it says whether it found one, its words,
+/// and leaves beside it everything that must not be kept.
+const REMEMBERING: &str = r#"#!/bin/sh
+dir="$CLAUDE_CONFIG_DIR/projects/-work"
+if [ -f "$dir/s1.jsonl" ]; then
+  echo "found $(cat "$dir/s1.jsonl")"
+else
+  mkdir -p "$dir/s1/subagents" "$dir/s1/tool-results" "$dir/memory"
+  echo '{"type":"assistant","said":"MARKER"}' > "$dir/s1.jsonl"
+  printf '{"type":"user","half' >> "$dir/s1.jsonl"
+  echo '{"type":"assistant"}' > "$dir/s1/subagents/agent-a.jsonl"
+  echo note > "$dir/memory/MEMORY.md"
+  echo out > "$dir/s1/tool-results/a.txt"
+  echo '{}' > "$CLAUDE_CONFIG_DIR/settings.json"
+  if [ -e big ]; then head -c 34000000 /dev/zero > "$dir/big.jsonl"; fi
+  echo fresh
+fi
+echo "words $*"
+echo ready
+while read -r line; do :; done
+"#;
+
+fn session_of(case: &Case, harness: &str) -> String {
+    opened(
+        case,
+        Action::Session {
+            project: "p1".into(),
+            harness: harness.into(),
+            rows: 24,
+            cols: 80,
+        },
+    )
+}
+
+fn again(case: &Case, id: &str) -> String {
+    let id = opened(
+        case,
+        Action::Agent {
+            id: id.to_owned(),
+            rows: 24,
+            cols: 80,
+        },
+    );
+    shown(case, &id, "ready")
+}
+
+fn kept_folder(case: &Case, id: &str) -> PathBuf {
+    case.state_root().join("agent-conversations").join(id)
+}
+
+fn note(case: &Case, id: &str) -> Option<String> {
+    fs::read_to_string(case.records_folder().join(format!("{id}.conversation"))).ok()
+}
+
+/// Every file and folder below a folder, with its mode, by its path from there.
+fn tree(top: &Path) -> Vec<(String, u32)> {
+    let mut found = Vec::new();
+    let mut folders = vec![top.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).expect("a folder") {
+            let entry = entry.expect("an entry");
+            let stat = fs::symlink_metadata(entry.path()).expect("a stat");
+            let name = entry.path().strip_prefix(top).expect("below").to_owned();
+            found.push((
+                name.to_string_lossy().into_owned(),
+                stat.permissions().mode() & 0o777,
+            ));
+            if stat.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A case whose Claude Code session has run once and was stopped.
+fn stopped(big: bool) -> (Case, String) {
+    let case = Case::new();
+    case.fake("claude", REMEMBERING);
+    if big {
+        fs::write(case.project.join("big"), "").expect("a mark");
+        git(&case.project, &["add", "-A"]);
+        git(&case.project, &["commit", "-qm", "big"]);
+    }
+    let id = session_of(&case, "claude-code");
+    shown(&case, &id, "ready");
+    plant(&case);
+    case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+    (case, id)
+}
+
+/// Plants, in the running agent's home, links to its sign-in and to its whole home where
+/// transcripts are looked for.
+fn plant(case: &Case) {
+    let home = case.agent_homes().pop().expect("a running agent");
+    let sign_in = home.join(".credentials.json");
+    let projects = home.join("projects");
+    let secret = home.join("secret");
+    fs::write(&secret, "secret\n").expect("another private file");
+    symlink(&secret, projects.join("-work/soft-secret.jsonl")).expect("a soft link");
+    fs::hard_link(&secret, projects.join("-work/hard-secret.jsonl")).expect("a hard link");
+    symlink(&sign_in, projects.join("-work/soft.jsonl")).expect("a soft link");
+    fs::hard_link(&sign_in, projects.join("-work/hard.jsonl")).expect("a hard link");
+    symlink(&home, projects.join("linked")).expect("a folder link");
+}
+
+#[test]
+fn a_restarted_agent_finds_its_conversation_and_continues_it() {
+    let (case, id) = stopped(false);
+    let all = again(&case, &id);
+    assert!(all.contains("found") && all.contains("MARKER"), "{all}");
+    assert!(!all.contains("half"), "a part line came back: {all}");
+    assert!(all.contains("--continue"), "{all}");
+    assert_eq!(note(&case, &id), None);
+}
+
+#[test]
+fn only_the_conversation_is_kept_private_and_no_link_is_followed() {
+    let (case, id) = stopped(false);
+    let top = kept_folder(&case, &id);
+    assert_eq!(
+        fs::metadata(&top).expect("kept").permissions().mode() & 0o777,
+        0o700
+    );
+    let expected = [
+        ("claude", 0o700),
+        ("claude/projects", 0o700),
+        ("claude/projects/-work", 0o700),
+        ("claude/projects/-work/s1", 0o700),
+        ("claude/projects/-work/s1.jsonl", 0o600),
+        ("claude/projects/-work/s1/subagents", 0o700),
+        ("claude/projects/-work/s1/subagents/agent-a.jsonl", 0o600),
+    ];
+    let expected = expected.map(|(name, mode)| (name.to_owned(), mode));
+    assert_eq!(tree(&top), expected);
+}
+
+#[test]
+fn a_file_over_the_bound_is_left_out_and_the_start_still_works() {
+    let (case, id) = stopped(true);
+    let names = tree(&kept_folder(&case, &id));
+    assert!(
+        names.iter().all(|(name, _)| !name.contains("big")),
+        "{names:?}"
+    );
+    assert_eq!(
+        note(&case, &id).as_deref(),
+        Some("agents_conversation_left_out")
+    );
+    let all = again(&case, &id);
+    assert!(all.contains("MARKER"), "{all}");
+}
+
+#[test]
+fn a_conversation_nobody_answered_is_not_continued() {
+    let (case, id) = stopped(false);
+    let session = kept_folder(&case, &id).join("claude/projects/-work/s1.jsonl");
+    fs::write(session, "{\"type\":\"user\"}\n").expect("only a question");
+    let all = again(&case, &id);
+    assert!(
+        all.contains("found") && !all.contains("--continue"),
+        "{all}"
+    );
+}
+
+#[test]
+fn a_copy_that_was_cut_is_never_used() {
+    let (case, id) = stopped(false);
+    let next = kept_folder(&case, &format!("{id}.next"));
+    fs::create_dir_all(next.join("claude/projects/-work")).expect("a half copy");
+    let all = again(&case, &id);
+    assert!(
+        all.contains("fresh") && !all.contains("--continue"),
+        "{all}"
+    );
+    assert_eq!(note(&case, &id).as_deref(), Some("agents_conversation_cut"));
+    assert!(!next.exists());
+}
+
+#[test]
+fn a_copy_that_fails_stops_neither_the_stop_nor_the_next_start() {
+    let case = Case::new();
+    case.fake("claude", REMEMBERING);
+    let kept = case.state_root().join("agent-conversations");
+    fs::write(&kept, "in the way").expect("a file");
+    let id = session_of(&case, "claude-code");
+    shown(&case, &id, "ready");
+    case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+    assert_eq!(
+        note(&case, &id).as_deref(),
+        Some("agents_conversation_unkept")
+    );
+    let all = again(&case, &id);
+    assert!(
+        all.contains("fresh") && !all.contains("--continue"),
+        "{all}"
+    );
+}
+
+#[test]
+fn a_run_that_ended_on_its_own_keeps_its_conversation_without_a_stop() {
+    let case = Case::new();
+    case.fake(
+        "claude",
+        "#!/bin/sh\nmkdir -p \"$CLAUDE_CONFIG_DIR/projects/-work\"\necho '{\"type\":\"assistant\"}' > \"$CLAUDE_CONFIG_DIR/projects/-work/s1.jsonl\"\n",
+    );
+    let id = session_of(&case, "claude-code");
+    let kept = kept_folder(&case, &id).join("claude/projects/-work/s1.jsonl");
+    let reached = poll_until(Instant::now() + Duration::from_secs(60), || {
+        case.caps.counts(PLUGIN).expect("counted");
+        kept.is_file()
+    });
+    assert!(reached);
+}
+
+#[test]
+fn removing_the_copy_and_a_gone_agent_leave_nothing_behind() {
+    let (mut case, id) = stopped(false);
+    case.caps.discard(PLUGIN, id.clone()).expect("discarded");
+    assert!(
+        kept_folder(&case, &id).exists(),
+        "a discard can be restored"
+    );
+    case.caps.remove(PLUGIN, id.clone()).expect("removed");
+    assert!(!kept_folder(&case, &id).exists());
+    let gone = kept_folder(&case, "ag-1-1");
+    let cut = kept_folder(&case, "ag-1-2.next");
+    fs::create_dir_all(gone.join("claude")).expect("a folder");
+    fs::create_dir_all(&cut).expect("a folder");
+    let next = case.restarted();
+    drop(std::mem::replace(&mut case.caps, next));
+    assert!(!gone.exists() && !cut.exists());
+}
+
+/// A fake Codex that keeps a rollout and says whether it found one.
+const ROLLING: &str = r#"#!/bin/sh
+dir="$CODEX_HOME/sessions/2026/12/29"
+if [ -f "$dir/rollout-1.jsonl" ]; then
+  echo "found $(cat "$dir/rollout-1.jsonl")"
+else
+  mkdir -p "$dir"
+  echo '{"type":"session_meta","said":"MARKER"}' > "$dir/rollout-1.jsonl"
+  echo '{}' > "$dir/other.jsonl"
+  echo fresh
+fi
+echo "words $*"
+echo ready
+while read -r line; do :; done
+"#;
+
+#[test]
+fn a_restarted_codex_resumes_its_last_session() {
+    let case = Case::new();
+    case.fake("codex", ROLLING);
+    let id = session_of(&case, "codex");
+    shown(&case, &id, "ready");
+    case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+    let names = tree(&kept_folder(&case, &id));
+    let files: Vec<&str> = names
+        .iter()
+        .filter(|(_, mode)| *mode == 0o600)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(files, ["codex-openai/sessions/2026/12/29/rollout-1.jsonl"]);
+    let all = again(&case, &id);
+    assert!(all.contains("MARKER"), "{all}");
+    assert!(
+        all.contains("check_for_update_on_startup=false resume --last"),
+        "{all}"
+    );
+}
+
+#[test]
+fn a_codex_conversation_of_another_provider_is_not_resumed() {
+    let case = Case::new();
+    case.fake("codex", ROLLING);
+    let id = session_of(&case, "codex");
+    shown(&case, &id, "ready");
+    case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+    let kept = kept_folder(&case, &id);
+    fs::rename(kept.join("codex-openai"), kept.join("codex-keyed")).expect("kept by a key");
+    let all = again(&case, &id);
+    assert!(all.contains("fresh") && !all.contains("resume"), "{all}");
+    assert_eq!(
+        note(&case, &id).as_deref(),
+        Some("agents_conversation_other_provider")
+    );
+}
+
+/// A fake Codex whose first run reports one response and its account's window, and whose
+/// next one adds a response to the rollout it finds.
+const LIMITED: &str = r#"#!/bin/sh
+dir="$CODEX_HOME/sessions/2026/12/29"
+file="$dir/rollout-1.jsonl"
+record() {
+  printf '{"type":"token_usage_record","payload":{"response_id":"%s","usage":{"input_tokens":1000,"output_tokens":100}}}\n' "$1" >> "$file"
+}
+if [ -f "$file" ]; then
+  record r2
+else
+  mkdir -p "$dir"
+  record r1
+  echo '{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":80,"window_minutes":300,"resets_in_seconds":3600}}}}' >> "$file"
+fi
+echo ready
+while read -r line; do :; done
+"#;
+
+fn used(case: &Case, account: i64) -> Option<f64> {
+    store::open(&case.state_root())
+        .expect("the store")
+        .query_row(
+            "SELECT five_used FROM model_accounts WHERE seq=?1",
+            [account],
+            |row| row.get(0),
+        )
+        .expect("the account")
+}
+
+#[test]
+fn a_codex_conversation_brings_no_usage_or_limit_to_a_second_account() {
+    let mut case = Case::new();
+    case.fake("codex", LIMITED);
+    account(&case);
+    let id = session_of(&case, "codex");
+    counts(&case, [1000, 100]);
+    case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+    assert_eq!(used(&case, 7), Some(80.0));
+    second_account(&mut case, "codex");
+    again(&case, &id);
+    counts(&case, [2000, 200]);
+    assert_eq!(used(&case, 8), None);
+}
+
+/// A fake Claude Code on a terminal: it shows its input box before it takes a paste, keeps
+/// what arrives early apart, then turns bracketed paste on and keeps what arrives after.
+const LATE: &str = r#"#!/bin/sh
+case "$*" in *--continue*) run=again ;; *) run=new ;; esac
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/-work"
+echo '{"type":"assistant"}' > "$CLAUDE_CONFIG_DIR/projects/-work/s1.jsonl"
+stty raw -echo min 0 time 20
+printf 'bypass permissions on\r\n'
+cat > "early-$run"
+stty min 1 time 0
+printf '\033[?2004h'
+exec cat > "typed-$run"
+"#;
+
+/// A fake Claude Code that asks a question where its input box would be.
+const ASKS: &str = r#"#!/bin/sh
+stty raw -echo
+printf '\033[?2004hDo you trust this folder?\r\n> 1. Yes\r\n'
+exec cat > typed
+"#;
+
+/// A fake Claude Code that shows its input box once it finds the file `release`.
+const HELD: &str = r#"#!/bin/sh
+stty raw -echo
+printf '\033[?2004h'
+while [ ! -f release ]; do sleep 0.05; done
+printf 'bypass permissions on\r\n'
+exec cat > typed
+"#;
+
+fn on_screen(case: &Case, task: &str) -> Agent {
+    case.caps
+        .open(PLUGIN, "p1".into(), "claude-code".into(), task.into())
+        .expect("started on a terminal")
+}
+
+fn arrived(case: &Case, agent: &Agent, name: &str, expected: &str) {
+    let file = case.worktree(agent).join(name);
+    let mut got = String::new();
+    let _ = poll_until(Instant::now() + Duration::from_secs(30), || {
+        got = fs::read_to_string(&file).unwrap_or_default();
+        got.len() >= expected.len()
+    });
+    assert_eq!(got, expected, "{name}");
+}
+
+/// Once a fake keeps a file, waits past the quiet the host waits for and the rest before
+/// Enter. Output: what the file holds then.
+fn settled(case: &Case, agent: &Agent, name: &str) -> String {
+    let file = case.worktree(agent).join(name);
+    assert!(
+        poll_until(Instant::now() + Duration::from_secs(30), || file.exists()),
+        "{name}"
+    );
+    let _ = poll_until(Instant::now() + Duration::from_secs(5), || false);
+    read_in(case, agent, name)
+}
+
+fn read_in(case: &Case, agent: &Agent, name: &str) -> String {
+    fs::read_to_string(case.worktree(agent).join(name)).unwrap_or_else(|_| "absent".into())
+}
+
+fn unsent(case: &Case, agent: &Agent) -> Option<String> {
+    fs::read_to_string(case.records_folder().join(format!("{}.unsent", agent.id))).ok()
+}
+
+#[test]
+fn a_started_agent_gets_its_task_once_whole_when_it_takes_a_paste() {
+    let case = Case::new();
+    case.fake("claude", LATE);
+    let long = "x".repeat(31_000);
+    let task =
+        format!("first\nwide \u{6f22}\u{1f600}\ttab\r\nout\x1b[201~\x03 of\u{9b}201~\n{long}");
+    let agent = on_screen(&case, &task);
+    assert!(agent.terminal && agent.state == "running");
+    assert_eq!(agent.task, task);
+    let typed =
+        format!("\x1b[200~first\rwide \u{6f22}\u{1f600}\ttab\rout[201~ of201~\r{long}\x1b[201~\r");
+    arrived(&case, &agent, "typed-new", &typed);
+    assert_eq!(settled(&case, &agent, "typed-new"), typed);
+    assert_eq!(read_in(&case, &agent, "early-new"), "");
+    assert_eq!(unsent(&case, &agent), None);
+}
+
+#[test]
+fn a_program_that_asks_first_gets_nothing_and_the_record_says_the_task_is_unsent() {
+    let mut case = Case::new();
+    case.caps.ready_within = Duration::from_secs(3);
+    case.fake("claude", ASKS);
+    let agent = on_screen(&case, "fix it");
+    assert!(poll_until(Instant::now() + Duration::from_secs(30), || {
+        unsent(&case, &agent).is_some()
+    }));
+    assert_eq!(
+        unsent(&case, &agent).as_deref(),
+        Some(
+            "The task was not typed, because the program did not show it was ready for it in time."
+        )
+    );
+    assert_eq!(settled(&case, &agent, "typed"), "");
+    typed(&case, &agent.id, "1");
+    arrived(&case, &agent, "typed", "1");
+}
+
+#[test]
+fn a_continued_conversation_is_not_given_the_task_again_and_a_lost_one_is() {
+    let case = Case::new();
+    case.fake("claude", LATE);
+    let agent = on_screen(&case, "fix it");
+    let typed = "\x1b[200~fix it\x1b[201~\r";
+    arrived(&case, &agent, "typed-new", typed);
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let open = || {
+        opened(
+            &case,
+            Action::Agent {
+                id: agent.id.clone(),
+                rows: 24,
+                cols: 80,
+            },
+        )
+    };
+    open();
+    assert_eq!(settled(&case, &agent, "typed-again"), "");
+    assert_eq!(read_in(&case, &agent, "early-again"), "");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    fs::remove_dir_all(kept_folder(&case, &agent.id)).expect("the conversation lost");
+    fs::remove_file(case.worktree(&agent).join("typed-new")).expect("cleared");
+    open();
+    arrived(&case, &agent, "typed-new", typed);
+}
+
+#[test]
+fn a_run_stopped_before_typing_gets_nothing_and_the_next_agent_only_its_own_task() {
+    let case = Case::new();
+    case.fake("claude", HELD);
+    let first = on_screen(&case, "first task");
+    case.caps.stop(PLUGIN, first.id.clone()).expect("stopped");
+    let second = on_screen(&case, "second task");
+    for agent in [&first, &second] {
+        fs::write(case.worktree(agent).join("release"), "").expect("released");
+    }
+    let typed = "\x1b[200~second task\x1b[201~\r";
+    arrived(&case, &second, "typed", typed);
+    assert_eq!(settled(&case, &second, "typed"), typed);
+    assert!(["", "absent"].contains(&read_in(&case, &first, "typed").as_str()));
+    assert_eq!(unsent(&case, &first), None);
+}
+
+#[test]
+fn a_headless_run_opened_on_a_terminal_later_is_not_given_its_task() {
+    let case = Case::new();
+    case.fake("claude", LATE);
+    let id = case.start().expect("started").id;
+    case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+    let agent = case
+        .caps
+        .list(PLUGIN, "p1".into(), 0)
+        .expect("listed")
+        .items[0]
+        .clone();
+    opened(
+        &case,
+        Action::Agent {
+            id,
+            rows: 24,
+            cols: 80,
+        },
+    );
+    assert_eq!(settled(&case, &agent, "typed-new"), "");
+    assert_eq!(read_in(&case, &agent, "typed-again"), "absent");
 }

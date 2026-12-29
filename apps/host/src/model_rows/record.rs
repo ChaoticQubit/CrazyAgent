@@ -80,13 +80,47 @@ pub fn record_output(
     source: &RunSource<'_>,
     output: &[u8],
 ) -> Result<(), StorageError> {
+    recorded(db, now_ms, source, Shape::Output, output)
+}
+
+/// Counts the token use and cost that the lines of Claude Code's transcripts report for one
+/// agent run, each message once however often, under whichever account and in whichever
+/// file its lines appear. Only `assistant` lines are read. A trailing part line is left out. Inputs: the
+/// store's writer, the time now in milliseconds, the run and whole lines.
+///
+/// # Errors
+///
+/// As [`record_output`].
+pub fn record_transcript(
+    db: &Connection,
+    now_ms: u64,
+    source: &RunSource<'_>,
+    lines: &[u8],
+) -> Result<(), StorageError> {
+    recorded(db, now_ms, source, Shape::Transcript, lines)
+}
+
+/// Where the lines to count came from, which decides how they are read.
+#[derive(Clone, Copy)]
+enum Shape {
+    Output,
+    Transcript,
+}
+
+fn recorded(
+    db: &Connection,
+    now_ms: u64,
+    source: &RunSource<'_>,
+    shape: Shape,
+    output: &[u8],
+) -> Result<(), StorageError> {
     let fits = |name: &str| !name.is_empty() && name.len() <= NAME_BYTES_MAX;
     let account = i64::try_from(source.account).ok();
     let (Some(account), true) = (account, fits(source.project) && fits(source.run)) else {
         return Err(refused("usage_source_invalid"));
     };
     db.execute_batch("SAVEPOINT usage_record").map_err(failed)?;
-    let written = write(db, now_ms, account, source, output);
+    let written = write(db, now_ms, account, source, shape, output);
     let end = match written {
         Ok(()) => "RELEASE usage_record",
         Err(_) => "ROLLBACK TO usage_record; RELEASE usage_record",
@@ -108,6 +142,7 @@ fn write(
     now_ms: u64,
     account: i64,
     source: &RunSource<'_>,
+    shape: Shape,
     output: &[u8],
 ) -> Result<(), StorageError> {
     let known = db
@@ -127,6 +162,7 @@ fn write(
         model: source.model.and_then(model_name).unwrap_or_default(),
         usage_records: false,
     };
+    let mut elsewhere = false;
     for line in whole.split(|byte| *byte == b'\n') {
         if line.len() > LINE_BYTES_MAX {
             continue;
@@ -134,11 +170,14 @@ fn write(
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        let (reports, readings) = read(&value, source.run, now_ms, &mut codex);
+        let (reports, readings) = match shape {
+            Shape::Output => read(&value, source.run, now_ms, &mut codex),
+            Shape::Transcript => (claude_message(&value), Vec::new()),
+        };
         for report in reports {
-            count(db, now_ms, account, source.project, &report)?;
+            elsewhere = count(db, now_ms, account, source.project, &report)?;
         }
-        for reading in readings {
+        for reading in readings.into_iter().filter(|_| !elsewhere) {
             observe(db, account, &reading)?;
         }
     }
@@ -146,33 +185,34 @@ fn write(
 }
 
 /// Adds what a report grew by to the hour of now. Inputs: the writer, the time, the
-/// account, the project and the report.
+/// account, the project and the report. Output: whether only other accounts have counted
+/// this report, so that what was read beside it is theirs.
 fn count(
     db: &Connection,
     now_ms: u64,
     account: i64,
     project: &str,
     report: &Report,
-) -> Result<(), StorageError> {
-    let held: Counts = db
+) -> Result<bool, StorageError> {
+    let (held, elsewhere): (Counts, bool) = db
         .query_row(
-            "SELECT input, output, cache_read, cache_write, cost_nanos FROM model_usage_seen
-             WHERE account=?1 AND session=?2 AND item=?3",
-            params![account, report.session, report.item],
+            "SELECT max(input), max(output), max(cache_read), max(cache_write), max(cost_nanos),
+                    count(*) > 0 AND max(account=?3) = 0
+             FROM model_usage_seen WHERE session=?1 AND item=?2",
+            params![report.session, report.item, account],
             |row| {
                 let mut held = [0; 5];
                 for (at, count) in held.iter_mut().enumerate() {
-                    *count = super::unsigned(row.get(at)?);
+                    *count = super::unsigned(row.get::<_, Option<i64>>(at)?.unwrap_or(0));
                 }
-                Ok(held)
+                let others = row.get::<_, Option<bool>>(5)?;
+                Ok((held, others.unwrap_or(false)))
             },
         )
-        .optional()
-        .map_err(failed)?
-        .unwrap_or_default();
+        .map_err(failed)?;
     let grown: Counts = std::array::from_fn(|at| report.counts[at].saturating_sub(held[at]));
     if grown == Counts::default() {
-        return Ok(());
+        return Ok(elsewhere);
     }
     let kept: Counts = std::array::from_fn(|at| report.counts[at].max(held[at]));
     let [input, output, read, wrote, cost] = kept.map(|count| count as i64);
@@ -212,7 +252,7 @@ fn count(
         ],
     )
     .map_err(failed)?;
-    Ok(())
+    Ok(false)
 }
 
 /// Stores a window reading. A reading of an earlier window than the stored one is left out,
@@ -256,6 +296,74 @@ fn read(value: &Value, run: &str, now_ms: u64, codex: &mut Codex) -> (Vec<Report
         ),
         _ => codex_line(value, run, now_ms, codex),
     }
+}
+
+/// The session every transcript message is counted under, so history that appears again in
+/// another file or session is not counted again.
+const TRANSCRIPTS: &str = "claude-messages";
+/// The most advisor calls one message is counted for.
+const ADVISORS_MAX: usize = 8;
+
+/// The usage of the message an `assistant` transcript line is part of, and of the advisor
+/// calls it made, which its own usage leaves out. A message without an id or with a model
+/// name that is not one is left out. Input: the line.
+fn claude_message(value: &Value) -> Vec<Report> {
+    let message = &value["message"];
+    let usage = &message["usage"];
+    let (Some("assistant"), Some(id)) = (value["type"].as_str(), bounded(&message["id"])) else {
+        return Vec::new();
+    };
+    if !usage.is_object() {
+        return Vec::new();
+    }
+    let own = message["model"].as_str().and_then(model_name);
+    let report = |item: String, model: String, usage: &Value| Report {
+        session: TRANSCRIPTS.to_owned(),
+        counts: claude_counts(&model, usage),
+        item,
+        model,
+    };
+    let advisors = usage["iterations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|call| call["type"] == "advisor_message")
+        .take(ADVISORS_MAX)
+        .enumerate()
+        .filter_map(|(at, call)| {
+            let model = match call["model"].as_str() {
+                Some(named) => model_name(named),
+                None => own.clone(),
+            }?;
+            Some(report(format!("message:{id}:advisor:{at}"), model, call))
+        });
+    own.clone()
+        .map(|model| report(format!("message:{id}"), model, usage))
+        .into_iter()
+        .chain(advisors)
+        .collect()
+}
+
+/// A Claude usage object in the store's terms: its input leaves the cached and written
+/// parts out already.
+fn claude_counts(model: &str, usage: &Value) -> Counts {
+    let count = |value: &Value| value.as_u64().unwrap_or(0).min(TOKENS_MAX);
+    let split = &usage["cache_creation"];
+    let one_hour = count(&split["ephemeral_1h_input_tokens"]);
+    let written = count(&usage["cache_creation_input_tokens"])
+        .max(count(&split["ephemeral_5m_input_tokens"]) + one_hour);
+    let tokens = [
+        count(&usage["input_tokens"]),
+        count(&usage["output_tokens"]),
+        count(&usage["cache_read_input_tokens"]),
+        written.min(TOKENS_MAX),
+    ];
+    let [input, output, read, wrote] = tokens;
+    let prompt = input + read + wrote;
+    let cost = prices::cost_nanos(model, prompt, tokens)
+        .saturating_add(prices::one_hour_nanos(model, prompt, one_hour.min(wrote)))
+        .min(COST_NANOS_MAX);
+    [input, output, read, wrote, cost]
 }
 
 /// The running totals per model a Claude Code `result` line carries. Its `modelUsage`

@@ -4,7 +4,10 @@ kind = "ui"
 version = 1
 permissions = [
   "agent_desk.confirm",
+  "agent_desk.events",
   "agent_desk.read",
+  "agent_desk.write",
+  "model.events",
   "model.read",
   "model.write",
   "project_policy.read",
@@ -13,6 +16,8 @@ permissions = [
   "projects.read",
   "projects.remove",
   "projects.write",
+  "questions.events",
+  "questions.read",
 ]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]

@@ -17,7 +17,7 @@ use crate::sdk_exec::PROGRAM_MISSING;
 const UNSEEN_FOR: Duration = Duration::from_secs(15 * 60);
 
 /// Whether the folder a session works in is still there.
-fn has_folder(record: &Record) -> bool {
+pub(super) fn has_folder(record: &Record) -> bool {
     AgentCaps::worktree(record).join(".git").exists()
 }
 
@@ -82,17 +82,21 @@ impl AgentCaps {
             .inspect_err(|_| self.accounts.release(account))
     }
 
-    /// The terminal of an agent that runs on one. Starts nothing. Inputs: the agent and the
-    /// size. Output: [`Answer::Running`].
+    /// The terminal of an agent that runs on one. Starts nothing. Inputs: the agent, the
+    /// project it must belong to and the size. Output: [`Answer::Running`].
     ///
     /// # Errors
     ///
     /// `agents_unknown`, `agents_not_running`, or `terminal_unknown` for a run with no
     /// terminal.
-    pub(super) fn attach(&self, id: String, size: Size) -> Result<Answer, Refusal> {
+    pub(super) fn attach(&self, id: String, project: &str, size: Size) -> Result<Answer, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
-        if Self::record(&held, &id)?.state != State::Running {
+        let record = Self::record(&held, &id)?;
+        if record.project != project {
+            return Err(rejected("agents_unknown"));
+        }
+        if record.state != State::Running {
             return Err(rejected("agents_not_running"));
         }
         self.seen(&mut held, id, size)
@@ -253,6 +257,7 @@ mod tests {
     fn attach(case: &Case, id: &str) -> Result<Answer, Refusal> {
         case.caps.terminal(Action::Attach {
             id: id.to_owned(),
+            project: "p1".to_owned(),
             rows: 24,
             cols: 80,
         })
@@ -326,6 +331,29 @@ mod tests {
         let headless = case.start().expect("started").id;
         assert_eq!(code(attach(&case, &headless)), "terminal_unknown");
         assert_eq!(code(attach(&case, "ag-none")), "agents_unknown");
+        let foreign = case.caps.terminal(Action::Attach {
+            id: id.clone(),
+            project: "p2".to_owned(),
+            rows: 24,
+            cols: 80,
+        });
+        assert_eq!(code(foreign), "agents_unknown");
+    }
+
+    #[test]
+    fn an_agent_whose_copy_is_gone_is_said_and_starts_nothing() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+        let copy = AgentCaps::worktree(&record(&case, &id));
+        std::fs::remove_dir_all(copy).expect("removed");
+        let again = case.caps.terminal(Action::Agent {
+            id,
+            rows: 24,
+            cols: 80,
+        });
+        assert_eq!(code(again), "agents_copy_missing");
+        assert!(case.caps.held().live.is_empty());
     }
 
     #[test]
@@ -452,6 +480,15 @@ mod tests {
         }
     }
 
+    /// Removes a copy whose session still runs, again while that session writes into it.
+    /// Input: the copy.
+    fn removed_while_running(copy: &std::path::Path) {
+        let gone = poll_until(Instant::now() + Duration::from_secs(10), || {
+            fs::remove_dir_all(copy).is_ok() || !copy.exists()
+        });
+        assert!(gone, "the copy is removed while its session runs");
+    }
+
     #[test]
     fn a_session_whose_copy_was_removed_gives_way_to_a_new_one() {
         let case = case();
@@ -463,12 +500,12 @@ mod tests {
         let second = id_of(open(&case.caps, None));
         assert_ne!(second, first);
         assert!(copies.join(&second).is_dir());
-        fs::remove_dir_all(copies.join(&second)).expect("removed while running");
+        removed_while_running(&copies.join(&second));
         let third = id_of(open(&case.caps, None));
         assert_ne!(third, second);
         assert_eq!(record(&case, &second).state, State::Stopped);
         typed(&case, &third);
-        fs::remove_dir_all(copies.join(&third)).expect("removed while running");
+        removed_while_running(&copies.join(&third));
         assert_eq!(id_of(open(&case.caps, None)), third);
         case.caps.close(true).expect("closed");
     }

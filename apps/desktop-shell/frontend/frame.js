@@ -1,6 +1,6 @@
 import { createAsk } from "./ask.js";
 import { dispatch, keyHints, keyTable } from "./keys.js";
-import { hashForAction } from "./go.js";
+import { copyForAction, hashForAction } from "./go.js";
 import { createGoTo, goToTargets, listedProjects } from "./goto.js";
 import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
@@ -57,12 +57,12 @@ export function createFrame(env) {
   const navPages = el("div", "frame-nav-pages");
   const body = el("div", "frame-body");
   const head = el("div", "frame-head");
-  const sections = createSections({ document: doc, storage: env.storage, mac, places, settings });
+  const sections = createSections({ document: doc, storage: env.storage, mac, places, settings, newProject: () => newProject() });
   const { links, tabs, areas } = sections;
   const main = el("main", "frame-main");
   main.setAttribute("tabindex", "-1");
   const layer = el("div", "overlay-layer");
-  nav.append(links, navPages);
+  nav.append(sections.brand, navPages, links, sections.foot);
   body.append(head, tabs, areas, main);
   shell.append(nav, body);
   env.root.append(shell, layer);
@@ -146,12 +146,34 @@ export function createFrame(env) {
     return [...plugins.values()].some((other) => other !== plugin && other.name === plugin.name);
   }
 
+  /** Holds a pick the plugin cannot take yet. A control picked again moves behind the
+   * others, so the newest inputs are sent last. Inputs: the plugin, action id and inputs. */
+  function holdPick(plugin, id, inputs) {
+    plugin.picks.delete(id);
+    plugin.picks.set(id, inputs);
+  }
+
+  /** Sends the oldest held pick once the plugin can take it. Input: the plugin. Output:
+   * whether one started. */
+  function sendPick(plugin) {
+    const [held] = plugin.picks;
+    if (held === undefined || !plugin.handle?.act(...held)) return false;
+    plugin.picks.delete(held[0]);
+    return true;
+  }
+
   function show(plugin, state) {
+    if (state.kind === "drawn" && sendPick(plugin)) {
+      plugin.dirty = true;
+      return;
+    }
     plugin.last = state;
+    if (state.kind === "stopped") plugin.picks.clear();
     if (state.kind === "stopped") ask.drop(plugin);
     if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
+    if (state.kind === "stopped" && plugin.users.size === 0) retire(plugin);
     if (state.kind !== "drawn") return;
     const from = plugin.acted ? plugin.pressed : null;
     if (plugin.acted) {
@@ -194,6 +216,7 @@ export function createFrame(env) {
     plugin.dirty = false;
     plugin.acted = false;
     plugin.pressed = null;
+    plugin.picks = new Map();
     plugin.quiet = false;
     plugin.frozen = false;
     plugin.handle = openPlugin({
@@ -209,7 +232,9 @@ export function createFrame(env) {
       settled: () => {
         plugin.acted = true;
         plugin.dirty ||= !plugin.stale;
-        flush(plugin);
+        if (sendPick(plugin)) return;
+        if (plugin.users.size === 0) retire(plugin);
+        else flush(plugin);
       },
       answer: env.session && ((phase, call, hold) => answered(plugin, env.session.answer(plugin.name, phase, call), hold)),
       uncertain: () => unconfirmed(plugin),
@@ -252,10 +277,16 @@ export function createFrame(env) {
     warn(entry);
   }
 
+  /** Takes a page off its plugin. A plugin no page uses is retired, after its held picks
+   * are sent. Input: the page entry. */
   function release(entry) {
     const plugin = entry.plugin;
     plugin.users.delete(entry);
-    if (plugin.users.size > 0) return;
+    if (plugin.users.size === 0 && plugin.picks.size === 0) retire(plugin);
+  }
+
+  function retire(plugin) {
+    if (plugins.get(plugin.key) !== plugin) return;
     plugin.handle?.close();
     plugins.delete(plugin.key);
     ask.drop(plugin);
@@ -283,18 +314,21 @@ export function createFrame(env) {
     const entry = { id: idOf(index), target: targetOf(place), scope: `pg${index}`, place, wrap, note, mount: null, plugin: null, warning: null };
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
-      act: (id, inputs) => {
-        if (entry.plugin.quiet) return false;
+      act: (id, inputs, pick = false) => {
+        if (entry.plugin.quiet && !pick) return false;
         const hash = hashForAction(id);
         if (hash !== null) {
           goHash(hash);
           return true;
         }
+        copyForAction(id, doc, entry.note);
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
         if (started) entry.plugin.pressed = formatRoute(route);
-        else flush(entry.plugin);
-        return started;
+        const holds = !started && pick && entry.plugin.last?.kind === "drawn";
+        if (holds) holdPick(entry.plugin, id, inputs);
+        else if (!started) flush(entry.plugin);
+        return started || holds;
       },
     });
     parent.append(wrap);
@@ -331,8 +365,8 @@ export function createFrame(env) {
     invariant(region.childNodes.length === indexes.length, "a region holds exactly its placed pages");
   }
 
-  /** Marks the sidebar control that leads to the open project, whichever tab is shown, and
-   * unmarks the others. Input: the element to look under. */
+  /** Marks the sidebar control that leads to the open project, whichever tab is open, and
+   * gives each project row its name as hover text. Input: the node to walk. */
   function markOpen(node) {
     const id = node.getAttribute?.("data-go") ?? null;
     if (id !== null) {
@@ -340,6 +374,8 @@ export function createFrame(env) {
       const open = hash !== null && route.name === "project" && parseRoute(hash).id === route.id;
       if (open) node.setAttribute("aria-current", "true");
       else node.removeAttribute("aria-current");
+      const name = [...node.childNodes].find((kid) => typeof kid.className === "string" && kid.className.startsWith("ui-text"));
+      if (name !== undefined) node.setAttribute("title", name.textContent);
     }
     for (const kid of node.childNodes) markOpen(kid);
   }
@@ -530,6 +566,7 @@ export function createFrame(env) {
     const watches = [...watched].map(([plugin, kinds]) => ({ plugin, kinds: [...kinds] }));
     try {
       const pulled = await env.session.pull(watches);
+      sections.link(pulled.link.state);
       freeze(pulled.refused);
       feed(pulled.kinds);
       if (pulled.link.state === "connected") catchUp();

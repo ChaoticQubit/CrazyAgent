@@ -42,6 +42,10 @@ const HEADLESS_CLAUDE: [(&str, bool); 5] = [
     ("--no-session-persistence", false),
 ];
 
+/// The words by which each harness continues the last conversation of the folder it runs in.
+const CLAUDE_RESUME: &str = "--continue";
+const CODEX_RESUME: [&str; 2] = ["resume", "--last"];
+
 /// The words that end a headless Codex launch.
 const HEADLESS_CODEX: [&str; 3] = ["app-server", "--listen", "stdio://"];
 
@@ -60,8 +64,13 @@ pub(crate) enum Action {
         rows: u16,
         cols: u16,
     },
-    /// Shows the terminal of an agent that already runs on one.
-    Attach { id: String, rows: u16, cols: u16 },
+    /// Shows the terminal of an agent of the named project that already runs on one.
+    Attach {
+        id: String,
+        project: String,
+        rows: u16,
+        cols: u16,
+    },
     /// Starts a new agent of a harness in a project as an interactive session.
     Session {
         project: String,
@@ -123,14 +132,18 @@ const SKIP_CONSENT: &str = "skipDangerousModePermissionPrompt";
 const NO_UPDATE_CHECK: &str = "check_for_update_on_startup=false";
 
 /// The argument words of an interactive launch, from those of the headless one, so both
-/// carry the same settings and limits. Inputs: whether the harness is Codex and the words.
-pub(super) fn interactive(codex: bool, words: &[String]) -> Vec<String> {
+/// carry the same settings and limits. Inputs: whether the harness is Codex, the words, and
+/// whether the harness continues the last conversation in its home.
+pub(super) fn interactive(codex: bool, words: &[String], resume: bool) -> Vec<String> {
     if codex {
         let kept = words
             .strip_suffix(&HEADLESS_CODEX.map(str::to_owned))
             .expect("a headless Codex launch ends with its app server words");
         let mut kept = kept.to_vec();
         kept.extend(["-c".to_owned(), NO_UPDATE_CHECK.to_owned()]);
+        if resume {
+            kept.extend(CODEX_RESUME.map(str::to_owned));
+        }
         return kept;
     }
     let mut kept = Vec::with_capacity(words.len());
@@ -148,6 +161,9 @@ pub(super) fn interactive(codex: bool, words: &[String]) -> Vec<String> {
             }
             None => kept.push(word.clone()),
         }
+    }
+    if resume {
+        kept.push(CLAUDE_RESUME.to_owned());
     }
     kept
 }
@@ -325,7 +341,12 @@ impl AgentCaps {
             } => self
                 .project_session(project, harness, size(rows, cols))
                 .inspect_err(|refusal| start_refused("project_session", refusal)),
-            Action::Attach { id, rows, cols } => self.attach(id, size(rows, cols)),
+            Action::Attach {
+                id,
+                project,
+                rows,
+                cols,
+            } => self.attach(id, &project, size(rows, cols)),
             Action::Session {
                 project,
                 harness,
@@ -423,6 +444,9 @@ impl AgentCaps {
         }
         if record.state == State::Running {
             return Err(rejected("agents_already_running"));
+        }
+        if !super::session::has_folder(&record) {
+            return Err(rejected("agents_copy_missing"));
         }
         self.reopen(&mut held, &id, size)?;
         Ok(Answer::Opened(id))

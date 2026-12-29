@@ -480,6 +480,7 @@ function encodeModelUsage(value            )       {
     input_tokens: encodeU64(value.input_tokens),
     output_tokens: encodeU64(value.output_tokens),
     cents: encodeU64(value.cents),
+    unpriced_tokens: encodeU64(value.unpriced_tokens),
   };
 }
 
@@ -494,6 +495,7 @@ function decodeModelUsage(value      )             {
     input_tokens: decodeU64(record.input_tokens),
     output_tokens: decodeU64(record.output_tokens),
     cents: decodeU64(record.cents),
+    unpriced_tokens: decodeU64(record.unpriced_tokens),
   };
 }
 
@@ -1219,13 +1221,13 @@ return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, e
 
 const __m4 = (() => {
 const { list } = __m3;
-const { actionable, button, clean, el, row, text } = __m0;
+const { actionable, clean, el, text } = __m0;
 const PAGE = 32;
 const PAGES = 2;
 const LISTED_MAX = 63;
 const EVERY = ":all";
 
-let picked = EVERY;
+let picked                = null;
 
 function pickProject(id        )       {
   picked = id;
@@ -1246,16 +1248,23 @@ async function projects(host      )                                             
   return { items: found.slice(0, LISTED_MAX), more: more || found.length > LISTED_MAX };
 }
 
-async function projectFilter(host      )                                                                      {
-  const listed = await projects(host);
-  if (listed === null) return { project: null, tree: [] };
-  const at = listed.items.findIndex((item) => item.id === picked);
-  const choices = [{ value: EVERY, label: "All projects" }, ...listed.items.map((item) => ({ value: item.id, label: clean(item.name) }))];
+async function projectFilter(host      , kept        )
+
+   {
+  const found = await projects(host);
+  if (found === null) return { project: null, listed: [], cut: false, tree: [] };
+  const wanted = picked ?? kept;
+  const at = found.items.findIndex((item) => item.id === wanted);
+  const project = at < 0 ? null : wanted;
+  const choices = [{ value: EVERY, label: "All projects" }, ...found.items.map((item) => ({ value: item.id, label: clean(item.name) }))];
   return {
-    project: at < 0 ? null : picked,
+    project,
+    listed: found.items,
+    cut: found.more,
+    keep: project ?? "",
     tree: [
-      row(el({ kind: "select", id: "project", label: "Project", choices, selected: at + 1 }), button("Show", "project:show", ["project"])),
-      ...(listed.more ? [text(`Only the first ${LISTED_MAX} projects are listed.`, "muted")] : []),
+      el({ kind: "select", id: "project", label: "Project", choices, selected: at + 1, change: { id: "project:pick", inputs: ["project"] } }),
+      ...(found.more ? [text(`Only the first ${LISTED_MAX} projects are listed.`, "muted")] : []),
     ],
   };
 }
@@ -1433,6 +1442,10 @@ function rangeStart(now        )         {
 const dollars = (cents        )         => `$${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
 const tokens = (count        )         => COMPACT.format(count);
 const desc = (a        , b        )         => (a > b ? -1 : a < b ? 1 : 0);
+const sum = (rows                       , of                             )         => rows.reduce((total, row) => total + of(row), 0n);
+const counted = (row            )         => row.input_tokens + row.output_tokens;
+const less = (a        , b        )         => (a > b ? a - b : 0n);
+const costText = (cents        , unpriced        )         => (cents === 0n && unpriced > 0n ? "no price" : dollars(cents));
 
 async function allAccounts(host      )                                     {
   const found            = [];
@@ -1462,7 +1475,7 @@ function chart(rows                       , all                    , inDollars  
     bars: top.map((row) => ({
       label: clean(`${named(all, row.account)}, ${row.model || "unnamed model"}`),
       values: inDollars ? [scaled(row.cents)] : [scaled(row.input_tokens), scaled(row.output_tokens)],
-      texts: inDollars ? [dollars(row.cents)] : [tokens(row.input_tokens), tokens(row.output_tokens)],
+      texts: inDollars ? [costText(row.cents, row.unpriced_tokens)] : [tokens(row.input_tokens), tokens(row.output_tokens)],
     })),
   });
 }
@@ -1475,33 +1488,63 @@ function table(usage            , all                    , priced         )     
     rows: usage.rows.slice(0, ROWS_MAX).map((row) => ({
       cells: [
         named(all, row.account), clean(row.model || "unnamed model"),
-        tokens(row.input_tokens), tokens(row.output_tokens), ...(priced ? [dollars(row.cents)] : []),
+        tokens(row.input_tokens), tokens(row.output_tokens), ...(priced ? [costText(row.cents, row.unpriced_tokens)] : []),
       ],
     })),
   });
 }
 
-function usageSection(usage            , all                    , priced         , inDollars         )         {
+function usageSection(usage            , all                    , priced         , dollarsAsked         )         {
   if (usage.rows.length === 0) {
     return [
       el({ kind: "empty", text: "No usage in this range" }),
       text("Runs show up here a few seconds after an agent works.", "muted"),
     ];
   }
-  const cents = usage.rows.reduce((sum, row) => sum + row.cents, 0n);
-  const all_tokens = usage.rows.reduce((sum, row) => sum + row.input_tokens + row.output_tokens, 0n);
+  const all_tokens = sum(usage.rows, counted);
+  const unpriced = priced ? sum(usage.rows, (row) => row.unpriced_tokens) : 0n;
+  const inDollars = dollarsAsked && (unpriced === 0n || unpriced < all_tokens);
   const cut = usage.more || usage.rows.length > ROWS_MAX;
   return [
-    heading(inDollars ? dollars(cents) : `${tokens(all_tokens)} tokens`),
+    heading(inDollars ? dollars(sum(usage.rows, (row) => row.cents)) : `${tokens(all_tokens)} tokens`),
+    ...(unpriced > 0n ? [text(`${tokens(unpriced)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
     chart(usage.rows, all, inDollars),
     table(usage, all, priced),
     ...(cut ? [text("There are more rows than this page shows, so the total is partial.", "muted")] : []),
   ];
 }
 
-async function metricsPage(host      )                {
+async function byProject(host      , since        , total            , listed                        , cut         , priced         )                  {
+  if (total.rows.length === 0) return [];
+  const reads = await Promise.all(listed.map(async (project) => ({ project, read: await projectUsage(host, project.id, since) })));
+  const held               = [];
+  const lines                                                                    = [];
+  let partial = total.more;
+  for (const { project, read } of reads) {
+    if (!read.ok) return [el({ kind: "load_error", text: "Couldn't load usage by project." })];
+    partial ||= read.value.more;
+    held.push(...read.value.rows);
+    if (read.value.rows.length > 0) lines.push({ name: clean(project.name), rows: read.value.rows });
+  }
+  lines.sort((a, b) => desc(sum(a.rows, counted), sum(b.rows, counted)));
+  const cells = (name        , count        , cents        , unpriced        )                      =>
+    ({ cells: [name, tokens(count), ...(priced ? [costText(cents, unpriced)] : [])] });
+  const rows = lines.map((line) => cells(line.name, sum(line.rows, counted), sum(line.rows, (row) => row.cents), sum(line.rows, (row) => row.unpriced_tokens)));
+  const rest = (of                             )         => less(sum(total.rows, of), sum(held, of));
+  if (!partial && rest(counted) > 0n) {
+    rows.push(cells(cut ? "Other and removed projects" : "Removed projects", rest(counted), rest((row) => row.cents), rest((row) => row.unpriced_tokens)));
+  }
+  const columns = ["Project", "Tokens", ...(priced ? ["Cost"] : [])];
+  return [
+    el({ kind: "table", columns: columns.map((label) => ({ label })), rows }),
+    ...(partial ? [text("There are more rows than this page reads, so the split by project is partial.", "muted")] : []),
+  ];
+}
+
+async function metricsPage(host      , kept        )                                                           {
   const settings = await stored(host);
-  const { project, tree: filter } = await projectFilter(host);
+  const { project, listed, cut, tree: filter, keep } = await projectFilter(host, kept);
+  const asked = keep === undefined ? {} : { keep };
   const since = rangeStart(Date.now());
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
@@ -1510,12 +1553,13 @@ async function metricsPage(host      )                {
     : button(label, `range:${value}`));
   const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), row(...picks), ...filter];
   if (settings === null || !usage.ok || all === null) {
-    return stack(...head, el({ kind: "load_error", text: "Couldn't load usage." }), button("Try again", "retry"));
+    return { ...asked, tree: stack(...head, el({ kind: "load_error", text: "Couldn't load usage." }), button("Try again", "retry")) };
   }
   const priced = settings.prices !== "off";
   const inDollars = priced && settings.main_number === "dollars";
   const accountWide = project === null || settings.project_limits === "shown";
-  return stack(
+  const split = project === null ? await byProject(host, since, usage.value, listed, cut, priced) : [];
+  return { ...asked, tree: stack(
     ...head,
     ...(priced ? [choice("main_number", "Main number", MAIN, settings.main_number)] : []),
     choice("prices", "Prices", PRICES, settings.prices),
@@ -1523,8 +1567,9 @@ async function metricsPage(host      )                {
     ...saveNotice(),
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
+    ...split,
     ...(accountWide ? limitsSection(all, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
-  );
+  ) };
 }
 
 async function metricsAct(host      , id        , inputs                                   )                {
@@ -1591,7 +1636,9 @@ const { spendPage } = __m8;
 const KINDS = ["model.ModelChanged"];
 
 async function render(host      , input             )                       {
-  return reply(input.page === "spend" ? await spendPage(host) : await metricsPage(host), KINDS);
+  if (input.page === "spend") return reply(await spendPage(host), KINDS);
+  const { tree, keep } = await metricsPage(host, input.keep ?? "");
+  return reply(tree, KINDS, keep === undefined ? {} : { keep });
 }
 
 async function act(host      , action                                                                             )                {

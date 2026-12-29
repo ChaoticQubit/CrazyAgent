@@ -949,7 +949,11 @@ fn github_grants() -> &'static Grants {
                         "storage.write",
                     ],
                 ),
-                ("screen", Tier::T3, &["github.read", "github.write"]),
+                (
+                    "screen",
+                    Tier::T3,
+                    &["github.account", "github.read", "github.write"],
+                ),
             ],
             &[("github", "github")],
             &PERMISSIONS,

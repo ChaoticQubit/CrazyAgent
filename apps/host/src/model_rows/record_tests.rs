@@ -1,4 +1,4 @@
-use super::record::{RunSource, record_output};
+use super::record::{RunSource, record_output, record_transcript};
 use super::{ModelRows, PLUGIN, initialize};
 use rusqlite::Connection;
 use sdk::generated::model_rows::{Limits, Provide, UsageSums, Window};
@@ -273,4 +273,117 @@ fn a_codex_usage_record_replaces_the_token_counts_after_it() {
         ],
     );
     assert_eq!(table(&db, 0), [("gpt-5".to_owned(), 10, 2, 0, 0, 32_500)]);
+}
+
+fn said(id: Value, model: Value, usage: Value) -> Value {
+    json!({"type": "assistant", "sessionId": "s1",
+           "message": {"id": id, "role": "assistant", "model": model, "usage": usage}})
+}
+
+fn transcribed(db: &Connection, values: &[Value]) {
+    record_transcript(db, NOW, &SOURCE, &lines(values)).expect("recorded");
+}
+
+fn used(input: u64, output: u64) -> Value {
+    json!({"input_tokens": input, "output_tokens": output,
+           "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4})
+}
+
+const OPUS: &str = "claude-opus-5";
+
+#[test]
+fn a_transcript_message_counts_once_at_its_largest_usage() {
+    let db = db();
+    let first = said(json!("m1"), json!(OPUS), used(10, 1));
+    let last = said(json!("m1"), json!(OPUS), used(10, 20));
+    transcribed(&db, &[first.clone(), last.clone(), first]);
+    let mut moved = last;
+    moved["sessionId"] = json!("s2");
+    transcribed(&db, &[moved]);
+    let counted = table(&db, 0);
+    assert_eq!(counted.len(), 1);
+    let (model, input, output, read, write, cost) = counted[0].clone();
+    assert_eq!(
+        (model.as_str(), input, output, read, write),
+        (OPUS, 10, 20, 3, 4)
+    );
+    assert!(cost > 0);
+}
+
+#[test]
+fn one_hour_cache_writes_cost_twice_the_input_rate() {
+    let db = db();
+    let usage = json!({"cache_creation_input_tokens": 1000,
+        "cache_creation": {"ephemeral_1h_input_tokens": 1000}});
+    transcribed(&db, &[said(json!("m1"), json!(OPUS), usage)]);
+    assert_eq!(table(&db, 0)[0].5, 1000 * 10_000);
+}
+
+#[test]
+fn advisor_calls_count_under_their_own_model() {
+    let db = db();
+    let mut usage = used(1, 2);
+    usage["iterations"] = json!([
+        {"type": "message", "input_tokens": 50},
+        {"type": "advisor_message", "model": "claude-sonnet-4-5", "input_tokens": 7, "output_tokens": 8},
+    ]);
+    transcribed(&db, &[said(json!("m1"), json!(OPUS), usage)]);
+    let mut counted: Vec<_> = table(&db, 0)
+        .into_iter()
+        .map(|row| (row.0, row.1, row.2))
+        .collect();
+    counted.sort();
+    assert_eq!(
+        counted,
+        [
+            (OPUS.to_owned(), 1, 2),
+            ("claude-sonnet-4-5".to_owned(), 7, 8)
+        ]
+    );
+}
+
+#[test]
+fn what_a_transcript_should_not_hold_counts_nothing() {
+    let db = db();
+    let totals = result(json!({"claude-opus": opus(1, 1, 0.1)}));
+    let codex = json!({"type": "token_usage_record",
+        "payload": {"response_id": "r", "usage": {"input_tokens": 5}}});
+    let odd = [
+        totals,
+        codex,
+        json!({"type": "user", "message": {"id": "u", "model": OPUS, "usage": used(5, 5)}}),
+        said(json!(""), json!(OPUS), used(5, 5)),
+        said(json!("x".repeat(200)), json!(OPUS), used(5, 5)),
+        said(json!("m1"), json!("made up\u{7}"), used(5, 5)),
+        said(json!("m2"), json!(7), used(5, 5)),
+        said(
+            json!("m3"),
+            json!(OPUS),
+            json!({"input_tokens": -4, "output_tokens": 1e30,
+            "cache_read_input_tokens": "9", "cache_creation_input_tokens": 2.5}),
+        ),
+    ];
+    let mut bytes = lines(&odd);
+    bytes.extend_from_slice(b"\xff\xfe not json\n{\"type\":\"assistant\"");
+    record_transcript(&db, NOW, &SOURCE, &bytes).expect("recorded");
+    assert_eq!(table(&db, 0), []);
+}
+
+#[test]
+fn an_enormous_count_is_bounded() {
+    let db = db();
+    let usage = json!({"input_tokens": u64::MAX, "cache_creation":
+        {"ephemeral_1h_input_tokens": u64::MAX, "ephemeral_5m_input_tokens": u64::MAX}});
+    transcribed(&db, &[said(json!("m1"), json!(OPUS), usage)]);
+    let row = table(&db, 0)[0].clone();
+    assert_eq!((row.1, row.4), (1_000_000_000, 1_000_000_000));
+}
+
+#[test]
+fn an_assistant_line_on_the_output_is_not_counted_beside_the_result() {
+    let db = db();
+    let mut streamed = said(json!("m1"), json!(OPUS), used(10, 1));
+    streamed["session_id"] = json!("s1");
+    feed(&db, NOW, &[streamed]);
+    assert_eq!(table(&db, 0), []);
 }

@@ -97,6 +97,7 @@ test("buttons weigh as in 2.4.4, and menus, segmented choices and filled splits 
   assert.match(css, /\.btn\.icon-only \{[^}]*width: 28px; height: 28px;/u);
   assert.match(css, /\.menu-list \{[^}]*position: absolute;[^}]*z-index: var\(--z-menu\);/u);
   assert.match(css, /\.segmented button\[aria-checked="true"\] \{ background: var\(--accent-soft\); color: var\(--accent-text\);/u);
+  assert.match(rule(".segmented-field"), /display: grid;[^}]*justify-items: start; min-width: 0;/u);
   assert.match(css, /@media \(max-width: 1100px\) \{[^@]*\.ui-split\.ui-fill[^@]*flex-basis: auto !important;/u);
 });
 

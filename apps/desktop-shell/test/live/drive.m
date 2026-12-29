@@ -126,30 +126,24 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
     }
 }
 
-static NSString *const AWAKE = @"window.requestAnimationFrame = (run) => setTimeout(() => run(performance.now()), 16);"
-    "Object.defineProperty(document, 'hidden', { get: () => false });"
-    "Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });";
-
-/** A window that is never shown reports itself hidden and gets no animation frame, so the page
- * is loaded once more with both answered as they are for a window the owner sees. */
-static BOOL woke(WKWebView *web) {
+/** WebKit counts a window that is never shown as hidden, slows its page's timers and then stops
+ * them, unlike those of a window the owner sees. This turns that check off and has WebKit look
+ * again, which it does only when told of a change. */
+static void see(WKWebView *web) {
     static BOOL done = NO;
-    if (done) return !web.loading;
-    if (web.loading || !web.URL) return NO;
+    if (done) return;
     done = YES;
-    [web.configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:AWAKE
-        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-    [web reload];
-    return NO;
+    SEL occlusion = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
+    NSCAssert([web respondsToSelector:occlusion], @"WebKit can count a covered window as seen");
+    ((void (*)(id, SEL, BOOL))[web methodForSelector:occlusion])(web, occlusion, NO);
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:web.window];
 }
 
 static void poll(NSString *folder) {
     WKWebView *web = nil;
     for (NSWindow *window in NSApp.windows) web = web ?: webviewIn(window.contentView);
-    if (web && woke(web)) {
-        SEL occlusion = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
-        if ([web respondsToSelector:occlusion])
-            ((void (*)(id, SEL, BOOL))[web methodForSelector:occlusion])(web, occlusion, NO);
+    if (web.window && !web.loading && web.URL) {
+        see(web);
         NSString *ready = [folder stringByAppendingPathComponent:@"ready"];
         NSNumber *content = [web valueForKey:@"_webProcessIdentifier"];
         NSNumber *network = [web.configuration.websiteDataStore valueForKey:@"_networkProcessIdentifier"];
