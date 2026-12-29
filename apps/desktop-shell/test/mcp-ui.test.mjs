@@ -170,3 +170,12 @@ test("a project's own server that is off keeps its switch on that project's page
   await plugin.act("toggle:docs", { "on.docs": "true" });
   assert.deepEqual(writes(plugin), [["mcp.set_on", { id: "docs", project: "p1", on: true }]]);
 });
+
+test("a server on this computer says which projects reach it", async () => {
+  const said = async (url) => {
+    const plugin = await served([command({ runs: null, url })]);
+    return texts((await plugin.render(settings)).page).some((line) => line.startsWith("On this computer:"));
+  };
+  for (const url of ["http://127.0.0.1:8931/mcp", "http://localhost/mcp", "https://[::1]:9/mcp"]) assert.equal(await said(url), true, url);
+  for (const url of ["https://docs.example/mcp", "https://127.0.0.1.example.com/mcp"]) assert.equal(await said(url), false, url);
+});

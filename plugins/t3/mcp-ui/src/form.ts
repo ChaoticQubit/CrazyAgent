@@ -26,7 +26,7 @@ export function formTree({ server, kind }: Form, said: readonly Tree[]): Tree {
   const runs = server?.runs ?? [];
   const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args"])];
   const typed = kind === "url"
-    ? [field("url", "URL", server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer.", "muted")]
+    ? [field("url", "URL", server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")]
     : [
       field("command", "Command", runs[0] ?? ""),
       text("The full path, such as /opt/homebrew/bin/npx. A program in your home folder starts only where the project lets agents read that folder.", "muted"),

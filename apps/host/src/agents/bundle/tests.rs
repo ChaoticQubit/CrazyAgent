@@ -263,7 +263,7 @@ mod launched {
             "\"${CLAUDE_PLUGIN_ROOT}/run.sh\"".clone_into(&mut started.command);
             started.folder = FolderId(self.hook.clone());
             let local = Server {
-                runs: Runs::Url("http://127.0.0.1:9/mcp".to_owned()),
+                runs: Runs::Url("http://docs.example:9/mcp".to_owned()),
                 ..command("local")
             };
             joined([Bundle {
@@ -962,20 +962,34 @@ fn a_server_by_url_is_given_only_where_the_network_choice_reaches_it() {
         at("web", "https://docs.example/mcp"),
         at("port", "https://docs.example:8443/mcp"),
         at("local", "http://127.0.0.1:3000/mcp"),
+        at("name", "http://localhost:443/mcp"),
         command("notes"),
     ];
     let named = |choice| {
         let listed = Servers::of(None, &all)
             .reached(choice)
             .listed(&Packs::default());
-        ["web", "port", "local", "notes"]
+        ["web", "port", "local", "name", "notes"]
             .into_iter()
             .filter(|name| listed.contains(&format!("- {name}\n")))
             .collect::<Vec<_>>()
     };
-    assert_eq!(named(None), ["web", "port", "local", "notes"]);
-    assert_eq!(named(Some(AgentNetwork::Open)), ["web", "port", "notes"]);
-    assert_eq!(named(Some(AgentNetwork::Https)), ["web", "notes"]);
+    let here = match cfg!(windows) {
+        true => vec![],
+        false => vec!["local", "name"],
+    };
+    let with = |first: &[&'static str], here: &[&'static str]| {
+        [first, here, &["notes"]].concat()
+    };
+    assert_eq!(named(None), ["web", "port", "local", "name", "notes"]);
+    assert_eq!(
+        named(Some(AgentNetwork::Open)),
+        with(&["web", "port"], &here)
+    );
+    assert_eq!(
+        named(Some(AgentNetwork::Https)),
+        with(&["web"], &here[here.len().min(1)..])
+    );
     assert_eq!(named(Some(AgentNetwork::None)), ["notes"]);
 }
 

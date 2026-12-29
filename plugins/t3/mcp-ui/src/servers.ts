@@ -13,6 +13,8 @@ function facts(server: Server, here: string | null): Tree {
   });
 }
 
+const LOOPBACK = /^https?:\/\/(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$)/iu;
+
 function status(server: Server, here: string | null): Tree {
   const off = !server.on || (here !== null && !server.on_here);
   const [word, tone] = server.state === "needs_approval" ? ["Needs approval", "warning"] as const
@@ -49,6 +51,8 @@ export function card(server: Server, here: string | null): Tree {
     stack(
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
       facts(server, here),
+      ...(LOOPBACK.test(server.url ?? "")
+        ? [text("On this computer: agents reach it when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
       row(...approve, ...toggle(server, here), ...manage),
     ),

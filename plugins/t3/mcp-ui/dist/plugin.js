@@ -336,7 +336,7 @@ function formTree({ server, kind }      , said                 )       {
   const runs = server?.runs ?? [];
   const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args"])];
   const typed = kind === "url"
-    ? [field("url", "URL", server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer.", "muted")]
+    ? [field("url", "URL", server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")]
     : [
       field("command", "Command", runs[0] ?? ""),
       text("The full path, such as /opt/homebrew/bin/npx. A program in your home folder starts only where the project lets agents read that folder.", "muted"),
@@ -377,6 +377,8 @@ function facts(server        , here               )       {
   });
 }
 
+const LOOPBACK = /^https?:\/\/(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$)/iu;
+
 function status(server        , here               )       {
   const off = !server.on || (here !== null && !server.on_here);
   const [word, tone] = server.state === "needs_approval" ? ["Needs approval", "warning"]
@@ -410,6 +412,8 @@ function card(server        , here               )       {
     stack(
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
       facts(server, here),
+      ...(LOOPBACK.test(server.url ?? "")
+        ? [text("On this computer: agents reach it when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
       row(...approve, ...toggle(server, here), ...manage),
     ),

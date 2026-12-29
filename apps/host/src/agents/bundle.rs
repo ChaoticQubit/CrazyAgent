@@ -275,9 +275,10 @@ impl Servers {
     }
 
     /// Leaves out each server by URL the run's network does not reach, so approving one
-    /// opens nothing the project closed: none under None, and else only https on another
-    /// computer, at port 443 unless the choice is Open. Input: the project's choice, none
-    /// for Full access, which bounds no network. Output: the servers left.
+    /// opens nothing the project closed: none under None, and else https, or any address of
+    /// this computer outside Windows, at port 443 unless the choice is Open. Input: the
+    /// project's choice, none for Full access, which bounds no network. Output: the servers
+    /// left.
     pub(super) fn reached(mut self, choice: Option<AgentNetwork>) -> Self {
         let Some(choice) = choice else {
             return self;
@@ -438,7 +439,8 @@ fn carries(url: &str, choice: AgentNetwork) -> bool {
         AgentNetwork::Https => url.port_or_known_default() == Some(443),
         AgentNetwork::Open => true,
     };
-    port && !this_computer && url.scheme() == "https"
+    let shaped = this_computer || url.scheme() == "https";
+    port && shaped && !(this_computer && cfg!(windows))
 }
 
 /// A tool's name as Claude Code writes it in a rule: one `_` for each UTF-16 unit of any
