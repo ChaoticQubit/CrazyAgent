@@ -2,5 +2,12 @@ plugin = "github"
 tier = "t2"
 kind = "connector"
 version = 1
-permissions = []
+permissions = ["net.request", "secrets.find", "secrets.forget", "storage.read", "storage.write"]
 capabilities = ["github"]
+[net]
+hosts = ["api.github.com", "github.com"]
+[net.capture]
+"github.com" = ["access_token", "device_code"]
+[net.send]
+access_token = { hosts = ["api.github.com", "github.com"], keep_as = "token" }
+device_code = { hosts = ["github.com"], keep_as = "device" }

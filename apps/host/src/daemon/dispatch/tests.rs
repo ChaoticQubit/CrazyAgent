@@ -939,7 +939,17 @@ fn github_grants() -> &'static Grants {
     Box::leak(Box::new(
         Grants::new_serving(
             &[
-                ("github", Tier::T2, &[]),
+                (
+                    "github",
+                    Tier::T2,
+                    &[
+                        "net.request",
+                        "secrets.find",
+                        "secrets.forget",
+                        "storage.read",
+                        "storage.write",
+                    ],
+                ),
                 ("screen", Tier::T3, &["github.read", "github.write"]),
             ],
             &[("github", "github")],
@@ -950,11 +960,29 @@ fn github_grants() -> &'static Grants {
 }
 
 #[test]
-fn a_served_github_verb_is_not_ready_and_refuses_an_oversized_input() {
+fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
     let root = tempfile::tempdir().unwrap();
     let dispatch = over(root.path(), github_grants(), &Arc::new(Serving::new()));
+    dispatch
+        .security
+        .use_store(Arc::new(MemoryStore::default()));
+    let queued = call(&dispatch, "screen", Phase::Act, "github.sign_in", "{}");
+    let refused = cfg!(target_os = "linux").then_some("github_sign_in_unavailable");
+    assert_eq!(queued["refusal"]["code"].as_str(), refused, "{queued}");
     let status = call(&dispatch, "screen", Phase::Render, "github.status", "{}");
-    assert_eq!(status["refusal"]["code"], "github_not_ready", "{status}");
+    let state = match refused {
+        None => "starting",
+        Some(_) => "signed_out",
+    };
+    assert_eq!(status["output"]["state"], state, "{status}");
+    let unready = call(
+        &dispatch,
+        "screen",
+        Phase::Render,
+        "github.clone_status",
+        "{}",
+    );
+    assert_eq!(unready["refusal"]["code"], "github_not_ready", "{unready}");
     let long = format!(r#"{{"full_name":"{}"}}"#, "a".repeat(141));
     let clone = call(&dispatch, "screen", Phase::Act, "github.clone", &long);
     assert_eq!(

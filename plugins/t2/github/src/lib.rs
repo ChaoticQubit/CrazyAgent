@@ -3,9 +3,12 @@
 
 extern crate alloc;
 
+mod account;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::account::Live;
 use sdk::Refusal;
 use sdk::generated::github::{
     CloneStatus, Ended, OwnerList, Plan, PromptAnswer, Publish, RepoPage, RuleChoice, RuleReport,
@@ -74,37 +77,56 @@ impl Input<'_> {
 /// given. Output: never a value; `github_input_too_large` when one is over its limit,
 /// else `github_not_ready`.
 pub fn answer<T>(inputs: &[Input<'_>]) -> Result<T, Refusal> {
-    Err(match inputs.iter().all(|input| input.fits()) {
-        true => Refusal::Failed {
-            code: "github_not_ready".into(),
-        },
-        false => Refusal::Rejected {
-            code: "github_input_too_large".into(),
-        },
+    measured(inputs)?;
+    Err(Refusal::Failed {
+        code: "github_not_ready".into(),
     })
 }
 
-/// The GitHub plugin's server for the `github` stem. It has no code yet: every verb
-/// measures its inputs and refuses.
-pub struct Github;
+/// Holds every input to its limit. Input: the texts and lists. Output: nothing, or
+/// `github_input_too_large`.
+fn measured(inputs: &[Input<'_>]) -> Result<(), Refusal> {
+    match inputs.iter().all(|input| input.fits()) {
+        true => Ok(()),
+        false => Err(Refusal::Rejected {
+            code: "github_input_too_large".into(),
+        }),
+    }
+}
 
-/// The served provider the host's generated `served()` names for the `github` stem.
-pub static GITHUB: Github = Github;
+/// The GitHub plugin's server for the `github` stem. The sign-in by device code, the
+/// account and signing out work; every other verb measures its inputs and refuses.
+pub struct Github {
+    sign_in: bool,
+}
+
+impl Github {
+    /// The server. Input: whether this system may sign in. Output: the server.
+    pub const fn new(sign_in: bool) -> Github {
+        Github { sign_in }
+    }
+}
+
+/// The served provider the host's generated `served()` names for the `github` stem. Sign-in
+/// is off on Linux, where a sandboxed agent is not yet shown to be unable to reach the
+/// desktop's secret store.
+pub static GITHUB: Github = Github::new(!cfg!(target_os = "linux"));
 
 impl Serve for Github {
-    /// Serves github.status. Output: the refusal of [`answer`].
-    fn status(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<Status, Refusal> {
-        answer(&[])
+    /// Serves github.status. Output: the sign-in's state.
+    fn status(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<Status, Refusal> {
+        account::status(&Live(host), self.sign_in)
     }
 
-    /// Serves github.sign_in. Output: the refusal of [`answer`].
-    fn sign_in(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
-        answer(&[])
+    /// Serves github.sign_in. Output: the refusal of a sign-in
+    /// that may not start.
+    fn sign_in(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        account::sign_in(&mut Live(host), self.sign_in)
     }
 
-    /// Serves github.cancel_sign_in. Output: the refusal of [`answer`].
-    fn cancel_sign_in(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
-        answer(&[])
+    /// Serves github.cancel_sign_in. Output: nothing, or the kernel's refusal.
+    fn cancel_sign_in(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        account::cancel(&mut Live(host))
     }
 
     /// Serves github.use_cli. Output: the refusal of [`answer`].
@@ -117,9 +139,9 @@ impl Serve for Github {
         answer(&[])
     }
 
-    /// Serves github.sign_out. Output: the refusal of [`answer`].
-    fn sign_out(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
-        answer(&[])
+    /// Serves github.sign_out. Output: nothing, or the kernel's refusal.
+    fn sign_out(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        account::sign_out(&mut Live(host))
     }
 
     /// Serves github.repos. Output: the refusal of [`answer`].
@@ -309,47 +331,49 @@ impl Serve for Github {
         ])
     }
 
-    /// Serves github.take. Output: the refusal of [`answer`].
+    /// Serves github.take. Input: the clock. Output: the job that is due.
     fn take(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
-        _now_ms: u64,
+        now_ms: u64,
     ) -> Result<Option<Work>, Refusal> {
-        answer(&[])
+        account::take(&mut Live(host), self.sign_in, now_ms)
     }
 
-    /// Serves github.run. Output: the refusal of [`answer`].
+    /// Serves github.run. Input: the job. Output: what it learned.
     fn run(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         work: Work,
     ) -> Result<Ended, Refusal> {
-        answer(&[
+        measured(&[
             Input::Text(&work.job, WORD_BYTES_MAX),
             Input::Text(
                 work.project.as_deref().unwrap_or_default(),
                 PROJECT_BYTES_MAX,
             ),
-        ])
+        ])?;
+        account::run(&mut Live(host), work)
     }
 
-    /// Serves github.finish. Output: the refusal of [`answer`].
+    /// Serves github.finish. Input: the ended job. Output: nothing, or why not.
     fn finish(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         ended: Ended,
     ) -> Result<(), Refusal> {
-        answer(&[
+        measured(&[
             Input::Text(&ended.job, WORD_BYTES_MAX),
             Input::Text(
                 ended.project.as_deref().unwrap_or_default(),
                 PROJECT_BYTES_MAX,
             ),
             Input::Text(ended.code.as_deref().unwrap_or_default(), WORD_BYTES_MAX),
-        ])
+        ])?;
+        account::finish(&mut Live(host), ended)
     }
 }
 
