@@ -448,6 +448,7 @@ fn a_key_is_handed_over_once_after_a_seen_enter_and_is_in_no_effect() {
     assert!(!app.asking());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_reviewed_folder_waits_for_a_second_yes() {
     let (mut app, page, call) = waiting();

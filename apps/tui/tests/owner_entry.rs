@@ -45,6 +45,27 @@ fn folder_page(_: &str) -> Option<&'static str> {
     )
 }
 
+const BUSY: &str = "export async function render() {\n\
+    const button = { kind: \"button\", label: \"Add\", action: { id: \"add\", inputs: [] }, key: null };\n\
+    return { page: { root: 0, nodes: [{ component: button }] }, kinds: [] };\n\
+    }\n\
+    export async function act(host) {\n\
+    for (let turn = 0; turn < 8; turn += 1) {\n\
+    await host.call(\"probe.again\", {});\n\
+    const until = Date.now() + 400;\n\
+    while (Date.now() < until) {}\n\
+    }\n\
+    await host.call(\"probe.finished\", {});\n\
+    }\n";
+
+fn busy_page(_: &str) -> Option<&'static str> {
+    Some(BUSY)
+}
+
+fn move_page(_: &str) -> Option<&'static str> {
+    Some(PAGE.replace("WANTED", "\"projects.move_home\"").leak())
+}
+
 const WANTS_KEY: &str = r#"{"refusal":{"kind":"rejected","code":"secret_owner_entry_missing"},"ask":{"plugin":"model-access","hosts":["openrouter.ai"]}}"#;
 
 /// The requests a played host was sent.
@@ -219,5 +240,42 @@ fn a_typed_folder_path_is_what_the_host_is_asked_to_take() {
         assert_eq!(picked.len(), 1, "{picked:?}");
         assert_eq!(picked[0]["picking"], "set_home");
         assert_eq!(picked[0]["value"], folder.as_str());
+    });
+}
+
+#[test]
+fn a_page_that_keeps_calling_the_host_is_still_stopped() {
+    run(async || {
+        let (_base, endpoint, seen) = host().await;
+        let mut driver = placed(endpoint, busy_page);
+        until(&mut driver, |_, shown| shown.contains("Add")).await;
+        driver.app.key(&Key::Enter, Instant::now());
+        until(&mut driver, |_, shown| shown.contains("was stopped")).await;
+        let calls = sent(&seen, "call");
+        assert!(
+            calls
+                .iter()
+                .all(|call| call["capability"] != "probe.finished")
+        );
+    });
+}
+
+#[test]
+fn moving_the_projects_folder_asks_for_the_path() {
+    run(async || {
+        let (_base, endpoint, seen) = host().await;
+        let mut driver = placed(endpoint, move_page);
+        until(&mut driver, |_, shown| shown.contains("Add")).await;
+        driver.app.key(&Key::Enter, Instant::now());
+        until(&mut driver, |_, shown| shown.contains("full path")).await;
+        driver.app.key(&Key::paste("/tmp/next".to_owned()), later());
+        driver.app.key(&Key::Enter, later());
+        let review = drawn(&mut driver);
+        assert!(review.contains("Folder: /tmp/next"), "{review}");
+        driver.app.key(&Key::Char('y'), later());
+        until(&mut driver, |_, _| !sent(&seen, "pick").is_empty()).await;
+        assert_eq!(sent(&seen, "pick")[0]["picking"], "move_home");
+        assert_eq!(sent(&seen, "pick")[0]["value"], "/tmp/next");
+        assert_eq!(sent(&seen, "confirm"), Vec::<Value>::new());
     });
 }

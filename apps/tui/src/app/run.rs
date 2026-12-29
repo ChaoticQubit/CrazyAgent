@@ -26,7 +26,17 @@ const PULL: Duration = Duration::from_millis(500);
 const EVENTS_MAX: usize = 1_024;
 
 enum Done {
-    Call { page: u64, call: u64, answer: Value },
+    Call {
+        page: u64,
+        call: u64,
+        answer: Value,
+    },
+    /// The answer to a call the owner was asked about, after however long that took.
+    Settled {
+        page: u64,
+        call: u64,
+        answer: Value,
+    },
     Pulled(Option<Value>),
 }
 
@@ -76,6 +86,10 @@ impl Driver {
                     if self.asked(page, call, &answer, now) {
                         continue;
                     }
+                    let uncertain = answer["uncertain"] == true;
+                    self.app.reply(page, call, &answer["reply"], uncertain);
+                }
+                Done::Settled { page, call, answer } => {
                     self.app.resume(page, now);
                     let uncertain = answer["uncertain"] == true;
                     self.app.reply(page, call, &answer["reply"], uncertain);
@@ -174,7 +188,7 @@ impl Driver {
                     if let Some(code) = refused {
                         answer["reply"] = json!({ "refused": { "kind": "failed", "code": code } });
                     }
-                    let _ = done.send(Done::Call { page, call, answer }).await;
+                    let _ = done.send(Done::Settled { page, call, answer }).await;
                 });
             }
             Effect::Keep(chosen) => {

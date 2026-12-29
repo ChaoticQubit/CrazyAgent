@@ -42,9 +42,13 @@ pub struct Prompt {
     pub fields: Vec<(String, String)>,
 }
 
-/// Whether the host runs a capability only with the owner's token.
+/// The one such capability whose input only the owner fills in, with a folder path, so the
+/// session holds it and asks for the path.
+const ASKS_A_FOLDER: &str = "projects.move_home";
+
+/// Whether the owner's yes or no is asked here before the call is made.
 pub fn needs_owner(capability: &str) -> bool {
-    CONFIRMED.contains(&capability)
+    CONFIRMED.contains(&capability) && capability != ASKS_A_FOLDER
 }
 
 fn shown(value: &Value) -> String {

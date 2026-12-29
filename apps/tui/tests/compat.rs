@@ -88,7 +88,7 @@ fn the_2_4_4_command_link_opens_the_terminal_client() {
     let link = installed.temp.path().join("crazyagent");
     symlink(&installed.command, &link).expect("the old link");
     let opened = installed.run(&link, &["tui"]);
-    assert_eq!(opened.stdout, b"tui tui\n");
+    assert_eq!(opened.stdout, b"tui \n");
     assert_eq!(opened.status.code(), Some(7));
     fs::remove_file(installed.command.with_file_name("crazyagent-tui")).expect("removed");
     assert_eq!(installed.run(&link, &[]).status.code(), Some(1));
@@ -126,7 +126,7 @@ fn a_word_it_does_not_know_is_a_usage_error_and_starts_nothing() {
         }
     }
     let (out, _, code) = installed.said(&["tui", "/tmp/a.sock"]);
-    assert_eq!((out.as_str(), code), ("tui tui /tmp/a.sock\n", Some(7)));
+    assert_eq!((out.as_str(), code), ("tui /tmp/a.sock\n", Some(7)));
 }
 
 #[test]
@@ -147,4 +147,18 @@ fn a_bad_update_channel_prints_the_usage_and_saves_nothing() {
     let made = installed.temp.path().join("home/Library");
     assert!(!made.exists());
     assert!(!installed.temp.path().join("home/.local").exists());
+}
+
+#[test]
+fn the_tui_word_reaches_the_real_client_with_its_own_words_only() {
+    let installed = Installed::new();
+    let client = installed.command.with_file_name("crazyagent-tui");
+    fs::copy(env!("CARGO_BIN_EXE_crazyagent-tui"), client).expect("the real client");
+    let (out, _, code) = installed.said(&["tui", "--help"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("usage: crazyagent-tui [SOCKET]"), "{out}");
+    let nowhere = installed.temp.path().join("none.sock");
+    let (_, err, code) = installed.said(&["tui", nowhere.to_str().expect("text")]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("tui_connect_failed"), "{err}");
 }

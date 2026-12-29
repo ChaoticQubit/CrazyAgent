@@ -42,7 +42,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
     let word = args.first().map(|word| word.to_str().unwrap_or_default());
     let alone = args.len() == 1;
     match word {
-        None | Some("tui") => beside(TUI, args),
+        None | Some("tui") => beside(TUI, args.get(1..).unwrap_or_default()),
         Some("service") => beside(HOST, args),
         Some("engine") => ExitCode::SUCCESS,
         Some("update") => checked(args.get(1..).unwrap_or_default()),
