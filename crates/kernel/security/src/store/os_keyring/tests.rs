@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::git_helper::GIT_HELPER_COMMAND;
 use crate::store::reference;
 
 /// An in-memory keyring-core store, so a row needs no Secret Service or Credential Manager.

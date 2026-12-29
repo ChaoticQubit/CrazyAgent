@@ -148,6 +148,11 @@ capability model.usage_table(since_ms: u64) -> UsageTable
   needs: model.read
   access: read
   words: "See how much each account and model has used"
+capability model.project_usage(project: text, since_ms: u64) -> UsageTable
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See how much one project has used"
 capability model.set_reset(account: u64, window: text, at_ms: option<u64>) -> unit
   tier: t1
   needs: model.write

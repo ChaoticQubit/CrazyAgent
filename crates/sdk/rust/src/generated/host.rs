@@ -344,6 +344,39 @@ pub trait Host {
     fn app_settings_set_channel(&self, channel: app_settings::UpdateChannel)
     -> Result<(), Refusal>;
 
+    /// Calls app_settings.save_profile (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_profile(&self, profile: app_settings::Profile) -> Result<(), Refusal>;
+
+    /// Calls app_settings.hide_guide (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_hide_guide(&self, hide: bool) -> Result<(), Refusal>;
+
+    /// Calls app_settings.switch_plugin (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_switch_plugin(
+        &self,
+        id: alloc::string::String,
+        on: bool,
+        stop_runs: bool,
+    ) -> Result<(), Refusal>;
+
+    /// Calls app_settings.save_when_off (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_when_off(&self, when_off: app_settings::TurnOff) -> Result<(), Refusal>;
+
+    /// Calls app_settings.trust_plugin (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_trust_plugin(
+        &self,
+        id: alloc::string::String,
+        sha256: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls app_settings.remove_plugin (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_remove_plugin(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls app_settings.lock_advanced (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_lock_advanced(&self) -> Result<(), Refusal>;
+
+    /// Calls app_settings.unlock_essential (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_unlock_essential(&self, on: bool) -> Result<(), Refusal>;
+
     /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(
         &self,
@@ -791,6 +824,13 @@ pub trait Host {
     /// Calls model.usage_table (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_usage_table(&self, since_ms: u64) -> Result<model::UsageTable, Refusal>;
 
+    /// Calls model.project_usage (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_project_usage(
+        &self,
+        project: alloc::string::String,
+        since_ms: u64,
+    ) -> Result<model::UsageTable, Refusal>;
+
     /// Calls model.set_reset (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_set_reset(
         &self,
@@ -873,6 +913,13 @@ pub trait Host {
     /// Calls model_store.usage_table (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_store_usage_table(&self, since_ms: u64) -> Result<model_store::ModelSumRows, Refusal>;
 
+    /// Calls model_store.project_usage (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_project_usage(
+        &self,
+        project: alloc::string::String,
+        since_ms: u64,
+    ) -> Result<model_store::ModelSumRows, Refusal>;
+
     /// Calls model_store.set_reset (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_store_set_reset(
         &self,
@@ -941,6 +988,12 @@ pub trait Host {
         project: alloc::string::String,
         name: alloc::string::String,
     ) -> Result<project_policy::InstructionFile, Refusal>;
+
+    /// Calls project_policy.readme (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_readme(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<core::option::Option<project_policy::Readme>, Refusal>;
 
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(
@@ -1038,6 +1091,18 @@ pub trait Host {
 
     /// Calls projects.roadmap_reject (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_roadmap_reject(&self, project: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls projects.roadmap_status (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_status(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::RoadmapStatus, Refusal>;
+
+    /// Calls projects.roadmap_status_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_status_refresh(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<(), Refusal>;
 
     /// Calls projects.overview_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_overview_refresh(&self, project: alloc::string::String) -> Result<(), Refusal>;
@@ -1166,6 +1231,54 @@ pub trait Host {
     /// Calls settings.quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn settings_quit(&self) -> Result<settings::QuitSettings, Refusal>;
 
+    /// Calls settings.profile (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_profile(&self) -> Result<settings::Profile, Refusal>;
+
+    /// Calls settings.save_profile (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_save_profile(&self, profile: settings::Profile) -> Result<(), Refusal>;
+
+    /// Calls settings.guide (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_guide(&self) -> Result<settings::Guide, Refusal>;
+
+    /// Calls settings.hide_guide (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_hide_guide(&self, hide: bool) -> Result<(), Refusal>;
+
+    /// Calls settings.plugins (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_plugins(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<settings::PluginPage, Refusal>;
+
+    /// Calls settings.switch_plugin (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_switch_plugin(
+        &self,
+        id: alloc::string::String,
+        on: bool,
+        stop_runs: bool,
+    ) -> Result<(), Refusal>;
+
+    /// Calls settings.save_when_off (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_save_when_off(&self, when_off: settings::TurnOff) -> Result<(), Refusal>;
+
+    /// Calls settings.plugin_review (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_plugin_review(&self) -> Result<core::option::Option<settings::Review>, Refusal>;
+
+    /// Calls settings.trust_plugin (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_trust_plugin(
+        &self,
+        id: alloc::string::String,
+        sha256: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls settings.remove_plugin (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_remove_plugin(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls settings.lock_advanced (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_lock_advanced(&self) -> Result<(), Refusal>;
+
+    /// Calls settings.unlock_essential (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_unlock_essential(&self, on: bool) -> Result<(), Refusal>;
+
     /// Calls setup.status (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn setup_status(&self) -> Result<alloc::vec::Vec<setup::Tool>, Refusal>;
 
@@ -1232,6 +1345,9 @@ pub trait Host {
 
     /// Calls update.link_cli (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn update_link_cli(&self) -> Result<alloc::string::String, Refusal>;
+
+    /// Calls update.restart_engine (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_restart_engine(&self) -> Result<(), Refusal>;
 
     /// Calls workflow.start (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn workflow_start(

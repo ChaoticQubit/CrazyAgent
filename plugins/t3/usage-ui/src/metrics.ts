@@ -1,8 +1,9 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { accounts, setReset, usageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { accounts, projectUsage, setReset, usageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account, ModelUsage, UsageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { pickProject, projectFilter } from "./filter.ts";
 import { choice, saveNotice, stored } from "./money.ts";
 import type { Option } from "./money.ts";
 
@@ -17,6 +18,8 @@ const RANGES: readonly Option[] = [["today", "Today"], ["7d", "7 days"], ["30d",
 const DAYS_BACK: Readonly<Record<string, number>> = { today: 0, "7d": 6, "30d": 29 };
 const MAIN: readonly Option[] = [["dollars", "Dollars"], ["tokens", "Tokens"]];
 const PRICES: readonly Option[] = [["bundled", "Bundled"], ["off", "Off"]];
+const LIMITS: readonly Option[] = [["hidden", "Hidden"], ["shown", "Shown"]];
+const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
 const WINDOWS: readonly (readonly [string, string])[] = [["five_hour", "5-hour"], ["weekly", "Weekly"]];
 const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
@@ -124,30 +127,43 @@ function accountCard(account: Account): Tree {
   return el({ kind: "card" }, row(heading(clean(account.label)), ...chips), ...(actionable(id) ? lines : []));
 }
 
-/** The app Metrics page: the range and money switches, what each account and model used, and
- * each account's limit state with its reset times. Input: the host. Output: the tree. */
+function limitsSection(all: readonly Account[]): Tree[] {
+  return [
+    heading("Account limits"),
+    ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
+    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map(accountCard)),
+  ];
+}
+
+/** The app Metrics page: the range, project and money switches, what each account and model
+ * used in every project or the picked one, and each account's limit state with its reset
+ * times, which a picked project hides until the owner shows them. Input: the host. Output: the
+ * tree. */
 export async function metricsPage(host: Host): Promise<Tree> {
   const settings = await stored(host);
-  const usage = await usageTable(host, rangeStart(Date.now()));
+  const { project, tree: filter } = await projectFilter(host);
+  const since = rangeStart(Date.now());
+  const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
   const picks = RANGES.map(([value, label]) => value === range
     ? el({ kind: "status_chip", text: label, tone: "accent" })
     : button(label, `range:${value}`));
-  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), row(...picks)];
+  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), row(...picks), ...filter];
   if (settings === null || !usage.ok || all === null) {
     return stack(...head, el({ kind: "load_error", text: "Couldn't load usage." }), button("Try again", "retry"));
   }
   const priced = settings.prices !== "off";
   const inDollars = priced && settings.main_number === "dollars";
+  const accountWide = project === null || settings.project_limits === "shown";
   return stack(
     ...head,
     ...(priced ? [choice("main_number", "Main number", MAIN, settings.main_number)] : []),
     choice("prices", "Prices", PRICES, settings.prices),
+    ...(project === null ? [] : [choice("project_limits", "Account limits here", LIMITS, settings.project_limits)]),
     ...saveNotice(),
+    ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
-    heading("Account limits"),
-    ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
-    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map(accountCard)),
+    ...(accountWide ? limitsSection(all) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   );
 }
 
@@ -176,7 +192,8 @@ async function store(host: Host, account: string, window: string, at: bigint | n
 export async function metricsAct(host: Host, id: string, inputs: Readonly<Record<string, unknown>>): Promise<void> {
   const [verb, first = "", window = ""] = id.split(":");
   notice = null;
-  if (verb === "range") range = first;
+  if (verb === "project") pickProject(String(inputs.project ?? ""));
+  else if (verb === "range") range = first;
   else if (verb === "edit") editing = { account: first, window };
   else if (verb === "cancel") editing = null;
   else if (verb === "clear") await store(host, first, window, null);

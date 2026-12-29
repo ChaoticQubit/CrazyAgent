@@ -3,7 +3,6 @@ use super::a11y;
 use super::a11y::Geometry;
 use super::codec;
 use super::event::{MouseKind, ViewEvent};
-#[cfg(windows)]
 use super::pane::Pane;
 use super::pane::{Action, GRID_MAX, Input};
 use super::render::{GPU_FAULT, Shared};
@@ -197,6 +196,7 @@ pub enum Command {
     Focus,
     Copy(bool),
     Paste(String),
+    PasteClipboard,
     Jump,
     Close,
 }
@@ -741,6 +741,8 @@ impl Native {
                 return Ok(());
             }
             Command::Paste(text) => entry.pane.seed(&text)?,
+            Command::PasteClipboard if !heard(entry.covered, &ViewEvent::Paste) => Action::Nothing,
+            Command::PasteClipboard => owner_paste(&mut entry.pane, self.clip.read()),
             Command::Jump => {
                 entry.pane.jump();
                 Action::Local
@@ -837,10 +839,7 @@ impl Native {
                 self.end(page, GPU_FAULT);
                 return;
             }
-            ViewEvent::Paste => match clip.read() {
-                Some(text) => entry.pane.apply(Input::Paste { text }),
-                None => Action::Nothing,
-            },
+            ViewEvent::Paste => owner_paste(&mut entry.pane, clip.read()),
             #[cfg(target_os = "macos")]
             ViewEvent::SelectAll => {
                 entry.pane.select_all();
@@ -911,6 +910,15 @@ fn heard(covered: bool, event: &ViewEvent) -> bool {
         return true;
     }
     !covered || matches!(event, ViewEvent::Focus(_) | ViewEvent::Marked)
+}
+
+/// The owner's own paste, the same for the view's keys and the page's menu and button. Inputs:
+/// the pane and the board's text, if it holds any. Output: what the pane asks for.
+fn owner_paste(pane: &mut Pane, text: Option<String>) -> Action {
+    match text {
+        Some(text) => pane.apply(Input::Paste { text }),
+        None => Action::Nothing,
+    }
 }
 
 /// The copy chord of a host without Cmd (Ctrl+C, Ctrl+Shift+C), as the panel off a Mac: a
@@ -1173,6 +1181,39 @@ mod heard_tests {
         assert!(heard(false, &key) && heard(false, &ViewEvent::Paste));
         assert!(!heard(true, &key) && !heard(true, &ViewEvent::Paste));
         assert!(heard(true, &ViewEvent::Marked));
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::{Action, Pane, owner_paste};
+
+    const HOSTILE: &str = "a\nb\r\nc\x1b[201~\x03\x00\u{9b}d";
+
+    fn typed(mode: &[u8]) -> Vec<u8> {
+        let mut pane = Pane::new(true);
+        assert!(pane.on_attached(20, 4));
+        assert!(pane.on_output(mode));
+        match owner_paste(&mut pane, Some(HOSTILE.to_owned())) {
+            Action::Paste { text } => pane.paste_bytes(&text),
+            other => panic!("not a paste: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_owners_paste_drops_control_characters_and_types_line_breaks_as_enter() {
+        assert_eq!(typed(b"$ "), b"a\rb\rc[201~d");
+        assert_eq!(typed(b"\x1b[?2004h"), b"\x1b[200~a\rb\rc[201~d\x1b[201~");
+    }
+
+    #[test]
+    fn nothing_is_pasted_from_an_empty_board_or_into_a_view_with_keys_off() {
+        let mut off = Pane::new(false);
+        assert!(off.on_attached(20, 4));
+        assert_eq!(owner_paste(&mut off, Some("y".to_owned())), Action::Nothing);
+        let mut on = Pane::new(true);
+        assert!(on.on_attached(20, 4));
+        assert_eq!(owner_paste(&mut on, None), Action::Nothing);
     }
 }
 

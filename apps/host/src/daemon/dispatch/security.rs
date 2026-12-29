@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
+use kernel_plugin_host::generated::permissions::{
+    BUNDLED_CAPTURES, BUNDLED_GRANTS, BUNDLED_HOSTS, BUNDLED_SENDS,
+};
 use kernel_sandbox::egress::Curl;
 use kernel_security::error::StoreError;
 use kernel_security::net::CaptureRules;
@@ -13,7 +15,7 @@ use sha2::{Digest, Sha256};
 /// The process-wide parts the `secrets` and `net` providers of each call are built from:
 /// the OS credential store under this state root's own namespace, one scope per bundled
 /// plugin, the handles minted so far, and an egress and capture rules that list what the
-/// bundled manifests list, which is no host.
+/// bundled manifests list.
 pub(super) struct Security {
     store: OsStore,
     namespace: String,
@@ -40,8 +42,10 @@ impl Security {
             namespace,
             scopes: Scopes::new(&scopes).expect("bundled plugin ids are distinct store names"),
             handles: Mutex::new(Handles::new()),
-            egress: Curl::with_hosts(&[]),
-            rules: CaptureRules::new(&[]).expect("no capture rows build"),
+            egress: Curl::with_hosts(&BUNDLED_HOSTS),
+            rules: CaptureRules::new(&BUNDLED_CAPTURES)
+                .and_then(|rules| rules.with_sends(&BUNDLED_SENDS))
+                .expect("the bundled manifests hold valid capture rows"),
         }
     }
 

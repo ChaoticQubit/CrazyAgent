@@ -27,6 +27,62 @@ fn named(name: &str) -> TypeRef {
     TypeRef::Named(name.to_owned())
 }
 
+/// Names an enum of the settings file. Inputs: its name and variants. Output: the enum.
+fn choice(name: &str, variants: &[&str]) -> Enum {
+    Enum {
+        name: name.to_owned(),
+        variants: variants
+            .iter()
+            .map(|variant| (*variant).to_owned())
+            .collect(),
+    }
+}
+
+/// Names a record type of the settings file. Inputs: its name and fields. Output: the type.
+fn record(name: &str, fields: Vec<Field>) -> Type {
+    Type {
+        name: name.to_owned(),
+        fields,
+    }
+}
+
+/// Names a list of a declared type. Input: the item name. Output: the list reference.
+fn list_of(name: &str) -> TypeRef {
+    TypeRef::List(Box::new(named(name)))
+}
+
+/// Names a kernel settings read that emits nothing.
+/// Inputs: capability name, inputs, output and words. Output: the capability.
+fn settings_read(name: &str, inputs: Vec<Field>, output: TypeRef, words: &str) -> Capability {
+    Capability {
+        name: name.to_owned(),
+        inputs,
+        output: Some(output),
+        tier: Tier::Kernel,
+        needs: "settings.read".to_owned(),
+        access: Access::Read,
+        confirm: false,
+        words: words.to_owned(),
+        emits: vec![],
+    }
+}
+
+/// Names a kernel settings write that answers nothing and emits nothing.
+/// Inputs: capability name, inputs and words. Output: the capability.
+fn settings_write(name: &str, inputs: Vec<Field>, words: &str) -> Capability {
+    Capability {
+        name: name.to_owned(),
+        inputs,
+        output: None,
+        tier: Tier::Kernel,
+        needs: "settings.write".to_owned(),
+        access: Access::Write,
+        confirm: false,
+        words: words.to_owned(),
+        emits: vec![],
+    }
+}
+
 #[test]
 fn settings_cap_parses_to_its_ast() {
     let file = parse(include_str!("../../caps/settings.cap")).expect("settings.cap parses");
@@ -43,6 +99,22 @@ fn settings_cap_parses_to_its_ast() {
                     name: "LeftRunning".to_owned(),
                     variants: vec!["after_hours".to_owned(), "never".to_owned()],
                 },
+                choice("AnswerDetail", &["terse", "detailed"]),
+                choice("Initiative", &["ask_first", "act_first"]),
+                choice("TurnOff", &["refuse_calls", "stop_runs"]),
+                choice("PluginOrigin", &["bundled", "user"]),
+                choice(
+                    "PluginState",
+                    &[
+                        "on",
+                        "off",
+                        "needs_review",
+                        "changed",
+                        "needs_key",
+                        "refused"
+                    ],
+                ),
+                choice("FileChange", &["same", "added", "changed"]),
             ],
             types: vec![
                 Type {
@@ -59,7 +131,90 @@ fn settings_cap_parses_to_its_ast() {
                         field("questions", TypeRef::Bool),
                         field("finished", TypeRef::Bool),
                     ],
-                }
+                },
+                record(
+                    "Profile",
+                    vec![
+                        field("name", TypeRef::Text),
+                        field("role", TypeRef::Text),
+                        field("bio", TypeRef::Text),
+                        field("preferred_stack", TypeRef::List(Box::new(TypeRef::Text))),
+                        field("detail", named("AnswerDetail")),
+                        field("initiative", named("Initiative")),
+                    ],
+                ),
+                record(
+                    "Guide",
+                    vec![
+                        field("hidden", TypeRef::Bool),
+                        field("project", TypeRef::Bool),
+                        field("agent", TypeRef::Bool),
+                        field("question", TypeRef::Bool),
+                        field("accepted", TypeRef::Bool),
+                    ],
+                ),
+                record(
+                    "PluginPermission",
+                    vec![field("name", TypeRef::Text), field("words", TypeRef::Text)],
+                ),
+                record(
+                    "PluginRow",
+                    vec![
+                        field("id", TypeRef::Text),
+                        field("name", TypeRef::Text),
+                        field("tier", TypeRef::Text),
+                        field("origin", named("PluginOrigin")),
+                        field("state", named("PluginState")),
+                        field("essential", TypeRef::Bool),
+                        field("permissions", list_of("PluginPermission")),
+                        field("used_by", TypeRef::List(Box::new(TypeRef::Text))),
+                        field("problem", TypeRef::Option(Box::new(TypeRef::Text))),
+                    ],
+                ),
+                record(
+                    "PluginPage",
+                    vec![
+                        field("plugins", list_of("PluginRow")),
+                        field("more", TypeRef::Bool),
+                        field("advanced", TypeRef::Bool),
+                        field("essential_unlocked", TypeRef::Bool),
+                        field("when_off", named("TurnOff")),
+                    ],
+                ),
+                record(
+                    "ReviewFile",
+                    vec![
+                        field("path", TypeRef::Text),
+                        field("bytes", TypeRef::U64),
+                        field("sha256", TypeRef::Text),
+                        field("change", named("FileChange")),
+                    ],
+                ),
+                record(
+                    "ReviewPermission",
+                    vec![
+                        field("name", TypeRef::Text),
+                        field("words", TypeRef::Text),
+                        field("tier", TypeRef::Text),
+                        field("added", TypeRef::Bool),
+                    ],
+                ),
+                record(
+                    "Review",
+                    vec![
+                        field("id", TypeRef::Text),
+                        field("name", TypeRef::Text),
+                        field("kind", TypeRef::Text),
+                        field("tier", TypeRef::Text),
+                        field("version", TypeRef::U64),
+                        field("source", TypeRef::Text),
+                        field("sha256", TypeRef::Text),
+                        field("replaces", TypeRef::Bool),
+                        field("files", list_of("ReviewFile")),
+                        field("removed_files", TypeRef::List(Box::new(TypeRef::Text))),
+                        field("permissions", list_of("ReviewPermission")),
+                    ],
+                ),
             ],
             handles: vec![],
             capabilities: vec![
@@ -109,7 +264,71 @@ fn settings_cap_parses_to_its_ast() {
                     confirm: false,
                     words: "Read what happens to team agents when the app quits".to_owned(),
                     emits: vec![],
-                }
+                },
+                settings_read(
+                    "settings.profile",
+                    vec![],
+                    named("Profile"),
+                    "Read your name, role and how you like agents to work",
+                ),
+                settings_write(
+                    "settings.save_profile",
+                    vec![field("profile", named("Profile"))],
+                    "Change your profile",
+                ),
+                settings_read(
+                    "settings.guide",
+                    vec![],
+                    named("Guide"),
+                    "Read how far you are in the learning guide",
+                ),
+                settings_write(
+                    "settings.hide_guide",
+                    vec![field("hide", TypeRef::Bool)],
+                    "Hide or show the learning guide",
+                ),
+                settings_read(
+                    "settings.plugins",
+                    vec![field("after", TypeRef::Option(Box::new(TypeRef::Text)))],
+                    named("PluginPage"),
+                    "Read the app's plugins, what each may do and which are on",
+                ),
+                settings_write(
+                    "settings.switch_plugin",
+                    vec![
+                        field("id", TypeRef::Text),
+                        field("on", TypeRef::Bool),
+                        field("stop_runs", TypeRef::Bool),
+                    ],
+                    "Turn a plugin on or off",
+                ),
+                settings_write(
+                    "settings.save_when_off",
+                    vec![field("when_off", named("TurnOff"))],
+                    "Change what happens to runs when a plugin is turned off",
+                ),
+                settings_read(
+                    "settings.plugin_review",
+                    vec![],
+                    TypeRef::Option(Box::new(named("Review"))),
+                    "Read the plugin folder waiting for your answer",
+                ),
+                settings_write(
+                    "settings.trust_plugin",
+                    vec![field("id", TypeRef::Text), field("sha256", TypeRef::Text)],
+                    "Trust a plugin from outside the app",
+                ),
+                settings_write(
+                    "settings.remove_plugin",
+                    vec![field("id", TypeRef::Text)],
+                    "Remove a plugin from outside the app",
+                ),
+                settings_write("settings.lock_advanced", vec![], "Turn Advanced off"),
+                settings_write(
+                    "settings.unlock_essential",
+                    vec![field("on", TypeRef::Bool)],
+                    "Change whether essential plugins can be turned off",
+                ),
             ],
             event_words: None,
         }

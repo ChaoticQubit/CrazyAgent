@@ -511,6 +511,7 @@ const WORDS                              = new Map([
   ["installer_unavailable", "CrazyAgent can't install this one on this computer."],
   ["install_installer_missing", "CrazyAgent has nothing to install this one with yet. Install Node.js first."],
   ["setup_no_installer", "Install this one yourself."],
+  ["install_uv_missing", "Install uv from this page first."],
 ]);
 
 const started = new Map                       ();
@@ -727,7 +728,7 @@ const { queued } = __m3;
 const { run, status } = __m6;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { job, jobLines, marker, refusalWords } = __m4;
-const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["git", "git"]]);
+const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
 const toolName = (id        )         => NAMES.get(id) ?? clean(id);

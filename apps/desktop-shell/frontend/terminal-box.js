@@ -58,6 +58,8 @@ function chrome(document, box, terminals) {
   const tools = make("div", "terminal-tools");
   tools.append(
     press("Copy", () => terminals.ask("copy")),
+    press("Copy output", () => terminals.ask("output")),
+    press("Paste", () => terminals.ask("paste")),
     press("Jump to latest", () => terminals.ask("jump")),
     press("Close terminal", () => terminals.close()),
   );

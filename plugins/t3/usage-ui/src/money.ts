@@ -4,7 +4,7 @@ import type { MoneySettings } from "../../../../crates/sdk/ts/src/generated/mode
 import { button, el, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
-export type Field = "main_number" | "prices" | "spend_confirm" | "all_limited" | "resets_source";
+export type Field = "main_number" | "prices" | "project_limits" | "spend_confirm" | "all_limited" | "resets_source";
 export type Option = readonly [value: string, label: string];
 
 let refusedSave = "";

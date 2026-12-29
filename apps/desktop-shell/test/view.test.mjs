@@ -278,3 +278,63 @@ test("a menu and a fold are titled lists, a fold open only when it says so", () 
   const menu = drawn({ kind: "menu", label: "More" }, [{ kind: "button", label: "x", action: { id: "a" } }]);
   assert.deepEqual([menu.tag, menu.attrs.open, menu.kids.length], ["details", undefined, 2]);
 });
+
+const press = { id: "go", inputs: [] };
+
+test("a button is drawn with its look and its icon beside its words", () => {
+  for (const look of ["primary", "quiet", "danger"]) {
+    assert.equal(drawn({ kind: "button", label: "Go", action: press, look }).cls, `btn ${look}`);
+  }
+  const marked = drawn({ kind: "button", label: "Delete", action: press, icon: "trash" });
+  assert.deepEqual(marked.kids.map((kid) => [kid.tag, kid.text, kid.attrs["aria-hidden"] ?? null]), [["svg", null, "true"], ["span", "Delete", null]]);
+  assert.equal(marked.text, null);
+});
+
+test("a list row with an icon puts it first, beside all of its lines", () => {
+  const page = checked([
+    { component: { kind: "list", selectable: false }, children: [1] },
+    { component: { kind: "list_row", icon: "bot" }, children: [2, 3] },
+    { component: text() },
+    { component: text() },
+  ]);
+  const row = view(page).kids[0].kids[0];
+  assert.equal(row.cls, "ui-list-row ui-has-icon");
+  assert.deepEqual(row.kids.map((kid) => kid.tag), ["svg", "p", "p"]);
+  assert.deepEqual(row.kids[0].style, { "grid-row": "1 / span 2" });
+});
+
+test("a split that fills the window says so, and one that does not is as before", () => {
+  const sides = [text(), text()];
+  assert.equal(drawn({ kind: "split", direction: "row", ratio: 30, fill: true }, sides).cls, "ui-split ui-row ui-fill");
+  assert.equal(drawn({ kind: "split", direction: "row", ratio: 30 }, sides).cls, "ui-split ui-row");
+});
+
+test("a menu is an icon button named by its label over its items, a fold a title over its content", () => {
+  const menu = drawn({ kind: "menu", label: "Actions" }, [{ kind: "button", label: "Stop", action: press, look: "danger" }]);
+  const [summary, list] = menu.kids;
+  assert.deepEqual([menu.tag, menu.cls, menu.on], ["details", "ui-menu", "popup"]);
+  assert.deepEqual([summary.tag, summary.cls, summary.attrs["aria-label"], summary.attrs.title, summary.attrs["aria-haspopup"]], ["summary", "btn icon-only", "Actions", "Actions", "menu"]);
+  assert.equal(summary.kids[0].tag, "svg");
+  assert.equal(list.cls, "menu-list");
+  assert.deepEqual(list.kids.map((kid) => [kid.cls, kid.attrs.role]), [["menu-item danger", "menuitem"]]);
+  const fold = drawn({ kind: "fold", title: "More", open: true }, [text()]);
+  assert.deepEqual([fold.tag, fold.cls, fold.attrs.open, fold.kids[0].text], ["details", "ui-fold", "", "More"]);
+});
+
+test("two folds of one title keep keys and held states of their own", () => {
+  const fold = { kind: "fold", title: "More", open: false };
+  const [one, two] = drawn({ kind: "stack", direction: "column", gap: 1 }, [fold, fold]).kids;
+  assert.notEqual(one.key, two.key);
+  assert.notEqual(one.input.id, two.input.id);
+});
+
+test("a change action and a focus wish travel with their control, and only when the page names them", () => {
+  const change = { id: "save:p", inputs: ["p"] };
+  const choice = { kind: "segmented", id: "p", label: "P", choices: [{ value: "a", label: "A" }], selected: 0 };
+  const picker = drawn({ ...choice, change });
+  assert.deepEqual([picker.arg.change, picker.kids[0].arg.change], [change, change]);
+  assert.equal("change" in drawn(choice).arg, false);
+  const field = { kind: "field", id: "f", label: "F", value: "", multiline: false };
+  assert.equal(drawn({ ...field, focus: true }).kids[1].arg.focus, true);
+  assert.equal("focus" in drawn(field).kids[1].arg, false);
+});

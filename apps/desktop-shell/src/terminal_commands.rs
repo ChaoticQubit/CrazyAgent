@@ -50,7 +50,7 @@ fn placed(rect: [f64; 4], viewport: f64) -> Result<(), &'static str> {
 }
 
 /// Applies calls to one of the calling window's views on the main thread.
-async fn apply(
+pub(crate) async fn apply(
     app: &AppHandle,
     window: &str,
     view: u64,
@@ -156,17 +156,29 @@ pub async fn terminal_place(
     apply(window.app_handle(), window.label(), view, calls).await
 }
 
-/// Runs one thing the page asks of a view: `focus`, `copy` (the selection) or `jump` (to the
-/// latest output).
+/// The view calls one ask makes, or nothing for a word that is not an ask: `focus`, `copy`
+/// (the selection), `output` (all of it), `paste` (the owner's clipboard, typed as their own
+/// paste is) or `jump` (to the latest output). No ask carries text.
+pub(crate) fn calls_for(ask: &str) -> Option<Vec<Command>> {
+    Some(match ask {
+        "focus" => vec![Command::Focus],
+        "copy" => vec![Command::Copy(false)],
+        "output" => vec![Command::Copy(true)],
+        "paste" => vec![Command::PasteClipboard, Command::Focus],
+        "jump" => vec![Command::Jump],
+        _ => return None,
+    })
+}
+
+/// Runs one thing the page asks of a view, as [`calls_for`] names them.
+///
+/// # Errors
+///
+/// `terminal_ask_unknown` for another word, else the view's own code.
 #[tauri::command]
 pub async fn terminal_ask(window: WebviewWindow, view: u64, ask: String) -> Result<(), String> {
-    let call = match ask.as_str() {
-        "focus" => Command::Focus,
-        "copy" => Command::Copy(false),
-        "jump" => Command::Jump,
-        _ => return Err("terminal_ask_unknown".to_owned()),
-    };
-    apply(window.app_handle(), window.label(), view, vec![call]).await
+    let calls = calls_for(&ask).ok_or("terminal_ask_unknown")?;
+    apply(window.app_handle(), window.label(), view, calls).await
 }
 
 /// Ends what runs in a terminal the shell opened and takes its view away.

@@ -81,10 +81,10 @@ impl Store for FakeStore {
 
     fn git_credential_helper(
         &self,
-        _found: &SecretRef,
-        _username: &str,
+        found: &SecretRef,
+        username: &str,
     ) -> Result<String, StoreError> {
-        unreachable!("the secrets module never builds a git helper")
+        Ok(format!("helper {} {username}", found.as_str()))
     }
 }
 
@@ -558,4 +558,30 @@ fn a_space_is_refused_past_the_first_byte_of_a_stored_item() {
         SecretString::stored(b"ab cd".to_vec()).map(|_| ()),
         Err(StoreError::code("credential_secret_invalid"))
     );
+}
+
+#[test]
+fn a_git_helper_is_built_for_a_kept_token_and_its_own_hosts_alone() {
+    let (store, scopes, handles) = (FakeStore::default(), scopes(), Mutex::new(Handles::new()));
+    let id = put(&store, &scopes, &handles, "github", "token");
+    let secrets = Secrets::for_request(&store, NAMESPACE, &scopes, &handles, None);
+    let built = secrets.git_helper("github", id, "api.github.com").unwrap();
+    assert_eq!(
+        built,
+        format!("helper {NAMESPACE}.github:token x-access-token")
+    );
+    assert!(!holds(PASTE, built.as_bytes()));
+    let held = secrets
+        .hold("github", paste(), &["api.github.com".to_owned()])
+        .unwrap();
+    for (caller, id, host) in [
+        ("github", id, "evil.example"),
+        ("notes", id, "api.github.com"),
+        ("github", held, "api.github.com"),
+    ] {
+        assert!(
+            secrets.git_helper(caller, id, host).is_err(),
+            "{caller} {host}"
+        );
+    }
 }
