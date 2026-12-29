@@ -105,7 +105,7 @@ async fn until(driver: &mut Driver, wanted: impl Fn(&Driver, &str) -> bool) -> S
             return shown;
         }
         assert!(started.elapsed() < Duration::from_secs(10), "{shown}");
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
     }
 }
 
