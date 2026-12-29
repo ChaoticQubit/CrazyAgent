@@ -368,13 +368,13 @@ fn bound_checks_are_written_for_every_capability_in_both_directions() -> Checked
         ),
         "{module}"
     );
-    let settings = generated_from_caps()
+    let service = generated_from_caps()
         .into_iter()
-        .find(|(path, _)| path == "settings.rs")
-        .expect("settings.rs")
+        .find(|(path, _)| path == "service.rs")
+        .expect("service.rs")
         .1;
-    assert_eq!(settings.matches("pub fn check_").count(), 8, "{settings}");
-    assert!(!settings.contains("alloc::"), "{settings}");
+    assert_eq!(service.matches("pub fn check_").count(), 8, "{service}");
+    assert!(!service.contains("alloc::"), "{service}");
     Ok(())
 }
 
@@ -1087,7 +1087,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 235] = [
+const SHIPPED_ACCESS: [(&str, Access); 256] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.branches", Access::Read),
     ("agent_desk.changes", Access::Read),
@@ -1148,9 +1148,17 @@ const SHIPPED_ACCESS: [(&str, Access); 235] = [
     ("agents.undo", Access::Write),
     ("agents.update", Access::Write),
     ("app_settings.check_update", Access::Write),
+    ("app_settings.hide_guide", Access::Write),
+    ("app_settings.lock_advanced", Access::Write),
+    ("app_settings.remove_plugin", Access::Write),
     ("app_settings.save_notify", Access::Write),
+    ("app_settings.save_profile", Access::Write),
     ("app_settings.save_quit", Access::Write),
+    ("app_settings.save_when_off", Access::Write),
     ("app_settings.set_channel", Access::Write),
+    ("app_settings.switch_plugin", Access::Write),
+    ("app_settings.trust_plugin", Access::Write),
+    ("app_settings.unlock_essential", Access::Write),
     ("context.add_item", Access::Write),
     ("context.bundle", Access::Read),
     ("context.default_process", Access::Read),
@@ -1294,10 +1302,22 @@ const SHIPPED_ACCESS: [(&str, Access); 235] = [
     ("service.repair", Access::Write),
     ("service.status", Access::Read),
     ("service.uninstall", Access::Write),
+    ("settings.guide", Access::Read),
+    ("settings.hide_guide", Access::Write),
+    ("settings.lock_advanced", Access::Write),
     ("settings.notify", Access::Read),
+    ("settings.plugin_review", Access::Read),
+    ("settings.plugins", Access::Read),
+    ("settings.profile", Access::Read),
     ("settings.quit", Access::Read),
+    ("settings.remove_plugin", Access::Write),
     ("settings.save_notify", Access::Write),
+    ("settings.save_profile", Access::Write),
     ("settings.save_quit", Access::Write),
+    ("settings.save_when_off", Access::Write),
+    ("settings.switch_plugin", Access::Write),
+    ("settings.trust_plugin", Access::Write),
+    ("settings.unlock_essential", Access::Write),
     ("setup.run", Access::Write),
     ("setup.skip", Access::Write),
     ("setup.skipped", Access::Read),
@@ -1311,6 +1331,7 @@ const SHIPPED_ACCESS: [(&str, Access); 235] = [
     ("update.link_cli", Access::Write),
     ("update.progress", Access::Read),
     ("update.restart", Access::Write),
+    ("update.restart_engine", Access::Write),
     ("update.set_channel", Access::Write),
     ("update.settings", Access::Read),
     ("workflow.block_done", Access::Write),
