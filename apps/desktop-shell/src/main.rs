@@ -106,6 +106,16 @@ async fn session_feed(
     Ok(found)
 }
 
+/// Gives back the sessions of the pages a loading window replaces. Input: the app, whose
+/// session is not yet managed on the first load.
+fn forget_pages(app: tauri::AppHandle) {
+    let Some(session) = app.try_state::<Session>() else {
+        return;
+    };
+    let left = session.forget_pages();
+    tauri::async_runtime::spawn(async move { app.state::<Session>().end_all(left).await });
+}
+
 /// The session store over a started link and the host process it watches.
 fn session_over(link: &link::Link, host: Arc<Mutex<Option<link::Sidecar>>>) -> Session {
     let endpoint = match link {
@@ -185,8 +195,9 @@ fn main() {
         .on_page_load(|webview, load| {
             if load.event() == tauri::webview::PageLoadEvent::Started {
                 native_terminal::host::window_gone(webview.app_handle(), webview.label());
-                let app = webview.app_handle().clone();
                 if webview.label() == "main" {
+                    let app = webview.app_handle().clone();
+                    forget_pages(app.clone());
                     tauri::async_runtime::spawn(async move {
                         if let Some(editor) = app.try_state::<editor_commands::Editor>() {
                             editor.leave(&app);

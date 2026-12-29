@@ -682,6 +682,23 @@ impl Session {
         lock(&self.asks).forget(plugin);
     }
 
+    /// Drops every page of a window that loaded anew, whose plugins number their pages from 0
+    /// again, and ends what waits on them. Output: the slots, whose sessions
+    /// [`Self::end_all`] closes.
+    pub fn forget_pages(&self) -> Vec<Arc<Slot>> {
+        let mut pages = lock(&self.pages);
+        pages.clear();
+        let held: Vec<String> = lock(&self.slots).keys().cloned().collect();
+        held.iter().filter_map(|key| self.retire(key)).collect()
+    }
+
+    /// Closes the sessions of retired slots. Input: the slots.
+    pub async fn end_all(&self, slots: Vec<Arc<Slot>>) {
+        for slot in slots {
+            self.end(slot).await;
+        }
+    }
+
     /// Takes a plugin's slot out of use and ends what waits on it. Output: the slot, whose
     /// session is still to be closed.
     fn retire(&self, plugin: &str) -> Option<Arc<Slot>> {

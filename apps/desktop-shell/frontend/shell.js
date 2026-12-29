@@ -74,7 +74,10 @@ async function main() {
     session,
     onLink: bar.update,
   });
-  watchFocus(window, () => performance.now(), frame.feed);
+  watchFocus(window, () => performance.now(), (kinds) => {
+    frame.refresh();
+    frame.feed(kinds);
+  });
   bar.update(await session.status());
 }
 

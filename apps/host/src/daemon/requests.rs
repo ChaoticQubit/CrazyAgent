@@ -215,16 +215,23 @@ impl Requests {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    /// [`Requests::answer_from`] for a client whose process is not known.
+    #[cfg(test)]
+    fn answer(&self, frame: Vec<u8>) -> Vec<u8> {
+        self.answer_from(frame, None)
+    }
+
     /// Answers one request frame and wipes it, since it may carry a capability or a token.
-    /// Input: the frame, its big-endian length first, which the reader already bounded.
+    /// Inputs: the frame, its big-endian length first, which the reader already bounded, and
+    /// the client's process id as the transport gives it, or none.
     /// Output: the JSON reply, a refusal with a fixed code for a request that parsed and
     /// failed, and no bytes for one that did not parse.
     ///
     /// # Panics
     ///
     /// When the frame holds no body after its length.
-    pub fn answer(&self, mut frame: Vec<u8>) -> Vec<u8> {
-        self.answer_with(&mut frame, |body| self.reply(body))
+    pub fn answer_from(&self, mut frame: Vec<u8>, process: Option<u32>) -> Vec<u8> {
+        self.answer_with(&mut frame, |body| self.reply(body, process))
     }
 
     /// Serves a frame with the given server and wipes the frame whether the server returns or
@@ -258,7 +265,7 @@ impl Requests {
     }
 
     /// Parses and serves one request body. Input: the body. Output: the reply.
-    fn reply(&self, body: &[u8]) -> Vec<u8> {
+    fn reply(&self, body: &[u8], process: Option<u32>) -> Vec<u8> {
         let request = match serde_json::from_slice::<Request<'_>>(body) {
             Ok(request) => request,
             Err(_) => return Self::unparsed(body),
@@ -284,7 +291,7 @@ impl Requests {
                 let Some(token) = secret_from_hex(token.as_bytes()) else {
                     return refused(session::TOKEN_REFUSED);
                 };
-                match self.sessions.open(&token, now) {
+                match self.sessions.open_by(&token, now, process) {
                     Ok(id) => secret_reply("session", &id),
                     Err(code) => refused(code),
                 }

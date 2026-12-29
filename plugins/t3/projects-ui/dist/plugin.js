@@ -3664,9 +3664,10 @@ const { sentence, codeOf } = __m16;
 const { planFields, planInputs, readPlan, repositoryName } = __m17;
 const PREFIX = "repo-";
 const WAITS = "Sign in to GitHub, or turn publishing off.";
+const HOW = "To publish this project, sign in to GitHub first.";
 
 const PUBLISHING             = {
-  on: true,
+  on: false,
   plan: { owner: "", name: "", description: "", is_private: true, docs: false },
 };
 
@@ -3680,8 +3681,10 @@ async function signIn(host      )                         {
 
 const signedIn = (read        )          => read.state === "signed_in" && read.login !== null;
 
-async function loadAccounts(host      )                {
+async function openPublishing(host      )                      {
   await ownersLoad(host);
+  const read = await signIn(host);
+  return { ...PUBLISHING, on: read !== null && signedIn(read) };
 }
 
 async function publishingFields(host      , held            )                                                                                   {
@@ -3691,7 +3694,7 @@ async function publishingFields(host      , held            )                   
   const top = [heading("GitHub"), toggle];
   if (!signedIn(read)) {
     return {
-      trees: [...top, text(WAITS, "muted"), row(button("Open GitHub settings", "go:settings:github", [], { look: "quiet" }))],
+      trees: [...top, text(HOW, "muted"), row(button("Open GitHub settings", "go:settings:github", [], { look: "quiet" }))],
       inputs: ["publish"],
     };
   }
@@ -3723,7 +3726,7 @@ async function publishCreated(host      , held            , project             
   if (done.ok) return { note: "", started: true };
   return { note: `The project was created, but publishing wasn't started. ${sentence(codeOf(done.refusal))}`, started: false };
 }
-return { PUBLISHING, typedPublishing, loadAccounts, publishingFields, publishingWaits, publishCreated };
+return { PUBLISHING, typedPublishing, openPublishing, publishingFields, publishingWaits, publishCreated };
 })();
 
 const __m19 = (() => {
@@ -3736,7 +3739,7 @@ const { PLATFORMS, codeOf, prose } = __m7;
 const { chooseFolder } = __m10;
 const { blocker } = __m13;
 const { startInput } = __m15;
-const { PUBLISHING, loadAccounts, publishCreated, publishingFields, publishingWaits, typedPublishing } = __m18;
+const { PUBLISHING, openPublishing, publishCreated, publishingFields, publishingWaits, typedPublishing } = __m18;
 const { start } = __m1;
 const RESEARCH                                                                = [
   { value: "market_research", label: "Market research" },
@@ -3927,8 +3930,7 @@ async function create(host      , draft       , made               , added      
 
 async function createAct(host      , id        , inputs                                  )                {
   if (id === "new:open") {
-    flow = { step: "form", draft: EMPTY, made: null, added: null, note: "" };
-    await loadAccounts(host);
+    flow = { step: "form", draft: { ...EMPTY, publishing: await openPublishing(host) }, made: null, added: null, note: "" };
   }
   else if (id === "new:cancel") flow = { step: "closed" };
   else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };

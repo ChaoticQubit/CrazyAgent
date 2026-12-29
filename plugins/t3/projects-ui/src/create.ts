@@ -10,7 +10,7 @@ import { PLATFORMS, codeOf, prose } from "../../project-ui/src/common.ts";
 import { chooseFolder } from "../../settings-ui/src/home.ts";
 import { blocker } from "./reasons.ts";
 import { startInput } from "./runs.ts";
-import { PUBLISHING, loadAccounts, publishCreated, publishingFields, publishingWaits, typedPublishing } from "./publish.ts";
+import { PUBLISHING, openPublishing, publishCreated, publishingFields, publishingWaits, typedPublishing } from "./publish.ts";
 import type { Publishing } from "./publish.ts";
 import { start } from "../../../../crates/sdk/ts/src/generated/workflow.ts";
 
@@ -230,8 +230,7 @@ async function create(host: Host, draft: Draft, made: string | null, added: Adde
  * the named inputs. Output: none. */
 export async function createAct(host: Host, id: string, inputs: Readonly<Record<string, string>>): Promise<void> {
   if (id === "new:open") {
-    flow = { step: "form", draft: EMPTY, made: null, added: null, note: "" };
-    await loadAccounts(host);
+    flow = { step: "form", draft: { ...EMPTY, publishing: await openPublishing(host) }, made: null, added: null, note: "" };
   }
   else if (id === "new:cancel") flow = { step: "closed" };
   else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };

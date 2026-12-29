@@ -437,6 +437,28 @@ fn a_release_ends_the_waiting_calls_and_closes_the_session() {
 }
 
 #[test]
+fn a_reloaded_window_gives_its_sessions_back_and_its_first_pages_are_taken() {
+    block_on(async {
+        let stub = Stub::start(|_| Reply::Usual).await;
+        let session = stub.session();
+        render(&session).await;
+        session.release("usage", 0).await;
+        assert!(
+            !session.admit("usage", 0).await,
+            "a closed page is turned away"
+        );
+        render(&session).await;
+        let left = session.forget_pages();
+        assert!(
+            session.admit("usage", 0).await,
+            "a new window starts at page 0"
+        );
+        session.end_all(left).await;
+        assert_eq!((stub.count("open"), stub.count("close")), (2, 2));
+    });
+}
+
+#[test]
 fn the_probe_opens_and_closes_a_session_and_the_link_follows_the_host() {
     block_on(async {
         let stub = Stub::start(|_| Reply::Usual).await;
