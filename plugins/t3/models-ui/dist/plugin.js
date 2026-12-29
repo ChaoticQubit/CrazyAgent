@@ -1609,7 +1609,7 @@ return { readyPart };
 const __m10 = (() => {
 const { signOut } = __m3;
 const { check, pools, profile, remove, rename } = __m4;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { button, clean, el, heading, list: rowsOf, row, stack, text } = __m0;
 const { adding, addAct, addPage } = __m8;
 const { readyPart } = __m9;
 const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, subscriptionProvider } = __m7;
@@ -1630,6 +1630,10 @@ function status({ account, profile: held }       )         {
   if (held?.keyed === true) return "Key saved";
   return held?.method === "subscription" ? "Not signed in" : "Saved";
 }
+
+const TONES                                 = {
+  "At a limit": "warning", "Not signed in": "warning", "Signed in": "success", "Key saved": "success",
+};
 
 async function entry(host      , account         )                 {
   const read = await profile(host, account.id);
@@ -1716,20 +1720,21 @@ function filtered(held                  )                   {
 }
 
 function table(shown                  , list                        )       {
-  return el({
-    kind: "table",
-    columns: ["Name", "Provider", "Sign-in method", "Status", "Pools"].map((label) => ({ label })),
-    rows: shown.map((held) => ({
-      cells: [
-        clean(held.account.label),
-        providerName(held),
-        clean(held.profile?.method_label ?? ""),
-        status(held),
-        list === null ? "" : String(memberOf(list, held.account.id).length),
-      ],
-      action: { id: `open:${held.account.id}` },
-    })),
-  });
+  return rowsOf(...shown.map((held) => {
+    const word = status(held);
+    const inside = list === null ? null : memberOf(list, held.account.id).length;
+    const about = [
+      providerName(held),
+      ...(held.profile === null ? [] : [`Sign-in method: ${held.profile.method_label}`]),
+      ...(inside === null ? [] : [inside === 0 ? "Not in a pool" : `In ${inside} ${inside === 1 ? "pool" : "pools"}`]),
+    ];
+    return el(
+      { kind: "list_row", action: { id: `open:${held.account.id}` } },
+      text(clean(held.account.label)),
+      hint(clean(`${about.join(". ")}.`)),
+      el({ kind: "status_chip", text: word, tone: TONES[word] ?? "muted" }),
+    );
+  }));
 }
 
 function listed(held                  , more         , list                        )                  {
@@ -1741,17 +1746,13 @@ function listed(held                  , more         , list                     
   if (after !== null) pager.push(button("First accounts", "first"));
   if (more) pager.push(button("More accounts", `more:${held.at(-1)?.account.id}`));
   return [
-    form(
-      "filter-accounts",
-      "Search accounts",
-      "filter",
-      ["account-search", "account-provider"],
+    form("filter-accounts", "Search", "filter", ["account-search", "account-provider"], row(
       field("account-search", "Search accounts", search),
       picker("select", "account-provider", "Provider", [
         { value: "all", label: "All providers" },
         ...[...providers].map(([value, label]) => ({ value, label })),
-      ], provider === "" ? "all" : provider),
-    ),
+      ], provider === "" ? "all" : provider, "filter-provider"),
+    )),
     hint(count),
     shown.length === 0
       ? stack(text("No accounts match."), button("Clear filters", "clear"))
@@ -1770,18 +1771,20 @@ async function accountsPage(host      )                {
   const read = await allAccounts(host, after);
   if (!read.ok) return failed("Couldn't load accounts.");
   const held = await Promise.all(read.value.items.map((account) => entry(host, account)));
+  const none = held.length === 0 && after === null;
+  const add = button("Add account", "add-open", [], { look: "primary", icon: "plus" });
   const head = [
-    heading("Accounts"),
+    none ? heading("Accounts") : row(heading("Accounts"), add),
     hint("ChatGPT, Claude, API key and local model accounts your agents can use."),
     ...note(problem, "danger"),
     ...note(message, "success"),
   ];
-  if (held.length === 0 && after === null) {
+  if (none) {
     return stack(
       ...head,
       el({ kind: "empty", text: "No accounts yet" }),
       hint("Add a ChatGPT, Claude, API key or local model account. You can add as many as you like."),
-      button("Add account", "add-open"),
+      add,
     );
   }
   const poolRead = await pools(host);
@@ -1793,7 +1796,7 @@ async function accountsPage(host      )                {
         panel?.account === current.account.id ? null : button("Sign in", "signin-open")),
       ...signInPart(current, signing),
     ])];
-  return stack(...head, button("Add account", "add-open"), ...drawer, ...listed(held, read.value.more, list));
+  return stack(...head, ...drawer, ...listed(held, read.value.more, list));
 }
 
 async function leavePanel(host      )                {
@@ -1874,8 +1877,8 @@ async function accountsAct(host      , id        , inputs                       
   }
   else if (id === "delete") confirming = true;
   else if (id === "delete-no") confirming = false;
-  else if (id === "filter") {
-    search = inputs["account-search"] ?? "";
+  else if (id === "filter" || id === "filter-provider") {
+    if (id === "filter") search = inputs["account-search"] ?? "";
     const chosen = inputs["account-provider"] ?? "all";
     provider = chosen === "all" ? "" : chosen;
   } else if (id === "clear") {
