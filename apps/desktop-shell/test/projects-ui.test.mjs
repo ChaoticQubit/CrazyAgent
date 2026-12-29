@@ -61,6 +61,7 @@ const creation = (more = {}) => ({
   "projects.home": ok({ set: true, readable: true }),
   "owner.set_projects_folder": ok({}),
   "model.pools": ok({ pools: [{ id: "pool-1", name: "Work", members: [], projects: [], strategy: null, fallback_allowed: true }] }),
+  "agent_desk.repository": ok({ state: "ready", files: 0, commit: [], left_out: [], digest: "" }),
   "owner.new_project_folder": ok({}),
   "projects.adopt": ({ folder }) => ok({ id: "site-1", name: folder, repository_count: 0 }),
   "projects.save_setup": ok(null),
@@ -220,4 +221,20 @@ test("the page after New project offers to start the new project's research", as
   const { page, kinds } = await plugin.render({ page: "projects" });
   assert.ok(actions(page).some((id) => id.startsWith("run:research:")));
   assert.ok(kinds.includes("workflow.WorkflowRunStarted"));
+});
+
+test("a new project's plain folder offers its first commit and asks for it", async () => {
+  const plugin = await loadPlugin("projects-ui", creation({
+    "agent_desk.repository": ok({ state: "no_repository", files: 0, commit: [], left_out: [], digest: "d0" }),
+    "agent_desk.create_repository": refused("agents_repository_failed"),
+  }));
+  await plugin.act("new:open");
+  await plugin.render({ page: "projects" });
+  await plugin.act("new:create", FILLED);
+  const page = (await plugin.render({ page: "projects" })).page;
+  assert.ok(texts(page).includes("The first commit will be empty."));
+  assert.ok(actions(page).includes("new:git"));
+  await plugin.act("new:git");
+  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.create_repository", { project: "site-1", commit: [], left_out: [], digest: "d0" }]);
+  assert.ok(texts((await plugin.render({ page: "projects" })).page).some((line) => line.startsWith("Couldn't make the first commit.")));
 });

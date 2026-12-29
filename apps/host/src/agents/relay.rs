@@ -19,6 +19,8 @@ const UPSTREAM_REFUSED: &str = "agents_endpoint_refused";
 /// The refusal of a request that does not fit a curl config.
 const REQUEST_REFUSED: &str = "agents_key_relay_request";
 const CURL: &str = "/usr/bin/curl";
+/// How long a port is asked whether something listens on it.
+const LISTENED_WAIT: Duration = Duration::from_millis(200);
 const CONNECTIONS_MAX: usize = 16;
 const LINE_BYTES_MAX: u64 = 16 * 1024;
 const HEADER_BYTES_MAX: usize = 64 * 1024;
@@ -203,13 +205,30 @@ fn relay_listener() -> std::io::Result<TcpListener> {
     let start = NEXT_RELAY_PORT
         .fetch_add(1, Ordering::SeqCst)
         .wrapping_add(usize::try_from(std::process::id()).unwrap_or(0));
-    let listener = first_bound(
+    let free = first_bound(
         &ports,
         start,
         kernel_processes::spawn_gate::bind_tcp_std_exclusive,
-    )?;
+    );
+    let listener = match free {
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            first_bound(&ports, start, closing_bound)?
+        }
+        free => free?,
+    };
     assert!(block.contains(&listener.local_addr()?.port()));
     Ok(listener)
+}
+
+/// Binds a port that only closing connections still hold, which the exclusive bind refuses
+/// for as long as the system keeps them: every ended relay that served a request leaves
+/// its port so. A port something listens on, a wildcard listener included, is left alone.
+/// Input: the address. Output: the listener, or `AddrInUse` for a listened port.
+fn closing_bound(address: SocketAddr) -> std::io::Result<TcpListener> {
+    if TcpStream::connect_timeout(&address, LISTENED_WAIT).is_ok() {
+        return Err(std::io::ErrorKind::AddrInUse.into());
+    }
+    kernel_processes::spawn_gate::bind_tcp_std(address)
 }
 
 /// The listener `bind` gives on 127.0.0.1 for the first of `ports`, going round from

@@ -8,7 +8,9 @@ use sdk::generated::agents::Provide;
 
 use super::{Case, PLUGIN, git};
 use crate::agents::Projects;
-use crate::project_policy::{LaunchPaths, new_project_policy};
+use crate::project_policy::{LaunchPaths, launch_paths, new_project_policy};
+use crate::projects_ns_tests::TestStorage;
+use sdk::generated::storage::Provide as _;
 
 /// A fake harness that says what proxy it has, commits one file, and tries a listener on
 /// this computer directly and through the proxy.
@@ -35,6 +37,19 @@ impl Projects for Saved {
 
     fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
         Ok(LaunchPaths::under(self.1.lock().expect("policy").clone()))
+    }
+}
+
+/// A project whose hidden folder is the whole disk, which no sandbox can be built for.
+struct Unbuildable(PathBuf, AgentPolicy);
+
+impl Projects for Unbuildable {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        Ok(LaunchPaths::under_hiding(self.1.clone(), "/"))
     }
 }
 
@@ -96,6 +111,51 @@ fn an_agent_with_its_own_branch_does_not_restart_once_the_project_is_sandboxed()
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_full_access_agent_has_no_sandbox_and_stops_once_the_level_is_lowered() {
+    let (case, saved) = under(AgentPolicy {
+        access: AgentAccess::Full,
+        network: AgentNetwork::None,
+        ..AgentPolicy::default()
+    });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let outside = case.project.parent().expect("a folder").join("outside.txt");
+    let script = harness(port).replace(
+        "echo tried-",
+        &format!("echo x > '{}'\necho tried-", outside.display()),
+    );
+    case.fake("claude", &script);
+    let agent = case.start().expect("started");
+    case.printed(&agent, "tried-2");
+    let printed = case
+        .caps
+        .output(PLUGIN, agent.id.clone(), 0)
+        .expect("output");
+    let printed = String::from_utf8_lossy(&printed.data).into_owned();
+    assert!(printed.contains("reached-2"), "{printed}");
+    assert!(printed.contains("committed-2"), "{printed}");
+    assert!(printed.contains("proxy=\n"), "{printed}");
+    assert!(outside.exists(), "nothing bounds its writes");
+    let state = |case: &Case| {
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        listed.items[0].state.clone()
+    };
+    case.caps.enforce_access();
+    assert_eq!(state(&case), "running", "nothing was lowered");
+    saved.lock().expect("policy").access = AgentAccess::OwnBranch;
+    case.caps.enforce_access();
+    assert_eq!(state(&case), "stopped");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn lowering_the_level_ends_the_process_of_an_agent_started_above_it() {
     let (case, saved) = under(new_project_policy());
     case.fake(
@@ -136,4 +196,64 @@ fn lowering_the_level_ends_the_process_of_an_agent_started_above_it() {
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         || !alive()
     ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sandbox_that_cannot_be_built_starts_nothing() {
+    for access in [AgentAccess::Sandboxed, AgentAccess::OwnBranch] {
+        let mut case = Case::new();
+        let policy = AgentPolicy {
+            access,
+            ..AgentPolicy::default()
+        };
+        case.caps.projects = Box::new(Unbuildable(case.project.clone(), policy));
+        case.fake("claude", "#!/bin/sh\necho ran > ran.txt\n");
+        let refused = case.start().expect_err("no sandbox");
+        assert!(!case.project.join("ran.txt").exists(), "{refused:?}");
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        assert!(listed.items.is_empty(), "{:?}", listed.items.len());
+    }
+}
+
+/// A project whose saved policy record is the given bytes, read as the host reads it.
+struct Recorded(PathBuf, Mutex<TestStorage>);
+
+impl Projects for Recorded {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn launch_paths(&self, project: &str) -> Result<LaunchPaths, Refusal> {
+        launch_paths(&*self.1.lock().expect("storage"), project)
+    }
+}
+
+fn recorded(bytes: &[u8]) -> Case {
+    let storage = TestStorage::new();
+    storage.writable.set(true);
+    storage
+        .put("host_policy", "p1".to_owned(), bytes.to_vec())
+        .expect("saved");
+    let mut case = Case::new();
+    case.caps.projects = Box::new(Recorded(case.project.clone(), Mutex::new(storage)));
+    case.fake("claude", "#!/bin/sh\necho ran > ran.txt\n");
+    case
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_record_that_does_not_read_starts_nothing() {
+    recorded(br#"{"policy":null,"read_paths":[],"hidden_paths":[],"version":1}"#)
+        .start()
+        .expect("a record that reads");
+    for bytes in [
+        &b"{"[..],
+        br#"{"policy":"{","read_paths":[],"hidden_paths":[],"version":1}"#,
+        br#"{"policy":"{\"access\":\"root\",\"toolchains\":[]}","read_paths":[],"hidden_paths":[],"version":1}"#,
+    ] {
+        let case = recorded(bytes);
+        case.start().expect_err("an unreadable record");
+        assert!(!case.project.join("ran.txt").exists());
+    }
 }

@@ -916,6 +916,36 @@ function save(
   );
 }
 
+const SAVE_FULL_ACCESS             = {
+  name: "project_policy.save_full_access",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function saveFullAccess(
+  host      ,
+  access_warning        ,
+  project        ,
+  policy        ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE_FULL_ACCESS,
+    {
+      access_warning,
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
 const INSTRUCTION_FILE             = {
   name: "project_policy.instruction_file",
   tier: "kernel",
@@ -929,17 +959,19 @@ function instructionFile(
 )                                   {
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save, INSTRUCTION_FILE, instructionFile };
+return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile };
 })();
 
 const __m7 = (() => {
-const { choices, save } = __m6;
+const { choices, save, saveFullAccess } = __m6;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m3;
+const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+
 const LEVELS                   = [
   { value: "sandboxed", label: "Sandboxed", means: "Sandboxed: edits only its own worktree; no git commits; your keys and other folders stay out of reach." },
   { value: "own_branch", label: "Own branch", means: "Own branch: full git on its own branch in its own git folder; its work reaches your branch only when you Accept." },
-  { value: "full", label: "Full access", means: "" },
+  { value: "full", label: "Full access", means: `Full access: ${FULL_ACCESS_WARNING}` },
 ];
 const NETWORKS                   = [
   { value: "open", label: "Open", means: "Open: public web addresses on any port, for programs that use the proxy CrazyAgent sets." },
@@ -994,7 +1026,8 @@ async function choicesSection(host      , project        )                {
     segmented("network", "Network", NETWORKS, read.value.network),
     ...NETWORKS.map((each) => text(each.means, "muted")),
     text("Your computer, your local network and cloud metadata addresses stay closed.", "muted"),
-    text("Lowering the level stops the agents and shells running above it. An agent with its own branch can't restart once the project is Sandboxed.", "muted"),
+    text("Full access runs agents without a sandbox, so the network choice and the folders below do not apply to it.", "muted"),
+    text("Lowering the level, narrowing the network or turning a toolchain off stops the agents and shells running with more. An agent with its own branch can't restart once the project is Sandboxed. Programs a Full access agent started outside its terminal may live on.", "muted"),
     text("Toolchains agents may use", "muted"),
     ...read.value.toolchains.map((row) =>
       el({ kind: "switch", id: `toolchain-${row.id}`, label: `${clean(row.label)} (${usage(row)})`, on: row.allowed })),
@@ -1020,10 +1053,16 @@ function composed(held              , read               , inputs               
 async function saveChoices(host      , project        , held              , inputs                                    )                {
   if (shown === null) return;
   note = "";
-  const saved = await save(host, project, composed(held, shown, inputs), held.read_paths, held.hidden_paths, held.version);
+  const policy = composed(held, shown, inputs);
+  const raised = inputs.access === "full" && shown.access !== "full";
+  const saved = raised
+    ? await saveFullAccess(host, FULL_ACCESS_WARNING, project, policy, held.read_paths, held.hidden_paths, held.version)
+    : await save(host, project, policy, held.read_paths, held.hidden_paths, held.version);
   if (saved.ok) return;
   const code = codeOf(saved.refusal);
-  note = code === "stale_revision"
+  note = code === "sandbox_full_unavailable_windows"
+    ? "Full access isn't available on Windows in this version."
+    : code === "stale_revision"
     ? "Agent access changed since you opened it. The page now shows the saved access; make your change again."
     : `The access wasn't saved (${clean(code)}).`;
 }

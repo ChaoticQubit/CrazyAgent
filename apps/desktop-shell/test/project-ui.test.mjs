@@ -177,7 +177,7 @@ const choicesOf = (extra = {}) => ok({
   ...extra,
 });
 
-test("settings shows the saved level, network and toolchains and never offers full access", async () => {
+test("settings shows the saved level, network and toolchains and leaves out a level this computer cannot run", async () => {
   const plugin = await settings({ "project_policy.choices": choicesOf() });
   const { desktop } = await plugin.renderBoth(SETTINGS);
   const segments = desktop.page.nodes.map((node) => node.component).filter((component) => component.id === "access" || component.id === "network");
@@ -236,6 +236,16 @@ test("a project with no pool is told its agents cannot start", async () => {
   const plugin = await settings({ "model.pools": ok({ pools: [pool("pool-1", "Main")] }) });
   const shown = texts((await plugin.render(SETTINGS)).page);
   assert.ok(shown.includes("No pool. Agents in this project can't start until you pick one."));
+});
+
+test("full access is offered with its warning and is never preselected", async () => {
+  const levels = ["sandboxed", "own_branch", "full"].map((id) => ({ id, unavailable: "" }));
+  const plugin = await settings({ "project_policy.choices": choicesOf({ levels }) });
+  const { desktop } = await plugin.renderBoth(SETTINGS);
+  const access = desktop.page.nodes.map((node) => node.component).find((component) => component.id === "access");
+  assert.deepEqual(access.choices.map((choice) => choice.value), ["sandboxed", "own_branch", "full"]);
+  assert.equal(access.selected, 1);
+  assert.ok(texts(desktop.page).some((line) => line.includes("they can read your keys and change any file")));
 });
 
 test("waiting proposals are listed first and the roadmap review accepts what it drew", async () => {

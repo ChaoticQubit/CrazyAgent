@@ -795,6 +795,36 @@ function save(
   );
 }
 
+const SAVE_FULL_ACCESS             = {
+  name: "project_policy.save_full_access",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function saveFullAccess(
+  host      ,
+  access_warning        ,
+  project        ,
+  policy        ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE_FULL_ACCESS,
+    {
+      access_warning,
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
 const INSTRUCTION_FILE             = {
   name: "project_policy.instruction_file",
   tier: "kernel",
@@ -808,7 +838,7 @@ function instructionFile(
 )                                   {
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save, INSTRUCTION_FILE, instructionFile };
+return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile };
 })();
 
 const __m7 = (() => {

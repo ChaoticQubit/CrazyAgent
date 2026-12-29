@@ -5,7 +5,7 @@ use kernel_sandbox::toolchains::{ToolHomes, Toolchain};
 use sdk::Refusal;
 use sdk::generated::project_policy::{LevelRow, PolicyChoices, ToolchainRow};
 
-use super::{POLICY_INVALID, new_project_policy, rejected};
+use super::{POLICY_INVALID, rejected};
 
 /// The saved access level, network and toolchains of a project as a launch reads them,
 /// with what this computer cannot run. Inputs: the saved policy, none when never saved,
@@ -17,7 +17,7 @@ pub(super) fn choices(
     homes: &ToolHomes,
 ) -> Result<PolicyChoices, Refusal> {
     let policy = match saved {
-        None => new_project_policy(),
+        None => AgentPolicy::default(),
         Some(text) => {
             serde_json::from_str::<AgentPolicy>(text).map_err(|_| rejected(POLICY_INVALID))?
         }
@@ -27,10 +27,7 @@ pub(super) fn choices(
         .into_iter()
         .map(|level| LevelRow {
             id: level.id().to_owned(),
-            unavailable: match level {
-                AgentAccess::Full => "Full access isn't available in this version.".to_owned(),
-                _ => level.unavailable().unwrap_or_default().to_owned(),
-            },
+            unavailable: level.unavailable().unwrap_or_default().to_owned(),
         })
         .collect();
     let toolchains = Toolchain::ALL
