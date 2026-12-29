@@ -4,7 +4,7 @@ import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const command = (over = {}) => ({
   id: "docs", project: null, runs: ["/usr/local/bin/docs", "--root", "/srv/my docs"], url: null, keys: [],
-  on: true, on_here: true, state: "needs_approval", version: "3", ...over,
+  on: true, on_here: true, state: "needs_approval", version: "3", check: null, ...over,
 });
 const settings = { page: "settings", target: { kind: "none" } };
 const project = { page: "settings", target: { kind: "project", id: "p1" } };
@@ -239,4 +239,27 @@ test("a key shows whether its value is saved, and is saved and forgotten from th
     ["mcp.save_secret", { id: "docs", name: "API_KEY", reaches: "/usr/local/bin/docs --root /srv/my docs" }],
     ["mcp.forget_secret", { id: "docs", name: "other-key" }],
   ]);
+});
+
+test("an approved command server can be checked, and the card shows what was found", async () => {
+  const approved = (check) => command({ state: "approved", check });
+  const found = [
+    [null, []],
+    [{ running: true, problem: null, tools: [] }, ["Checking: starting the server."]],
+    [{ running: false, problem: "it did not answer in time", tools: [] }, ["Couldn't start: it did not answer in time."]],
+    [{ running: false, problem: null, tools: ["search", "fetch"] }, ["Tools (2): search, fetch"]],
+  ];
+  for (const [check, words] of found) {
+    const plugin = await served([approved(check)], { "mcp.check": ok(null) });
+    const { desktop, tui } = await plugin.renderBoth(settings);
+    for (const reply of [desktop, tui]) {
+      for (const word of words) assert.ok(texts(reply.page).includes(word), word);
+    }
+    assert.equal(actions(desktop.page).includes("check:docs"), check?.running !== true);
+  }
+  const plugin = await served([approved(null)], { "mcp.check": ok(null) });
+  await plugin.act("check:docs");
+  assert.deepEqual(writes(plugin), [["mcp.check", { id: "docs" }]]);
+  const waiting = await served([command()]);
+  assert.ok(!actions((await waiting.render(settings)).page).includes("check:docs"));
 });

@@ -1,6 +1,6 @@
 import { button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { add, approve, change, forgetSecret, remove, saveSecret, servers, setOn } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
+import { add, approve, change, check, forgetSecret, remove, saveSecret, servers, setOn } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
 import type { Server } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
@@ -29,6 +29,8 @@ const SENTENCES: Readonly<Record<string, string>> = {
   mcp_key_duplicate: "Each key needs its own name.",
   mcp_key_limit: "A server can have up to 16 keys.",
   mcp_url_keys: "A server by URL can't be given keys yet.",
+  mcp_check_running: "This server is being checked.",
+  mcp_check_command_only: "Only a server started by a command can be checked.",
   mcp_key_missing: "This key was removed.",
   owner_key_invalid: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   paste_refused: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
@@ -150,6 +152,7 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   if (verb === "save" && form !== null) await saving(host, form, inputs);
   if (verb === "approve") await approving(host, first, second);
   if (verb === "toggle") report(await setOn(host, first, here, inputs[`on.${first}`] === "true"));
+  if (verb === "check") report(await check(host, first));
   if (verb === "save-key") await savingKey(host, first, second);
   if (verb === "forget-key") report(await forgetSecret(host, first, second));
   if (verb === "remove") removing = first;

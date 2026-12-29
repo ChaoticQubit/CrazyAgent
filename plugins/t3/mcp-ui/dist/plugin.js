@@ -205,6 +205,7 @@ function encodeServer(value        )       {
     on_here: value.on_here,
     state: value.state,
     version: encodeU64(value.version),
+    check: value.check,
   };
 }
 
@@ -223,6 +224,7 @@ function decodeServer(value      )         {
     on_here: record.on_here           ,
     state: record.state               ,
     version: decodeU64(record.version),
+    check: record.check                      ,
   };
 }
 
@@ -346,6 +348,16 @@ function forgetSecret(host      , id        , name        )                     
   return call(host, FORGET_SECRET, { id, name }, () => null);
 }
 
+const CHECK             = {
+  name: "mcp.check",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function check(host      , id        )                        {
+  return call(host, CHECK, { id }, () => null);
+}
+
 const MCP_EVENT_KINDS = ["McpChanged"]         ;
 
 function decodeMcpEvent(kind        , body      )                  {
@@ -356,7 +368,7 @@ function decodeMcpEvent(kind        , body      )                  {
       return null;
   }
 }
-return { encodeServer, decodeServer, SERVERS, servers, ADD, add, CHANGE, change, REMOVE, remove, SET_ON, setOn, APPROVE, approve, SAVE_SECRET, saveSecret, FORGET_SECRET, forgetSecret, MCP_EVENT_KINDS, decodeMcpEvent };
+return { encodeServer, decodeServer, SERVERS, servers, ADD, add, CHANGE, change, REMOVE, remove, SET_ON, setOn, APPROVE, approve, SAVE_SECRET, saveSecret, FORGET_SECRET, forgetSecret, CHECK, check, MCP_EVENT_KINDS, decodeMcpEvent };
 })();
 
 const __m3 = (() => {
@@ -878,12 +890,23 @@ function keys(server        , owned         )                  {
   ];
 }
 
+function checked(server        )                  {
+  const check = server.check;
+  if (check === null) return [];
+  if (check.running) return [text("Checking: starting the server.", "muted")];
+  if (check.problem !== null) return [el({ kind: "notice", text: `Couldn't start: ${whole(check.problem)}.`, tone: "danger" })];
+  if (check.tools.length === 0) return [text("It started and has no tools.", "muted")];
+  return [text(`Tools (${check.tools.length}): ${whole(check.tools.join(", "))}`, "muted")];
+}
+
 function card(server        , here               , name         )       {
   if (!actionable(server.id)) return text("A server with an unreadable name is stored.", "warning");
   const waiting = server.state === "needs_approval";
   const owned = here === null || server.project === here;
   const approve = waiting
     ? [button("Approve", `approve:${server.version}:${server.id}`, [], { look: "primary" })] : [];
+  const check = owned && !waiting && server.url === null && server.check?.running !== true
+    ? [button("Check", `check:${server.id}`, [], { look: "quiet" })] : [];
   const manage = owned ? [
     button("Change", `edit:${server.id}`, [], { look: "quiet" }),
     button("Remove", `remove:${server.id}`, [], { look: "quiet" }),
@@ -894,10 +917,11 @@ function card(server        , here               , name         )       {
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
       facts(server, here, name),
       ...keys(server, owned),
+      ...checked(server),
       ...(LOOPBACK.test(server.url ?? "")
         ? [text("On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
-      row(...approve, ...toggle(server, here), ...manage),
+      row(...approve, ...check, ...toggle(server, here), ...manage),
     ),
   );
 }
@@ -905,7 +929,7 @@ return { card };
 })();
 
 const { button, clean, el, heading, reply, row, stack, text } = __m0;
-const { add, approve, change, forgetSecret, remove, saveSecret, servers, setOn } = __m2;
+const { add, approve, change, check, forgetSecret, remove, saveSecret, servers, setOn } = __m2;
 const { list: projects } = __m3;
 const { drafted, formTree } = __m4;
 const { card } = __m5;
@@ -930,6 +954,8 @@ const SENTENCES                                   = {
   mcp_key_duplicate: "Each key needs its own name.",
   mcp_key_limit: "A server can have up to 16 keys.",
   mcp_url_keys: "A server by URL can't be given keys yet.",
+  mcp_check_running: "This server is being checked.",
+  mcp_check_command_only: "Only a server started by a command can be checked.",
   mcp_key_missing: "This key was removed.",
   owner_key_invalid: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   paste_refused: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
@@ -1045,6 +1071,7 @@ async function act(host      , press                                            
   if (verb === "save" && form !== null) await saving(host, form, inputs);
   if (verb === "approve") await approving(host, first, second);
   if (verb === "toggle") report(await setOn(host, first, here, inputs[`on.${first}`] === "true"));
+  if (verb === "check") report(await check(host, first));
   if (verb === "save-key") await savingKey(host, first, second);
   if (verb === "forget-key") report(await forgetSecret(host, first, second));
   if (verb === "remove") removing = first;
