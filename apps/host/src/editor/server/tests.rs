@@ -367,37 +367,47 @@ fn a_removed_project_or_another_folder_stops_the_editor() {
     }
 }
 
+/// Asks for a launch's editor without waiting for it. Inputs: the editors and the launch.
+fn begin(servers: &Arc<Servers>, launch: &Launch) -> Result<Answer, &'static str> {
+    let (policy, root) = (launch.policy, launch.root.clone());
+    servers.begin(launch.clone(), move || Some((policy, root.clone())))
+}
+
+/// Waits until a start has ended with a running editor, and names its refusal otherwise.
+fn comes_up(servers: &Servers, project: &str) {
+    let ended = crate::poll_support::poll_until(Instant::now() + Duration::from_secs(90), || {
+        servers.progress(project) != Progress::Starting
+    });
+    assert!(ended, "{project} is still starting");
+    assert_eq!(servers.progress(project), Progress::Running, "{project}");
+}
+
 #[test]
 fn of_nine_projects_opened_at_once_eight_run() {
     let place = place(AgentAccess::Sandboxed);
-    let servers = place.servers(Duration::from_secs(60));
-    let names: Vec<String> = (1..=9).map(|number| format!("p{number}")).collect();
-    let taken: Vec<_> = std::thread::scope(|threads| {
-        let taking: Vec<_> = names
-            .iter()
-            .map(|name| {
-                let servers = &servers;
-                threads.spawn(move || {
-                    let (_, slot) = servers.place(name)?;
-                    let stage = slot.settled(false);
-                    servers.take(name, &slot, stage)
-                })
-            })
-            .collect();
-        taking.into_iter().map(|one| one.join().unwrap()).collect()
-    });
-    let refused: Vec<_> = taken.iter().filter_map(|one| one.as_ref().err()).collect();
-    assert_eq!(refused, [&"editor_servers_full"]);
+    let servers = place.starting_within(Duration::from_secs(600), Duration::from_secs(90));
+    let launches: Vec<Launch> = (1..=9)
+        .map(|number| Launch {
+            project: format!("p{number}"),
+            ..place.launch.clone()
+        })
+        .collect();
+    let (ninth, first_eight) = launches.split_last().unwrap();
+    for launch in first_eight {
+        assert_eq!(begin(&servers, launch), Ok(Answer::Starting));
+    }
+    assert_eq!(begin(&servers, ninth), Err("editor_servers_full"));
+    for launch in first_eight {
+        comes_up(&servers, &launch.project);
+    }
     assert_eq!(servers.running().len(), 8);
-    let ninth = taken.iter().position(Result::is_err).unwrap();
-    let launch = Launch {
-        project: names[ninth].clone(),
-        ..place.launch.clone()
-    };
-    assert_eq!(open(&servers, &launch), Err("editor_servers_full"));
-    drop(taken);
-    assert_eq!(servers.running(), Vec::<String>::new());
-    assert!(open(&servers, &launch).is_ok());
+    let stopped = servers.stop(&first_eight[0].project);
+    assert!(
+        matches!(stopped, Ok(()) | Err(STOP_UNCONFIRMED)),
+        "{stopped:?}"
+    );
+    assert_eq!(begin(&servers, ninth), Ok(Answer::Starting));
+    comes_up(&servers, &ninth.project);
 }
 
 #[test]
