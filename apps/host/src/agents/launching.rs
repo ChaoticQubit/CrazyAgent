@@ -22,7 +22,7 @@ use super::channel::{self, Channel};
 use super::kept::{self, Restored};
 use super::records::Record;
 use super::{AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected};
-use super::{codex, reach, relay, sign_in, terminal, usage};
+use super::{codex, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
 use crate::sdk_exec::{Leaves, run_key, torn_down};
 
@@ -48,10 +48,14 @@ struct Spawned {
     channel: Option<Channel>,
     /// Whose conversation a terminal run keeps, and why it did not get the kept one.
     memory: Option<(kept::Kind, Option<&'static str>)>,
+    /// Whether a terminal run continues the kept conversation.
+    continued: bool,
 }
 
 impl AgentCaps {
-    /// Starts the harness of an agent in its sandbox and sends it its task.
+    /// Starts the harness of an agent in its sandbox and sends it its task. On a terminal the
+    /// task is typed once the screen takes it, unless the stored record says the last run had
+    /// no terminal or this one continues a conversation.
     pub(super) fn launch(
         &self,
         held: &mut Held,
@@ -99,6 +103,7 @@ impl AgentCaps {
                 given,
                 channel,
                 memory,
+                continued,
             }) => {
                 if let Some((_, Some(lost))) = memory {
                     held.records.note_conversation(&record.id, Some(lost));
@@ -128,6 +133,28 @@ impl AgentCaps {
                         return Err(failed(code));
                     }
                 };
+                let note = typing::note_file(self.layout.state_root(), &record.id);
+                let _ = fs::remove_file(&note);
+                let last_had_one = held
+                    .records
+                    .get(&record.id)
+                    .is_some_and(|last| last.terminal);
+                let typed = screen.is_some()
+                    && !continued
+                    && last_had_one
+                    && record.task != terminal::SESSION_TASK;
+                if let Some(keys) = typed.then(|| typing::paste(&record.task)).flatten() {
+                    typing::Typing {
+                        runs: Arc::clone(&self.runs),
+                        owner,
+                        run,
+                        codex: record.harness == "codex",
+                        keys,
+                        note,
+                        within: self.ready_within,
+                    }
+                    .begin();
+                }
                 held.live.insert(
                     record.id.clone(),
                     Live {
@@ -336,6 +363,7 @@ impl AgentCaps {
                 installed,
                 proxy,
                 memory,
+                continued: resume,
             });
         }
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
@@ -351,6 +379,7 @@ impl AgentCaps {
                 installed,
                 proxy: reach.proxy,
                 memory,
+                continued: resume,
             }),
             Err(code) => {
                 let _ = self.runs.stop(leaves.owner, run);

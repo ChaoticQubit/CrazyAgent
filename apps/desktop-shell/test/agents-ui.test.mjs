@@ -76,22 +76,40 @@ test("output split across reads is one line, and dropped output says so", async 
   assert.ok(texts(page).includes("Earlier output is not shown."));
 });
 
-test("start sends the picked harness and task, then opens the new agent", async () => {
+test("a start from the desktop runs on a terminal, which the page then names", async () => {
+  const running = { ...agent("ag-1", "running"), terminal: true };
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.open": ok(running),
+    "agent_desk.list": ok({ items: [running], more: false }),
+  }));
+  const terminalNode = (page) => page.nodes.map((node) => node.component).find((component) => component.kind === "desktop_only");
+  const before = await plugin.render({ page: "agents", target, client: "desktop" });
+  assert.equal(terminalNode(before.page).handle, undefined);
+  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
+  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.open", { project: "p1", harness: "claude-code", task: "Fix it" }]);
+  const after = await plugin.render({ page: "agents", target, client: "desktop" });
+  assert.equal(terminalNode(after.page).handle, "ag-1");
+  const offered = actions(after.page);
+  assert.ok(offered.includes("screen:ag-1") && offered.includes("stop:ag-1"));
+  assert.ok(!offered.includes("show:ag-1") && !offered.includes("interrupt:ag-1"));
+});
+
+test("the terminal app starts an agent without a screen and opens its transcript", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": ok(agent("ag-1", "running")) }));
-  const page = await draw(plugin);
+  const page = (await plugin.render({ page: "agents", target, client: "tui" })).page;
   assert.deepEqual(fieldIds(page), ["task.0"]);
   await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
   assert.deepEqual(plugin.calls.at(-1), ["agent_desk.start", { project: "p1", harness: "claude-code", task: "Fix it" }]);
-  const after = await draw(plugin);
+  const after = (await plugin.render({ page: "agents", target, client: "tui" })).page;
   assert.ok(actions(after).includes("hide"));
   assert.ok(fieldIds(after).includes("task.1"));
 });
 
 test("an empty task starts nothing, and a refused harness leaves the list", async () => {
-  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": refused("agents_harness_unserved") }));
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": refused("agents_harness_unserved") }));
   await draw(plugin);
   await plugin.act("start", { harness: "codex", "task.0": "  " });
-  assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.start"));
+  assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.open"));
   assert.ok(texts(await draw(plugin)).includes("Write what the agent should do."));
   await plugin.act("start", { harness: "codex", "task.0": "Fix it" });
   const page = await draw(plugin);
@@ -197,7 +215,7 @@ test("a discarded agent offers no removal, and an unserved harness is not starte
 });
 
 test("a task over the bus bound says how long it may be", async () => {
-  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": refused("cap_input_too_large") }));
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": refused("cap_input_too_large") }));
   await draw(plugin);
   await plugin.act("start", { harness: "claude-code", "task.0": "long" });
   assert.ok(texts(await draw(plugin)).includes("That text is too long. Use 8 KB or less."));
@@ -223,13 +241,14 @@ test("each long list turns its own page", async () => {
 });
 
 test("the desktop opens a terminal of a harness session or of an agent that is not running", async () => {
-  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": refused("agents_harness_unserved") }));
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": refused("agents_harness_unserved") }));
   const { desktop, tui } = await plugin.renderBoth({ page: "agents", target });
   const terminals = (page) => actions(page).filter((id) => id.startsWith("term:"));
   assert.deepEqual(terminals(desktop.page), ["term:session:claude-code:p1", "term:session:codex:p1", "term:agent:ag-2"]);
   assert.deepEqual(terminals(tui.page), []);
   const boxes = (page) => page.nodes.filter((node) => node.component.kind === "desktop_only").length;
   assert.deepEqual([boxes(desktop.page), boxes(tui.page)], [1, 0]);
+  await draw(plugin);
   await plugin.act("start", { harness: "codex", "task.0": "x" });
   assert.deepEqual(terminals(await draw(plugin)), ["term:session:claude-code:p1", "term:agent:ag-2"]);
 });
@@ -292,7 +311,7 @@ test("a declined removal is not reported as a problem", async () => {
 });
 
 test("a start refused for a missing pool says so and leads to the pools and the project", async () => {
-  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": refused("agents_project_no_pool") }));
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": refused("agents_project_no_pool") }));
   await draw(plugin);
   await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
   const page = await draw(plugin);

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use sdk::Refusal;
-use sdk::generated::agents::Provide;
+use sdk::generated::agents::{Agent, Provide};
 
 use super::usage::{account, counted, counts};
 use super::{Case, PLUGIN, git, signed_in_as};
@@ -844,4 +844,177 @@ fn a_codex_conversation_brings_no_usage_or_limit_to_a_second_account() {
     again(&case, &id);
     counts(&case, [2000, 200]);
     assert_eq!(used(&case, 8), None);
+}
+
+/// A fake Claude Code on a terminal: it shows its input box before it takes a paste, keeps
+/// what arrives early apart, then turns bracketed paste on and keeps what arrives after.
+const LATE: &str = r#"#!/bin/sh
+case "$*" in *--continue*) run=again ;; *) run=new ;; esac
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/-work"
+echo '{"type":"assistant"}' > "$CLAUDE_CONFIG_DIR/projects/-work/s1.jsonl"
+stty raw -echo min 0 time 20
+printf 'bypass permissions on\r\n'
+cat > "early-$run"
+stty min 1 time 0
+printf '\033[?2004h'
+exec cat > "typed-$run"
+"#;
+
+/// A fake Claude Code that asks a question where its input box would be.
+const ASKS: &str = r#"#!/bin/sh
+stty raw -echo
+printf '\033[?2004hDo you trust this folder?\r\n> 1. Yes\r\n'
+exec cat > typed
+"#;
+
+/// A fake Claude Code that shows its input box once it finds the file `release`.
+const HELD: &str = r#"#!/bin/sh
+stty raw -echo
+printf '\033[?2004h'
+while [ ! -f release ]; do sleep 0.05; done
+printf 'bypass permissions on\r\n'
+exec cat > typed
+"#;
+
+fn on_screen(case: &Case, task: &str) -> Agent {
+    case.caps
+        .open(PLUGIN, "p1".into(), "claude-code".into(), task.into())
+        .expect("started on a terminal")
+}
+
+fn arrived(case: &Case, agent: &Agent, name: &str, expected: &str) {
+    let file = case.worktree(agent).join(name);
+    let mut got = String::new();
+    let _ = poll_until(Instant::now() + Duration::from_secs(30), || {
+        got = fs::read_to_string(&file).unwrap_or_default();
+        got.len() >= expected.len()
+    });
+    assert_eq!(got, expected, "{name}");
+}
+
+/// Once a fake keeps a file, waits past the quiet the host waits for and the rest before
+/// Enter. Output: what the file holds then.
+fn settled(case: &Case, agent: &Agent, name: &str) -> String {
+    let file = case.worktree(agent).join(name);
+    assert!(
+        poll_until(Instant::now() + Duration::from_secs(30), || file.exists()),
+        "{name}"
+    );
+    let _ = poll_until(Instant::now() + Duration::from_secs(5), || false);
+    read_in(case, agent, name)
+}
+
+fn read_in(case: &Case, agent: &Agent, name: &str) -> String {
+    fs::read_to_string(case.worktree(agent).join(name)).unwrap_or_else(|_| "absent".into())
+}
+
+fn unsent(case: &Case, agent: &Agent) -> Option<String> {
+    fs::read_to_string(case.records_folder().join(format!("{}.unsent", agent.id))).ok()
+}
+
+#[test]
+fn a_started_agent_gets_its_task_once_whole_when_it_takes_a_paste() {
+    let case = Case::new();
+    case.fake("claude", LATE);
+    let long = "x".repeat(31_000);
+    let task =
+        format!("first\nwide \u{6f22}\u{1f600}\ttab\r\nout\x1b[201~\x03 of\u{9b}201~\n{long}");
+    let agent = on_screen(&case, &task);
+    assert!(agent.terminal && agent.state == "running");
+    assert_eq!(agent.task, task);
+    let typed =
+        format!("\x1b[200~first\rwide \u{6f22}\u{1f600}\ttab\rout[201~ of201~\r{long}\x1b[201~\r");
+    arrived(&case, &agent, "typed-new", &typed);
+    assert_eq!(settled(&case, &agent, "typed-new"), typed);
+    assert_eq!(read_in(&case, &agent, "early-new"), "");
+    assert_eq!(unsent(&case, &agent), None);
+}
+
+#[test]
+fn a_program_that_asks_first_gets_nothing_and_the_record_says_the_task_is_unsent() {
+    let mut case = Case::new();
+    case.caps.ready_within = Duration::from_secs(3);
+    case.fake("claude", ASKS);
+    let agent = on_screen(&case, "fix it");
+    assert!(poll_until(Instant::now() + Duration::from_secs(30), || {
+        unsent(&case, &agent).is_some()
+    }));
+    assert_eq!(
+        unsent(&case, &agent).as_deref(),
+        Some(
+            "The task was not typed, because the program did not show it was ready for it in time."
+        )
+    );
+    assert_eq!(settled(&case, &agent, "typed"), "");
+    typed(&case, &agent.id, "1");
+    arrived(&case, &agent, "typed", "1");
+}
+
+#[test]
+fn a_continued_conversation_is_not_given_the_task_again_and_a_lost_one_is() {
+    let case = Case::new();
+    case.fake("claude", LATE);
+    let agent = on_screen(&case, "fix it");
+    let typed = "\x1b[200~fix it\x1b[201~\r";
+    arrived(&case, &agent, "typed-new", typed);
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let open = || {
+        opened(
+            &case,
+            Action::Agent {
+                id: agent.id.clone(),
+                rows: 24,
+                cols: 80,
+            },
+        )
+    };
+    open();
+    assert_eq!(settled(&case, &agent, "typed-again"), "");
+    assert_eq!(read_in(&case, &agent, "early-again"), "");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    fs::remove_dir_all(kept_folder(&case, &agent.id)).expect("the conversation lost");
+    fs::remove_file(case.worktree(&agent).join("typed-new")).expect("cleared");
+    open();
+    arrived(&case, &agent, "typed-new", typed);
+}
+
+#[test]
+fn a_run_stopped_before_typing_gets_nothing_and_the_next_agent_only_its_own_task() {
+    let case = Case::new();
+    case.fake("claude", HELD);
+    let first = on_screen(&case, "first task");
+    case.caps.stop(PLUGIN, first.id.clone()).expect("stopped");
+    let second = on_screen(&case, "second task");
+    for agent in [&first, &second] {
+        fs::write(case.worktree(agent).join("release"), "").expect("released");
+    }
+    let typed = "\x1b[200~second task\x1b[201~\r";
+    arrived(&case, &second, "typed", typed);
+    assert_eq!(settled(&case, &second, "typed"), typed);
+    assert!(["", "absent"].contains(&read_in(&case, &first, "typed").as_str()));
+    assert_eq!(unsent(&case, &first), None);
+}
+
+#[test]
+fn a_headless_run_opened_on_a_terminal_later_is_not_given_its_task() {
+    let case = Case::new();
+    case.fake("claude", LATE);
+    let id = case.start().expect("started").id;
+    case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+    let agent = case
+        .caps
+        .list(PLUGIN, "p1".into(), 0)
+        .expect("listed")
+        .items[0]
+        .clone();
+    opened(
+        &case,
+        Action::Agent {
+            id,
+            rows: 24,
+            cols: 80,
+        },
+    );
+    assert_eq!(settled(&case, &agent, "typed-new"), "");
+    assert_eq!(read_in(&case, &agent, "typed-again"), "absent");
 }

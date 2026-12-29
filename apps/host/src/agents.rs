@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
@@ -60,6 +60,7 @@ mod sign_in;
 pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;
+mod typing;
 mod usage;
 pub(crate) mod watch;
 
@@ -207,6 +208,8 @@ pub struct AgentCaps {
     accounts: Arc<dyn Accounts>,
     desk: Option<Arc<dyn Desk>>,
     held: Mutex<Held>,
+    /// How long a started harness has to show its input box before its task stays untyped.
+    ready_within: Duration,
 }
 
 impl AgentCaps {
@@ -227,6 +230,7 @@ impl AgentCaps {
             projects,
             accounts: accounts.into(),
             desk: None,
+            ready_within: typing::READY_WITHIN,
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),
@@ -570,15 +574,22 @@ impl agents::Provide for AgentCaps {
         harness: String,
         task: String,
     ) -> Result<Agent, Refusal> {
-        let started = self.start_new(project, harness, task);
+        let started = self.start_new(project, harness, task, None);
         match caller {
             WORKFLOW_PLUGIN => started,
             _ => started.inspect_err(|refusal| start_refused("agent", refusal)),
         }
     }
 
-    fn open(&self, _: &'static str, _: String, _: String, _: String) -> Result<Agent, Refusal> {
-        Err(rejected("agents_terminal_unserved"))
+    fn open(
+        &self,
+        _: &'static str,
+        project: String,
+        harness: String,
+        task: String,
+    ) -> Result<Agent, Refusal> {
+        self.start_new(project, harness, task, Some(typing::SIZE))
+            .inspect_err(|refusal| start_refused("agent", refusal))
     }
 
     fn counts(&self, _: &'static str) -> Result<AgentCounts, Refusal> {
@@ -783,6 +794,7 @@ impl agents::Provide for AgentCaps {
         self.remove_copy(&record).map_err(failed)?;
         kept::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
+        let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));
         Ok(())
     }
 
@@ -908,8 +920,15 @@ impl AgentCaps {
     }
 
     /// Starts a new agent on an account of the project's pool. Inputs: the project, the
-    /// harness and the task. Output: the agent, or the refusal, with nothing left behind.
-    fn start_new(&self, project: String, harness: String, task: String) -> Result<Agent, Refusal> {
+    /// harness, the task and, for a run on a terminal, its size. Output: the agent, or the
+    /// refusal, with nothing left behind.
+    fn start_new(
+        &self,
+        project: String,
+        harness: String,
+        task: String,
+        screen: Option<Size>,
+    ) -> Result<Agent, Refusal> {
         if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
             return Err(rejected("agents_task_invalid"));
         }
@@ -930,7 +949,7 @@ impl AgentCaps {
                 task,
             },
             &picked,
-            None,
+            screen,
         );
         if started.is_err() {
             self.accounts.release(picked.id);

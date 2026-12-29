@@ -1,18 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { dispose, home, run, settled, start, until } from "./harness.mjs";
+import { waitUntil } from "./wait.mjs";
 
 /** Starts the installed Claude Code in the real app on a throwaway home, as an agent and in a
  * terminal: first in a project with no pool, which must name what is missing, then once the
- * pool is made and picked on the screens. No terminal is opened by a press: the Terminals
- * tab opens the one its box names, which this run changes to the project's session because no
- * bundled screen names it yet. The account is signed in with made-up tokens, so the
- * agent's own answer is that they are refused. macOS only, from a logged-in session, with
- * Claude Code installed: `node apps/desktop-shell/test/live/agents.mjs [folder for pictures]`. */
+ * pool is made and picked on the screens. A started agent shows its own screen with its task
+ * typed into it, and Codex, when installed, asks about the folder first and is typed nothing.
+ * The project's session is opened by no press: the Terminals tab opens the terminal its box
+ * names, which this run changes to the session because no bundled screen names it yet. The
+ * accounts are made up, so the agents' own answer is that they are refused. macOS only, from a logged-in session,
+ * with Claude Code installed: `node apps/desktop-shell/test/live/agents.mjs [folder for pictures]`. */
 const CLAUDE = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"].find((path) => existsSync(path));
 assert.ok(CLAUDE, "Claude Code is not installed here");
+const CODEX = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"].find((path) => existsSync(path));
 const NO_POOL = "This project has no account pool";
 const shots = process.argv[2] === undefined ? null : resolve(process.argv[2]);
 const state = join(home, "Library/Application Support/CrazyAgent/host");
@@ -26,6 +30,27 @@ function signIn() {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const claudeAiOauth = { accessToken: "made-up", refreshToken: "made-up", expiresAt: 4102444800000, scopes: ["user:inference"] };
   writeFileSync(join(folder, ".credentials.json"), JSON.stringify({ claudeAiOauth }), { mode: 0o600 });
+}
+
+/** A local stand-in for a model endpoint, which keeps what it is sent and refuses it. */
+const sent = [];
+const endpoint = createServer((request, response) => {
+  let body = "";
+  request.on("data", (part) => { body += part; });
+  request.on("end", () => {
+    sent.push(body);
+    response.writeHead(400, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { message: "made-up endpoint" } }));
+  });
+});
+
+/** Adds a second account to the one pool, for Codex, on the local stand-in, which needs no key. */
+async function addCodex() {
+  await new Promise((ready) => endpoint.listen(0, "127.0.0.1", ready));
+  const url = `http://127.0.0.1:${endpoint.address().port}/v1`;
+  const rows = `INSERT INTO model_accounts(provider,method,name,url,model,keyed,signed_in) VALUES('local','url','Local 1','${url}','made-up-model',0,1);`
+    + "INSERT INTO model_pool_members(pool,position,account) SELECT id,9,last_insert_rowid() FROM model_pools";
+  execFileSync("/usr/bin/sqlite3", ["-cmd", ".timeout 5000", join(state, "engine.db"), rows]);
 }
 
 let app = null;
@@ -83,12 +108,12 @@ try {
   const project = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");
 
-  const typeTask = async () => {
+  const typeTask = async (task) => {
     await app.page(`const field = document.querySelector(".frame-main textarea"); field.focus(); field.select(); return null`);
-    await app.send("key", "say hi");
+    await app.send("key", task);
   };
   await go(`#/project/${project}/agents`);
-  await typeTask();
+  await typeTask("say hi");
   await press("Start agent", ".frame-main", NO_POOL);
   await app.snapshot("no-pool");
   await app.page(NAME_SESSION);
@@ -117,20 +142,65 @@ try {
   });
   await go(`#/project/${project}/agents`);
   await until("the old note gone once a pool is picked", async () => !(await sees("This project has no account pool")));
-  await typeTask();
-  await press("Start agent", ".frame-main", "Running");
+  const views = async () => (await app.send("views", "")).flatMap((window) => window.views);
+  const agentScreen = async (words) => {
+    await app.page(`document.querySelector("section.terminal-box").scrollIntoView(); return null`);
+    return until(`"${words}" on the agent's screen`, async () =>
+      (await views()).find((view) => !view.hidden && view.height > 100 && view.text.includes(words)))
+      .catch(async (error) => { console.error(JSON.stringify(await views())); console.error(await app.text()); throw error; });
+  };
+  const unsent = () => readdirSync(join(state, "agent-records")).filter((name) => name.endsWith(".unsent"));
+  if (CODEX !== undefined) {
+    await addCodex();
+    await pick("Codex");
+    await settled(app);
+    await typeTask("say hi from codex");
+    await press("Start agent", ".frame-main", "Running");
+    const asked = await agentScreen("Folder access");
+    console.log(`Codex asks first\n${asked.text}`);
+    await app.snapshot("agent-codex-asks");
+    await waitUntil("the record saying the task is unsent", () => unsent().length === 1, Boolean, 90_000);
+    assert.ok(!(await agentScreen("Folder access")).text.includes("say hi"), "nothing is typed into Codex's question");
+    assert.equal(sent.length, 0, "Codex sent the model nothing");
+    console.log(readFileSync(join(state, "agent-records", unsent()[0]), "utf8"));
+    await pick("Claude Code");
+    await settled(app);
+  }
+
+  /** The messages with these words in Claude Code's own records of its conversations. */
+  const recorded = (words) => readdirSync(join(state, "agents")).flatMap((run) => {
+    const projects = join(state, "agents", run, "home/projects");
+    if (!existsSync(projects)) return [];
+    return readdirSync(projects, { recursive: true }).filter((name) => name.endsWith(".jsonl"))
+      .flatMap((name) => readFileSync(join(projects, name), "utf8").split("\n"))
+      .filter((line) => line.includes('"type":"user"') && line.includes(words));
+  });
+  const long = `second line \u6f22\u5b57 ${"x".repeat(1500)}`;
+  await typeTask(`say hi\n${long}`);
+  assert.equal(await app.page(`return document.querySelector(".frame-main textarea").value`), `say hi\n${long}`);
+  await settled(app);
+  await app.tap("Start agent", ".frame-main");
+  await app.page(`location.hash = ${JSON.stringify(`#/project/${project}/overview`)}; return null`);
+  const unseen = Date.now();
   await until("Claude Code under the host", () => running().length === 1);
   assert.ok(!running()[0].includes("native-default"), "the account's own model is not named");
-  await until("the agent's answer", async () => {
-    await app.tap("Refresh", ".frame-main");
-    return (await app.text()).includes("Failed to authenticate");
-  });
+  await until("the whole task in Claude Code's own record with no view of its terminal", () => recorded(long).length > 0);
+  console.log(`Claude Code took the task ${Date.now() - unseen} ms after Start, with its terminal out of sight`);
+  await go(`#/project/${project}/agents`);
+  await until("the new agent's row", () => sees("Claude Code on agent/"));
+  await app.tap("Show terminal", ".frame-main");
+  const answered = await agentScreen("401");
+  console.log(`Claude Code's screen\n${answered.text}`);
+  assert.equal(recorded(long).length, 1, "the task is typed once");
+  assert.ok(recorded(long)[0].includes("say hi\\n"), "its lines arrive as lines");
   await app.snapshot("agent");
-  const views = async () => (await app.send("views", "")).flatMap((window) => window.views);
   const claudeScreen = () => until("Claude Code's words on the terminal", async () =>
     (await views()).find((view) => !view.hidden && view.height > 100 && /claude/iu.test(view.text)))
     .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
+  const tabs = () => app.page(`return document.querySelectorAll(".terminal-tabs button").length`);
+  const agents = CODEX === undefined ? 1 : 2;
 
+  await app.size(1200, 900);
   await app.page(`const field = document.createElement("input"); field.id = "typed"; field.style.cssText = "position:fixed;left:0;top:0;width:1px"; document.body.append(field); field.focus();
     const sheet = document.createElement("div"); sheet.id = "sheet"; sheet.setAttribute("aria-modal", "true"); document.body.append(sheet); return null`);
   await app.page(`window.__session = true; return null`);
@@ -159,7 +229,7 @@ try {
   const again = await claudeScreen();
   console.log(`back after ${Date.now() - back} ms\n${again.text}`);
   assert.deepEqual(running().map((line) => Number.parseInt(line, 10)).sort(), before, "the same session");
-  assert.equal(await app.page(`return document.querySelectorAll(".terminal-tabs button").length`), 1);
+  assert.equal(await tabs(), agents + 1);
   await app.snapshot("session-again");
 
   await go(`#/project/${project}/overview`);
@@ -169,12 +239,14 @@ try {
     (await views()).find((view) => !view.hidden && view.height > 100 && view.text.trim() !== "" && !/claude code/iu.test(view.text)))
     .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
   console.log(`shell by itself:\n${shell.text}`);
-  assert.equal(await app.page(`return document.querySelectorAll(".terminal-tabs button").length`), 2);
+  assert.equal(await tabs(), agents + 2);
   console.log("live run passed: no pool named, then an agent, and the session and a shell with no press");
 } catch (error) {
   console.log(app === null ? "no app" : await app.text().catch(() => ""));
   console.log(existsSync(join(state, "host.log")) ? log() : "no host log");
   throw error;
 } finally {
+  endpoint.close();
+  endpoint.closeAllConnections();
   await dispose(app);
 }
