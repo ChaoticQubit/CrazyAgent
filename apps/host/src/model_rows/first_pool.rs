@@ -93,6 +93,26 @@ pub(crate) fn make(tx: &Transaction<'_>) -> Result<(), Refusal> {
     settle(tx)
 }
 
+/// Gives an account that has just become able to take work for the first time its pool: makes
+/// the first pool when it is due, and otherwise fills the pool the host made, under whatever
+/// name, when that holds no account and this is the owner's only one. The pool's projects stay
+/// as they are. Inputs: the transaction, which the caller commits whole, and the account.
+/// Output: nothing, or the store's refusal.
+pub(crate) fn arrive(tx: &Transaction<'_>, account: i64) -> Result<(), Refusal> {
+    make(tx)?;
+    if only_account(tx)? != Some(account) {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO model_pool_members(pool,position,account)
+         SELECT id, 0, ?2 FROM model_pools WHERE id=?1
+         AND NOT EXISTS (SELECT 1 FROM model_pool_members WHERE pool=?1)",
+        params![FIRST_POOL, account],
+    )
+    .map(drop)
+    .map_err(failed)
+}
+
 /// Makes the first pool at the start of a host when it is due. Input: a writing connection.
 /// Output: nothing, or the store's refusal, after which nothing is kept.
 pub(crate) fn start(db: &Connection) -> Result<(), Refusal> {

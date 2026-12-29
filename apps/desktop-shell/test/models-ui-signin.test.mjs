@@ -161,12 +161,14 @@ for (const [method, provider, start, device_code, url] of [
 }
 
 test("Account added names the pool that already has the account and offers no other", async () => {
-  const held = { id: "first-pool", name: "Main pool", members: ["1"], projects: [], strategy: null, fallback_allowed: false };
-  const plugin = await open({ "harness.sign_in_status": view("signed_in"), "model.pools": ok({ pools: [held] }) });
-  await press(plugin, ["add-open", "add-pick:claude", "signin-start"]);
-  const { page } = await drawn(plugin);
-  assert.ok(texts(page).includes("Added to Main pool."));
-  assert.deepEqual(actions(page), ["add-close", "add-open"]);
+  for (const name of ["Main pool", "Work"]) {
+    const held = { id: "first-pool", name, members: ["1"], projects: [], strategy: null, fallback_allowed: false };
+    const plugin = await open({ "harness.sign_in_status": view("signed_in"), "model.pools": ok({ pools: [held] }) });
+    await press(plugin, ["add-open", "add-pick:claude", "signin-start"]);
+    const { page } = await drawn(plugin);
+    assert.ok(texts(page).includes(`Added to ${name}.`));
+    assert.deepEqual(actions(page), ["add-close", "add-open"]);
+  }
 });
 
 test("Account added offers a pool and puts the account in the picked one", async () => {

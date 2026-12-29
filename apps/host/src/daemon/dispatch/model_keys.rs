@@ -129,6 +129,12 @@ fn end_step(tx: &Transaction<'_>, account: i64, end: End) -> Result<bool, &'stat
     Ok(ended == 1)
 }
 
+/// The account an add made. Input: the call's output. Output: its seq, or none when the output
+/// names no account.
+fn added_account(output: &[u8]) -> Option<i64> {
+    serde_json::from_slice::<String>(output).ok()?.parse().ok()
+}
+
 /// Marks the account a call wants a keychain step for. The write of a removal is taken back,
 /// so the account stays whole until its key is gone. Inputs: the transaction, whether the
 /// call adds and the account. Output: nothing, `account_busy` for an add already being
@@ -255,7 +261,14 @@ impl Dispatch {
         }
         let step = match turn.keys.wanted.take() {
             None => {
-                first_pool::make(&tx).map_err(|refusal| reply(Err(refusal), true))?;
+                let added = (capability == ADD)
+                    .then(|| result.as_deref().ok().and_then(added_account))
+                    .flatten();
+                match added {
+                    Some(account) => first_pool::arrive(&tx, account),
+                    None => first_pool::make(&tx),
+                }
+                .map_err(|refusal| reply(Err(refusal), true))?;
                 None
             }
             Some((caller, name)) => {
@@ -305,9 +318,9 @@ impl Dispatch {
     }
 }
 
-/// Ends an account's step in one write, which makes the first pool when it is due and tells
-/// watchers of the accounts. Inputs: a
-/// writing connection, the serving flag, the account and how its step ended. Output: as
+/// Ends an account's step in one write, which makes the first pool when it is due, fills it
+/// when a saved key calls for that and tells watchers of the accounts. Inputs: a writing
+/// connection, the serving flag, the account and how its step ended. Output: as
 /// [`end_step`].
 fn settled(
     db: &mut Connection,
@@ -319,7 +332,11 @@ fn settled(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORE_FAILED)?;
     let ended = end_step(&tx, account, end)?;
-    first_pool::make(&tx).map_err(|_| STORE_FAILED)?;
+    match end {
+        End::Saved if ended => first_pool::arrive(&tx, account),
+        _ => first_pool::make(&tx),
+    }
+    .map_err(|_| STORE_FAILED)?;
     {
         let log = serving::writing(&tx, serving);
         let told = HostEmits::bundled(&log, now_ms()).emitted(PLUGIN, &[CHANGED]);

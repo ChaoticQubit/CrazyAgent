@@ -321,6 +321,34 @@ fn the_first_pool_waits_for_the_key_and_takes_the_one_account_left() {
 }
 
 #[test]
+fn an_emptied_first_pool_takes_a_new_only_account_once_its_key_is_saved() {
+    let rig = rig();
+    let db = crate::store::open(rig.root.path()).unwrap();
+    let members = || count(&db, "model_pool_members");
+    add(&rig.dispatch, "First");
+    remove(&rig.dispatch, "1");
+    assert_eq!((count(&db, "model_pools"), members()), (1, 0));
+    rig.keys.put_fails.store(true, Ordering::SeqCst);
+    add(&rig.dispatch, "Second");
+    assert_eq!(members(), 0, "no key was saved");
+    rig.keys.put_fails.store(false, Ordering::SeqCst);
+    let (saving, release) = held_at(&rig, Op::Put, |dispatch| add(dispatch, "Second"));
+    assert_eq!(members(), 0, "the key is still being saved");
+    release.send(()).unwrap();
+    assert!(saving.join().unwrap()["output"].is_string());
+    assert_eq!(members(), 1);
+    db.execute_batch("DELETE FROM model_pool_members").unwrap();
+    rig.keys.delete_fails.store(true, Ordering::SeqCst);
+    let held = names(&rig.dispatch).len();
+    let seq: i64 = db
+        .query_row("SELECT seq FROM model_accounts", [], |row| row.get(0))
+        .unwrap();
+    remove(&rig.dispatch, &seq.to_string());
+    assert_eq!(names(&rig.dispatch).len(), held, "the removal was not done");
+    assert_eq!(members(), 0, "an account that stays is no new one");
+}
+
+#[test]
 fn removing_one_of_two_accounts_makes_the_pool_of_the_other() {
     let rig = rig();
     add(&rig.dispatch, "First");

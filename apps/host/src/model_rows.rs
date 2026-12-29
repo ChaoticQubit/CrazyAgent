@@ -210,7 +210,8 @@ pub(crate) const POLLED: &str =
     "a.method='subscription' AND a.signed_in=1 AND a.provider IN ('claude','chatgpt')";
 
 /// Records whether a subscription account's sign-in holds, and with a sign-in makes the first
-/// pool when it is due, in one write; any other account is left as it is. Inputs: a writing
+/// pool when it is due, or fills it when the account's first sign-in calls for that, in one
+/// write; any other account is left as it is. Inputs: a writing
 /// connection, the account and whether it does.
 ///
 /// # Errors
@@ -234,12 +235,24 @@ pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> Result<
         )
         .map_err(failed)?;
     }
+    let arrives: bool = signed_in
+        && tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM model_accounts
+                 WHERE seq=?1 AND signed_in=0 AND method='subscription'
+                 AND seq NOT IN (SELECT account FROM model_signed_out))",
+                [account],
+                |row| row.get(0),
+            )
+            .map_err(failed)?;
     tx.execute(
         "UPDATE model_accounts SET signed_in=?2 WHERE seq=?1 AND method='subscription'",
         params![account, signed_in],
     )
     .map_err(failed)?;
-    if signed_in {
+    if arrives {
+        first_pool::arrive(&tx, account)?;
+    } else if signed_in {
         first_pool::make(&tx)?;
     }
     tx.commit().map_err(failed)
