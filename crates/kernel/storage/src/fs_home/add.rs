@@ -2,12 +2,13 @@ use super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress};
 use super::held::{self, Held};
 #[cfg(unix)]
 use super::landing::FolderMark;
+#[cfg(unix)]
 use super::move_home::staging_of;
 use super::platform::Tree;
 use super::refused;
 use super::walk::{self, Copying, Placing, Spot};
 use crate::StorageError;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
@@ -170,6 +171,22 @@ fn tree(held: &Held, path: &Path) -> Result<Tree, StorageError> {
 ///
 /// A `home_source_*` code, or `home_destination_exists`.
 pub fn check(home: &Path, data: &Path, picked: &str) -> Result<Source, StorageError> {
+    let path = picked_folder(picked)?;
+    let home = std::fs::canonicalize(home).map_err(|_| refused("projects_home_missing"))?;
+    if path.starts_with(&home) {
+        return Err(refused("home_source_in_home"));
+    }
+    apart(&path, &home, data)?;
+    let name = named(&path)?;
+    owned(&path)?;
+    if std::fs::symlink_metadata(home.join(&name)).is_ok() {
+        return Err(refused("home_destination_exists"));
+    }
+    Ok(Source { path, name })
+}
+
+/// The real path of a picked folder, which is no link itself.
+fn picked_folder(picked: &str) -> Result<PathBuf, StorageError> {
     let given = Path::new(picked);
     if !given.is_absolute() || picked.len() > PATH_BYTES_MAX || picked.contains('\0') {
         return Err(refused("home_source_invalid"));
@@ -178,29 +195,55 @@ pub fn check(home: &Path, data: &Path, picked: &str) -> Result<Source, StorageEr
     if !found.is_dir() {
         return Err(refused("home_source_not_folder"));
     }
-    let path = std::fs::canonicalize(given).map_err(|_| refused("home_source_missing"))?;
-    let home = std::fs::canonicalize(home).map_err(|_| refused("projects_home_missing"))?;
+    std::fs::canonicalize(given).map_err(|_| refused("home_source_missing"))
+}
+
+/// Refuses a folder no project may be kept in: one that holds the home folder, the projects
+/// folder or the app's own data, or lies in that data, and a system or private one.
+fn apart(path: &Path, home: &Path, data: &Path) -> Result<(), StorageError> {
     let data = std::fs::canonicalize(data).map_err(|_| refused("home_source_unsafe"))?;
-    if path.starts_with(&home) {
-        return Err(refused("home_source_in_home"));
-    }
     let owner = owner_home()?;
     if path.parent().is_none()
-        || owner.starts_with(&path)
-        || home.starts_with(&path)
+        || owner.starts_with(path)
+        || home.starts_with(path)
         || path.starts_with(&data)
-        || data.starts_with(&path)
-        || system(&path)
+        || data.starts_with(path)
+        || system(path)
     {
         return Err(refused("home_source_unsafe"));
     }
-    private(&path, &owner)?;
-    let name = named(&path)?;
-    owned(&path)?;
-    if std::fs::symlink_metadata(home.join(&name)).is_ok() {
-        return Err(refused("home_destination_exists"));
+    private(path, &owner)
+}
+
+/// Checks a folder the owner says is a project the app already has. It passes in the projects
+/// folder only under the project's own name; anywhere else it is checked as [`check`] does,
+/// under any name, and may not hold or lie in the kept folder of another project.
+///
+/// Inputs: the store, the projects folder, which may be away, with the app's data folder, the
+/// picked path and the project's folder name. Output: the folder's real path.
+///
+/// # Errors
+///
+/// A `home_source_*` code, `projects_folder_renamed`, or `home_places_unreadable`.
+pub fn check_found(
+    db: &Connection,
+    (home, data): (&Path, &Path),
+    picked: &str,
+    name: &str,
+) -> Result<PathBuf, StorageError> {
+    let path = picked_folder(picked)?;
+    apart(&path, home, data)?;
+    if path.starts_with(home) && path != home.join(name) {
+        return Err(refused("projects_folder_renamed"));
     }
-    Ok(Source { path, name })
+    owned(&path)?;
+    let taken = recorded(db)?.iter().any(|(held, at)| {
+        !held.eq_ignore_ascii_case(name) && (at.starts_with(&path) || path.starts_with(at))
+    });
+    if taken {
+        return Err(refused("home_source_added"));
+    }
+    Ok(path)
 }
 
 /// Copies a checked folder into the projects folder under its own name, through a staging
@@ -218,12 +261,14 @@ pub fn copy_in(home: &Path, source: &Source) -> Result<(), StorageError> {
 }
 
 /// The staging prefix of the copy a project move makes, which no other copy uses.
+#[cfg(unix)]
 fn move_staging(exchange: u64) -> String {
     format!("{ADD_STAGING}p{exchange:016x}-")
 }
 
-/// Copies as [`copy_in`] for one project move, and tells which folder is about to take the
-/// name once it is checked whole, so the move has it on record before the name shows.
+/// Copies as [`copy_in`] for one project move, and tells which folder it copies into: once
+/// it is made and still empty, once it is filled, and right before it takes the name, so the
+/// move has it on record before the name shows and after a stop.
 ///
 /// Inputs: the projects folder, the folder, the move's exchange and what is told.
 ///
@@ -246,17 +291,22 @@ pub fn copy_for_move(
     })
 }
 
-/// Removes the staging folders a stopped copy of one project move left in the projects
-/// folder, by the names only that move gives, never through a link. No copy of that move may
-/// be running. Inputs: the projects folder and the move's exchange. Output: how many were
-/// removed.
-pub fn sweep_move(home: &Path, exchange: u64) -> usize {
-    std::fs::canonicalize(home)
-        .ok()
-        .and_then(|home| tree(&owned(&home).ok()?, &home).ok())
-        .map_or(0, |tree| {
-            walk::sweep(&tree, &staging_of(move_staging(exchange)))
-        })
+/// Removes the staging folder a stopped copy of one project move left in the projects folder:
+/// the one with a name only that move gives that is also the folder the move has on record,
+/// never through a link. No copy of that move may be running. Inputs: the projects folder,
+/// the move's exchange and the folder on record. Output: how many were removed.
+#[cfg(unix)]
+pub fn sweep_move(home: &Path, exchange: u64, made: &FolderMark) -> usize {
+    let Ok(home) = std::fs::canonicalize(home) else {
+        return 0;
+    };
+    let named = staging_of(move_staging(exchange));
+    let ours = |name: &str| {
+        named(name) && FolderMark::of(&home.join(name)).is_some_and(|at| made.same(&at))
+    };
+    owned(&home)
+        .and_then(|held| tree(&held, &home))
+        .map_or(0, |tree| walk::sweep(&tree, &ours))
 }
 
 fn copy_through(
@@ -378,6 +428,32 @@ pub fn keep(db: &Connection, source: &Source) -> Result<(), StorageError> {
     )
     .map_err(unread)?;
     Ok(())
+}
+
+/// Keeps a project's folder at a path under its name in place of any kept before, or, with
+/// none, in the projects folder. Nothing on disk changes. Inputs: the open transaction, the
+/// project's folder name and the checked path.
+///
+/// # Errors
+///
+/// `home_source_name` or `home_places_unreadable`.
+pub fn set_place(
+    tx: &Transaction<'_>,
+    name: &str,
+    path: Option<&Path>,
+) -> Result<(), StorageError> {
+    tx.execute("DELETE FROM fs_home_places WHERE name = ?1", [name])
+        .map_err(unread)?;
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let path = path.to_str().ok_or_else(|| refused("home_source_name"))?;
+    tx.execute(
+        "INSERT INTO fs_home_places (name, path) VALUES (?1, ?2)",
+        [name, path],
+    )
+    .map(drop)
+    .map_err(unread)
 }
 
 /// Stops keeping the folder kept at a path, once its project is somewhere else. Nothing on

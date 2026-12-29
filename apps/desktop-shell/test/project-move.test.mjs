@@ -13,6 +13,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "owner.copy_project": ok({}),
   ...fixtures,
 });
+const moving = refused("projects_moving");
 const page = async (plugin) => (await plugin.renderBoth(AT)).desktop.page;
 const owner = (plugin) => plugin.calls.filter(([name]) => name.startsWith("owner."));
 
@@ -28,6 +29,30 @@ test("a project inside it offers neither", async () => {
     const drawn = await page(await open({ "project_policy.placed_outside": placed }));
     assert.ok(!actions(drawn).includes("move-project"));
     assert.ok(!actions(drawn).includes("copy-project"));
+  }
+});
+
+test("with the projects folder away a project says why it offers no Move", async () => {
+  const away = "No projects folder can be found, so nothing can be moved into it now. If yours is on a disk, connect the disk. If you have none yet, choose one first.";
+  const drawn = await page(await open({ "project_policy.placed_outside": refused("fs_home_unset") }));
+  assert.ok(texts(drawn).includes(away));
+  for (const placed of [ok(true), ok(false), moving]) {
+    assert.ok(!texts(await page(await open({ "project_policy.placed_outside": placed }))).includes(away));
+  }
+});
+
+test("a refused Copy says that nothing was copied", async () => {
+  for (const code of ["projects_move_exists", "projects_move_changed", "projects_move_agents_unknown"]) {
+    const plugin = await open({ "owner.copy_project": refused(code), "owner.move_project": refused(code) });
+    await page(plugin);
+    await plugin.act("copy-project");
+    const copied = texts(await page(plugin)).join("\n");
+    assert.match(copied, /nothing was copied/i);
+    assert.doesNotMatch(copied, /nothing was moved/i);
+    await plugin.act("move-project");
+    assert.match(texts(await page(plugin)).join("\n"), /nothing was moved/i);
+    const ended = texts(await page(await open({ "project_policy.move_state": ok(code) }))).join("\n");
+    assert.doesNotMatch(ended, /nothing was copied/i, "what ended may have been a move");
   }
 });
 
@@ -50,8 +75,6 @@ test("a refused move says why, and a declined one says nothing", async () => {
   await declined.act("move-project");
   assert.deepEqual(texts(await page(declined)), before);
 });
-
-const moving = refused("projects_moving");
 
 test("a copy that goes on says so, and how it ended once it has", async () => {
   let state = "projects_move_copying";
@@ -89,7 +112,7 @@ test("a folder that moved but is not finished says so and offers to finish", asy
   await plugin.act("move-project");
   const drawn = await page(plugin);
   const seen = texts(drawn).join("\n");
-  assert.ok(seen.includes("The folder is in your projects folder, but CrazyAgent couldn't finish"), seen);
+  assert.ok(seen.includes("The folder is in its new place, but CrazyAgent couldn't finish"), seen);
   assert.ok(!seen.includes("wasn't moved"), seen);
   assert.deepEqual(actions(drawn).filter((id) => id.endsWith("-project")), ["move-project"]);
   state = null;
@@ -106,10 +129,10 @@ test("no reason a copy may fail for is shown as a code", async () => {
   for (const code of codes) {
     const shown = texts(await page(await open({ "project_policy.move_state": ok(code) }))).join("\n");
     assert.ok(!shown.includes("home_") && !shown.includes("projects_"), `${code}: ${shown}`);
-    assert.ok(!shown.includes("wasn't copied ("), `${code}: ${shown}`);
+    assert.ok(!shown.includes("wasn't moved or copied ("), `${code}: ${shown}`);
   }
   const other = texts(await page(await open({ "project_policy.move_state": ok("something_new") }))).join("\n");
-  assert.ok(other.includes("The folder wasn't copied (something_new)."), other);
+  assert.ok(other.includes("The folder wasn't moved or copied (something_new)."), other);
 });
 
 test("what a move said stays with its project, and a done one is no warning", async () => {
@@ -128,6 +151,7 @@ test("a move that cannot go on says what stands in the way and offers no dead bu
   const said = {
     projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
     projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it back in one of those places and the move finishes by itself.",
+    projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",
     projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   };
   for (const [code, words] of Object.entries(said)) {
@@ -137,5 +161,37 @@ test("a move that cannot go on says what stands in the way and offers no dead bu
     }));
     assert.ok(texts(drawn).includes(words), `${code}: ${texts(drawn).join("\n")}`);
     assert.deepEqual(actions(drawn).filter((id) => id.endsWith("-project")), []);
+    assert.equal(actions(drawn).includes("find-folder"), code !== "projects_move_interrupted", code);
+  }
+});
+
+const lost = {
+  "project_policy.move_state": ok("projects_move_lost"),
+  "project_policy.placed_outside": moving,
+};
+
+test("the owner says which folder a lost project is, and the page names the project only", async () => {
+  const plugin = await open({ ...lost, "owner.choose_project_folder": ok({}) });
+  await page(plugin);
+  await plugin.act("find-folder");
+  assert.deepEqual(owner(plugin), [["owner.choose_project_folder", { project: "p1" }]]);
+  assert.match(JSON.stringify(await page(plugin)), /"text":"This project uses the folder you chose\.","tone":"success"/u);
+});
+
+test("no reason a chosen folder may be refused for is shown as a code", async () => {
+  const codes = [
+    "projects_move_settled", "projects_folder_renamed", "projects_move_changed", "projects_move_busy", "home_source_missing",
+    "home_source_not_folder", "home_source_invalid", "home_source_unsafe", "home_source_owner", "home_source_hidden",
+    "home_source_added",
+  ];
+  for (const code of codes) {
+    const plugin = await open({ ...lost, "owner.choose_project_folder": refused(code) });
+    await page(plugin);
+    await plugin.act("find-folder");
+    const drawn = await page(plugin);
+    const seen = texts(drawn).join("\n");
+    assert.ok(!seen.includes("home_") && !seen.includes("projects_"), `${code}: ${seen}`);
+    assert.ok(!/wasn't chosen|Nothing was (moved|copied)/u.test(seen), `${code}: ${seen}`);
+    assert.ok(actions(drawn).includes("find-folder"), code);
   }
 });

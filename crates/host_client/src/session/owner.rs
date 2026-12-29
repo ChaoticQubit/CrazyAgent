@@ -66,6 +66,8 @@ pub(super) enum Folder {
     KeepCopy,
     MoveProject,
     CopyProject,
+    FindProject,
+    UseProject,
 }
 
 /// The demo project's folder name, as the host makes it.
@@ -73,6 +75,9 @@ const DEMO_FOLDER: &str = "CrazyAgent demo";
 
 /// The move capability, whose target only the owner's dialog fills in.
 const MOVE_HOME: &str = "projects.move_home";
+
+/// The call that asks the owner which folder a project is, when its move lost it.
+const FIND_PROJECT: &str = "owner.choose_project_folder";
 
 impl Folder {
     /// The folder call a capability name stands for, if any.
@@ -87,6 +92,7 @@ impl Folder {
             "owner.keep_folder" => Some(Self::KeepCopy),
             "owner.move_project" => Some(Self::MoveProject),
             "owner.copy_project" => Some(Self::CopyProject),
+            FIND_PROJECT => Some(Self::FindProject),
             MOVE_HOME => Some(Self::MoveHome),
             _ => None,
         }
@@ -99,7 +105,13 @@ impl Folder {
             Self::CopyIn => Some(Title::CopyIn),
             Self::KeepPlace => Some(Title::KeepPlace),
             Self::KeepCopy => Some(Title::KeepCopy),
-            Self::New | Self::NewDemo | Self::Trash | Self::MoveProject | Self::CopyProject => None,
+            Self::FindProject => Some(Title::FindProject),
+            Self::New
+            | Self::NewDemo
+            | Self::Trash
+            | Self::MoveProject
+            | Self::CopyProject
+            | Self::UseProject => None,
         }
     }
 }
@@ -300,7 +312,11 @@ impl Session {
             | Folder::CopyIn
             | Folder::KeepPlace
             | Folder::KeepCopy => String::new(),
-            Folder::Trash | Folder::MoveProject | Folder::CopyProject => {
+            Folder::FindProject => match (input["project"].as_str(), input.as_object()) {
+                (Some(project), Some(fields)) if fields.len() == 1 => project.to_owned(),
+                _ => return answered(failed("sdk_input_invalid")),
+            },
+            Folder::Trash | Folder::MoveProject | Folder::CopyProject | Folder::UseProject => {
                 return answered(failed("sdk_input_invalid"));
             }
         };
@@ -327,7 +343,7 @@ impl Session {
             "action": action.action,
             "words": action.change,
             "rows": rows,
-            "detail": detail,
+            "detail": if folder == Folder::FindProject { "" } else { &detail },
             "review": folder == Folder::MoveHome,
         });
         let held = Held {
@@ -474,6 +490,54 @@ impl Session {
             (folder, capability),
             Value::from(rows),
             (source, chosen),
+        )
+    }
+
+    /// Asks the owner to confirm the folder picked for a project whose move lost its own, with
+    /// the other places the host names. Inputs: the plugin, its release count and slot, the
+    /// project and the picked path. Output: the page's answer.
+    async fn ask_found(
+        &self,
+        plugin: &str,
+        (generation, slot): (u64, Arc<Slot>),
+        project: &str,
+        picked: &str,
+    ) -> Value {
+        let named = Value::from(json!([project, picked]).to_string()).to_string();
+        let planned = self
+            .on_session(plugin, Phase::Act, |id| {
+                Zeroizing::new(format!(
+                    r#"{{"op":"pick","session":"{id}","picking":"plan_project_folder","value":{named}}}"#
+                ))
+            })
+            .await;
+        let planned = match planned {
+            Ok(planned) => planned,
+            Err(lost) => return answered(failed(lost.code())),
+        };
+        let (Some(folder), Some(others)) =
+            (planned["folder"].as_str(), planned["others"].as_array())
+        else {
+            return answered(failed(code_of(&planned["refused"]).code()));
+        };
+        let mut rows = vec![json!(["This project", folder])];
+        for other in others {
+            let Some(path) = other["path"].as_str() else {
+                return answered(failed("host_reply_malformed"));
+            };
+            let left = match other["there"] == true {
+                true => "The folder there stays as it is.",
+                false => "No folder is there now.",
+            };
+            rows.push(json!(["Not used", format!("{path}. {left}")]));
+        }
+        self.hold_planned(
+            plugin,
+            generation,
+            slot,
+            (Folder::UseProject, FIND_PROJECT),
+            Value::from(rows),
+            (folder, planned.to_string()),
         )
     }
 
@@ -629,6 +693,17 @@ impl Session {
                 let body = paste_body(head, &key);
                 answer_of(self.act_once(&body, &waiting).await)
             }
+            Want::Folder {
+                folder: Folder::FindProject,
+                chosen,
+            } => match chosen {
+                Some(picked) => {
+                    let seat = (held.generation, held.slot);
+                    self.ask_found(&held.plugin, seat, &held.input, &picked)
+                        .await
+                }
+                None => answered(failed("owner_declined")),
+            },
             Want::Folder { folder, chosen } => {
                 let value = match folder {
                     Folder::New => Some(held.input),
@@ -640,7 +715,9 @@ impl Session {
                     | Folder::KeepCopy
                     | Folder::Trash
                     | Folder::MoveProject
-                    | Folder::CopyProject => chosen,
+                    | Folder::CopyProject
+                    | Folder::FindProject
+                    | Folder::UseProject => chosen,
                 };
                 match value {
                     Some(value) => {
@@ -673,6 +750,8 @@ impl Session {
             Folder::Trash => "trash",
             Folder::KeepCopy => "keep_folder",
             Folder::MoveProject | Folder::CopyProject => "move_project",
+            Folder::FindProject => "plan_project_folder",
+            Folder::UseProject => "use_project_folder",
         };
         let value = Value::from(value).to_string();
         let used = Mutex::new(Zeroizing::new(String::new()));

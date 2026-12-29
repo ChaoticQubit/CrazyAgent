@@ -27,7 +27,7 @@ use sdk::launch::Role;
 use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, torn_down};
-use crate::sdk_install::lock_within;
+use crate::sdk_install::{STOP_LAPSED, lock_within};
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 mod account_home;
@@ -527,6 +527,20 @@ impl AgentCaps {
     ///
     /// `agents_running`, with nothing changed, when work runs and the owner did not agree.
     pub(crate) fn close(&self, stop_running: bool) -> Result<(), Refusal> {
+        self.close_if(stop_running, &|| true)
+    }
+
+    /// [`Self::close`] for a stop that may no longer be wanted once the agents are free. Inputs:
+    /// whether the owner agreed, and whether the stop is still wanted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::close`], or `host_stop_lapsed`, with nothing changed, for a stop not wanted.
+    pub(crate) fn close_if(
+        &self,
+        stop_running: bool,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<(), Refusal> {
         let mut held = self.held();
         let reaped = self.reap(&mut held);
         let running = Self::unfinished(&held);
@@ -534,6 +548,9 @@ impl AgentCaps {
         let work = running.iter().filter(|id| !held.records.untouched(id));
         if !stop_running && work.count() + others > 0 {
             return Err(failed("agents_running"));
+        }
+        if !wanted() {
+            return Err(failed(STOP_LAPSED));
         }
         held.closing = true;
         held.sign_ins = sign_in::SignIns::default();

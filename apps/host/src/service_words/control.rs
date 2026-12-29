@@ -48,6 +48,10 @@ pub trait Control: Manager {
     /// engine, or none when nothing answers.
     fn engine(&self, service: &Service) -> Option<Engine>;
 
+    /// Whether an engine, answering or not, holds the service's data folder, so that no other
+    /// can start on it yet. Input: the service.
+    fn held(&self, service: &Service) -> bool;
+
     /// Ends an engine the service manager did not start and waits until it has left. Inputs:
     /// the service and the engine.
     ///
@@ -77,6 +81,10 @@ impl Control for OsManager {
 
     fn engine(&self, service: &Service) -> Option<Engine> {
         answering(&service.root)
+    }
+
+    fn held(&self, service: &Service) -> bool {
+        crate::layout::instance_held(&service.root)
     }
 
     fn end(&self, service: &Service, engine: &Engine) -> Result<(), ServiceError> {

@@ -91,6 +91,9 @@ impl Driver {
                     self.app.reply(page, call, &answer["reply"], uncertain);
                 }
                 Done::Settled { page, call, answer } => {
+                    if self.asked(page, call, &answer, now) {
+                        continue;
+                    }
                     self.app.resume(page, now);
                     let uncertain = answer["uncertain"] == true;
                     self.app.reply(page, call, &answer["reply"], uncertain);

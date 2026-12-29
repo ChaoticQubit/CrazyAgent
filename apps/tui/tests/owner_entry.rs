@@ -66,6 +66,11 @@ fn move_page(_: &str) -> Option<&'static str> {
     Some(PAGE.replace("WANTED", "\"projects.move_home\"").leak())
 }
 
+fn found_page(_: &str) -> Option<&'static str> {
+    let call = PAGE.replace("WANTED", "\"owner.choose_project_folder\"");
+    Some(call.replace("{});\n", "{ project: \"p1\" });\n").leak())
+}
+
 const WANTS_KEY: &str = r#"{"refusal":{"kind":"rejected","code":"secret_owner_entry_missing"},"ask":{"plugin":"model-access","hosts":["openrouter.ai"]}}"#;
 
 /// The requests a played host was sent.
@@ -97,6 +102,10 @@ async fn host() -> (tempfile::TempDir, PathBuf, Seen) {
             "hello" => json!({ "token": "a1".repeat(32) }),
             "open" => json!({ "session": hex }),
             "close" => json!({ "closed": true }),
+            "pick" if request["picking"] == "plan_project_folder" => json!({
+                "project": "p1", "folder": "/tmp/found", "made": [1, 2],
+                "others": [{ "path": "/tmp/before", "there": true }],
+            }),
             "pick" => json!({ "done": true }),
             "call" if request["capability"] == "model.add" => {
                 serde_json::from_str(WANTS_KEY).unwrap()
@@ -277,5 +286,29 @@ fn moving_the_projects_folder_asks_for_the_path() {
         assert_eq!(sent(&seen, "pick")[0]["picking"], "move_home");
         assert_eq!(sent(&seen, "pick")[0]["value"], "/tmp/next");
         assert_eq!(sent(&seen, "confirm"), Vec::<Value>::new());
+    });
+}
+
+#[test]
+fn a_typed_folder_of_a_lost_move_is_shown_with_the_other_place_before_it_is_used() {
+    run(async || {
+        let (_base, endpoint, seen) = host().await;
+        let mut driver = placed(endpoint, found_page);
+        until(&mut driver, |_, shown| shown.contains("Add")).await;
+        driver.app.key(&Key::Enter, Instant::now());
+        until(&mut driver, |_, shown| shown.contains("full path")).await;
+        driver
+            .app
+            .key(&Key::paste("/tmp/found".to_owned()), later());
+        driver.app.key(&Key::Enter, later());
+        let sheet = until(&mut driver, |_, shown| shown.contains("Not used")).await;
+        assert!(sheet.contains("This project: /tmp/found"), "{sheet}");
+        assert!(sheet.contains("/tmp/before"), "{sheet}");
+        assert_eq!(sent(&seen, "pick").len(), 1);
+        driver.app.key(&Key::Char('y'), later());
+        until(&mut driver, |driver, _| !driver.app.busy()).await;
+        let picked = sent(&seen, "pick");
+        assert_eq!(picked.len(), 2, "{picked:?}");
+        assert_eq!(picked[1]["picking"], "use_project_folder");
     });
 }

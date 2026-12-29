@@ -30,6 +30,8 @@ const NEWER: &str = "host_newer_than_app: a newer CrazyAgent background service 
                      Update this app, or stop that service and open the app again.";
 const OLDER: &str = "host_older_than_app: an older CrazyAgent background service is running and \
                      could not be replaced. Stop it, then open the app again.";
+const SILENT: &str = "host_not_answering: the CrazyAgent background service is running and does \
+                      not answer. Stop it, then open the app again.";
 
 /// The host an app of one build finds behind an endpoint.
 #[derive(Debug, PartialEq, Eq)]
@@ -40,8 +42,10 @@ enum Found {
     Newer,
     /// Another build that is not newer, with the pieces of work it runs.
     Other(u64),
-    /// A host that names no version, which predates this exchange and cannot be stopped.
+    /// A host that answers and names no version, which predates this exchange and cannot be stopped.
     Mute,
+    /// Something is there and gives no answer, so its build is not known.
+    Silent,
 }
 
 fn judge(reply: &[u8], version: &str, build: &str) -> Found {
@@ -75,6 +79,7 @@ async fn look(endpoint: &Path) -> Found {
     match listener::exchange(endpoint, LOOK, WAIT).await {
         Ok(reply) => judge(&reply, VERSION, commit()),
         Err(error) if is_gone(&error) => Found::Gone,
+        Err(error) if error.kind() == ErrorKind::TimedOut => Found::Silent,
         Err(_) => Found::Mute,
     }
 }
@@ -145,6 +150,7 @@ pub fn settle(
         Found::Same | Found::Gone => return (sidecar, link),
         Found::Newer => return (None, Link::Failed(NEWER.to_owned())),
         Found::Mute => return (None, Link::Failed(OLDER.to_owned())),
+        Found::Silent => return (None, Link::Failed(SILENT.to_owned())),
         Found::Other(agents) => agents,
     };
     if agents > 0 && !agree(agents) {
@@ -152,7 +158,8 @@ pub fn settle(
     }
     block_on(stop(&endpoint, slot, agents > 0));
     drop(sidecar);
-    let deadline = Instant::now() + REPLACE_WAIT;
+    let mut asked = Instant::now();
+    let deadline = asked + REPLACE_WAIT;
     loop {
         match seen(&endpoint) {
             Found::Gone => {
@@ -167,7 +174,11 @@ pub fn settle(
             Found::Other(now) if now > 0 && agents == 0 => {
                 return (None, link);
             }
-            Found::Other(_) | Found::Newer | Found::Mute => {}
+            Found::Other(_) if asked.elapsed() >= WAIT => {
+                asked = Instant::now();
+                block_on(stop(&endpoint, slot, agents > 0));
+            }
+            Found::Other(_) | Found::Newer | Found::Mute | Found::Silent => {}
         }
         if Instant::now() >= deadline {
             return (None, Link::Failed(OLDER.to_owned()));

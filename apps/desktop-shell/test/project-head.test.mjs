@@ -84,6 +84,14 @@ test("nothing running, nothing waiting, no description and no pool are left out"
   assert.ok(actions(page).includes("go:project:settings:p1"));
 });
 
+test("a project whose move is on record says so in place of its access", async () => {
+  const plugin = await open({ "project_policy.choices": refused("projects_moving") });
+  const { desktop } = await plugin.renderBoth(AT);
+  const said = texts(desktop.page).concat(JSON.stringify(desktop.page));
+  assert.ok(said.join("\n").includes("Move or copy not finished"));
+  assert.ok(!said.join("\n").includes("Access unavailable"));
+});
+
 test("a value that cannot be read says so and is never zero", async () => {
   const gone = refused("offline");
   const plugin = await open({

@@ -2645,7 +2645,10 @@ function fact(icon        , value        , section        , id        )       {
 
 async function accessFact(host      , id        )                {
   const read = await choices(host, id);
-  if (!read.ok) return fact("shield-check", "Access unavailable", "settings-access", id);
+  if (!read.ok) {
+    const words = codeOf(read.refusal) === "projects_moving" ? "Move or copy not finished" : "Access unavailable";
+    return fact("shield-check", words, "settings-access", id);
+  }
   const level = LEVELS[read.value.access] ?? clean(read.value.access);
   const tools = read.value.toolchains.filter((row) => row.allowed).map((row) => clean(row.label));
   return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`, "settings-access", id);
@@ -4035,11 +4038,12 @@ const DONE = "This project is in your projects folder now.";
 const WORDS                                   = {
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
   projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
+  projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",
   projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it back in one of those places and the move finishes by itself.",
   projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   projects_move_finished: DONE,
   projects_move_inside: DONE,
-  [UNFINISHED]: "The folder is in your projects folder, but CrazyAgent couldn't finish switching the project to it. Try again.",
+  [UNFINISHED]: "The folder is in its new place, but CrazyAgent couldn't finish switching the project to it. Try again.",
   projects_move_stopped: "CrazyAgent closed before the folder was moved or copied, so the project stays where it was.",
   projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was moved.",
@@ -4069,11 +4073,34 @@ const WORDS                                   = {
   home_permission_denied: "CrazyAgent may not read or write part of the folder, so it wasn't copied. The project stays where it was.",
   home_icloud_not_downloaded: "Part of the folder is only in iCloud. Download it first, then copy again.",
 };
+const COPIED                                   = {
+  projects_move_exists: "Your projects folder already has a folder with this name. Nothing was copied.",
+  projects_move_changed: "The folders changed since you were asked. Nothing was copied.",
+  projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was copied.",
+};
+const NO_HOME = "No projects folder can be found, so nothing can be moved into it now. If yours is on a disk, connect the disk. If you have none yet, choose one first.";
+
+const UNSEEN                    = ["projects_move_lost", "projects_move_disk_away", "projects_copy_disk_away"];
+const CHOSEN                                   = {
+  projects_move_settled: "The project's folder was found by itself, so your choice wasn't needed.",
+  projects_folder_renamed: "In your projects folder, the folder has to have the project's own folder name. Rename it, then choose it again.",
+  projects_move_changed: "The folders changed since you were asked. Choose again.",
+  projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working. Try again.",
+  home_source_missing: "That folder isn't there anymore. Choose another.",
+  home_source_not_folder: "Choose a folder, not a file or a link.",
+  home_source_invalid: "Choose a folder, not a file or a link.",
+  home_source_unsafe: "This is your home folder, a system folder or the app's data, or holds one, so it can't be a project.",
+  home_source_owner: "This folder belongs to another user, so it can't be a project here.",
+  home_source_hidden: "Hidden folders can't be projects. Rename the folder so it has a plain name first.",
+  home_source_added: "This folder holds, or sits inside, another project's folder.",
+};
 
 let note                                               = null;
 
-function said(code        , asked                    )       {
-  const words = Object.hasOwn(WORDS, code) ? WORDS[code]  : `The folder wasn't ${asked} (${clean(code)}).`;
+function said(code        , asked                                         )       {
+  const table = asked === "chosen" ? CHOSEN : asked === "copied" ? COPIED : {};
+  const own = Object.hasOwn(table, code) ? table[code] : undefined;
+  const words = own ?? (Object.hasOwn(WORDS, code) ? WORDS[code]  : `The folder wasn't ${asked === "ended" ? "moved or copied" : asked} (${clean(code)}).`);
   return { words, tone: words === DONE ? "success" : "warning" };
 }
 
@@ -4081,13 +4108,22 @@ async function moveSection(host      , project        )                {
   const [placed, state] = await Promise.all([placedOutside(host, project), moveState(host, project)]);
   const outside = placed.ok && placed.value;
   const code = state.ok ? state.value : null;
-  const line = note?.project === project ? note : code === null ? null : said(code, "copied");
+  const line = note?.project === project ? note : code === null ? null : said(code, "ended");
   const unfinished = code === UNFINISHED;
+  if (!placed.ok && line === null && codeOf(placed.refusal) === "fs_home_unset") {
+    return stack(heading("Move into your projects folder"), text(NO_HOME, "muted"));
+  }
   if (!outside && line === null) return stack();
   return stack(
     heading("Move into your projects folder"),
     ...(line === null ? [] : [el({ kind: "notice", text: line.words, tone: line.tone })]),
     ...(unfinished ? [row(button("Finish the move", "move-project"))] : []),
+    ...(code !== null && UNSEEN.includes(code)
+      ? [
+          text("If it won't come back, or the folder is somewhere else now, choose this project's folder. Nothing is moved or deleted.", "muted"),
+          row(button("Choose the folder", "find-folder")),
+        ]
+      : []),
     ...(outside
       ? [
           text("This project's folder is outside your projects folder. Copy leaves it where it is.", "muted"),
@@ -4095,6 +4131,17 @@ async function moveSection(host      , project        )                {
         ]
       : []),
   );
+}
+
+async function findAct(host      , project        )                {
+  const answer = await host.call("owner.choose_project_folder", { project });
+  note = null;
+  if ("ok" in answer) {
+    note = { project, tone: "success", words: "This project uses the folder you chose." };
+    return;
+  }
+  const code = codeOf(answer.refused);
+  if (code !== "owner_declined" && code !== UNFINISHED) note = { project, ...said(code, "chosen") };
 }
 
 async function moveAct(host      , project        , id        )                {
@@ -4110,7 +4157,7 @@ async function moveAct(host      , project        , id        )                {
   const code = codeOf(answer.refused);
   if (code !== "owner_declined" && code !== UNFINISHED) note = { project, ...said(code, copy ? "copied" : "moved") };
 }
-return { moveSection, moveAct };
+return { moveSection, findAct, moveAct };
 })();
 
 const __m24 = (() => {
@@ -4399,7 +4446,7 @@ const { actionable, button, el, row, stack, text } = __m0;
 const { accessAct, accessSection } = __m18;
 const { foldersAct, foldersSection } = __m19;
 const { generalAct, generalSection } = __m22;
-const { moveAct, moveSection } = __m23;
+const { findAct, moveAct, moveSection } = __m23;
 const { nameSection, renameAct } = __m24;
 const { poolSection, savePoolChoice } = __m25;
 const { refreshAct, refreshSection } = __m27;
@@ -4414,6 +4461,7 @@ const SECTIONS                     = [
       stack(await nameSection(host, project), await generalSection(host, project), await moveSection(host, project)),
     act: (host, project, id, inputs) => id === "rename" ? renameAct(host, project, inputs)
       : id === "move-project" || id === "copy-project" ? moveAct(host, project, id)
+      : id === "find-folder" ? findAct(host, project)
       : generalAct(host, project, id, inputs),
   },
   { page: "settings-overview", label: "Overview", draw: refreshSection, act: refreshAct },

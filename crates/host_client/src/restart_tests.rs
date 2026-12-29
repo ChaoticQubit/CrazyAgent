@@ -228,6 +228,8 @@ fn only_a_plain_code_of_the_host_is_told() {
         other => panic!("{other:?}"),
     };
     assert!(matches!(answer(br#"{"stopping":true}"#), Asked::Stopping));
+    let lapsed = br#"{"refused":"host_stop_lapsed"}"#;
+    assert!(matches!(answer(lapsed), Asked::Unanswered), "asked again");
     assert_eq!(code(br#"{"refused":"agents_running"}"#), "agents_running");
     for reply in [&b""[..], b"{}", br#"{"refused":"<b>No</b>"}"#] {
         assert_eq!(code(reply), UNNAMED);
