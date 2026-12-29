@@ -81,7 +81,7 @@ impl Setup {
 
 /// The words that start the git the host's one tool finder gives, with no folder an agent
 /// can write.
-pub(crate) fn host_git() -> Option<Vec<OsString>> {
+fn host_git() -> Option<Vec<OsString>> {
     let layout = crate::layout::installed_layout()?;
     let seed = crate::layout::host_finding_seed(&layout);
     let places = Places::from_environment(Some(layout.state_root()), seed);

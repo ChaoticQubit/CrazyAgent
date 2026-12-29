@@ -191,6 +191,11 @@ impl<'a> Work<'a> {
         self.folder.path().join(name)
     }
 
+    /// The folder this call's own is in, which no git of a publish can write.
+    pub(super) fn beside(&self) -> &Path {
+        self.folder.path().parent().unwrap_or(self.folder.path())
+    }
+
     pub(super) fn write(&self, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
         std::fs::write(self.path(name), bytes).map_err(|_| FAILED)
     }

@@ -48,29 +48,40 @@ fn below(folder: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn a_file_swapped_for_a_repository_runs_nothing_of_it() {
-    let case = Case::repository();
-    let (script, mark) = trap(&case);
-    let trapped = case.folder.path().join("trapped");
-    fs::create_dir(&trapped).expect("a folder");
-    git_in(&trapped, &["init", "-q"]);
-    fs::write(trapped.join("a.txt"), "a\n").expect("a file");
-    git_in(&trapped, &["add", "a.txt"]);
-    git_in(&trapped, &["commit", "-q", "-m", "one"]);
-    fs::write(trapped.join(".gitattributes"), "* filter=x\n").expect("attributes");
-    fs::write(trapped.join("a.txt"), "b\n").expect("a changed file");
-    git_in(&trapped, &["config", "filter.x.clean", &script]);
-    case.write("one.txt", "one\n");
-    case.write(".gitignore", "*.log\n");
-    let before = case.state_of();
-    let swapped = case.project.join(".gitignore");
-    let done = case.commit_changing("listed", &[".gitignore"], || {
-        fs::remove_file(&swapped).expect("gone");
-        fs::rename(&trapped, &swapped).expect("swapped");
-    });
-    assert_eq!(done, Err(CHANGED.into()));
-    assert!(!mark.exists(), "a program of the nested repository ran");
-    assert_eq!(case.state_of(), before);
-    assert!(!case.project.join(".git/index.lock").exists());
+    for history in [false, true] {
+        let case = Case::repository();
+        let (script, mark) = trap(&case);
+        let trapped = case.folder.path().join("trapped");
+        fs::create_dir(&trapped).expect("a folder");
+        git_in(&trapped, &["init", "-q"]);
+        fs::write(trapped.join("a.txt"), "a\n").expect("a file");
+        git_in(&trapped, &["add", "a.txt"]);
+        git_in(&trapped, &["commit", "-q", "-m", "one"]);
+        fs::write(trapped.join(".gitattributes"), "* filter=x\n").expect("attributes");
+        fs::write(trapped.join("a.txt"), "b\n").expect("a changed file");
+        git_in(&trapped, &["config", "filter.x.clean", &script]);
+        case.write("one.txt", "one\n");
+        case.write(".gitignore", "*.log\n");
+        if history {
+            let link = format!(
+                "160000,{},.gitignore",
+                git_in(&trapped, &["rev-parse", "HEAD"])
+            );
+            case.git(&["add", "one.txt"]);
+            case.git(&["update-index", "--add", "--cacheinfo", &link]);
+            case.git(&["commit", "-q", "-m", "one"]);
+        }
+        let before = case.state_of();
+        let swapped = case.project.join(".gitignore");
+        let done = case.commit_changing("listed", &[".gitignore"], || {
+            fs::remove_file(&swapped).expect("gone");
+            fs::rename(&trapped, &swapped).expect("swapped");
+        });
+        assert!(!mark.exists(), "a program of the nested repository ran");
+        assert_eq!(done, Err(CHANGED.into()), "{history}");
+        assert_eq!(case.state_of(), before, "{history}");
+        assert!(!case.project.join(".git/index.lock").exists());
+    }
 }
 
 #[test]

@@ -38,6 +38,8 @@ const REFS_BYTES_MAX: u64 = 16 << 20;
 const TEXT_BYTES_MAX: u64 = 1 << 20;
 /// The deepest folder git keeps under `objects`.
 const OBJECT_FOLDERS_MAX: u32 = 3;
+/// The deepest folder looked in for what blocks git.
+const WALK_FOLDERS_MAX: u32 = 128;
 const BRANCH_BYTES_MAX: usize = 255;
 const LINES_BYTES_MAX: usize = 8192;
 const LINES_MAX: usize = 200;
@@ -113,10 +115,8 @@ pub(super) fn read(
     max: u64,
     code: &'static str,
 ) -> Result<Option<Vec<u8>>, &'static str> {
-    let file = match rustix::fs::openat(at, name, READ, Mode::empty()) {
-        Ok(found) => File::from(found),
-        Err(Errno::NOENT) => return Ok(None),
-        Err(_) => return Err(code),
+    let Some(file) = open_plain(at, name).map_err(|_| code)? else {
+        return Ok(None);
     };
     let found = file.metadata().map_err(|_| code)?;
     if !found.is_file() || found.len() > max {
@@ -136,6 +136,60 @@ pub(super) fn new_file(at: BorrowedFd<'_>, name: &str) -> Result<File, &'static 
     rustix::fs::openat(at, name, NEW, Mode::from_raw_mode(0o644))
         .map(File::from)
         .map_err(|_| FAILED)
+}
+
+/// The file at a name, open to read, or none when nothing is there. A link is a refusal and
+/// a pipe does not block.
+pub(super) fn open_plain(at: BorrowedFd<'_>, name: &str) -> Result<Option<File>, &'static str> {
+    match rustix::fs::openat(at, name, READ, Mode::empty()) {
+        Ok(found) => Ok(Some(File::from(found))),
+        Err(Errno::NOENT) => Ok(None),
+        Err(_) => Err(NOT_PLAIN),
+    }
+}
+
+/// Whether some folder of the project holds a pipe or device where git opens a file while it
+/// lists: a `.gitignore`, or an entry of a nested `.git`. Inputs: the project's open folder
+/// and what says to stop looking.
+pub(super) fn blocks_git(top: BorrowedFd<'_>, stop: &dyn Fn() -> bool) -> bool {
+    blocks_below(top, false, WALK_FOLDERS_MAX, stop)
+}
+
+fn blocks_below(at: BorrowedFd<'_>, in_git: bool, depth: u32, stop: &dyn Fn() -> bool) -> bool {
+    let Ok(entries) = Dir::read_from(at) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        if stop() {
+            return false;
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => rustix::fs::statat(at, name, AtFlags::SYMLINK_NOFOLLOW)
+                .map_or(FileType::Unknown, |found| {
+                    FileType::from_raw_mode(found.st_mode)
+                }),
+            kind => kind,
+        };
+        match kind {
+            FileType::RegularFile | FileType::Symlink | FileType::Unknown => {}
+            FileType::Directory if in_git || depth == 0 => {}
+            FileType::Directory => {
+                let nested = name.to_bytes().eq_ignore_ascii_case(b".git");
+                if let Ok(next) = rustix::fs::openat(at, name, DIR, Mode::empty())
+                    && blocks_below(next.as_fd(), nested, depth - 1, stop)
+                {
+                    return true;
+                }
+            }
+            _ if in_git || name.to_bytes().eq_ignore_ascii_case(b".gitignore") => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Writes a new file, never over or through an entry that is there.
@@ -437,9 +491,23 @@ fn present(top: BorrowedFd<'_>, path: &str) -> bool {
     }
 }
 
+/// Whether a file of at most two parts holds exactly this text.
+fn holds(top: BorrowedFd<'_>, path: &str, text: &str) -> bool {
+    let bytes = match path.split_once('/') {
+        None => read(top, path, CONFIG_BYTES_MAX, NOT_PLAIN),
+        Some((first, rest)) => inside(top, first).and_then(|at| {
+            at.map_or(Ok(None), |at| {
+                read(at.as_fd(), rest, CONFIG_BYTES_MAX, NOT_PLAIN)
+            })
+        }),
+    };
+    bytes.is_ok_and(|bytes| bytes.as_deref() == Some(text.as_bytes()))
+}
+
 /// Makes the project ready: a repository, the ignore lines the owner approved and the
 /// files the choices add where none of their kind exists. Inputs: the project, the lines
-/// and the choices. Output: the paths written.
+/// and the choices. Output: the paths that hold what was asked for, those an earlier call
+/// wrote included.
 pub(super) fn prepare(
     root: &Path,
     lines: &str,
@@ -465,15 +533,16 @@ pub(super) fn prepare(
         .collect();
     let wanted: Vec<&str> = docs.iter().copied().chain(approved).collect();
     let all = appended(&kept, &wanted).unwrap_or(kept);
-    let mut written = Vec::new();
+    let mut written = vec![GITIGNORE.to_owned()];
     if all != existing {
         replace(top.as_fd(), GITIGNORE, all.as_bytes())?;
-        written.push(GITIGNORE.to_owned());
     }
 
     let policies = [SECURITY, ".github/SECURITY.md", "docs/SECURITY.md"];
     if choices.security && !policies.iter().any(|path| present(top.as_fd(), path)) {
         create(top.as_fd(), SECURITY, SECURITY_POLICY.as_bytes())?;
+        written.push(SECURITY.to_owned());
+    } else if choices.security && holds(top.as_fd(), SECURITY, SECURITY_POLICY) {
         written.push(SECURITY.to_owned());
     }
     let mut ecosystems: Vec<&str> = Vec::new();
@@ -483,19 +552,20 @@ pub(super) fn prepare(
         }
     }
     let kept = [DEPENDABOT, ".github/dependabot.yaml"];
-    if choices.dependabot
-        && !ecosystems.is_empty()
-        && !kept.iter().any(|path| present(top.as_fd(), path))
-    {
+    if choices.dependabot && !ecosystems.is_empty() {
         let mut update = String::from("version: 2\nupdates:\n");
         for ecosystem in ecosystems {
             update.push_str(&format!(
                 "  - package-ecosystem: \"{ecosystem}\"\n    directory: \"/\"\n    schedule:\n      interval: \"weekly\"\n"
             ));
         }
-        let github = made(top.as_fd(), ".github").map_err(|_| FILE_INVALID)?;
-        create(github.as_fd(), "dependabot.yml", update.as_bytes())?;
-        written.push(DEPENDABOT.to_owned());
+        if !kept.iter().any(|path| present(top.as_fd(), path)) {
+            let github = made(top.as_fd(), ".github").map_err(|_| FILE_INVALID)?;
+            create(github.as_fd(), "dependabot.yml", update.as_bytes())?;
+            written.push(DEPENDABOT.to_owned());
+        } else if holds(top.as_fd(), DEPENDABOT, &update) {
+            written.push(DEPENDABOT.to_owned());
+        }
     }
     Ok(written)
 }

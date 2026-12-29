@@ -22,6 +22,8 @@ mod confined;
 #[cfg(unix)]
 mod files;
 #[cfg(unix)]
+mod held;
+#[cfg(unix)]
 mod scan;
 #[cfg(unix)]
 mod secrets;
@@ -89,8 +91,12 @@ pub(crate) fn saved_projects(state_root: &Path) -> impl Fn(&str) -> Option<PathB
     move |project| projects.root(project)
 }
 
-/// Removes the private folders a stopped host left. Input: the state root. Output: nothing.
+/// Finishes or undoes the commits a stopped host was in the middle of, and removes the
+/// private folders it left. Input: the state root. Output: nothing.
 pub(crate) fn sweep_at_start(state_root: &Path) {
+    #[cfg(unix)]
+    held::settle(&state_root.join(SCRATCH));
+    #[cfg(not(unix))]
     let _ = std::fs::remove_dir_all(state_root.join(SCRATCH));
 }
 

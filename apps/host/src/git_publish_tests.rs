@@ -16,6 +16,8 @@ use crate::sdk_install::Installs;
 
 #[path = "git_publish_tests/hostile.rs"]
 mod hostile;
+#[path = "git_publish_tests/interrupted.rs"]
+mod interrupted;
 #[path = "git_publish_tests/scanned.rs"]
 mod scanned;
 

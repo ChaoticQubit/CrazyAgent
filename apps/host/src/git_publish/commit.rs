@@ -6,11 +6,13 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use sdk::generated::git_publish::{Committed, Local, Scan};
 
 use super::confined::{Call, STORE, THEIRS, Work};
 use super::files::{self, Repository};
+use super::held::Held;
 use super::scan::{self, FILES_MAX, LISTING_BYTES_MAX, TOO_LARGE};
 use super::take::{CHANGED, Folders, Stream, UNREADABLE};
 use super::{FAILED, GitPublish};
@@ -23,6 +25,11 @@ const LOCKED: &str = "github_publish_index_locked";
 const MOVED: &str = "github_publish_head_moved";
 const SECRET: &str = "github_publish_secret_found";
 const STOPPED: &str = "github_publish_stopped";
+
+/// How long git lists before the host looks for a pipe that holds it, and the most between
+/// two looks.
+const LISTING_STUCK: Duration = Duration::from_secs(2);
+const LISTING_STUCK_MAX: Duration = Duration::from_secs(60);
 
 const INDEX_BYTES_MAX: u64 = 64 << 20;
 const GITIGNORE_REPLY_MAX: u64 = 64 << 10;
@@ -117,14 +124,24 @@ fn copied(work: &Work<'_>, project: &Project, commit: &str) -> Result<(), &'stat
     std::fs::remove_file(work.path(HISTORY)).map_err(|_| FAILED)
 }
 
-/// Every file the ignore rules keep, as git lists them. A folder or file git cannot read is a
-/// refusal.
-fn listed(work: &Work<'_>) -> Result<Vec<u8>, &'static str> {
+/// Every file the ignore rules keep, as git lists them. A folder or file git cannot read, or
+/// one that would hold it for ever, is a refusal.
+fn listed(work: &Work<'_>, project: &Project) -> Result<Vec<u8>, &'static str> {
     let listing = ["ls-files", "-z", "--others", "--exclude-standard"];
     let mut call = Call::new(STORE, &listing);
     call.over = true;
     call.max = LISTING_BYTES_MAX;
-    let ran = work.run(&call, &mut || None)?;
+    let mut looked = Instant::now();
+    let mut wait = LISTING_STUCK;
+    let ran = work.run(&call, &mut || {
+        if looked.elapsed() < wait {
+            return None;
+        }
+        let blocked = files::blocks_git(project.top.as_fd(), &|| work.give_up().is_some());
+        wait = (wait * 2).min(LISTING_STUCK_MAX);
+        looked = Instant::now();
+        blocked.then_some(UNREADABLE)
+    })?;
     if unreadable(&ran.err) {
         return Err(UNREADABLE);
     }
@@ -147,10 +164,11 @@ fn unreadable(errors: &[u8]) -> bool {
 /// refusal.
 fn add_whole(
     work: &Work<'_>,
+    project: &Project,
     folders: &mut Folders<'_>,
     stream: &mut Stream,
 ) -> Result<(), &'static str> {
-    let paths = listed(work)?;
+    let paths = listed(work, project)?;
     work.publish.reached("listed");
     let paths: Vec<&[u8]> = paths
         .split(|byte| *byte == 0)
@@ -222,10 +240,13 @@ fn build(
     if history {
         for path in written {
             files::plain(project.top.as_fd(), path).map_err(|_| FILE_INVALID)?;
+        }
+        work.publish.reached("listed");
+        for path in written {
             stream.add(&mut folders, path.as_bytes())?;
         }
     } else {
-        add_whole(work, &mut folders, &mut stream)?;
+        add_whole(work, project, &mut folders, &mut stream)?;
     }
     stream.end()?;
     let making = ["fast-import", "--quiet", "--done", "--date-format=now"];
@@ -470,8 +491,15 @@ pub(super) fn commit(
     let _running = publish.installs.begin().ok_or(STOPPED)?;
     let repository = project.repository()?.ok_or(files::NOT_PLAIN)?;
     let git = repository.git.as_fd();
-    let mut index = Lock::take(git, "index", LOCKED)?;
     let work = Work::new(publish, &project.path)?;
+    let mut held;
+    let mut index = Lock::take(git, "index", LOCKED)?;
+    held = Held::new(
+        work.beside(),
+        &project.path,
+        &repository.branch,
+        &index.file,
+    )?;
     let built = build(&work, &project, &repository, &written, (login, &email))?;
     if !built.scan.findings.is_empty() {
         return Err(SECRET);
@@ -486,7 +514,10 @@ pub(super) fn commit(
         return Ok(done);
     }
     publish.reached("scanned");
-    index.fill(&index_after(&work, git, &built, &written)?)?;
+    let after = index_after(&work, git, &built, &written)?;
+    publish.reached("indexed");
+    index.fill(&after)?;
+    held.ready(commit)?;
     hand_over(&work, &repository, commit)?;
     let (folder, leaf) = files::ref_place(git, &repository.branch, true)?.ok_or(FAILED)?;
     let mut moved = Lock::take(folder.as_fd(), leaf, MOVED)?;
@@ -495,7 +526,9 @@ pub(super) fn commit(
     if now.branch != repository.branch || now.head != repository.head {
         return Err(MOVED);
     }
+    publish.reached("ready");
     moved.put(leaf)?;
+    publish.reached("moved");
     index.put("index")?;
     Ok(done)
 }
