@@ -1,0 +1,12 @@
+plugin = "guide-ui"
+tier = "t3"
+kind = "ui"
+version = 1
+permissions = [
+  "app_settings.write",
+  "projects.events",
+  "projects.read",
+  "settings.read",
+]
+module = "dist/plugin.js"
+files = ["dist/plugin.js"]

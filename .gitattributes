@@ -22,6 +22,7 @@ plugins/t3/projects-ui/dist/** linguist-generated
 plugins/t3/questions-ui/dist/** linguist-generated
 plugins/t3/installers-ui/dist/** linguist-generated
 plugins/t3/first-run-ui/dist/** linguist-generated
+plugins/t3/guide-ui/dist/** linguist-generated
 plugins/t3/project-ui/dist/** linguist-generated
 plugins/t3/usage-ui/dist/** linguist-generated
 plugins/t3/mcp-ui/dist/** linguist-generated
