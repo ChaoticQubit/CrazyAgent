@@ -523,6 +523,27 @@ fn the_sheet_for_a_free_reset_names_the_account_and_what_is_used() {
                 ]
             ])
         );
+        for (field, value, setting, to) in [
+            (
+                "spend_confirm",
+                "one_click",
+                "Spend confirmation",
+                "One click",
+            ),
+            (
+                "all_limited",
+                "auto_spend",
+                "When every pool account is limited",
+                "Spend on its own",
+            ),
+        ] {
+            let input = json!({ "field": field, "value": value });
+            let ask = asked("model.allow_spend", input).await;
+            assert_eq!(
+                ask["rows"],
+                json!([["Setting", setting], ["New value", to]])
+            );
+        }
     });
 }
 

@@ -424,6 +424,16 @@ fn a_reset_is_used_only_by_the_owners_choice() {
     acting_as("usage-ui", &db, &secrets, |call| {
         let refused = call("model.spend_reset_now", spend);
         assert_eq!(refused["code"], "usage_spend_unconfirmed", "{refused}");
+        for (field, value) in [
+            ("spend_confirm", "one_click"),
+            ("all_limited", "auto_spend"),
+        ] {
+            let input = json!({"field": field, "value": value}).to_string();
+            let loose = call("model.set_money", &input);
+            assert_eq!(loose["code"], "money_needs_owner", "{loose}");
+        }
+        let other = call("model.allow_spend", r#"{"field":"prices","value":"off"}"#);
+        assert_eq!(other["code"], "money_choice_invalid", "{other}");
         call(
             "model.set_money",
             r#"{"field":"spend_confirm","value":"off"}"#,
@@ -434,7 +444,7 @@ fn a_reset_is_used_only_by_the_owners_choice() {
         assert_eq!(asked["code"], "usage_spend_off", "{asked}");
         assert_eq!(attempts(&db), 0);
         call(
-            "model.set_money",
+            "model.allow_spend",
             r#"{"field":"spend_confirm","value":"one_click"}"#,
         );
     });
@@ -455,7 +465,7 @@ fn a_reset_is_used_only_by_the_owners_choice() {
     assert_eq!(attempts(&db), 1);
 }
 
-/// The host runs no confirmed spend verb for a call the owner did not confirm.
+/// The host runs neither confirmed spend verb for a call the owner did not confirm.
 #[test]
 fn a_spend_with_a_sheet_needs_the_owners_confirm() {
     let root = tempfile::tempdir().unwrap();
@@ -483,7 +493,13 @@ fn a_spend_with_a_sheet_needs_the_owners_confirm() {
         writer,
         std::sync::Arc::new(crate::serving::Serving::default()),
     );
-    for (verb, input) in [("model.spend_reset", r#"{"account":"1"}"#)] {
+    for (verb, input) in [
+        ("model.spend_reset", r#"{"account":"1"}"#),
+        (
+            "model.allow_spend",
+            r#"{"field":"spend_confirm","value":"one_click"}"#,
+        ),
+    ] {
         let reply = dispatch.call("usage-ui", Phase::Act, verb, input.as_bytes(), None);
         let reply: Value = serde_json::from_slice(&reply).unwrap();
         assert_eq!(

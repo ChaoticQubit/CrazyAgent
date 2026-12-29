@@ -1614,6 +1614,18 @@ impl model::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn allow_spend(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _field: alloc::string::String,
+        _value: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl projects::Serve for Unserved {
@@ -6989,6 +7001,31 @@ impl sdk::Host for Bound<'_, '_> {
                     .spend_reset_now(&host, self.caller.plugin(), account)
             },
             model::check_spend_reset_now_output,
+        )
+    }
+
+    /// Calls model.allow_spend (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_allow_spend(
+        &self,
+        field: alloc::string::String,
+        value: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::ALLOW_SPEND,
+            (field, value),
+            |(field, value)| model::check_allow_spend_input(field, value),
+            |provider, (field, value)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .allow_spend(&host, self.caller.plugin(), field, value)
+            },
+            model::check_allow_spend_output,
         )
     }
 

@@ -500,6 +500,16 @@ impl Serve for Model {
     ) -> Result<(), Refusal> {
         told(host, resets::spend_now(host, caller, account))
     }
+
+    fn allow_spend(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        field: String,
+        value: String,
+    ) -> Result<(), Refusal> {
+        told(host, money::allow_spend(host, field, value))
+    }
 }
 
 #[cfg(test)]

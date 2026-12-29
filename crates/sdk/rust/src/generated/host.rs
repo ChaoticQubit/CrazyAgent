@@ -1204,6 +1204,13 @@ pub trait Host {
     /// Calls model.spend_reset_now (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_spend_reset_now(&self, account: u64) -> Result<(), Refusal>;
 
+    /// Calls model.allow_spend (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_allow_spend(
+        &self,
+        field: alloc::string::String,
+        value: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls model_rows.accounts (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
         &self,

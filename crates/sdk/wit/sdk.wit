@@ -1911,6 +1911,8 @@ interface model {
   spend-reset: func(account: u64) -> result<_, refusal>;
 
   spend-reset-now: func(account: u64) -> result<_, refusal>;
+
+  allow-spend: func(field: string, value: string) -> result<_, refusal>;
 }
 
 interface model-rows-types {

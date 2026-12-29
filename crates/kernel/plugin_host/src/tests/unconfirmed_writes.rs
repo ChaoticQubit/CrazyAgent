@@ -71,7 +71,7 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 9] = [
             "model.spend_reset_now",
         ],
         "the owner's own account settings; a click spends a reset only under their One click, \
-         and using one otherwise asks",
+         and using one otherwise or loosening that asks",
     ),
     (
         "github.account",

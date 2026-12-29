@@ -112,6 +112,9 @@ pub(super) const ACTIONS: &[Action] = actions![
         "Agents in this project will run with no sandbox."
         ["project" "Project", "policy" "Access rules", "read_paths" "Extra read-only folders",
          "hidden_paths" "Folders agents can't open"];
+    "model.allow_spend" "Let free resets be used with less asking"
+        "Free resets can then be used without asking you each time. A used reset can't be taken back."
+        ["field" "Setting", "value" "New value"];
     "model.spend_reset" "Use a free reset"
         "One of this account's free resets is used now, so its limits start over. This can't be undone."
         ["account" "Account"];
@@ -198,6 +201,17 @@ fn yes_no(capability: &str, field: &str, on: bool) -> &'static str {
     if on { yes } else { no }
 }
 
+/// The words of the two spend settings a sheet loosens, the sent word for any other.
+fn choice_words(word: &str) -> &str {
+    match word {
+        "spend_confirm" => "Spend confirmation",
+        "all_limited" => "When every pool account is limited",
+        "one_click" => "One click",
+        "auto_spend" => "Spend on its own",
+        other => other,
+    }
+}
+
 /// The rows for one input field the host holds no name for.
 fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, value: &Value) {
     match (field, value) {
@@ -205,6 +219,9 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
         ("landing", _) => parts::landing(sheet, value),
         ("settings", _) => parts::sandbox(sheet, value),
         ("input", _) => sheet.unnamed |= value != NO_START_INPUT,
+        ("field" | "value", Value::String(word)) if action.capability == "model.allow_spend" => {
+            sheet.say(label, choice_words(word));
+        }
         ("picks", Value::Array(picks)) if !picks.is_empty() => {
             for pick in picks {
                 let counted = pick.as_u64().and_then(|at| at.checked_add(1));

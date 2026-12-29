@@ -193,3 +193,10 @@ capability model.spend_reset_now(account: u64) -> unit
   access: write
   words: "Use a free reset at one click, when you chose that"
   emits: ModelChanged { changed: bool }
+capability model.allow_spend(field: text, value: text) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  confirm: owner
+  words: "Let free resets be used with less asking"
+  emits: ModelChanged { changed: bool }
