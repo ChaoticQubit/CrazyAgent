@@ -1,6 +1,9 @@
 mod editor_commands;
 #[cfg(target_os = "macos")]
 mod editor_view;
+#[cfg(test)]
+#[path = "../../../crates/test_support/host_binary/mod.rs"]
+mod host_binary;
 mod link;
 mod notify;
 mod terminal_commands;

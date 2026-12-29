@@ -6,10 +6,13 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Once, mpsc};
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
 use kernel_processes::{host_root, spawn_gate};
+
+#[path = "../../../../crates/test_support/host_binary/mod.rs"]
+mod host_binary;
 
 /// How long a row waits for the host's serving line, far above any limit a start sets.
 const WAIT: Duration = Duration::from_secs(30);
@@ -50,38 +53,19 @@ pub fn state_root(base: &Path) -> PathBuf {
     .expect("the fixture base names a state root")
 }
 
-/// The real `crazyagent-host` binary, built once per process so it is never stale, into a
-/// target folder of its own so the build never replaces a binary another test of the same run
-/// is starting. No input. Output: its path.
+/// The real `crazyagent-host` binary, built once per process so it is never stale, under a
+/// name no other test's build rewrites. No input. Output: its path.
 pub fn host_binary() -> PathBuf {
-    static BUILD: Once = Once::new();
-    let target = Path::new(env!("CARGO_BIN_EXE_crazyagent-tui"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("a target folder")
-        .join("host-under-test");
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    BUILD.call_once(|| {
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let mut build = Command::new(cargo);
-        build
-            .args(["build", "-p", "crazyagent-host", "--bin", "crazyagent-host"])
-            .args(["--locked", "--offline", "--target-dir"])
-            .arg(&target)
-            .current_dir(manifest)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        let out = spawn_gate::output(&mut build).unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    });
-    let name = format!("crazyagent-host{}", std::env::consts::EXE_SUFFIX);
-    let found = target.join("debug").join(name);
-    assert!(found.is_file(), "no host binary at {}", found.display());
-    found
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let target = Path::new(env!("CARGO_BIN_EXE_crazyagent-tui"))
+                .parent()
+                .and_then(Path::parent)
+                .expect("a target folder");
+            host_binary::build_host(target)
+        })
+        .clone()
 }
 
 /// A started host: the child and the lines of its stderr.

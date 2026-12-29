@@ -4,6 +4,9 @@
 #![forbid(unsafe_code)]
 
 pub mod feed;
+#[cfg(test)]
+#[path = "../../test_support/host_binary/mod.rs"]
+mod host_binary;
 pub mod host_version;
 pub mod picker;
 pub mod session;

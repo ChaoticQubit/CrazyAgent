@@ -11,7 +11,7 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::io;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     use std::sync::OnceLock;
     use std::time::Duration;
 
@@ -33,42 +33,10 @@ pub(crate) mod tests {
             .to_path_buf()
     }
 
-    /// The real host binary, built once per process into a target folder of its own, so the
-    /// build never replaces a binary another test of the same run is starting.
+    /// The real host binary, built once per process.
     pub(crate) fn host_binary() -> &'static Path {
         static BUILT: OnceLock<PathBuf> = OnceLock::new();
-        BUILT.get_or_init(|| {
-            let cargo = std::env::var_os("CARGO").expect("cargo sets CARGO for a test");
-            let built = Command::new(cargo)
-                .args([
-                    "build",
-                    "-p",
-                    "crazyagent-host",
-                    "--bin",
-                    "crazyagent-host",
-                    "--locked",
-                    "--message-format=json-render-diagnostics",
-                    "--target-dir",
-                ])
-                .arg(target_root().join("host-under-test"))
-                .stderr(Stdio::inherit())
-                .output()
-                .unwrap();
-            assert!(built.status.success(), "the host binary builds");
-            let program = String::from_utf8(built.stdout)
-                .unwrap()
-                .lines()
-                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                .filter(|message| message["target"]["name"] == "crazyagent-host")
-                .find_map(|message| message["executable"].as_str().map(PathBuf::from))
-                .expect("cargo reports the host executable");
-            assert!(
-                program.is_file(),
-                "the host binary is at {}",
-                program.display()
-            );
-            program
-        })
+        BUILT.get_or_init(|| crate::host_binary::build_host(&target_root()))
     }
 
     pub(crate) fn fixture_env(base: &Path) -> BTreeMap<&'static str, PathBuf> {
