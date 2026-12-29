@@ -2,7 +2,7 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { shell } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { commands } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { CommandProblem } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf } from "./common.ts";
 
@@ -64,17 +64,17 @@ export async function commandsSection(host: Host, project: string, selected: str
     : mode === "off" ? { run: false, why: [text(OFF, "muted")] }
     : await offer(host, project, desktop);
   const rows = items.map((item, at) =>
-    row(
+    listRow("terminal", row(
       text(item.text),
       ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
         : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
-    ),
+    )),
   );
   return [
     stack(
       heading("Commands"),
       ...why,
-      ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : rows),
+      ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : [list(...rows)]),
     ),
   ];
 }

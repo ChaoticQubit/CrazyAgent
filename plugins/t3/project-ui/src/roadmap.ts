@@ -15,7 +15,17 @@ let shown: { readonly project: string; readonly roadmap: Roadmap } | null = null
 let reviewing = false;
 let note = "";
 
+const OWN_TITLE = /^\s*#[ \t]+(?:project[ \t]+)?roadmap[ \t]*(?:\r?\n|$)/iu;
+
 const body = (bytes: Uint8Array): Tree => el({ kind: "markdown", text: prose(fromUtf8(bytes)) });
+
+/** The saved roadmap under this card's own Roadmap title, without a first line that says the
+ * same again. Input: the file's bytes. Output: the markdown. */
+const saved = (bytes: Uint8Array): Tree => {
+  const whole = prose(fromUtf8(bytes));
+  const rest = whole.replace(OWN_TITLE, "");
+  return el({ kind: "markdown", text: rest.trim() === "" ? whole : rest });
+};
 
 function proposed(read: Roadmap, proposal: Uint8Array): Tree {
   if (!reviewing) return row(text("A refresh proposes a new roadmap."), button("Review roadmap", "roadmap:review"));
@@ -44,14 +54,14 @@ export async function roadmapSection(host: Host, project: string): Promise<{ rea
   if (!read.ok) {
     shown = null;
     const failed = el({ kind: "load_error", text: `Couldn't load the roadmap. (${clean(codeOf(read.refusal))})` });
-    return { tree: stack(heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
+    return { tree: el({ kind: "card" }, heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
   }
   shown = { project, roadmap: read.value };
   const { proposal } = read.value;
   if (proposal === null) reviewing = false;
-  const written = read.value.text.length > 0 ? body(read.value.text) : text("Not written yet.", "muted");
+  const written = read.value.text.length > 0 ? saved(read.value.text) : text("Not written yet.", "muted");
   return {
-    tree: stack(
+    tree: el({ kind: "card" },
       heading("Roadmap"),
       ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
       ...(proposal === null ? [written] : reviewing ? [proposed(read.value, proposal)] : [proposed(read.value, proposal), written]),

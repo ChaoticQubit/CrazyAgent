@@ -34,7 +34,7 @@ const shellCalls = (plugin) => plugin.calls.filter(([name]) => name === "project
 async function onInstall(commands, fixtures = {}) {
   const plugin = await open({ "projects.commands": commands, ...fixtures });
   await plugin.render(AT);
-  await plugin.act("tab:install_and_use");
+  await plugin.act("tab", { tab: "install_and_use" });
   return { plugin, pages: await plugin.renderBoth(AT) };
 }
 
@@ -138,7 +138,7 @@ test("a refused read offers another try", async () => {
 test("with the overview refused the commands are not asked for and one retry is offered", async () => {
   const plugin = await open({ "projects.overview": refused("offline") });
   await plugin.render(AT);
-  await plugin.act("tab:install_and_use");
+  await plugin.act("tab", { tab: "install_and_use" });
   const { desktop } = await plugin.renderBoth(AT);
   assert.deepEqual(commandCalls(plugin), []);
   assert.equal(actions(desktop.page).filter((id) => id === "retry").length, 1);

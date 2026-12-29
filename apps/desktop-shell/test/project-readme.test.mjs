@@ -28,7 +28,7 @@ const readmeCalls = (plugin) => plugin.calls.filter(([name]) => name === "projec
 async function onReadme(fixtures) {
   const plugin = await open(fixtures);
   await plugin.render(AT);
-  await plugin.act("tab:readme");
+  await plugin.act("tab", { tab: "readme" });
   const { desktop } = await plugin.renderBoth(AT);
   return { plugin, page: desktop.page };
 }
@@ -36,8 +36,8 @@ async function onReadme(fixtures) {
 test("the README tab sits after Install & use and is read only when picked", async () => {
   const plugin = await open({ "project_policy.readme": readme("# Alpha") });
   const { desktop } = await plugin.renderBoth(AT);
-  const tabs = actions(desktop.page).filter((id) => id.startsWith("tab:"));
-  assert.deepEqual(tabs, ["tab:quick_info", "tab:features", "tab:competitors", "tab:install_and_use", "tab:readme"]);
+  const tabs = desktop.page.nodes.map((node) => node.component).find((one) => one.id === "tab").choices.map((one) => one.value);
+  assert.deepEqual(tabs, ["quick_info", "features", "competitors", "install_and_use", "readme"]);
   assert.ok(texts(desktop.page).includes("README"));
   assert.deepEqual(readmeCalls(plugin), []);
 });
@@ -84,9 +84,23 @@ test("accept and reject pressed on the README tab reach no other tab", async () 
     "projects.overview_reject": ok(null),
   });
   await plugin.render(AT);
-  await plugin.act("tab:readme");
+  await plugin.act("tab", { tab: "readme" });
   await plugin.render(AT);
   await plugin.act("accept");
   await plugin.act("reject");
   assert.deepEqual(plugin.calls.filter(([name]) => /overview_(accept|reject)/u.test(name)), []);
+});
+
+test("the roadmap card does not repeat a first line that only says Roadmap", async () => {
+  const cases = [["# Roadmap\n\n## Now\n- Checkout", "\n## Now\n- Checkout"], ["# Plan\n- Checkout", "# Plan\n- Checkout"], ["# Roadmap", "# Roadmap"]];
+  for (const [file, drawn] of cases) {
+    const plugin = await open({ "projects.roadmap": ok({ text: wireBytes(file), version: "1", edited: false, proposal: null, proposal_version: "0" }) });
+    const { page } = (await plugin.renderBoth(AT)).desktop;
+    assert.deepEqual(markdown(page), [drawn]);
+  }
+});
+
+test("Edit is not offered while the Overview can't be read", async () => {
+  const plugin = await open({ "projects.overview": refused("offline") });
+  assert.ok(!actions((await plugin.renderBoth(AT)).desktop.page).includes("edit"));
 });
