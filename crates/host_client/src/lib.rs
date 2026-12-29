@@ -6,6 +6,7 @@
 pub mod feed;
 pub mod host_version;
 pub mod picker;
+pub mod restart;
 pub mod session;
 pub mod sidecar;
 mod work;

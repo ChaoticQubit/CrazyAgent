@@ -326,6 +326,11 @@ impl Sidecar {
             .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
     }
 
+    /// Whether this client started the host, rather than reached one that already ran.
+    pub(crate) fn is_ours(&self) -> bool {
+        self.child.is_some()
+    }
+
     /// Where the host serves. Output: the endpoint path.
     pub fn endpoint(&self) -> &Path {
         &self.endpoint

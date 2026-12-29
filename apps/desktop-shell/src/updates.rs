@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use host_client::restart::{Outcome, restart};
 use kernel_processes::host_root::host_data_root_from;
 use kernel_processes::update::read_channel;
 use serde_json::{Value, json};
@@ -223,22 +224,19 @@ fn restart_engine<R: Runtime>(app: &AppHandle<R>) {
     let Some(host) = app.try_state::<crate::Host>() else {
         return;
     };
-    let taken = host.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-    let Some(sidecar) = taken else {
+    let slot = || host.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(endpoint) = slot()
+        .as_ref()
+        .map(|sidecar| sidecar.endpoint().to_path_buf())
+    else {
         return;
     };
-    let endpoint = sidecar.endpoint().to_path_buf();
     let start = || crate::link::open(std::env::current_exe());
-    let (sidecar, link) = host_client::host_version::restart(
-        Some(sidecar),
-        &endpoint,
-        host_client::session::DESKTOP_SLOT,
-        start,
-    );
-    if let crate::link::Link::Failed(reason) = link {
-        eprintln!("{reason}");
+    let slow = || eprintln!("engine_restart_slow");
+    match restart(&endpoint, host_client::session::DESKTOP_SLOT, start, slow) {
+        Outcome::Serving((sidecar, _)) => *slot() = sidecar,
+        Outcome::Kept(why) | Outcome::Down(why) => eprintln!("engine_not_restarted {why}"),
     }
-    *host.0.lock().unwrap_or_else(PoisonError::into_inner) = sidecar;
 }
 
 type Run = Box<dyn Fn(Order, Tracker) + Send + Sync>;

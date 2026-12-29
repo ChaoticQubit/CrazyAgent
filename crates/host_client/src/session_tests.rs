@@ -463,6 +463,9 @@ fn the_probe_opens_and_closes_a_session_and_the_link_follows_the_host() {
         let absent = stub.endpoint.with_file_name("absent.sock");
         let silent = Session::new(Ok(absent), Box::new(|| false), quick());
         assert_eq!(silent.status().await["state"], "host_silent");
+
+        failed.serve(stub.endpoint.clone());
+        assert_eq!(failed.status().await["state"], "connected");
     });
 }
 
