@@ -190,6 +190,21 @@ fn keys_of_the_characters_escapes_begin_with_are_covered_whole() {
     }
 }
 
+#[test]
+fn no_part_of_a_key_cut_by_the_reply_limit_is_passed_on() {
+    let mask = mask(KEYS[1]);
+    let written: String = KEYS[1].chars().map(html_named).collect();
+    for before in [4, 70_000] {
+        for (key, cut) in [(KEYS[1], 1), (KEYS[1], 20), (written.as_str(), 30)] {
+            let body = format!("{}{key}tail", "x".repeat(before));
+            let mut out = Vec::new();
+            mask.pour(&mut body.as_bytes(), &mut out, before + cut);
+            assert_eq!(out.len(), before + cut);
+            assert!(out.ends_with("*".repeat(cut).as_bytes()), "{before} {cut}");
+        }
+    }
+}
+
 struct Single<'a>(&'a [u8]);
 
 impl std::io::Read for Single<'_> {

@@ -51,7 +51,8 @@ impl Mask {
 
     /// Passes a reply's body on with every key in it covered, as many bytes as it had. A line
     /// goes out once it ends, so an event is never held back and how long one waits tells
-    /// nothing of a key. Inputs: the body, the harness's connection and the most bytes
+    /// nothing of a key. A body cut at the limit has its last bytes covered, as they may be
+    /// the start of a key. Inputs: the body, the harness's connection and the most bytes
     /// passed on.
     pub(super) fn pour(&self, body: &mut impl Read, to: &mut impl Write, most: usize) {
         let mut chunk = Zeroizing::new(vec![0_u8; 16 * 1024]);
@@ -62,19 +63,24 @@ impl Mask {
             let count = count.min(left);
             left -= count;
             waiting.extend_from_slice(&chunk[..count]);
+            let over = count == 0 || left == 0;
             let grown = chunk[..count].iter().any(|byte| b"\n\r".contains(byte));
-            if count > 0 && !grown && waiting.len() <= LINE_WAITS_MAX {
+            if !over && !grown && waiting.len() <= LINE_WAITS_MAX {
                 continue;
             }
-            let ready = match count {
-                0 => waiting.len(),
-                _ => self.ready(&waiting),
+            let ready = match over {
+                true => waiting.len(),
+                false => self.ready(&waiting),
             };
             let mut found = self.found(&waiting);
             let rest = Zeroizing::new(waiting.split_off(ready));
             carried = cover(&mut waiting, &mut found, carried);
+            if left == 0 {
+                let unsure = waiting.len().saturating_sub(self.longest - 1);
+                waiting[unsure..].fill(COVER);
+            }
             let sent = to.write_all(&waiting).and_then(|()| to.flush());
-            if sent.is_err() || count == 0 {
+            if sent.is_err() || over {
                 return;
             }
             waiting = rest;
