@@ -243,6 +243,7 @@ impl Serve for AgentDesk {
                 .map(|file| ChangedFile {
                     path: file.path,
                     status: file.status,
+                    part: file.part,
                 })
                 .collect(),
             total: page.total,

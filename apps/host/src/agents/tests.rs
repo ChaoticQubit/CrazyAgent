@@ -366,13 +366,15 @@ fn provider(
     let home = PathBuf::from(&env[0].1);
     let folders = vec![bin.to_path_buf(), "/usr/bin".into(), "/bin".into()];
     let places = Places::new(folders, Some(home), host_finding_seed(&layout));
-    AgentCaps::new(
+    let mut caps = AgentCaps::new(
         layout,
         places,
         Box::new(OneProject(project.to_path_buf())),
         Box::new(accounts.clone()),
     )
-    .expect("the provider")
+    .expect("the provider");
+    caps.answer_within = WAIT;
+    caps
 }
 
 #[test]

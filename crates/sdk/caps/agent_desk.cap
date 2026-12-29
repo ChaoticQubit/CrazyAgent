@@ -6,7 +6,7 @@ type ActivityList { items: list<Activity>, more: bool }
 type AgentList { items: list<Agent>, more: bool }
 type AgentCount { project: text, running: u32 }
 type AgentCounts { items: list<AgentCount>, places: list<AgentCount>, more: bool }
-type ChangedFile { path: text, status: text }
+type ChangedFile { path: text, status: text, part: option<u32> }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }
 type BranchList { items: list<text> }

@@ -18,6 +18,7 @@ use sdk::generated::projects;
 use sdk::generated::workflow::{self, BlockDone, Outcome};
 
 use crate::agents::activity::{self, RunStage};
+use crate::agents::reads::READING;
 use crate::serving::Serving;
 use crate::store;
 use crate::switches::HostSwitches;
@@ -91,7 +92,12 @@ impl<T: agents::Provide + Send + Sync> Agents for T {
 
     fn end(&self, agent: &str) -> Result<(), Refusal> {
         self.stop(WORKFLOW_PLUGIN, agent.to_owned())?;
-        let tree = self.diff(WORKFLOW_PLUGIN, agent.to_owned(), 0)?.tree;
+        let tree = loop {
+            match self.diff(WORKFLOW_PLUGIN, agent.to_owned(), 0) {
+                Err(Refusal::Failed { code }) if code == READING => {}
+                read => break read?.tree,
+            }
+        };
         self.discard(WORKFLOW_PLUGIN, agent.to_owned(), tree)
     }
 }

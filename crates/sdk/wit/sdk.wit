@@ -81,6 +81,7 @@ interface agent-desk-types {
   record changed-file {
     path: string,
     status: string,
+    part: option<u32>,
   }
 
   record change-list {
@@ -337,6 +338,7 @@ interface agents-types {
   record changed-file {
     path: string,
     status: string,
+    part: option<u32>,
   }
 
   record change-list {
