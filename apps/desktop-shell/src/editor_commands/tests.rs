@@ -7,7 +7,8 @@ use std::time::Duration;
 use host_client::session::{Lost, Phase};
 use serde_json::{Value, json};
 
-use super::{public, started, workbench};
+use super::public;
+use super::view::{started, workbench};
 
 const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 

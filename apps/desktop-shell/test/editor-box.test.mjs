@@ -270,7 +270,7 @@ test("every refusal the tab can get has its own sentence", () => {
   assert.ok(codes.size > 25, `${codes.size} codes found`);
   const fallback = failure("no_such_code").line;
   const lines = new Map();
-  for (const code of [...codes, "project_unknown", "project_folder_missing"]) {
+  for (const code of [...codes, "project_unknown", "project_folder_missing", "host_connect_failed", "host_unanswered", "exchange_timed_out"]) {
     const { line } = failure(code);
     assert.notEqual(line, fallback, code);
     assert.ok(!lines.has(line), `${code} says what ${lines.get(line)} says`);

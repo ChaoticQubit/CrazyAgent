@@ -1,14 +1,136 @@
 //! The one editor view the shell keeps, and the app menu while it is shown.
 
+use std::fs::File;
+use std::future::Future;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use host_client::session::{Lost, Phase};
 use kernel_processes::host_root::host_data_root_from;
 use serde_json::{Value, json};
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Runtime, Wry};
+use tauri::{AppHandle, Runtime, Url, Wry};
+use zeroize::Zeroizing;
 
-use host_client::session::Phase;
-
-use super::{Editor, START_PAUSE, START_WAIT, locked, started, workbench};
+use super::{Editor, refusal};
 use crate::editor_view::{self, EditorView};
+
+/// The characters of one launch's token.
+const TOKEN_CHARS: usize = 64;
+/// How long a start is waited for, over the host's own limit on one start.
+const START_WAIT: Duration = Duration::from_secs(120);
+/// The pause before asking again whether a start has ended.
+const START_PAUSE: Duration = Duration::from_secs(1);
+
+/// What the editor view is opened on.
+pub(super) struct Workbench {
+    pub(super) address: Url,
+    pub(super) webview_port: u16,
+}
+
+/// The loopback address, token and workspace of an opened editor, checked. Inputs: the host's
+/// reply and the host's state root, which the token and workspace files must be inside.
+///
+/// # Errors
+///
+/// `editor_address_refused`, `editor_token_unreadable` or `editor_workspace_refused`.
+pub(super) fn workbench(reply: &Value, root: &Path) -> Result<Workbench, &'static str> {
+    const ADDRESS: &str = "editor_address_refused";
+    const TOKEN: &str = "editor_token_unreadable";
+    const WORKSPACE: &str = "editor_workspace_refused";
+    let webview_port = reply["webview_port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .ok_or(ADDRESS)?;
+    let expected = format!("http://127.0.0.1:{webview_port}");
+    if reply["address"].as_str() != Some(expected.as_str()) {
+        return Err(ADDRESS);
+    }
+    let token_file = inside(reply["token_file"].as_str(), root).ok_or(TOKEN)?;
+    let mut token = Zeroizing::new(String::with_capacity(TOKEN_CHARS + 1));
+    File::open(token_file)
+        .and_then(|file| file.take(TOKEN_CHARS as u64 + 1).read_to_string(&mut token))
+        .map_err(|_| TOKEN)?;
+    if token.len() != TOKEN_CHARS || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(TOKEN);
+    }
+    let workspace = inside(reply["workspace"].as_str(), root).ok_or(WORKSPACE)?;
+    let mut address = Url::parse(&expected).map_err(|_| ADDRESS)?;
+    address
+        .query_pairs_mut()
+        .append_pair("tkn", &token)
+        .append_pair("workspace", reply["workspace"].as_str().ok_or(WORKSPACE)?);
+    assert!(workspace.is_absolute(), "a canonical path is absolute");
+    Ok(Workbench {
+        address,
+        webview_port,
+    })
+}
+
+/// The real path of a file the host named, when it is inside the state root.
+fn inside(named: Option<&str>, root: &Path) -> Option<PathBuf> {
+    let found = std::fs::canonicalize(named?).ok()?;
+    let root = std::fs::canonicalize(root).ok()?;
+    (found.is_file() && found.starts_with(root)).then_some(found)
+}
+
+/// Starts a project's editor and waits for it. The host answers no request that runs longer
+/// than its limit on one, while a start may take longer: a lost answer to `open` is followed
+/// by `touch`, which waits for the start to end, and then by one more `open` of the running
+/// editor. Inputs: how to ask the host, the project, how long to wait and the pause between
+/// tries. Output: the reply to `open`.
+///
+/// # Errors
+///
+/// The host's refusal code, `editor_server_start_failed` for a start that left no editor, or
+/// `editor_host_unanswered`.
+pub(super) async fn started<F, Fut>(
+    ask: F,
+    project: &str,
+    within: Duration,
+    pause: Duration,
+) -> Result<Value, String>
+where
+    F: Fn(Phase, Value) -> Fut,
+    Fut: Future<Output = Result<Value, Lost>>,
+{
+    let deadline = Instant::now() + within;
+    let open = || ask(Phase::Act, json!({ "do": "open", "project": project }));
+    let mut reply = open().await;
+    loop {
+        match reply {
+            Ok(found) => return refusal(&found).map(|()| found),
+            Err(Lost::NoFrame(_) | Lost::NotSent("host_unanswered")) => {}
+            Err(lost) => return Err(lost.code().to_owned()),
+        }
+        loop {
+            if Instant::now() >= deadline {
+                return Err("editor_host_unanswered".to_owned());
+            }
+            tokio::time::sleep(pause).await;
+            match ask(Phase::Render, json!({ "do": "touch", "project": project })).await {
+                Ok(found) => {
+                    refusal(&found)?;
+                    if found["running"] != true {
+                        return Err("editor_server_start_failed".to_owned());
+                    }
+                    break;
+                }
+                Err(Lost::NoFrame(_) | Lost::NotSent("host_unanswered")) => {}
+                Err(lost) => return Err(lost.code().to_owned()),
+            }
+        }
+        reply = open().await;
+    }
+}
+
+/// Locks a mutex whose holder cannot leave it half written.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The one kept view and the project the owner last asked for.
 #[derive(Default)]
