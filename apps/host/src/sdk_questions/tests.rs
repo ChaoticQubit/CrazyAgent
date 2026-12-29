@@ -274,3 +274,21 @@ fn the_asker_withdraws_its_question() {
         Some(questions::ClosedBy::Asker)
     );
 }
+
+#[test]
+fn only_an_agents_question_is_named_from_the_agent_records() {
+    let (_temp, mut db) = store();
+    ask(&mut db, "7.1");
+    let tx = db.transaction().expect("the request opens");
+    let log = HostLog::reading(&tx);
+    let grants = Grants::new(&[]).expect("no grants");
+    let runs = Runs {
+        grants: &grants,
+        switches: &AllOn,
+        graphs: &Absent,
+    };
+    let tasks = |_: &str, _: &str| Some("A task".to_owned());
+    let caps = QuestionsCaps::new(&log, 5_000, runs).naming(&tasks);
+    let page = questions::Provide::list(&caps, UI, "proj".into(), None).expect("the list");
+    assert_eq!(page.items[0].asker_task, "");
+}

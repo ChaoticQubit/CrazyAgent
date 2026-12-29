@@ -28,7 +28,7 @@ fn arrows() -> ui::Arrows {
 
 /// What the played host says to one capability.
 fn answer(capability: &str) -> Value {
-    let item = json!({ "id": "5", "project": "p1", "asker": "agent:7", "question": "Which store?",
+    let item = json!({ "id": "5", "project": "p1", "asker": "agent:7", "asker_task": "Fix the cart", "question": "Which store?",
         "kind": "single", "options": ["SQLite", "Postgres"], "recommended": "SQLite",
         "context": null, "status": "pending", "version": "3", "answer": null, "created": "1000",
         "settled": null, "closed_by": null });
@@ -191,6 +191,9 @@ fn a_projects_settings_save_on_the_press() {
 /// Types an answer into the question's note and presses its Answer button.
 fn answering() -> App {
     let mut app = questions();
+    focus_on(&mut app, "Add a comment");
+    app.key(&Key::Enter, Instant::now());
+    settle(&mut app);
     let field = (0..200).find(|_| {
         app.key(&Key::Tab, Instant::now());
         text(&mut app, 90).contains('█')
@@ -202,7 +205,8 @@ fn answering() -> App {
     let shown = text(&mut app, 90);
     assert!(shown.contains("both"), "{shown}");
     focus_on(&mut app, "Answer");
-    app.key(&Key::Enter, Instant::now());
+    let rested = Instant::now() + Duration::from_millis(ACT_DWELL_MS);
+    app.key(&Key::Enter, rested);
     let made = settle(&mut app);
     assert!(
         made.iter()
@@ -333,6 +337,9 @@ fn ctrl_k_searches_the_projects_and_enter_opens_the_chosen_place() {
 #[test]
 fn ctrl_k_works_from_a_text_field_and_esc_leaves_the_field_as_it_was() {
     let mut app = questions();
+    focus_on(&mut app, "Add a comment");
+    app.key(&Key::Enter, Instant::now());
+    settle(&mut app);
     let field = (0..200).find(|_| {
         app.key(&Key::Tab, Instant::now());
         text(&mut app, 90).contains('█')
@@ -360,4 +367,21 @@ fn new_project_from_go_to_opens_the_form_on_home() {
     assert_eq!(app.route(), &Route::Home);
     let shown = text(&mut app, 120);
     assert!(shown.contains("Cancel"), "{shown}");
+}
+
+#[test]
+fn an_option_row_is_picked_and_sent_from_the_keyboard() {
+    let mut app = questions();
+    focus_on(&mut app, "SQLite");
+    app.key(&Key::Enter, Instant::now());
+    settle(&mut app);
+    focus_on(&mut app, "Answer");
+    let rested = Instant::now() + Duration::from_millis(ACT_DWELL_MS);
+    app.key(&Key::Enter, rested);
+    settle(&mut app);
+    text(&mut app, 90);
+    app.key(&Key::Char('y'), seen());
+    let (_, _, capability, input) = confirmed(&mut app).expect("the call is confirmed");
+    assert_eq!(capability, "questions.answer");
+    assert_eq!(input["picks"], json!([0]), "{input}");
 }

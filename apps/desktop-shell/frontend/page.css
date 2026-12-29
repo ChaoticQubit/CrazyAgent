@@ -678,3 +678,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 [data-plugin="terminals-ui"] :is(.terminal-tabs, .terminal-tools) > .btn { height: 28px; padding: 0 10px; }
 [data-plugin="terminals-ui"] .terminal-box > :is(.terminal-status, .terminal-fix, .terminal-screen) { flex: none; width: 100%; }
 [data-plugin="terminals-ui"] .terminal-box > :is(.terminal-status, .terminal-fix):not(:empty), [data-plugin="terminals-ui"] .terminal-screen { margin-top: var(--space-2); }
+.frame-main [data-plugin="questions-ui"] .ui-card > .ui-row:first-child { flex-wrap: nowrap; justify-content: space-between; }
+.frame-main [data-plugin="questions-ui"] .ui-card > .ui-row:first-child > .ui-heading { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.frame-main [data-plugin="questions-ui"] .ui-card > .ui-row:first-child > .badge { flex: none; }
+.frame-main [data-plugin="questions-ui"] .ui-list-row .ui-text { min-width: 0; overflow-wrap: anywhere; }

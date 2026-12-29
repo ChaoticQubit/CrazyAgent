@@ -68,6 +68,7 @@ pub struct Question {
     pub id: u64,
     pub project: alloc::string::String,
     pub asker: alloc::string::String,
+    pub asker_task: alloc::string::String,
     pub question: alloc::string::String,
     pub kind: QuestionKind,
     pub options: alloc::vec::Vec<alloc::string::String>,
@@ -455,6 +456,7 @@ fn fits_question_page(value: &QuestionPage) -> bool {
 fn fits_question(value: &Question) -> bool {
     value.project.len() <= crate::TEXT_BYTES_MAX
         && value.asker.len() <= crate::TEXT_BYTES_MAX
+        && value.asker_task.len() <= crate::TEXT_BYTES_MAX
         && value.question.len() <= crate::TEXT_BYTES_MAX
         && value.options.len() <= crate::LIST_ITEMS_MAX
         && value

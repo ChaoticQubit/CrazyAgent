@@ -45,6 +45,7 @@ mod installed;
 mod keyed;
 mod message;
 pub(in crate::agents) mod policy;
+mod question_tasks;
 mod repository;
 mod sign_in;
 mod terminal;

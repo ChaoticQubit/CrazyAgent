@@ -68,6 +68,7 @@ export type Question = {
   readonly id: bigint;
   readonly project: string;
   readonly asker: string;
+  readonly asker_task: string;
   readonly question: string;
   readonly kind: QuestionKind;
   readonly options: readonly string[];
@@ -88,6 +89,7 @@ export function encodeQuestion(value: Question): Wire {
     id: encodeU64(value.id),
     project: value.project,
     asker: value.asker,
+    asker_task: value.asker_task,
     question: value.question,
     kind: value.kind,
     options: value.options,
@@ -113,6 +115,7 @@ export function decodeQuestion(value: Wire): Question {
     id: decodeU64(record.id),
     project: record.project as string,
     asker: record.asker as string,
+    asker_task: record.asker_task as string,
     question: record.question as string,
     kind: record.kind as QuestionKind,
     options: record.options as readonly string[],

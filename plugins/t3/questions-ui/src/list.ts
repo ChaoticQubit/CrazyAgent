@@ -4,7 +4,7 @@ import type { Question, QuestionPage, Read } from "../../../../crates/sdk/ts/src
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
-import { ago, askerLabel, codeOf, prose, refusalLine, statusChip } from "./words.ts";
+import { ago, askerTitle, codeOf, prose, refusalLine, statusChip } from "./words.ts";
 
 type View = {
   project: string;
@@ -13,63 +13,74 @@ type View = {
   waiting: readonly Read[];
   askers: ReadonlyMap<string, string>;
   suggested: Set<string>;
+  picks: Map<string, ReadonlySet<number>>;
+  single: ReadonlySet<string>;
+  commenting: Set<string>;
 };
 
-export const view: View = { project: "", after: null, note: "", waiting: [], askers: new Map(), suggested: new Set() };
+const fresh = (project: string): View => ({
+  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), picks: new Map(), single: new Set(), commenting: new Set(),
+});
+
+export const view: View = fresh("");
 
 /** Forgets what belongs to another project's page. Input: the project now drawn. */
 export function enter(project: string): void {
   if (view.project === project) return;
-  Object.assign(view, { project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set() });
+  Object.assign(view, fresh(project));
 }
 
 const fromTerminal = (question: Question): boolean => question.asker.startsWith("terminal:");
 
-function inputs(question: Question): { readonly ids: readonly string[]; readonly trees: readonly Tree[] } {
+function choices(question: Question, key: string): Tree {
+  const picked = view.picks.get(key);
+  return el({ kind: "list", selectable: false }, ...question.options.map((option, at) => {
+    const on = picked?.has(at) === true;
+    const mark = option === question.recommended ? [el({ kind: "status_chip", text: "Recommended", tone: "accent" })] : [];
+    return el(
+      { kind: "list_row", action: { id: `pick:${key}:${at}` }, icon: on ? "circle-check" : "circle-dashed", current: on },
+      text(clean(option)), ...mark,
+    );
+  }));
+}
+
+function form(question: Question): { readonly ids: readonly string[]; readonly trees: readonly Tree[] } {
   const key = `${question.id}.${question.version}`;
-  const recommended = (option: string): string =>
-    clean(option === question.recommended ? `${option} (Recommended)` : option);
-  const trees: Tree[] = [];
-  const ids: string[] = [];
-  if (question.kind === "single") {
-    const choices = [{ value: "none", label: "No pick" }, ...question.options.map((option, at) => ({ value: String(at), label: recommended(option) }))];
-    trees.push(el({ kind: "select", id: `pick-${key}`, label: "Pick one", choices, selected: 0 }));
-    ids.push(`pick-${key}`);
-  }
-  if (question.kind === "multi") {
-    trees.push(text("Pick any", "muted"));
-    question.options.forEach((option, at) => {
-      trees.push(el({ kind: "switch", id: `pick-${key}-${at}`, label: recommended(option), on: false }));
-      ids.push(`pick-${key}-${at}`);
-    });
-  }
   const typing = question.kind === "text";
+  const trees: Tree[] = [];
+  if (!typing) trees.push(text(question.kind === "multi" ? "Pick any" : "Pick one", "muted"), choices(question, key));
   const suggestion = typing ? question.recommended : null;
   if (suggestion !== null) {
     trees.push(row(text(`Suggested: ${clean(suggestion)}`, "muted"), button("Use suggested answer", `suggest:${question.id}`)));
   }
+  const commenting = view.commenting.has(key);
+  if (!typing) {
+    trees.push(row(button(commenting ? "Remove comment" : "Add a comment", `comment:${key}`, [], { look: "quiet", icon: "message-square" })));
+  }
+  if (!typing && !commenting) return { ids: [], trees };
   const value = suggestion !== null && view.suggested.has(String(question.id)) ? prose(suggestion) : "";
-  trees.push(el({ kind: "field", id: `note-${key}`, label: typing ? "Your answer" : "Add a comment", value, multiline: true }));
-  ids.push(`note-${key}`);
-  return { ids, trees };
+  trees.push(el({ kind: "field", id: `note-${key}`, label: typing ? "Your answer" : "Your comment", value, multiline: true }));
+  return { ids: [`note-${key}`], trees };
 }
 
 function card(question: Question, now: number): Tree {
   const chip = statusChip(question);
   const body: Tree[] = [
-    row(heading(askerLabel(question.asker)), el({ kind: "status_chip", text: chip.word, tone: chip.tone })),
+    row(heading(askerTitle(question)), el({ kind: "status_chip", text: chip.word, tone: chip.tone })),
     text(ago(Number(question.created), now), "muted"),
     text(prose(question.question)),
   ];
-  if (question.context !== null) body.push(text("Context", "muted"), text(prose(question.context), "muted"));
+  if (question.context !== null) {
+    body.push(el({ kind: "fold", title: "Context", open: false }, text(prose(question.context), "muted")));
+  }
   if (question.status === "pending") {
     const target = `${question.id}:${question.version}`;
-    const dismissal = button("Dismiss", `dismiss:${target}`);
+    const dismissal = button("Dismiss", `dismiss:${target}`, [], { look: "quiet" });
     if (fromTerminal(question)) {
-      body.push(text("Answer it in that agent's terminal. It is marked answered here when the question leaves the screen.", "muted"), dismissal);
+      body.push(text("Answer it in that agent's terminal. It is marked answered here when the question leaves the screen.", "muted"), row(dismissal));
     } else {
-      const form = inputs(question);
-      body.push(...form.trees, row(button("Answer", `answer:${target}`, form.ids), dismissal));
+      const drawn = form(question);
+      body.push(...drawn.trees, row(button("Answer", `answer:${target}`, drawn.ids, { look: "primary" }), dismissal));
     }
   } else if (question.answer !== null) {
     body.push(text(`Answer: ${prose(question.answer)}`));
@@ -77,10 +88,22 @@ function card(question: Question, now: number): Tree {
   return el({ kind: "card", action: null }, ...body);
 }
 
+/** Picks an option, or unpicks a picked one; a single-pick question holds one. Inputs: the
+ * question's input key and the option's position. */
+export function pick(key: string, at: number): void {
+  const held = new Set(view.picks.get(key));
+  if (!held.delete(at)) {
+    if (view.single.has(key)) held.clear();
+    held.add(at);
+  }
+  view.picks.set(key, held);
+}
+
 function body(page: QuestionPage, now: number): Tree[] {
   const waiting = page.items.filter((item) => item.status === "pending");
   view.waiting = waiting.map((item) => ({ id: item.id, version: item.version }));
   view.askers = new Map(page.items.map((item) => [String(item.id), item.asker]));
+  view.single = new Set(page.items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
   const parts: Tree[] = [];
   if (page.items.length === 0) {
     parts.push(

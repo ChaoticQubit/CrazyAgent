@@ -3,7 +3,7 @@ import { answer, dismiss, dismissMany } from "../../../../crates/sdk/ts/src/gene
 import type { Settlement } from "../../../../crates/sdk/ts/src/generated/questions.ts";
 import type { Result } from "../../../../crates/sdk/ts/src/core.ts";
 import { utf8Bytes } from "../../../../crates/sdk/ts/src/ui_shape.ts";
-import { view } from "./list.ts";
+import { pick, view } from "./list.ts";
 import { EMPTY_LINE, LONE_ANSWER_BYTES_MAX, PICK_COMMENT_BYTES_MAX, STALE_LINE, bulkDismissedLine, codeOf, refusalLine, settledNote } from "./words.ts";
 
 type Inputs = Readonly<Record<string, string>>;
@@ -11,13 +11,7 @@ type Inputs = Readonly<Record<string, string>>;
 /** The picked positions and the comment an Answer press carries. Inputs: the question's
  * input key and the values. Output: the picks in option order and the trimmed comment. */
 function choice(key: string, inputs: Inputs): { readonly picks: number[]; readonly comment: string | null } {
-  const picks: number[] = [];
-  const one = inputs[`pick-${key}`];
-  if (one !== undefined && one !== "none") picks.push(Number(one));
-  for (const [name, value] of Object.entries(inputs)) {
-    if (name.startsWith(`pick-${key}-`) && value === "true") picks.push(Number(name.slice(`pick-${key}-`.length)));
-  }
-  picks.sort((left, right) => left - right);
+  const picks = [...(view.picks.get(key) ?? [])].sort((left, right) => left - right);
   const words = (inputs[`note-${key}`] ?? "").trim();
   return { picks, comment: words === "" ? null : words };
 }
@@ -56,6 +50,10 @@ export async function press(host: Host, id: string, inputs: Inputs): Promise<voi
   if (verb === "newest") view.after = null;
   else if (verb === "older" && first !== undefined) view.after = BigInt(first);
   else if (verb === "suggest" && first !== undefined) view.suggested.add(first);
+  else if (verb === "pick" && first !== undefined && second !== undefined) pick(first, Number(second));
+  else if (verb === "comment" && first !== undefined) {
+    if (!view.commenting.delete(first)) view.commenting.add(first);
+  }
   else if (verb === "answer" && first !== undefined && second !== undefined) await answerOne(host, first, second, inputs);
   else if (verb === "dismiss" && first !== undefined && second !== undefined) {
     settle(await dismiss(host, BigInt(first), BigInt(second)), "dismissed", first);
