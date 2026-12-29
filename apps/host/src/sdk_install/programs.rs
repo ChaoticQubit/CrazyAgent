@@ -10,8 +10,15 @@ use crate::layout::{self, HostLayout};
 mod tests;
 
 /// The program names a plugin may ask for.
-pub const PROGRAMS: [&str; 7] = [
-    "claude", "codex", "node", "uv", "git", "graphify", "headroom",
+pub const PROGRAMS: [&str; 8] = [
+    "claude",
+    "codex",
+    "node",
+    "uv",
+    "git",
+    "graphify",
+    "headroom",
+    installers::CONTEXT_MODE.id,
 ];
 
 /// A name the host does not search for.
@@ -107,6 +114,22 @@ impl Programs {
     }
 }
 
+/// The app's own context-mode, when the installed one still passes the checks of its install.
+/// It is a script Node runs, so it is not looked for among the programs a host can start.
+#[cfg(unix)]
+fn own_context_mode(layout: &HostLayout) -> Vec<Program> {
+    let pin = &installers::CONTEXT_MODE;
+    let found = super::context_mode::installed(&layout.setup(), pin);
+    let path = found.as_deref().and_then(Path::to_str);
+    path.filter(|path| path.len() <= PATH_BYTES_MAX)
+        .map(|path| Program {
+            path: path.to_owned(),
+            version: Some(pin.version.to_owned()),
+        })
+        .into_iter()
+        .collect()
+}
+
 /// The `programs` provider of a running host: the harness prefix and the pinned tools
 /// first, then every folder program finding looks in, built again for each call so a
 /// program installed since the start is found.
@@ -121,7 +144,7 @@ impl HostPrograms {
 
 /// The release the app would install for a tool on this computer: none for a program the
 /// app does not install and on a target with no pin. A uv tool has no archive, so its hash
-/// is empty: its lock names each wheel's.
+/// is empty: its lock names each wheel's. So is context-mode's, whose pin names two others.
 fn pinned(program: &str) -> Option<Pin> {
     #[cfg(unix)]
     {
@@ -143,6 +166,13 @@ fn pinned(program: &str) -> Option<Pin> {
                 sha256,
             }),
             InstallRecipe::UvTool { version, .. } => Some(Pin {
+                version,
+                target: super::native::HOST_TARGET.to_owned(),
+                sha256: String::new(),
+            }),
+            InstallRecipe::NpmGlobal {
+                package, version, ..
+            } if package == installers::CONTEXT_MODE.package => Some(Pin {
                 version,
                 target: super::native::HOST_TARGET.to_owned(),
                 sha256: String::new(),
@@ -174,6 +204,10 @@ impl Provide for HostPrograms {
     }
 
     fn find(&self, caller: &'static str, program: String) -> Result<Vec<Program>, Refusal> {
+        #[cfg(unix)]
+        if program == installers::CONTEXT_MODE.id {
+            return Ok(own_context_mode(&self.0));
+        }
         Programs::of(&self.0, &program).find(caller, program)
     }
 }

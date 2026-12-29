@@ -66,6 +66,29 @@ pub fn tool_pin(package: &str) -> Option<&'static ToolPin> {
     TOOL_PINS.iter().find(|pin| pin.package == package)
 }
 
+/// One npm package the setup installs into a folder of its own: the id the app goes by, the
+/// package, its version, the program file inside it, and the SHA-512 of the published tarball
+/// and of that program, each in npm's `sha512-` form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NpmPin {
+    pub id: &'static str,
+    pub package: &'static str,
+    pub version: &'static str,
+    pub program: &'static str,
+    pub integrity: &'static str,
+    pub program_integrity: &'static str,
+}
+
+/// The pinned context-mode.
+pub const CONTEXT_MODE: NpmPin = NpmPin {
+    id: "context-mode",
+    package: "context-mode",
+    version: "1.0.169",
+    program: "cli.bundle.mjs",
+    integrity: "sha512-94JIaFuLjF9SO2BsGTrbGtyT44K95+9OC8BdbaL/UT76xOkanJLfUR5CzmNw+GELXZQqH4nBrKg9wjBnSFkVnQ==",
+    program_integrity: "sha512-JtyjW26+UfYxCH3Dvw55p7ZQCVoFaM/p6yt8fw4crItrGS6OTnJOmw3vP5r1OEup9SR5cbJtJI262EHdMm5HUA==",
+};
+
 /// The published SHA-256 of each macOS and Linux uv release archive, by target.
 pub const UV_SHA256: [(&str, &str); 4] = [
     (
@@ -115,16 +138,18 @@ pub enum Installer {
     Node,
     Graphify,
     Headroom,
+    ContextMode,
 }
 
 /// Every installer, in id order.
-pub const INSTALLERS: [Installer; 6] = [
+pub const INSTALLERS: [Installer; 7] = [
     Installer::ClaudeCode,
     Installer::Codex,
     Installer::Uv,
     Installer::Node,
     Installer::Graphify,
     Installer::Headroom,
+    Installer::ContextMode,
 ];
 
 /// The installer an id names. Input: the id. Output: the installer, or [`UNKNOWN`].
@@ -136,13 +161,14 @@ pub fn installer(id: &str) -> Result<Installer, &'static str> {
         "node" => Ok(Installer::Node),
         "graphify" => Ok(Installer::Graphify),
         "headroom" => Ok(Installer::Headroom),
+        "context-mode" => Ok(Installer::ContextMode),
         _ => Err(UNKNOWN),
     }
 }
 
 /// The pinned recipe of one installer and verb on one target: uv and Node download their
 /// pinned archive for either verb, a Python tool installs its [`ToolPin`] where uv is
-/// pinned, and the two CLIs run npm with their pinned version and
+/// pinned, and the two CLIs and context-mode run npm with their pinned version and
 /// [`IGNORE_SCRIPTS`] only where Node itself is pinned. Inputs:
 /// the installer, the verb and the target triple. Output: a recipe the kernel validates, or
 /// [`TARGET_UNKNOWN`] or [`UNAVAILABLE`].
@@ -196,6 +222,7 @@ pub fn recipe(
         Installer::Codex => npm("@openai/codex", CODEX_VERSION)?,
         Installer::Graphify => tool(&GRAPHIFY)?,
         Installer::Headroom => tool(&HEADROOM)?,
+        Installer::ContextMode => npm(CONTEXT_MODE.package, CONTEXT_MODE.version)?,
     };
     assert_eq!(validate(&recipe), Ok(()));
     Ok(recipe)
