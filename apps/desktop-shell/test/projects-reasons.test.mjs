@@ -72,7 +72,7 @@ test("a read that cannot answer leaves the start buttons", async () => {
 
 test("Research and planning is folded while it only offers a start, and open with a run or a missing step", async () => {
   const folds = (drawn) => drawn.nodes.map(({ component }) => component).filter(({ kind }) => kind === "fold").map(({ title, open }) => [title, open]);
-  assert.deepEqual(folds(await page(await open())), [["Research and planning", false]]);
+  assert.deepEqual(folds(await page(await open())), [["Research and planning: nothing is running", false]]);
   const failed = await page(await open({ "workflow.recovery": stuck("workflow_run_failed") }));
   assert.deepEqual(folds(failed), []);
   assert.ok(texts(failed).includes("Research and planning"));
@@ -106,5 +106,8 @@ test("a chosen Claude Code file that is gone holds a run back only when no other
 
   const other = await page(await open({ "workflow.recovery": stuck("workflow_run_failed"), ...picked, "harness.find": search("/bin/claude") }));
   assert.ok(texts(other).includes("The file you chose for Claude Code is gone, so agents run another copy."), texts(other).join("|"));
+  const idle = await page(await open({ ...picked, "harness.find": search("/bin/claude") }));
+  assert.ok(texts(idle).includes("The file you chose for Claude Code is gone, so agents run another copy."));
+  assert.ok(!idle.nodes.some(({ component }) => component.kind === "fold"), "the warning is not folded away");
   assert.deepEqual(actions(other), ["run:retry:7", "run:dismiss:7", "go:settings:harnesses"]);
 });

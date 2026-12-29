@@ -3469,15 +3469,16 @@ async function runsSection(host      , project        )                {
     starts.push(button("Start research", `run:research:${project}`));
   }
   if (planning) starts.push(button("Plan roadmap now", `run:planning:${project}`));
-  if (asked && block === null) lines.push(...lostNow());
+  const warned = asked && block === null ? lostNow() : [];
+  lines.push(...warned);
   if (block !== null) lines.push(block);
   else if (starts.length > 0) lines.push(row(...starts));
   const note = problem !== null && problem.project === project
     ? [el({ kind: "notice", text: problem.text, tone: "warning" })]
     : [];
   if (lines.length === 0 && note.length === 0) return stack(...git);
-  const idle = known && rows.length === 0 && note.length === 0 && block === null;
-  if (idle) return stack(...git, el({ kind: "fold", title: "Research and planning", open: false }, ...lines));
+  const idle = known && rows.length === 0 && note.length === 0 && block === null && warned.length === 0;
+  if (idle) return stack(...git, el({ kind: "fold", title: "Research and planning: nothing is running", open: false }, ...lines));
   return stack(...git, heading("Research and planning"), ...note, ...lines);
 }
 
