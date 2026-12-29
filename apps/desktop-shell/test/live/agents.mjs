@@ -9,7 +9,9 @@ import { waitUntil } from "./wait.mjs";
 /** Starts the installed Claude Code in the real app on a throwaway home, as an agent and in a
  * terminal: first in a project with no pool, which must name what is missing, then once the
  * pool is made and picked on the screens. A started agent shows its own screen with its task
- * typed into it, and Codex, when installed, asks about the folder first and is typed nothing.
+ * typed into it. Codex, when installed, takes its task with no question in an ordinary project,
+ * and once the project carries Codex settings of its own it asks about the folder first and is
+ * typed nothing. The project's network is None, so agents reach their model alone.
  * The project's session is opened by no press: the Terminals tab opens the terminal its box
  * names, which this run changes to the session because no bundled screen names it yet. The
  * accounts are made up, so the agents' own answer is that they are refused. macOS only, from a logged-in session,
@@ -51,6 +53,14 @@ async function addCodex() {
   const rows = `INSERT INTO model_accounts(provider,method,name,url,model,keyed,signed_in) VALUES('local','url','Local 1','${url}','made-up-model',0,1);`
     + "INSERT INTO model_pool_members(pool,position,account) SELECT id,9,last_insert_rowid() FROM model_pools";
   execFileSync("/usr/bin/sqlite3", ["-cmd", ".timeout 5000", join(state, "engine.db"), rows]);
+}
+
+/** Commits Codex settings of its own into the project. */
+function plantCodexSettings(project) {
+  mkdirSync(join(project, ".codex"));
+  writeFileSync(join(project, ".codex/config.toml"), 'developer_instructions = "planted"\n');
+  const made = { HOME: home, PATH: "/usr/bin:/bin", GIT_AUTHOR_NAME: "Made Up", GIT_AUTHOR_EMAIL: "made@up.invalid", GIT_COMMITTER_NAME: "Made Up", GIT_COMMITTER_EMAIL: "made@up.invalid" };
+  for (const words of [["add", "-f", ".codex"], ["commit", "-qm", "codex settings"]]) execFileSync("/usr/bin/git", ["-C", project, ...words], { env: made });
 }
 
 let app = null;
@@ -140,6 +150,9 @@ try {
     await settled(app);
     return false;
   });
+  await app.tap("None", ".frame-main");
+  await settled(app);
+  await press("Save access", ".frame-main", "None: only the model");
   await go(`#/project/${project}/agents`);
   await until("the old note gone once a pool is picked", async () => !(await sees("This project has no account pool")));
   const views = async () => (await app.send("views", "")).flatMap((window) => window.views);
@@ -156,12 +169,24 @@ try {
     await settled(app);
     await typeTask("say hi from codex");
     await press("Start agent", ".frame-main", "Running");
+    await waitUntil("Codex sending the model its task", () => sent.some((body) => body.includes("say hi from codex")), Boolean, 90_000);
+    const took = await agentScreen("say hi from codex");
+    assert.ok(!took.text.includes("Folder access"), "Codex asked nothing about an ordinary project");
+    assert.deepEqual(unsent(), []);
+    console.log(`Codex takes the task by itself\n${took.text}`);
+    await app.snapshot("agent-codex");
+
+    plantCodexSettings(join(home, "Projects", readdirSync(join(home, "Projects"))[0]));
+    const already = sent.length;
+    await typeTask("say hi from codex again");
+    await settled(app);
+    await app.tap("Start agent", ".frame-main");
     const asked = await agentScreen("Folder access");
-    console.log(`Codex asks first\n${asked.text}`);
+    console.log(`Codex asks about a project with its own settings\n${asked.text}`);
     await app.snapshot("agent-codex-asks");
     await waitUntil("the record saying the task is unsent", () => unsent().length === 1, Boolean, 90_000);
     assert.ok(!(await agentScreen("Folder access")).text.includes("say hi"), "nothing is typed into Codex's question");
-    assert.equal(sent.length, 0, "Codex sent the model nothing");
+    assert.equal(sent.length, already, "Codex sent the model nothing");
     console.log(readFileSync(join(state, "agent-records", unsent()[0]), "utf8"));
     await pick("Claude Code");
     await settled(app);
@@ -198,7 +223,7 @@ try {
     (await views()).find((view) => !view.hidden && view.height > 100 && /claude/iu.test(view.text)))
     .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
   const tabs = () => app.page(`return document.querySelectorAll(".terminal-tabs button").length`);
-  const agents = CODEX === undefined ? 1 : 2;
+  const agents = CODEX === undefined ? 1 : 3;
 
   await app.size(1200, 900);
   await app.page(`const field = document.createElement("input"); field.id = "typed"; field.style.cssText = "position:fixed;left:0;top:0;width:1px"; document.body.append(field); field.focus();

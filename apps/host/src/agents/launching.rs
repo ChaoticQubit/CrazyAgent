@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
+use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, Trust, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues, Proxy};
 use kernel_processes::exec::{Owner, RunId, Size};
@@ -22,7 +22,7 @@ use super::channel::{self, Channel};
 use super::kept::{self, Restored};
 use super::records::Record;
 use super::{AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected};
-use super::{codex, reach, relay, sign_in, terminal, typing, usage};
+use super::{codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
 use crate::sdk_exec::{Leaves, run_key, torn_down};
 
@@ -211,11 +211,15 @@ impl AgentCaps {
             Some((relay, account)) => (Some(relay), account),
             None => (None, picked.account.clone()),
         };
+        let trust = match screen {
+            Some(_) => codex_folder::terminal_trust(&worktree, &record.root).map_err(failed)?,
+            None => Trust::Untrusted(vec![text(&worktree)?]),
+        };
         let built = build(&Launch {
             harness: known_harness(&record.harness).map_err(rejected)?,
             start,
             working_dir: text(&worktree)?,
-            trust_folders: vec![text(&worktree)?],
+            trust,
             agent_home: text(&leaves.home)?,
             data_root_244: format!("{owner_home}/.crazyagent"),
             owner_home,

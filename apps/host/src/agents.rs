@@ -38,6 +38,7 @@ mod channel;
 #[path = "agents/channel_absent.rs"]
 mod channel;
 mod codex;
+mod codex_folder;
 pub(crate) mod desk;
 mod diff;
 mod finished;

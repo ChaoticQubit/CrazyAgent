@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::slice;
 
 /// A caller value starts with `-`, so a CLI could read it as an option.
 pub const OPTION_SHAPED: &str = "launch_value_option_shaped";
@@ -136,15 +137,24 @@ pub enum Account {
     },
 }
 
+/// How Codex treats the folders it reads a project's settings from. Claude Code takes none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trust {
+    /// The working folder alone is trusted, so Codex asks nothing about it.
+    Working,
+    /// Each named folder is untrusted, so Codex loads no settings from it.
+    Untrusted(Vec<String>),
+}
+
 /// What one harness launch is built from: the harness, the resolver's start words, the
-/// working folder and the folders Codex records untrusted, the agent's home with the roots
+/// working folder and how Codex treats it, the agent's home with the roots
 /// it is checked against, the model, the tools switch, the account and the git identity.
 #[derive(Debug, Clone)]
 pub struct Launch<'a> {
     pub harness: &'a Harness,
     pub start: Vec<String>,
     pub working_dir: String,
-    pub trust_folders: Vec<String>,
+    pub trust: Trust,
     pub agent_home: String,
     pub owner_home: String,
     pub data_root_244: String,
@@ -303,9 +313,10 @@ pub fn build(launch: &Launch<'_>) -> Result<Built, &'static str> {
     if values(launch).iter().any(|value| value.starts_with('-')) {
         return Err(OPTION_SHAPED);
     }
+    let (folders, level) = trust_of(launch);
     for (count, max) in [
         (launch.start.len(), START_WORDS_MAX),
-        (launch.trust_folders.len(), TRUST_FOLDERS_MAX),
+        (folders.len(), TRUST_FOLDERS_MAX),
     ] {
         if count == 0 || count > max {
             return Err(TOO_MANY);
@@ -322,7 +333,7 @@ pub fn build(launch: &Launch<'_>) -> Result<Built, &'static str> {
         absolute(path)?;
     }
     let mut trust: Vec<&str> = Vec::new();
-    for folder in &launch.trust_folders {
+    for folder in folders {
         let shape = absolute(folder)?;
         let seen = trust
             .iter()
@@ -332,7 +343,7 @@ pub fn build(launch: &Launch<'_>) -> Result<Built, &'static str> {
             trust.push(folder.as_str());
         }
     }
-    assert!(!trust.is_empty() && trust.len() <= launch.trust_folders.len());
+    assert!(!trust.is_empty() && trust.len() <= folders.len());
     if let Some(model) = &launch.model {
         model_id(model)?;
     }
@@ -352,11 +363,20 @@ pub fn build(launch: &Launch<'_>) -> Result<Built, &'static str> {
     home(launch)?;
     let argv = match kind {
         Kind::Claude => claude_words(launch, key_file),
-        Kind::Codex => codex_words(launch, &trust, key_file, base_url),
+        Kind::Codex => codex_words(launch, &trust, level, key_file, base_url),
     };
     let vars = variables(launch, kind, key_file, base_url);
     assert!(argv.len() > launch.start.len());
     Ok(Built { argv, vars })
+}
+
+/// The folders a launch names to Codex and the level it gives each. Input: the launch.
+/// Output: the folders and the level.
+fn trust_of<'a>(launch: &'a Launch<'_>) -> (&'a [String], &'static str) {
+    match &launch.trust {
+        Trust::Working => (slice::from_ref(&launch.working_dir), "trusted"),
+        Trust::Untrusted(folders) => (folders, "untrusted"),
+    }
 }
 
 /// Every caller text of a launch. Input: the launch. Output: the values.
@@ -364,7 +384,7 @@ fn values<'a>(launch: &'a Launch<'_>) -> Vec<&'a str> {
     let mut all: Vec<&str> = launch
         .start
         .iter()
-        .chain(&launch.trust_folders)
+        .chain(trust_of(launch).0)
         .map(String::as_str)
         .collect();
     all.extend([
@@ -567,12 +587,13 @@ fn claude_words(launch: &Launch<'_>, key_file: Option<&String>) -> Vec<String> {
 
 /// Codex's words: the start words, each setting after `-c`, then the app server on stdio.
 /// The settings: file credentials, the account's provider with its key file read by
-/// `/bin/cat`, the model, the tools switch and one untrusted entry per trust folder, in the
-/// order given. Inputs: the checked launch, its distinct trust folders, its key file and its
-/// URL. Output: the words.
+/// `/bin/cat`, the model, the tools switch and one entry per trust folder, in the order
+/// given. Inputs: the checked launch, its distinct trust folders, their level, its key file
+/// and its URL. Output: the words.
 fn codex_words(
     launch: &Launch<'_>,
     trust: &[&str],
+    level: &str,
     key_file: Option<&String>,
     base_url: Option<&String>,
 ) -> Vec<String> {
@@ -601,7 +622,7 @@ fn codex_words(
     let folders: Vec<String> = trust
         .iter()
         .copied()
-        .map(|folder| format!("\"{}\"={{trust_level=\"untrusted\"}}", escaped(folder)))
+        .map(|folder| format!("\"{}\"={{trust_level=\"{level}\"}}", escaped(folder)))
         .collect();
     settings.push(format!("projects={{{}}}", folders.join(",")));
     let mut words = launch.start.clone();
