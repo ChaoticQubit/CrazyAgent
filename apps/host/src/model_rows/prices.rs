@@ -101,3 +101,6 @@ pub(super) fn one_hour_nanos(model: &str, prompt: u64, one_hour: u64) -> u64 {
     let written = cost_nanos(model, prompt, [0, 0, 0, one_hour]);
     written / 5 * 3
 }
+
+#[cfg(test)]
+mod tests;

@@ -526,3 +526,6 @@ fn model_name(name: &str) -> Option<String> {
         && name.bytes().all(|byte| byte.is_ascii_graphic()))
     .then(|| name.to_owned())
 }
+
+#[cfg(test)]
+mod name_tests;

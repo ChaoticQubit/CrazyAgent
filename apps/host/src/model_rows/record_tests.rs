@@ -387,3 +387,16 @@ fn an_assistant_line_on_the_output_is_not_counted_beside_the_result() {
     feed(&db, NOW, &[streamed]);
     assert_eq!(table(&db, 0), []);
 }
+
+#[test]
+fn a_setting_is_the_value_stored_under_its_key_or_none() {
+    let db = db();
+    let rows = crate::model_rows::ModelRows::new(&db, 1);
+    assert_eq!(rows.setting("app_strategy"), Ok(None));
+    db.execute_batch("INSERT INTO model_settings(key,value) VALUES('app_strategy','round')")
+        .expect("a setting");
+    assert_eq!(rows.setting("app_strategy"), Ok(Some("round".to_owned())));
+    assert_eq!(rows.setting("app_strateg"), Ok(None));
+    db.execute_batch("DROP TABLE model_settings").expect("gone");
+    assert!(rows.setting("app_strategy").is_err());
+}
