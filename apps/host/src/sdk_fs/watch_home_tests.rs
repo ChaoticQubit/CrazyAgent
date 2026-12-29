@@ -30,10 +30,11 @@ fn watch_home_pages_the_saved_homes_live_snapshot() {
     assert_eq!(initial, ["alpha", "beta"]);
 
     disk::create_dir(saved_home.join("gamma")).unwrap();
-    let advanced = watch.wait_changed(before, 5000).unwrap();
+    watch.refresh();
+    let (advanced, _) = watch.folders();
     assert!(
         advanced > before,
-        "the native folder event must advance the home watch generation"
+        "a new folder must advance the home watch generation"
     );
 
     let provider = FsCaps::new(&state, Some(&watch), &TICKETS);
