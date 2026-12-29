@@ -1013,10 +1013,14 @@ function toggle(tool      , project         )       {
 function switches(tools                 , server        , project         )                  {
   const own = tools.filter((tool) => tool.server === server);
   if (own.length === 0) return [];
+  const restore = row(button("Restore defaults", `restore:${server}`, [], { look: "quiet" }));
+  if (own.some((tool) => tool.name === "")) {
+    return [el({ kind: "notice", text: "Couldn't read which tools are switched off, so agents can't start. Restore defaults turns every tool of this server on again.", tone: "danger" }), restore];
+  }
   const set = own.some((tool) => (project ? tool.here !== null : !tool.on));
   return [
     ...own.map((tool) => toggle(tool, project)),
-    ...(set ? [row(button("Restore defaults", `restore:${server}`, [], { look: "quiet" }))] : []),
+    ...(set ? [restore] : []),
   ];
 }
 
@@ -1061,6 +1065,7 @@ const SENTENCES                                   = {
   mcp_url_keys: "A server by URL can't be given keys yet.",
   mcp_tool_limit: "You can switch up to 256 tools. Restore some defaults first.",
   mcp_tool_invalid: "That tool can't be switched.",
+  mcp_switches_unreadable: "The saved tool switches of this server can't be read. Restore defaults first.",
   mcp_check_running: "This server is being checked.",
   mcp_check_command_only: "Only a server started by a command can be checked.",
   mcp_key_missing: "This key was removed.",

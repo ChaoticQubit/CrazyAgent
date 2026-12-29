@@ -289,3 +289,12 @@ test("each tool has a switch, app-wide or for the project looked at, and a way b
     ]);
   }
 });
+
+test("switches that can't be read say so and offer the defaults back", async () => {
+  const rows = [{ server: "docs", name: "", on: true, here: null }];
+  const plugin = await served([command({ state: "approved" })], { "mcp.tools": () => ok(rows), "mcp.restore_tools": ok(null) });
+  const reply = await plugin.render(settings);
+  assert.ok(texts(reply.page).some((words) => words.startsWith("Couldn't read which tools are switched off")));
+  assert.ok(actions(reply.page).includes("restore:docs"));
+  assert.ok(!kinds(reply).some((part) => part.kind === "switch" && part.id.startsWith("tool.")));
+});

@@ -21,6 +21,9 @@ const PROJECT_BYTES_MAX: usize = 256;
 /// The app's own tools, each under the name of the server that serves it.
 const BUILTIN: [(&str, &str); 1] = [("crazyagent-team", "ask")];
 
+/// The refusal of a stored switch list that does not read back.
+const UNREADABLE: &str = "mcp_switches_unreadable";
+
 /// One stored switch: a tool, for one project or for every project, on or off.
 struct Switch {
     project: Option<String>,
@@ -45,12 +48,18 @@ fn switch_of(value: &Json) -> Option<Switch> {
 }
 
 fn switches(store: &dyn Store, server: &str) -> Result<Vec<Switch>, Refusal> {
-    let stored = store.get(&format!("{KEY}{server}"))?;
-    let read = stored.and_then(|bytes| {
-        let value = json::read(&bytes).ok()?;
-        value.items()?.map(switch_of).collect()
-    });
-    Ok(read.unwrap_or_default())
+    let Some(bytes) = store.get(&format!("{KEY}{server}"))? else {
+        return Ok(Vec::new());
+    };
+    let value = json::read(&bytes).map_err(|_| refused(UNREADABLE))?;
+    let items = value.items().ok_or_else(|| refused(UNREADABLE))?;
+    let read: Option<Vec<Switch>> = items.map(switch_of).collect();
+    read.ok_or_else(|| refused(UNREADABLE))
+}
+
+/// Whether a refusal is that of an unreadable switch list.
+fn unreadable(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::Rejected { code } if code == UNREADABLE)
 }
 
 fn save(store: &mut dyn Store, server: &str, switches: &[Switch]) -> Result<(), Refusal> {
@@ -121,7 +130,8 @@ fn offered(server: &str, record: Option<&Record>, stored: &[Switch]) -> Vec<Stri
 
 /// Every tool a screen can switch. Input: the project looked at, none for the app's settings.
 /// Output: the app's own tools and those of each server the project has, each with its
-/// app-wide switch and the project's own.
+/// app-wide switch and the project's own. A server whose stored switches do not read back
+/// has one row with an empty tool name instead.
 pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Tool>, Refusal> {
     let records = records(store)?;
     let own = BUILTIN
@@ -133,7 +143,19 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Tool>
     let shown = shown.map(|(id, record)| (id.clone(), Some(record)));
     let mut tools = Vec::new();
     for (server, record) in own.chain(shown) {
-        let stored = switches(store, &server)?;
+        let stored = match switches(store, &server) {
+            Ok(stored) => stored,
+            Err(refusal) if unreadable(&refusal) => {
+                tools.push(Tool {
+                    server,
+                    name: String::new(),
+                    on: true,
+                    here: None,
+                });
+                continue;
+            }
+            Err(refusal) => return Err(refusal),
+        };
         for name in offered(&server, record, &stored) {
             let at = |scope: Option<&str>| {
                 let mut all = stored.iter();
@@ -177,7 +199,9 @@ pub(crate) fn switch(
         return Err(refused("mcp_project_invalid"));
     }
     let mut stored = switches(store, server)?;
+    let had = stored.len();
     stored.retain(|switch| switch.tool != tool || switch.project.as_deref() != project);
+    let replaced = had - stored.len();
     let on = match state {
         ToolState::On => Some(true),
         ToolState::Off => Some(false),
@@ -187,10 +211,14 @@ pub(crate) fn switch(
         let mut all = 0;
         for key in store.keys()? {
             if let Some(other) = key.strip_prefix(KEY) {
-                all += switches(store, other)?.len();
+                all += match switches(store, other) {
+                    Ok(others) => others.len(),
+                    Err(refusal) if unreadable(&refusal) => 0,
+                    Err(refusal) => return Err(refusal),
+                };
             }
         }
-        if all >= SWITCHES_MAX {
+        if all.saturating_sub(replaced) >= SWITCHES_MAX {
             return Err(refused("mcp_tool_limit"));
         }
         stored.push(Switch {
@@ -202,15 +230,19 @@ pub(crate) fn switch(
     save(store, server, &stored)
 }
 
-/// Drops every switch of one server in one scope. Inputs: the store, the server and the
-/// project, none for the app-wide switches.
+/// Drops every switch of one server in one scope, or the whole list when it does not read
+/// back. Inputs: the store, the server and the project, none for the app-wide switches.
 pub(crate) fn restore(
     store: &mut dyn Store,
     server: &str,
     project: Option<&str>,
 ) -> Result<(), Refusal> {
     known(store, server)?;
-    let mut stored = switches(store, server)?;
+    let mut stored = match switches(store, server) {
+        Ok(stored) => stored,
+        Err(refusal) if unreadable(&refusal) => return forget(store, server),
+        Err(refusal) => return Err(refusal),
+    };
     stored.retain(|switch| switch.project.as_deref() != project);
     save(store, server, &stored)
 }
