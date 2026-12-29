@@ -114,6 +114,24 @@ fn the_questions_tab_draws_the_waiting_question_as_a_full_page() {
     assert!(shown.contains("Questions"), "{shown}");
 }
 
+#[test]
+fn a_section_of_a_projects_settings_keeps_the_settings_tab_open() {
+    let mut app = client();
+    let tab = |tab: &str| Route::Project {
+        id: "p1".into(),
+        tab: tab.into(),
+    };
+    app.go(tab("settings-pool"), Instant::now());
+    settle(&mut app);
+    app.key(&Key::ShiftRight, Instant::now());
+    settle(&mut app);
+    let after_section = app.route().clone();
+    app.go(tab("settings"), Instant::now());
+    settle(&mut app);
+    app.key(&Key::ShiftRight, Instant::now());
+    assert_eq!(app.route(), &after_section);
+}
+
 /// Types an answer into the question's note and presses its Answer button.
 fn answering() -> App {
     let mut app = questions();

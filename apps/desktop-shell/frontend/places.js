@@ -35,6 +35,32 @@ export function projectTabs(places) {
   return [...found.values()];
 }
 
+const SETTINGS_TAB = "settings";
+
+/** The tab an address belongs to: every section of a project's Settings belongs to Settings,
+ * any other tab to itself. Input: the address's tab. Output: the tab. */
+export const tabOf = (tab) => (tab.startsWith(`${SETTINGS_TAB}-`) ? SETTINGS_TAB : tab);
+
+/** The sections of a project's Settings, in the table's order: the page placed on the tab
+ * itself, then one for each "settings-" address. Input: a checked placement table. Output: each
+ * section's segment and label. */
+export function projectSections(places) {
+  const found = new Map();
+  for (const { route, slot, label } of places) {
+    const [family, segment] = route.split("/");
+    if (slot !== "main" || family !== "project" || tabOf(segment) !== SETTINGS_TAB || found.has(segment)) continue;
+    found.set(segment, { segment, label });
+  }
+  return [...found.values()];
+}
+
+/** The tab a project opens for an asked one: Settings when the asked section has no page, else
+ * the asked one. Inputs: the placement table and the asked tab. Output: the tab. */
+export function openTab(places, asked) {
+  if (tabOf(asked) === asked) return asked;
+  return projectSections(places).some(({ segment }) => segment === asked) ? asked : SETTINGS_TAB;
+}
+
 /** Throws when a placement belief is broken. Inputs: the belief and what it says. */
 function invariant(condition, message) {
   if (!condition) throw new Error(`places invariant: ${message}`);
