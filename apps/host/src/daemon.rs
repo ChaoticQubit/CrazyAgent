@@ -211,7 +211,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         let dispatch = Dispatch::new(
             layout.state_root().to_path_buf(),
             gateway::bundled_grants(),
-            switches,
+            switches.clone(),
             calls,
             Arc::clone(&running),
         )
@@ -265,13 +265,12 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         };
         #[cfg(not(unix))]
         let terminated = None;
-        let resumed = HostSwitches::load(&resumer);
         let jobs = Tick::new(tick::prune_job(writer)).with(tick::resume_job(
             resumer,
-            resumed,
+            switches.clone(),
             Arc::clone(&running),
         ));
-        let jobs = match drain_job(layout, &running, Arc::clone(&installs)) {
+        let jobs = match drain_job(layout, &running, Arc::clone(&installs), switches.clone()) {
             Ok(job) => jobs.with(job),
             Err(error) => {
                 unlink(&root, &created);
@@ -283,19 +282,21 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             async move { jobs.serve(running).await }
         });
         #[cfg(unix)]
-        let watching = agents
-            .as_ref()
-            .and_then(|agents| watch::spawn(layout.state_root(), Arc::clone(agents), &running));
+        let watching = agents.as_ref().and_then(|agents| {
+            watch::spawn(layout.state_root(), Arc::clone(agents), &running, &switches)
+        });
         #[cfg(unix)]
-        let working =
-            agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
+        let working = agents.and_then(|agents| {
+            workflow_agents::spawn(layout.state_root(), agents, &running, &switches)
+        });
         #[cfg(unix)]
-        let polling = limits::spawn(layout.state_root(), &running);
+        let polling = limits::spawn(layout.state_root(), &running, &switches);
         github_worker::start(
             layout.state_root(),
             &running,
             security,
             Arc::clone(&installs),
+            switches.clone(),
         );
         serving(&endpoint);
         if background && let Err(error) = background::detach(layout.state_root()) {
@@ -413,9 +414,9 @@ fn drain_job(
     layout: &HostLayout,
     serving: &Arc<Serving>,
     installs: Arc<Installs>,
+    switches: HostSwitches,
 ) -> Result<tick::Job, StorageError> {
     let writer = store::open(layout.state_root())?;
-    let switches = HostSwitches::load(&writer);
     Ok(drain::job(
         Arc::new(Mutex::new(writer)),
         layout.state_root().to_path_buf(),

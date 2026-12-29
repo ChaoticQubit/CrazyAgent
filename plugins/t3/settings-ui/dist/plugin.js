@@ -193,6 +193,460 @@ return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, 
 })();
 
 const __m2 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeReviewFile(value            )       {
+  return {
+    path: value.path,
+    bytes: encodeU64(value.bytes),
+    sha256: value.sha256,
+    change: value.change,
+  };
+}
+
+function decodeReviewFile(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_review_file");
+  }
+  const record = value                                    ;
+  return {
+    path: record.path          ,
+    bytes: decodeU64(record.bytes),
+    sha256: record.sha256          ,
+    change: record.change              ,
+  };
+}
+
+function encodeReview(value        )       {
+  return {
+    id: value.id,
+    name: value.name,
+    kind: value.kind,
+    tier: value.tier,
+    version: encodeU64(value.version),
+    source: value.source,
+    sha256: value.sha256,
+    replaces: value.replaces,
+    files: value.files.map(encodeReviewFile),
+    removed_files: value.removed_files,
+    permissions: value.permissions,
+  };
+}
+
+function decodeReview(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_review");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    name: record.name          ,
+    kind: record.kind          ,
+    tier: record.tier          ,
+    version: decodeU64(record.version),
+    source: record.source          ,
+    sha256: record.sha256          ,
+    replaces: record.replaces           ,
+    files: (record.files                   ).map(decodeReviewFile),
+    removed_files: record.removed_files                     ,
+    permissions: record.permissions                               ,
+  };
+}
+
+const SAVE_NOTIFY             = {
+  name: "settings.save_notify",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveNotify(host      , settings                )                        {
+  return call(host, SAVE_NOTIFY, { settings }, () => null);
+}
+
+const NOTIFY             = {
+  name: "settings.notify",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function notify(host      )                                  {
+  return call(host, NOTIFY, {}, (value) => value                  );
+}
+
+const SAVE_QUIT             = {
+  name: "settings.save_quit",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveQuit(host      , settings              )                        {
+  return call(host, SAVE_QUIT, { settings }, () => null);
+}
+
+const QUIT             = {
+  name: "settings.quit",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function quit(host      )                                {
+  return call(host, QUIT, {}, (value) => value                );
+}
+
+const PROFILE             = {
+  name: "settings.profile",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function profile(host      )                           {
+  return call(host, PROFILE, {}, (value) => value           );
+}
+
+const SAVE_PROFILE             = {
+  name: "settings.save_profile",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveProfile(host      , profile         )                        {
+  return call(host, SAVE_PROFILE, { profile }, () => null);
+}
+
+const GUIDE             = {
+  name: "settings.guide",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function guide(host      )                         {
+  return call(host, GUIDE, {}, (value) => value         );
+}
+
+const HIDE_GUIDE             = {
+  name: "settings.hide_guide",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function hideGuide(host      , hide         )                        {
+  return call(host, HIDE_GUIDE, { hide }, () => null);
+}
+
+const PLUGINS             = {
+  name: "settings.plugins",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function plugins(host      , after               )                              {
+  return call(host, PLUGINS, { after }, (value) => value              );
+}
+
+const SWITCH_PLUGIN             = {
+  name: "settings.switch_plugin",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function switchPlugin(
+  host      ,
+  id        ,
+  on         ,
+  stop_runs         ,
+)                        {
+  return call(host, SWITCH_PLUGIN, { id, on, stop_runs }, () => null);
+}
+
+const SAVE_WHEN_OFF             = {
+  name: "settings.save_when_off",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveWhenOff(host      , when_off         )                        {
+  return call(host, SAVE_WHEN_OFF, { when_off }, () => null);
+}
+
+const PLUGIN_REVIEW             = {
+  name: "settings.plugin_review",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function pluginReview(host      )                                 {
+  return call(host, PLUGIN_REVIEW, {}, (value) => value === null ? null : decodeReview(value));
+}
+
+const TRUST_PLUGIN             = {
+  name: "settings.trust_plugin",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function trustPlugin(host      , id        , sha256        )                        {
+  return call(host, TRUST_PLUGIN, { id, sha256 }, () => null);
+}
+
+const REMOVE_PLUGIN             = {
+  name: "settings.remove_plugin",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function removePlugin(host      , id        )                        {
+  return call(host, REMOVE_PLUGIN, { id }, () => null);
+}
+
+const LOCK_ADVANCED             = {
+  name: "settings.lock_advanced",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function lockAdvanced(host      )                        {
+  return call(host, LOCK_ADVANCED, {}, () => null);
+}
+
+const UNLOCK_ESSENTIAL             = {
+  name: "settings.unlock_essential",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function unlockEssential(host      , on         )                        {
+  return call(host, UNLOCK_ESSENTIAL, { on }, () => null);
+}
+
+const SETTINGS_EVENT_KINDS = ["AgentQuitSaved"]         ;
+
+function decodeSettingsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "AgentQuitSaved":
+      return { kind: "AgentQuitSaved", body: body                   };
+    default:
+      return null;
+  }
+}
+return { encodeReviewFile, decodeReviewFile, encodeReview, decodeReview, SAVE_NOTIFY, saveNotify, NOTIFY, notify, SAVE_QUIT, saveQuit, QUIT, quit, PROFILE, profile, SAVE_PROFILE, saveProfile, GUIDE, guide, HIDE_GUIDE, hideGuide, PLUGINS, plugins, SWITCH_PLUGIN, switchPlugin, SAVE_WHEN_OFF, saveWhenOff, PLUGIN_REVIEW, pluginReview, TRUST_PLUGIN, trustPlugin, REMOVE_PLUGIN, removePlugin, LOCK_ADVANCED, lockAdvanced, UNLOCK_ESSENTIAL, unlockEssential, SETTINGS_EVENT_KINDS, decodeSettingsEvent };
+})();
+
+const __m3 = (() => {
+const { call } = __m1;
+const SAVE_NOTIFY             = {
+  name: "app_settings.save_notify",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveNotify(host      , settings              )                        {
+  return call(host, SAVE_NOTIFY, { settings }, () => null);
+}
+
+const SAVE_QUIT             = {
+  name: "app_settings.save_quit",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveQuit(host      , settings            )                        {
+  return call(host, SAVE_QUIT, { settings }, () => null);
+}
+
+const CHECK_UPDATE             = {
+  name: "app_settings.check_update",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function checkUpdate(host      )                                      {
+  return call(host, CHECK_UPDATE, {}, (value) => value                      );
+}
+
+const SET_CHANNEL             = {
+  name: "app_settings.set_channel",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function setChannel(host      , channel               )                        {
+  return call(host, SET_CHANNEL, { channel }, () => null);
+}
+
+const SAVE_PROFILE             = {
+  name: "app_settings.save_profile",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveProfile(host      , profile         )                        {
+  return call(host, SAVE_PROFILE, { profile }, () => null);
+}
+
+const HIDE_GUIDE             = {
+  name: "app_settings.hide_guide",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function hideGuide(host      , hide         )                        {
+  return call(host, HIDE_GUIDE, { hide }, () => null);
+}
+
+const SWITCH_PLUGIN             = {
+  name: "app_settings.switch_plugin",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function switchPlugin(
+  host      ,
+  id        ,
+  on         ,
+  stop_runs         ,
+)                        {
+  return call(host, SWITCH_PLUGIN, { id, on, stop_runs }, () => null);
+}
+
+const SAVE_WHEN_OFF             = {
+  name: "app_settings.save_when_off",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveWhenOff(host      , when_off         )                        {
+  return call(host, SAVE_WHEN_OFF, { when_off }, () => null);
+}
+
+const TRUST_PLUGIN             = {
+  name: "app_settings.trust_plugin",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function trustPlugin(host      , id        , sha256        )                        {
+  return call(host, TRUST_PLUGIN, { id, sha256 }, () => null);
+}
+
+const REMOVE_PLUGIN             = {
+  name: "app_settings.remove_plugin",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function removePlugin(host      , id        )                        {
+  return call(host, REMOVE_PLUGIN, { id }, () => null);
+}
+
+const LOCK_ADVANCED             = {
+  name: "app_settings.lock_advanced",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function lockAdvanced(host      )                        {
+  return call(host, LOCK_ADVANCED, {}, () => null);
+}
+
+const UNLOCK_ESSENTIAL             = {
+  name: "app_settings.unlock_essential",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function unlockEssential(host      , on         )                        {
+  return call(host, UNLOCK_ESSENTIAL, { on }, () => null);
+}
+return { SAVE_NOTIFY, saveNotify, SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate, SET_CHANNEL, setChannel, SAVE_PROFILE, saveProfile, HIDE_GUIDE, hideGuide, SWITCH_PLUGIN, switchPlugin, SAVE_WHEN_OFF, saveWhenOff, TRUST_PLUGIN, trustPlugin, REMOVE_PLUGIN, removePlugin, LOCK_ADVANCED, lockAdvanced, UNLOCK_ESSENTIAL, unlockEssential };
+})();
+
+const __m4 = (() => {
+const { button, clean, el, heading, stack, text } = __m0;
+function codeOf(refusal         )         {
+  return "code" in refusal ? refusal.code : refusal.kind;
+}
+
+function failed(what        , refusal         , sentences                                   = {})       {
+  const code = codeOf(refusal);
+  return { tone: "danger", text: Object.hasOwn(sentences, code) ? sentences[code]  : clean(`${what} (${code})`) };
+}
+
+const top = (title        , line        )       => stack(heading(title), text(line, "muted"));
+
+const noted = (note      )         => (note === null ? [] : [el({ kind: "notice", text: note.text, tone: note.tone })]);
+
+const unread = (sentence        )       =>
+  stack(el({ kind: "load_error", text: sentence }), button("Try again", "retry"));
+return { codeOf, failed, top, noted, unread };
+})();
+
+const __m5 = (() => {
+const { plugins } = __m2;
+const { switchPlugin } = __m3;
+const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m0;
+const { codeOf, failed, noted, top, unread } = __m4;
+const UNANSWERED                    = ["owner_declined", "confirm_refused"];
+const REFUSALS = { app_plugin_essential: "The app needs this one, so it stays on." };
+
+let note       = null;
+
+const named = (one           )         => clean(one.name);
+
+const allowed = (one           )         => [
+  ...(one.used_by.length > 0 ? [text(clean(`Used by ${one.used_by.join(", ")}.`), "muted")] : []),
+  ...(one.permissions.length > 0
+    ? [el({ kind: "fold", title: "What it may do", open: false },
+        stack(...one.permissions.map((each) => text(clean(each.words), "muted"))))]
+    : []),
+];
+
+function switchable(one           )       {
+  const on = one.state === "on";
+  const press = `plugins:${on ? "off" : "on"}:${one.id}`;
+  return listRow(null,
+    row(text(named(one)), el({ kind: "status_chip", text: on ? "On" : "Off", tone: on ? "success" : "muted" })),
+    ...(actionable(one.id) ? [button(on ? "Turn off" : "Turn on", press)] : []),
+    ...allowed(one));
+}
+
+const needed = (one           )       => listRow(null, text(named(one)), ...allowed(one));
+
+const card = (title        , line        , rows                 )         =>
+  rows.length === 0 ? []
+    : [el({ kind: "card", action: null }, stack(heading(title), text(line, "muted"), list(...rows)))];
+
+async function draw(host      )                {
+  const title = top("App plugins", "The parts CrazyAgent is made of.");
+  const read = await plugins(host, null);
+  if (!read.ok) return stack(title, unread("Couldn't load the app's plugins."));
+  const all = [...read.value.plugins].sort((left, right) => left.name.localeCompare(right.name));
+  return stack(
+    title,
+    ...noted(note),
+    ...card("Yours to switch", "Off, its page or work stops until you turn it on again.",
+      all.filter((one) => !one.essential).map(switchable)),
+    ...card("Always on", "These stay on.", all.filter((one) => one.essential).map(needed)),
+  );
+}
+
+async function change(host      , id        )                {
+  const [, way, plugin] = id.split(":");
+  const read = await plugins(host, null);
+  const found = read.ok ? read.value.plugins.find((one) => one.id === plugin) : undefined;
+  if (found === undefined || (way !== "on" && way !== "off")) return;
+  const saved = await switchPlugin(host, found.id, way === "on", false);
+  if (saved.ok) note = { tone: "success", text: `${named(found)} is ${way}.` };
+  else if (!UNANSWERED.includes(codeOf(saved.refusal))) {
+    note = failed(`Couldn't turn ${named(found)} ${way}.`, saved.refusal, REFUSALS);
+  }
+}
+
+function forget()       {
+  note = null;
+}
+return { draw, change, forget };
+})();
+
+const __m6 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
 function encodeOverviewTab(value             )       {
   return {
@@ -613,30 +1067,10 @@ function decodeProjectsEvent(kind        , body      )                       {
 return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
-const __m3 = (() => {
-const { button, clean, el, heading, stack, text } = __m0;
-function codeOf(refusal         )         {
-  return "code" in refusal ? refusal.code : refusal.kind;
-}
-
-function failed(what        , refusal         , sentences                                   = {})       {
-  const code = codeOf(refusal);
-  return { tone: "danger", text: Object.hasOwn(sentences, code) ? sentences[code]  : clean(`${what} (${code})`) };
-}
-
-const top = (title        , line        )       => stack(heading(title), text(line, "muted"));
-
-const noted = (note      )         => (note === null ? [] : [el({ kind: "notice", text: note.text, tone: note.tone })]);
-
-const unread = (sentence        )       =>
-  stack(el({ kind: "load_error", text: sentence }), button("Try again", "retry"));
-return { codeOf, failed, top, noted, unread };
-})();
-
-const __m4 = (() => {
-const { home } = __m2;
+const __m7 = (() => {
+const { home } = __m6;
 const { button, list, listRow, row, stack, text } = __m0;
-const { codeOf, failed, noted, top, unread } = __m3;
+const { codeOf, failed, noted, top, unread } = __m4;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
   projects_home_unset: "Choose your projects folder first.",
@@ -716,378 +1150,11 @@ function forget()       {
 return { chooseFolder, draw, change, end, forget };
 })();
 
-const __m5 = (() => {
-const { call, decodeU64, encodeU64 } = __m1;
-function encodeReviewFile(value            )       {
-  return {
-    path: value.path,
-    bytes: encodeU64(value.bytes),
-    sha256: value.sha256,
-    change: value.change,
-  };
-}
-
-function decodeReviewFile(value      )             {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_review_file");
-  }
-  const record = value                                    ;
-  return {
-    path: record.path          ,
-    bytes: decodeU64(record.bytes),
-    sha256: record.sha256          ,
-    change: record.change              ,
-  };
-}
-
-function encodeReview(value        )       {
-  return {
-    id: value.id,
-    name: value.name,
-    kind: value.kind,
-    tier: value.tier,
-    version: encodeU64(value.version),
-    source: value.source,
-    sha256: value.sha256,
-    replaces: value.replaces,
-    files: value.files.map(encodeReviewFile),
-    removed_files: value.removed_files,
-    permissions: value.permissions,
-  };
-}
-
-function decodeReview(value      )         {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_review");
-  }
-  const record = value                                    ;
-  return {
-    id: record.id          ,
-    name: record.name          ,
-    kind: record.kind          ,
-    tier: record.tier          ,
-    version: decodeU64(record.version),
-    source: record.source          ,
-    sha256: record.sha256          ,
-    replaces: record.replaces           ,
-    files: (record.files                   ).map(decodeReviewFile),
-    removed_files: record.removed_files                     ,
-    permissions: record.permissions                               ,
-  };
-}
-
-const SAVE_NOTIFY             = {
-  name: "settings.save_notify",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function saveNotify(host      , settings                )                        {
-  return call(host, SAVE_NOTIFY, { settings }, () => null);
-}
-
-const NOTIFY             = {
-  name: "settings.notify",
-  tier: "kernel",
-  needs: "settings.read",
-};
-
-function notify(host      )                                  {
-  return call(host, NOTIFY, {}, (value) => value                  );
-}
-
-const SAVE_QUIT             = {
-  name: "settings.save_quit",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function saveQuit(host      , settings              )                        {
-  return call(host, SAVE_QUIT, { settings }, () => null);
-}
-
-const QUIT             = {
-  name: "settings.quit",
-  tier: "kernel",
-  needs: "settings.read",
-};
-
-function quit(host      )                                {
-  return call(host, QUIT, {}, (value) => value                );
-}
-
-const PROFILE             = {
-  name: "settings.profile",
-  tier: "kernel",
-  needs: "settings.read",
-};
-
-function profile(host      )                           {
-  return call(host, PROFILE, {}, (value) => value           );
-}
-
-const SAVE_PROFILE             = {
-  name: "settings.save_profile",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function saveProfile(host      , profile         )                        {
-  return call(host, SAVE_PROFILE, { profile }, () => null);
-}
-
-const GUIDE             = {
-  name: "settings.guide",
-  tier: "kernel",
-  needs: "settings.read",
-};
-
-function guide(host      )                         {
-  return call(host, GUIDE, {}, (value) => value         );
-}
-
-const HIDE_GUIDE             = {
-  name: "settings.hide_guide",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function hideGuide(host      , hide         )                        {
-  return call(host, HIDE_GUIDE, { hide }, () => null);
-}
-
-const PLUGINS             = {
-  name: "settings.plugins",
-  tier: "kernel",
-  needs: "settings.read",
-};
-
-function plugins(host      , after               )                              {
-  return call(host, PLUGINS, { after }, (value) => value              );
-}
-
-const SWITCH_PLUGIN             = {
-  name: "settings.switch_plugin",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function switchPlugin(
-  host      ,
-  id        ,
-  on         ,
-  stop_runs         ,
-)                        {
-  return call(host, SWITCH_PLUGIN, { id, on, stop_runs }, () => null);
-}
-
-const SAVE_WHEN_OFF             = {
-  name: "settings.save_when_off",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function saveWhenOff(host      , when_off         )                        {
-  return call(host, SAVE_WHEN_OFF, { when_off }, () => null);
-}
-
-const PLUGIN_REVIEW             = {
-  name: "settings.plugin_review",
-  tier: "kernel",
-  needs: "settings.read",
-};
-
-function pluginReview(host      )                                 {
-  return call(host, PLUGIN_REVIEW, {}, (value) => value === null ? null : decodeReview(value));
-}
-
-const TRUST_PLUGIN             = {
-  name: "settings.trust_plugin",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function trustPlugin(host      , id        , sha256        )                        {
-  return call(host, TRUST_PLUGIN, { id, sha256 }, () => null);
-}
-
-const REMOVE_PLUGIN             = {
-  name: "settings.remove_plugin",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function removePlugin(host      , id        )                        {
-  return call(host, REMOVE_PLUGIN, { id }, () => null);
-}
-
-const LOCK_ADVANCED             = {
-  name: "settings.lock_advanced",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function lockAdvanced(host      )                        {
-  return call(host, LOCK_ADVANCED, {}, () => null);
-}
-
-const UNLOCK_ESSENTIAL             = {
-  name: "settings.unlock_essential",
-  tier: "kernel",
-  needs: "settings.write",
-};
-
-function unlockEssential(host      , on         )                        {
-  return call(host, UNLOCK_ESSENTIAL, { on }, () => null);
-}
-
-const SETTINGS_EVENT_KINDS = ["AgentQuitSaved"]         ;
-
-function decodeSettingsEvent(kind        , body      )                       {
-  switch (kind) {
-    case "AgentQuitSaved":
-      return { kind: "AgentQuitSaved", body: body                   };
-    default:
-      return null;
-  }
-}
-return { encodeReviewFile, decodeReviewFile, encodeReview, decodeReview, SAVE_NOTIFY, saveNotify, NOTIFY, notify, SAVE_QUIT, saveQuit, QUIT, quit, PROFILE, profile, SAVE_PROFILE, saveProfile, GUIDE, guide, HIDE_GUIDE, hideGuide, PLUGINS, plugins, SWITCH_PLUGIN, switchPlugin, SAVE_WHEN_OFF, saveWhenOff, PLUGIN_REVIEW, pluginReview, TRUST_PLUGIN, trustPlugin, REMOVE_PLUGIN, removePlugin, LOCK_ADVANCED, lockAdvanced, UNLOCK_ESSENTIAL, unlockEssential, SETTINGS_EVENT_KINDS, decodeSettingsEvent };
-})();
-
-const __m6 = (() => {
-const { call } = __m1;
-const SAVE_NOTIFY             = {
-  name: "app_settings.save_notify",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function saveNotify(host      , settings              )                        {
-  return call(host, SAVE_NOTIFY, { settings }, () => null);
-}
-
-const SAVE_QUIT             = {
-  name: "app_settings.save_quit",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function saveQuit(host      , settings            )                        {
-  return call(host, SAVE_QUIT, { settings }, () => null);
-}
-
-const CHECK_UPDATE             = {
-  name: "app_settings.check_update",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function checkUpdate(host      )                                      {
-  return call(host, CHECK_UPDATE, {}, (value) => value                      );
-}
-
-const SET_CHANNEL             = {
-  name: "app_settings.set_channel",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function setChannel(host      , channel               )                        {
-  return call(host, SET_CHANNEL, { channel }, () => null);
-}
-
-const SAVE_PROFILE             = {
-  name: "app_settings.save_profile",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function saveProfile(host      , profile         )                        {
-  return call(host, SAVE_PROFILE, { profile }, () => null);
-}
-
-const HIDE_GUIDE             = {
-  name: "app_settings.hide_guide",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function hideGuide(host      , hide         )                        {
-  return call(host, HIDE_GUIDE, { hide }, () => null);
-}
-
-const SWITCH_PLUGIN             = {
-  name: "app_settings.switch_plugin",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function switchPlugin(
-  host      ,
-  id        ,
-  on         ,
-  stop_runs         ,
-)                        {
-  return call(host, SWITCH_PLUGIN, { id, on, stop_runs }, () => null);
-}
-
-const SAVE_WHEN_OFF             = {
-  name: "app_settings.save_when_off",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function saveWhenOff(host      , when_off         )                        {
-  return call(host, SAVE_WHEN_OFF, { when_off }, () => null);
-}
-
-const TRUST_PLUGIN             = {
-  name: "app_settings.trust_plugin",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function trustPlugin(host      , id        , sha256        )                        {
-  return call(host, TRUST_PLUGIN, { id, sha256 }, () => null);
-}
-
-const REMOVE_PLUGIN             = {
-  name: "app_settings.remove_plugin",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function removePlugin(host      , id        )                        {
-  return call(host, REMOVE_PLUGIN, { id }, () => null);
-}
-
-const LOCK_ADVANCED             = {
-  name: "app_settings.lock_advanced",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function lockAdvanced(host      )                        {
-  return call(host, LOCK_ADVANCED, {}, () => null);
-}
-
-const UNLOCK_ESSENTIAL             = {
-  name: "app_settings.unlock_essential",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function unlockEssential(host      , on         )                        {
-  return call(host, UNLOCK_ESSENTIAL, { on }, () => null);
-}
-return { SAVE_NOTIFY, saveNotify, SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate, SET_CHANNEL, setChannel, SAVE_PROFILE, saveProfile, HIDE_GUIDE, hideGuide, SWITCH_PLUGIN, switchPlugin, SAVE_WHEN_OFF, saveWhenOff, TRUST_PLUGIN, trustPlugin, REMOVE_PLUGIN, removePlugin, LOCK_ADVANCED, lockAdvanced, UNLOCK_ESSENTIAL, unlockEssential };
-})();
-
-const __m7 = (() => {
-const { notify } = __m5;
-const { saveNotify } = __m6;
+const __m8 = (() => {
+const { notify } = __m2;
+const { saveNotify } = __m3;
 const { el, list, listRow, stack, text } = __m0;
-const { noted, top, unread } = __m3;
+const { noted, top, unread } = __m4;
 const CHOICES = [
   { value: "on", label: "On" },
   { value: "off", label: "Off" },
@@ -1131,11 +1198,92 @@ function forget()       {
 return { draw, save, forget };
 })();
 
-const __m8 = (() => {
-const { saveQuit } = __m6;
-const { quit } = __m5;
+const __m9 = (() => {
+const { profile } = __m2;
+const { saveProfile } = __m3;
+const { button, el, heading, stack, text } = __m0;
+const { failed, noted, top, unread } = __m4;
+const DETAILS                                               = [["terse", "Short"], ["detailed", "Detailed"]];
+const INITIATIVES                                             = [["ask_first", "Ask first"], ["act_first", "Act first"]];
+const FIELDS = ["name", "role", "bio", "stack", "detail", "initiative"]         ;
+const REFUSALS = {
+  owner_profile_name: "Enter your name on one line, up to 100 bytes, with no hidden characters.",
+  owner_profile_role: "Keep your role on one line, up to 100 bytes, with no hidden characters.",
+  owner_profile_bio: "Keep your bio to 1000 bytes, with no tabs, special or hidden characters.",
+  owner_profile_stack: "List up to 12 technologies, each up to 40 bytes, with no hidden characters.",
+};
+
+let draft               = null;
+let note       = null;
+
+const field = (id        , label        , value        , multiline = false)       =>
+  el({ kind: "field", id, label, value, multiline });
+
+const choice = (id        , label        , choices                                        , picked        )       =>
+  el({ kind: "segmented", id, label,
+    choices: choices.map(([value, words]) => ({ value, label: words })),
+    selected: Math.max(0, choices.findIndex(([value]) => value === picked)) });
+
+const card = (title        , ...kids                 )       =>
+  el({ kind: "card", action: null }, stack(heading(title), ...kids));
+
+async function shown(host      )                        {
+  if (draft !== null) return draft;
+  const read = await profile(host);
+  if (!read.ok) return null;
+  const { preferred_stack, ...stored } = read.value;
+  return { ...stored, stack: preferred_stack.join(", ") };
+}
+
+async function draw(host      )                {
+  const title = top("Profile", "About you. Kept on this computer.");
+  const now = await shown(host);
+  if (now === null) return stack(title, unread("Couldn't load your profile."));
+  return stack(
+    title,
+    card("You",
+      field("name", "Name", now.name),
+      field("role", "Role", now.role),
+      field("bio", "Short bio", now.bio, true),
+      field("stack", "Preferred stack", now.stack),
+      text("Separate technologies with commas.", "muted")),
+    card("How you like to work",
+      choice("detail", "Replies", DETAILS, now.detail),
+      choice("initiative", "Before acting", INITIATIVES, now.initiative)),
+    text("Agents don't read this. Keep passwords and keys out of it.", "muted"),
+    ...noted(note),
+    button("Save changes", "profile:save", FIELDS, { look: "primary" }),
+  );
+}
+
+async function save(host      , inputs                                  )                {
+  const detail = DETAILS.find(([value]) => value === inputs.detail)?.[0];
+  const initiative = INITIATIVES.find(([value]) => value === inputs.initiative)?.[0];
+  if (detail === undefined || initiative === undefined) return;
+  const { name = "", role = "", bio = "", stack: typed = "" } = inputs;
+  const items = typed.split(",").map((item) => item.trim()).filter((item) => item !== "");
+  const saved = await saveProfile(host, {
+    name: name.trim(), role: role.trim(), bio: bio.trim(),
+    preferred_stack: [...new Set(items)], detail, initiative,
+  });
+  draft = saved.ok ? null : { name, role, bio, stack: typed, detail, initiative };
+  note = saved.ok
+    ? { tone: "success", text: "Profile saved." }
+    : failed("Couldn't save your profile.", saved.refusal, REFUSALS);
+}
+
+function forget()       {
+  draft = null;
+  note = null;
+}
+return { draw, save, forget };
+})();
+
+const __m10 = (() => {
+const { saveQuit } = __m3;
+const { quit } = __m2;
 const { button, el, list, listRow, stack, text } = __m0;
-const { failed, noted, top, unread } = __m3;
+const { failed, noted, top, unread } = __m4;
 const HOURS_MIN = 1;
 const HOURS_MAX = 168;
 const HOURS_REFUSED = `Enter a whole number of hours from ${HOURS_MIN} to ${HOURS_MAX}.`;
@@ -1205,7 +1353,7 @@ function forget()       {
 return { draw, save, forget };
 })();
 
-const __m9 = (() => {
+const __m11 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeStoredSandboxSettings(value                       )       {
   return {
@@ -1262,10 +1410,10 @@ function decodeSandboxEvent(kind        , body      )                      {
 return { encodeStoredSandboxSettings, decodeStoredSandboxSettings, SAVE_SETTINGS, saveSettings, SETTINGS, settings, SANDBOX_EVENT_KINDS, decodeSandboxEvent };
 })();
 
-const __m10 = (() => {
-const { saveSettings, settings: readSandbox } = __m9;
+const __m12 = (() => {
+const { saveSettings, settings: readSandbox } = __m11;
 const { button, el, list, listRow, stack, text } = __m0;
-const { failed, noted, top, unread } = __m3;
+const { failed, noted, top, unread } = __m4;
 const SOCKETS                        = [
   ["tcp_only", "TCP only, names looked up over TCP (recommended)",
     "Only TCP to the model's ports; names are looked up over TCP. A harness whose resolver ignores RES_OPTIONS, such as a musl build, cannot look names up, so it does not start. Wrappers are judged by their first file, a script by its interpreter, so one that starts a musl program still starts, then cannot look names up."],
@@ -1341,7 +1489,7 @@ function forget()       {
 return { draw, save, forget };
 })();
 
-const __m11 = (() => {
+const __m13 = (() => {
 const { call } = __m1;
 const STATUS             = {
   name: "service.status",
@@ -1385,10 +1533,10 @@ function uninstall(host      )                        {
 return { STATUS, status, REPAIR, repair, INSTALL, install, UNINSTALL, uninstall };
 })();
 
-const __m12 = (() => {
-const { repair, status } = __m11;
+const __m14 = (() => {
+const { repair, status } = __m13;
 const { button, el, stack } = __m0;
-const { failed, noted, top, unread } = __m3;
+const { failed, noted, top, unread } = __m4;
 const SENTENCES                                   = {
   host_app_not_installed: "CrazyAgent isn't installed on this computer, so the service can't be repaired.",
   host_newer_than_app: "The engine is newer than this app. Update CrazyAgent first.",
@@ -1428,7 +1576,7 @@ function forget()       {
 return { draw, fix, forget };
 })();
 
-const __m13 = (() => {
+const __m15 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeUpdateProgress(value                )       {
   return {
@@ -1536,11 +1684,11 @@ function restartEngine(host      )                        {
 return { encodeUpdateProgress, decodeUpdateProgress, SETTINGS, settings, CHECK, check, SET_CHANNEL, setChannel, PROGRESS, progress, INSTALL, install, RESTART, restart, LINK_CLI, linkCli, RESTART_ENGINE, restartEngine };
 })();
 
-const __m14 = (() => {
-const { checkUpdate, setChannel } = __m6;
-const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, settings: readUpdates } = __m13;
+const __m16 = (() => {
+const { checkUpdate, setChannel } = __m3;
+const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, settings: readUpdates } = __m15;
 const { button, clean, el, heading, list, listRow, row, stack, text } = __m0;
-const { codeOf, failed, noted, top, unread } = __m3;
+const { codeOf, failed, noted, top, unread } = __m4;
 const CHANNELS                                                = [["stable", "Stable"], ["dev", "Dev"]];
 const SENTENCES                                   = {
   update_check_failed: "Couldn't reach the update server. Check your connection and try again.",
@@ -1712,14 +1860,16 @@ return { draw, check, install, restart, linkTerminal, change, forget };
 })();
 
 const { reply } = __m0;
-const { change: changeHome, draw: drawHome, end: endMove, forget: forgetHome } = __m4;
-const { draw: drawNotify, forget: forgetNotify, save: saveNotifications } = __m7;
-const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m8;
-const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m10;
-const { draw: drawService, fix: repairService, forget: forgetService } = __m12;
-const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates, install: installUpdate, linkTerminal, restart: restartApp } = __m14;
+const { change: switchPlugins, draw: drawPlugins, forget: forgetPlugins } = __m5;
+const { change: changeHome, draw: drawHome, end: endMove, forget: forgetHome } = __m7;
+const { draw: drawNotify, forget: forgetNotify, save: saveNotifications } = __m8;
+const { draw: drawProfile, forget: forgetProfile, save: saveProfile } = __m9;
+const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m10;
+const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m12;
+const { draw: drawService, fix: repairService, forget: forgetService } = __m14;
+const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates, install: installUpdate, linkTerminal, restart: restartApp } = __m16;
 
-const PAGES = { notify: drawNotify, quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome }         ;
+const PAGES = { notify: drawNotify, quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome, profile: drawProfile, plugins: drawPlugins }         ;
 
 async function render(host      , input             )                       {
   const page = Object.hasOwn(PAGES, input.page) ? PAGES[input.page                      ] : drawQuitting;
@@ -1729,6 +1879,8 @@ async function render(host      , input             )                       {
 async function act(host      , action                                                                            )                {
   if (action.id === "quit:save") await saveQuitting(host, action.inputs);
   if (action.id.startsWith("notify:save:")) await saveNotifications(host, action.inputs);
+  else if (action.id === "profile:save") await saveProfile(host, action.inputs);
+  else if (action.id.startsWith("plugins:")) await switchPlugins(host, action.id);
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
@@ -1740,7 +1892,7 @@ async function act(host      , action                                           
   else if (action.id === "home:move") await changeHome(host, true);
   else if (action.id === "home:finish") await endMove(host, true);
   else if (action.id === "home:undo") await endMove(host, false);
-  else if (action.id === "retry") [forgetNotify, forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome].forEach((forget) => forget());
+  else if (action.id === "retry") [forgetNotify, forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome, forgetProfile, forgetPlugins].forEach((forget) => forget());
 }
 
 export { render, act };

@@ -103,6 +103,12 @@ impl Worker {
         self
     }
 
+    /// Follows the owner's switches as the host's calls do. Input: the shared switches.
+    /// Output: the worker.
+    fn switched_by(self, switches: HostSwitches) -> Self {
+        Self { switches, ..self }
+    }
+
     /// Counts this worker's clones in `installs`, which a stopping host asks about. Input:
     /// the count. Output: the worker.
     fn counting(mut self, installs: Arc<Installs>) -> Self {
@@ -405,11 +411,14 @@ pub(crate) fn start(
     serving: &Arc<Serving>,
     security: Arc<Security>,
     installs: Arc<Installs>,
+    switches: HostSwitches,
 ) {
     let grants = bundled_grants();
     match store::open(state_root) {
         Ok(writer) => drop(spawn(
-            Worker::new(state_root, writer, grants, serving, security).counting(installs),
+            Worker::new(state_root, writer, grants, serving, security)
+                .counting(installs)
+                .switched_by(switches),
         )),
         Err(error) => {
             eprintln!("host_github_worker_unavailable {}", error.0);
@@ -420,7 +429,7 @@ pub(crate) fn start(
                 while serving.wait(RETRY) {
                     if let Ok(writer) = store::open(&state_root) {
                         let worker = Worker::new(&state_root, writer, grants, &serving, security);
-                        drop(spawn(worker.counting(installs)));
+                        drop(spawn(worker.counting(installs).switched_by(switches)));
                         return;
                     }
                 }
