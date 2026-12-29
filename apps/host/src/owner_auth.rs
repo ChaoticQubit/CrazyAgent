@@ -130,26 +130,26 @@ impl<A: Admitted> OwnerKeys<A> {
         packet: &[u8; OWNER_PACKET_BYTES],
         socket_unchanged: impl FnOnce() -> Result<bool, OwnerError>,
     ) -> Result<A, OwnerError> {
-        if &packet[..4] != b"CAO1" {
-            return Err(failure("owner_authentication_failed"));
-        }
-        let i = match packet[4] {
-            0 => 0,
-            1 => 1,
-            _ => return Err(failure("owner_authentication_failed")),
+        let refused = || failure("owner_authentication_failed");
+        let (mark, token) = packet.split_at(5);
+        let named = match mark {
+            [b'C', b'A', b'O', b'1', named @ (0 | 1)] => usize::from(*named),
+            _ => return Err(refused()),
         };
         let slots = self.lock()?;
-        let slot = &slots[i];
-        if !slot.held_unchanged(&self.root, i)? {
+        let slot = &slots[named];
+        if !slot.held_unchanged(&self.root, named)? {
             return Err(failure("owner_capability_content_changed"));
         }
         if !socket_unchanged()? {
             return Err(failure("owner_socket_replaced"));
         }
-        if !slot.active || !bool::from(slot.token.ct_eq(&packet[5..])) {
-            return Err(failure("owner_authentication_failed"));
+        let admitted = slot.active && bool::from(slot.token.ct_eq(token));
+        if admitted {
+            Ok(slot.admission.clone())
+        } else {
+            Err(refused())
         }
-        Ok(slot.admission.clone())
     }
 
     /// Confirms an admission is still the one an active slot holds, its capability file is
@@ -237,16 +237,18 @@ impl<A: Admitted> OwnerKeys<A> {
     /// trying both even after one fails; Windows then closes each held file so its name
     /// goes. Output: Ok, or the first failure.
     pub fn cleanup(&self) -> Result<(), OwnerError> {
-        let root = &self.root;
         let mut slots = self.lock()?;
-        let mut result = Ok(());
-        for (i, slot) in slots.iter_mut().enumerate() {
-            result =
-                result.and(root.unlink_owned(KEYS[i], slot.identity, false, slot.file.as_ref()));
-            #[cfg(windows)]
-            drop(slot.file.take());
-        }
-        result
+        KEYS.iter()
+            .zip(slots.iter_mut())
+            .map(|(name, slot)| {
+                let unlinked =
+                    self.root
+                        .unlink_owned(name, slot.identity, false, slot.file.as_ref());
+                #[cfg(windows)]
+                drop(slot.file.take());
+                unlinked
+            })
+            .fold(Ok(()), Result::and)
     }
 
     /// Each slot's activity and admission, in slot order, with no token. Output: the

@@ -181,22 +181,25 @@ fn claude_window(value: &Value) -> Result<Option<Window>, ()> {
         return Ok(None);
     }
     let used_percent = share(&value["utilization"]).ok_or(())?;
-    let resets_at_ms = match &value["resets_at"] {
-        Value::Null => None,
-        Value::String(text) => Some(rfc3339_ms(text).and_then(in_range).ok_or(())?),
-        Value::Number(seconds) => Some(
-            seconds
-                .as_u64()
-                .and_then(|seconds| seconds.checked_mul(1000))
-                .and_then(in_range)
-                .ok_or(())?,
-        ),
-        _ => return Err(()),
+    let resets = &value["resets_at"];
+    let resets_at_ms = if resets.is_null() {
+        None
+    } else {
+        Some(claude_reset(resets).ok_or(())?)
     };
     Ok(Some(Window {
         used_percent,
         resets_at_ms,
     }))
+}
+
+/// Claude's reset time: an RFC 3339 text or whole seconds since the epoch, in range.
+fn claude_reset(value: &Value) -> Option<u64> {
+    let at_ms = match value.as_str() {
+        Some(text) => rfc3339_ms(text),
+        None => value.as_u64().and_then(|seconds| seconds.checked_mul(1000)),
+    };
+    at_ms.and_then(in_range)
 }
 
 /// Claude's usage reply: `five_hour` and `seven_day`, each with `utilization` and

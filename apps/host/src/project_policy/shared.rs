@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::access::AccessHooks;
@@ -212,30 +212,34 @@ fn listing(
     end: u8,
     pick: fn(&[u8]) -> Option<&[u8]>,
 ) -> Option<Vec<String>> {
-    let mut command = tracked_git(root).ok()??;
-    command.args(arguments).stdout(Stdio::piped());
-    let mut child = kernel_processes::spawn_gate::spawn(&mut command).ok()?;
-    let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut source = BufReader::new(stdout);
-        let kept = records(&mut source, end, pick);
-        let _ = io::copy(&mut source, &mut io::sink());
+    let mut git = tracked_git(root).ok()??;
+    git.stdout(Stdio::piped()).args(arguments);
+    let mut listing = kernel_processes::spawn_gate::spawn(&mut git).ok()?;
+    let mut printed = BufReader::new(listing.stdout.take()?);
+    let keeping = std::thread::spawn(move || {
+        let kept = records(&mut printed, end, pick);
+        let _ = io::copy(&mut printed, &mut io::sink());
         kept
     });
-    let deadline = Instant::now() + LISTING_TIME;
-    let status = loop {
+    let succeeded = succeeds_within(&mut listing, LISTING_TIME);
+    let kept = keeping.join().ok()?;
+    kept.filter(|_| succeeded)
+}
+
+/// Whether the child ends well within `limit`. One that does not end, or cannot be asked,
+/// is killed and reaped.
+fn succeeds_within(child: &mut Child, limit: Duration) -> bool {
+    let started = Instant::now();
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(LISTING_POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(LISTING_POLL),
+            _ => break,
         }
-    };
-    let kept = reader.join().ok()?;
-    if status?.success() { kept } else { None }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
 }
 
 fn records(

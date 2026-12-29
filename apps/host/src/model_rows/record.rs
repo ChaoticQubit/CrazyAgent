@@ -521,10 +521,9 @@ fn bounded(value: &Value) -> Option<&str> {
 
 /// A model name safe to store and show: printable ASCII within the bound.
 fn model_name(name: &str) -> Option<String> {
-    (!name.is_empty()
-        && name.len() <= MODEL_BYTES_MAX
-        && name.bytes().all(|byte| byte.is_ascii_graphic()))
-    .then(|| name.to_owned())
+    let fits = (1..=MODEL_BYTES_MAX).contains(&name.len());
+    let shown = fits && name.bytes().all(|byte| byte.is_ascii_graphic());
+    shown.then(|| name.into())
 }
 
 #[cfg(test)]

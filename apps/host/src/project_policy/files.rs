@@ -77,16 +77,23 @@ fn text(project: &Path, named: &Path) -> Result<String, &'static str> {
 #[cfg(unix)]
 fn open_owned(target: &Path) -> Result<fs::File, &'static str> {
     use rustix::fs::{Mode, OFlags};
-    use std::os::unix::fs::MetadataExt;
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let file = fs::File::from(
-        rustix::fs::open(target, flags, Mode::empty()).map_err(|_| "process_import_unreadable")?,
-    );
-    let held = file.metadata().map_err(|_| "process_import_unreadable")?;
-    match held.is_file() && held.uid() == rustix::process::geteuid().as_raw() {
-        true => Ok(file),
-        false => Err("process_import_unsafe"),
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::RDONLY;
+    let unreadable = "process_import_unreadable";
+    let opened = rustix::fs::open(target, flags, Mode::empty()).map_err(|_| unreadable)?;
+    let file = fs::File::from(opened);
+    match is_own_file(&file) {
+        Ok(true) => Ok(file),
+        Ok(false) => Err("process_import_unsafe"),
+        Err(_) => Err(unreadable),
     }
+}
+
+/// Whether an open file is a regular file of the user the host runs as.
+#[cfg(unix)]
+pub(super) fn is_own_file(file: &fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let held = file.metadata()?;
+    Ok(held.is_file() && held.uid() == rustix::process::geteuid().as_raw())
 }
 
 /// The host has no judge of a file's owner on this system, so no file is read.

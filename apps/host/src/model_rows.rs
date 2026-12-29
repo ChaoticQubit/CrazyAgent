@@ -297,14 +297,13 @@ impl<'t> ModelRows<'t> {
 
     /// One stored setting. Input: its key. Output: its value, or none.
     fn setting(&self, key: &str) -> Result<Option<String>, Refusal> {
-        self.db
-            .query_row(
-                "SELECT value FROM model_settings WHERE key=?1",
-                [key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(failed)
+        let mut stored = self
+            .db
+            .prepare("SELECT value FROM model_settings WHERE key=?1")
+            .map_err(failed)?;
+        let mut rows = stored.query([key]).map_err(failed)?;
+        let row = rows.next().map_err(failed)?;
+        row.map(|row| row.get(0)).transpose().map_err(failed)
     }
 }
 

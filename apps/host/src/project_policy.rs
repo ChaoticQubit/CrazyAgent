@@ -315,14 +315,12 @@ fn record(storage: &dyn storage::Provide, project: &str) -> Result<Record, Refus
 /// where this system can run it, else Sandboxed, with the open network and the toolchains
 /// the project uses. Output: the policy.
 pub(crate) fn new_project_policy() -> AgentPolicy {
-    let access = match AgentAccess::NEW_PROJECT.unavailable() {
-        None => AgentAccess::NEW_PROJECT,
-        Some(_) => AgentAccess::Sandboxed,
-    };
+    let preferred = AgentAccess::NEW_PROJECT;
+    let fallback = |_| AgentAccess::Sandboxed;
     AgentPolicy {
-        access,
         network: AgentNetwork::Open,
-        ..AgentPolicy::default()
+        access: preferred.unavailable().map_or(preferred, fallback),
+        ..Default::default()
     }
 }
 
