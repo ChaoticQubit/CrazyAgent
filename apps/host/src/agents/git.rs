@@ -345,16 +345,6 @@ impl Git<'_> {
     /// file anywhere on the way, and keeps the state folder out of the owner's history
     /// through the repository's exclude file. Output: the worktrees folder.
     pub(crate) fn worktrees_folder(&self) -> Result<PathBuf, &'static str> {
-        const UNSAFE: &str = "agents_project_folder_unsafe";
-        let real = |path: &Path| {
-            if fs::symlink_metadata(path).is_err() {
-                fs::create_dir(path).map_err(|_| UNSAFE)?;
-            }
-            fs::symlink_metadata(path)
-                .is_ok_and(|found| found.is_dir())
-                .then_some(())
-                .ok_or(UNSAFE)
-        };
         let git = self.root.join(".git");
         if !fs::symlink_metadata(&git).is_ok_and(|found| found.is_dir()) {
             return Err("agents_project_not_a_repo");
@@ -363,7 +353,15 @@ impl Git<'_> {
         real(&state)?;
         let worktrees = state.join("worktrees");
         real(&worktrees)?;
-        let info = git.join("info");
+        self.exclude(&format!("/{}/", kernel_common::names::CRAZYAGENT_DIRECTORY))?;
+        Ok(worktrees)
+    }
+
+    /// Adds a line to the repository's exclude file once, which keeps what it names out of
+    /// every worktree's changes. Input: the line. Output: done, or
+    /// `agents_project_folder_unsafe` for a link or anything else that is no file there.
+    pub(crate) fn exclude(&self, line: &str) -> Result<(), &'static str> {
+        let info = self.root.join(".git/info");
         real(&info)?;
         let exclude = info.join("exclude");
         let found = fs::symlink_metadata(&exclude);
@@ -375,20 +373,33 @@ impl Git<'_> {
         } else {
             Vec::new()
         };
-        let line = format!("/{}/", kernel_common::names::CRAZYAGENT_DIRECTORY);
-        if !text
+        if text
             .split(|byte| *byte == b'\n')
             .any(|have| have == line.as_bytes())
         {
-            if !text.is_empty() && !text.ends_with(b"\n") {
-                text.push(b'\n');
-            }
-            text.extend_from_slice(line.as_bytes());
-            text.push(b'\n');
-            fs::write(&exclude, text).map_err(|_| UNSAFE)?;
+            return Ok(());
         }
-        Ok(worktrees)
+        if !text.is_empty() && !text.ends_with(b"\n") {
+            text.push(b'\n');
+        }
+        text.extend_from_slice(line.as_bytes());
+        text.push(b'\n');
+        fs::write(&exclude, text).map_err(|_| UNSAFE)
     }
+}
+
+/// The failure for a link or a file where the host keeps a folder of its own in a project.
+const UNSAFE: &str = "agents_project_folder_unsafe";
+
+/// Makes a folder when nothing is there, refusing a link or a file in its place.
+fn real(path: &Path) -> Result<(), &'static str> {
+    if fs::symlink_metadata(path).is_err() {
+        fs::create_dir(path).map_err(|_| UNSAFE)?;
+    }
+    fs::symlink_metadata(path)
+        .is_ok_and(|found| found.is_dir())
+        .then_some(())
+        .ok_or(UNSAFE)
 }
 
 /// The owner's index held for one host change. Confined git may not write `.git/index`, so
@@ -409,7 +420,6 @@ impl OwnerIndex {
     /// index, or `agents_index_locked` while another git holds it, or
     /// `agents_project_folder_unsafe`.
     pub(crate) fn take(root: &Path, noted: &mut Noted) -> Result<Self, &'static str> {
-        const UNSAFE: &str = "agents_project_folder_unsafe";
         const LOCKED: &str = "agents_index_locked";
         let project = Below::open(root).map_err(|_| UNSAFE)?;
         let git = project.below(b".git").ok().flatten().ok_or(UNSAFE)?;

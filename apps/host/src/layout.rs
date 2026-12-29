@@ -13,6 +13,8 @@ use kernel_processes::host_root::{
 };
 use kernel_sandbox::access::AccessHooks;
 use kernel_sandbox::engine_root::EngineRoot;
+#[cfg(unix)]
+use kernel_sandbox::engine_scratch::EngineScratch;
 use kernel_sandbox::error::{SandboxError, invalid};
 #[cfg(unix)]
 use kernel_sandbox::ide_shell;
@@ -21,6 +23,8 @@ use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
+#[cfg(unix)]
+use kernel_sandbox::python_tool::PythonTool;
 use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, SandboxSettings};
 use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
@@ -827,11 +831,46 @@ pub(crate) fn repo_sandbox(
 #[cfg(unix)]
 pub(crate) fn looking_sandbox(
     layout: &HostLayout,
-    scratch: &kernel_sandbox::engine_scratch::EngineScratch,
+    scratch: &EngineScratch,
     project_root: &Path,
     agent_home: &Path,
     agent_tmp: &Path,
     profile: &Path,
+) -> Result<InstalledSandbox, SandboxError> {
+    let opened = |sandbox: ProjectSandbox| sandbox.allow_read(project_root);
+    scratch_sandbox(layout, scratch, opened, [agent_home, agent_tmp, profile])
+}
+
+/// Builds the installed sandbox a Python tool runs in over files the host put in a scratch
+/// folder: it writes that folder and its own home and temp folder, reads the tool and what
+/// every sandbox reads, and has no network. No project folder is read. Inputs: the layout,
+/// the scratch, the tool, the run's home and temp folders and the profile. Output: the
+/// installed sandbox, or the refusal, which a tool that cannot be granted gives.
+#[cfg(unix)]
+pub(crate) fn tool_sandbox(
+    layout: &HostLayout,
+    scratch: &EngineScratch,
+    tool: &PythonTool,
+    agent_home: &Path,
+    agent_tmp: &Path,
+    profile: &Path,
+) -> Result<InstalledSandbox, SandboxError> {
+    let opened = |sandbox: ProjectSandbox| match sandbox.allow_python_tool(tool)? {
+        (sandbox, true) => Ok(sandbox),
+        (_, false) => Err(invalid("layout_tool_not_granted")),
+    };
+    scratch_sandbox(layout, scratch, opened, [agent_home, agent_tmp, profile])
+}
+
+/// The sandbox [`looking_sandbox`] and [`tool_sandbox`] share: the scratch as the only folder
+/// written, the host's state guarded and no network. Inputs: the layout, the scratch, what
+/// else is opened, and the run's home and temp folders and profile.
+#[cfg(unix)]
+fn scratch_sandbox(
+    layout: &HostLayout,
+    scratch: &EngineScratch,
+    opened: impl FnOnce(ProjectSandbox) -> Result<ProjectSandbox, SandboxError>,
+    [agent_home, agent_tmp, profile]: [&Path; 3],
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
     assert_eq!(
@@ -851,7 +890,7 @@ pub(crate) fn looking_sandbox(
     for root in layout.retained() {
         sandbox = sandbox.guard_retained(root)?;
     }
-    let sandbox = sandbox.allow_read(project_root)?;
+    let sandbox = opened(sandbox)?;
     let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
         HOST_HOOKS.toolchain,
         agent_home,

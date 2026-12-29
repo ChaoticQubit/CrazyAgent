@@ -11,6 +11,7 @@ use installers::ToolPin;
 use kernel_processes::finding::permission_fix::tighten_setup;
 use kernel_processes::install::{self as kernel_install, InstallPaths};
 use kernel_processes::run::{private_folder, staging_folder};
+use kernel_sandbox::python_tool::PythonTool;
 
 use super::{Ran, Recipe};
 use crate::layout::SetupFolders;
@@ -30,6 +31,12 @@ const LOCK_FILE: &str = "requirements.txt";
 
 /// The leaf under the setup folder of the links to the installed tools' programs.
 pub(super) const PROGRAMS_FOLDER: &str = "bin";
+
+/// The app's own install of one Python tool. Inputs: the setup folders and the tool's id.
+/// Output: it, or none when the app has not installed it or its environment is broken.
+pub(crate) fn installed(setup: &SetupFolders, id: &str) -> Option<PythonTool> {
+    PythonTool::of(&setup.setup.join(PROGRAMS_FOLDER).join(id))
+}
 
 /// Installs a tool's pin with the uv in the setup folder, never one found on a search path:
 /// a fresh environment under `uv/tools/<package>` that holds only wheels the lock names by

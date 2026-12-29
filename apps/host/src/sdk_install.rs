@@ -267,7 +267,7 @@ mod pinned;
 pub mod programs;
 mod running;
 #[cfg(unix)]
-mod uv_tool;
+pub(crate) mod uv_tool;
 
 pub use running::{Counted, Installs};
 pub(crate) use running::{HOST_STOPPING, Task, lock_within};
