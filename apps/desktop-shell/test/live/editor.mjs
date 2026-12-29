@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installStandIn } from "./editor-stand-in.mjs";
-import { close, dispose, home, keepOffGitHub, settled, start, until } from "./harness.mjs";
+import { close, dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
 import { waitUntil } from "./wait.mjs";
 
 /** Opens a project's IDE tab in the real app over a stand-in editor, so nothing is downloaded:
@@ -36,6 +36,7 @@ try {
 
   await app.size(1100, 760);
   await go("#/home");
+  await passProfile(app);
   await press("Choose folder", ".frame-main", "Set up tools");
   await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
@@ -43,7 +44,6 @@ try {
   await app.send("key", "Test");
   await keepOffGitHub(app);
   await press("Create project", ".frame-main", "Make a new project folder");
-  await press("Confirm", ".ask-panel", "Make this project a git repository");
   await press("Confirm", ".ask-panel", "Quick info");
   const project = await page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");
