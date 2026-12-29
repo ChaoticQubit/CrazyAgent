@@ -1,6 +1,6 @@
 import type { Host, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import {
-  accept, commitOwnerFiles, discard, list, restore, undo, update,
+  accept, acceptUnshown, commitOwnerFiles, discard, list, restore, undo, update,
 } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { TICK } from "../../../../crates/sdk/ts/src/tick.ts";
@@ -159,7 +159,8 @@ async function acceptChanges(host: Host, id: string, message: string): Promise<v
     unaccepted("Read the changes, then accept them.");
     return;
   }
-  const accepted = await accept(host, id, tree, message);
+  const land = page.shown.read?.cut === true ? acceptUnshown : accept;
+  const accepted = await land(host, id, tree, message);
   const code = !accepted.ok && "code" in accepted.refusal ? accepted.refusal.code : "";
   if (code === "agents_changes_moved") page.shown.newer = true;
   const inTheWay = code === "agents_your_files_in_the_way";

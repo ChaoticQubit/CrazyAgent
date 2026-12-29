@@ -866,6 +866,16 @@ function kind(mode                           )         {
   return mode === 0o120000 ? "Symbolic link" : mode === 0o160000 ? "Submodule" : "";
 }
 
+function named(file          )       {
+  const now = file.new_mode ?? file.old_mode;
+  const made = file.new_mode === 0o100755 && file.old_mode == null ? "Executable" : "";
+  const moved = file.old_mode != null && file.new_mode != null && file.old_mode !== file.new_mode
+    ? `Mode ${file.old_mode.toString(8)} to ${file.new_mode.toString(8)}` : "";
+  const notes = [kind(now), made, moved].filter((note) => note !== "");
+  const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
+  return text(`${STATUS[file.status] ?? visible(file.status)}: ${path(file.new_path ?? file.old_path)}${suffix}`);
+}
+
 function about(file          )         {
   const from = path(file.old_path);
   const to = path(file.new_path);
@@ -884,20 +894,27 @@ function about(file          )         {
 
 function body(read      , after        )         {
   const file = read.files[0];
-  if (read.cut) {
-    return [text("These changes are too large to show in full, so they can't be accepted here.", "warning")];
-  }
-  if (file === undefined) return [text("No changes to show.", "muted")];
+  const count = `${read.total} changed ${read.total === 1 ? "file" : "files"}`;
   const pager = [
     ...(after > 0 ? [button("Previous part", `part:${after - 1}`)] : []),
     ...(after + 1 < read.pages ? [button("Next part", `part:${after + 1}`)] : []),
   ];
+  const turns = pager.length > 0 ? [row(...pager)] : [];
+  if (read.cut) {
+    return [
+      text("These changes are too large to show in full. Only the file names are shown. Read the files in the agent's folder first.", "warning"),
+      text(count, "muted"),
+      ...read.files.map(named),
+      ...turns,
+    ];
+  }
+  if (file === undefined) return [text("No changes to show.", "muted")];
   return [
-    text(`Part ${after + 1} of ${read.pages}, ${read.total} changed ${read.total === 1 ? "file" : "files"}`, "muted"),
+    text(`Part ${after + 1} of ${read.pages}, ${count}`, "muted"),
     ...about(file),
     ...blocks(path(file.new_path ?? file.old_path), read.lines),
     ...(read.continued ? [text("This file continues in the next part.", "muted")] : []),
-    ...(pager.length > 0 ? [row(...pager)] : []),
+    ...turns,
   ];
 }
 
@@ -922,13 +939,14 @@ async function turn(host      , shown       , part        )                     
 async function review(host      , shown       )                   {
   if (shown.read === null) {
     const first = await diff(host, shown.id, shown.part);
-    if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false };
+    if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false, unshown: false };
     shown.read = first.value;
     shown.newer = false;
   } else await unchanged(host, shown);
   return {
     tree: stack(heading("Diff"), ...body(shown.read, shown.part)),
-    acceptable: !shown.newer && !shown.read.cut && shown.read.tree !== "",
+    acceptable: !shown.newer && shown.read.tree !== "",
+    unshown: shown.read.cut,
   };
 }
 return { unseen, unchanged, turn, review };
@@ -1022,7 +1040,7 @@ async function files(host      , id        , paging        )                    
   };
 }
 
-function choices(agent       , shown       , acceptable         )         {
+function choices(agent       , shown       , acceptable         , unshown         )         {
   const id = agent.id;
   const newer         = shown.newer
     ? [el({ kind: "status_chip", text: "Newer changes are waiting", tone: "warning" }), button("Show new changes", "show")]
@@ -1031,7 +1049,7 @@ function choices(agent       , shown       , acceptable         )         {
   if (agent.state === "accepted") return [...newer, button("Undo accept", `undo:${id}`)];
   if (agent.state === "discarded") return [...newer, button("Restore", `restore:${id}`)];
   const update = agent.state === "running" ? [] : [button("Update from your branch", `update:${id}`)];
-  const take = acceptable ? [button("Accept", `accept:${id}`)] : [];
+  const take = acceptable ? [button(unshown ? "Accept without the full diff" : "Accept", `accept:${id}`)] : [];
   const drop = shown.newer || shown.read === null ? [] : [button("Discard", `discard:${id}`)];
   return [...newer, ...take, ...update, ...drop];
 }
@@ -1039,16 +1057,16 @@ function choices(agent       , shown       , acceptable         )         {
 async function detail(
   host      , agent       , paging        , shown       , commit                 ,
 )                {
-  const { tree } = await files(host, agent.id, paging);
   const diff = await review(host, shown);
+  const table = diff.unshown ? [] : [(await files(host, agent.id, paging)).tree];
   return el(
     { kind: "card", action: null },
     heading(`Changes from ${clean(agent.task)}`),
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
-    row(...choices(agent, shown, diff.acceptable)),
+    row(...choices(agent, shown, diff.acceptable, diff.unshown)),
     ...commit,
-    tree,
+    ...table,
     diff.tree,
   );
 }
@@ -1163,7 +1181,7 @@ function dialog(draft       , newer         )       {
 return { INVALID, MOVED, none, fieldId, mayCommit, opened, dialog };
 })();
 
-const { accept, commitOwnerFiles, discard, list, restore, undo, update } = __m1;
+const { accept, acceptUnshown, commitOwnerFiles, discard, list, restore, undo, update } = __m1;
 const { TICK } = __m2;
 const { button, el, heading, reply, row, stack, text } = __m3;
 const { failed, words } = __m4;
@@ -1303,7 +1321,8 @@ async function acceptChanges(host      , id        , message        )           
     unaccepted("Read the changes, then accept them.");
     return;
   }
-  const accepted = await accept(host, id, tree, message);
+  const land = page.shown.read?.cut === true ? acceptUnshown : accept;
+  const accepted = await land(host, id, tree, message);
   const code = !accepted.ok && "code" in accepted.refusal ? accepted.refusal.code : "";
   if (code === "agents_changes_moved") page.shown.newer = true;
   const inTheWay = code === "agents_your_files_in_the_way";
