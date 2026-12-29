@@ -2,7 +2,7 @@
 //! and a stand-in GitHub on this computer whose API and git server share their repositories.
 
 use kernel_common::names::ENGINE_DATABASE;
-use sdk::generated::github::{Plan, Publish, Step};
+use sdk::generated::github::{Plan, Publish, RuleReport, RuleStanding, RuleState, Step};
 use serde_json::json;
 
 use super::*;
@@ -243,6 +243,11 @@ impl Publishing {
         self.write(|host| GITHUB.publish(host, super::super::HOST_CALLER, project))
     }
 
+    fn rules(&self) -> RuleReport {
+        let project = self.project.clone();
+        self.write(|host| GITHUB.rules(host, super::super::HOST_CALLER, project))
+    }
+
     fn start(&self) {
         let plan = Plan {
             owner: "octocat".into(),
@@ -381,6 +386,14 @@ fn a_folder_with_no_git_is_published_as_one_checked_commit() {
     let asked = case.asked.lock().unwrap().clone();
     let get = "GET repos/octocat/shop";
     assert_eq!(asked[..3], [get, "POST user/repos", get]);
+    let set = "PUT repos/octocat/shop/vulnerability-alerts";
+    assert!(asked.iter().any(|line| line == set));
+    let alerts = |one: &RuleState| one.rule == "dependabot_alerts";
+    let rules = case.rules();
+    let alerts = rules.rules.into_iter().find(alerts).expect("the rule");
+    assert_eq!(alerts.on, Some(false));
+    assert_eq!(alerts.state, RuleStanding::Refused);
+    assert_eq!(alerts.message.as_deref(), Some("Not here."));
     assert!(holding(&case.folder, TOKEN).is_empty());
     assert!(holding(case.layout.state_root(), TOKEN).is_empty());
     assert!(!case.server.processes().contains(TOKEN));
