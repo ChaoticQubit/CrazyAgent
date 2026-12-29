@@ -256,3 +256,14 @@ test("a second view of a plugin shows the notice its first one raised", async ()
   env.frame.open("alpha", "one");
   assert.equal(withClass(env.root, "frame-notice").length, 2);
 });
+
+test("a page started again says it is frozen only once a pull refuses it again", async () => {
+  const env = fed([{ link: { state: "connected" }, kinds: [], refused: [{ plugin: "alpha" }] }]);
+  const built = setup({ places: place({}), hash: "#/home", ...env });
+  built.workers[0].reply(drawn("A", ["runs"]));
+  await env.timers.fire(500);
+  built.workers[0].onerror();
+  byText(built.root, "Try again").click(trusted());
+  built.workers[1].reply(drawn("B", ["runs"]));
+  assert.ok(!texts(built.root).includes("This page will not update by itself."));
+});
