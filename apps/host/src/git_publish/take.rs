@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt as _;
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
+use sha2::{Digest as _, Sha256};
 
 use super::FAILED;
 use super::files;
@@ -28,12 +29,81 @@ const FILE: OFlags = OFlags::RDONLY
 pub(super) struct Folders<'a> {
     top: BorrowedFd<'a>,
     open: Vec<(Vec<u8>, OwnedFd)>,
+    bytes: u64,
 }
 
 /// One thing taken: a file, open, or the text of a link.
 enum Taken {
     File { file: File, size: u64, runs: bool },
     Link(Vec<u8>),
+}
+
+/// What tells a file or link as it was taken from any other: its kind and its bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Mark {
+    pub mode: &'static str,
+    pub hash: [u8; 32],
+}
+
+/// The kind of a file that does not run, as git writes it.
+pub(super) const PLAIN: &str = "100644";
+
+/// Passes bytes on and hashes what went through.
+struct Hashed<'w, W> {
+    to: &'w mut W,
+    hash: Sha256,
+}
+
+impl<W: Write> Write for Hashed<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = self.to.write(bytes)?;
+        self.hash.update(&bytes[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
+impl Taken {
+    fn mode(&self) -> &'static str {
+        match self {
+            Taken::File { runs: true, .. } => "100755",
+            Taken::File { .. } => PLAIN,
+            Taken::Link(_) => "120000",
+        }
+    }
+
+    fn size(&self) -> u64 {
+        match self {
+            Taken::File { size, .. } => *size,
+            Taken::Link(text) => text.len() as u64,
+        }
+    }
+
+    /// Writes the bytes to `to`. Output: the mark of what was written, or the refusal when
+    /// there are fewer bytes than there were.
+    fn pour(self, to: &mut impl Write) -> Result<Mark, &'static str> {
+        let (mode, size) = (self.mode(), self.size());
+        let mut to = Hashed {
+            to,
+            hash: Sha256::new(),
+        };
+        let copied = match self {
+            Taken::File { file, .. } => {
+                std::io::copy(&mut file.take(size), &mut to).map_err(|_| UNREADABLE)?
+            }
+            Taken::Link(text) => {
+                to.write_all(&text).map_err(|_| FAILED)?;
+                size
+            }
+        };
+        let hash = to.hash.finalize().into();
+        (copied == size)
+            .then_some(Mark { mode, hash })
+            .ok_or(CHANGED)
+    }
 }
 
 fn refusal(error: Errno) -> &'static str {
@@ -52,11 +122,33 @@ impl<'a> Folders<'a> {
         Self {
             top,
             open: Vec::new(),
+            bytes: 0,
         }
     }
 
-    /// What is at a path, or none when nothing is.
+    /// Reads what is at a path and keeps nothing of it. Input: the path. Output: its mark, none
+    /// when nothing is there, or the refusal.
+    pub(super) fn mark(&mut self, path: &[u8]) -> Result<Option<Mark>, &'static str> {
+        let taken = self.take(path)?;
+        taken
+            .map(|taken| taken.pour(&mut std::io::sink()))
+            .transpose()
+    }
+
+    /// What is at a path, or none when nothing is. All that was taken together stays within
+    /// what a publish may hold.
     fn take(&mut self, path: &[u8]) -> Result<Option<Taken>, &'static str> {
+        let taken = self.opened(path)?;
+        if let Some(taken) = &taken {
+            self.bytes = self.bytes.saturating_add(taken.size());
+            if self.bytes > BYTES_MAX {
+                return Err(TOO_LARGE);
+            }
+        }
+        Ok(taken)
+    }
+
+    fn opened(&mut self, path: &[u8]) -> Result<Option<Taken>, &'static str> {
         let mut parts: Vec<&[u8]> = path.split(|byte| *byte == b'/').collect();
         if !parts.iter().all(|part| plain_part(part)) {
             return Err(CHANGED);
@@ -102,7 +194,6 @@ impl<'a> Folders<'a> {
 /// The stream one commit is made from.
 pub(super) struct Stream {
     to: BufWriter<File>,
-    bytes: u64,
 }
 
 impl Stream {
@@ -123,49 +214,27 @@ impl Stream {
             message.len()
         )
         .map_err(|_| FAILED)?;
-        Ok(Self { to, bytes: 0 })
+        Ok(Self { to })
     }
 
     /// Adds the file or link at a path as it is now. The bytes added are those read from the
-    /// one handle that was checked. Inputs: the folders and the path. Output: false when
-    /// nothing is there, or the refusal.
+    /// one handle that was checked. Inputs: the folders and the path. Output: the mark of what
+    /// was added, none when nothing is there, or the refusal.
     pub(super) fn add(
         &mut self,
         from: &mut Folders<'_>,
         path: &[u8],
-    ) -> Result<bool, &'static str> {
+    ) -> Result<Option<Mark>, &'static str> {
         let Some(taken) = from.take(path)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let (mode, size) = match &taken {
-            Taken::File {
-                size, runs: true, ..
-            } => ("100755", *size),
-            Taken::File { size, .. } => ("100644", *size),
-            Taken::Link(text) => ("120000", text.len() as u64),
-        };
-        self.bytes = self.bytes.saturating_add(size);
-        if self.bytes > BYTES_MAX {
-            return Err(TOO_LARGE);
-        }
-        write!(self.to, "M {mode} inline ")
+        write!(self.to, "M {} inline ", taken.mode())
             .and_then(|()| self.to.write_all(&quoted(path)))
-            .and_then(|()| write!(self.to, "\ndata {size}\n"))
+            .and_then(|()| write!(self.to, "\ndata {}\n", taken.size()))
             .map_err(|_| FAILED)?;
-        let copied = match taken {
-            Taken::File { file, .. } => {
-                std::io::copy(&mut file.take(size), &mut self.to).map_err(|_| UNREADABLE)?
-            }
-            Taken::Link(text) => {
-                self.to.write_all(&text).map_err(|_| FAILED)?;
-                size
-            }
-        };
-        if copied != size {
-            return Err(CHANGED);
-        }
+        let mark = taken.pour(&mut self.to)?;
         self.to.write_all(b"\n").map_err(|_| FAILED)?;
-        Ok(true)
+        Ok(Some(mark))
     }
 
     pub(super) fn end(mut self) -> Result<(), &'static str> {

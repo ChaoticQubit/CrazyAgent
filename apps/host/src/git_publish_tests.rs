@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use sdk::Refusal;
-use sdk::generated::git_publish::{Committed, Provide as _, Scan};
+use sdk::generated::git_publish::{Committed, Local, Provide as _, Scan};
 
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
@@ -25,6 +25,8 @@ mod interrupted;
 mod kept;
 #[path = "git_publish_tests/scanned.rs"]
 mod scanned;
+#[path = "git_publish_tests/unseen.rs"]
+mod unseen;
 
 const CALLER: &str = "github";
 const PROJECT: &str = "p1";
@@ -191,6 +193,12 @@ impl Case {
 
     fn commit_choosing(&self, written: &[&str], docs: bool) -> Result<String, String> {
         self.commit_approved(written, docs, self.head(), 0)
+    }
+
+    /// Looks at the project as the owner is shown it.
+    fn look(&self, docs: bool) -> Local {
+        self.with(|publish| publish.inspect(CALLER, PROJECT.into(), docs))
+            .expect("inspected")
     }
 
     fn head(&self) -> Option<String> {

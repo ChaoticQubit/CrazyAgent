@@ -15,13 +15,14 @@ use super::files::{self, Repository};
 use super::held::Held;
 use super::ignores;
 use super::kept;
-use super::scan::{self, FILES_MAX, LISTING_BYTES_MAX, PATHS_SHOWN_MAX, Scanned, TOO_LARGE};
+use super::scan::{self, LISTING_BYTES_MAX, PATHS_SHOWN_MAX, Scanned, TOO_LARGE};
 use super::secrets;
+use super::seen;
 use super::take::{CHANGED, Folders, Stream, UNREADABLE};
 use super::{FAILED, GitPublish};
 
 const NO_PROJECT: &str = "github_publish_project_missing";
-const NESTED: &str = "github_publish_nested_repository";
+pub(super) const NESTED: &str = "github_publish_nested_repository";
 const FILE_INVALID: &str = "github_publish_file_invalid";
 const IDENTITY_INVALID: &str = "github_publish_identity_invalid";
 const LOCKED: &str = "github_publish_index_locked";
@@ -76,6 +77,10 @@ impl Project {
         Ok(Self { path, top })
     }
 
+    pub(super) fn top(&self) -> BorrowedFd<'_> {
+        self.top.as_fd()
+    }
+
     pub(super) fn repository(&self) -> Result<Option<Repository>, &'static str> {
         files::repository(self.top.as_fd())
     }
@@ -114,6 +119,20 @@ fn is_start(work: &Work<'_>, gitdir: &str, commit: &str) -> Result<bool, &'stati
         && message.trim_end() == START_MESSAGE)
 }
 
+/// Whether a project has commits of the owner's own. Inputs: the work, the project and its
+/// repository, if it has one.
+pub(super) fn has_history(
+    work: &Work<'_>,
+    project: &Project,
+    repository: Option<&Repository>,
+) -> Result<bool, &'static str> {
+    let Some(head) = repository.and_then(|repository| repository.head.as_deref()) else {
+        return Ok(false);
+    };
+    borrow(work, project)?;
+    Ok(!is_start(work, THEIRS, head)?)
+}
+
 /// Copies everything a commit of the project reaches into the store, where each object is
 /// checked against its name.
 fn copied(work: &Work<'_>, project: &Project, commit: &str) -> Result<(), &'static str> {
@@ -127,13 +146,23 @@ fn copied(work: &Work<'_>, project: &Project, commit: &str) -> Result<(), &'stat
     std::fs::remove_file(work.path(HISTORY)).map_err(|_| FAILED)
 }
 
-/// Every file the ignore rules keep, as git lists them. A folder or file git cannot read, or
-/// one that would hold it for ever, is a refusal.
-fn listed(
+/// Every file the ignore rules keep, as git lists them, in a folder with no repository too. A
+/// folder or file git cannot read, or one that would hold it for ever, is a refusal.
+pub(super) fn listed(
     work: &Work<'_>,
     project: &Project,
-    repository: &Repository,
+    repository: Option<&Repository>,
 ) -> Result<Vec<u8>, &'static str> {
+    let info = repository.map(|repository| files::inside(repository.git.as_fd(), "info"));
+    let exclude = info
+        .transpose()?
+        .flatten()
+        .map(|info| files::read(info.as_fd(), "exclude", 1 << 20, files::NOT_PLAIN))
+        .transpose()?
+        .flatten();
+    if let Some(exclude) = exclude {
+        work.write(&format!("{STORE}/info/exclude"), &exclude)?;
+    }
     let listing = ["ls-files", "-z", "--others", "--exclude-standard"];
     let mut call = Call::new(STORE, &listing);
     let settings = ignores::settings(work, repository, work.publish.owner.as_ref())?;
@@ -169,8 +198,8 @@ fn unreadable(errors: &[u8]) -> bool {
         .any(|words| text.contains(words))
 }
 
-/// Adds the whole folder as the ignore rules leave it. A repository inside the project is a
-/// refusal.
+/// Adds the whole folder as the ignore rules leave it. A repository
+/// inside the project is a refusal.
 fn add_whole(
     work: &Work<'_>,
     project: &Project,
@@ -179,25 +208,13 @@ fn add_whole(
     folders: &mut Folders<'_>,
     stream: &mut Stream,
 ) -> Result<(), &'static str> {
-    let paths = listed(work, project, repository)?;
+    let listing = listed(work, project, Some(repository))?;
     work.publish.reached("listed");
-    let paths: Vec<&[u8]> = paths
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty() && !ignores::private(path, choice.docs))
-        .collect();
-    if paths.iter().any(|path| path.ends_with(b"/")) {
-        return Err(NESTED);
-    }
-    if paths.len() > FILES_MAX {
-        return Err(TOO_LARGE);
-    }
-    for path in paths {
+    for path in seen::whole(&listing, choice.docs)? {
         if let Some(code) = work.give_up() {
             return Err(code);
         }
-        if !stream.add(folders, path)? {
-            return Err(CHANGED);
-        }
+        stream.add(folders, path)?.ok_or(CHANGED)?;
     }
     Ok(())
 }
@@ -245,13 +262,6 @@ fn build(
         }
         None => false,
     };
-    let exclude = files::inside(repository.git.as_fd(), "info")?
-        .map(|info| files::read(info.as_fd(), "exclude", 1 << 20, files::NOT_PLAIN))
-        .transpose()?
-        .flatten();
-    if let Some(exclude) = exclude {
-        work.write(&format!("{STORE}/info/exclude"), &exclude)?;
-    }
     let to = File::create_new(work.path(STREAM)).map_err(|_| FAILED)?;
     let mut stream = Stream::new(to, MADE, author, MESSAGE, base)?;
     let mut folders = Folders::new(project.top.as_fd());
@@ -308,7 +318,8 @@ fn counted(work: &Work<'_>, commit: &str) -> Result<u32, &'static str> {
 }
 
 /// Reads how a project's git stands and which files a publish would send as they are now,
-/// with no count of them when there are too many to list.
+/// with no count of them when there are too many to list and no digest when one of them cannot
+/// be taken.
 /// Inputs: the provider, the project and whether the docs go too. Output: it.
 pub(super) fn inspect(
     publish: &GitPublish<'_>,
@@ -326,58 +337,49 @@ pub(super) fn inspect(
     .unwrap_or_default();
     let workflows = files::workflows(top);
     let ecosystems: Vec<String> = files::ecosystems(top).into_iter().map(Into::into).collect();
-    let Some(repository) = project.repository()? else {
-        return Ok(Local {
-            repository: false,
-            history: false,
-            branch: None,
-            remote: None,
-            gitignore,
-            workflows,
-            head: None,
-            commits: 0,
-            files: Vec::new(),
-            file_count: None,
-            ecosystems,
-        });
-    };
+    let repository = project.repository()?;
+    let repository = repository.as_ref();
+    let head = repository.and_then(|repository| repository.head.as_deref());
     let work = Work::new(publish, &project.path)?;
-    let commits = match &repository.head {
-        Some(head) => {
-            borrow(&work, &project)?;
-            match is_start(&work, THEIRS, head)? {
-                true => 0,
-                false => counted(&work, head)?,
-            }
-        }
+    let history = has_history(&work, &project, repository)?;
+    let commits = match head.filter(|_| history) {
+        Some(head) => counted(&work, head)?,
         None => 0,
     };
-    let sent = match &repository.head {
-        Some(head) if commits > 0 => {
+    let sent = match head {
+        Some(head) if history => {
             let listing = ["ls-tree", "-r", "-z", "--full-tree", "--name-only", head];
             work.read(Call::new(THEIRS, &listing))
         }
-        _ => listed(&work, &project, &repository),
+        _ => listed(&work, &project, repository),
     };
     let sent = match sent {
         Err(code) if code != TOO_LARGE => return Err(code),
         sent => sent.ok(),
     };
+    let listing = sent.as_deref().filter(|_| !history);
+    let seen = match history || listing.is_some() {
+        true => seen::look(&work, &project, repository, listing, docs)?,
+        false => None,
+    };
     let paths: Vec<&[u8]> = sent
         .as_deref()
         .unwrap_or_default()
         .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty() && (commits > 0 || !ignores::private(path, docs)))
+        .filter(|path| !path.is_empty() && (history || !ignores::private(path, docs)))
         .collect();
-    let remote = remote(&work, &repository)?;
+    let remote = match repository {
+        Some(repository) => remote(&work, repository)?,
+        None => None,
+    };
     Ok(Local {
-        repository: true,
-        history: commits > 0,
-        branch: Some(repository.branch),
+        repository: repository.is_some(),
+        history,
+        branch: repository.map(|repository| repository.branch.clone()),
         remote,
         gitignore,
         workflows,
-        head: repository.head,
+        head: head.map(str::to_owned),
         commits,
         file_count: sent
             .is_some()
@@ -388,6 +390,7 @@ pub(super) fn inspect(
             .take(PATHS_SHOWN_MAX)
             .map(|path| secrets::shown(&String::from_utf8_lossy(path)))
             .collect(),
+        digest: seen.map(|seen| seen.digest()),
     })
 }
 

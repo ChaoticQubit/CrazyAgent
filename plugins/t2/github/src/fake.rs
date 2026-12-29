@@ -18,6 +18,7 @@ use crate::publish::{Files, Publisher, flag};
 pub(crate) const PROJECT: &str = "shop";
 pub(crate) const HEAD: &str = "1111111111111111111111111111111111111111";
 pub(crate) const COMMIT: &str = "2222222222222222222222222222222222222222";
+pub(crate) const SEEN: &str = "5ee05ee05ee05ee05ee05ee0";
 pub(crate) const NOW_MS: u64 = 1_798_761_599_000;
 const NOW: &str = "2026-12-31T23:59:59Z";
 
@@ -260,6 +261,7 @@ impl Fake {
                 files: vec!["app.txt".into()],
                 file_count: Some(1),
                 ecosystems: vec!["cargo".into()],
+                digest: Some(SEEN.into()),
             },
             scan: Scan {
                 findings: Vec::new(),

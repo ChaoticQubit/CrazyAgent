@@ -32,6 +32,8 @@ mod scan;
 #[cfg(unix)]
 mod secrets;
 #[cfg(unix)]
+mod seen;
+#[cfg(unix)]
 mod take;
 #[cfg(all(test, unix))]
 #[path = "git_publish_tests.rs"]
@@ -163,8 +165,12 @@ impl git_publish::Provide for GitPublish<'_> {
             dependabot,
             security,
         };
-        commit::folder_of(self, &project)
-            .and_then(|root| files::prepare(&root, &lines, &choices))
+        commit::Project::open(self, &project)
+            .and_then(|project| {
+                let ignored = files::gitignore(project.top())?;
+                files::prepare(project.top(), &ignored, &lines, &choices)
+            })
+            .map(|written| written.into_iter().map(|(path, _)| path.into()).collect())
             .map_err(refused)
     }
 
