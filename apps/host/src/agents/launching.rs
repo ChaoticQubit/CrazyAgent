@@ -262,14 +262,6 @@ impl AgentCaps {
             )
             .map_err(failed)?,
         };
-        let channel = self
-            .desk
-            .as_ref()
-            .filter(|_| cfg!(target_os = "macos"))
-            .map(|desk| Channel::open(Arc::clone(desk), &record.id, &record.project))
-            .transpose()
-            .map_err(|_| failed("agents_channel_unavailable"))?;
-        let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
         let asked = Asked {
             project: &record.project,
             harness: &record.harness,
@@ -281,6 +273,17 @@ impl AgentCaps {
             .map(|desk| desk.bundle(&asked))
             .transpose()?
             .unwrap_or_default();
+        let ask_off = added.off.iter().any(|off| {
+            off.server == channel::tool::SERVER_NAME && off.tool == channel::tool::ASK_TOOL
+        });
+        let channel = self
+            .desk
+            .as_ref()
+            .filter(|_| cfg!(target_os = "macos") && !ask_off)
+            .map(|desk| Channel::open(Arc::clone(desk), &record.id, &record.project))
+            .transpose()
+            .map_err(|_| failed("agents_channel_unavailable"))?;
+        let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
         let bounded = (access != AgentAccess::Full).then_some(choice);
         let saved = |id: &str, kept: &str| self.desk.as_deref()?.server_key(id, kept);
         let ask = channel.as_ref().map(Channel::server);

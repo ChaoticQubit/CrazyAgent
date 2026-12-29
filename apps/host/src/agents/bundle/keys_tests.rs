@@ -187,3 +187,35 @@ fn a_server_whose_key_is_not_saved_is_left_out_and_the_owner_is_told_why() {
     );
     case.caps.stop(PLUGIN, agent.id).expect("stopped");
 }
+
+/// Switching `ask` off drops its server and its instruction and changes no other word of the
+/// instruction set.
+#[cfg(target_os = "macos")]
+#[test]
+fn switching_ask_off_drops_its_instruction_and_nothing_else() {
+    let keyed = Keyed::new(true);
+    let case = &keyed.owner.case;
+    let told = || {
+        let (id, folder) = keyed.start("claude-code");
+        let words = fs::read_to_string(folder.join("words")).expect("words");
+        let at = |flag: &str| {
+            let mut lines = words.lines().skip_while(|line| *line != flag);
+            lines.nth(1).expect("the flag's value").to_owned()
+        };
+        let set = fs::read_to_string(at("--append-system-prompt-file")).expect("instructions");
+        let servers = fs::read_to_string(at("--mcp-config")).expect("servers");
+        case.caps.stop(PLUGIN, id).expect("stopped");
+        (set, servers)
+    };
+    let (with, servers) = told();
+    assert!(servers.contains("crazyagent-team"), "{servers}");
+    keyed.owner.page(
+        "mcp.switch_tool",
+        &json!({ "server": "crazyagent-team", "project": null, "tool": "ask", "state": "off" }),
+    );
+    let (without, servers) = told();
+    assert!(!servers.contains("crazyagent-team"), "{servers}");
+    let asking = crate::agents::channel::tool::ASK_RULE;
+    assert!(with.contains(asking));
+    assert_eq!(without, with.replace(asking, ""));
+}
