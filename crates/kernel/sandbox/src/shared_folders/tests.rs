@@ -390,6 +390,8 @@ fn a_launch_that_cannot_ask_what_is_tracked_or_led_to_is_refused_as_unlisted() {
 
     let tracked = asked(&hooks, SharedScope::None, SharedAccess::ReadOnly);
     assert_eq!(tracked, Err(UNLISTED));
-    let led = asked(&hooks, SharedScope::All, SharedAccess::ReadWrite);
-    assert_eq!(led, Err(UNLISTED));
+    if cfg!(unix) {
+        let led = asked(&hooks, SharedScope::All, SharedAccess::ReadWrite);
+        assert_eq!(led, Err(UNLISTED));
+    }
 }

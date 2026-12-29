@@ -1,4 +1,4 @@
-use super::reach_tests::{choice, git, prepared, put, repository, writes};
+use super::reach_tests::{choice, git, prepared, put, reads, repository, writes};
 use super::tests::{Folders, build};
 use super::tracked;
 use kernel_sandbox::error::SandboxError;
@@ -154,7 +154,13 @@ fn a_search_past_its_bounds_leaves_every_shared_folder_read_only() {
         }
     }
 
-    assert_eq!(written(&folders, &["data/x", "models/x"]), [false, false]);
+    let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
+    let installed = build(&folders, &paths).unwrap();
+    for file in ["data/x", "models/x"] {
+        let file = folders.project.join(file);
+        assert!(reads(&installed, &file), "{}", file.display());
+        assert!(!writes(&installed, &file), "{}", file.display());
+    }
 }
 
 #[test]
