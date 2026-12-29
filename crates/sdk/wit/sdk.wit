@@ -753,6 +753,82 @@ interface fs {
   end-home-move: func(finish: bool) -> result<_, refusal>;
 }
 
+interface git-publish-types {
+  record local {
+    repository: bool,
+    history: bool,
+    branch: option<string>,
+    remote: option<string>,
+    gitignore: list<u8>,
+    workflows: bool,
+  }
+
+  record finding {
+    path: string,
+    line: u32,
+    kind: string,
+  }
+
+  record scan {
+    findings: list<finding>,
+    more: bool,
+  }
+
+  record committed {
+    branch: string,
+    commit: string,
+  }
+}
+
+interface git-publish {
+  use sdk-types.{refusal};
+  use git-publish-types.{committed, local, scan as git-publish-scan};
+
+  inspect: func(project: string) -> result<local, refusal>;
+
+  scan: func(project: string, written: list<string>) -> result<git-publish-scan, refusal>;
+
+  prepare: func(
+    project: string,
+    lines: string,
+    docs: bool,
+    dependabot: bool,
+    security: bool,
+  ) -> result<list<string>, refusal>;
+
+  commit: func(
+    project: string,
+    written: list<string>,
+    login: string,
+    user-id: u64,
+  ) -> result<committed, refusal>;
+}
+
+interface git-remote-types {
+  record cloned {
+    folder: string,
+  }
+}
+
+interface git-remote {
+  use sdk-types.{refusal};
+  use git-remote-types.{cloned};
+  use secrets-types.{secret};
+
+  clone: func(owner: string, name: string, token: secret) -> result<cloned, refusal>;
+
+  push: func(
+    project: string,
+    owner: string,
+    name: string,
+    commit: string,
+    branch: string,
+    token: secret,
+  ) -> result<_, refusal>;
+
+  keep-cli-token: func() -> result<bool, refusal>;
+}
+
 interface github-types {
   enum sign-in-state {
     signed-out,
@@ -2574,6 +2650,8 @@ world plugin {
   import events;
   import exec;
   import fs;
+  import git-publish;
+  import git-remote;
   import github;
   import harness;
   import installer;

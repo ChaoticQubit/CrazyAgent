@@ -1,8 +1,8 @@
 use super::{
-    agent_desk, agents, app_settings, context, context_rows, editor, events, exec, fs, github,
-    harness, installer, landing, message_rows, model, model_rows, model_store, net, process,
-    programs, project_policy, project_rows, projects, questions, sandbox, secrets, service,
-    settings, setup, storage, update, workflow, workflow_graphs,
+    agent_desk, agents, app_settings, context, context_rows, editor, events, exec, fs, git_publish,
+    git_remote, github, harness, installer, landing, message_rows, model, model_rows, model_store,
+    net, process, programs, project_policy, project_rows, projects, questions, sandbox, secrets,
+    service, settings, setup, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -478,6 +478,60 @@ pub trait Host {
 
     /// Calls fs.end_home_move (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_end_home_move(&self, finish: bool) -> Result<(), Refusal>;
+
+    /// Calls git_publish.inspect (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_inspect(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<git_publish::Local, Refusal>;
+
+    /// Calls git_publish.scan (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_scan(
+        &self,
+        project: alloc::string::String,
+        written: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<git_publish::Scan, Refusal>;
+
+    /// Calls git_publish.prepare (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_prepare(
+        &self,
+        project: alloc::string::String,
+        lines: alloc::string::String,
+        docs: bool,
+        dependabot: bool,
+        security: bool,
+    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
+
+    /// Calls git_publish.commit (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_commit(
+        &self,
+        project: alloc::string::String,
+        written: alloc::vec::Vec<alloc::string::String>,
+        login: alloc::string::String,
+        user_id: u64,
+    ) -> Result<git_publish::Committed, Refusal>;
+
+    /// Calls git_remote.clone (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_remote_clone(
+        &self,
+        owner: alloc::string::String,
+        name: alloc::string::String,
+        token: super::secrets::Secret,
+    ) -> Result<git_remote::Cloned, Refusal>;
+
+    /// Calls git_remote.push (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_remote_push(
+        &self,
+        project: alloc::string::String,
+        owner: alloc::string::String,
+        name: alloc::string::String,
+        commit: alloc::string::String,
+        branch: alloc::string::String,
+        token: super::secrets::Secret,
+    ) -> Result<(), Refusal>;
+
+    /// Calls git_remote.keep_cli_token (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_remote_keep_cli_token(&self) -> Result<bool, Refusal>;
 
     /// Calls github.status (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_status(&self) -> Result<github::Status, Refusal>;

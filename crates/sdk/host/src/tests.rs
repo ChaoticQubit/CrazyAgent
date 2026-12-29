@@ -152,6 +152,8 @@ fn a_granted_call_reaches_the_provider_once() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -194,6 +196,8 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -242,6 +246,8 @@ fn an_unknown_plugin_is_refused() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -293,6 +299,8 @@ fn the_provider_rejection_comes_back_unchanged() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -334,6 +342,8 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -375,6 +385,8 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -421,6 +433,8 @@ fn each_secrets_call_needs_its_own_grant() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -467,6 +481,8 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -516,6 +532,8 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -686,6 +704,8 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -740,6 +760,8 @@ fn net_inputs_over_their_bounds_are_refused() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -885,6 +907,66 @@ fn each_none_provider_answers_provider_absent() {
         sdk::generated::agents::Provide::changes(none.agents, "plugin", String::new(), 0).map(drop),
     );
     agents_absent::calls(&none, &seen);
+    seen(
+        sdk::generated::git_publish::Provide::inspect(none.git_publish, "plugin", String::new())
+            .map(drop),
+    );
+    seen(
+        sdk::generated::git_publish::Provide::scan(
+            none.git_publish,
+            "plugin",
+            String::new(),
+            Vec::new(),
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::git_publish::Provide::prepare(
+            none.git_publish,
+            "plugin",
+            String::new(),
+            String::new(),
+            false,
+            false,
+            false,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::git_publish::Provide::commit(
+            none.git_publish,
+            "plugin",
+            String::new(),
+            Vec::new(),
+            String::new(),
+            1,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::git_remote::Provide::clone(
+            none.git_remote,
+            "plugin",
+            String::new(),
+            String::new(),
+            sdk::generated::secrets::Secret::from_kernel(1),
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::git_remote::Provide::push(
+            none.git_remote,
+            "plugin",
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            sdk::generated::secrets::Secret::from_kernel(1),
+        )
+        .map(drop),
+    );
+    seen(sdk::generated::git_remote::Provide::keep_cli_token(none.git_remote, "plugin").map(drop));
     seen(sdk::generated::settings::Provide::notify(none.settings, "plugin").map(drop));
     seen(
         sdk::generated::settings::Provide::save_notify(
@@ -1343,5 +1425,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 118);
+    assert_eq!(kernel, 125);
 }

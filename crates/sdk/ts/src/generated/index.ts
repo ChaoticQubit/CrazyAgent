@@ -9,6 +9,8 @@ import * as editor from "./editor.ts";
 import * as events from "./events.ts";
 import * as exec from "./exec.ts";
 import * as fs from "./fs.ts";
+import * as git_publish from "./git_publish.ts";
+import * as git_remote from "./git_remote.ts";
 import * as github from "./github.ts";
 import * as harness from "./harness.ts";
 import * as installer from "./installer.ts";
@@ -44,6 +46,8 @@ export {
   events,
   exec,
   fs,
+  git_publish,
+  git_remote,
   github,
   harness,
   installer,
@@ -159,6 +163,13 @@ export const CAPABILITIES: readonly Capability[] = [
   fs.MOVE_PROJECT,
   fs.MOVE_HOME,
   fs.END_HOME_MOVE,
+  git_publish.INSPECT,
+  git_publish.SCAN,
+  git_publish.PREPARE,
+  git_publish.COMMIT,
+  git_remote.CLONE,
+  git_remote.PUSH,
+  git_remote.KEEP_CLI_TOKEN,
   github.STATUS,
   github.SIGN_IN,
   github.CANCEL_SIGN_IN,

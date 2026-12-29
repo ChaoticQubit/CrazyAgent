@@ -431,6 +431,8 @@ fn capability_calls() {
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
+        git_publish: &crate::generated::Unprovided,
+        git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &Noop,
         fs: &Noop,
