@@ -215,6 +215,15 @@ export async function close(app) {
   assert.ok(alive(app.host), "the host outlives the window");
 }
 
+/** Asks a process to end; one that is already gone counts as ended. Input: its id. */
+function end(pid) {
+  try {
+    process.kill(pid);
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+  }
+}
+
 /** Ends every process a run left and removes the throwaway home. Input: the app still open,
  * or null. */
 export async function dispose(app) {
@@ -225,9 +234,9 @@ export async function dispose(app) {
   for (const host of hosts) {
     if (!alive(host)) continue;
     const started = tree(host);
-    for (const pid of started) if (alive(pid)) process.kill(pid);
+    started.forEach(end);
     await until("the host and what it started to end", () => !started.some(alive));
   }
-  for (const pid of strays()) process.kill(pid);
+  strays().forEach(end);
   rmSync(home, { recursive: true, force: true });
 }
