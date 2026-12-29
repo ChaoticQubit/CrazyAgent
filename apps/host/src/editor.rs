@@ -6,6 +6,10 @@ pub mod env;
 pub mod hide;
 /// The settings the owner's projects and extensions cannot change.
 pub mod lock;
+/// The loopback proxy that stands in front of the editor server.
+pub mod proxy;
+/// The connection token of one server launch.
+pub mod token;
 /// The workspace file the editor opens.
 pub mod workspace;
 
