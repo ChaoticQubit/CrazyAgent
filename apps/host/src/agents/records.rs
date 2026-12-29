@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -13,6 +13,11 @@ const RECORDS_MAX: usize = 4096;
 
 /// The most bytes of one record file.
 const RECORD_BYTES_MAX: u64 = 256 * 1024;
+
+/// The name of the file that says an agent's session is untouched.
+fn marker(id: &str) -> String {
+    format!("{id}.untouched")
+}
 
 /// Where an agent is in its life.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -84,6 +89,9 @@ pub(crate) struct Record {
 pub(crate) struct Records {
     folder: PathBuf,
     held: BTreeMap<String, Record>,
+    /// The agents with a marker file saying nobody has typed into their session. An agent
+    /// without one counts as typed into.
+    untouched: BTreeSet<String>,
 }
 
 impl Records {
@@ -96,6 +104,7 @@ impl Records {
             .mode(0o700)
             .create(folder)?;
         let mut held = BTreeMap::new();
+        let mut untouched = BTreeSet::new();
         for entry in fs::read_dir(folder)?.take(RECORDS_MAX) {
             let path = entry?.path();
             if path.extension().is_none_or(|extension| extension != "json") {
@@ -115,12 +124,41 @@ impl Records {
                 record.state = State::Stopped;
             }
             record.terminal |= record.task == SESSION_TASK;
+            if folder.join(marker(&record.id)).is_file() {
+                untouched.insert(record.id.clone());
+            }
             held.insert(record.id.clone(), record);
         }
         Ok(Self {
             folder: folder.to_path_buf(),
             held,
+            untouched,
         })
+    }
+
+    /// Whether the host started an agent's session and nobody has typed into it. Input: the
+    /// id. Output: true only when that is known.
+    pub(crate) fn untouched(&self, id: &str) -> bool {
+        self.untouched.contains(id)
+    }
+
+    /// Saves whether a session is untouched, on disk before it answers when it stops being
+    /// so. Inputs: the id of an agent held and the answer. Output: done, or the disk error.
+    pub(crate) fn set_untouched(&mut self, id: &str, untouched: bool) -> io::Result<()> {
+        if untouched && self.held.contains_key(id) {
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(self.folder.join(marker(id)))?;
+            self.untouched.insert(id.to_owned());
+        } else if !untouched && self.untouched.contains(id) {
+            fs::remove_file(self.folder.join(marker(id)))?;
+            fs::File::open(&self.folder)?.sync_all()?;
+            self.untouched.remove(id);
+        }
+        Ok(())
     }
 
     /// One agent's record. Input: the id, used as a key and never as a path. Output: it.
@@ -131,6 +169,7 @@ impl Records {
     /// Forgets a record. Input: the id of one held. Output: nothing, or the disk error.
     pub(crate) fn remove(&mut self, id: &str) -> io::Result<()> {
         if self.held.contains_key(id) {
+            self.set_untouched(id, false)?;
             fs::remove_file(self.folder.join(format!("{id}.json")))?;
             self.held.remove(id);
         }
@@ -142,11 +181,14 @@ impl Records {
         self.held.values()
     }
 
-    /// The running agents of each project. Output: the project ids in order with their
-    /// counts, none with zero.
+    /// The running agents of each project, without untouched sessions. Output: the project
+    /// ids in order with their counts, none with zero.
     pub(crate) fn running(&self) -> BTreeMap<&str, u32> {
         let mut counted = BTreeMap::new();
-        for record in self.all().filter(|record| record.state == State::Running) {
+        let work = self
+            .all()
+            .filter(|record| record.state == State::Running && !self.untouched(&record.id));
+        for record in work {
             *counted.entry(record.project.as_str()).or_insert(0) += 1;
         }
         counted

@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
@@ -54,6 +54,7 @@ mod reach;
 mod records;
 mod relay;
 mod repository;
+mod session;
 mod sign_in;
 pub(crate) mod terminal;
 #[cfg(test)]
@@ -61,7 +62,10 @@ pub(crate) mod tests;
 mod usage;
 pub(crate) mod watch;
 
-use account_home::{Credential, sign_in_home};
+use account_home::Credential;
+pub(crate) use account_home::{
+    STORED_SIGN_IN, SignInRecord, UsageSignIn, sign_in_home, usage_sign_in,
+};
 use briefed::Given;
 use channel::Channel;
 use desk::Desk;
@@ -171,6 +175,8 @@ struct Live {
     _installed: InstalledSandbox,
     /// The access level the run started with.
     began: Began,
+    /// When its terminal was last read, or when it started.
+    read_at: Instant,
     /// Carries the run's traffic and closes with it.
     _proxy: Option<ModelProxy>,
     /// Holds a keyed account's key and closes with the run.
@@ -447,7 +453,9 @@ impl AgentCaps {
     /// When the record of an ended agent cannot be written.
     pub(crate) fn running(&self) -> Result<usize, Refusal> {
         let mut held = self.held();
-        let agents = self.unended(&mut held)?.len();
+        let unended = self.unended(&mut held)?;
+        let work = unended.iter().filter(|id| !held.records.untouched(id));
+        let agents = work.count();
         Ok(agents + self.open_shells(&held) + held.sign_ins.open())
     }
 
@@ -462,7 +470,8 @@ impl AgentCaps {
         let mut held = self.held();
         let running = self.unended(&mut held)?;
         let others = self.open_shells(&held) + held.sign_ins.open();
-        if !stop_running && running.len() + others > 0 {
+        let work = running.iter().filter(|id| !held.records.untouched(id));
+        if !stop_running && work.count() + others > 0 {
             return Err(failed("agents_running"));
         }
         held.closing = true;

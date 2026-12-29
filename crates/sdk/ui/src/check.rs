@@ -143,9 +143,11 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
         | Component::Notice { text, .. }
         | Component::Empty { text }
         | Component::Loading { text }
-        | Component::LoadError { text }
-        | Component::Dialog { title: text }
-        | Component::Drawer { title: text } => check_text(text, at),
+        | Component::LoadError { text } => check_text(text, at),
+        Component::Dialog { title, close } | Component::Drawer { title, close } => {
+            check_text(title, at)?;
+            close.as_ref().map_or(Ok(()), |id| check_id(id, at))
+        }
         Component::DesktopOnly { title, handle, .. } => {
             check_text(title, at)?;
             handle.as_deref().map_or(Ok(()), |run| check_id(run, at))

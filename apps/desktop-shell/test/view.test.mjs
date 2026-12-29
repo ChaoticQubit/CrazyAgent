@@ -87,12 +87,16 @@ test("list wraps each child in a list item and list_row and card draw their clas
   assert.equal(card.on, "act");
 });
 
-test("dialog and drawer draw a titled region with the children in its body", () => {
+test("dialog and drawer draw a modal over the page with the children in its body", () => {
   for (const kind of ["dialog", "drawer"]) {
-    const node = drawn({ kind, title: "Keys" }, [text()]);
+    const over = drawn({ kind, title: "Keys", close: "go" }, [text()]);
+    assert.equal(over.cls, `page-overlay page-${kind}`);
+    assert.equal(over.arg.close, "go");
+    const [node] = over.kids;
     assert.equal(node.tag, "section");
     assert.equal(node.cls, kind);
     assert.equal(node.attrs.role, "dialog");
+    assert.equal(node.attrs["aria-modal"], "true");
     assert.equal(node.attrs["aria-label"], "Keys");
     assert.equal(node.kids[0].cls, "dialog-head");
     assert.equal(node.kids[0].kids[0].tag, "h2");
@@ -267,9 +271,9 @@ test("view keeps the loading, load_error and stopped pages of the runner drawabl
   const runner = await import(new URL("plugin.js", FRONTEND).href);
   const stopped = runner.stoppedPage("", { kind: "time" });
   const node = view(stopped);
-  assert.equal(node.cls, "dialog");
-  assert.equal(node.kids[1].kids[0].attrs.role, "alert");
-  assert.equal(node.kids[1].kids[0].kids[1].text, "This plugin took too long and was stopped.");
+  assert.equal(node.cls, "ui-stack ui-column ui-gap-2");
+  assert.equal(node.kids[1].attrs.role, "alert");
+  assert.equal(node.kids[1].kids[1].text, "This plugin took too long and was stopped.");
 });
 
 test("a menu and a fold are titled lists, a fold open only when it says so", () => {

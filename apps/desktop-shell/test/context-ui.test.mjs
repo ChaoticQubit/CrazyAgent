@@ -42,6 +42,7 @@ test("Delete asks first, then deletes that item", async () => {
   assert.ok(!plugin.calls.some(([name]) => name === "context.delete_item"));
   const asked = (await plugin.render(project)).page;
   assert.equal(nodes(asked, "dialog")[0].title, "Delete a b?");
+  assert.equal(nodes(asked, "dialog")[0].close, "keep");
   await plugin.act("confirm");
   assert.deepEqual(plugin.calls.at(-1), ["context.delete_item", { project: "p1", from: "graph", id: "a b" }]);
 });
@@ -112,6 +113,7 @@ test("Settings > Process reads the app text and seeds the default only after a p
   await plugin.act("default", { "text-0-0": "" });
   const asked = (await plugin.render(input)).page;
   assert.equal(nodes(asked, "dialog")[0].title, "CrazyAgent default process");
+  assert.equal(nodes(asked, "dialog")[0].close, "cancel");
   await plugin.act("use", {});
   assert.deepEqual(values((await plugin.render(input)).page), { "text-1-0": "The process" });
   await plugin.act("save", { "text-1-0": "The process" });
@@ -138,6 +140,7 @@ test("Import previews the project's files and adds them after the typed text", a
   await plugin.act("from-files", { "text-0-0": "typed" });
   const asked = (await plugin.render(process)).page;
   assert.equal(nodes(asked, "dialog")[0].title, "Instructions from your project's files");
+  assert.equal(nodes(asked, "dialog")[0].close, "cancel");
   assert.ok(texts(asked).includes("AGENTS.md: It links to a file outside the project."));
   await plugin.act("use", values(asked));
   assert.deepEqual(Object.values(values((await plugin.render(process)).page)), ["typed\n\n### Imported from CLAUDE.md\n\nuse tabs"]);

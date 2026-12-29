@@ -107,14 +107,13 @@ fn codex_gets_no_api_key_refresh_token_or_exchangeable_id_token() {
     let case = Case::new();
     case.fake(
         "codex",
-        "#!/bin/sh\ncp \"$CODEX_HOME/auth.json\" seen.json\necho ready\nwhile read -r l; do :; done\n",
+        "#!/bin/sh\ncp \"$CODEX_HOME/auth.json\" copied && mv copied seen.json\nwhile read -r l; do :; done\n",
     );
     let agent = case
         .caps
         .start(PLUGIN, "p1".into(), "codex".into(), "t".into())
         .expect("started");
-    case.printed(&agent, "ready");
-    let seen = fs::read_to_string(case.worktree(&agent).join("seen.json")).expect("seen");
+    let seen = case.made(&agent, "seen.json");
     assert!(seen.contains("head.claims.unexchangeable"), "{seen}");
     assert!(!seen.contains("never-copied"), "{seen}");
 }

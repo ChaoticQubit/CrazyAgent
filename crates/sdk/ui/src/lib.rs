@@ -481,9 +481,15 @@ pub enum Component {
     },
     Dialog {
         title: String,
+        /// The action id of the button inside that Esc and a press outside stand for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        close: Option<String>,
     },
     Drawer {
         title: String,
+        /// The action id of the button inside that Esc and a press outside stand for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        close: Option<String>,
     },
     Tabs {
         id: String,

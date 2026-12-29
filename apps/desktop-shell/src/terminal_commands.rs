@@ -85,7 +85,7 @@ pub async fn terminal_open(
     events: Channel<NativeEvent>,
 ) -> Result<Value, String> {
     placed(rect, viewport)?;
-    let replayed = target.action(1, 1)?.is_none();
+    let mut replayed = target.action(1, 1)?.is_none();
     if !replayed && terminals.full() {
         return Err("terminal_limit".to_owned());
     }
@@ -105,7 +105,8 @@ pub async fn terminal_open(
     let app = window.app_handle().clone();
     let terminal = match target.action(opened.rows, opened.cols)? {
         Some(action) => match terminals::open_host(&session, &action).await {
-            Ok(terminal) => {
+            Ok(terminals::Opening { terminal, running }) => {
+                replayed = running;
                 terminals.keep(&terminal, title);
                 terminal
             }

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
@@ -59,6 +60,7 @@ impl AgentCaps {
             return Err(failed("agents_host_stopping"));
         }
         let spec = known_harness(&record.harness).map_err(rejected)?;
+        self.make_room(held)?;
         if held
             .live
             .values()
@@ -131,6 +133,7 @@ impl AgentCaps {
                         leaves,
                         _installed: installed,
                         began,
+                        read_at: Instant::now(),
                         _proxy: proxy,
                         _relay: relay,
                     },

@@ -1,0 +1,650 @@
+//! Asks each signed-in subscription account's provider for its usage limits.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use kernel_sandbox::egress::{BODY_BYTES_MAX, ExchangeError, exchange};
+use kernel_security::secret::Piece::{Escaped, Plain};
+use kernel_security::secret::sized;
+use kernel_storage::StorageError;
+use rusqlite::{Connection, TransactionBehavior, params};
+use sdk::generated::model::{self, ModelChanged};
+use serde_json::Value;
+
+use crate::agents::{STORED_SIGN_IN, SignInRecord, UsageSignIn, sign_in_home, usage_sign_in};
+use crate::model_rows::record::{Reading, Span, observe};
+use crate::serving::Serving;
+use crate::store;
+use crate::switches::HostSwitches;
+use crate::workflow_host;
+
+#[cfg(test)]
+mod tests;
+
+/// How long after one ask of an account the next one is due.
+const EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// The longest wait a provider's rate limits grow an account's interval to.
+const SLOWEST: Duration = Duration::from_secs(60 * 60);
+
+/// How long after the host starts the first account is asked.
+const START: Duration = Duration::from_secs(30);
+
+/// The pause between two looks. One look asks for at most one account.
+const STEP: Duration = Duration::from_secs(5);
+
+/// The most asks unanswered at once.
+const ASKING_MAX: usize = 4;
+
+/// The most body bytes of a usage reply.
+const REPLY_BYTES_MAX: usize = 256 * 1024;
+
+/// The latest reset a reply may name, the end of the year 9999.
+const RESET_MS_MAX: u64 = 253_402_300_799_000;
+
+const FIVE_HOUR_SECONDS: u64 = 5 * 60 * 60;
+const WEEK_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+const LAPSED: &str = "usage_sign_in_lapsed";
+const RATE_LIMITED: &str = "usage_rate_limited";
+const FAILED: &str = "usage_poll_failed";
+const UNREACHABLE: &str = "usage_unreachable";
+const INVALID: &str = "usage_reply_invalid";
+
+/// The provider of a subscription account.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    Claude,
+    Codex,
+}
+
+/// Where each provider's usage call goes.
+struct Endpoints {
+    claude: String,
+    codex: String,
+    loopback: bool,
+}
+
+impl Endpoints {
+    /// The providers' own fixed addresses, which nothing a user or a reply says can change.
+    fn providers() -> Self {
+        Self {
+            claude: "https://api.anthropic.com/api/oauth/usage".to_owned(),
+            codex: "https://chatgpt.com/backend-api/wham/usage".to_owned(),
+            loopback: false,
+        }
+    }
+}
+
+/// One window a reply named.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Window {
+    used_percent: f64,
+    resets_at_ms: Option<u64>,
+}
+
+/// The windows of one reply, at least one of them named.
+#[derive(Debug, PartialEq)]
+struct Usage {
+    five_hour: Option<Window>,
+    weekly: Option<Window>,
+}
+
+impl Usage {
+    fn named(five_hour: Option<Window>, weekly: Option<Window>) -> Option<Self> {
+        (five_hour.is_some() || weekly.is_some()).then_some(Self { five_hour, weekly })
+    }
+}
+
+/// A used share held to 0 through 100. Input: the reply's value. Output: it, none for no number.
+fn share(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .filter(|used| used.is_finite())
+        .map(|used| used.clamp(0.0, 100.0))
+}
+
+/// The milliseconds since the epoch of an RFC 3339 time. Input: the text, such as
+/// `2026-01-02T03:04:05.6+01:00`. Output: the time, none for any other text.
+fn rfc3339_ms(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if !text.is_ascii() || bytes.len() < 20 {
+        return None;
+    }
+    let number = |from: usize, to: usize| -> Option<i64> {
+        let digits = text.get(from..to)?;
+        digits
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| digits.parse().ok())?
+    };
+    let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if marks.iter().any(|(at, mark)| bytes[*at] != *mark) {
+        return None;
+    }
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    let mut rest = &text[19..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        rest = fraction.trim_start_matches(|digit: char| digit.is_ascii_digit());
+    }
+    let offset = match rest {
+        "Z" => 0,
+        _ if rest.len() == 6 && rest.as_bytes()[3] == b':' => {
+            let sign = match rest.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let at = text.len() - 6;
+            sign * (number(at + 1, at + 3)? * 3600 + number(at + 4, at + 6)? * 60)
+        }
+        _ => return None,
+    };
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(400);
+    let of_era = shifted - era * 400;
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
+    u64::try_from(seconds).ok()?.checked_mul(1000)
+}
+
+/// A reset time within range. Input: it. Output: it, or none for one out of range.
+fn in_range(at_ms: u64) -> Option<u64> {
+    (1..=RESET_MS_MAX).contains(&at_ms).then_some(at_ms)
+}
+
+/// One of Claude's windows: null or absent for none. Input: the value. Output: the window,
+/// or an error for any other shape.
+fn claude_window(value: &Value) -> Result<Option<Window>, ()> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let used_percent = share(&value["utilization"]).ok_or(())?;
+    let resets_at_ms = match &value["resets_at"] {
+        Value::Null => None,
+        Value::String(text) => Some(rfc3339_ms(text).and_then(in_range).ok_or(())?),
+        Value::Number(seconds) => Some(
+            seconds
+                .as_u64()
+                .and_then(|seconds| seconds.checked_mul(1000))
+                .and_then(in_range)
+                .ok_or(())?,
+        ),
+        _ => return Err(()),
+    };
+    Ok(Some(Window {
+        used_percent,
+        resets_at_ms,
+    }))
+}
+
+/// Claude's usage reply: `five_hour` and `seven_day`, each with `utilization` and
+/// `resets_at`. Input: the body. Output: the windows, none for any other shape.
+fn parse_claude(body: &[u8]) -> Option<Usage> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    Usage::named(
+        claude_window(&value["five_hour"]).ok()?,
+        claude_window(&value["seven_day"]).ok()?,
+    )
+}
+
+/// Codex's usage reply: `rate_limit` with a primary and a secondary window, each placed by
+/// its `limit_window_seconds`, else by its position. Inputs: the body and the time. Output:
+/// the windows, none for any other shape or a window of any other length.
+fn parse_codex(body: &[u8], now_ms: u64) -> Option<Usage> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let limits = value["rate_limit"].as_object()?;
+    let (mut five_hour, mut weekly) = (None, None);
+    for (key, by_position) in [
+        ("primary_window", FIVE_HOUR_SECONDS),
+        ("secondary_window", WEEK_SECONDS),
+    ] {
+        let Some(window) = limits.get(key).filter(|window| !window.is_null()) else {
+            continue;
+        };
+        let after = |seconds: u64| seconds.checked_mul(1000)?.checked_add(now_ms);
+        let resets_at_ms = match (&window["reset_at"], &window["reset_after_seconds"]) {
+            (Value::Null, Value::Null) => None,
+            (Value::Null, seconds) => Some(seconds.as_u64().and_then(after).and_then(in_range)?),
+            (seconds, _) => Some(
+                seconds
+                    .as_u64()
+                    .and_then(|seconds| seconds.checked_mul(1000))
+                    .and_then(in_range)?,
+            ),
+        };
+        let read = Window {
+            used_percent: share(&window["used_percent"])?,
+            resets_at_ms,
+        };
+        let length = match &window["limit_window_seconds"] {
+            Value::Null => by_position,
+            seconds => seconds.as_u64()?,
+        };
+        match length {
+            FIVE_HOUR_SECONDS => five_hour = Some(read),
+            WEEK_SECONDS => weekly = Some(read),
+            _ => return None,
+        }
+    }
+    Usage::named(five_hour, weekly)
+}
+
+/// The curl command of one ask: no `.curlrc`, no redirect, one scheme, bounded time, an
+/// empty environment and the request only on stdin. Input: whether the address is a test's
+/// loopback one, which alone allows plain http. Output: the command.
+fn command(loopback: bool) -> Command {
+    let mut command = Command::new("/usr/bin/curl");
+    command
+        .arg("-q")
+        .args(["--silent", "--globoff"])
+        .args(["--proto", if loopback { "=http" } else { "=https" }])
+        .args(["--max-redirs", "0"])
+        .args(["--connect-timeout", "10"])
+        .args(["--max-time", "20"])
+        .args(["--max-filesize", &BODY_BYTES_MAX.to_string()])
+        .args(["--write-out", "\n%header{x-oauth-scopes}\n%{http_code}"])
+        .args(["--config", "-"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
+/// Makes one usage call. Inputs: the addresses, the provider, the sign-in and the time.
+/// Output: the windows, or the fixed code of why there are none.
+fn ask(
+    endpoints: &Endpoints,
+    provider: Provider,
+    sign_in: &UsageSignIn,
+    now_ms: u64,
+) -> Result<Usage, &'static str> {
+    let url = match provider {
+        Provider::Claude => &endpoints.claude,
+        Provider::Codex => &endpoints.codex,
+    };
+    let mut pieces = vec![
+        Plain("url = \""),
+        Escaped(url),
+        Plain("\"\nheader = \"Accept: application/json\"\nheader = \"User-Agent: CrazyAgent\"\n"),
+        Plain("header = \"Authorization: Bearer "),
+        Escaped(&sign_in.token),
+        Plain("\"\n"),
+    ];
+    match (provider, &sign_in.account_id) {
+        (Provider::Claude, _) => {
+            pieces.push(Plain("header = \"anthropic-beta: oauth-2025-04-20\"\n"));
+        }
+        (Provider::Codex, Some(id)) => pieces.extend([
+            Plain("header = \"ChatGPT-Account-Id: "),
+            Escaped(id),
+            Plain("\"\n"),
+        ]),
+        (Provider::Codex, None) => {}
+    }
+    let config = sized(&pieces).ok_or(FAILED)?;
+    let reply = exchange(command(endpoints.loopback), config).map_err(|error| match error {
+        ExchangeError::Unreachable => UNREACHABLE,
+        ExchangeError::ReplyInvalid => INVALID,
+    })?;
+    match reply.status {
+        200 => {}
+        401 | 403 => return Err(LAPSED),
+        429 => return Err(RATE_LIMITED),
+        _ => return Err(FAILED),
+    }
+    if reply.body.len() > REPLY_BYTES_MAX {
+        return Err(INVALID);
+    }
+    match provider {
+        Provider::Claude => parse_claude(&reply.body),
+        Provider::Codex => parse_codex(&reply.body, now_ms),
+    }
+    .ok_or(INVALID)
+}
+
+/// The wall clock in milliseconds since the epoch.
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Stores what one ask got, for an account still signed in. A reading fills the polled
+/// windows and the windows the page shows, and takes the place of a manual reset time that
+/// has passed; a failure stores only its code. Inputs: a writing connection, the account,
+/// the outcome and the time.
+///
+/// # Errors
+///
+/// `host_limits_store`.
+fn keep(
+    db: &mut Connection,
+    account: i64,
+    outcome: &Result<Usage, &'static str>,
+    now_ms: u64,
+) -> Result<(), StorageError> {
+    let failed = |_: rusqlite::Error| StorageError("host_limits_store".to_owned());
+    const SIGNED_IN: &str =
+        "FROM model_accounts WHERE seq=?1 AND method='subscription' AND signed_in=1";
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(failed)?;
+    let usage = match outcome {
+        Ok(usage) => usage,
+        Err(code) => {
+            tx.execute(
+                &format!(
+                    "INSERT INTO model_limit_polls(account, code) SELECT seq, ?2 {SIGNED_IN}
+                     ON CONFLICT(account) DO UPDATE SET code=excluded.code"
+                ),
+                params![account, code],
+            )
+            .map_err(failed)?;
+            return tx.commit().map_err(failed);
+        }
+    };
+    let part = |window: Option<Window>| {
+        (
+            window.map(|window| window.used_percent),
+            window.and_then(|window| window.resets_at_ms),
+        )
+    };
+    let (five_used, five_resets) = part(usage.five_hour);
+    let (week_used, week_resets) = part(usage.weekly);
+    let held = tx
+        .execute(
+            &format!(
+                "INSERT INTO model_limit_polls
+             SELECT seq, ?2, ?3, ?4, ?5, NULL {SIGNED_IN}
+             ON CONFLICT(account) DO UPDATE SET five_used=excluded.five_used,
+                five_resets=excluded.five_resets, week_used=excluded.week_used,
+                week_resets=excluded.week_resets, code=NULL"
+            ),
+            params![
+                account,
+                five_used,
+                five_resets.map(|at| at as i64),
+                week_used,
+                week_resets.map(|at| at as i64)
+            ],
+        )
+        .map_err(failed)?;
+    if held == 0 {
+        return Ok(());
+    }
+    let windows = [
+        (Span::FiveHour, usage.five_hour, "five_reset_override"),
+        (Span::Week, usage.weekly, "week_reset_override"),
+    ];
+    for (span, window, column) in windows {
+        let Some(window) = window else { continue };
+        let reading = Reading {
+            span,
+            used_percent: Some(window.used_percent),
+            resets_at_ms: window.resets_at_ms,
+        };
+        observe(&tx, account, &reading)?;
+        tx.execute(
+            &format!("UPDATE model_accounts SET {column}=NULL WHERE seq=?1 AND {column}<=?2"),
+            params![account, now_ms as i64],
+        )
+        .map_err(failed)?;
+    }
+    tx.commit().map_err(failed)
+}
+
+/// What an ask's thread needs.
+struct Source {
+    state_root: PathBuf,
+    endpoints: Endpoints,
+    record: SignInRecord,
+    serving: Arc<Serving>,
+}
+
+impl Source {
+    /// Reads the account's sign-in, asks its provider and stores the outcome, holding no
+    /// store connection until the answer is in. Inputs: the account and its provider.
+    /// Output: the failure's code, none for a reading.
+    fn poll(&self, account: i64, provider: Provider) -> Option<&'static str> {
+        let (harness, codex) = match provider {
+            Provider::Claude => ("claude-code", false),
+            Provider::Codex => ("codex", true),
+        };
+        let number = u64::try_from(account).unwrap_or_default();
+        let home = sign_in_home(&self.state_root, harness, number);
+        let outcome = usage_sign_in(&home, codex, self.record)
+            .and_then(|sign_in| ask(&self.endpoints, provider, &sign_in, now_ms()));
+        if self.serving.is_on() {
+            let kept = store::open(&self.state_root)
+                .map_err(|_| ())
+                .and_then(|mut db| keep(&mut db, account, &outcome, now_ms()).map_err(|_| ()));
+            if kept.is_err() {
+                eprintln!("host_limits_not_kept");
+            }
+        }
+        outcome.err()
+    }
+}
+
+/// When one account is asked next.
+struct Slot {
+    due: Duration,
+    limited: u32,
+    asking: bool,
+}
+
+/// Which account is asked when, on a clock that starts at zero.
+#[derive(Default)]
+struct Schedule {
+    slots: BTreeMap<i64, Slot>,
+}
+
+impl Schedule {
+    /// Takes the account to ask now: of the listed ones that are due and not being asked,
+    /// the one due longest. An account that is no longer listed is forgotten, so it is due
+    /// at once when it comes back. Inputs: the listed accounts and the time. Output: it.
+    fn next(&mut self, listed: &[i64], now: Duration) -> Option<i64> {
+        self.slots
+            .retain(|account, slot| slot.asking || listed.contains(account));
+        for account in listed {
+            self.slots.entry(*account).or_insert(Slot {
+                due: now,
+                limited: 0,
+                asking: false,
+            });
+        }
+        if self.slots.values().filter(|slot| slot.asking).count() >= ASKING_MAX {
+            return None;
+        }
+        let (account, slot) = self
+            .slots
+            .iter_mut()
+            .filter(|(_, slot)| !slot.asking && slot.due <= now)
+            .min_by_key(|(_, slot)| slot.due)?;
+        slot.asking = true;
+        Some(*account)
+    }
+
+    /// Sets an asked account's next turn, twice as far off after each rate limit in a row.
+    /// Inputs: the account, whether its provider limited the rate, and the time.
+    fn done(&mut self, account: i64, limited: bool, now: Duration) {
+        let Some(slot) = self.slots.get_mut(&account) else {
+            return;
+        };
+        slot.limited = if limited { slot.limited.min(8) + 1 } else { 0 };
+        slot.asking = false;
+        slot.due = now + (EVERY * 2_u32.pow(slot.limited)).min(SLOWEST);
+    }
+}
+
+/// Every account's window readings, for telling whether one changed.
+type Seen = Vec<(i64, [Option<f64>; 10])>;
+
+/// Reads every account's window readings. Input: a reading connection. Output: them.
+fn readings(db: &Connection) -> rusqlite::Result<Seen> {
+    let mut statement = db.prepare(
+        "SELECT a.seq, a.five_used, a.five_resets, a.week_used, a.week_resets,
+                p.five_used, p.five_resets, p.week_used, p.week_resets,
+                a.five_reset_override, a.week_reset_override
+         FROM model_accounts a LEFT JOIN model_limit_polls p ON p.account=a.seq
+         WHERE COALESCE(a.five_used, a.week_used, p.five_used, p.week_used) IS NOT NULL
+         ORDER BY a.seq",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let mut values = [None; 10];
+        for (at, value) in values.iter_mut().enumerate() {
+            *value = row.get(at + 1)?;
+        }
+        Ok((row.get(0)?, values))
+    })?;
+    rows.collect()
+}
+
+/// The accounts to ask: the signed-in subscription ones of a provider with a usage call.
+/// Input: a reading connection. Output: each with its provider.
+fn accounts(db: &Connection) -> rusqlite::Result<BTreeMap<i64, Provider>> {
+    let mut statement = db.prepare(
+        "SELECT seq, provider='chatgpt' FROM model_accounts
+         WHERE method='subscription' AND signed_in=1 AND provider IN ('claude','chatgpt')",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let provider = if row.get(1)? {
+            Provider::Codex
+        } else {
+            Provider::Claude
+        };
+        Ok((row.get(0)?, provider))
+    })?;
+    rows.collect()
+}
+
+/// The host's look at its accounts: it asks the ones due and tells open pages of a changed
+/// reading, whether an ask or a running agent stored it.
+struct Poller {
+    source: Arc<Source>,
+    reader: Connection,
+    writer: Connection,
+    switches: HostSwitches,
+    schedule: Schedule,
+    seen: Seen,
+    done: (Sender<Answer>, Receiver<Answer>),
+}
+
+/// An ask that ended: the account and its failure's code.
+type Answer = (i64, Option<&'static str>);
+
+impl Poller {
+    /// A poller over the host's store, which takes the readings it holds now as told.
+    /// Input: what an ask needs. Output: it, or a fixed code.
+    fn open(source: Source) -> Result<Self, &'static str> {
+        const CLOSED: &str = "host_limits_store";
+        let writer = store::open(&source.state_root).map_err(|_| CLOSED)?;
+        let reader = store::reader(&source.state_root).map_err(|_| CLOSED)?;
+        let seen = readings(&reader).map_err(|_| CLOSED)?;
+        Ok(Self {
+            switches: HostSwitches::load(&writer),
+            source: Arc::new(source),
+            reader,
+            writer,
+            schedule: Schedule::default(),
+            seen,
+            done: channel(),
+        })
+    }
+
+    /// Emits `ModelChanged` when a reading differs from the last one told.
+    fn tell(&mut self) {
+        let Ok(now) = readings(&self.reader) else {
+            return;
+        };
+        if now == self.seen {
+            return;
+        }
+        let told = workflow_host::write_as(
+            crate::model_rows::PLUGIN,
+            &mut self.writer,
+            &self.switches,
+            &self.source.serving,
+            &model::RENAME,
+            |host| model::emit_model_changed(host, &ModelChanged { changed: true }),
+        );
+        match told {
+            Ok(()) => self.seen = now,
+            Err(refusal) => eprintln!("host_limits_not_told {refusal:?}"),
+        }
+    }
+
+    /// One look: takes in the asks that ended, tells of a changed reading and starts at most
+    /// one due ask on a thread of its own. Input: the time since the poller started. Output:
+    /// that thread.
+    fn step(&mut self, now: Duration) -> Option<JoinHandle<()>> {
+        while let Ok((account, code)) = self.done.1.try_recv() {
+            self.schedule.done(account, code == Some(RATE_LIMITED), now);
+        }
+        self.tell();
+        let listed = accounts(&self.reader).ok()?;
+        let ids: Vec<i64> = listed.keys().copied().collect();
+        let account = self.schedule.next(&ids, now)?;
+        let provider = *listed.get(&account)?;
+        let source = Arc::clone(&self.source);
+        let done = self.done.0.clone();
+        let asked = std::thread::Builder::new()
+            .name("host-limit-ask".to_owned())
+            .spawn(move || {
+                let _ = done.send((account, source.poll(account, provider)));
+            });
+        if asked.is_err() {
+            self.schedule.done(account, false, now);
+        }
+        asked.ok()
+    }
+}
+
+/// Looks every `every`, the first time after `start`, until the host stops. Inputs: the
+/// poller and both waits.
+fn run(mut poller: Poller, start: Duration, every: Duration) {
+    let serving = Arc::clone(&poller.source.serving);
+    let started = Instant::now();
+    let mut wait = start;
+    while serving.wait(wait) {
+        drop(poller.step(started.elapsed()));
+        wait = every;
+    }
+}
+
+/// Starts the limit polls on a thread of their own, which ends when the host stops. Inputs:
+/// the state folder and the serving flag. Output: the thread, or none when the store cannot
+/// be opened, which is printed.
+pub(crate) fn spawn(state_root: &Path, serving: &Arc<Serving>) -> Option<JoinHandle<()>> {
+    let source = Source {
+        state_root: state_root.to_path_buf(),
+        endpoints: Endpoints::providers(),
+        record: STORED_SIGN_IN,
+        serving: Arc::clone(serving),
+    };
+    Poller::open(source)
+        .and_then(|poller| {
+            std::thread::Builder::new()
+                .name("host-limits".to_owned())
+                .spawn(move || run(poller, START, STEP))
+                .map_err(|_| "host_limits_thread")
+        })
+        .inspect_err(|error| eprintln!("host_limits_unavailable {error}"))
+        .ok()
+}
