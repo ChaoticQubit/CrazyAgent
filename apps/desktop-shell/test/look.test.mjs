@@ -70,7 +70,7 @@ test("a button in a column, a card or a dialog keeps its own width, and forms st
   assert.match(css, /\.ui-row > \.badge \{ align-self: center; \}/u, "a state word in a row of buttons sits on their middle line");
   assert.match(css, /\.ui-card > \.btn,[^{]*\.dialog-body > \.btn \{ justify-self: start; \}/u);
   assert.match(css, /\.ui-form \{[^}]*max-width: 560px;/u);
-  assert.match(css, /\.frame-main :is\(\.ui-card,[^{]*\{ max-width: 760px; \}/u);
+  assert.match(css, /\.frame-main :is\([^{]*\.ui-text,[^{]*\{ max-width: 760px; \}/u);
   assert.doesNotMatch(css, /\.frame-main > \* \{[^}]*max-width/u, "tables, charts and diffs keep the page width");
 });
 
@@ -124,4 +124,19 @@ test("a state is a filled pill in every tone, its dot kept only while it is work
   }
   assert.equal(rule(".badge::before"), "");
   assert.match(rule(".badge[data-working]::before"), /background: currentColor;/u);
+});
+
+test("words and the control beside them share a middle line, and the control ends the row", () => {
+  assert.match(css, /\.frame-main \.ui-row:not\(\.ui-split\) \{ align-items: center; \}/u);
+  assert.match(css, /\.frame-main \.ui-row > :is\(\.ui-heading, \.ui-text, \.badge\) \+ :is\(\.btn, \.ui-menu\) \{ margin-left: auto; \}/u);
+  assert.match(rule(".frame-main .ui-list-row"), /align-items: center;/u);
+});
+
+test("a list and a table are one panel whose rows are parted by lines", () => {
+  for (const name of [".frame-main .ui-list", ".frame-main .ui-table"]) {
+    assert.match(rule(name), /border: 1px solid var\(--border\); border-radius: var\(--radius-panel\);/u, name);
+  }
+  assert.match(css, /\.frame-main \.ui-list > li \+ li \{ border-top: 1px solid var\(--border\); \}/u);
+  assert.match(rule(".frame-main .ui-table td"), /border-top: 1px solid var\(--border\);/u);
+  assert.match(rule(".frame-main .ui-table .num"), /text-align: right;/u);
 });

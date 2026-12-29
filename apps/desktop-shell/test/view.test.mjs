@@ -351,3 +351,13 @@ test("a change action and a focus wish travel with their control, and only when 
   assert.equal(drawn({ ...field, focus: true }).kids[1].arg.focus, true);
   assert.equal("focus" in drawn(field).kids[1].arg, false);
 });
+
+test("a table column that holds only numbers is marked so its digits line up", () => {
+  const cells = [["Main", "12.5M", "$22.62", "3"], ["Night 2", "820K", "None", "$1"], ["3", "0", "$0.35", "Off"]];
+  const drawn = view({ root: 0, nodes: [{ component: {
+    kind: "table", columns: ["Name", "Tokens", "Cost", "Pools"].map((label) => ({ label })), rows: cells.map((row) => ({ cells: row })),
+  } }] });
+  const [head, body] = drawn.kids;
+  assert.deepEqual(head.kids[0].kids.map((cell) => cell.cls), ["", "num", "num", ""]);
+  for (const row of body.kids) assert.deepEqual(row.kids.map((cell) => cell.cls), ["", "num", "num", ""]);
+});

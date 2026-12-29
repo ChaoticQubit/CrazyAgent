@@ -19,6 +19,7 @@ const GAP_CLASS_MAX = 6;
 const DEPTH_GUARD = 64;
 const BUTTON_ICON = 15;
 const NAME_WORDS = 64;
+const NUMBER = /^(?:[$<~]*\d[\d.,]*\s?[KMBT%]?|None)$/u;
 const WORKING = /^(Running|Signing in\.\.\.|Starting|Thinking\.\.\.|Writing|Working|Installing|Reading|Downloading|Adding|Checking|Finishing|Deleting|Agent is updating|Agent is fixing conflicts with main)$/u;
 const NOT_READY_BODY = "This part of CrazyAgent's engine isn't in this build yet. Nothing here is saved or shown until it is.";
 
@@ -113,8 +114,18 @@ function keyList(key, component) {
   });
 }
 
+/** The class of each table column: "num" when it has a number and holds nothing else, so its
+ * digits line up. Input: the component. Output: the classes in column order. */
+function columnClasses({ columns, rows }) {
+  return columns.map((_, at) => {
+    const cells = rows.map((row) => row.cells[at]);
+    return cells.some((cell) => /\d/u.test(cell)) && cells.every((cell) => NUMBER.test(cell)) ? "num" : "";
+  });
+}
+
 function table(key, component) {
-  const head = component.columns.map((column, at) => h("th", `th${at}`, "", { text: column.label }));
+  const classes = columnClasses(component);
+  const head = component.columns.map((column, at) => h("th", `th${at}`, classes[at], { text: column.label }));
   const seen = new Map();
   const rows = component.rows.map((row) => {
     const { cls, parts } = rowParts(row.action);
@@ -122,7 +133,7 @@ function table(key, component) {
     return h("tr", numbered(seen, name), cls, {
       ...parts,
       loose: row.action ? null : "row",
-      kids: row.cells.map((cell, cellAt) => h("td", `c${cellAt}`, "", { text: cell })),
+      kids: row.cells.map((cell, cellAt) => h("td", `c${cellAt}`, classes[cellAt], { text: cell })),
     });
   });
   return h("table", key, "ui-table", {
