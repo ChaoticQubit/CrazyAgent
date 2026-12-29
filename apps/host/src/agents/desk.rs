@@ -28,7 +28,7 @@ type Contribute = fn(&dyn sdk::Host, &Asked<'_>) -> Result<Bundle, Refusal>;
 
 /// The plugins that give a launch something, each with the function that answers, called
 /// with that plugin's own grants and switch.
-const CONTRIBUTORS: [(&str, Contribute); 0] = [];
+const CONTRIBUTORS: [(&str, Contribute); 1] = [("mcp", crazyagent_plugin_mcp::launch)];
 
 /// What the owner wants one project's agent to be told.
 pub(crate) struct Briefing {

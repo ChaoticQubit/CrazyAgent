@@ -1,0 +1,244 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use sdk::Refusal;
+
+/// Names the app and Claude Code keep for their own servers.
+const RESERVED: [&str; 4] = [
+    "crazyagent-team",
+    "workspace",
+    "claude-in-chrome",
+    "computer-use",
+];
+
+const NAME_BYTES_MAX: usize = 64;
+const PROGRAM_BYTES_MAX: usize = 1024;
+const ARGS_MAX: usize = 32;
+const ARG_BYTES_MAX: usize = 1024;
+const LINE_BYTES_MAX: usize = 4096;
+const URL_BYTES_MAX: usize = 2048;
+
+/// Key prefixes of well known services, each with the bytes a whole key has at least.
+const KEYS: [(&str, usize); 15] = [
+    ("sk-", 20),
+    ("sk_live_", 20),
+    ("rk_live_", 20),
+    ("ghp_", 20),
+    ("gho_", 20),
+    ("ghu_", 20),
+    ("ghs_", 20),
+    ("ghr_", 20),
+    ("github_pat_", 30),
+    ("glpat-", 20),
+    ("xoxb-", 20),
+    ("xoxp-", 20),
+    ("xapp-", 20),
+    ("AIza", 30),
+    ("lin_api_", 20),
+];
+
+/// Endings of a setting's name whose value is a key.
+const SECRET_NAMES: [&str; 9] = [
+    "apikey",
+    "api_key",
+    "api-key",
+    "access-key",
+    "access_key",
+    "token",
+    "secret",
+    "password",
+    "authorization",
+];
+
+pub(crate) fn refused(code: &str) -> Refusal {
+    Refusal::Rejected { code: code.into() }
+}
+
+/// Checks a server's name, which is also its key in each agent's settings.
+pub(crate) fn name(name: &str) -> Result<(), Refusal> {
+    let shaped = (1..=NAME_BYTES_MAX).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric());
+    if !shaped || RESERVED.contains(&name) {
+        return Err(refused("mcp_name_invalid"));
+    }
+    Ok(())
+}
+
+/// Checks what a server runs or where it is, as it is saved, approved and launched. Input:
+/// the program and its arguments, or the address. Output: Ok for exactly one of the two in a
+/// shape a harness takes as written and with no key in it, or the refusal, which never holds
+/// any of the input.
+pub(crate) fn form(runs: Option<&[String]>, url: Option<&str>) -> Result<(), Refusal> {
+    let words: Vec<&str> = match (runs, url) {
+        (Some(runs), None) => runs.iter().map(String::as_str).collect(),
+        (None, Some(url)) => [url].into(),
+        _ => return Err(refused("mcp_server_empty")),
+    };
+    if words
+        .iter()
+        .any(|word| word.chars().any(hidden) || word.contains("${"))
+    {
+        return Err(refused("mcp_text_refused"));
+    }
+    if has_key(&words) {
+        return Err(refused("mcp_looks_like_key"));
+    }
+    match url {
+        Some(url) => address(url),
+        None => command(&words),
+    }
+}
+
+fn command(words: &[&str]) -> Result<(), Refusal> {
+    let Some((program, args)) = words.split_first() else {
+        return Err(refused("mcp_server_empty"));
+    };
+    if program.len() > PROGRAM_BYTES_MAX || !full_path(program) {
+        return Err(refused("mcp_command_invalid"));
+    }
+    let bytes: usize = words.iter().map(|word| word.len()).sum();
+    if args.len() > ARGS_MAX
+        || bytes > LINE_BYTES_MAX
+        || args
+            .iter()
+            .any(|arg| arg.trim().is_empty() || arg.len() > ARG_BYTES_MAX)
+    {
+        return Err(refused("mcp_args_invalid"));
+    }
+    Ok(())
+}
+
+fn full_path(program: &str) -> bool {
+    let bytes = program.as_bytes();
+    program.starts_with('/')
+        || (bytes.len() > 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\')
+}
+
+/// An https address, or a plain http one of this computer, with no user or password in it.
+fn address(url: &str) -> Result<(), Refusal> {
+    let invalid = || refused("mcp_url_invalid");
+    if url.len() > URL_BYTES_MAX || url.contains(['\\', ' ']) {
+        return Err(invalid());
+    }
+    let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => return Err(invalid()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(inside) => {
+            let (host, after) = inside.split_once(']').ok_or_else(invalid)?;
+            match after.strip_prefix(':') {
+                Some(port) => (host, Some(port)),
+                None if after.is_empty() => (host, None),
+                None => return Err(invalid()),
+            }
+        }
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let bracketed = authority.starts_with('[');
+    let named = !host.is_empty()
+        && host.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-') || (bracketed && b == b':')
+        });
+    if !named || port.is_some_and(|port| port.parse::<u16>().is_err()) {
+        return Err(invalid());
+    }
+    if !secure && !this_computer(host) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn this_computer(host: &str) -> bool {
+    let parts: Vec<&str> = host.split('.').collect();
+    let loopback = parts.len() == 4
+        && parts[0] == "127"
+        && parts.iter().all(|part| part.parse::<u8>().is_ok());
+    host == "localhost" || host == "::1" || loopback
+}
+
+/// Controls, and the characters a reader cannot see or that reorder what is read.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// Whether any word holds what looks like a key: a known service's key, a signed token, a
+/// private key, or a value given to a setting named for one.
+fn has_key(words: &[&str]) -> bool {
+    let pairs = words
+        .windows(2)
+        .any(|pair| pair[0].starts_with('-') && secret_name(pair[0]) && secret_value(pair[1]));
+    pairs
+        || words.iter().any(|word| {
+            word.contains("PRIVATE KEY")
+                || word
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+                    .any(known_key)
+                || word.split(['?', '&', ';']).any(|part| {
+                    part.split_once(['=', ':'])
+                        .is_some_and(|(name, value)| secret_name(name) && secret_value(value))
+                })
+        })
+}
+
+fn known_key(token: &str) -> bool {
+    let amazon = token.len() == 20
+        && (token.starts_with("AKIA") || token.starts_with("ASIA"))
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    let signed = token.len() >= 30 && token.starts_with("eyJ") && token.matches('.').count() == 2;
+    amazon
+        || signed
+        || KEYS
+            .iter()
+            .any(|(prefix, least)| token.len() >= *least && token.starts_with(prefix))
+}
+
+fn secret_name(name: &str) -> bool {
+    let name = name.trim().trim_start_matches('-').to_ascii_lowercase();
+    SECRET_NAMES.iter().any(|end| name.ends_with(end))
+}
+
+/// Whether a value could be a key itself, not a path, a flag or a short word.
+fn secret_value(value: &str) -> bool {
+    let value = value.trim();
+    let value = value.strip_prefix("Bearer ").unwrap_or(value).trim();
+    value.len() >= 8 && !value.starts_with(['/', '.', '~', '-', '$'])
+}
