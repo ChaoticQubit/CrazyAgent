@@ -24,13 +24,12 @@ export async function draw(host: Host): Promise<Tree> {
   const { installed, running, current } = read.value;
   return stack(
     title,
-    el({ kind: "kv", rows: [
+    el({ kind: "card" }, el({ kind: "kv", rows: [
       { key: "Set up", value: yes(installed), tone: "normal" },
       { key: "Running", value: yes(running), tone: "normal" },
       { key: "Up to date", value: yes(current), tone: "normal" },
-    ] }),
+    ] }), button("Repair service", "service:repair", [], { icon: "wrench" })),
     ...noted(note),
-    button("Repair service", "service:repair"),
   );
 }
 

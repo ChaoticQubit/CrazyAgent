@@ -3,7 +3,7 @@ import { call, decodeU64, encodeU64 } from "../../../../crates/sdk/ts/src/core.t
 import { OUTPUT } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const LOST = "\ufffd";
+const LOST = String.fromCharCode(0xfffd);
 
 /** What a run printed since a place in it: the bytes, the next place, whether the run ended and
  * how many bytes were dropped before them. */

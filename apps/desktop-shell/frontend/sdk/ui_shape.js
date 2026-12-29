@@ -64,6 +64,7 @@ const SPECS                                                                  = {
   grid: { columns: "u8" },
   message: { author: "text", tone: TONES, text: "text", time: "text?" },
   chart: { title: "text", series: "labels", bars: "bars" },
+  meter: { label: "text", percent: "u8", text: "text", tone: TONES },
   menu: { label: "text" },
   fold: { title: "text", open: "bool" },
   owner_confirmation: {},

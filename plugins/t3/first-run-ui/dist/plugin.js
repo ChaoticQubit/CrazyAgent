@@ -777,6 +777,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -804,7 +807,7 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
 const __m5 = (() => {
@@ -1136,10 +1139,10 @@ async function card(host      , one      , waiting                          )   
       kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
     })),
     ...(present
-      ? [
-        text(one.version === null ? "Version unknown." : clean(`Version ${one.version}.`)),
-        text(clean(`Found at ${one.path}`), "muted"),
-      ]
+      ? [el({ kind: "kv", rows: [
+        { key: "Version", value: one.version === null ? "Unknown" : clean(one.version), tone: "normal" },
+        { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
+      ] })]
       : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
     ...(busy ? jobLines(found) : []),
@@ -1160,8 +1163,7 @@ async function toolSection(host      , onward = "")                {
   if (busy.length > 0) keepDrawing();
   const offer = waiting.ok && busy.length === 0 && cards.some((one) => one.missing);
   return stack(
-    heading("Tools"),
-    ...(offer ? [button(cards.some((one) => one.failed) ? "Try again" : "Set up tools", "tool:all")] : []),
+    row(heading("Tools"), ...(offer ? [button(cards.some((one) => one.failed) ? "Try again" : "Set up tools", "tool:all")] : [])),
     ...stallLines(busy, onward),
     ...cards.map((one) => one.tree),
   );
@@ -1207,7 +1209,7 @@ return { codeOf, failed, top, noted, unread };
 
 const __m9 = (() => {
 const { home } = __m2;
-const { button, stack, text } = __m4;
+const { button, list, listRow, row, stack, text } = __m4;
 const { codeOf, failed, noted, top, unread } = __m8;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
@@ -1252,16 +1254,15 @@ async function draw(host      )                {
       head,
       ...noted(note),
       text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
-      button("Finish moving", "home:finish"),
-      button("Undo the move", "home:undo"),
+      row(button("Finish moving", "home:finish", [], { look: "primary" }), button("Undo the move", "home:undo")),
     );
   }
   return stack(
     head,
     ...noted(note),
-    text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
+    list(listRow("folder", row(text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
       : "Your projects folder can't be read. Check its permissions.", set && !readable ? "warning" : "normal"),
-    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set"),
+    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set")))),
   );
 }
 

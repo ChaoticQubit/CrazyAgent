@@ -1,7 +1,7 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { saveSettings, settings as readSandbox } from "../../../../crates/sdk/ts/src/generated/sandbox.ts";
 import type { LinuxSockets, LinuxStrict, LinuxSupervisor, StoredSandboxSettings } from "../../../../crates/sdk/ts/src/generated/sandbox.ts";
-import { button, el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, el, list, listRow, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { failed, noted, top, unread } from "./common.ts";
 import type { Note } from "./common.ts";
@@ -32,13 +32,13 @@ const STRICT: Options<LinuxStrict> = [
 let shown: StoredSandboxSettings | null = null;
 let note: Note = null;
 
-function choice<Value extends string>(id: string, label: string, help: string, options: Options<Value>, now: Value): Tree[] {
-  return [
+function choice<Value extends string>(id: string, label: string, help: string, options: Options<Value>, now: Value): Tree {
+  return listRow(null,
     el({ kind: "segmented", id, label, choices: options.map(([value, title]) => ({ value, label: title })),
       selected: Math.max(0, options.findIndex(([value]) => value === now)) }),
     text(help, "muted"),
-    ...options.map(([, title, detail]) => text(`${title}: ${detail}`, "muted")),
-  ];
+    el({ kind: "kv", rows: options.map(([, key, value]) => ({ key, value, tone: "normal" as const })) }),
+  );
 }
 
 const picked = <Value extends string>(options: Options<Value>, value: string | undefined): Value | undefined =>
@@ -54,14 +54,14 @@ export async function draw(host: Host): Promise<Tree> {
   const now = read.value.settings;
   return stack(
     title,
-    ...choice("linux_sockets", "Linux limited-network sockets",
+    list(choice("linux_sockets", "Linux limited-network sockets",
       "How an agent limited to its model reaches the network when CrazyAgent runs on Linux. Landlock limits TCP by port only.", SOCKETS, now.linux_sockets),
-    ...choice("linux_supervisor", "Linux call supervisor",
+    choice("linux_supervisor", "Linux call supervisor",
       "Whether CrazyAgent checks the calls Landlock can't limit by itself when agents make them, when CrazyAgent runs on Linux.", SUPERVISOR, now.linux_supervisor),
-    ...choice("linux_strict", "Refuse agents without the full Linux sandbox",
-      "Whether CrazyAgent starts an agent on Linux when this computer cannot hold everything its sandbox can, when CrazyAgent runs on Linux.", STRICT, now.linux_strict),
+    choice("linux_strict", "Refuse agents without the full Linux sandbox",
+      "Whether CrazyAgent starts an agent on Linux when this computer cannot hold everything its sandbox can, when CrazyAgent runs on Linux.", STRICT, now.linux_strict)),
     ...noted(note),
-    button("Save changes", "sandbox:save", ["linux_sockets", "linux_supervisor", "linux_strict"]),
+    button("Save changes", "sandbox:save", ["linux_sockets", "linux_supervisor", "linux_strict"], { look: "primary" }),
   );
 }
 

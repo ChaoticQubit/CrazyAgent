@@ -666,6 +666,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -693,7 +696,7 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
 const __m4 = (() => {
@@ -982,7 +985,7 @@ const __m8 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 const { OUTPUT } = __m1;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const LOST = "\ufffd";
+const LOST = String.fromCharCode(0xfffd);
 
 function bytes(value                  )           {
   if (typeof value !== "string" || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(value)) {

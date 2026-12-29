@@ -28,6 +28,32 @@ test("a chart draws stacked bars, a legend and its numbers as the accessible nam
   assert.equal(nodes.filter((node) => node.tag === "i").length, 2);
 });
 
+test("long bar names are drawn as rows, each with its name, a bar of its share and its numbers", () => {
+  const bars = [
+    { label: "Work account, large-model", values: [60, 20], texts: ["6M", "2M"] },
+    { label: "Side", values: [20, 0], texts: ["2M", "0"] },
+  ];
+  const checked = verdict(chart({ bars }));
+  assert.ok(checked.ok, JSON.stringify(checked));
+  const nodes = walk(view(checked.reply.page, "t"));
+  assert.equal(nodes.some((node) => node.tag === "svg"), false);
+  const rows = nodes.filter((node) => node.cls === "chart-row");
+  assert.equal(nodes.find((node) => node.cls === "chart-rows").tag, "ul");
+  assert.deepEqual(rows.map((row) => walk(row).filter((node) => node.text !== null).map((node) => node.text)), [
+    ["Work account, large-model", "input 6M, output 2M"], ["Side", "input 2M, output 0"],
+  ]);
+  const shares = rows.map((row) => row.kids.find((kid) => kid.cls === "chart-track"));
+  assert.deepEqual(shares.map((track) => track.attrs["aria-hidden"]), ["true", "true"]);
+  assert.deepEqual(shares.map((track) => track.kids.map((part) => part.style.width)), [["75%", "25%"], ["25%", "0%"]]);
+});
+
+test("a chart of one series does not repeat the series name in its rows", () => {
+  const bars = [{ label: "Work account, large-model", values: [0], texts: ["$0.00"] }];
+  const nodes = walk(view(verdict(chart({ series: ["Dollars"], bars })).reply.page, "t"));
+  assert.ok(nodes.some((node) => node.text === "$0.00"));
+  assert.equal(nodes.find((node) => node.cls === "chart-track").kids[0].style.width, "0%");
+});
+
 test("a chart is refused without a series, past the bounds or with a bar of another width", () => {
   const bar = { label: "a", values: [1], texts: ["1"] };
   const cases = [

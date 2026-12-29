@@ -45,7 +45,7 @@ test("overview reads the routed project and draws its about and facts, leaving t
 
 test("an unwritten tab says so, and says off when tabs are off", async () => {
   const plugin = await open();
-  await plugin.act("tab:features");
+  await plugin.act("tab", { tab: "features" });
   assert.ok(texts((await plugin.render(AT)).page).includes("Not written yet."));
   const off = await open({ "projects.overview": overviewOf({}, "off") });
   assert.ok(texts((await off.render(AT)).page).includes("Overview tabs are off in Project settings."));

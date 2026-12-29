@@ -1267,6 +1267,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -1294,7 +1297,7 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
 const __m5 = (() => {
@@ -2630,7 +2633,7 @@ return { codeOf, failed, top, noted, unread };
 
 const __m10 = (() => {
 const { home } = __m3;
-const { button, stack, text } = __m4;
+const { button, list, listRow, row, stack, text } = __m4;
 const { codeOf, failed, noted, top, unread } = __m9;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
@@ -2675,16 +2678,15 @@ async function draw(host      )                {
       head,
       ...noted(note),
       text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
-      button("Finish moving", "home:finish"),
-      button("Undo the move", "home:undo"),
+      row(button("Finish moving", "home:finish", [], { look: "primary" }), button("Undo the move", "home:undo")),
     );
   }
   return stack(
     head,
     ...noted(note),
-    text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
+    list(listRow("folder", row(text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
       : "Your projects folder can't be read. Check its permissions.", set && !readable ? "warning" : "normal"),
-    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set"),
+    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set")))),
   );
 }
 
@@ -3910,7 +3912,7 @@ return { NAV_KINDS, CARDS_PER_PAGE, read, opens, agentsRunning, questionsWaiting
 const { recovery } = __m1;
 const { reposLoad } = __m2;
 const { found, home } = __m3;
-const { actionable, button, clean, el, heading, reply, row, stack, text } = __m4;
+const { actionable, button, clean, el, heading, icon, reply, row, stack, text } = __m4;
 const { createAct, createPage, creating } = __m16;
 const { adding, existingAct, existingPage } = __m17;
 const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m19;
@@ -3966,15 +3968,15 @@ function card(project      , agents               , asked        , gone         
   const lost = gone
     ? [el({ kind: "status_chip", tone: "warning", text: "Folder missing" }), text("Its folder can't be found.", "warning")]
     : [];
-  const live = liveParts(working, asked);
+  const live = [liveParts(working, 0), liveParts(0, asked)].filter((parts) => parts.length > 0);
   return el(
     { kind: "card", action },
-    heading(clean(project.name)),
+    row(icon("folder"), heading(clean(project.name))),
     ...lost,
     ...stuck,
     ...(agents !== null && working === 0 ? [text("No agents working", "muted")] : []),
-    ...(live.length > 0 ? [row(...live)] : []),
-    text("Open project", "muted"),
+    ...live.map((parts) => row(...parts)),
+    row(text("Open project", "muted"), icon("chevron-right")),
   );
 }
 
@@ -3985,15 +3987,16 @@ function failed()       {
 async function grid(host      )                {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
-  const create = row(
-    button("New project", "new:open", [], { look: "primary" }), button("Clone from GitHub", "clone:open"),
-    button("Add an existing folder", "existing:open"),
-  );
+  const create = [
+    button("New project", "new:open", [], { look: "primary", icon: "plus" }),
+    button("Clone from GitHub", "clone:open", [], { icon: "git-branch" }),
+    button("Add an existing folder", "existing:open", [], { icon: "folder-input" }),
+  ];
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
       text("Create a project, or add a folder from your projects folder.", "muted"),
-      create,
+      row(...create),
     );
   }
   const last = page.cards.at(-1)?.id;
@@ -4008,7 +4011,7 @@ async function grid(host      )                {
     const stuck = await failures(host, project.id);
     cards.push(card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name), stuck));
   }
-  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
+  return stack(row(heading("Projects"), ...create), el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
 }
 
 async function render(host      , input             )                       {

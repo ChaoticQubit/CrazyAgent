@@ -70,7 +70,7 @@ test("a button in a column, a card or a dialog keeps its own width, and forms st
   assert.match(css, /\.ui-row > \.badge \{ align-self: center; \}/u, "a state word in a row of buttons sits on their middle line");
   assert.match(css, /\.ui-card > \.btn,[^{]*\.dialog-body > \.btn \{ justify-self: start; \}/u);
   assert.match(css, /\.ui-form \{[^}]*max-width: 560px;/u);
-  assert.match(css, /\.frame-main :is\(\.ui-card,[^{]*\{ max-width: 760px; \}/u);
+  assert.match(css, /\.frame-main :is\([^{]*\.ui-text,[^{]*\{ max-width: 760px; \}/u);
   assert.doesNotMatch(css, /\.frame-main > \* \{[^}]*max-width/u, "tables, charts and diffs keep the page width");
 });
 
@@ -124,4 +124,29 @@ test("a state is a filled pill in every tone, its dot kept only while it is work
   }
   assert.equal(rule(".badge::before"), "");
   assert.match(rule(".badge[data-working]::before"), /background: currentColor;/u);
+});
+
+test("words and the control beside them share a middle line, and the control ends the row", () => {
+  assert.match(css, /\.frame-main \.ui-row:not\(\.ui-split\) \{ align-items: center; \}/u);
+  assert.match(css, /\.frame-main \.ui-row > :is\(\.ui-heading, \.ui-text, \.badge\) \+ :is\(\.btn, \.ui-menu\) \{ margin-left: auto; \}/u);
+  assert.match(rule(".frame-main .ui-list-row"), /align-items: center;/u);
+});
+
+test("a list and a table are one panel whose rows are parted by lines", () => {
+  for (const name of [".frame-main .ui-list", ".frame-main .ui-table"]) {
+    assert.match(rule(name), /border: 1px solid var\(--border\); border-radius: var\(--radius-panel\);/u, name);
+  }
+  assert.match(css, /\.frame-main \.ui-list > li \+ li \{ border-top: 1px solid var\(--border\); \}/u);
+  assert.match(rule(".frame-main .ui-table td"), /border-top: 1px solid var\(--border\);/u);
+  assert.match(rule(".frame-main .ui-table .num"), /text-align: right;/u);
+});
+
+test("the words of a list row keep at least two fifths of it beside a wide control", () => {
+  assert.match(rule(".frame-main .ui-list-row"), /grid-template-columns: minmax\(40%, 1fr\) minmax\(0, max-content\);/u);
+  assert.match(rule(".frame-main .ui-list-row.ui-has-icon"), /minmax\(40%, 1fr\)/u);
+});
+
+test("a list row's choices move under its words while the Settings list still takes a column", () => {
+  const under = css.split("\n").findIndex((line) => line.includes(":is(.input, .select, .segmented) { grid-column: 1 / -1;"));
+  assert.match(css.split("\n")[under - 1], /^@media \(max-width: 1000px\) \{$/u);
 });

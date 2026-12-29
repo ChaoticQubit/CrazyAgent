@@ -2,7 +2,7 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { saveQuit } from "../../../../crates/sdk/ts/src/generated/app_settings.ts";
 import { quit } from "../../../../crates/sdk/ts/src/generated/settings.ts";
 import type { LeftRunning, OnQuit } from "../../../../crates/sdk/ts/src/generated/settings.ts";
-import { button, el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, el, list, listRow, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { failed, noted, top, unread } from "./common.ts";
 import type { Note } from "./common.ts";
@@ -36,20 +36,20 @@ export async function draw(host: Host): Promise<Tree> {
   const { on_quit, left_running, hours } = read.value;
   return stack(
     title,
-    el({ kind: "segmented", id: "on_quit", label: "When CrazyAgent quits",
+    list(listRow(null, el({ kind: "segmented", id: "on_quit", label: "When CrazyAgent quits",
       choices: ON_QUIT.map(([value, label]) => ({ value, label })),
       selected: Math.max(0, ON_QUIT.findIndex(([value]) => value === on_quit)) }),
-    ...ON_QUIT.map(([, label, help]) => text(`${label}: ${help}`, "muted")),
-    el({ kind: "segmented", id: "left_running", label: "End agents left running",
+    el({ kind: "kv", rows: ON_QUIT.map(([, key, value]) => ({ key, value, tone: "normal" as const })) })),
+    listRow(null, el({ kind: "segmented", id: "left_running", label: "End agents left running",
       choices: [
         { value: "after_hours", label: after(hours) },
         { value: "never", label: "No limit, until CrazyAgent opens again" },
       ],
       selected: left_running === "never" ? 1 : 0 }),
-    text(LEFT_NOTE, "muted"),
-    el({ kind: "field", id: "hours", label: "Hours after CrazyAgent quits", value: String(hours), multiline: false }),
+    text(LEFT_NOTE, "muted")),
+    listRow(null, el({ kind: "field", id: "hours", label: "Hours after CrazyAgent quits", value: String(hours), multiline: false }))),
     ...noted(note),
-    button("Save changes", "quit:save", ["on_quit", "left_running", "hours"]),
+    button("Save changes", "quit:save", ["on_quit", "left_running", "hours"], { look: "primary" }),
   );
 }
 

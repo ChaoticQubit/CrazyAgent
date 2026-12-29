@@ -31,7 +31,8 @@ export type ChartBar = {
  * holds at most ITEMS_MAX buttons; a fold hides its children under a title until opened. `owner_confirmation`
  * is reserved for the clients and refused in any page. A split holds exactly two children; a
  * grid sets its children in rows of 1 to GRID_COLUMNS_MAX cells; a form submits every input
- * under it, in drawing order. A message is one author, tone, plain text and optional time. */
+ * under it, in drawing order. A message is one author, tone, plain text and optional time. A
+ * meter is one share of a whole: `percent` from 0 to 100 as a bar, and the words that say it. */
 export type Component =
   | { readonly kind: "stack"; readonly direction: "row" | "column"; readonly gap: number }
   | { readonly kind: "heading"; readonly text: string }
@@ -72,6 +73,8 @@ export type Component =
       readonly text: string; readonly time?: string | null }
   | { readonly kind: "chart"; readonly title: string; readonly series: readonly string[];
       readonly bars: readonly ChartBar[] }
+  | { readonly kind: "meter"; readonly label: string; readonly percent: number;
+      readonly text: string; readonly tone: Tone }
   | { readonly kind: "menu"; readonly label: string }
   | { readonly kind: "fold"; readonly title: string; readonly open: boolean }
   | { readonly kind: "owner_confirmation" };

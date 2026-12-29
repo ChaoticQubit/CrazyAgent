@@ -220,7 +220,9 @@ const windows = async (five_hour, weekly) => {
   return plugin.renderBoth({ page: "metrics" });
 };
 const reading = (percent, at) => ({ percent, resets_at_ms: at === null ? null : String(at.getTime()) });
-const lines = (page) => texts(page).filter((words) => /^(5-hour|Weekly):/u.test(words));
+const meters = (page) => page.nodes.map((node) => node.component).filter((part) => part.kind === "meter");
+const lines = (page) => page.nodes.map(({ component }) => (component.kind === "meter" ? `${component.label}: ${component.text}` : component.text ?? ""))
+  .filter((words) => /^(5-hour|Weekly):/u.test(words));
 const chips = (page) => page.nodes.map((node) => node.component).filter((part) => part.kind === "status_chip");
 
 test("each window says how much is used and when it resets", async () => {
@@ -234,7 +236,14 @@ test("each window says how much is used and when it resets", async () => {
       `Weekly: 88% used, resets ${day} ${clock(later)}`,
     ]);
     assert.equal(chips(drawn.page).filter((chip) => chip.text === "Near limit" && chip.tone === "warning").length, 1);
+    assert.deepEqual(meters(drawn.page).map((meter) => [meter.percent, meter.tone]), [[62, "accent"], [88, "warning"]]);
   }
+});
+
+test("a window past its limit fills its bar and keeps the share it read", async () => {
+  const { desktop } = await windows(reading(130, daysAway(0)), reading(100, daysAway(0)));
+  assert.deepEqual(meters(desktop.page).map((meter) => [meter.percent, meter.tone]), [[100, "danger"], [100, "danger"]]);
+  assert.ok(lines(desktop.page)[0].startsWith("5-hour: 130% used, resets "));
 });
 
 test("a window the provider did not report says so and shows no share", async () => {
@@ -242,6 +251,7 @@ test("a window the provider did not report says so and shows no share", async ()
   for (const drawn of [desktop, tui]) {
     assert.deepEqual(lines(drawn.page), ["5-hour: not reported", "Weekly: not reported"]);
     assert.ok(!texts(drawn.page).some((words) => words.includes("%")));
+    assert.deepEqual(meters(drawn.page), []);
     assert.ok(actions(drawn.page).includes("edit:1:five_hour"));
   }
 });
@@ -262,10 +272,10 @@ test("a share with no reset time is shown as the last read one, and the editor k
     "model.accounts": ok({ items: [account(1, "Work", { five_hour: reading(40, null) })], more: false }),
   }));
   const line = "5-hour: 40% used when last read, reset time not reported";
-  assert.ok(texts((await plugin.render({ page: "metrics" })).page).includes(line));
+  assert.ok(lines((await plugin.render({ page: "metrics" })).page).includes(line));
   await plugin.act("edit:1:five_hour");
   const open = (await plugin.render({ page: "metrics" })).page;
-  assert.ok(texts(open).includes(line) && actions(open).includes("save:1:five_hour"));
+  assert.ok(lines(open).includes(line) && actions(open).includes("save:1:five_hour"));
 });
 
 const tables = (page) => page.nodes.map((node) => node.component).filter((part) => part.kind === "table");
@@ -354,7 +364,7 @@ test("the range, the prices and the main number sit in one row and apply when pi
   const plugin = await loadPlugin("usage-ui", fixtures());
   const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
   for (const { page } of [desktop, tui]) {
-    assert.deepEqual(rowOf(page, "range"), ["range", "prices", "main_number"]);
+    assert.deepEqual(rowOf(page, "range"), ["range", "prices", "main_number", "project"]);
     assert.deepEqual(segment(page, "range").change, { id: "range:pick", inputs: ["range"] });
     assert.deepEqual(segment(page, "range").choices.map((choice) => choice.label), ["Today", "7 days", "30 days", "All"]);
     assert.equal(pickedIn(page, "range"), "7d");
@@ -392,7 +402,7 @@ test("drawing again keeps the picked range, the project and an open reset editor
 test("a refused read still offers the range", async () => {
   const plugin = await loadPlugin("usage-ui", fixtures({ "model.money": refused() }));
   const { page } = await plugin.render({ page: "metrics" });
-  assert.deepEqual(rowOf(page, "range"), ["range"]);
+  assert.deepEqual(rowOf(page, "range"), ["range", "project"]);
 });
 
 const limitRead = (id, changed = {}) => ({

@@ -9,6 +9,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -36,7 +39,7 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
 const __m1 = (() => {
@@ -611,8 +614,8 @@ return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, e
 })();
 
 const __m3 = (() => {
-const { adopt, found, home, list } = __m2;
-const { button, clean, heading, row, stack, text } = __m0;
+const { adopt, found, home, list: projects } = __m2;
+const { button, clean, heading, list, listRow, row, stack, text } = __m0;
 const NAMES_PAGE = 32;
 const NAME_PAGES_MAX = 8;
 const FOUND_PAGE = 32;
@@ -623,7 +626,7 @@ async function readNames(host      )                                            
   const names = new Map                ();
   let after                = null;
   for (let page = 0; page < NAME_PAGES_MAX; page += 1) {
-    const read = await list(host, after, NAMES_PAGE);
+    const read = await projects(host, after, NAMES_PAGE);
     if (!read.ok) return null;
     for (const item of read.value.items) names.set(item.id, item.name);
     after = read.value.items.at(-1)?.id ?? null;
@@ -652,7 +655,8 @@ async function foundSection(host      , names                                   
   return [stack(
     heading("In your projects folder"),
     ...note,
-    ...folders.shown.map((folder, at) => row(text(clean(folder)), button("Add project", `adopt:${at}`))),
+    ...(folders.shown.length === 0 ? [] : [list(...folders.shown.map((folder, at) =>
+      listRow("folder", row(text(clean(folder)), button("Add project", `adopt:${at}`)))))]),
     ...(pager.length > 0 ? [row(...pager)] : []),
   )];
 }
@@ -980,7 +984,7 @@ return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, e
 
 const __m5 = (() => {
 const { counts } = __m4;
-const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const { actionable, button, clean, heading, list, listRow, row, stack, text } = __m0;
 const NEEDS_SHOWN = 3;
 const NEEDS_MAX = 60;
 const COUNT_PAGES_MAX = 4;
@@ -1003,7 +1007,7 @@ function needs(waiting                         , names                          
   for (const { project, pending } of waiting) {
     if (!actionable(project)) continue;
     const words = pending === 1 ? "1 question waits for you." : `${pending} questions wait for you.`;
-    all.push({ text: clean(`${names.get(project) ?? project}: ${words}`), action: "Answer", id: `go:project:questions:${project}` });
+    all.push({ icon: "inbox", text: clean(`${names.get(project) ?? project}: ${words}`), action: "Answer", id: `go:project:questions:${project}` });
   }
   const unsigned = new Map                   ();
   for (const account of owned.filter((each) => !each.signed_in)) {
@@ -1014,7 +1018,7 @@ function needs(waiting                         , names                          
     const words = rest.length === 0
       ? `${first .label} isn't signed in.`
       : `${rest.length + 1} ${first .provider} accounts named ${first .label} aren't signed in.`;
-    all.push({ text: clean(words), action: "Open accounts", id: "go:settings:accounts" });
+    all.push({ icon: "user-round", text: clean(words), action: "Open accounts", id: "go:settings:accounts" });
   }
   return all.slice(0, NEEDS_MAX);
 }
@@ -1027,17 +1031,17 @@ function needsList(waiting                                , names               
   const rows = (expanded ? all : all.slice(0, NEEDS_SHOWN)).map((need) => {
     const first = !used.has(need.id);
     used.add(need.id);
-    return first ? row(text(need.text), button(need.action, need.id)) : text(need.text);
+    return listRow(need.icon, first ? row(text(need.text), button(need.action, need.id)) : text(need.text));
   });
   const more = all.length > NEEDS_SHOWN ? [button(expanded ? "Show fewer" : `Show all (${all.length})`, "needs:toggle")] : [];
-  return [stack(heading("Needs you"), ...failed, ...rows, ...more)];
+  return [stack(heading("Needs you"), ...failed, list(...rows), ...more)];
 }
 return { readCounts, needsList };
 })();
 
 const __m6 = (() => {
-const { list, overview, roadmap } = __m2;
-const { actionable, button, clean, heading, row, stack, text } = __m0;
+const { list: projects, overview, roadmap } = __m2;
+const { actionable, button, clean, heading, list, listRow, row, stack, text } = __m0;
 const PAGE = 32;
 const PAGES = 2;
 
@@ -1053,20 +1057,21 @@ async function waiting(host      , project        )                           {
 
 async function proposalsSection(host      )                  {
   const lines         = [];
+  const notes         = [];
   let after                = null;
   let unread = false;
   let more = false;
   for (let page = 0; page < PAGES; page += 1) {
-    const listed = await list(host, after, PAGE);
+    const listed = await projects(host, after, PAGE);
     if (!listed.ok) return [text("Couldn't check for waiting proposals.", "muted")];
     for (const project of listed.value.items) {
       const found = await waiting(host, project.id);
       if (found === null) unread = true;
       else if (found.length > 0 && actionable(project.id)) {
-        lines.push(row(
+        lines.push(listRow("file-text", row(
           text(clean(`${project.name}: a proposed ${found.join(" and ")} ${found.length > 1 ? "wait" : "waits"} for you.`)),
           button("Review", `go:project:overview:${project.id}`),
-        ));
+        )));
       }
     }
     const last = listed.value.items.at(-1);
@@ -1074,10 +1079,10 @@ async function proposalsSection(host      )                  {
     if (!more) break;
     after = last .id;
   }
-  if (unread) lines.push(text("Couldn't check some projects for waiting proposals.", "muted"));
-  if (lines.length === 0) return [];
-  if (more) lines.push(text("Only the first 64 projects are checked here.", "muted"));
-  return [stack(heading("Proposals"), ...lines)];
+  if (unread) notes.push(text("Couldn't check some projects for waiting proposals.", "muted"));
+  if (lines.length + notes.length === 0) return [];
+  if (more) notes.push(text("Only the first 64 projects are checked here.", "muted"));
+  return [stack(heading("Proposals"), ...(lines.length === 0 ? [] : [list(...lines)]), ...notes)];
 }
 return { proposalsSection };
 })();
@@ -2023,16 +2028,16 @@ return { firstAccounts, firstRun };
 })();
 
 const __m11 = (() => {
-const { list } = __m7;
+const { list: harnesses } = __m7;
 const { accounts, pools } = __m8;
 const { home } = __m2;
 const { skipped, status } = __m9;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { button, clean, el, heading, list, listRow, row, stack, text } = __m0;
 const { firstAccounts, firstRun } = __m10;
 async function readSetup(host      )                 {
   const owned = await firstAccounts(host);
   const grouped = await pools(host);
-  const listed = await list(host);
+  const listed = await harnesses(host);
   const tools = await status(host);
   const left = await skipped(host);
   const folder = await home(host);
@@ -2055,8 +2060,8 @@ function accountBody(owned                    )         {
 }
 
 function step(title        , done         , body        , action        , id               )       {
-  return el(
-    { kind: "card", action: null },
+  return listRow(
+    done ? "circle-check" : "circle-dashed",
     row(heading(title), el({ kind: "status_chip", text: done ? "Done" : "To do", tone: done ? "success" : "muted" })),
     text(body, "muted"),
     ...(id === null ? [] : [button(action, id)]),
@@ -2082,15 +2087,15 @@ function setupPanel(setup       , linked         )         {
   const harnessesDone = setup.harnesses !== null && setup.harnesses.length > 0 && setup.harnesses.every((one) => one.path !== null);
   if (accountsDone && poolsDone && toolsDone !== false) return [];
   const steps                                  = [
-    { done: accountsDone, card: step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts") },
-    { done: poolsDone, card: step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools") },
-    ...(setup.harnesses === null ? [] : [{ done: harnessesDone, card: step("Check your harnesses", harnessesDone, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
-    ...(setup.tools === null ? [] : [{ done: toolsDone === true, card: step("Install tools", toolsDone === true, toolBody(setup.tools), "Set up tools", toolsDone === false ? "go:settings:harnesses" : null) }]),
+    { done: accountsDone, line: step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts") },
+    { done: poolsDone, line: step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools") },
+    ...(setup.harnesses === null ? [] : [{ done: harnessesDone, line: step("Check your harnesses", harnessesDone, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
+    ...(setup.tools === null ? [] : [{ done: toolsDone === true, line: step("Install tools", toolsDone === true, toolBody(setup.tools), "Set up tools", toolsDone === false ? "go:settings:harnesses" : null) }]),
   ];
   return [stack(
     heading("Get set up"),
     text(`${steps.filter((one) => one.done).length} of ${steps.length} done`, "muted"),
-    ...steps.map((one) => one.card),
+    list(...steps.map((one) => one.line)),
   )];
 }
 return { readSetup, setupPanel };

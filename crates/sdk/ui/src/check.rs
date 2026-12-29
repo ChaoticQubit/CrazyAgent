@@ -127,7 +127,7 @@ fn check_page(page: &Page) -> Result<(), UiRefusal> {
 
 /// Checks the fields of one component. Inputs: the component and its node index. Output:
 /// nothing, or `ui_reserved_component`, a text, id or item refusal, `ui_no_choices`,
-/// `ui_selected_out_of_range`, `ui_bad_ratio`, a table refusal, or for a grid of no columns
+/// `ui_selected_out_of_range`, `ui_bad_ratio` for a split or a meter, a table refusal, or for a grid of no columns
 /// or more than [`GRID_COLUMNS_MAX`] `ui_no_columns` or `ui_too_many_items`.
 fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
@@ -235,6 +235,11 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
             series,
             bars,
         } => check_chart(title, series, bars, at),
+        Component::Meter { percent: 101.., .. } => Err(refuse("ui_bad_ratio", Some(at))),
+        Component::Meter { label, text, .. } => {
+            check_text(label, at)?;
+            check_text(text, at)
+        }
         Component::Form { id, label, submit } => {
             check_id(id, at)?;
             check_text(label, at)?;

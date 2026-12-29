@@ -9,6 +9,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -36,7 +39,7 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
 const __m1 = (() => {
@@ -2574,7 +2577,7 @@ return { HEAD_KINDS, headPage, headAct };
 const __m10 = (() => {
 const { shell } = __m4;
 const { commands } = __m5;
-const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m0;
 const { codeOf } = __m8;
 const REASONS                                                   = {
   part_of_longer_command: "it may be part of a longer command above it.",
@@ -2628,17 +2631,17 @@ async function commandsSection(host      , project        , selected        , de
     : mode === "off" ? { run: false, why: [text(OFF, "muted")] }
     : await offer(host, project, desktop);
   const rows = items.map((item, at) =>
-    row(
+    listRow("terminal", row(
       text(item.text),
       ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
         : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
-    ),
+    )),
   );
   return [
     stack(
       heading("Commands"),
       ...why,
-      ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : rows),
+      ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : [list(...rows)]),
     ),
   ];
 }
@@ -2682,7 +2685,15 @@ let shown                                                                 = null
 let reviewing = false;
 let note = "";
 
+const OWN_TITLE = /^\s*#[ \t]+(?:project[ \t]+)?roadmap[ \t]*(?:\r?\n|$)/iu;
+
 const body = (bytes            )       => el({ kind: "markdown", text: prose(fromUtf8(bytes)) });
+
+const saved = (bytes            )       => {
+  const whole = prose(fromUtf8(bytes));
+  const rest = whole.replace(OWN_TITLE, "");
+  return el({ kind: "markdown", text: rest.trim() === "" ? whole : rest });
+};
 
 function proposed(read         , proposal            )       {
   if (!reviewing) return row(text("A refresh proposes a new roadmap."), button("Review roadmap", "roadmap:review"));
@@ -2708,14 +2719,14 @@ async function roadmapSection(host      , project        )                      
   if (!read.ok) {
     shown = null;
     const failed = el({ kind: "load_error", text: `Couldn't load the roadmap. (${clean(codeOf(read.refusal))})` });
-    return { tree: stack(heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
+    return { tree: el({ kind: "card" }, heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
   }
   shown = { project, roadmap: read.value };
   const { proposal } = read.value;
   if (proposal === null) reviewing = false;
-  const written = read.value.text.length > 0 ? body(read.value.text) : text("Not written yet.", "muted");
+  const written = read.value.text.length > 0 ? saved(read.value.text) : text("Not written yet.", "muted");
   return {
-    tree: stack(
+    tree: el({ kind: "card" },
       heading("Roadmap"),
       ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
       ...(proposal === null ? [written] : reviewing ? [proposed(read.value, proposal)] : [proposed(read.value, proposal), written]),
@@ -2838,7 +2849,7 @@ return { usageCard };
 
 const __m14 = (() => {
 const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m5;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { button, clean, el, heading, list, listRow, row, stack, text } = __m0;
 const { commandsSection } = __m10;
 const { PLATFORMS, codeOf, fromUtf8, prose, utf8 } = __m8;
 const { readmePanel } = __m11;
@@ -2872,15 +2883,21 @@ function body(value        )       {
   return el({ kind: "markdown", text: prose(value) });
 }
 
+function tabs()       {
+  const choices = [...TABS.map(({ id, label }) => ({ value: id          , label })), { value: "readme", label: "README" }];
+  const at = Math.max(0, choices.findIndex((each) => each.value === selected));
+  return el({ kind: "segmented", id: "tab", label: "Overview", choices, selected: at, change: { id: "tab", inputs: ["tab"] } });
+}
+
 function facts(fields             )       {
   const platforms = PLATFORMS.filter((each) => fields.platforms.includes(each.value)).map((each) => each.label);
-  return el({
+  return el({ kind: "card" }, heading("Details"), el({
     kind: "kv",
     rows: [
       { key: "Tech stack", value: clean(fields.tech_stack.join(", ")) || "None", tone: "normal" },
       { key: "Platforms", value: platforms.join(", ") || "None", tone: "normal" },
     ],
-  });
+  }));
 }
 
 function editor(tab             , draft               )       {
@@ -2925,17 +2942,15 @@ function panel(read          , about        )       {
     ...own,
     ...(tab.proposal === null ? [] : [proposed(tab, tab.proposal)]),
     ...(tab.proposal !== null && reviewing ? [] : written),
-    row(button("Edit", "edit")),
   );
 }
 
 function queue(read          , roadmapWaits         )         {
   const tabs = TABS.filter((each) => read.tabs.some((tab) => tab.tab === each.id && tab.proposal !== null));
-  const buttons = [
-    ...tabs.map((each) => button(`Review ${each.label}`, `waiting:${each.id}`)),
-    ...(roadmapWaits ? [button("Review Roadmap", "waiting:roadmap")] : []),
-  ];
-  return buttons.length === 0 ? [] : [stack(heading("Proposals waiting for you"), row(...buttons))];
+  const line = (label        , id        ) =>
+    listRow("file-text", row(text(`${label} has a proposed change.`), button(`Review ${label}`, `waiting:${id}`)));
+  const lines = [...tabs.map((each) => line(each.label, each.id)), ...(roadmapWaits ? [line("Roadmap", "roadmap")] : [])];
+  return lines.length === 0 ? [] : [stack(heading("Proposals waiting for you"), list(...lines))];
 }
 
 function refused(what        , result                 )       {
@@ -2954,20 +2969,20 @@ async function overviewPage(host      , id        , desktop         )           
   const read = await overview(host, id);
   const fields = await setup(host, id);
   const plan = await roadmapSection(host, id);
-  const tabs = [...TABS, { id: "readme", label: "README" }].map((each) => button(each.label, `tab:${each.id}`));
   const current = TABS.find((each) => each.id === selected)?.label ?? "README";
   const file = selected === "readme" ? await readmePanel(host, id) : null;
-  if (file !== null) shown = null;
+  if (file !== null || !read.ok) shown = null;
+  const main = file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read));
   return stack(
+    heading("Overview"),
+    tabs(),
     ...(read.ok ? queue(read.value, plan.waiting) : []),
-    row(...tabs),
-    heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
+    el({ kind: "card" }, row(heading(current), ...(shown === null || editing !== null ? [] : [button("Edit", "edit")])), main),
     ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
+    fields.ok ? facts(fields.value) : refused("project details", fields),
     plan.tree,
     await usageCard(host, id),
-    fields.ok ? facts(fields.value) : refused("project details", fields),
     ...(read.ok && fields.ok && file?.ok !== false ? [] : [button("Try again", "retry")]),
   );
 }
@@ -2990,8 +3005,8 @@ async function overviewAct(host      , id        , inputs                       
     reviewing = true;
     return;
   }
-  if (id.startsWith("tab:")) {
-    const wanted = id.slice("tab:".length);
+  if (id === "tab") {
+    const wanted = inputs.tab;
     selected = wanted === "readme" ? wanted : (TABS.find((each) => each.id === wanted)?.id ?? selected);
     editing = null;
     reviewing = false;

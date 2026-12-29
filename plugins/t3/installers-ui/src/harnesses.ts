@@ -39,19 +39,16 @@ async function card(host: Host, one: HarnessRow, waiting: readonly string[], rul
   }
   return el(
     { kind: "card", action: null },
-    row(heading(clean(one.name)), present ? chip("Installed", "success") : chip("Not installed", "muted")),
+    row(heading(clean(one.name)), present ? chip("Installed", "success") : chip("Not installed", "muted"), ...buttons),
     ...(present
-      ? [
-        text(installed === null ? "Version unknown." : clean(`Version ${installed}.`)),
-        text(clean(`Found at ${one.path}`), "muted"),
-        ...(version.ok && version.value.latest !== null
-          ? [text(clean(`Latest version ${version.value.latest}.`))]
-          : [text("Latest version: not checked.", "muted")]),
-      ]
+      ? [el({ kind: "kv", rows: [
+        { key: "Version", value: installed === null ? "Unknown" : clean(installed), tone: "normal" },
+        { key: "Latest", value: version.ok && version.value.latest !== null ? clean(version.value.latest) : "Not checked", tone: "normal" },
+        { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
+      ] })]
       : []),
     ...(one.chosen ? [text(present ? "You chose this file." : "The file you chose is gone.", "muted")] : []),
     ...jobLines(found),
-    ...(buttons.length === 0 ? [] : [row(...buttons)]),
     ...await pathLines(host, one),
   );
 }

@@ -3,7 +3,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { recovery } from "../../../../crates/sdk/ts/src/generated/workflow.ts";
 import { reposLoad } from "../../../../crates/sdk/ts/src/generated/github.ts";
 import { found, home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, button, clean, el, heading, icon, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { createAct, createPage, creating } from "./create.ts";
 import { adding, existingAct, existingPage } from "./existing.ts";
@@ -66,15 +66,15 @@ function card(project: Card, agents: Counts | null, asked: number, gone: boolean
   const lost = gone
     ? [el({ kind: "status_chip", tone: "warning", text: "Folder missing" }), text("Its folder can't be found.", "warning")]
     : [];
-  const live = liveParts(working, asked);
+  const live = [liveParts(working, 0), liveParts(0, asked)].filter((parts) => parts.length > 0);
   return el(
     { kind: "card", action },
-    heading(clean(project.name)),
+    row(icon("folder"), heading(clean(project.name))),
     ...lost,
     ...stuck,
     ...(agents !== null && working === 0 ? [text("No agents working", "muted")] : []),
-    ...(live.length > 0 ? [row(...live)] : []),
-    text("Open project", "muted"),
+    ...live.map((parts) => row(...parts)),
+    row(text("Open project", "muted"), icon("chevron-right")),
   );
 }
 
@@ -85,15 +85,16 @@ function failed(): Tree {
 async function grid(host: Host): Promise<Tree> {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
-  const create = row(
-    button("New project", "new:open", [], { look: "primary" }), button("Clone from GitHub", "clone:open"),
-    button("Add an existing folder", "existing:open"),
-  );
+  const create = [
+    button("New project", "new:open", [], { look: "primary", icon: "plus" }),
+    button("Clone from GitHub", "clone:open", [], { icon: "git-branch" }),
+    button("Add an existing folder", "existing:open", [], { icon: "folder-input" }),
+  ];
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
       text("Create a project, or add a folder from your projects folder.", "muted"),
-      create,
+      row(...create),
     );
   }
   const last = page.cards.at(-1)?.id;
@@ -108,7 +109,7 @@ async function grid(host: Host): Promise<Tree> {
     const stuck = await failures(host, project.id);
     cards.push(card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name), stuck));
   }
-  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
+  return stack(row(heading("Projects"), ...create), el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
 }
 
 /** Draws the sidebar's project list for the page "nav", a project's open runs for "runs",

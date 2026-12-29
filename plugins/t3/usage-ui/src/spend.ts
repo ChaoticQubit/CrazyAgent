@@ -1,7 +1,8 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { button, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, el, heading, list, listRow, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { choice, saveNotice, stored } from "./money.ts";
+import type { Field } from "./money.ts";
 
 const CONFIRM_HELP: Readonly<Record<string, string>> = {
   confirm_each: "Each free reset asks you before CrazyAgent uses it.",
@@ -20,6 +21,9 @@ const SOURCE_HELP: Readonly<Record<string, string>> = {
   as_claude_code: `CrazyAgent asks Anthropic for free resets as Claude Code, the way Claude Code itself asks. ${TERMS}`,
 };
 
+const line = (field: Field, label: string, value: string, help = ""): Tree =>
+  listRow(null, choice(field, label, value), ...(help === "" ? [] : [text(help, "muted")]));
+
 /** The three free resets settings. Input: the host. Output: the tree. */
 export async function spendPage(host: Host): Promise<Tree> {
   const settings = await stored(host);
@@ -33,9 +37,11 @@ export async function spendPage(host: Host): Promise<Tree> {
   return stack(
     heading("Free resets"),
     text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
-    choice("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
-    choice("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),
-    choice("resets_source", "Claude free resets", settings.resets_source, SOURCE_HELP[settings.resets_source]),
+    list(
+      line("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
+      line("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),
+      line("resets_source", "Claude free resets", settings.resets_source, SOURCE_HELP[settings.resets_source]),
+    ),
     ...saveNotice(),
   );
 }

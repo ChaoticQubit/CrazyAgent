@@ -1,6 +1,6 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
-import { adopt, found, home, list } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, clean, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { adopt, found, home, list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import { button, clean, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
 const NAMES_PAGE = 32;
@@ -15,7 +15,7 @@ export async function readNames(host: Host): Promise<ReadonlyMap<string, string>
   const names = new Map<string, string>();
   let after: string | null = null;
   for (let page = 0; page < NAME_PAGES_MAX; page += 1) {
-    const read = await list(host, after, NAMES_PAGE);
+    const read = await projects(host, after, NAMES_PAGE);
     if (!read.ok) return null;
     for (const item of read.value.items) names.set(item.id, item.name);
     after = read.value.items.at(-1)?.id ?? null;
@@ -47,7 +47,8 @@ export async function foundSection(host: Host, names: ReadonlyMap<string, string
   return [stack(
     heading("In your projects folder"),
     ...note,
-    ...folders.shown.map((folder, at) => row(text(clean(folder)), button("Add project", `adopt:${at}`))),
+    ...(folders.shown.length === 0 ? [] : [list(...folders.shown.map((folder, at) =>
+      listRow("folder", row(text(clean(folder)), button("Add project", `adopt:${at}`)))))]),
     ...(pager.length > 0 ? [row(...pager)] : []),
   )];
 }

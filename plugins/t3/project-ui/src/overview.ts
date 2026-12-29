@@ -1,7 +1,7 @@
 import type { Host, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import { overview, overviewAccept, overviewReject, overviewSave, setup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Overview, OverviewTab, OverviewTabId, SetupFields } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { commandsSection } from "./commands.ts";
 import { PLATFORMS, codeOf, fromUtf8, prose, utf8 } from "./common.ts";
@@ -39,15 +39,22 @@ function body(value: string): Tree {
   return el({ kind: "markdown", text: prose(value) });
 }
 
+/** The control that picks what the first card shows, the open one marked. Output: the control. */
+function tabs(): Tree {
+  const choices = [...TABS.map(({ id, label }) => ({ value: id as string, label })), { value: "readme", label: "README" }];
+  const at = Math.max(0, choices.findIndex((each) => each.value === selected));
+  return el({ kind: "segmented", id: "tab", label: "Overview", choices, selected: at, change: { id: "tab", inputs: ["tab"] } });
+}
+
 function facts(fields: SetupFields): Tree {
   const platforms = PLATFORMS.filter((each) => fields.platforms.includes(each.value)).map((each) => each.label);
-  return el({
+  return el({ kind: "card" }, heading("Details"), el({
     kind: "kv",
     rows: [
       { key: "Tech stack", value: clean(fields.tech_stack.join(", ")) || "None", tone: "normal" },
       { key: "Platforms", value: platforms.join(", ") || "None", tone: "normal" },
     ],
-  });
+  }));
 }
 
 function editor(tab: OverviewTab, draft: string | null): Tree {
@@ -92,18 +99,16 @@ function panel(read: Overview, about: string): Tree {
     ...own,
     ...(tab.proposal === null ? [] : [proposed(tab, tab.proposal)]),
     ...(tab.proposal !== null && reviewing ? [] : written),
-    row(button("Edit", "edit")),
   );
 }
 
-/** The proposals waiting on this project, each with the button that opens its review. */
+/** The proposals waiting on this project, each a row with the button that opens its review. */
 function queue(read: Overview, roadmapWaits: boolean): Tree[] {
   const tabs = TABS.filter((each) => read.tabs.some((tab) => tab.tab === each.id && tab.proposal !== null));
-  const buttons = [
-    ...tabs.map((each) => button(`Review ${each.label}`, `waiting:${each.id}`)),
-    ...(roadmapWaits ? [button("Review Roadmap", "waiting:roadmap")] : []),
-  ];
-  return buttons.length === 0 ? [] : [stack(heading("Proposals waiting for you"), row(...buttons))];
+  const line = (label: string, id: string) =>
+    listRow("file-text", row(text(`${label} has a proposed change.`), button(`Review ${label}`, `waiting:${id}`)));
+  const lines = [...tabs.map((each) => line(each.label, each.id)), ...(roadmapWaits ? [line("Roadmap", "roadmap")] : [])];
+  return lines.length === 0 ? [] : [stack(heading("Proposals waiting for you"), list(...lines))];
 }
 
 function refused(what: string, result: Result<unknown>): Tree {
@@ -125,20 +130,20 @@ export async function overviewPage(host: Host, id: string, desktop: boolean): Pr
   const read = await overview(host, id);
   const fields = await setup(host, id);
   const plan = await roadmapSection(host, id);
-  const tabs = [...TABS, { id: "readme", label: "README" }].map((each) => button(each.label, `tab:${each.id}`));
   const current = TABS.find((each) => each.id === selected)?.label ?? "README";
   const file = selected === "readme" ? await readmePanel(host, id) : null;
-  if (file !== null) shown = null;
+  if (file !== null || !read.ok) shown = null;
+  const main = file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read));
   return stack(
+    heading("Overview"),
+    tabs(),
     ...(read.ok ? queue(read.value, plan.waiting) : []),
-    row(...tabs),
-    heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
+    el({ kind: "card" }, row(heading(current), ...(shown === null || editing !== null ? [] : [button("Edit", "edit")])), main),
     ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
+    fields.ok ? facts(fields.value) : refused("project details", fields),
     plan.tree,
     await usageCard(host, id),
-    fields.ok ? facts(fields.value) : refused("project details", fields),
     ...(read.ok && fields.ok && file?.ok !== false ? [] : [button("Try again", "retry")]),
   );
 }
@@ -164,8 +169,8 @@ export async function overviewAct(host: Host, id: string, inputs: { readonly [ke
     reviewing = true;
     return;
   }
-  if (id.startsWith("tab:")) {
-    const wanted = id.slice("tab:".length);
+  if (id === "tab") {
+    const wanted = inputs.tab;
     selected = wanted === "readme" ? wanted : (TABS.find((each) => each.id === wanted)?.id ?? selected);
     editing = null;
     reviewing = false;
