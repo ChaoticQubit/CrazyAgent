@@ -395,3 +395,137 @@ fn no_agent_and_no_drawing_page_sets_it_off() {
     }
     assert_eq!(rig.pools(), [first(account, &[])]);
 }
+
+impl Rig {
+    fn drop_account(&self, account: u64) {
+        self.act(
+            MODELS,
+            "model.remove",
+            &json!({"account": account.to_string()}),
+        );
+    }
+
+    /// Adds an address that needs no key, which can take work at once.
+    fn address(&self) -> u64 {
+        let draft = json!({"draft": {"provider": "openai_compatible", "method": "url",
+            "name": "Here", "url": "http://127.0.0.1:9/v1", "model": "m", "with_key": false}});
+        let added = self.act(MODELS, "model.add", &draft);
+        added.as_str().unwrap().parse().unwrap()
+    }
+}
+
+/// The pool the host made under a name of the owner's. Inputs: its members and projects.
+fn renamed(members: &[u64], projects: &[&str]) -> Value {
+    let mut pool = own_pool("first-pool", members, projects);
+    pool["name"] = json!("Work");
+    pool
+}
+
+#[test]
+fn a_new_only_account_fills_the_emptied_pool_the_app_made() {
+    let rig = Rig::new();
+    let (alpha, _beta) = (rig.project("alpha"), rig.project("beta"));
+    let old = rig.account("Claude 1");
+    rig.signed(old, true);
+    rig.save(&renamed(&[old], &[&alpha]));
+    rig.drop_account(old);
+    assert_eq!(rig.pools(), [renamed(&[], &[&alpha])]);
+    let new = rig.account("Claude 2");
+    rig.start();
+    assert_eq!(
+        rig.pools(),
+        [renamed(&[], &[&alpha])],
+        "a sign-in not finished counts for nothing"
+    );
+    rig.signed(new, true);
+    assert_eq!(rig.pools(), [renamed(&[new], &[&alpha])]);
+    rig.drop_account(new);
+    let address = rig.address();
+    assert_eq!(rig.pools(), [renamed(&[address], &[&alpha])]);
+}
+
+#[test]
+fn an_account_taken_out_by_hand_does_not_come_back() {
+    let rig = Rig::new();
+    let account = rig.account("Claude 1");
+    rig.signed(account, true);
+    let emptied = renamed(&[], &[]);
+    rig.save(&emptied);
+    rig.signed(account, true);
+    rig.signed(account, false);
+    rig.signed(account, true);
+    rig.start();
+    rig.project("alpha");
+    assert_eq!(rig.pools(), std::slice::from_ref(&emptied));
+    let second = rig.address();
+    assert_eq!(rig.pools(), std::slice::from_ref(&emptied), "one of two");
+    rig.drop_account(second);
+    assert_eq!(rig.pools(), [emptied]);
+}
+
+#[test]
+fn an_account_that_came_as_the_second_does_not_fill_the_pool_later() {
+    let rig = Rig::new();
+    let (one, two) = (rig.account("Claude 1"), rig.account("Claude 2"));
+    rig.signed(one, true);
+    rig.signed(two, true);
+    rig.drop_account(one);
+    rig.signed(two, false);
+    rig.signed(two, true);
+    rig.start();
+    assert_eq!(rig.pools()[0]["members"], json!([]));
+}
+
+#[test]
+fn a_new_only_account_goes_in_no_pool_of_the_owners_and_brings_none_back() {
+    for deleted in [false, true] {
+        let rig = Rig::new();
+        let project = rig.project("alpha");
+        let old = rig.account("Claude 1");
+        rig.signed(old, true);
+        rig.act(MODELS, "model.remove_pool", &json!({"id": "first-pool"}));
+        let mut left = Vec::new();
+        if !deleted {
+            rig.save(&own_pool("pool-1", &[old], &[&project]));
+            left.push(own_pool("pool-1", &[], &[&project]));
+        }
+        rig.drop_account(old);
+        rig.signed(rig.account("Claude 2"), true);
+        rig.start();
+        assert_eq!(rig.pools(), left, "{deleted}");
+    }
+}
+
+#[test]
+fn filling_the_pool_happens_whole_and_once() {
+    let rig = Rig::new();
+    let old = rig.account("Claude 1");
+    rig.signed(old, true);
+    rig.drop_account(old);
+    let new = rig.account("Claude 2");
+    let db = rig.db();
+    db.execute_batch(
+        "CREATE TEMP TRIGGER broken BEFORE INSERT ON main.model_pool_members
+         BEGIN SELECT RAISE(ABORT, 'broken'); END;",
+    )
+    .unwrap();
+    assert!(record_sign_in(&db, new, true).is_err());
+    db.execute_batch("DROP TRIGGER broken;").unwrap();
+    let signed_in: bool = db
+        .query_row("SELECT signed_in FROM model_accounts", [], |row| row.get(0))
+        .unwrap();
+    assert!(!signed_in, "the next try arrives again");
+    let gate = Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let db = rig.db();
+            db.busy_timeout(std::time::Duration::from_secs(20)).unwrap();
+            let gate = &gate;
+            scope.spawn(move || {
+                gate.wait();
+                record_sign_in(&db, new, true).unwrap();
+            });
+        }
+    });
+    assert_eq!(rig.pools(), [first(new, &[])]);
+}
