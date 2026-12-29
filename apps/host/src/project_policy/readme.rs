@@ -105,6 +105,22 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_or_a_pipe_named_as_a_readme_is_passed_over() {
+        let (_temp, project) = project();
+        fs::create_dir(project.join("README.md")).unwrap();
+        let pipe = std::process::Command::new("/usr/bin/mkfifo")
+            .arg(project.join("README.markdown"))
+            .status()
+            .unwrap();
+        assert!(pipe.success());
+        fs::write(project.join("README.txt"), "third").unwrap();
+        assert_eq!(
+            shown(&project).map(|read| read.0),
+            Some("README.txt".to_owned())
+        );
+    }
+
+    #[test]
     fn a_readme_that_is_a_link_to_a_file_outside_the_project_reads_as_none() {
         let (temp, project) = project();
         let outside = temp.path().join("secret.md");

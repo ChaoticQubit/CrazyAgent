@@ -94,3 +94,6 @@ fn open_owned(target: &Path) -> Result<fs::File, &'static str> {
 fn open_owned(_: &Path) -> Result<fs::File, &'static str> {
     Err("process_import_unsafe")
 }
+
+#[cfg(all(test, unix))]
+mod tests;

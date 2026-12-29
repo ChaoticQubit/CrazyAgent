@@ -518,3 +518,18 @@ fn a_started_programs_folder_is_read_only_when_it_is_named_plainly_and_apart_fro
     );
     assert_eq!(paths.reads, [base.join("tools").display().to_string()]);
 }
+
+#[test]
+fn a_new_project_starts_on_its_own_branch_or_sandboxed_with_the_open_network() {
+    let made = super::new_project_policy();
+    let access = match AgentAccess::NEW_PROJECT.unavailable() {
+        None => AgentAccess::NEW_PROJECT,
+        Some(_) => AgentAccess::Sandboxed,
+    };
+    let expected = kernel_sandbox::policy::AgentPolicy {
+        access,
+        network: AgentNetwork::Open,
+        ..kernel_sandbox::policy::AgentPolicy::default()
+    };
+    assert_eq!(made, expected);
+}

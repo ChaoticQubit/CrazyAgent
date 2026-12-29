@@ -347,3 +347,6 @@ impl LaunchPaths {
         Ok(sandbox)
     }
 }
+
+#[cfg(test)]
+mod listing_tests;
