@@ -41,10 +41,10 @@ struct Named {
 }
 
 /// Every path the linked parts and hooks paths of the repositories in `root` pass through:
-/// the project's own, submodules and every other checkout or bare repository below it. A
-/// search past its bounds passes every entry of `root`, so no folder is cleared. Input: the
-/// project folder, canonical. Output: the paths, or `None` when a folder, link, repository
-/// file or config cannot be read.
+/// the project's own, submodules and every other checkout or bare repository below it. Input:
+/// the project folder, canonical. Output: the paths, or `None` when the search cannot finish:
+/// a folder, link, repository file or config cannot be read, or the search passes its
+/// bounds.
 pub(crate) fn led_to(root: &Path) -> Option<Vec<PathBuf>> {
     let mut search = Search {
         root,
@@ -59,10 +59,7 @@ pub(crate) fn led_to(root: &Path) -> Option<Vec<PathBuf>> {
     while let Some(folder) = search.folders.pop() {
         search.folder(&folder)?;
         if search.over {
-            for entry in fs::read_dir(root).ok()? {
-                search.passed.insert(entry.ok()?.path());
-            }
-            break;
+            return None;
         }
     }
     Some(search.passed.into_iter().collect())

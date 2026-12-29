@@ -17,8 +17,14 @@ const CLAUDE_FILE: &str = "crazyagent-instructions.md";
 /// The Claude Code flag that adds a file's text to the system prompt.
 const CLAUDE_APPEND: &str = "--append-system-prompt-file";
 
+/// What the owner reads first when Read-write opened no folder because the search for the
+/// files git runs could not finish.
+pub(super) const HELD_READ_ONLY_LINE: &str = "Shared folders are read-only for this agent, not \
+    Read-write: CrazyAgent could not check every file Git runs in this project.\n\n";
+
 /// What one launch gives an agent, and what its follow-ups are compared with.
 pub(super) struct Given {
+    note: &'static str,
     set: String,
     pub(super) owner: String,
 }
@@ -34,9 +40,22 @@ impl Given {
         ask_rule: &str,
     ) -> Result<Self, Refusal> {
         Ok(Self {
+            note: "",
             set: brief::instruction_set(root, policy.access, &policy.shared_folders, ask_rule),
             owner: desk.briefing(project)?.owner,
         })
+    }
+
+    /// Adds a line for the owner to what is kept, which the agent is not given. Input: the
+    /// line. Output: the same with it.
+    pub(super) fn saying(self, note: &'static str) -> Self {
+        Self { note, ..self }
+    }
+
+    /// What is kept for the owner: the line for them, then the text given. Input: the
+    /// owner's instructions. Output: the text.
+    fn kept(&self, owner: &str) -> String {
+        format!("{}{}", self.note, brief::whole(&self.set, owner))
     }
 
     /// Puts the text where the harness reads it, by its own mechanism: Claude Code gets one
@@ -71,7 +90,7 @@ impl Given {
     pub(super) fn keep(&self, state_root: &Path, agent: &str) -> std::io::Result<()> {
         let file = kept_file(state_root, agent);
         std::fs::create_dir_all(state_root.join(GIVEN_FOLDER))?;
-        std::fs::write(file, brief::whole(&self.set, &self.owner))
+        std::fs::write(file, self.kept(&self.owner))
     }
 
     /// The message a follow-up is sent as: the changed parts of the owner's instructions
@@ -100,7 +119,7 @@ impl Given {
         kept.push('\n');
         kept.push_str(&block);
         if kept.len() > KEPT_BYTES_MAX {
-            kept = brief::whole(&self.set, &now.owner);
+            kept = self.kept(&now.owner);
         }
         std::fs::write(kept_file(state_root, agent), kept).map_err(failed)?;
         self.owner = now.owner;

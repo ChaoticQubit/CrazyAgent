@@ -13,10 +13,12 @@ use kernel_processes::exec::{Owner, RunId, Size};
 use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::shared_folders::SharedAccess;
 use sdk::Refusal;
 
 use super::account_home::{self, Credential, Handoff, sign_in_home};
 use super::began::Began;
+use super::briefed;
 use super::briefed::Given;
 use super::channel::{self, Channel};
 use super::kept::{self, Restored};
@@ -254,11 +256,6 @@ impl AgentCaps {
             .transpose()
             .map_err(|_| failed("agents_channel_unavailable"))?;
         let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
-        let given = self
-            .desk
-            .as_deref()
-            .map(|desk| Given::read(desk, &record.project, &record.root, paths.policy(), asking))
-            .transpose()?;
         let mut argv = built.argv;
         if let Some(channel) = &channel {
             channel
@@ -269,13 +266,7 @@ impl AgentCaps {
             Some(channel) => paths.reaching(channel.socket()),
             None => paths,
         };
-        if let Some(given) = &given {
-            given
-                .hand_over(codex, &leaves.home, &mut argv)
-                .and_then(|()| given.keep(self.layout.state_root(), &record.id))
-                .map_err(|_| failed("agents_given_unwritten"))?;
-        }
-        let (program, words) = argv.split_first().expect("a launch has a program");
+        let program = argv.first().expect("a launch has a program").clone();
         let installed = agent_sandbox_running(
             &self.layout,
             &record.root,
@@ -284,7 +275,7 @@ impl AgentCaps {
             &leaves.folder.join("tmp"),
             reach.network,
             &leaves.profile,
-            Some(Path::new(program)),
+            Some(Path::new(&program)),
             &paths,
             match record.own_branch {
                 true => Checkout::Own,
@@ -295,6 +286,29 @@ impl AgentCaps {
             eprintln!("agents_sandbox_refused {error}");
             failed(crate::project_policy::refusal(&error).unwrap_or("agents_sandbox_refused"))
         })?;
+        let held_read_only = installed.sandbox().shared_held_read_only();
+        let given = self
+            .desk
+            .as_deref()
+            .map(|desk| {
+                let mut policy = paths.policy().clone();
+                if held_read_only {
+                    policy.shared_folders.access = SharedAccess::ReadOnly;
+                }
+                let given = Given::read(desk, &record.project, &record.root, &policy, asking)?;
+                Ok::<_, Refusal>(match held_read_only {
+                    true => given.saying(briefed::HELD_READ_ONLY_LINE),
+                    false => given,
+                })
+            })
+            .transpose()?;
+        if let Some(given) = &given {
+            given
+                .hand_over(codex, &leaves.home, &mut argv)
+                .and_then(|()| given.keep(self.layout.state_root(), &record.id))
+                .map_err(|_| failed("agents_given_unwritten"))?;
+        }
+        let words = &argv[1..];
         let credential = self.signed_in(record, picked, codex, &leaves.home, leaves.owner)?;
         let memory = screen.map(|_| {
             let kind = kept::Kind::of(codex, &account);
@@ -308,12 +322,12 @@ impl AgentCaps {
         });
         let mut command = match screen {
             Some(_) => {
-                let mut command = terminal::shimmed(program);
+                let mut command = terminal::shimmed(&program);
                 command.args(terminal::interactive(codex, words, resume));
                 command
             }
             None => {
-                let mut command = Command::new(program);
+                let mut command = Command::new(&program);
                 command.args(words);
                 command
             }

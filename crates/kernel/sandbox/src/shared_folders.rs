@@ -313,6 +313,7 @@ pub struct Plan {
     pub writes: Vec<PathBuf>,
     pub revealed: Vec<PathBuf>,
     pub open_tops: Option<Vec<String>>,
+    pub held_read_only: bool,
 }
 
 /// Works out what a launch's sandbox gets from `shared` in the project folder `root`, for
@@ -323,9 +324,9 @@ pub struct Plan {
 /// write, but one [`holds_checkout`] cannot clear. Chosen folders and None also keep open only [`open_tops`], so a top-level entry made after
 /// launch stays closed, and keep out by path only what lies below an open one; an empty folder needs no git. Takes the hooks, the project folder, canonical,
 /// and the choice. Under Read-write a folder a repository's linked parts or hooks path lead
-/// into is not written either. Returns the plan, or [`UNLISTED`] when git cannot list the
-/// paths or what it tracks, or a repository cannot be read, and
-/// [`TOO_MANY`] past the bounds.
+/// into is not written either, and when that search cannot finish nothing is written and the
+/// plan says it held the folders read-only. Returns the plan, or [`UNLISTED`] when git cannot
+/// list the paths or what it tracks, and [`TOO_MANY`] past the bounds.
 pub fn plan(
     hooks: &AccessHooks,
     root: &Path,
@@ -413,9 +414,15 @@ pub fn plan(
             writes.push(folder);
         }
     }
+    let mut held_read_only = false;
     if !writes.is_empty() {
-        let led = (hooks.led_to)(root).ok_or(UNLISTED)?;
-        clear_of(&mut writes, &led);
+        match (hooks.led_to)(root) {
+            Some(led) => clear_of(&mut writes, &led),
+            None => {
+                writes.clear();
+                held_read_only = true;
+            }
+        }
     }
     if kept_out.len() > LOCAL_PATHS_MAX {
         return Err(TOO_MANY);
@@ -426,6 +433,7 @@ pub fn plan(
         writes,
         revealed,
         open_tops,
+        held_read_only,
     })
 }
 
