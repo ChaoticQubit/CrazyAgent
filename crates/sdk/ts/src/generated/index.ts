@@ -408,6 +408,7 @@ export const CAPABILITIES: readonly Capability[] = [
   settings.UNLOCK_ESSENTIAL,
   setup.STATUS,
   setup.RUN,
+  setup.REMOVE,
   setup.SKIPPED,
   setup.SKIP,
   storage.GET,

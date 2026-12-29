@@ -1826,6 +1826,9 @@ pub trait Host {
     /// nothing, or the refusal.
     fn setup_emit_setup_queued(&self, body: &setup::SetupQueued) -> Result<(), Refusal>;
 
+    /// Calls setup.remove (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
     /// Calls setup.skipped (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn setup_skipped(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
 

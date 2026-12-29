@@ -1504,6 +1504,7 @@ interface installer-types {
   enum queue-verb {
     install,
     update,
+    remove,
   }
 
   record pending {
@@ -3250,6 +3251,8 @@ interface setup {
   status: func() -> result<list<tool>, refusal>;
 
   run: func(id: string) -> result<_, refusal>;
+
+  remove: func(id: string) -> result<_, refusal>;
 
   skipped: func() -> result<list<string>, refusal>;
 

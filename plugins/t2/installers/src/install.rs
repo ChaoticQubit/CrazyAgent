@@ -42,6 +42,9 @@ pub const INSTALL_OFF: &str = "installer_install_off";
 /// A tool with no pinned release for this computer.
 pub const UNAVAILABLE: &str = "installer_unavailable";
 
+/// A removal of anything but a tool the app keeps in a folder of its own.
+pub const NOT_REMOVABLE: &str = "installer_not_removable";
+
 /// A `run` or `finish` with no matching started install.
 pub const NOT_RUNNING: &str = "installer_not_running";
 
@@ -72,6 +75,16 @@ fn index_of(id: &str) -> Option<usize> {
     (0..PLACES).find(|target| name_of(*target) == id)
 }
 
+/// The package of a tool the app keeps in a folder of its own and can remove, by its place in
+/// the queue's numbering. Output: it, or none for a harness, uv or Node.
+fn tool_package(target: usize) -> Option<&'static str> {
+    let id = TOOLS.get(target.checked_sub(TARGETS.len())?)?;
+    let with_uv = UV_TOOLS.iter().find(|(uv, _)| uv == id);
+    with_uv
+        .map(|(_, package)| *package)
+        .or((*id == NPM_TOOL).then_some(NPM_TOOL))
+}
+
 /// What the queue needs from the host besides storage: its events, the programs found, the
 /// pinned tool versions and the install itself.
 pub(crate) trait Runs: Keep {
@@ -99,6 +112,7 @@ impl Entry {
         let verb = match self.verb {
             QueueVerb::Install => 0,
             QueueVerb::Update => 1,
+            QueueVerb::Remove => 2,
         };
         [target, verb]
     }
@@ -108,6 +122,7 @@ impl Entry {
         let verb = match bytes[1] {
             0 => QueueVerb::Install,
             1 => QueueVerb::Update,
+            2 if tool_package(target).is_some() => QueueVerb::Remove,
             _ => return Err(failed(QUEUE_INVALID)),
         };
         if target >= PLACES {
@@ -164,8 +179,8 @@ pub(crate) enum Kind {
 
 /// Appends installs or updates to the queue, all or none. Inputs: the host, the ids in run
 /// order and the verb. Output: nothing, after one `HarnessQueued` per id, or the refusal:
-/// the settings', `installer_unknown`, or `installer_queued` for an id that waits, runs or
-/// is named twice.
+/// the settings', `installer_unknown`, `installer_not_removable`, or `installer_queued` for
+/// an id that waits, runs or is named twice.
 pub(crate) fn enqueue(
     keep: &mut dyn Runs,
     ids: &[String],
@@ -181,6 +196,7 @@ pub(crate) fn enqueue(
             QueueVerb::Update if settings.mode != UpdateMode::CheckAndUpdate => {
                 return Err(failed(UPDATE_OFF));
             }
+            QueueVerb::Remove => return Err(failed(NOT_REMOVABLE)),
             QueueVerb::Install | QueueVerb::Update => {}
         }
     }
@@ -189,6 +205,9 @@ pub(crate) fn enqueue(
     let mut added = Vec::new();
     for id in ids {
         let next = entry(id, verb, kind)?;
+        if verb == QueueVerb::Remove && tool_package(next.target).is_none() {
+            return Err(failed(NOT_REMOVABLE));
+        }
         if started
             .iter()
             .chain(&held)
@@ -260,7 +279,17 @@ fn recipe_of(keep: &mut dyn Runs, started: Entry) -> Result<Option<InstallRecipe
         recipe.verb = Some(match started.verb {
             QueueVerb::Install => InstallVerb::Install,
             QueueVerb::Update => InstallVerb::Update,
+            QueueVerb::Remove => return Err(failed(NOT_REMOVABLE)),
         });
+        return Ok(Some(recipe));
+    }
+    if started.verb == QueueVerb::Remove {
+        let package = tool_package(started.target).ok_or_else(|| failed(NOT_REMOVABLE))?;
+        if package != NPM_TOOL {
+            recipe.installer = Installer::UvTool;
+        }
+        recipe.name = String::from(package);
+        recipe.verb = Some(InstallVerb::Remove);
         return Ok(Some(recipe));
     }
     let Some(pin) = keep.pin(started.id())? else {

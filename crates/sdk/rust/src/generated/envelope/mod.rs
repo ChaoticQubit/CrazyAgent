@@ -2109,6 +2109,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<setup::RunInput>(input)?.into_parts();
             crate::wire::call_output(host.setup_run(p0).map(setup::RunOutput::from))
         }
+        "setup.remove" => {
+            let (p0,) = crate::wire::call_input::<setup::RemoveInput>(input)?.into_parts();
+            crate::wire::call_output(host.setup_remove(p0).map(setup::RemoveOutput::from))
+        }
         "setup.skipped" => {
             crate::wire::call_input::<setup::SkippedInput>(input)?.into_parts();
             crate::wire::call_output(host.setup_skipped().map(setup::SkippedOutput::from))
@@ -2560,6 +2564,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "settings.unlock_essential" => Some(&super::settings::UNLOCK_ESSENTIAL),
         "setup.status" => Some(&super::setup::STATUS),
         "setup.run" => Some(&super::setup::RUN),
+        "setup.remove" => Some(&super::setup::REMOVE),
         "setup.skipped" => Some(&super::setup::SKIPPED),
         "setup.skip" => Some(&super::setup::SKIP),
         "storage.get" => Some(&super::storage::GET),

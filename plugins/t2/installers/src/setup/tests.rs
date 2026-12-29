@@ -122,6 +122,35 @@ fn a_tool_with_no_pin_ends_unavailable_and_git_is_never_queued() {
 }
 
 #[test]
+fn only_a_tool_the_app_keeps_for_itself_is_removed_by_its_package() {
+    let mut memory = pinned();
+    for id in ["uv", "node", "git", "codex", "nothing"] {
+        assert!(remove(&mut memory, id).is_err(), "{id}");
+    }
+    let wanted = [
+        ("graphify", Installer::UvTool, "graphifyy"),
+        ("headroom", Installer::UvTool, "headroom-ai"),
+        ("context-mode", Installer::NpmGlobal, "context-mode"),
+    ];
+    for (id, installer, package) in wanted {
+        remove(&mut memory, id).expect(id);
+        assert_eq!(start(&mut memory, id), Err(failed("installer_queued")));
+        assert!(drain_one(&mut memory).ok);
+        let recipe = memory.started.last().expect("ran");
+        assert_eq!(
+            (recipe.installer, recipe.name.as_str()),
+            (installer, package)
+        );
+        assert_eq!(
+            (recipe.verb, &recipe.version),
+            (Some(InstallVerb::Remove), &None)
+        );
+        start(&mut memory, id).expect("installed again");
+        drain_one(&mut memory);
+    }
+}
+
+#[test]
 fn a_skipped_step_is_kept_once_and_in_the_apps_order() {
     let mut memory = pinned();
     assert!(skipped(&mut memory).unwrap().is_empty());

@@ -2053,6 +2053,17 @@ impl setup::Serve for Unserved {
         })
     }
 
+    fn remove(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn skipped(
         &self,
         _host: &dyn sdk::Host,
@@ -9448,6 +9459,25 @@ impl sdk::Host for Bound<'_, '_> {
         body: &sdk::generated::setup::SetupQueued,
     ) -> Result<(), Refusal> {
         self.caller.emit("SetupQueued", &sdk::event_body(body))
+    }
+
+    /// Calls setup.remove (setup.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_remove(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &setup::REMOVE,
+            id,
+            |id| setup::check_remove_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.setup.remove(&host, self.caller.plugin(), id)
+            },
+            setup::check_remove_output,
+        )
     }
 
     /// Calls setup.skipped (setup.cap) through the gateway.
