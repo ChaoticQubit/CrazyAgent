@@ -230,6 +230,12 @@ pub(super) enum Unapplied {
     Unwritten,
     /// A word would be longer than one argument can be.
     TooLong,
+    /// The home's path cannot be written into a hook's command.
+    HooksPath,
+    /// The folder hooks are copied to is not the owner's alone, or cannot be made.
+    HooksUnsafe,
+    /// An approved hook cannot be copied, or the harness has no event for it.
+    HookUnplaced,
 }
 
 /// The servers of one launch.

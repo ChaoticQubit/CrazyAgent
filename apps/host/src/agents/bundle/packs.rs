@@ -1,6 +1,6 @@
 //! The skills and hooks of one launch: fresh copies of the app's stored folders, skills in
 //! the agent's home and hooks in a folder the agent only reads, and the words that name
-//! them. Nothing else becomes a hook.
+//! them. Nothing else becomes a hook, and a hook that cannot be placed refuses the launch.
 
 use std::fs;
 use std::io::{self, Read as _};
@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Unapplied, codex_hooks, private};
 use crate::agents::briefed::{WORD_BYTES_MAX, toml_text};
-use crate::layout::hook_folder;
+use crate::layout::{HostLayout, NoHookFolder};
 
 /// The app's copies of picked folders, under the state folder, which no agent can open.
 pub(super) const STORE: &str = "plugin-folders";
@@ -84,6 +84,15 @@ pub(crate) struct Packs {
     pub(super) lines: Vec<String>,
 }
 
+/// Why no hook of a launch runs by rule. Inputs: whether it is Codex and whether Claude
+/// Code starts `--bare`. Output: the owner's words, or none.
+fn left_out(codex: bool, bare: bool) -> Option<&'static str> {
+    if cfg!(windows) {
+        return Some("left out, hooks do not run on Windows yet");
+    }
+    (bare && !codex).then_some("not run, Claude Code with an account key runs no hooks")
+}
+
 /// What is left of the bounds.
 struct Budget {
     files: usize,
@@ -91,20 +100,20 @@ struct Budget {
 }
 
 impl Packs {
-    /// Copies the stored folders, skills into the agent's home and hooks into
-    /// [`hook_folder`]. Inputs: the bundle's skills and
-    /// hooks, whether it is Codex, whether Claude Code starts `--bare`, the agent's home and
-    /// the host's state folder. Output: what was given and what was left out with why, or
-    /// why nothing could be written. A skill's header is written anew from its name and
-    /// line, so it can name no hook or tool.
+    /// Copies the stored folders, skills into the agent's home and hooks into the run's
+    /// [`HostLayout::hook_folder`]. Inputs: the bundle's skills and hooks, whether it is
+    /// Codex, whether Claude Code starts `--bare`, the agent's home and the layout. Output:
+    /// what was given and what was left out by rule, or why the launch is refused. A skill's
+    /// header is written anew from its name and line, so it can name no hook or tool.
     pub(crate) fn place(
         skills: &[Skill],
         hooks: &[Hook],
         codex: bool,
         bare: bool,
         home: &Path,
-        state_root: &Path,
+        layout: &HostLayout,
     ) -> Result<Self, Unapplied> {
+        let state_root = layout.state_root();
         let mut packs = Self::default();
         let mut budget = Budget {
             files: FILES_MAX,
@@ -140,50 +149,59 @@ impl Packs {
                 Some(matcher) => format!("- hook on {} ({matcher})", hook.event),
                 None => format!("- hook on {}", hook.event),
             };
-            let line = match packs.hook(hook, codex, bare, home, state_root, &mut budget) {
-                Ok(()) => named,
-                Err(why) => format!("{named}: {why}"),
+            let line = match left_out(codex, bare) {
+                Some(why) => format!("{named}: {why}"),
+                None => {
+                    packs
+                        .hook(hook, codex, home, layout, &mut budget)
+                        .inspect_err(|_| {
+                            eprintln!(
+                                "agents_hook_refused event={} folder={}",
+                                hook.event, hook.folder.0
+                            );
+                        })?;
+                    named
+                }
             };
             packs.lines.push(line);
         }
         Ok(packs)
     }
 
-    /// Copies one hook's folder, once, and records how the harness runs it. The copy's path
-    /// is written into the command as it is, so it holds nothing a shell splits or reads.
+    /// The folder the hooks were copied to. Output: it, or none for a launch with no hook.
+    pub(crate) fn hook_folder(&self) -> Option<&Path> {
+        self.hook_files.as_deref()
+    }
+
+    /// Copies one hook's folder, once, and records how the harness runs it.
     fn hook(
         &mut self,
         hook: &Hook,
         codex: bool,
-        bare: bool,
         home: &Path,
-        state_root: &Path,
+        layout: &HostLayout,
         budget: &mut Budget,
-    ) -> Result<(), &'static str> {
-        if cfg!(windows) {
-            return Err("left out, hooks do not run on Windows yet");
-        }
-        if bare && !codex {
-            return Err("not run, Claude Code with an account key runs no hooks");
-        }
+    ) -> Result<(), Unapplied> {
         if !codex && !CLAUDE_EVENTS.contains(&hook.event.as_str()) {
-            return Err("left out, Claude Code has no such event");
+            return Err(Unapplied::HookUnplaced);
         }
-        let from = stored(state_root, &hook.folder).map_err(|_| UNREADABLE)?;
-        let files = self.hook_files(home).map_err(|_| UNREADABLE)?;
+        let from =
+            stored(layout.state_root(), &hook.folder).map_err(|_| Unapplied::HookUnplaced)?;
+        let files = match &self.hook_files {
+            Some(made) => made.clone(),
+            None => {
+                let made = layout.make_hook_folder(home).map_err(|why| match why {
+                    NoHookFolder::Path => Unapplied::HooksPath,
+                    NoHookFolder::Unsafe => Unapplied::HooksUnsafe,
+                })?;
+                self.hook_files.insert(made).clone()
+            }
+        };
         let target = files.join(&hook.folder.0);
-        let root = target
-            .to_str()
-            .filter(|path| {
-                path.bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"/-_".contains(&byte))
-            })
-            .expect("the host's own folder and a store id are one plain word");
+        let root = target.to_str().ok_or(Unapplied::HooksPath)?;
         if !target.is_dir() {
-            copy(&from, &target, DEPTH_MAX, budget, &|_| false).map_err(|_| {
-                let _ = fs::remove_dir_all(&target);
-                UNREADABLE
-            })?;
+            copy(&from, &target, DEPTH_MAX, budget, &|_| false)
+                .map_err(|_| Unapplied::HookUnplaced)?;
         }
         let command = format!(
             "export CLAUDE_PLUGIN_ROOT={root}; {}",
@@ -192,7 +210,7 @@ impl Packs {
         if codex {
             let matcher = hook.matcher.as_deref();
             let run = codex_hooks::hook(&hook.event, matcher, command, hook.timeout)
-                .ok_or("left out, Codex has no such event")?;
+                .ok_or(Unapplied::HookUnplaced)?;
             self.codex_hooks.push(run);
             return Ok(());
         }
@@ -210,27 +228,6 @@ impl Packs {
             .or_insert_with(|| Value::Array(Vec::new()));
         groups.as_array_mut().expect("a list of groups").push(group);
         Ok(())
-    }
-
-    /// Makes the folder of this launch's hook files, only the owner's account's, outside
-    /// the agent's home. One already there is refused, so nothing placed in it beforehand
-    /// is run. Input: the agent's home. Output: the folder, or the error.
-    fn hook_files(&mut self, home: &Path) -> io::Result<PathBuf> {
-        if let Some(made) = &self.hook_files {
-            return Ok(made.clone());
-        }
-        let folder = hook_folder(home);
-        #[cfg(unix)]
-        let builder = {
-            let mut builder = fs::DirBuilder::new();
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder
-        };
-        #[cfg(not(unix))]
-        let builder = fs::DirBuilder::new();
-        builder.create(&folder)?;
-        self.hook_files = Some(folder.clone());
-        Ok(folder)
     }
 
     /// Names the copies to the harness. Claude Code gets the plugin folder, hooks on only
@@ -261,7 +258,6 @@ impl Packs {
         if !self.skills && self.claude_hooks.is_empty() {
             return Ok(());
         }
-        let plugin = home.join(CLAUDE_PLUGIN);
         let at = words
             .iter()
             .position(|word| word == "--settings")
@@ -269,20 +265,25 @@ impl Packs {
         let settings = words.get_mut(at + 1).ok_or(Unapplied::Unnamed)?;
         let mut read: Map<String, Value> =
             serde_json::from_str(settings).map_err(|_| Unapplied::Unnamed)?;
+        let mut plugins = Vec::new();
         if self.skills {
             read.insert("disableSkillShellExecution".to_owned(), true.into());
+            plugins.push(home.join(CLAUDE_PLUGIN));
         }
-        if !self.claude_hooks.is_empty() {
+        if let Some(files) = self.hook_files.as_ref() {
             read.remove("disableAllHooks");
-            let folder = plugin.join("hooks");
+            let folder = files.join("hooks");
             let hooks = json!({ "hooks": self.claude_hooks }).to_string();
             fs::create_dir_all(&folder)
                 .and_then(|()| private(&folder.join("hooks.json"), &hooks))
                 .map_err(|_| Unapplied::Unwritten)?;
+            plugins.push(files.clone());
         }
         *settings = Value::Object(read).to_string();
-        let plugin = plugin.to_str().ok_or(Unapplied::Unwritten)?;
-        words.extend(["--plugin-dir".to_owned(), plugin.to_owned()]);
+        for plugin in plugins {
+            let plugin = plugin.to_str().ok_or(Unapplied::Unwritten)?;
+            words.extend(["--plugin-dir".to_owned(), plugin.to_owned()]);
+        }
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 use super::tests::{Folders, build, folders};
 use super::{LaunchPaths, launch_policy, untracked};
-use crate::layout::{LayoutScope, project_shell};
+use crate::layout::{Checkout, LayoutScope, agent_sandbox_running, project_shell};
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
@@ -674,4 +674,84 @@ fn a_hidden_folder_moved_in_is_outside_the_promise_and_the_texts_say_so() {
     let text = context_section(None, AgentAccess::Sandboxed, &paths.policy.shared_folders);
     assert!(help.contains("move in a folder"), "{help}");
     assert!(text.contains("there when you start"), "{text}");
+}
+
+#[test]
+fn a_run_reads_its_own_hook_folder_alone_and_nothing_writes_one() {
+    let folders = prepared();
+    let _scope = LayoutScope::enter(&folders.layout);
+    let layout = &folders.layout;
+    let worktree = folders.project.join(".crazyagent/worktrees/w");
+    let run = |name: &str| {
+        let home = layout.agents().join(name).join("home");
+        let tmp = layout.agents().join(name).join("tmp");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&tmp).unwrap();
+        let hooks = layout.make_hook_folder(&home).unwrap();
+        fs::write(hooks.join("script"), "value").unwrap();
+        (home, tmp, hooks)
+    };
+    let (home, tmp, own) = run("run");
+    let (_, _, other) = run("other");
+    let agent = |hooks: Option<&Path>| {
+        agent_sandbox_running(
+            layout,
+            &folders.project,
+            &worktree,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+            &layout
+                .profiles()
+                .join(format!("agent-{}.sb", hooks.is_some())),
+            None,
+            &Default::default(),
+            Checkout::Linked,
+            None,
+            hooks,
+        )
+        .unwrap()
+    };
+
+    let hooked = agent(Some(&own));
+    assert!(reads(&hooked, &own.join("script")));
+    assert!(!reads(&hooked, &other.join("script")));
+    let root = layout.hooks_root();
+    assert!(!sandboxed(hooked.profile(), "/bin/ls", &[root]));
+    for path in [own.join("new"), own.join("script"), other.join("new")] {
+        assert!(!writes(&hooked, &path), "{path:?}");
+    }
+    for program in ["/bin/rm", "/bin/chmod"] {
+        let script = own.join("script");
+        let arguments = match program {
+            "/bin/rm" => vec![Path::new("-f"), &script],
+            _ => vec![Path::new("777"), &script],
+        };
+        assert!(
+            !sandboxed(hooked.profile(), program, &arguments),
+            "{program}"
+        );
+    }
+    assert!(!sandboxed(hooked.profile(), "/bin/mv", &[&own, &other]));
+    assert_eq!(fs::read_to_string(own.join("script")).unwrap(), "value");
+
+    assert!(!reads(&agent(None), &own.join("script")));
+    let shell = project_shell(
+        layout,
+        "project",
+        &folders.project,
+        Path::new("/bin/zsh"),
+        &Default::default(),
+        SandboxNetwork::Open,
+    )
+    .unwrap();
+    let profile = Path::new(shell.get_args().nth(1).unwrap());
+    assert!(sandboxed(
+        profile,
+        "/bin/cat",
+        &[&folders.project.join("src/main")]
+    ));
+    for hooks in [&own, &other] {
+        assert!(!sandboxed(profile, "/bin/cat", &[&hooks.join("script")]));
+    }
 }
