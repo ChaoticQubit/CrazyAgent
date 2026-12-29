@@ -514,3 +514,6 @@ mod macos {
         Ok(bytes)
     }
 }
+
+#[cfg(test)]
+mod tests;
