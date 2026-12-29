@@ -48,6 +48,8 @@ use crate::workflow_graphs::Graphs;
 use super::requests::refused;
 
 mod model_keys;
+#[cfg(unix)]
+mod owner_command;
 mod owner_pick;
 mod owner_trash;
 mod paste;
@@ -288,9 +290,11 @@ impl Dispatch {
     }
 
     /// Serves one action of the owner's terminals. Input: the action. Output: the reply.
-    pub(super) fn terminal(&self, action: serde_json::Value) -> Vec<u8> {
+    pub(crate) fn terminal(&self, action: serde_json::Value) -> Vec<u8> {
         #[cfg(unix)]
-        return crate::agents::terminal::serve(self.agents.as_deref(), action);
+        return self
+            .command(&action)
+            .unwrap_or_else(|| crate::agents::terminal::serve(self.agents.as_deref(), action));
         #[cfg(not(unix))]
         {
             let _ = action;

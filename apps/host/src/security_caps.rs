@@ -467,6 +467,10 @@ impl project_policy::Provide for Absent {
         Err(absent())
     }
 
+    fn shell(&self, _: &'static str, _: String) -> Result<Option<String>, Refusal> {
+        Err(absent())
+    }
+
     fn get(&self, _: &'static str, _: String) -> Result<project_policy::StoredPolicy, Refusal> {
         Err(absent())
     }

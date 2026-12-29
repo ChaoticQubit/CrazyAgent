@@ -2078,6 +2078,8 @@ interface project-policy {
     name: string,
   ) -> result<project-policy-instruction-file, refusal>;
 
+  shell: func(project: string) -> result<option<string>, refusal>;
+
   readme: func(project: string) -> result<option<project-policy-readme>, refusal>;
 }
 

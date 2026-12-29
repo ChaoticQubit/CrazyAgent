@@ -293,6 +293,7 @@ export const CAPABILITIES: readonly Capability[] = [
   project_policy.SAVE,
   project_policy.SAVE_FULL_ACCESS,
   project_policy.INSTRUCTION_FILE,
+  project_policy.SHELL,
   project_policy.README,
   project_rows.PAGE,
   projects.LIST,

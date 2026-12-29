@@ -1,11 +1,13 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use kernel_processes::exec::{Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM};
 use sdk::Refusal;
+use sdk::generated::projects::CommandMode;
 use serde::Deserialize;
 
 use super::{
@@ -13,6 +15,7 @@ use super::{
     start_refused,
 };
 use crate::layout::project_shell;
+use crate::project_policy::LaunchPaths;
 use kernel_sandbox::model_proxy::{self, ModelProxy};
 use kernel_sandbox::policy::AgentAccess;
 #[cfg(target_os = "macos")]
@@ -25,6 +28,23 @@ const _: () = assert!(2 * READ_BYTES_MAX + 256 <= REPLY_BYTES_MAX);
 
 /// The most project shells open at one time.
 const SHELLS_MAX: usize = 4;
+
+/// How long a confirmed command waits for the new shell's first output, and how often it
+/// looks.
+const FIRST_OUTPUT: Duration = Duration::from_secs(2);
+const FIRST_LOOK: Duration = Duration::from_millis(20);
+
+/// The bytes that type a confirmed command line, with Enter only for a mode that runs it,
+/// or none for a mode that types nothing.
+pub(crate) fn command_keys(line: &str, mode: CommandMode) -> Option<Vec<u8>> {
+    assert!(line.bytes().all(|byte| (b' '..=b'~').contains(&byte)));
+    let enter: &[u8] = match mode {
+        CommandMode::TypeAndRun => b"\r",
+        CommandMode::TypeOnly => b"",
+        CommandMode::Off => return None,
+    };
+    Some([line.as_bytes(), enter].concat())
+}
 
 /// The task recorded for an agent that was started as an interactive session.
 pub(super) const SESSION_TASK: &str = "Interactive session";
@@ -509,8 +529,56 @@ impl AgentCaps {
     }
 
     fn shell(&self, project: &str, size: Size) -> Result<Answer, Refusal> {
+        let (root, paths) = self.shell_place(project)?;
+        self.shell_at(project, &root, &paths, size)
+            .map(Answer::Opened)
+    }
+
+    /// The folder and the saved choices a shell of a project opens with now.
+    pub(crate) fn shell_place(&self, project: &str) -> Result<(PathBuf, LaunchPaths), Refusal> {
         let root = self.project_root(project)?;
-        let paths = self.projects.launch_paths(project)?;
+        Ok((root, self.projects.launch_paths(project)?))
+    }
+
+    /// Opens a new shell at a place [`Self::shell_place`] gave and types bytes into it after
+    /// its first output, or after two seconds. A shell that takes no bytes is closed.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of opening a shell, or the run's refusal of the bytes.
+    pub(crate) fn typed_shell(
+        &self,
+        project: &str,
+        root: &Path,
+        paths: &LaunchPaths,
+        size: Size,
+        keys: &[u8],
+    ) -> Result<String, Refusal> {
+        let id = self.shell_at(project, root, paths, size)?;
+        let (owner, run) = self.opened(&self.held(), &id)?;
+        let deadline = Instant::now() + FIRST_OUTPUT;
+        while self
+            .runs
+            .read(owner, run, 0)
+            .is_ok_and(|read| read.data.is_empty() && !read.ended)
+            && Instant::now() < deadline
+        {
+            thread::sleep(FIRST_LOOK);
+        }
+        if let Err(code) = self.runs.write(owner, run, keys) {
+            self.terminal(Action::Close { id })?;
+            return Err(failed(code));
+        }
+        Ok(id)
+    }
+
+    fn shell_at(
+        &self,
+        project: &str,
+        root: &Path,
+        paths: &LaunchPaths,
+        size: Size,
+    ) -> Result<String, Refusal> {
         let mut held = self.held();
         if held.closing {
             return Err(failed("agents_host_stopping"));
@@ -527,20 +595,18 @@ impl AgentCaps {
         let choice = paths.policy().network;
         let run = i64::try_from(owner.0).unwrap_or(i64::MAX);
         let access = paths.policy().access;
-        let began = super::Began::shell(paths.policy(), &root);
+        let began = super::Began::shell(paths.policy(), root);
         let reach = match access {
             AgentAccess::Full => reach::unbounded(),
             AgentAccess::Sandboxed | AgentAccess::OwnBranch => {
                 reach::reach(choice, run, &[]).map_err(failed)?
             }
         };
-        let mut command =
-            project_shell(&self.layout, project, &root, &shell, &paths, reach.network).map_err(
-                |error| {
-                    eprintln!("terminal_shell_refused {error}");
-                    failed("terminal_shell_refused")
-                },
-            )?;
+        let mut command = project_shell(&self.layout, project, root, &shell, paths, reach.network)
+            .map_err(|error| {
+                eprintln!("terminal_shell_refused {error}");
+                failed("terminal_shell_refused")
+            })?;
         if let Some(proxy) = &reach.proxy {
             command.envs(model_proxy::variables(proxy.port()));
         }
@@ -558,6 +624,6 @@ impl AgentCaps {
             _proxy: reach.proxy,
         };
         held.shells.insert(id.clone(), shell);
-        Ok(Answer::Opened(id))
+        Ok(id)
     }
 }

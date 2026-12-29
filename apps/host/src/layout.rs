@@ -600,6 +600,11 @@ pub(crate) enum Checkout {
     Own,
 }
 
+/// Why this computer serves no project shell, as a fixed code, or none.
+pub(crate) fn shell_unserved() -> Option<&'static str> {
+    (!cfg!(target_os = "macos")).then_some("terminal_shell_unserved")
+}
+
 /// The command of the owner's login shell confined to one project: the project's folder is
 /// writable, the host's state is guarded, and it has a home of its own. It reads what the
 /// project's saved policy lets its agents read and reaches only `network`. Inputs: the
