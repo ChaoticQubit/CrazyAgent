@@ -3,9 +3,20 @@ tier = "t3"
 kind = "ui"
 version = 1
 permissions = [
+  "agent_desk.confirm",
+  "agent_desk.events",
+  "agent_desk.read",
+  "agent_desk.write",
   "app_settings.write",
+  "harness.read",
+  "model.events",
+  "model.read",
+  "model.write",
   "projects.events",
   "projects.read",
+  "projects.write",
+  "questions.events",
+  "questions.read",
   "settings.read",
 ]
 module = "dist/plugin.js"
