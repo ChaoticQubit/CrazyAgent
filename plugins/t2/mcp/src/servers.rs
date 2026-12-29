@@ -84,6 +84,11 @@ impl Record {
         held.map(Held::kept)
     }
 
+    /// Whether a project's screens show the server.
+    pub(crate) fn project_is(&self, project: &str) -> bool {
+        self.project.as_deref().is_none_or(|only| only == project)
+    }
+
     /// Whether the server is on for a project.
     pub(crate) fn reaches(&self, project: &str) -> bool {
         self.on

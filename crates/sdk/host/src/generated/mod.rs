@@ -1321,6 +1321,43 @@ impl mcp::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn tools(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::mcp::Tool>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn switch_tool(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _server: alloc::string::String,
+        _project: core::option::Option<alloc::string::String>,
+        _tool: alloc::string::String,
+        _state: sdk::generated::mcp::ToolState,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn restore_tools(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _server: alloc::string::String,
+        _project: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl model::Serve for Unserved {
@@ -6133,6 +6170,87 @@ impl sdk::Host for Bound<'_, '_> {
                 self.served.mcp.check(&host, self.caller.plugin(), id)
             },
             mcp::check_check_output,
+        )
+    }
+
+    /// Calls mcp.tools (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_tools(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::mcp::Tool>, Refusal> {
+        self.caller.serve(
+            &mcp::TOOLS,
+            project,
+            mcp::check_tools_input,
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.mcp.tools(&host, self.caller.plugin(), project)
+            },
+            |output| mcp::check_tools_output(output),
+        )
+    }
+
+    /// Calls mcp.switch_tool (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_switch_tool(
+        &self,
+        server: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+        tool: alloc::string::String,
+        state: sdk::generated::mcp::ToolState,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::SWITCH_TOOL,
+            (server, project, tool, state),
+            |(server, project, tool, state)| {
+                mcp::check_switch_tool_input(server, project, tool, state)
+            },
+            |provider, (server, project, tool, state)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.mcp.switch_tool(
+                    &host,
+                    self.caller.plugin(),
+                    server,
+                    project,
+                    tool,
+                    state,
+                )
+            },
+            mcp::check_switch_tool_output,
+        )
+    }
+
+    /// Calls mcp.restore_tools (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_restore_tools(
+        &self,
+        server: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::RESTORE_TOOLS,
+            (server, project),
+            |(server, project)| mcp::check_restore_tools_input(server, project),
+            |provider, (server, project)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .mcp
+                    .restore_tools(&host, self.caller.plugin(), server, project)
+            },
+            mcp::check_restore_tools_output,
         )
     }
 

@@ -1150,6 +1150,25 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<mcp::CheckInput>(input)?.into_parts();
             crate::wire::call_output(host.mcp_check(p0).map(mcp::CheckOutput::from))
         }
+        "mcp.tools" => {
+            let (p0,) = crate::wire::call_input::<mcp::ToolsInput>(input)?.into_parts();
+            crate::wire::call_output(host.mcp_tools(p0).map(mcp::ToolsOutput::from))
+        }
+        "mcp.switch_tool" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<mcp::SwitchToolInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.mcp_switch_tool(p0, p1, p2, p3)
+                    .map(mcp::SwitchToolOutput::from),
+            )
+        }
+        "mcp.restore_tools" => {
+            let (p0, p1) = crate::wire::call_input::<mcp::RestoreToolsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.mcp_restore_tools(p0, p1)
+                    .map(mcp::RestoreToolsOutput::from),
+            )
+        }
         "message_rows.send" => {
             let (p0, p1) = crate::wire::call_input::<message_rows::SendInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -2240,6 +2259,9 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "mcp.save_secret" => Some(&super::mcp::SAVE_SECRET),
         "mcp.forget_secret" => Some(&super::mcp::FORGET_SECRET),
         "mcp.check" => Some(&super::mcp::CHECK),
+        "mcp.tools" => Some(&super::mcp::TOOLS),
+        "mcp.switch_tool" => Some(&super::mcp::SWITCH_TOOL),
+        "mcp.restore_tools" => Some(&super::mcp::RESTORE_TOOLS),
         "message_rows.send" => Some(&super::message_rows::SEND),
         "message_rows.reply" => Some(&super::message_rows::REPLY),
         "message_rows.withdraw" => Some(&super::message_rows::WITHDRAW),

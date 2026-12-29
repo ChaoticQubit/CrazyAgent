@@ -2,6 +2,8 @@ events "Follow your MCP servers"
 enum ServerState { needs_approval, approved }
 type Draft { runs: option<list<text>>, url: option<text>, keys: list<text> }
 type ServerKey { name: text, saved: bool }
+enum ToolState { on, off, inherit }
+type Tool { server: text, name: text, on: bool, here: option<bool> }
 type ServerCheck { running: bool, problem: option<text>, tools: list<text> }
 type Server { id: text, project: option<text>, runs: option<list<text>>, url: option<text>, keys: list<ServerKey>, on: bool, on_here: bool, state: ServerState, version: u64, check: option<ServerCheck> }
 capability mcp.servers(project: option<text>) -> list<Server>
@@ -57,4 +59,21 @@ capability mcp.check(id: text) -> unit
   needs: mcp.write
   access: write
   words: "Start an approved MCP server once and list its tools"
+  emits: McpChanged { changed: bool }
+capability mcp.tools(project: option<text>) -> list<Tool>
+  tier: t2
+  needs: mcp.read
+  access: read
+  words: "See which tools agents may use"
+capability mcp.switch_tool(server: text, project: option<text>, tool: text, state: ToolState) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Switch one tool on or off"
+  emits: McpChanged { changed: bool }
+capability mcp.restore_tools(server: text, project: option<text>) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Restore the tool switches of one server"
   emits: McpChanged { changed: bool }

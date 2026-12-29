@@ -9,12 +9,13 @@ mod launch;
 mod rules;
 mod secrets;
 mod servers;
+mod tools;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::mcp::{Draft, McpChanged, Serve, Server, emit_mcp_changed};
+use sdk::generated::mcp::{Draft, McpChanged, Serve, Server, Tool, ToolState, emit_mcp_changed};
 use sdk::generated::storage;
 use sdk::launch::{Asked, Bundle};
 
@@ -152,7 +153,11 @@ impl Serve for Mcp {
 
     /// Serves mcp.remove.
     fn remove(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
-        told(host, servers::remove(&mut Live(host), &id))
+        let removed = servers::remove(&mut Live(host), &id);
+        told(
+            host,
+            removed.and_then(|()| tools::forget(&mut Live(host), &id)),
+        )
     }
 
     /// Serves mcp.set_on.
@@ -189,6 +194,39 @@ impl Serve for Mcp {
         )
     }
 
+    /// Serves mcp.tools.
+    fn tools(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: Option<String>,
+    ) -> Result<Vec<Tool>, Refusal> {
+        tools::list(&Live(host), project.as_deref())
+    }
+    /// Serves mcp.switch_tool.
+    fn switch_tool(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        server: String,
+        project: Option<String>,
+        tool: String,
+        state: ToolState,
+    ) -> Result<(), Refusal> {
+        let done = tools::switch(&mut Live(host), &server, project.as_deref(), &tool, state);
+        told(host, done)
+    }
+    /// Serves mcp.restore_tools.
+    fn restore_tools(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        server: String,
+        project: Option<String>,
+    ) -> Result<(), Refusal> {
+        let done = tools::restore(&mut Live(host), &server, project.as_deref());
+        told(host, done)
+    }
     /// Serves mcp.check. The host starts the server once the mark is stored.
     fn check(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
         told(host, checks::begin(&mut Live(host), &id))
