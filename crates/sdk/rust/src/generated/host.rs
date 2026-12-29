@@ -1195,6 +1195,22 @@ pub trait Host {
     /// Calls model.check_limits (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_check_limits(&self) -> Result<(), Refusal>;
 
+    /// Calls model.resets (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_resets(&self) -> Result<model::ResetList, Refusal>;
+
+    /// Calls model.spend_reset (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_spend_reset(&self, account: u64) -> Result<(), Refusal>;
+
+    /// Calls model.spend_reset_now (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_spend_reset_now(&self, account: u64) -> Result<(), Refusal>;
+
+    /// Calls model.allow_spend (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_allow_spend(
+        &self,
+        field: alloc::string::String,
+        value: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls model_rows.accounts (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
         &self,
@@ -1289,6 +1305,16 @@ pub trait Host {
 
     /// Calls model_store.ask_limits (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_store_ask_limits(&self) -> Result<(), Refusal>;
+
+    /// Calls model_store.resets (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_resets(&self) -> Result<model_store::ResetRows, Refusal>;
+
+    /// Calls model_store.request_reset (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_request_reset(
+        &self,
+        account: u64,
+        how: alloc::string::String,
+    ) -> Result<(), Refusal>;
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;

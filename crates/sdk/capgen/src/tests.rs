@@ -1087,7 +1087,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 328] = [
+const SHIPPED_ACCESS: [(&str, Access); 334] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.activity", Access::Read),
     ("agent_desk.branches", Access::Read),
@@ -1275,6 +1275,7 @@ const SHIPPED_ACCESS: [(&str, Access); 328] = [
     ("message_rows.withdraw", Access::Write),
     ("model.accounts", Access::Read),
     ("model.add", Access::Write),
+    ("model.allow_spend", Access::Write),
     ("model.catalog", Access::Read),
     ("model.check", Access::Write),
     ("model.check_limits", Access::Write),
@@ -1290,6 +1291,7 @@ const SHIPPED_ACCESS: [(&str, Access); 328] = [
     ("model.remove", Access::Write),
     ("model.remove_pool", Access::Write),
     ("model.rename", Access::Write),
+    ("model.resets", Access::Read),
     ("model.save_pool", Access::Write),
     ("model.schedule", Access::Read),
     ("model.set_live_master", Access::Write),
@@ -1298,6 +1300,8 @@ const SHIPPED_ACCESS: [(&str, Access); 328] = [
     ("model.set_provider_retry", Access::Write),
     ("model.set_reset", Access::Write),
     ("model.set_strategy", Access::Write),
+    ("model.spend_reset", Access::Write),
+    ("model.spend_reset_now", Access::Write),
     ("model.usage", Access::Read),
     ("model.usage_table", Access::Read),
     ("model_rows.accounts", Access::Read),
@@ -1314,6 +1318,8 @@ const SHIPPED_ACCESS: [(&str, Access); 328] = [
     ("model_store.probe_local", Access::Write),
     ("model_store.project_usage", Access::Read),
     ("model_store.rename", Access::Write),
+    ("model_store.request_reset", Access::Write),
+    ("model_store.resets", Access::Read),
     ("model_store.save_pool", Access::Write),
     ("model_store.set_plan", Access::Write),
     ("model_store.set_reset", Access::Write),

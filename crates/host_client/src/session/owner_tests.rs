@@ -423,6 +423,15 @@ fn naming(request: &Value) -> Reply {
         (Some("call"), "projects.list") => {
             Reply::Say(r#"{"output":{"items":[{"id":"p1","name":"Shop"}],"more":false}}"#)
         }
+        (Some("call"), "model.profile") if request["input"].to_string().contains('3') => {
+            Reply::Say(r#"{"output":{"account":"3","name":"Home","provider_name":"ChatGPT"}}"#)
+        }
+        (Some("call"), "model.resets") => Reply::Say(
+            r#"{"output":{"items":[{"account":"3","count":2},{"account":"9","count":null}]}}"#,
+        ),
+        (Some("call"), "model.profile") => {
+            Reply::Say(r#"{"refusal":{"kind":"rejected","code":"account_not_found"}}"#)
+        }
         (Some("call"), "agent_desk.list") => {
             Reply::Say(r#"{"output":{"items":[{"id":"a1","task":"Fix the cart"}],"more":false}}"#)
         }
@@ -489,6 +498,55 @@ fn the_essential_lock_reads_the_way_it_acts() {
         for (on, words) in [(true, "Allowed"), (false, "Not allowed")] {
             let ask = asked("app_settings.unlock_essential", json!({ "on": on })).await;
             assert_eq!(ask["rows"], json!([["Turning them off", words]]));
+        }
+    });
+}
+
+#[test]
+fn the_sheet_for_a_free_reset_names_the_account_and_what_is_used() {
+    block_on(async {
+        let ask = asked("model.spend_reset", json!({ "account": "3" })).await;
+        assert_eq!(ask["action"], "Use a free reset");
+        let words = ask["words"].as_str().expect("what it changes");
+        assert!(words.ends_with("This can't be undone."), "{words}");
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Account", "Home (ChatGPT)"],
+                ["What is used", "1 free reset of the 2 this account holds"]
+            ])
+        );
+        let ask = asked("model.spend_reset", json!({ "account": "9" })).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Account", "Account number 9"],
+                [
+                    "What is used",
+                    "1 free reset. How many it holds is not known"
+                ]
+            ])
+        );
+        for (field, value, setting, to) in [
+            (
+                "spend_confirm",
+                "one_click",
+                "Spend confirmation",
+                "One click",
+            ),
+            (
+                "all_limited",
+                "auto_spend",
+                "When every pool account is limited",
+                "Spend on its own",
+            ),
+        ] {
+            let input = json!({ "field": field, "value": value });
+            let ask = asked("model.allow_spend", input).await;
+            assert_eq!(
+                ask["rows"],
+                json!([["Setting", setting], ["New value", to]])
+            );
         }
     });
 }

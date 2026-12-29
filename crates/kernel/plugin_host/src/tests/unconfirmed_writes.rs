@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// The screen permissions on a stem with confirmed verbs that still write without the
 /// owner's confirmation: each with exactly those verbs and why a screen may call them.
-const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 8] = [
+const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 9] = [
     (
         "agent_desk.write",
         &[
@@ -50,6 +50,28 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 8] = [
         &["mcp.add", "mcp.change", "mcp.remove", "mcp.set_on"],
         "the owner's list of servers; a server added or changed reaches no agent until the owner \
          approves it",
+    ),
+    (
+        "model.write",
+        &[
+            "model.add",
+            "model.check",
+            "model.check_limits",
+            "model.local_models",
+            "model.remove",
+            "model.remove_pool",
+            "model.rename",
+            "model.save_pool",
+            "model.set_live_master",
+            "model.set_money",
+            "model.set_plan",
+            "model.set_provider_retry",
+            "model.set_reset",
+            "model.set_strategy",
+            "model.spend_reset_now",
+        ],
+        "the owner's own account settings; a click spends a reset only under their One click, \
+         and using one otherwise or loosening that asks",
     ),
     (
         "github.account",

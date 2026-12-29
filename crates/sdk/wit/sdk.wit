@@ -1802,6 +1802,24 @@ interface model-types {
     items: list<limit-read>,
   }
 
+  record account-resets {
+    account: u64,
+    count: option<u32>,
+    expires-ms: option<u64>,
+    read-ms: option<u64>,
+    ready: bool,
+    blocked: option<string>,
+    state: option<string>,
+    outcome: option<string>,
+    origin: option<string>,
+    requested-ms: option<u64>,
+    settled-ms: option<u64>,
+  }
+
+  record reset-list {
+    items: list<account-resets>,
+  }
+
   record model-changed {
     changed: bool,
   }
@@ -1823,6 +1841,7 @@ interface model {
     pool,
     pool-list,
     rankings,
+    reset-list,
     schedule-view,
     usage as model-usage,
     usage-table as model-usage-table,
@@ -1886,6 +1905,14 @@ interface model {
   limit-reads: func() -> result<model-limit-reads, refusal>;
 
   check-limits: func() -> result<_, refusal>;
+
+  resets: func() -> result<reset-list, refusal>;
+
+  spend-reset: func(account: u64) -> result<_, refusal>;
+
+  spend-reset-now: func(account: u64) -> result<_, refusal>;
+
+  allow-spend: func(field: string, value: string) -> result<_, refusal>;
 }
 
 interface model-rows-types {
@@ -2054,6 +2081,24 @@ interface model-store-types {
   record limit-read-rows {
     items: list<limit-read-row>,
   }
+
+  record reset-row {
+    account: u64,
+    count: option<u32>,
+    expires-ms: option<u64>,
+    read-ms: option<u64>,
+    ready: bool,
+    blocked: option<string>,
+    state: option<string>,
+    outcome: option<string>,
+    origin: option<string>,
+    requested-ms: option<u64>,
+    settled-ms: option<u64>,
+  }
+
+  record reset-rows {
+    items: list<reset-row>,
+  }
 }
 
 interface model-store {
@@ -2067,6 +2112,7 @@ interface model-store {
     plan-rows,
     pool-row,
     pool-rows,
+    reset-rows,
     settings as model-store-settings,
     stored-account,
   };
@@ -2104,6 +2150,10 @@ interface model-store {
   limit-reads: func() -> result<limit-read-rows, refusal>;
 
   ask-limits: func() -> result<_, refusal>;
+
+  resets: func() -> result<reset-rows, refusal>;
+
+  request-reset: func(account: u64, how: string) -> result<_, refusal>;
 }
 
 interface net-types {

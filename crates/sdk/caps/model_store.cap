@@ -96,3 +96,15 @@ capability model_store.ask_limits() -> unit
   needs: model_rows.write
   access: write
   words: "Ask for your accounts' limits to be read"
+type ResetRow { account: u64, count: option<u32>, expires_ms: option<u64>, read_ms: option<u64>, ready: bool, blocked: option<text>, state: option<text>, outcome: option<text>, origin: option<text>, requested_ms: option<u64>, settled_ms: option<u64> }
+type ResetRows { items: list<ResetRow> }
+capability model_store.resets() -> ResetRows
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read your accounts' free resets"
+capability model_store.request_reset(account: u64, how: text) -> unit
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Use one account's free reset"

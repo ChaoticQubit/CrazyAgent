@@ -562,6 +562,58 @@ function decodeLimitReads(value      )             {
   };
 }
 
+function encodeAccountResets(value               )       {
+  return {
+    account: encodeU64(value.account),
+    count: value.count,
+    expires_ms: value.expires_ms === null ? null : encodeU64(value.expires_ms),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    ready: value.ready,
+    blocked: value.blocked,
+    state: value.state,
+    outcome: value.outcome,
+    origin: value.origin,
+    requested_ms: value.requested_ms === null ? null : encodeU64(value.requested_ms),
+    settled_ms: value.settled_ms === null ? null : encodeU64(value.settled_ms),
+  };
+}
+
+function decodeAccountResets(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_resets");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    count: record.count                 ,
+    expires_ms: record.expires_ms === null ? null : decodeU64(record.expires_ms),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    ready: record.ready           ,
+    blocked: record.blocked                 ,
+    state: record.state                 ,
+    outcome: record.outcome                 ,
+    origin: record.origin                 ,
+    requested_ms: record.requested_ms === null ? null : decodeU64(record.requested_ms),
+    settled_ms: record.settled_ms === null ? null : decodeU64(record.settled_ms),
+  };
+}
+
+function encodeResetList(value           )       {
+  return {
+    items: value.items.map(encodeAccountResets),
+  };
+}
+
+function decodeResetList(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_reset_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeAccountResets),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -880,6 +932,46 @@ function checkLimits(host      )                        {
   return call(host, CHECK_LIMITS, {}, () => null);
 }
 
+const RESETS             = {
+  name: "model.resets",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function resets(host      )                             {
+  return call(host, RESETS, {}, decodeResetList);
+}
+
+const SPEND_RESET             = {
+  name: "model.spend_reset",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function spendReset(host      , account        )                        {
+  return call(host, SPEND_RESET, { account: encodeU64(account) }, () => null);
+}
+
+const SPEND_RESET_NOW             = {
+  name: "model.spend_reset_now",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function spendResetNow(host      , account        )                        {
+  return call(host, SPEND_RESET_NOW, { account: encodeU64(account) }, () => null);
+}
+
+const ALLOW_SPEND             = {
+  name: "model.allow_spend",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function allowSpend(host      , field        , value        )                        {
+  return call(host, ALLOW_SPEND, { field, value }, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -890,7 +982,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, encodeAccountResets, decodeAccountResets, encodeResetList, decodeResetList, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, RESETS, resets, SPEND_RESET, spendReset, SPEND_RESET_NOW, spendResetNow, ALLOW_SPEND, allowSpend, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m3 = (() => {
@@ -1391,23 +1483,8 @@ return { pickProject, projectFilter };
 })();
 
 const __m5 = (() => {
-const { checkLimits, setReset } = __m2;
-const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const NEAR_LIMIT_PERCENT = 80;
-const FULL_PERCENT = 100;
 const WEEKDAY_REACH_MS = 6 * 86_400_000;
-const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
-const WHY                                   = {
-  usage_sign_in_lapsed: "this account is signed out. Sign in again",
-  usage_rate_limited: "the provider got too many requests",
-  usage_unreachable: "no network, or the provider did not answer",
-  usage_reply_invalid: "the provider's answer could not be read",
-};
-const WHY_ELSE = "the provider could not give the limits";
 const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short" });
-
-let editing                                                               = null;
-let notice                                                                         = null;
 
 const pad = (value        )         => String(value).padStart(2, "0");
 
@@ -1418,6 +1495,143 @@ function atText(atMs        , now        )         {
   if (Math.abs(atMs - now) < WEEKDAY_REACH_MS) return `${WEEKDAY.format(at)} ${time}`;
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
 }
+return { atText };
+})();
+
+const __m6 = (() => {
+const { pools, resets, spendReset, spendResetNow } = __m2;
+const { actionable, button, clean, el, row, text } = __m0;
+const { atText } = __m5;
+const LIKELY_USED = "This account holds fewer resets than before, so the last try likely used one. It is not sent again.";
+const ENDED                                   = {
+  reset: "A free reset was used.",
+  nothing_to_reset: "The provider found nothing to reset.",
+  no_credit: "The provider said this account holds no free reset.",
+  already_redeemed: "The provider said this request had already used a reset.",
+  usage_spend_refused: "The provider refused, so no reset was used.",
+  usage_sign_in_lapsed: "Signed out, so no reset was used. Sign in again.",
+  usage_rate_limited: "Too many requests, so no reset was used. Try again later.",
+  usage_spend_off: "Using free resets was turned off, so none was used.",
+  usage_spend_unconfirmed: "The setting changed, so no reset was used.",
+  usage_spend_not_signed_in: "Couldn't read the sign-in, so no reset was used.",
+  usage_spend_not_sent: "The app stopped before the request left, so no reset was used.",
+  usage_no_reset: "No free reset was left, so nothing was sent.",
+  usage_pool_open: "The pool was no longer at its limit, so no reset was used.",
+};
+const REFUSED                                   = {
+  usage_spend_off: "Using free resets is off.",
+  usage_spend_unconfirmed: "The setting changed, so no reset was used.",
+  usage_reset_unknown: "How many free resets this account holds is not known yet.",
+  usage_no_reset: "This account holds no free reset.",
+  usage_reset_likely_used: LIKELY_USED,
+};
+const DECLINED = ["owner_declined", "confirm_refused", "capability_needs_owner"];
+
+let notice = "";
+
+async function heldResets(host      , confirm        , source        )                  {
+  const read = await resets(host);
+  return { held: read.ok ? read.value.items : null, confirm, source };
+}
+
+function resetNotice()         {
+  return notice === "" ? [] : [el({ kind: "notice", text: notice, tone: "danger" })];
+}
+
+function countLine(held               , now        )         {
+  if (held.count === null) return "Free resets: not reported";
+  if (held.count === 0) return "No free resets held";
+  const some = `${held.count} free reset${held.count === 1 ? "" : "s"} held`;
+  if (held.expires_ms === null) return `${some}, expiry not reported`;
+  return `${some}, the next expires ${atText(Number(held.expires_ms), now)}`;
+}
+
+function attemptLines(held               , now        )         {
+  if (held.state === "queued" || held.state === "sent") return [text("Using a free reset now.")];
+  if (held.state === "unknown") {
+    return [
+      text("It is not known whether the last try used a reset.", "danger"),
+      ...(held.blocked === "usage_reset_likely_used" ? [text(LIKELY_USED, "muted")] : []),
+    ];
+  }
+  if (held.state !== "settled") return [];
+  const when = held.settled_ms === null ? "" : ` (${atText(Number(held.settled_ms), now)})`;
+  const reading = held.blocked === "usage_reset_unknown" && held.count !== null;
+  const own = held.origin === "auto" ? "On its own: " : "";
+  return [
+    text(`${own}${ENDED[held.outcome ?? ""] ?? "No reset was used."}${when}`, "muted"),
+    ...(reading ? [text("The new count is read before another can be used.", "muted")] : []),
+  ];
+}
+
+function use(account        , held               , confirm        )         {
+  if (confirm === "off") return held.count === 0 ? [] : [text("Using free resets is off.", "muted")];
+  const out = held.state === "queued" || held.state === "sent";
+  if (!held.ready || out || !actionable(account)) return [];
+  const label = held.state === "unknown" ? "Try the same request again" : "Use a free reset";
+  const how = confirm === "one_click" ? "now" : "ask";
+  return [row(button(label, `reset:${how}:${account}`, [], { icon: "zap" }))];
+}
+
+const atLimit = (account         )          =>
+  [account.five_hour, account.weekly].some((use) => (use?.percent ?? 0) >= 100);
+
+async function limitedPools(host      , accounts                    , all        )                  {
+  if (!accounts.some(atLimit) || all.held === null) return [];
+  const read = await pools(host);
+  if (!read.ok) return [];
+  return read.value.pools.flatMap((pool) => {
+    const members = pool.members.map((id) => accounts.find((account) => account.id === id));
+    if (members.length === 0 || !members.every((member) => member !== undefined && atLimit(member))) return [];
+    const holders = members.flatMap((member) =>
+      (all.held?.find((one) => one.account === member?.id)?.count ?? 0) > 0 ? [clean(member?.label ?? "")] : []);
+    const who = holders.length === 0 ? "None is known to hold a free reset." : `A free reset is held by ${holders.join(", ")}.`;
+    return [el({ kind: "notice", text: `Every account in ${clean(pool.name)} is at its limit. ${who}`, tone: "danger" })];
+  });
+}
+
+function resetLines(account         , all        , now        )         {
+  if (all.held === null) return [text("Couldn't load free resets.", "muted")];
+  const held = all.held.find((one) => one.account === account.id);
+  if (held === undefined) return [];
+  if (account.provider !== "chatgpt") {
+    const unread = all.source === "off";
+    const count = unread ? "Free resets: not read. Settings, Pools turns reading on." : countLine(held, now);
+    return [text(count, "muted"), text("CrazyAgent can't use a Claude free reset. Use it in Claude's own app.", "muted")];
+  }
+  return [text(countLine(held, now)), ...attemptLines(held, now), ...use(String(account.id), held, all.confirm)];
+}
+
+async function resetsAct(host      , id        )                {
+  const [, how, account = ""] = id.split(":");
+  notice = "";
+  if (!/^\d+$/u.test(account) || (how !== "ask" && how !== "now")) return;
+  const used = await (how === "now" ? spendResetNow : spendReset)(host, BigInt(account));
+  if (used.ok) return;
+  const code = "code" in used.refusal ? used.refusal.code : "";
+  if (!DECLINED.includes(code)) notice = REFUSED[code] ?? "Couldn't use a free reset.";
+}
+return { heldResets, resetNotice, limitedPools, resetLines, resetsAct };
+})();
+
+const __m7 = (() => {
+const { checkLimits, setReset } = __m2;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const { resetLines, resetNotice } = __m6;
+const { atText } = __m5;
+const NEAR_LIMIT_PERCENT = 80;
+const FULL_PERCENT = 100;
+const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
+const WHY                                   = {
+  usage_sign_in_lapsed: "this account is signed out. Sign in again",
+  usage_rate_limited: "the provider got too many requests",
+  usage_unreachable: "no network, or the provider did not answer",
+  usage_reply_invalid: "the provider's answer could not be read",
+};
+const WHY_ELSE = "the provider could not give the limits";
+
+let editing                                                               = null;
+let notice                                                                         = null;
 
 function windowUse(label        , use                  , now        )       {
   if (use === null) return text(`${label}: not reported`);
@@ -1464,7 +1678,7 @@ function readLines(read           , now        )         {
   return lines;
 }
 
-function accountCard(account         , read                       , now        )       {
+function accountCard(account         , read                       , resets        , now        )       {
   const id = String(account.id);
   const chips = [
     ...(account.limited ? [el({ kind: "status_chip", text: "At a limit", tone: "warning" })] : []),
@@ -1476,10 +1690,11 @@ function accountCard(account         , read                       , now        )
     windowRows(id, "five_hour", "5-hour", account.five_hour, now),
     windowRows(id, "weekly", "Weekly", account.weekly, now),
     ...(read === undefined ? [] : readLines(read, now)),
+    ...resetLines(account, resets, now),
   );
 }
 
-function limitsSection(all                    , reads                             , now        )         {
+function limitsSection(all                    , reads                             , resets        , now        )         {
   return [
     row(
       heading("Account limits"),
@@ -1487,7 +1702,8 @@ function limitsSection(all                    , reads                           
     ),
     ...(reads === null ? [text("Couldn't load when limits were last checked.", "muted")] : []),
     ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
-    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, reads?.find((read) => read.account === account.id), now))),
+    ...resetNotice(),
+    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, reads?.find((read) => read.account === account.id), resets, now))),
   ];
 }
 
@@ -1531,8 +1747,8 @@ async function limitsAct(host      , id        , inputs                         
 return { limitsSection, limitsAct };
 })();
 
-const __m6 = (() => {
-const { money, setMoney } = __m2;
+const __m8 = (() => {
+const { allowSpend, money, setMoney } = __m2;
 const { el } = __m0;
 const OPTIONS                                             = {
   main_number: [["dollars", "Dollars"], ["tokens", "Tokens"]],
@@ -1542,6 +1758,8 @@ const OPTIONS                                             = {
   all_limited: [["notice", "Notice"], ["no_hint", "No hint"], ["auto_spend", "Spend on its own"]],
   resets_source: [["off", "Don't read"], ["through_claude_code", "Through Claude Code"], ["as_claude_code", "As Claude Code"]],
 };
+
+const LOOSE = ["spend_confirm:one_click", "all_limited:auto_spend"];
 
 let refusedSave = "";
 
@@ -1566,18 +1784,22 @@ function saveNotice()         {
 
 async function save(host      , field        , value        )                {
   if (!Object.hasOwn(OPTIONS, field) || !OPTIONS[field         ].some(([option]) => option === value)) return;
-  const saved = await setMoney(host, field, value);
-  refusedSave = saved.ok ? "" : "Couldn't save that choice.";
+  const loose = LOOSE.includes(`${field}:${value}`);
+  const saved = await (loose ? allowSpend : setMoney)(host, field, value);
+  const code = saved.ok || !("code" in saved.refusal) ? "" : saved.refusal.code;
+  const declined = loose && (code === "owner_declined" || code === "confirm_refused");
+  refusedSave = saved.ok || declined ? "" : "Couldn't save that choice.";
 }
 return { stored, segmented, choice, saveNotice, save };
 })();
 
-const __m7 = (() => {
+const __m9 = (() => {
 const { accounts, limitReads, projectUsage, usageTable } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { pickProject, projectFilter } = __m4;
-const { limitsAct, limitsSection } = __m5;
-const { choice, saveNotice, segmented, stored } = __m6;
+const { limitsAct, limitsSection } = __m7;
+const { heldResets, limitedPools } = __m6;
+const { choice, saveNotice, segmented, stored } = __m8;
 const ACCOUNTS_PER_READ = 32;
 const ACCOUNT_READS = 4;
 const BARS_MAX = 64;
@@ -1713,6 +1935,7 @@ async function metricsPage(host      , kept        )                            
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
   const reads = await limitReads(host);
+  const resets = await heldResets(host, settings?.spend_confirm ?? "off", settings?.resets_source ?? "off");
   const priced = settings !== null && settings.prices !== "off";
   const choices = row(
     segmented("range", "Range", RANGES, range, "range:pick"),
@@ -1726,6 +1949,7 @@ async function metricsPage(host      , kept        )                            
   }
   const inDollars = priced && settings.main_number === "dollars";
   const accountWide = project === null || settings.project_limits === "shown";
+  const notices = accountWide && settings.all_limited === "notice" ? await limitedPools(host, all, resets) : [];
   const split = project === null ? await byProject(host, since, usage.value, listed, cut, priced) : [];
   return { ...asked, tree: stack(
     ...head,
@@ -1734,7 +1958,8 @@ async function metricsPage(host      , kept        )                            
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
     ...split,
-    ...(accountWide ? limitsSection(all, reads.ok ? reads.value.items : null, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
+    ...notices,
+    ...(accountWide ? limitsSection(all, reads.ok ? reads.value.items : null, resets, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   ) };
 }
 
@@ -1744,12 +1969,14 @@ async function metricsAct(host      , id        , inputs                        
   else if (verb === "range" && RANGES.some(([value]) => value === inputs.range)) range = String(inputs.range);
   await limitsAct(host, id, inputs);
 }
-return { metricsPage, metricsAct };
+return { allAccounts, metricsPage, metricsAct };
 })();
 
-const __m8 = (() => {
-const { button, el, heading, list, listRow, stack, text } = __m0;
-const { choice, saveNotice, stored } = __m6;
+const __m10 = (() => {
+const { button, clean, el, heading, list, listRow, stack, text } = __m0;
+const { choice, saveNotice, stored } = __m8;
+const { allAccounts } = __m9;
+const { heldResets, limitedPools, resetLines, resetNotice } = __m6;
 const CONFIRM_HELP                                   = {
   confirm_each: "Each free reset asks you before CrazyAgent uses it.",
   one_click: "A free reset is used as soon as you click.",
@@ -1770,6 +1997,19 @@ const SOURCE_HELP                                   = {
 const line = (field       , label        , value        , help = "")       =>
   listRow(null, choice(field, label, value), ...(help === "" ? [] : [text(help, "muted")]));
 
+async function held(host      , settings               )                  {
+  const all = await allAccounts(host);
+  const resets = await heldResets(host, settings.spend_confirm, settings.resets_source);
+  if (all === null || resets.held === null) return [text("Couldn't load free resets.", "muted")];
+  const now = Date.now();
+  const rows = all.flatMap((account) => {
+    const lines = resetLines(account, resets, now);
+    return lines.length === 0 ? [] : [listRow(null, text(clean(account.label)), ...lines)];
+  });
+  const notices = settings.all_limited === "notice" ? await limitedPools(host, all, resets) : [];
+  return rows.length === 0 ? [...notices] : [...notices, ...resetNotice(), list(...rows)];
+}
+
 async function spendPage(host      )                {
   const settings = await stored(host);
   if (settings === null) {
@@ -1782,6 +2022,7 @@ async function spendPage(host      )                {
   return stack(
     heading("Free resets"),
     text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
+    ...(await held(host, settings)),
     list(
       line("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
       line("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),
@@ -1794,9 +2035,10 @@ return { spendPage };
 })();
 
 const { reply } = __m0;
-const { metricsAct, metricsPage } = __m7;
-const { save } = __m6;
-const { spendPage } = __m8;
+const { metricsAct, metricsPage } = __m9;
+const { save } = __m8;
+const { resetsAct } = __m6;
+const { spendPage } = __m10;
 
 const KINDS = ["model.ModelChanged"];
 
@@ -1809,6 +2051,7 @@ async function render(host      , input             )                       {
 async function act(host      , action                                                                             )                {
   const [verb, field = ""] = action.id.split(":");
   if (verb === "money") await save(host, field, String(action.inputs[field] ?? ""));
+  else if (verb === "reset") await resetsAct(host, action.id);
   else await metricsAct(host, action.id, action.inputs);
 }
 

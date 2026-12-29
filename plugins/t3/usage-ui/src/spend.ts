@@ -1,8 +1,11 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { button, el, heading, list, listRow, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { MoneySettings } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { button, clean, el, heading, list, listRow, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { choice, saveNotice, stored } from "./money.ts";
 import type { Field } from "./money.ts";
+import { allAccounts } from "./metrics.ts";
+import { heldResets, limitedPools, resetLines, resetNotice } from "./resets.ts";
 
 const CONFIRM_HELP: Readonly<Record<string, string>> = {
   confirm_each: "Each free reset asks you before CrazyAgent uses it.",
@@ -24,7 +27,23 @@ const SOURCE_HELP: Readonly<Record<string, string>> = {
 const line = (field: Field, label: string, value: string, help = ""): Tree =>
   listRow(null, choice(field, label, value), ...(help === "" ? [] : [text(help, "muted")]));
 
-/** The three free resets settings. Input: the host. Output: the tree. */
+/** The free resets of each account that is asked for them. Input: the host and the stored
+ * settings. Output: the lines. */
+async function held(host: Host, settings: MoneySettings): Promise<Tree[]> {
+  const all = await allAccounts(host);
+  const resets = await heldResets(host, settings.spend_confirm, settings.resets_source);
+  if (all === null || resets.held === null) return [text("Couldn't load free resets.", "muted")];
+  const now = Date.now();
+  const rows = all.flatMap((account) => {
+    const lines = resetLines(account, resets, now);
+    return lines.length === 0 ? [] : [listRow(null, text(clean(account.label)), ...lines)];
+  });
+  const notices = settings.all_limited === "notice" ? await limitedPools(host, all, resets) : [];
+  return rows.length === 0 ? [...notices] : [...notices, ...resetNotice(), list(...rows)];
+}
+
+/** Each account's free resets and the three settings for them. Input: the host. Output: the
+ * tree. */
 export async function spendPage(host: Host): Promise<Tree> {
   const settings = await stored(host);
   if (settings === null) {
@@ -37,6 +56,7 @@ export async function spendPage(host: Host): Promise<Tree> {
   return stack(
     heading("Free resets"),
     text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
+    ...(await held(host, settings)),
     list(
       line("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
       line("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),

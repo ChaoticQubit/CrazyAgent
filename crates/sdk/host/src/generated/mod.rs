@@ -1582,6 +1582,50 @@ impl model::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn resets(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model::ResetList, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn spend_reset(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn spend_reset_now(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn allow_spend(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _field: alloc::string::String,
+        _value: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl projects::Serve for Unserved {
@@ -6923,6 +6967,92 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls model.resets (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_resets(&self) -> Result<sdk::generated::model::ResetList, Refusal> {
+        self.caller.serve(
+            &model::RESETS,
+            (),
+            |_| model::check_resets_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.resets(&host, self.caller.plugin())
+            },
+            model::check_resets_output,
+        )
+    }
+
+    /// Calls model.spend_reset (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_spend_reset(&self, account: u64) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SPEND_RESET,
+            account,
+            model::check_spend_reset_input,
+            |provider, account| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .spend_reset(&host, self.caller.plugin(), account)
+            },
+            model::check_spend_reset_output,
+        )
+    }
+
+    /// Calls model.spend_reset_now (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_spend_reset_now(&self, account: u64) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SPEND_RESET_NOW,
+            account,
+            model::check_spend_reset_now_input,
+            |provider, account| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .spend_reset_now(&host, self.caller.plugin(), account)
+            },
+            model::check_spend_reset_now_output,
+        )
+    }
+
+    /// Calls model.allow_spend (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_allow_spend(
+        &self,
+        field: alloc::string::String,
+        value: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::ALLOW_SPEND,
+            (field, value),
+            |(field, value)| model::check_allow_spend_input(field, value),
+            |provider, (field, value)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .allow_spend(&host, self.caller.plugin(), field, value)
+            },
+            model::check_allow_spend_output,
+        )
+    }
+
     /// Calls model_rows.accounts (model_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
@@ -7269,6 +7399,38 @@ impl sdk::Host for Bound<'_, '_> {
             |_| model_store::check_ask_limits_input(),
             |_| self.providers.model_store.ask_limits(self.caller.plugin()),
             model_store::check_ask_limits_output,
+        )
+    }
+
+    /// Calls model_store.resets (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_resets(&self) -> Result<sdk::generated::model_store::ResetRows, Refusal> {
+        self.caller.call(
+            &model_store::RESETS,
+            (),
+            |_| model_store::check_resets_input(),
+            |_| self.providers.model_store.resets(self.caller.plugin()),
+            model_store::check_resets_output,
+        )
+    }
+
+    /// Calls model_store.request_reset (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_request_reset(
+        &self,
+        account: u64,
+        how: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &model_store::REQUEST_RESET,
+            (account, how),
+            |(account, how)| model_store::check_request_reset_input(account, how),
+            |(account, how)| {
+                self.providers
+                    .model_store
+                    .request_reset(self.caller.plugin(), account, how)
+            },
+            model_store::check_request_reset_output,
         )
     }
 

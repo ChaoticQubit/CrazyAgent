@@ -11,6 +11,7 @@ pub mod number;
 pub mod order;
 pub mod pools;
 pub mod request;
+mod resets;
 pub mod retry;
 pub mod routing;
 mod schedule;

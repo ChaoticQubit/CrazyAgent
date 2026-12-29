@@ -112,6 +112,12 @@ pub(super) const ACTIONS: &[Action] = actions![
         "Agents in this project will run with no sandbox."
         ["project" "Project", "policy" "Access rules", "read_paths" "Extra read-only folders",
          "hidden_paths" "Folders agents can't open"];
+    "model.allow_spend" "Let free resets be used with less asking"
+        "Free resets can then be used without asking you each time. A used reset can't be taken back."
+        ["field" "Setting", "value" "New value"];
+    "model.spend_reset" "Use a free reset"
+        "One of this account's free resets is used now, so its limits start over. This can't be undone."
+        ["account" "Account"];
     "projects.end_move" "Finish or undo a move of your projects folder"
         "A move that stopped part way is ended." ["finish" "What happens"];
     "projects.move_home" "Move your projects folder"
@@ -199,6 +205,17 @@ fn yes_no(capability: &str, field: &str, on: bool) -> &'static str {
     if on { yes } else { no }
 }
 
+/// The words of the two spend settings a sheet loosens, the sent word for any other.
+fn choice_words(word: &str) -> &str {
+    match word {
+        "spend_confirm" => "Spend confirmation",
+        "all_limited" => "When every pool account is limited",
+        "one_click" => "One click",
+        "auto_spend" => "Spend on its own",
+        other => other,
+    }
+}
+
 /// The rows for one input field the host holds no name for.
 fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, value: &Value) {
     match (field, value) {
@@ -206,6 +223,9 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
         ("landing", _) => parts::landing(sheet, value),
         ("settings", _) => parts::sandbox(sheet, value),
         ("input", _) => sheet.unnamed |= value != NO_START_INPUT,
+        ("field" | "value", Value::String(word)) if action.capability == "model.allow_spend" => {
+            sheet.say(label, choice_words(word));
+        }
         ("picks", Value::Array(picks)) if !picks.is_empty() => {
             for pick in picks {
                 let counted = pick.as_u64().and_then(|at| at.checked_add(1));
@@ -383,6 +403,38 @@ impl Session {
         Some(vec![("Project", name), ("Workflow", workflow)])
     }
 
+    /// The rows for a free reset: the account by the name the host holds and how many
+    /// resets it holds. Inputs: when naming ends and the account.
+    async fn reset_rows(&self, until: Instant, account: &Value) -> Vec<(&'static str, String)> {
+        let named = json!({ "account": account });
+        let profile = self.held(until, "usage-ui", "model.profile", named).await;
+        let name = profile.and_then(|profile| {
+            let name = profile["name"].as_str()?;
+            let provider = profile["provider_name"].as_str()?;
+            Some(format!("{name} ({provider})"))
+        });
+        let number = account.as_str().unwrap_or_default();
+        let resets = self
+            .held(until, "usage-ui", "model.resets", json!({}))
+            .await;
+        let count = resets.as_ref().and_then(|list| {
+            let items = list["items"].as_array()?;
+            let item = items.iter().find(|item| item["account"] == *account)?;
+            item["count"].as_u64()
+        });
+        let used = match count {
+            Some(count) => format!("1 free reset of the {count} this account holds"),
+            None => "1 free reset. How many it holds is not known".to_owned(),
+        };
+        vec![
+            (
+                "Account",
+                name.unwrap_or_else(|| format!("Account number {number}")),
+            ),
+            ("What is used", used),
+        ]
+    }
+
     /// The sheet's rows for one call. A project, agent, question or run is named as the host
     /// holds it, and by what the call sent when the host does not or takes longer than
     /// [`NAMING`]. Inputs: the action and the call's input. Output: the rows, and whether the
@@ -423,6 +475,9 @@ impl Session {
                     held
                 }
                 "run" => self.run_rows(until, &projects, value).await,
+                "account" if action.capability == "model.spend_reset" => {
+                    Some(self.reset_rows(until, value).await)
+                }
                 _ => None,
             };
             if let Some(held) = held {

@@ -1,5 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { money, setMoney } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { allowSpend, money, setMoney } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { MoneySettings } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { el } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -15,6 +15,9 @@ const OPTIONS: Readonly<Record<Field, readonly Option[]>> = {
   all_limited: [["notice", "Notice"], ["no_hint", "No hint"], ["auto_spend", "Spend on its own"]],
   resets_source: [["off", "Don't read"], ["through_claude_code", "Through Claude Code"], ["as_claude_code", "As Claude Code"]],
 };
+
+/** The choices that let a reset be used with less asking, which the owner confirms. */
+const LOOSE = ["spend_confirm:one_click", "all_limited:auto_spend"];
 
 let refusedSave = "";
 
@@ -43,10 +46,14 @@ export function saveNotice(): Tree[] {
   return refusedSave === "" ? [] : [el({ kind: "notice", text: refusedSave, tone: "danger" })];
 }
 
-/** Stores a picked choice; a value the field does not offer is left alone. Inputs: the host,
- * the field and the picked value. */
+/** Stores a picked choice, through the owner's confirmation for a looser spend setting; a
+ * value the field does not offer is left alone and a declined sheet says nothing. Inputs: the
+ * host, the field and the picked value. */
 export async function save(host: Host, field: string, value: string): Promise<void> {
   if (!Object.hasOwn(OPTIONS, field) || !OPTIONS[field as Field].some(([option]) => option === value)) return;
-  const saved = await setMoney(host, field, value);
-  refusedSave = saved.ok ? "" : "Couldn't save that choice.";
+  const loose = LOOSE.includes(`${field}:${value}`);
+  const saved = await (loose ? allowSpend : setMoney)(host, field, value);
+  const code = saved.ok || !("code" in saved.refusal) ? "" : saved.refusal.code;
+  const declined = loose && (code === "owner_declined" || code === "confirm_refused");
+  refusedSave = saved.ok || declined ? "" : "Couldn't save that choice.";
 }

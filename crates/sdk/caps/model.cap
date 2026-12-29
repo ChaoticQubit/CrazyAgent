@@ -173,3 +173,30 @@ capability model.check_limits() -> unit
   access: write
   words: "Read your accounts' limits now"
   emits: ModelChanged { changed: bool }
+type AccountResets { account: u64, count: option<u32>, expires_ms: option<u64>, read_ms: option<u64>, ready: bool, blocked: option<text>, state: option<text>, outcome: option<text>, origin: option<text>, requested_ms: option<u64>, settled_ms: option<u64> }
+type ResetList { items: list<AccountResets> }
+capability model.resets() -> ResetList
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See your accounts' free resets"
+capability model.spend_reset(account: u64) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  confirm: owner
+  words: "Use one account's free reset"
+  emits: ModelChanged { changed: bool }
+capability model.spend_reset_now(account: u64) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Use a free reset at one click, when you chose that"
+  emits: ModelChanged { changed: bool }
+capability model.allow_spend(field: text, value: text) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  confirm: owner
+  words: "Let free resets be used with less asking"
+  emits: ModelChanged { changed: bool }

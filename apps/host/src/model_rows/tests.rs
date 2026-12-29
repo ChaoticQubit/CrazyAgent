@@ -2,6 +2,7 @@ use super::ModelRows;
 use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::gateway::HostRefusals;
 use crate::generated_served::served::served;
+use crate::projects_served_tests::as_owner;
 use crate::store;
 use crate::switches::HostSwitches;
 use bus_gateway::Gateway;
@@ -147,6 +148,15 @@ fn acting(
     secrets: &Names,
     run: impl FnOnce(&dyn Fn(&str, &str) -> Value),
 ) {
+    acting_as("viewer", db, secrets, run);
+}
+
+fn acting_as(
+    caller: &'static str,
+    db: &rusqlite::Connection,
+    secrets: &Names,
+    run: impl FnOnce(&dyn Fn(&str, &str) -> Value),
+) {
     let grants = Grants::new_serving(
         &[
             (
@@ -162,6 +172,7 @@ fn acting(
                 ],
             ),
             ("viewer", Tier::T3, &["model.read", "model.write"]),
+            ("usage-ui", Tier::T3, &["model.read", "model.write"]),
         ],
         &[("model", "model-access")],
         &PERMISSIONS,
@@ -176,10 +187,10 @@ fn acting(
     };
     let refusals = HostRefusals::new();
     let switches = HostSwitches::load(db);
-    let gateway = Gateway::new(&grants, &refusals, &switches);
     let served = served();
     run(&|capability, input| {
-        let host = Bound::serving(gateway.bind("viewer"), &providers, &served);
+        let gateway = as_owner(Gateway::new(&grants, &refusals, &switches), capability);
+        let host = Bound::serving(gateway.bind(caller), &providers, &served);
         match call_wire(&host, capability, input.as_bytes()) {
             Ok(output) => json!({"output": serde_json::from_slice::<Value>(&output).unwrap()}),
             Err(refusal) => refusal_to_wire(&refusal),
@@ -383,4 +394,140 @@ fn a_pool_takes_64_projects_and_the_longest_project_id() {
         assert_eq!(call("model.pools", "{}")["output"]["pools"][0], pool);
         assert_eq!(save(1, 129).0["code"], "pool_projects_invalid");
     });
+}
+
+fn seed_resets(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "INSERT INTO model_accounts(provider,method,name,model,keyed,signed_in)
+           VALUES ('chatgpt','subscription','Home','native-default',0,1);
+         INSERT INTO model_reset_counts VALUES (1,2,NULL,5);",
+    )
+    .unwrap();
+}
+
+fn attempts(db: &rusqlite::Connection) -> i64 {
+    db.query_row("SELECT COUNT(*) FROM model_reset_spends", [], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+/// A click spends only while the owner chose One click, only for the Free resets screen,
+/// and only the owner's confirmed verb may loosen a spend setting.
+#[test]
+fn a_reset_is_used_only_by_the_owners_choice() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    seed_resets(&db);
+    let spend = r#"{"account":"1"}"#;
+    let secrets = Names::default();
+    acting_as("usage-ui", &db, &secrets, |call| {
+        let refused = call("model.spend_reset_now", spend);
+        assert_eq!(refused["code"], "usage_spend_unconfirmed", "{refused}");
+        for (field, value) in [
+            ("spend_confirm", "one_click"),
+            ("all_limited", "auto_spend"),
+        ] {
+            let input = json!({"field": field, "value": value}).to_string();
+            let loose = call("model.set_money", &input);
+            assert_eq!(loose["code"], "money_needs_owner", "{loose}");
+        }
+        let other = call("model.allow_spend", r#"{"field":"prices","value":"off"}"#);
+        assert_eq!(other["code"], "money_choice_invalid", "{other}");
+        call(
+            "model.set_money",
+            r#"{"field":"spend_confirm","value":"off"}"#,
+        );
+        let off = call("model.spend_reset_now", spend);
+        assert_eq!(off["code"], "usage_spend_off", "{off}");
+        let asked = call("model.spend_reset", spend);
+        assert_eq!(asked["code"], "usage_spend_off", "{asked}");
+        assert_eq!(attempts(&db), 0);
+        call(
+            "model.allow_spend",
+            r#"{"field":"spend_confirm","value":"one_click"}"#,
+        );
+    });
+    acting(&db, &secrets, |call| {
+        let outside = call("model.spend_reset_now", spend);
+        assert_eq!(outside["code"], "model_spend_caller", "{outside}");
+        assert_eq!(attempts(&db), 0);
+    });
+    acting_as("usage-ui", &db, &secrets, |call| {
+        let held = call("model.resets", "{}")["output"]["items"][0].clone();
+        assert_eq!(held["count"], 2, "{held}");
+        assert_eq!(held["ready"], json!(true));
+        let used = call("model.spend_reset_now", spend);
+        assert_eq!(used["output"], json!(null), "{used}");
+        let held = call("model.resets", "{}")["output"]["items"][0].clone();
+        assert_eq!(held["state"], "queued", "{held}");
+    });
+    assert_eq!(attempts(&db), 1);
+}
+
+/// The host runs neither confirmed spend verb for a call the owner did not confirm.
+#[test]
+fn a_spend_with_a_sheet_needs_the_owners_confirm() {
+    let root = tempfile::tempdir().unwrap();
+    let writer = store::open(root.path()).unwrap();
+    seed_resets(&writer);
+    let grants: &'static Grants = Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                (
+                    "model-access",
+                    Tier::T1,
+                    &["model_rows.read", "model_rows.write"],
+                ),
+                ("usage-ui", Tier::T3, &["model.write"]),
+            ],
+            &[("model", "model-access")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ));
+    let dispatch = Dispatch::new(
+        root.path().to_path_buf(),
+        grants,
+        HostSwitches::load(&writer),
+        writer,
+        std::sync::Arc::new(crate::serving::Serving::default()),
+    );
+    for (verb, input) in [
+        ("model.spend_reset", r#"{"account":"1"}"#),
+        (
+            "model.allow_spend",
+            r#"{"field":"spend_confirm","value":"one_click"}"#,
+        ),
+    ] {
+        let reply = dispatch.call("usage-ui", Phase::Act, verb, input.as_bytes(), None);
+        let reply: Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(
+            reply["refusal"]["code"], "capability_needs_owner",
+            "{reply}"
+        );
+    }
+    assert_eq!(attempts(&store::open(root.path()).unwrap()), 0);
+}
+
+/// Choosing where Claude free resets are read from asks for every limit again.
+#[test]
+fn a_new_resets_source_asks_for_the_limits_again() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    seed_resets(&db);
+    acting(&db, &Names::default(), |call| {
+        call(
+            "model.set_money",
+            r#"{"field":"resets_source","value":"as_claude_code"}"#,
+        );
+    });
+    let asked: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM model_limit_reads WHERE asked=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(asked > 0);
 }

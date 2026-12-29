@@ -19,6 +19,12 @@ const CHOICES: [(&str, &[&str]); 6] = [
     ),
 ];
 
+/// The choices that let a reset be used with less asking, stored only by the confirmed verb.
+const LOOSE: [(&str, &str); 2] = [
+    ("spend_confirm", "one_click"),
+    ("all_limited", "auto_spend"),
+];
+
 /// The longest project name usage rows keep, in bytes.
 const PROJECT_BYTES_MAX: usize = 128;
 
@@ -49,16 +55,33 @@ pub fn money(host: &dyn Host) -> Result<MoneySettings, Refusal> {
     })
 }
 
+/// Stores one of the two looser spend choices, after the owner's confirm. Inputs: the host,
+/// the field and its value. Output: nothing, `money_choice_invalid` or the refusal.
+pub fn allow_spend(host: &dyn Host, field: String, value: String) -> Result<(), Refusal> {
+    if !LOOSE.contains(&(field.as_str(), value.as_str())) {
+        return Err(rejected("money_choice_invalid"));
+    }
+    model_store::set_setting(host, field, Some(value))
+}
+
 /// Stores one choice and leaves the others. Inputs: the host, the field and its value.
-/// Output: nothing, `money_choice_invalid` or the refusal.
+/// Output: nothing, `money_choice_invalid`, `money_needs_owner` or the refusal.
 pub fn set_money(host: &dyn Host, field: String, value: String) -> Result<(), Refusal> {
+    if LOOSE.contains(&(field.as_str(), value.as_str())) {
+        return Err(rejected("money_needs_owner"));
+    }
     let known = CHOICES
         .iter()
         .any(|(name, values)| *name == field && values.contains(&value.as_str()));
     if !known {
         return Err(rejected("money_choice_invalid"));
     }
-    model_store::set_setting(host, field, Some(value))
+    let reread = field == "resets_source";
+    model_store::set_setting(host, field, Some(value))?;
+    if reread {
+        let _read_later_if_not_now = model_store::ask_limits(host);
+    }
+    Ok(())
 }
 
 /// The usage of each account and model since the start of the hour holding `since_ms`.

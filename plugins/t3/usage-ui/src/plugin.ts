@@ -3,6 +3,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { reply } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { metricsAct, metricsPage } from "./metrics.ts";
 import { save } from "./money.ts";
+import { resetsAct } from "./resets.ts";
 import { spendPage } from "./spend.ts";
 
 const KINDS = ["model.ModelChanged"];
@@ -20,5 +21,6 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
 export async function act(host: Host, action: { readonly id: string; readonly inputs: Readonly<Record<string, unknown>> }): Promise<void> {
   const [verb, field = ""] = action.id.split(":");
   if (verb === "money") await save(host, field, String(action.inputs[field] ?? ""));
+  else if (verb === "reset") await resetsAct(host, action.id);
   else await metricsAct(host, action.id, action.inputs);
 }
