@@ -491,6 +491,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 @media (max-width: 1100px) {
   .ui-split.ui-fill { flex: none; flex-wrap: wrap; }
   .ui-split.ui-fill > .ui-split-side { flex-basis: auto !important; width: 100%; overflow: visible; }
+  .ui-split.ui-fill > .ui-split-side:first-child { height: 144px; overflow: auto; }
 }
 @media (max-width: 760px) {
   .frame { grid-template-columns: 176px minmax(0, 1fr); }

@@ -2724,7 +2724,12 @@ pub const BUNDLED_GRANTS: [BundledGrant; 25] = [
     BundledGrant {
         plugin: "changes-ui",
         tier: Tier::T3,
-        permissions: &["agent_desk.confirm", "agent_desk.read", "agent_desk.write"],
+        permissions: &[
+            "agent_desk.confirm",
+            "agent_desk.events",
+            "agent_desk.read",
+            "agent_desk.write",
+        ],
         essential: false,
         capabilities: &[],
         subscribes: &[],
