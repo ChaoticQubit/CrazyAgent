@@ -41,6 +41,7 @@ export function liveRows(page) {
   for (const node of nodes) {
     const { component } = node;
     if (component.kind === "text" && component.text.startsWith("More files match")) found.cut = true;
+    if (component.kind === "text" && component.text.includes(" left out: ")) found.left = component.text;
     const id = component.action?.id;
     const name = (node.children ?? []).map((at) => nodes[at]?.component.text).find((text) => typeof text === "string");
     if (typeof id !== "string" || name === undefined) continue;
@@ -158,7 +159,7 @@ export function createGoTo({ document: doc, root, pick, changed, typed = () => {
     }
     const opener = doc.activeElement ?? null;
     const backdrop = el("div", "overlay-backdrop");
-    const panel = el("div", "overlay-panel");
+    const panel = el("div", "overlay-panel go-to");
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Go to");
     const field = el("input", "input");

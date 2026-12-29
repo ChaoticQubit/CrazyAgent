@@ -268,6 +268,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .notice.info { background: var(--accent-soft); color: var(--accent-text); }
 .notice.ok { background: var(--ok-soft); color: var(--ok); }
 .notice.danger { background: var(--danger-soft); color: var(--danger); }
+.overlay-panel.go-to { width: min(560px, calc(100vw - 32px)); padding: var(--space-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-dialog); }
 .go-to-list { display: grid; gap: 2px; margin-top: var(--space-3); }
 .go-to-row { display: flex; justify-content: space-between; gap: var(--space-3); padding: 6px 10px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; }
 .go-to-row[aria-selected="true"], .go-to-row:hover { background: var(--surface-2); }

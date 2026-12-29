@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { liveRows } from "../frontend/goto.js";
+import { readFileSync } from "node:fs";
 import { actsOf, keyPress, PLACES, rendersOf, setup, trusted, withClass, where } from "./frame-support.mjs";
 
 const NAV = PLACES.filter((row) => row.plugin === "keys-help" || row.plugin === "projects-ui" || row.slot === "tabs"
@@ -187,4 +189,18 @@ test("with typing in the terminal only, a file picked from another tab goes into
   pickFirst(world, "zz9", [["open:file:0", "src/zz9.rs"]]);
   agentsWorker(world).reply(shown([{ component: { kind: "desktop_only", feature: "terminal", title: "T", handle: "session" } }]));
   assert.deepEqual(actsOf(agentsWorker(world)).map((act) => act.id), ["tag:given"]);
+});
+
+test("Go to has a surface, so the page behind does not show through its rows", () => {
+  const world = app();
+  world.press("k");
+  const panel = where(world.root, (node) => node.getAttribute?.("aria-label") === "Go to" && node.getAttribute?.("role") === "dialog")[0];
+  assert.match(panel?.className ?? "", /\bgo-to\b/);
+  const css = readFileSync(new URL("../frontend/page.css", import.meta.url), "utf8");
+  assert.match(css, /\.overlay-panel\.go-to \{[^}]*background: var\(--surface\)/);
+});
+
+test("Go to's note passes on that files were left out", () => {
+  const found = liveRows({ nodes: [{ component: { kind: "field", id: "find.query", value: "a" } }, { component: { kind: "text", text: "2 files are left out: why." } }] });
+  assert.equal(found.left, "2 files are left out: why.");
 });

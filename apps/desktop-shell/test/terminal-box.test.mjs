@@ -543,3 +543,11 @@ test("typing in the terminal only refuses a tag at once, also before the termina
   await page.pass(3);
   assert.equal(fieldOf(page).value, "");
 });
+
+test("a tag is never put into the box of a plain shell, where a file name could run", async () => {
+  const page = rig({ input: () => "box" });
+  page.show("shell", "terminals-ui");
+  await page.pass(3);
+  assert.equal(page.terminals.tag("p1", "@a.rs"), false);
+  assert.equal(fieldOf(page).value, "");
+});

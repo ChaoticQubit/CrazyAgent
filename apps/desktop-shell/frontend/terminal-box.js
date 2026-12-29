@@ -192,6 +192,10 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
       if (pages.has(parts.box)) held.tags = null;
       return;
     }
+    if (terminals.inShell(held.tags.project)) {
+      held.tags = null;
+      return;
+    }
     const at = terminals.front(held.tags.project);
     if (at === null || parts.composer.form.hidden) return;
     parts.composer.turn(at);
@@ -203,7 +207,7 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
    * project and the words. Output: false where the terminal is typed into with no box. */
   function tag(project, words) {
     const shown = parts !== null && parts.box.isConnected && terminals.front(project) !== null;
-    if (input?.() === "terminal" || (shown && parts.composer.form.hidden)) return false;
+    if (input?.() === "terminal" || (shown && (parts.composer.form.hidden || terminals.inShell(project)))) return false;
     const waiting = held.tags?.project === project ? held.tags.words : [];
     held.tags = { project, words: [...waiting, words].slice(-TAGS_MAX) };
     deliver();

@@ -43,7 +43,7 @@ export function createGoToLive({ document, places, plugins, route, matches, entr
       files: found.query !== asked ? [] : found.files.map((path) => ({
         label: path, kind: "File", action: "file", project: route().id, path,
       })),
-      note: found.query === asked && found.cut ? "More files match. Type more of the name." : "",
+      note: found.query === asked ? [found.cut ? "More files match. Type more of the name." : "", found.left ?? ""].filter(Boolean).join(" ") : "",
     });
     ask();
   }
