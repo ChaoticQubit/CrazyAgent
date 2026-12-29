@@ -10,7 +10,9 @@ const KINDS = ["model.ModelChanged"];
 /** Draws the free resets settings for the page "spend", else the Metrics page. Inputs: the
  * bound host and the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
-  return reply(input.page === "spend" ? await spendPage(host) : await metricsPage(host), KINDS);
+  if (input.page === "spend") return reply(await spendPage(host), KINDS);
+  const { tree, keep } = await metricsPage(host, input.keep ?? "");
+  return reply(tree, KINDS, keep === undefined ? {} : { keep });
 }
 
 /** Saves a money choice, or does what the Metrics page asked; "retry" changes nothing and the

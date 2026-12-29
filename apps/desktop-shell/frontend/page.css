@@ -117,6 +117,7 @@
   --z-drawer: 20;
   --z-dialog: 30;
   --z-menu: 40;
+  --z-ask: 50;
   --z-toast: 50;
   color-scheme: light;
 }
@@ -244,12 +245,16 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .ui-fold > summary { cursor: pointer; color: var(--text-2); font-weight: var(--weight-ui); }
 .ui-fold > summary:hover { color: var(--text); }
 .ui-fold > :not(summary) { margin-top: var(--space-3); }
-.badge { display: inline-flex; align-items: center; gap: 6px; justify-self: start; max-width: 100%; min-height: 22px; padding: 0; font-family: var(--mono); font-size: var(--font-secondary); line-height: var(--leading-secondary); font-weight: var(--weight-ui); color: var(--text-2); }
-.badge::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: var(--radius-pill); background: currentColor; }
+.badge { display: inline-flex; align-items: center; gap: 6px; justify-self: start; max-width: 100%; min-height: 22px; padding: 0 8px; border-radius: var(--radius-control); background: var(--surface-2); font-family: var(--mono); font-size: var(--font-secondary); line-height: var(--leading-secondary); font-weight: var(--weight-ui); color: var(--text-2); }
+.badge[data-working]::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: var(--radius-pill); background: currentColor; }
 .tone-ok { color: var(--ok); }
 .tone-warn { color: var(--warn); }
 .tone-danger { color: var(--danger); }
 .tone-info { color: var(--running); }
+.badge.tone-ok { background: var(--ok-soft); }
+.badge.tone-warn { background: var(--warn-soft); }
+.badge.tone-danger { background: var(--danger-soft); }
+.badge.tone-info { background: var(--running-soft); }
 @media (prefers-reduced-motion: no-preference) { .badge[data-working]::before { animation: badge-pulse 1.2s ease-in-out infinite; } }
 @keyframes badge-pulse { 50% { opacity: 0.4; } }
 .empty-state { display: grid; gap: var(--space-2); justify-items: start; padding: var(--space-10) var(--space-6); border: 1px dashed var(--border-input); border-radius: var(--radius-panel); background: var(--surface); }
@@ -386,7 +391,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--primary); font-weight: 600; }
 
 #frame { flex: 1; min-height: 0; }
-.frame { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100%; min-height: 0; background: var(--bg); color: var(--text); }
+.frame { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100%; min-height: 0; background: var(--bg); color: var(--text); isolation: isolate; }
 .frame-nav { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); overflow: auto; border-right: 1px solid var(--border); background: var(--surface); }
 .frame-links { display: flex; flex-direction: column; gap: var(--space-1); }
 .frame-link { display: block; padding: 6px 10px; border-radius: var(--radius-control); color: var(--text-2); text-decoration: none; font-weight: var(--weight-ui); }
@@ -421,8 +426,13 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .overlay-backdrop[inert] { pointer-events: none; }
 .overlay-panel { max-height: calc(100dvh - 32px); overflow: auto; display: flex; flex-direction: column; gap: var(--space-2); }
 .overlay-bar { display: flex; justify-content: flex-end; }
+.page-overlay { position: fixed; inset: 0; z-index: var(--z-drawer); display: flex; align-items: center; justify-content: center; background: var(--scrim); }
+.page-drawer { justify-content: flex-end; }
+.dialog:focus, .drawer:focus { outline: none; }
+.overlay-panel .page-overlay { position: static; background: none; }
+.ask-backdrop { z-index: var(--z-ask); }
 .overlay-panel .dialog, .overlay-panel .drawer { margin: 0; }
-.ask-panel { width: min(520px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); }
+.ask-panel { width: min(520px, calc(100vw - 32px)); padding: 20px; border: 2px solid var(--primary); border-radius: 12px; background: var(--surface); color: var(--text); }
 .ask-title, .ask-words, .ask-capability { margin: 0; }
 .ask-title { font-size: 16px; }
 .ask-hosts { margin: 0; }

@@ -482,7 +482,8 @@ export function createFrame(env) {
 
   function key(event) {
     if (ask.active()) return false;
-    const covered = overlays.length > 0 || goTo.active();
+    const covered = overlays.length > 0 || goTo.active()
+      || doc.querySelector?.(".page-overlay") != null;
     return dispatch(table, event, (action, pressed) => (covered && !LAYERED.has(action) ? false : actions[action](pressed)));
   }
 

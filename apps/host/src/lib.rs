@@ -30,6 +30,8 @@ pub mod landing_diff;
 /// The 2.5 host layout and the one entry point that builds an agent's sandbox.
 mod layout;
 /// The host's model access rows and their tables.
+#[cfg(unix)]
+mod limits;
 pub mod model_rows;
 /// The owner capability files the host keeps for its owner clients, and the check that
 /// admits an owner client by them.

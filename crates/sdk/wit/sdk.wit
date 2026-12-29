@@ -1416,12 +1416,19 @@ interface message-rows {
 }
 
 interface model-types {
+  record window-use {
+    percent: option<u16>,
+    resets-at-ms: option<u64>,
+  }
+
   record account {
     id: u64,
     provider: string,
     label: string,
     limited: bool,
     signed-in: bool,
+    five-hour: option<window-use>,
+    weekly: option<window-use>,
   }
 
   record account-page {
@@ -1557,6 +1564,7 @@ interface model-types {
     input-tokens: u64,
     output-tokens: u64,
     cents: u64,
+    unpriced-tokens: u64,
   }
 
   record usage-table {

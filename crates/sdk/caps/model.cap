@@ -1,6 +1,7 @@
 events "Follow your accounts and pools"
 
-type Account { id: u64, provider: text, label: text, limited: bool, signed_in: bool }
+type WindowUse { percent: option<u16>, resets_at_ms: option<u64> }
+type Account { id: u64, provider: text, label: text, limited: bool, signed_in: bool, five_hour: option<WindowUse>, weekly: option<WindowUse> }
 type AccountPage { items: list<Account>, more: bool }
 type Pick { account: u64, model: text }
 type Usage { account: u64, input_tokens: u64, output_tokens: u64, cents: u64 }
@@ -130,7 +131,7 @@ capability model.set_provider_retry(choice: text) -> unit
   words: "Change what agents do when a model provider can't be reached"
   emits: ModelChanged { changed: bool }
 type MoneySettings { main_number: text, prices: text, project_limits: text, spend_confirm: text, all_limited: text, resets_source: text }
-type ModelUsage { account: u64, model: text, input_tokens: u64, output_tokens: u64, cents: u64 }
+type ModelUsage { account: u64, model: text, input_tokens: u64, output_tokens: u64, cents: u64, unpriced_tokens: u64 }
 type UsageTable { rows: list<ModelUsage>, more: bool }
 capability model.money() -> MoneySettings
   tier: t1
