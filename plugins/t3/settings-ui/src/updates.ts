@@ -31,6 +31,10 @@ const SENTENCES: Readonly<Record<string, string>> = {
   update_not_installed: "No installed update is waiting for a restart.",
   update_link_cli_failed: "Couldn't install the command line tool. Try again.",
   update_link_cli_unserved: "The command line tool can't be installed from this copy of CrazyAgent.",
+  agents_stop_unconfirmed: "The engine ended its agents but couldn't confirm that everything it runs has ended, so it wasn't restarted. Try again in a moment.",
+  engine_not_answering: "The engine didn't answer when it was asked to stop, so it wasn't restarted. Try again in a moment.",
+  engine_key_unreadable: "CrazyAgent couldn't read the key it shares with the engine, so the engine wasn't restarted. Check that its data folder can be read.",
+  engine_restarting: "The engine is already restarting. Wait for it to finish.",
   busy: "Another update step is still running. Wait for it to finish.",
 };
 const STALE: readonly string[] = ["update_not_newer", "update_version_changed"];
@@ -110,11 +114,14 @@ const busy = (progress: UpdateProgress): boolean =>
   progress.stage === "downloading" || progress.stage === "installing" || progress.stage === "installed";
 
 /** The engine's restart, offered by a client that runs the engine and only while no update
- * is installing or waiting. */
+ * is installing or waiting, with why the last one left the engine as it was. */
 function engine(progress: UpdateProgress): Tree[] {
   if (progress.stage === "unavailable" || busy(progress)) return [];
+  const kept = progress.stage === "idle" ? progress.failure : null;
   return [
     heading("Engine"),
+    ...(kept === null ? [] : [el({ kind: "notice", tone: "danger",
+      text: Object.hasOwn(SENTENCES, kept) ? SENTENCES[kept]! : clean(`The engine wasn't restarted. (${kept})`) })]),
     list(listRow("terminal", row(
       text("The engine runs your agents and terminals in the background."),
       button("Restart the engine", "updates:restart_engine"),
@@ -179,11 +186,11 @@ export async function restart(host: Host): Promise<void> {
   note = done.ok ? null : refusedNote(note, "Couldn't restart.", done.refusal);
 }
 
-/** Restarts the background engine; the owner confirms it. Input: the bound host. Output:
- * none. */
+/** Restarts the background engine; the owner confirms it, and the window tells how it goes.
+ * Input: the bound host. Output: none. */
 export async function restartEngine(host: Host): Promise<void> {
   const done = await restartEngineCall(host);
-  note = done.ok ? { tone: "success", text: "The engine is restarting." } : refusedNote(note, "Couldn't restart the engine.", done.refusal);
+  note = done.ok ? null : refusedNote(note, "Couldn't restart the engine.", done.refusal);
 }
 
 /** Links the terminal command to this app; the owner confirms it. Input: the bound host.
