@@ -618,42 +618,68 @@ fn a_roadmap_check_is_wished_run_once_stored_and_goes_with_the_project() {
         .unwrap();
     };
     let read = || {
-        case.call(PLUGIN, |host| plugin::roadmap_status(host, id.clone()))
+        case.call(READER, |host| projects::roadmap_status(host, id.clone()))
             .unwrap()
     };
     let ask = || {
-        case.call(PLUGIN, |host| {
-            plugin::roadmap_status_refresh(host, id.clone())
+        case.owner_call("projects.roadmap_status_refresh", |host| {
+            projects::roadmap_status_refresh(host, id.clone())
         })
     };
     let wanted = || case.call(PLUGIN, plugin::roadmap_statuses_wanted).unwrap();
-    let start = || {
-        case.call(PLUGIN, |host| plugin::roadmap_status_started(host, &id))
-            .unwrap()
-    };
-    let listed: String = (1..=70).map(|n| format!("- Item {n}\n")).collect();
-    write(&listed);
-    assert_eq!(start(), None, "nothing is wished for");
-    ask().unwrap();
-    assert!(read().stale && read().pages.is_empty());
-    assert_eq!(wanted(), std::slice::from_ref(&id));
-    let mut states = start().unwrap();
-    assert_eq!(states.len(), 70);
-    assert!(read().running && !read().stale && wanted().is_empty());
-    assert_eq!(start(), None, "one run at a time");
-    case.call(PLUGIN, |host| plugin::roadmap_status_landed(host, &id))
-        .unwrap();
-    assert!(wanted().is_empty(), "a landing waits for the run to end");
-    states[69].status = Status::Done;
-    states[69].evidence = "a".repeat(400);
-    let finish = |outcome: Result<(&[_], u64), &str>| {
+    let start = |run: u64| {
         case.call(PLUGIN, |host| {
-            plugin::roadmap_status_finish(host, &id, outcome)
+            plugin::roadmap_status_started(host, &id, run)
         })
         .unwrap()
     };
-    assert!(finish(Ok((&states, 7))));
-    assert!(!finish(Err("late")), "a second finish stores nothing");
+    let running = || case.call(PLUGIN, plugin::roadmap_statuses_running).unwrap();
+    let choose = |roadmap| {
+        let choices = RefreshSettings {
+            overview: RefreshWhen::AfterLanding,
+            apply: ApplyWhen::AlwaysAsk,
+            roadmap,
+        };
+        case.call(READER, |host| {
+            projects::save_refresh(host, id.clone(), choices)
+        })
+        .unwrap();
+    };
+    assert_eq!(
+        case.call(READER, |host| projects::roadmap_status_refresh(
+            host,
+            id.clone()
+        )),
+        Err(Refusal::Failed {
+            code: "capability_needs_owner".to_owned()
+        })
+    );
+    let listed: String = (1..=200).map(|n| format!("- Item {n}\n")).collect();
+    write(&listed);
+    assert_eq!(start(1), None, "nothing is wished for");
+    ask().unwrap();
+    assert!(read().stale && read().pages.is_empty());
+    assert_eq!(wanted(), std::slice::from_ref(&id));
+    let mut states = start(1).unwrap();
+    assert_eq!(states.len(), 200);
+    assert_eq!(running(), [(id.clone(), 1)]);
+    assert!(read().running && !read().stale && wanted().is_empty());
+    assert_eq!(start(2), None, "one run at a time");
+    case.call(PLUGIN, |host| plugin::roadmap_status_landed(host, &id))
+        .unwrap();
+    assert!(wanted().is_empty(), "a landing waits for the run to end");
+    for state in &mut states {
+        state.status = Status::Done;
+        state.evidence = "a".repeat(400);
+    }
+    let finish = |run: u64, outcome: Result<(&[_], u64), &str>| {
+        case.call(PLUGIN, |host| {
+            plugin::roadmap_status_finish(host, &id, run, outcome)
+        })
+        .unwrap()
+    };
+    assert!(finish(1, Ok((&states, 7))));
+    assert!(!finish(1, Err("late")), "a second finish stores nothing");
     assert_eq!(wanted(), std::slice::from_ref(&id));
     let done = read();
     assert_eq!(
@@ -661,13 +687,13 @@ fn a_roadmap_check_is_wished_run_once_stored_and_goes_with_the_project() {
             .iter()
             .map(|page| page.items.len())
             .collect::<Vec<_>>(),
-        [50, 20]
+        [50, 50, 50, 50]
     );
     assert_eq!((done.checked_ms, done.running), (Some(7), false));
-    assert_eq!(done.pages[1].items[19].status, Status::Done);
-    assert_eq!(done.pages[1].items[19].evidence.len(), 300);
-    start().unwrap();
-    assert!(finish(Err("no reply")));
+    assert_eq!(done.pages[3].items[49].status, Status::Done);
+    assert_eq!(done.pages[3].items[49].evidence.len(), 300);
+    start(2).unwrap();
+    assert!(finish(2, Err("no reply")));
     assert_eq!(read().problem.as_deref(), Some("no reply"));
     assert_eq!(read().checked_ms, Some(7));
     write("- Item 70\n- New\n");
@@ -679,17 +705,20 @@ fn a_roadmap_check_is_wished_run_once_stored_and_goes_with_the_project() {
         .collect();
     assert_eq!(shown, [("Item 70", Status::Done), ("New", Status::Pending)]);
     ask().unwrap();
-    start().unwrap();
-    let off = RefreshSettings {
-        overview: RefreshWhen::AfterLanding,
-        apply: ApplyWhen::AlwaysAsk,
-        roadmap: RefreshWhen::Off,
-    };
-    case.call(READER, |host| projects::save_refresh(host, id.clone(), off))
-        .unwrap();
+    choose(RefreshWhen::Off);
     assert!(!read().running && !read().stale);
     assert_eq!(ask(), Err(rejected("roadmap_status_off")));
-    assert!(!finish(Ok((&states, 9))), "off stores nothing");
+    choose(RefreshWhen::RefreshOnly);
+    assert!(wanted().is_empty(), "Off drops the wish");
+    ask().unwrap();
+    start(3).unwrap();
+    choose(RefreshWhen::Off);
+    choose(RefreshWhen::RefreshOnly);
+    assert!(running().is_empty(), "Off drops the claim");
+    ask().unwrap();
+    start(4).unwrap();
+    assert!(!finish(3, Err("late")), "a closed run ends nothing");
+    assert!(finish(4, Ok((&states[..1], 9))));
     case.owner_call("projects.remove", |host| projects::remove(host, id.clone()))
         .unwrap();
     let keys = case
