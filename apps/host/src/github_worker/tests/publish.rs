@@ -509,3 +509,33 @@ fn a_lost_answer_and_a_host_that_stopped_make_one_repository() {
         .count();
     assert_eq!(posts, 1);
 }
+
+#[test]
+fn a_publish_given_up_leaves_no_kept_commit_and_the_next_one_gets_through() {
+    let (case, _) = hostile();
+    case.start();
+    case.drain();
+    case.approve();
+    case.server.answers(Mode::DropAsked);
+    let stopped = Some("github_push_failed".into());
+    assert_eq!(case.drain(), (Step::Created, stopped));
+    let pushes = case
+        .layout
+        .state_root()
+        .join(crate::git_remote::push::PUSHES);
+    let kept = || {
+        std::fs::read_dir(&pushes)
+            .expect("the kept commits")
+            .count()
+    };
+    assert_eq!(kept(), 1);
+    let project = case.project.clone();
+    case.write(|host| GITHUB.publish_discard(host, super::super::HOST_CALLER, project));
+    assert_eq!(case.shown().left.as_deref(), Some("octocat/shop"));
+    assert_eq!(kept(), 1);
+    case.drain();
+    assert_eq!(kept(), 0);
+    case.server.answers(Mode::Serve);
+    case.start();
+    assert_eq!(case.drain(), (Step::Lines, None));
+}

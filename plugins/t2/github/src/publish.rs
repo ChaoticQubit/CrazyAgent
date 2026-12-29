@@ -916,6 +916,9 @@ fn current(
 /// Inputs: the kernel and the ended job. Output: nothing, or the refusal.
 pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusal> {
     if ended.job == DROP_JOB {
+        if ended.output.is_empty() {
+            return kernel.remove(DROPS_KEY);
+        }
         for commit in texts(&json::read(&ended.output)?, "dropped") {
             unqueued(kernel, DROPS_KEY, &commit)?;
         }
@@ -1061,11 +1064,12 @@ fn created(row: &mut Row, output: &Json, code: &str) -> bool {
     false
 }
 
-/// Records the push, and takes it back from the count when nothing was sent. A commit no longer
-/// kept is checked again; the repository stays its own.
+/// Records the push, and takes it back from the count only when the job says that nothing was
+/// sent: a job the host ended itself says nothing. A commit no longer kept is checked again; the
+/// repository stays its own.
 fn pushed(row: &mut Row, output: &Json, code: &str) -> bool {
     row.stopped = code.into();
-    if !code.is_empty() && !flag(output, "sent") {
+    if flag(output, "unsent") {
         row.pushes = row.pushes.saturating_sub(1);
     }
     match code {

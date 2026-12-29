@@ -274,27 +274,27 @@ fn create(kernel: &mut dyn Publisher, row: &Row, account: &Account) -> Learned {
 
 /// Sends the commit to the repository this publish made and to no other. git says only that it
 /// failed, so GitHub is asked again to tell a lost network or a refused token apart. A failure
-/// after git was started says that the commit may have been sent.
+/// before git was started says that nothing was sent.
 fn push(kernel: &mut dyn Publisher, row: &Row) -> Learned {
+    let unsent = |code: String| (code, Json::object([("unsent", Json::bool(true))]));
     let made = Made {
         full_name: row.made.clone(),
         id: row.made_id,
     };
-    let repository = repos::split(&row.made).ok_or_else(|| stopped(repos::NAME_INVALID))?;
-    create::still(kernel, &made, row.plan.is_private).map_err(stopped)?;
-    let token = repos::token(kernel).map_err(stopped)?;
-    let sent = |code: String| (code, Json::object([("sent", Json::bool(true))]));
+    let repository = repos::split(&row.made).ok_or_else(|| unsent(repos::NAME_INVALID.into()))?;
+    create::still(kernel, &made, row.plan.is_private).map_err(unsent)?;
+    let token = repos::token(kernel).map_err(unsent)?;
     match kernel
         .push(repository, &row.commit, &row.branch, token)
         .map_err(code_of)
     {
         Ok(()) => Ok(Json::object([])),
-        Err(code) if code == NOT_KEPT => Err(stopped(code)),
+        Err(code) if code == NOT_KEPT => Err(unsent(code)),
         Err(code) if code == PUSH_FAILED => {
-            create::still(kernel, &made, row.plan.is_private).map_err(sent)?;
-            Err(sent(code))
+            create::still(kernel, &made, row.plan.is_private).map_err(stopped)?;
+            Err(stopped(code))
         }
-        Err(code) => Err(sent(code)),
+        Err(code) => Err(stopped(code)),
     }
 }
 

@@ -717,6 +717,33 @@ fn a_publish_given_up_has_the_copy_of_its_commit_removed_before_another_one_runs
 }
 
 #[test]
+fn a_job_the_host_ended_itself_counts_the_push_and_never_runs_the_removal_twice() {
+    let ended = |job: String, project| Ended {
+        job,
+        project,
+        code: Some("github_publish_stopped".into()),
+        output: Default::default(),
+        ended_ms: NOW_MS,
+    };
+    let mut fake = Fake::new().started();
+    let approval = fake.approval();
+    approve(&mut fake, PROJECT, approval).unwrap();
+    while fake.shown().step != Step::Created {
+        assert!(fake.step());
+    }
+    let work = take(&mut fake, NOW_MS).unwrap().expect("the push");
+    finish(&mut fake, ended(work.job, work.project)).unwrap();
+    assert_eq!(fake.shown().stopped, stop("github_publish_stopped"));
+    discard(&mut fake, PROJECT).unwrap();
+    let told = stop("github_publish_left_maybe_pushed");
+    assert_eq!(fake.shown().stopped, told);
+
+    let work = take(&mut fake, NOW_MS).unwrap().expect("the removal");
+    finish(&mut fake, ended(work.job, work.project)).unwrap();
+    assert_eq!(take(&mut fake, NOW_MS).unwrap(), None);
+}
+
+#[test]
 fn a_kept_origin_is_told_and_a_late_job_changes_nothing() {
     let mut fake = Fake::new().started();
     fake.origin = false;
