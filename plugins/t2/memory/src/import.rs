@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::memory::{Imported, LeftOut};
+use sdk::generated::memory::{Found, Imported, LeftOut};
 
 use crate::notes::{self, Store};
 
@@ -66,7 +66,7 @@ fn planned(
         .collect();
     let mut files = folder.files()?;
     files.sort();
-    let mut names = Vec::new();
+    let mut notes = Vec::new();
     let mut texts: Vec<String> = Vec::new();
     let mut left_out = Vec::new();
     for (path, size) in files.into_iter().filter(|(path, _)| markdown(path)) {
@@ -75,7 +75,10 @@ fn planned(
             Ok(text) if there.contains(&text.as_str()) || texts.contains(&text) => "duplicate",
             Ok(_) if !notes::fits(records.len(), there.len(), texts.len()) => "full",
             Ok(text) => {
-                names.push(path);
+                notes.push(Found {
+                    name: path,
+                    words: text.clone(),
+                });
                 texts.push(text);
                 continue;
             }
@@ -85,10 +88,7 @@ fn planned(
             why: why.into(),
         });
     }
-    let found = Imported {
-        notes: names,
-        left_out,
-    };
+    let found = Imported { notes, left_out };
     Ok((found, texts))
 }
 

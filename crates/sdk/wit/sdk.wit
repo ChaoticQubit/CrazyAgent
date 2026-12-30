@@ -1753,8 +1753,13 @@ interface memory-types {
     why: string,
   }
 
+  record found {
+    name: string,
+    words: string,
+  }
+
   record imported {
-    notes: list<string>,
+    notes: list<found>,
     left-out: list<left-out>,
   }
 

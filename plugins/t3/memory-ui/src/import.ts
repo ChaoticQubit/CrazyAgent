@@ -1,5 +1,6 @@
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { shown } from "./notes.ts";
 import type { Imported } from "../../../../crates/sdk/ts/src/generated/memory.ts";
 
 /** Why a pick was refused, in the owner's words; a pick the owner cancels says nothing. */
@@ -37,7 +38,7 @@ export function foundCard(found: Imported, said: readonly Tree[]): Tree {
     { kind: "card" },
     stack(
       heading(title),
-      ...found.notes.map((name) => text(clean(name))),
+      ...found.notes.flatMap((one) => [text(clean(one.name), "muted"), text(shown(one.words))]),
       ...(left.length === 0 ? [] : [heading("Left out"), ...left]),
       ...said,
       count === 0 ? row(cancel("Close")) : row(button("Add the notes", "import-go", [], { look: "primary" }), cancel("Cancel")),

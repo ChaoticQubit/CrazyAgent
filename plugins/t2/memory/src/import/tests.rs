@@ -33,6 +33,10 @@ impl Folder for Picked {
     }
 }
 
+fn names(found: &Imported) -> Vec<&str> {
+    found.notes.iter().map(|one| one.name.as_str()).collect()
+}
+
 fn left(found: &Imported) -> Vec<(&str, &str)> {
     found
         .left_out
@@ -53,7 +57,7 @@ fn a_file_over_the_limit_is_named_and_never_cut() {
     ]);
     let mut store = Kept::default();
     let done = import(&mut store, "p1", &folder).expect("imported");
-    assert_eq!(done.notes, ["exact.md"]);
+    assert_eq!(names(&done), ["exact.md"]);
     assert_eq!(
         left(&done),
         [("huge.MD", "too_long"), ("long.md", "too_long")]
@@ -76,7 +80,7 @@ fn only_readable_visible_markdown_becomes_a_note() {
     ]);
     let mut store = Kept::default();
     let done = import(&mut store, "p1", &folder).expect("imported");
-    assert_eq!(done.notes, ["deep/fine.md"]);
+    assert_eq!(names(&done), ["deep/fine.md"]);
     assert_eq!(
         left(&done),
         [
@@ -103,7 +107,7 @@ fn the_same_note_is_added_once_and_the_preview_says_what_will_be_saved() {
     let before = store.0.clone();
     let seen = preview(&store, "p1", &folder).expect("previewed");
     assert_eq!(store.0, before);
-    assert_eq!(seen.notes, ["a.md"]);
+    assert_eq!(names(&seen), ["a.md"]);
     assert_eq!(left(&seen), [("b.md", "duplicate"), ("c.md", "duplicate")]);
     assert_eq!(import(&mut store, "p1", &folder).expect("imported"), seen);
     let again = import(&mut store, "p1", &folder).expect("imported");
@@ -119,7 +123,7 @@ fn a_full_project_takes_what_fits_and_names_the_rest() {
     }
     let folder = Picked::holding(&[("a.md", b"one"), ("b.md", b"two")]);
     let done = import(&mut store, "p1", &folder).expect("imported");
-    assert_eq!(done.notes, ["a.md"]);
+    assert_eq!(names(&done), ["a.md"]);
     assert_eq!(left(&done), [("b.md", "full")]);
     let newest = page(&store, Some("p1"), Some("one"), None).expect("read");
     assert_eq!(texts(&newest.notes), ["one"]);
