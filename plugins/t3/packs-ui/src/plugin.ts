@@ -103,6 +103,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     ...(read.value.length === 0 ? [text(WHAT)] : []),
     row(button("Add a skill", "add", [], { icon: "plus" })),
     text("The app keeps its own copy and runs nothing in it. Hidden files and files that look like keys are left out.", "muted"),
+    text("Claude Code running on an API key gets no skills.", "muted"),
     ...read.value.map((each) => card(each, here, names.get(each.project ?? ""))),
     ...(removing === null ? [] : [removal(removing)]),
   ));
