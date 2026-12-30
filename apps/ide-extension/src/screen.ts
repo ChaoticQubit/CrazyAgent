@@ -7,8 +7,17 @@ const PLAIN = "\x07\b\t\n\v\f\r\x0e\x0f";
 /** What follows the escape of a text for the terminal itself, such as a title or a clipboard write. */
 const STRINGS = "]PX^_";
 const SEQUENCE_MAX = 512;
-/** One key that can neither end a paste nor run what was pasted: a control key other than Tab, Enter and Escape, or a cursor or function key. */
-const KEY = /^(?:[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]|\x1b(?:\[(?!20[01]~)[0-9;]*[A-HP-S~]|O[A-HP-S]))$/;
+/** One key that can neither end a paste nor run what was pasted: a control key other than Tab, Enter and Escape, or a cursor or function key. No such key has a number over 99. */
+const KEY = /^(?:[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]|\x1b(?:\[(?:[1-9]\d?(?:;[1-9]\d?)?)?[A-HP-S~]|O[A-HP-S]))$/;
+/** The end of a paste as the editor sends it, with the Enter of a command that also runs it. */
+const END = /\x1b\[201~\r?$/;
+/** A start or end mark in each way a program may read one, with leading zeros or further numbers. */
+const MARK = /(?:\x1b\[|\x9b)0*20[01](?:[:;][\d:;]*)?~/g;
+/** What may be the first part of a mark, at the end of a text. */
+const MARK_BEGUN = /(?:\x1b(?:\[[\d:;]*)?|\x9b[\d:;]*)$/;
+const MARK_MAX = 32;
+/** How long after its last part a paste with no end is over. */
+const PASTE_IDLE_MS = 1_000;
 
 /**
  * What a program draws, made safe to show. Text, colours, cursor moves, modes and the fixed
@@ -66,38 +75,58 @@ export class Screen {
 }
 
 /**
- * What the owner types and pastes. A wrapped paste keeps its tabs and line ends and loses every
- * other control character, so nothing in it can end its own wrapping and press keys. It ends
- * only with a part that ends in the end mark. Until then a single key goes as it is, except
- * Escape, which could be the start of that mark.
+ * What the owner types and pastes. A wrapped paste is a text with a start mark that ends in the
+ * end mark, or in the end mark and one Enter. It loses each mark inside it and every control
+ * character but tabs and line ends, so nothing in it can end its own wrapping and press keys.
+ * A text with only the end mark is the rest of a paste and is wrapped by itself. A paste may
+ * come in parts. Until its end a control or cursor key goes as it is, and a pause ends it.
  */
 export class Typed {
+  readonly #now: () => number;
   #pasting = false;
   #held = "";
+  #heard = 0;
 
-  /** The text to send. Input: the next text of the editor, one key or a part of a paste. */
+  /** Input: a clock in milliseconds that never goes back. */
+  constructor(now: () => number = () => performance.now()) {
+    this.#now = now;
+  }
+
+  /** The text to send. Input: the next text of the editor: a key, a command, a paste or a part of one. */
   sent(text: string): string {
-    let before = "";
-    let rest = this.#held + text;
-    if (!this.#pasting) {
-      const at = text.indexOf(PASTE);
-      if (at < 0) return text;
-      before = text.slice(0, at) + PASTE;
-      rest = text.slice(at + PASTE.length);
-    } else if (KEY.test(text)) {
-      return text;
+    const over = this.#pasting && this.#now() - this.#heard >= PASTE_IDLE_MS;
+    if (over) this.#ended();
+    return (over ? PASTE_OVER : "") + this.#taken(text);
+  }
+
+  #taken(text: string): string {
+    if (this.#pasting) return KEY.test(text) ? text : this.#pasted(text);
+    const at = text.indexOf(PASTE);
+    if (at >= 0) return text.slice(0, at) + PASTE + this.#pasted(text.slice(at + PASTE.length));
+    return END.test(text) ? PASTE + this.#pasted(text) : text;
+  }
+
+  #pasted(text: string): string {
+    const whole = this.#held + text;
+    const end = END.exec(whole);
+    if (end !== null) {
+      this.#ended();
+      return plain(whole.slice(0, end.index)) + end[0];
     }
-    this.#pasting = !rest.endsWith(PASTE_OVER);
-    const end = rest.length - (this.#pasting ? markBegun(rest) : PASTE_OVER.length);
-    this.#held = this.#pasting ? rest.slice(end) : "";
-    const pasted = rest.slice(0, end).replace(/[^\P{Cc}\t\r\n]/gu, "");
-    return before + pasted + (this.#pasting ? "" : PASTE_OVER);
+    if (!this.#pasting || text.length > 1) this.#heard = this.#now();
+    this.#pasting = true;
+    const begun = MARK_BEGUN.exec(whole)?.[0] ?? "";
+    this.#held = begun.length > MARK_MAX ? "" : begun;
+    return plain(whole.slice(0, whole.length - this.#held.length));
+  }
+
+  #ended(): void {
+    this.#pasting = false;
+    this.#held = "";
   }
 }
 
-/** How many characters at the end of a text may be the start of the end mark. */
-function markBegun(text: string): number {
-  for (let length = PASTE_OVER.length - 1; length > 0; length -= 1)
-    if (text.endsWith(PASTE_OVER.slice(0, length))) return length;
-  return 0;
+/** Pasted text with no mark and no control character but tabs and line ends. */
+function plain(text: string): string {
+  return text.replace(MARK, "").replace(/[^\P{Cc}\t\r\n]/gu, "");
 }
