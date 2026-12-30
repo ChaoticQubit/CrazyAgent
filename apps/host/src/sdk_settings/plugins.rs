@@ -112,7 +112,7 @@ pub(super) fn words(permission: &str) -> Option<&'static str> {
         "mcp.events" => "Hear when MCP servers change",
         "mcp.read" => "See your MCP servers",
         "mcp.write" => "Add and change MCP servers",
-        "packs.confirm" => "Approve hooks",
+        "packs.confirm" => "Approve hooks and import skills",
         "packs.events" => "Hear when skills and hooks change",
         "packs.read" => "See your skills and hooks",
         "packs.write" => "Add skills, and switch and remove skills and hooks",
