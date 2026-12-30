@@ -10,6 +10,9 @@ pub const PROFILE_FLAG: &str = "--profile";
 pub const TERMINAL_FLAG: &str = "--terminal";
 /// The marker between the helper's own arguments and the agent's program.
 pub const SEPARATOR: &str = "--";
+/// The only argument of the second helper, which the first one starts in a logon of its own. What
+/// it starts comes in its variables ([`crate::handover`]).
+pub const LOGON_FLAG: &str = "--in-its-own-logon";
 /// The exit code the helper returns when it refuses to start the agent.
 pub const REFUSED_EXIT: u8 = 125;
 /// The exit code the helper returns when it ended a started agent because its terminal or what
@@ -30,7 +33,37 @@ pub struct Request {
     pub args: Vec<OsString>,
 }
 
-/// Reads the helper's arguments, without the helper's own name: `--profile <file> [--terminal
+/// What the helper is asked to do: start an agent for the host, or, as the second helper, start the
+/// agent's box in the logon it runs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    Start(Request),
+    Box,
+}
+
+/// Reads the helper's arguments, without the helper's own name. Output: what to do, or the plain
+/// reason it was refused.
+pub fn order(args: Vec<OsString>) -> Result<Order, &'static str> {
+    match args.as_slice() {
+        [flag] if flag == LOGON_FLAG => Ok(Order::Box),
+        _ => parse(args).map(Order::Start),
+    }
+}
+
+impl Request {
+    /// The arguments [`parse`] reads this request from.
+    pub(crate) fn words(&self) -> Vec<OsString> {
+        let mut words = vec![PROFILE_FLAG.into(), self.profile.clone().into()];
+        if let Some(size) = self.terminal {
+            words.extend([TERMINAL_FLAG.into(), size.to_string().into()]);
+        }
+        words.extend([SEPARATOR.into(), self.program.clone().into()]);
+        words.extend(self.args.iter().cloned());
+        words
+    }
+}
+
+/// Reads a request to start an agent, without the helper's own name: `--profile <file> [--terminal
 /// <columns>x<rows>] -- <program> [arguments]`. The profile and program must be plain drive paths, and batch files are refused
 /// because Windows runs them through `cmd.exe` with its own parsing. Input: the arguments.
 /// Output: the request, or the plain reason it was refused.
@@ -196,6 +229,24 @@ mod tests {
                 Err("batch files are refused; start cmd.exe with /C instead")
             );
         }
+    }
+
+    #[test]
+    fn the_second_helper_is_called_by_its_flag_alone() {
+        assert_eq!(order(args(&[LOGON_FLAG])), Ok(Order::Box));
+        for more in [&[][..], &[LOGON_FLAG, "x"], &["x", LOGON_FLAG]] {
+            assert_eq!(order(args(more)), Err(USAGE), "{more:?}");
+        }
+        let words = args(&[
+            "--profile",
+            r"C:\p\a.profile",
+            "--",
+            r"C:\b\t.exe",
+            LOGON_FLAG,
+        ]);
+        let request = parse(words.clone()).unwrap();
+        assert_eq!(request.words(), words);
+        assert_eq!(order(words), Ok(Order::Start(request)));
     }
 
     #[cfg(unix)]

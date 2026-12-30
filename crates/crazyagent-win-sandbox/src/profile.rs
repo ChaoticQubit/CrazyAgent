@@ -38,7 +38,7 @@ impl Capability {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         [Self::InternetClient, Self::AgentPlaces]
             .into_iter()
             .find(|capability| capability.name() == text)
