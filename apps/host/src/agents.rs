@@ -231,6 +231,8 @@ struct Held {
     closing: bool,
     /// The changes a stopped host left whose lock on HEAD could not be looked at yet.
     heads: BTreeSet<String>,
+    /// What the last refused discard of an agent could not set aside, by the agent's id.
+    unkept: HashMap<String, Vec<String>>,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -279,6 +281,7 @@ impl AgentCaps {
                 shells: terminal::Shells::new(),
                 closing: false,
                 heads: BTreeSet::new(),
+                unkept: HashMap::new(),
             }),
         };
         caps.settle_cut_off();

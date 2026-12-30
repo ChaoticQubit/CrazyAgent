@@ -212,6 +212,49 @@ impl Below {
         Ok(())
     }
 
+    /// Gives the folder at a path a mode, whatever rights to it there are.
+    #[allow(clippy::useless_conversion)]
+    pub(crate) fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        let (parent, leaf) = split(path)?;
+        let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
+        let mode = mode.try_into().map_err(|_| ErrorKind::InvalidInput)?;
+        let mode = Mode::from_raw_mode(mode);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let held = rustix::fs::openat(&parent, leaf, FOLDER | OFlags::PATH, Mode::empty())?;
+            let at = format!("/proc/self/fd/{}", held.as_raw_fd());
+            Ok(rustix::fs::chmod(at, mode)?)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(rustix::fs::chmodat(
+            &parent,
+            leaf,
+            mode,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?)
+    }
+
+    /// Gives the owner every right to the folder at a path and to those in it, as far as the
+    /// disk lets it.
+    pub(crate) fn open_up(&self, path: &[u8]) {
+        let mut folders = vec![path.to_vec()];
+        while let Some(folder) = folders.pop() {
+            let Ok(Stood::Folder(mode)) = self.stood(&folder) else {
+                continue;
+            };
+            if mode & 0o700 != 0o700 {
+                let _ = self.set_mode(&folder, mode | 0o700);
+            }
+            let names = self.names(&folder).unwrap_or_default();
+            folders.extend(
+                names
+                    .iter()
+                    .map(|(name, _)| [&folder[..], b"/", name].concat()),
+            );
+        }
+    }
+
     /// Renames what stands at a path to a path below another folder, whose folders are
     /// there, replacing nothing. A disk that cannot do that in one step first gets an empty
     /// file at the new path, which no other program can then make, and the file goes over it.

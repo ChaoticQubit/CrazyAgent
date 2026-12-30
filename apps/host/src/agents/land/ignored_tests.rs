@@ -221,3 +221,135 @@ fn a_restore_that_cannot_drop_its_ref_is_done_and_can_be_discarded_again() {
     assert_eq!(on_disk(&copy), had);
     assert!(!held.exists());
 }
+
+/// Gives a folder or file of a copy a mode.
+fn give(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("a mode");
+}
+
+fn mode_of(path: &Path) -> u32 {
+    let found = fs::symlink_metadata(path).expect("there");
+    found.permissions().mode() & 0o7777
+}
+
+/// The folders of a copy that are closed to their owner in one way or another, those further
+/// in first.
+const SHUT: [(&str, u32); 4] = [
+    ("logs/deep/closed", 0o000),
+    ("logs/deep", 0o500),
+    ("logs", 0o555),
+    ("private", 0o000),
+];
+
+/// An agent with ignored files in folders it closed, one of them not ignored, and what its
+/// copy holds.
+fn with_shut_folders() -> (Case, Agent, PathBuf, BTreeMap<PathBuf, Thing>) {
+    let (case, agent, copy, _) = with_ignored_files();
+    put(&copy, "logs/deep/closed/three.log", "closed\n");
+    put(&copy, "private/notes", "closed too\n");
+    let had = on_disk(&copy);
+    for (folder, mode) in SHUT {
+        give(&copy.join(folder), mode);
+    }
+    (case, agent, copy, had)
+}
+
+/// Checks that the closed folders are as they were, opens them and checks every file.
+fn all_there(copy: &Path, had: &BTreeMap<PathBuf, Thing>, told: &str) {
+    for (folder, mode) in SHUT.iter().rev() {
+        let path = copy.join(folder);
+        assert_eq!(mode_of(&path), *mode, "{told} {folder}");
+        give(&path, 0o755);
+    }
+    assert_eq!(on_disk(copy), *had, "{told}");
+    for (folder, mode) in SHUT {
+        give(&copy.join(folder), mode);
+    }
+}
+
+#[test]
+fn ignored_files_in_closed_folders_come_back_with_the_folders_as_they_were() {
+    let (case, agent, copy, had) = with_shut_folders();
+    put(&copy, "node_modules/one/index.js", "made again\n");
+    give(&copy.join("node_modules/one"), 0o500);
+    discard(&case, &agent).expect("discarded");
+    assert!(!copy.exists());
+    restore(&case, &agent);
+    all_there(&copy, &had, "restored");
+    assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
+    for (folder, _) in SHUT.iter().rev() {
+        give(&copy.join(folder), 0o755);
+    }
+}
+
+#[test]
+fn a_discard_of_closed_folders_stopped_at_any_point_leaves_them_as_they_were() {
+    let (mut case, agent, copy, had) = with_shut_folders();
+    let (points, _) = stopped_at(usize::MAX, || discard(&case, &agent));
+    restore(&case, &agent);
+    assert_eq!(points, ["ignored file out"; 5]);
+    for number in 1..=points.len() {
+        let (_, ended) = stopped_at(number, || discard(&case, &agent));
+        assert!(ended.is_none(), "{number}");
+        case.caps = case.restarted();
+        all_there(&copy, &had, &number.to_string());
+        assert_eq!(leftovers(&case), Vec::<PathBuf>::new(), "{number}");
+    }
+}
+
+#[test]
+fn an_ignored_file_that_cannot_be_moved_is_named_and_the_copy_stays_whole() {
+    let (case, agent, copy, had) = with_shut_folders();
+    let place = format!(".git/crazyagent-ignored-{}/1", agent.id);
+    let place = case.project.join(place);
+    let shuts = {
+        let place = place.clone();
+        move |point: &str| {
+            if point == "ignored file out" && !place.join("private").exists() {
+                give(&place, 0o500);
+            }
+        }
+    };
+    let refused = acting(shuts, || discard(&case, &agent)).expect_err("refused");
+    assert!(
+        refused.contains("agents_ignored_files_not_kept"),
+        "{refused}"
+    );
+    let lost = case.caps.held().unkept.get(&agent.id).cloned();
+    let lost = lost.expect("what is not kept");
+    assert!(!lost.is_empty());
+    for line in lost {
+        assert!(
+            line.ends_with(" (no permission to open or move it)"),
+            "{line}"
+        );
+    }
+    if place.exists() {
+        give(&place, 0o700);
+    }
+    let caps = case.restarted();
+    drop(caps);
+    all_there(&copy, &had, "refused");
+    discard(&case, &agent).expect("the agent is still open");
+    assert!(case.caps.held().unkept.is_empty());
+}
+
+#[test]
+fn a_folder_with_too_many_files_to_look_through_is_named_once() {
+    let (case, agent, copy) = ignoring();
+    for folder in 0..3 {
+        let folder = copy.join(format!("logs/{folder}"));
+        fs::create_dir_all(&folder).expect("a folder");
+        for number in 0..7_000 {
+            fs::write(folder.join(number.to_string()), "").expect("a file");
+        }
+    }
+    let refused = discard(&case, &agent).expect_err("refused");
+    assert!(
+        refused.contains("agents_ignored_files_not_kept"),
+        "{refused}"
+    );
+    let lost = case.caps.held().unkept.get(&agent.id).cloned();
+    let line = "logs/ (too many files to look through, so not all of them are kept)";
+    assert_eq!(lost.expect("what is not kept"), [line]);
+}

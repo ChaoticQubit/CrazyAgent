@@ -1,4 +1,6 @@
-use std::io;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::PathBuf;
 
 use landing::Verb;
@@ -8,10 +10,11 @@ use super::super::git::Git;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, now_ms};
 use super::below::{Below, Stood, folders_of};
+use super::list::Bytes;
 use super::steps::at;
 
-/// The refusal when a copy's ignored files could not be set aside.
-const NOT_KEPT: &str = "agents_ignored_files_not_kept";
+/// The refusal when a copy's ignored files could not all be set aside.
+pub(super) const NOT_KEPT: &str = "agents_ignored_files_not_kept";
 
 /// The folders that tools make again, which are not kept when git ignores them whole.
 const MADE: [&[u8]; 20] = [
@@ -44,29 +47,185 @@ const FILES_MAX: usize = 4_096;
 /// The most entries of a copy's ignored folders that are looked at.
 const LOOKED_AT_MAX: usize = 20_000;
 
+const TOO_MANY: &str = "too many files to look through, so not all of them are kept";
+
+/// The rights of its owner a folder needs for its files to be moved.
+const OWNERS: u32 = 0o700;
+
+/// What git says of a folder it cannot open, before the paths it lists.
+const UNOPENED: &[u8] = b"warning: could not open directory '";
+
+/// The most bytes read of a note of modes.
+const NOTE_BYTES_MAX: u64 = 16 * 1024 * 1024;
+
 /// The folder of an agent's ignored files, from the project's git folder.
 fn place(id: &str) -> String {
     format!("crazyagent-ignored-{id}")
 }
 
-/// Every file and link below a folder with its size, folders that `skips` names left out.
-fn files_in(
-    below: &Below,
-    folder: &[u8],
-    skips: impl Fn(&[u8]) -> bool,
-    found: &mut Vec<(u64, Vec<u8>)>,
-) -> io::Result<()> {
+/// Why a path could not be kept, in words.
+fn why(error: &io::Error) -> &'static str {
+    match error.kind() {
+        ErrorKind::PermissionDenied => "no permission to open or move it",
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full",
+        _ => "it could not be moved",
+    }
+}
+
+fn made(path: &[u8]) -> bool {
+    let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or(path);
+    MADE.contains(&name)
+}
+
+/// The paths git ignores in a copy, a folder with a slash at its end, and the folders git
+/// could not open, which it names before them.
+fn listed(git: &Git<'_>, record: &Record) -> Result<Vec<Vec<u8>>, &'static str> {
+    let lease = AgentCaps::lease(record);
+    let out = git.output(&Verb::Ignored { lease })?;
+    let (mut rest, mut paths) = (out.as_slice(), Vec::new());
+    while let Some(told) = rest.strip_prefix(UNOPENED) {
+        let end = told.iter().position(|byte| *byte == b'\n');
+        let (line, after) = told.split_at(end.unwrap_or(told.len()));
+        if let Some(quote) = line.iter().rposition(|byte| *byte == b'\'') {
+            paths.push([line[..quote].trim_ascii_end(), b"/"].concat());
+        }
+        rest = after.strip_prefix(b"\n").unwrap_or(after);
+    }
+    for path in &mut paths {
+        while path.ends_with(b"//") {
+            path.pop();
+        }
+    }
+    let ignored = rest
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty());
+    paths.extend(ignored.map(<[u8]>::to_vec));
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// A look through the ignored folders of a copy.
+struct Walk<'a> {
+    copy: &'a Below,
+    /// Where the mode of each folder is noted before the owner's rights to it are added.
+    note: File,
+    entered: BTreeSet<Vec<u8>>,
+    looked_at: usize,
+    found: Vec<(u64, Vec<u8>)>,
+    /// What cannot be kept, each path with why.
+    lost: Vec<String>,
+}
+
+impl<'a> Walk<'a> {
+    fn new(copy: &'a Below, note: File) -> Self {
+        Self {
+            copy,
+            note,
+            entered: BTreeSet::new(),
+            looked_at: 0,
+            found: Vec::new(),
+            lost: Vec::new(),
+        }
+    }
+
+    fn loses(&mut self, path: &[u8], why: &str) {
+        let path = String::from_utf8_lossy(path);
+        self.lost.push(format!("{path} ({why})"));
+    }
+
+    /// Makes sure a folder and those it is in can be read and changed.
+    fn enter(&mut self, folder: &[u8]) -> io::Result<()> {
+        for folder in folders_of(folder).chain([folder]) {
+            if self.entered.contains(folder) {
+                continue;
+            }
+            if let Stood::Folder(mode) = self.copy.stood(folder)? {
+                let mut line = serde_json::to_vec(&(mode, Bytes(folder.to_vec())))?;
+                line.push(b'\n');
+                self.note.write_all(&line)?;
+                if mode & OWNERS != OWNERS {
+                    self.note.sync_all()?;
+                    self.copy.set_mode(folder, mode | OWNERS)?;
+                }
+            }
+            self.entered.insert(folder.to_vec());
+        }
+        Ok(())
+    }
+
+    /// Finds one file or link with its size.
+    fn file(&mut self, path: &[u8]) {
+        let parent = folders_of(path).last();
+        let entered = parent.map_or(Ok(()), |parent| self.enter(parent));
+        match entered.and_then(|()| self.copy.stood(path)) {
+            Ok(Stood::Thing(mark)) => self.found.push((mark.size(), path.to_vec())),
+            Ok(_) => {}
+            Err(error) => self.loses(path, why(&error)),
+        }
+    }
+
+    /// Finds every file and link below a folder, the folders tools make left out.
+    fn folder(&mut self, top: &[u8]) {
+        let mut folders = vec![top.to_vec()];
+        while let Some(folder) = folders.pop() {
+            let shown = [&folder[..], b"/"].concat();
+            let names = self.enter(&folder).and_then(|()| self.copy.names(&folder));
+            let names = match names {
+                Ok(names) => names,
+                Err(error) => {
+                    self.loses(&shown, why(&error));
+                    continue;
+                }
+            };
+            for (name, _) in names {
+                if self.looked_at == LOOKED_AT_MAX {
+                    return self.loses(&[top, b"/"].concat(), TOO_MANY);
+                }
+                self.looked_at += 1;
+                let path = [&shown[..], &name].concat();
+                match self.copy.stood(&path) {
+                    Ok(Stood::Folder(_)) if made(&name) => {}
+                    Ok(Stood::Folder(_)) => folders.push(path),
+                    Ok(Stood::Thing(mark)) => self.found.push((mark.size(), path)),
+                    Ok(Stood::Nothing) => {}
+                    Err(error) => self.loses(&path, why(&error)),
+                }
+            }
+        }
+    }
+
+    fn all(&mut self, paths: &[Vec<u8>]) {
+        for path in paths {
+            match path.strip_suffix(b"/") {
+                Some(folder) => self.folder(folder),
+                None => self.file(path),
+            }
+        }
+    }
+
+    /// The files that are kept, smallest first, within the bounds.
+    fn kept(&mut self) -> Vec<Vec<u8>> {
+        let mut found = std::mem::take(&mut self.found);
+        found.sort();
+        let mut bytes = 0;
+        let within = found.into_iter().take(FILES_MAX).take_while(|(size, _)| {
+            bytes += size;
+            bytes <= BYTES_MAX
+        });
+        within.map(|(_, path)| path).collect()
+    }
+}
+
+/// Every file and link below a folder of the host's own.
+fn files_in(below: &Below, folder: &[u8], files: &mut Vec<Vec<u8>>) -> io::Result<()> {
     let mut folders = vec![folder.to_vec()];
     while let Some(folder) = folders.pop() {
         for (name, _) in below.names(&folder)? {
-            if found.len() + folders.len() >= LOOKED_AT_MAX {
-                return Ok(());
-            }
             let path = [&folder[..], b"/", &name].concat();
             match below.stood(&path)? {
-                Stood::Folder(_) if skips(&name) => {}
                 Stood::Folder(_) => folders.push(path),
-                Stood::Thing(mark) => found.push((mark.size(), path)),
+                Stood::Thing(_) => files.push(path),
                 Stood::Nothing => {}
             }
         }
@@ -74,44 +233,18 @@ fn files_in(
     Ok(())
 }
 
-/// Moves one file to the same path below another folder, whose folders are made.
-fn moved(from: &Below, old: &[u8], to: &Below, new: &[u8]) -> io::Result<()> {
+/// Moves one file to the same path below another folder, whose folders are made with a mode.
+fn moved(
+    from: &Below,
+    old: &[u8],
+    to: &Below,
+    new: &[u8],
+    mode: impl Fn(&[u8]) -> Option<u32>,
+) -> io::Result<()> {
     if let Some(folder) = folders_of(new).last() {
-        to.make(folder, |_| None)?;
+        to.make(folder, mode)?;
     }
     from.rename(old, to, new)
-}
-
-/// The files git ignores in a copy that are kept, smallest first, within the bounds.
-fn chosen(git: &Git<'_>, record: &Record, copy: &Below) -> Result<Vec<Vec<u8>>, &'static str> {
-    let lease = AgentCaps::lease(record);
-    let listed = git.output(&Verb::Ignored { lease })?;
-    let made = |name: &[u8]| MADE.contains(&name);
-    let mut found = Vec::new();
-    for path in listed
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-    {
-        let looked = match path.strip_suffix(b"/") {
-            Some(folder) if made(folder.rsplit(|byte| *byte == b'/').next().unwrap_or(folder)) => {
-                Ok(())
-            }
-            Some(folder) => files_in(copy, folder, made, &mut found),
-            None => copy.stood(path).map(|stood| {
-                if let Stood::Thing(mark) = stood {
-                    found.push((mark.size(), path.to_vec()));
-                }
-            }),
-        };
-        looked.map_err(|_| NOT_KEPT)?;
-    }
-    found.sort();
-    let mut bytes = 0;
-    let within = found.into_iter().take(FILES_MAX).take_while(|(size, _)| {
-        bytes += size;
-        bytes <= BYTES_MAX
-    });
-    Ok(within.map(|(_, path)| path).collect())
 }
 
 impl AgentCaps {
@@ -145,7 +278,8 @@ impl AgentCaps {
     }
 }
 
-/// An agent's ignored files outside its copy.
+/// An agent's ignored files outside its copy, in numbered parts, each with a note of the modes
+/// the folders of its files had.
 pub(super) struct Ignored {
     git: Below,
     copy: Below,
@@ -162,57 +296,145 @@ impl Ignored {
         Ok(Self { git, copy, place })
     }
 
-    /// Moves the files git ignores out of the copy to a folder of the agent's under the
-    /// project's git folder, by renames, so they take no more room than before. What tools
-    /// make again and the largest files past the bound stay in the copy. Output: done, or the
-    /// refusal with every file in the copy again.
-    pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Result<(), &'static str> {
-        let chosen = chosen(git, record, &self.copy)?;
-        let numbered = (1..).map(|number| format!("{}/{number}", self.place));
-        let mut taken = numbered.skip_while(|part| {
-            let stood = self.git.stood(part.as_bytes());
-            matches!(stood, Ok(Stood::Folder(_) | Stood::Thing(_)))
-        });
-        let part = taken.next().ok_or(NOT_KEPT)?;
-        self.git.stood(part.as_bytes()).map_err(|_| NOT_KEPT)?;
-        for path in &chosen {
-            let to = [part.as_bytes(), b"/", path].concat();
-            if let Err(error) = moved(&self.copy, path, &self.git, &to) {
-                eprintln!("{NOT_KEPT} {}", error.kind());
-                self.put_back();
-                return Err(NOT_KEPT);
-            }
-            at("ignored file out");
-        }
-        Ok(())
+    /// The numbers of the parts there are.
+    fn parts(&self) -> io::Result<BTreeSet<u32>> {
+        let names = self.git.names(self.place.as_bytes())?;
+        let number = |name: Vec<u8>| {
+            let name = String::from_utf8(name).ok()?;
+            name.trim_end_matches(".modes").parse().ok()
+        };
+        Ok(names
+            .into_iter()
+            .filter_map(|(name, _)| number(name))
+            .collect())
     }
 
-    /// Moves every file that was set aside into the copy again, replacing nothing. Output:
-    /// the folder, from the project's, of those whose place is taken, none when all are back.
+    fn part(&self, number: u32) -> Vec<u8> {
+        format!("{}/{number}", self.place).into_bytes()
+    }
+
+    fn note(&self, number: u32) -> Vec<u8> {
+        format!("{}/{number}.modes", self.place).into_bytes()
+    }
+
+    /// Makes the folder and the note of the next part. Output: the folder and the note.
+    fn next_part(&self) -> io::Result<(Vec<u8>, File)> {
+        let number = self.parts()?.last().map_or(1, |last| last + 1);
+        let part = self.part(number);
+        self.git.make(&part, |_| Some(OWNERS))?;
+        Ok((part, self.git.create(&self.note(number))?))
+    }
+
+    /// Moves the files git ignores out of the copy to a folder of the agent's under the
+    /// project's git folder, by renames, so they take no more room than before. What tools
+    /// make again and the largest files past the bound stay in the copy. A folder that is
+    /// closed to its owner is opened for the move and has its mode again once its files are
+    /// back. Output: what could not be moved, each path with why, sorted.
+    pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Vec<String> {
+        let Ok(mut paths) = listed(git, record) else {
+            return vec!["Every file Git ignores (Git could not list them)".to_owned()];
+        };
+        paths.retain(|path| !path.strip_suffix(b"/").is_some_and(made));
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let (part, note) = match self.next_part() {
+            Ok(next) => next,
+            Err(error) => {
+                let why = match error.kind() {
+                    ErrorKind::StorageFull | ErrorKind::QuotaExceeded => why(&error),
+                    _ => "the project's .git folder could not be written to",
+                };
+                return vec![format!("Every file Git ignores ({why})")];
+            }
+        };
+        let mut walk = Walk::new(&self.copy, note);
+        walk.all(&paths);
+        for path in walk.kept() {
+            let to = [&part[..], b"/", &path].concat();
+            match moved(&self.copy, &path, &self.git, &to, |_| Some(OWNERS)) {
+                Ok(()) => at("ignored file out"),
+                Err(error) => walk.loses(&path, why(&error)),
+            }
+        }
+        walk.lost.sort();
+        walk.lost
+    }
+
+    /// The modes the folders of the parts had, those of the latest part first.
+    fn modes(&self, parts: &BTreeSet<u32>) -> io::Result<BTreeMap<Vec<u8>, u32>> {
+        let mut modes = BTreeMap::new();
+        for number in parts {
+            let Some(note) = self.git.file(&self.note(*number))? else {
+                continue;
+            };
+            let mut text = Vec::new();
+            note.take(NOTE_BYTES_MAX).read_to_end(&mut text)?;
+            let lines = text.split(|byte| *byte == b'\n');
+            for (mode, Bytes(path)) in lines.filter_map(|line| serde_json::from_slice(line).ok()) {
+                modes.insert(path, mode);
+            }
+        }
+        Ok(modes)
+    }
+
+    /// Gives each folder of the copy that is not as `wanted` says that mode, the innermost
+    /// first.
+    fn give_modes(&self, modes: &BTreeMap<Vec<u8>, u32>, wanted: impl Fn(u32, u32) -> u32) {
+        for (path, had) in modes.iter().rev() {
+            let given = match self.copy.stood(path) {
+                Ok(Stood::Folder(now)) if wanted(now, *had) != now => {
+                    self.copy.set_mode(path, wanted(now, *had))
+                }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = given {
+                eprintln!("agents_put_back_failed mode {}", error.kind());
+            }
+        }
+    }
+
+    /// Moves every file that was set aside into the copy again, replacing nothing, and gives
+    /// its folders the modes they had. Output: the folder, from the project's, of those whose
+    /// place is taken, none when all are back.
     pub(super) fn put_back(&self) -> Option<PathBuf> {
-        let place = self.place.as_bytes();
-        let mut parts = self.git.names(place).unwrap_or_else(|error| {
+        if let Err(error) = self.parts_back() {
             eprintln!("agents_put_back_failed {}", error.kind());
-            Vec::new()
-        });
-        parts.sort();
-        for (part, _) in parts.iter().rev() {
-            let part = [place, b"/", part].concat();
+        }
+        let place = self.place.as_bytes();
+        let _ = self.git.remove_empty(place);
+        let left = !matches!(self.git.stood(place), Ok(Stood::Nothing));
+        left.then(|| PathBuf::from(".git").join(&self.place))
+    }
+
+    fn parts_back(&self) -> io::Result<()> {
+        let parts = self.parts()?;
+        let modes = self.modes(&parts)?;
+        self.give_modes(&modes, |now, _| now | OWNERS);
+        for number in parts.iter().rev() {
+            let part = self.part(*number);
             let mut files = Vec::new();
-            let read = files_in(&self.git, &part, |_| false, &mut files);
-            for (_, path) in files {
+            files_in(&self.git, &part, &mut files)?;
+            for path in files {
                 let to = &path[part.len() + 1..];
-                match moved(&self.git, &path, &self.copy, to) {
+                let mode = |folder: &[u8]| modes.get(folder).map(|mode| mode | OWNERS);
+                match moved(&self.git, &path, &self.copy, to, mode) {
                     Ok(()) => at("ignored file back"),
                     Err(error) => eprintln!("agents_put_back_failed {}", error.kind()),
                 }
             }
-            if let Err(error) = read {
-                eprintln!("agents_put_back_failed {}", error.kind());
+            self.git.remove_empty_all(&part);
+        }
+        self.give_modes(&modes, |_, had| had);
+        for number in parts {
+            if let Stood::Nothing = self.git.stood(&self.part(number))? {
+                match self.git.remove_own(&self.note(number)) {
+                    Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
             }
         }
-        self.git.remove_empty_all(place);
-        let left = !matches!(self.git.stood(place), Ok(Stood::Nothing));
-        left.then(|| PathBuf::from(".git").join(&self.place))
+        Ok(())
     }
 }

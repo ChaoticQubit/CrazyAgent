@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use landing::diff::{Status, raw};
@@ -11,7 +12,8 @@ use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex, last_id};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, failed, now_ms, rejected};
-use ignored::Ignored;
+use below::Below;
+use ignored::{Ignored, NOT_KEPT};
 use in_the_way::Tracked;
 use list::{List, Noted};
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
@@ -342,7 +344,8 @@ impl AgentCaps {
 
     /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores
     /// aside and removes its copy, refused unless its changes are the tree `shown`, the one
-    /// the caller's diff was read at.
+    /// the caller's diff was read at. While some of the ignored files cannot be set aside it
+    /// is refused with all of them back in the copy, and what cannot is held.
     pub(super) fn discarded(&self, held: &mut Held, id: &str, shown: &str) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
         open(&Self::record(held, id)?)?;
@@ -354,7 +357,13 @@ impl AgentCaps {
             return Err(failed("agents_changes_moved"));
         }
         let ignored = Ignored::open(&record).map_err(failed)?;
-        ignored.set_aside(&git, &record).map_err(failed)?;
+        let lost = ignored.set_aside(&git, &record);
+        if !lost.is_empty() {
+            self.back(&ignored, &record);
+            held.unkept.insert(id.to_owned(), lost);
+            return Err(failed(NOT_KEPT));
+        }
+        held.unkept.remove(id);
         let kept = git.output(&Verb::KeepRef {
             kind: RefKind::Discarded,
             id: change_id(id),
@@ -527,7 +536,8 @@ impl AgentCaps {
     }
 }
 
-/// Removes a folder that is a real folder at exactly its path; an absent one is done.
+/// Removes a folder that is a real folder at exactly its path, with folders in it that are
+/// closed to their owner; an absent one is done.
 pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     const UNSAFE: &str = "agents_project_folder_unsafe";
     const UNREMOVED: &str = "agents_copy_remove_failed";
@@ -537,6 +547,14 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     };
     if kernel_sandbox::paths::canonical(folder).map_err(|_| UNSAFE)? != folder {
         return Err(UNSAFE);
+    }
+    if fs::remove_dir_all(folder).is_ok() {
+        return Ok(());
+    }
+    if let (Some(parent), Some(name)) = (folder.parent(), folder.file_name())
+        && let Ok(parent) = Below::open(parent)
+    {
+        parent.open_up(name.as_bytes());
     }
     fs::remove_dir_all(folder).map_err(|_| UNREMOVED)
 }
