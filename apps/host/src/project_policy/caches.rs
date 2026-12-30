@@ -76,6 +76,7 @@ impl LaunchPaths {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::ffi::OsStr;
     use std::os::fd::BorrowedFd;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
@@ -112,19 +113,23 @@ mod macos {
             "/usr/bin:/bin".into(),
             "C".into(),
         ];
-        let mut command = Command::new(SANDBOX_EXEC);
+        let profile = priming_profile(folder, uv);
+        let mut command = silent(SANDBOX_EXEC);
+        command.args([OsStr::new("-p"), OsStr::new(&profile), uv.as_os_str()]);
+        command.args(["tool", "list"]).current_dir(folder);
         command
-            .arg("-p")
-            .arg(priming_profile(folder, uv))
-            .arg(uv)
-            .args(["tool", "list"])
             .env_clear()
-            .envs(PRIMING_ENV.iter().zip(values))
-            .current_dir(folder)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0);
+            .envs(PRIMING_ENV.into_iter().zip(values));
+        command
+    }
+
+    /// A command with nothing to read, nothing kept of what it says and a process group of
+    /// its own, so it can be ended with all it started.
+    fn silent(program: &str) -> Command {
+        let mut command = Command::new(program);
+        let [input, output, errors] = [(); 3].map(|()| Stdio::null());
+        command.stdin(input).stdout(output).stderr(errors);
+        command.process_group(0);
         command
     }
 
