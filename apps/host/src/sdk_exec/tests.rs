@@ -923,6 +923,7 @@ fn each_exec_code_has_one_class() {
         super::LAUNCH_TAKEN,
         super::PROGRAM_MISSING,
         super::PROGRAM_REPLACEABLE,
+        super::PROGRAM_SECOND_NAME,
         super::PROGRAM_REFUSED,
         super::RUN_UNBOUND,
         super::SANDBOX_REFUSED,

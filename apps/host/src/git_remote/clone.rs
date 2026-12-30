@@ -32,6 +32,7 @@ const HOME_MOVING: &str = "home_move_in_progress";
 const TAKEN: &str = "clone_destination_exists";
 pub(super) const NO_GIT: &str = "github_git_missing";
 pub(super) const GIT_REPLACEABLE: &str = "github_git_replaceable";
+pub(super) const GIT_SECOND_NAME: &str = "github_git_second_name";
 const NOT_SIGNED_IN: &str = "github_not_signed_in";
 const UNSUPPORTED: &str = "github_clone_unsupported";
 const FAILED: &str = "github_clone_failed";

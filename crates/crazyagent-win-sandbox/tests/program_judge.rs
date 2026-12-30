@@ -1,7 +1,7 @@
 use crazyagent_win_sandbox::dacl::{
     ADMINISTRATORS, ALL_APPLICATION_PACKAGES, OWNER_RIGHTS, SYSTEM, TRUSTED_INSTALLER,
 };
-use crazyagent_win_sandbox::private::{Facts, judge_program};
+use crazyagent_win_sandbox::private::{Facts, SECOND_NAME, judge_program};
 
 const USER: [u8; 28] = [
     1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 233, 3, 0, 0,
@@ -233,6 +233,11 @@ fn a_program_only_the_system_may_change_may_have_more_than_one_name() {
         let mut owned = program(system_list(&[]));
         owned.owner = owner.to_vec();
         owned.links = 2;
-        assert!(judge_program(&owned, &USER).is_err(), "{owner:?}");
+        let refused = judge_program(&owned, &USER).expect_err("refused");
+        assert_eq!(refused == SECOND_NAME, owner == &USER[..], "{refused}");
     }
+    let mut open = program(system_list(&[(ALLOW, 0, FULL, &USERS[..])]));
+    open.links = 2;
+    let refused = judge_program(&open, &USER).expect_err("refused");
+    assert_ne!(refused, SECOND_NAME);
 }
