@@ -4,6 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 mod uneven;
+pub use ui::MARKS_MAX;
 pub use uneven::{Draws, draws_as};
 
 /// The app's own mark on the focused control, drawn as the cursor. It is a control character, so
@@ -97,8 +98,6 @@ pub fn squeeze(text: &str) -> String {
     shown
 }
 
-/// The most marks one letter is drawn with; those past them are counted.
-pub const MARKS_MAX: usize = 8;
 /// The most joiners in one drawn emoji, and the most bytes and cells one drawn character has.
 const JOINS_MAX: usize = 3;
 const DRAWN_BYTES_MAX: usize = 31;
