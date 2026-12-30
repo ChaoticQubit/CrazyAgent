@@ -5,7 +5,7 @@ use kernel_storage::migrations::BACKUPS;
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
-use std::io;
+use std::io::{self, BufRead as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -79,15 +79,16 @@ impl Copy {
     /// Gives the copy its lasting name, `engine-<time>-v<version>.db`, one no other copy has
     /// and that sorts after them all, and puts the name on the disk. Room is made first: each
     /// copy that holds the same bytes goes, so attempts on a store that did not change leave
-    /// one copy, then the oldest that would make more than [`KEPT`]. A removal that fails is
-    /// only reported. Input: the version the copied store is at.
+    /// one copy, then the oldest that would make more than [`KEPT`], never the newest of an
+    /// older version. A removal that fails is only reported. Input: the version the copied
+    /// store is at.
     ///
     /// # Errors
     ///
     /// `host_store_copy`; the copy is removed.
     pub(super) fn name(&mut self, version: i64) -> Result<(), StorageError> {
         let folder = self.path.parent().expect("a copy lies in its folder");
-        if let Err(error) = make_room(folder, &self.path) {
+        if let Err(error) = make_room(folder, &self.path, version) {
             eprintln!("host_store_copies_not_dropped {error}");
         }
         let named = after_the_last(folder)
@@ -163,25 +164,26 @@ fn flush(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The time a copy's name gives, none for a file with any other name.
-fn time_of(name: &str) -> Option<u64> {
+/// The time and version a copy's name gives, none for a file with any other name.
+fn named_as(name: &str) -> Option<(u64, i64)> {
     let (time, version) = name
         .strip_prefix("engine-")?
         .strip_suffix(".db")?
         .split_once("-v")?;
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    (time.len() == TIME_DIGITS && digits(time) && digits(version))
-        .then(|| time.parse().ok())
-        .flatten()
+    if time.len() != TIME_DIGITS || !digits(time) || !digits(version) {
+        return None;
+    }
+    time.parse().ok().zip(version.parse().ok())
 }
 
-/// The named copies in a folder, oldest first. Output: each one's time and path.
-fn copies(folder: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
+/// The named copies in a folder, oldest first. Output: each one's time, version and path.
+fn copies(folder: &Path) -> io::Result<Vec<(u64, i64, PathBuf)>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
-        if let Some(time) = entry.file_name().to_str().and_then(time_of) {
-            found.push((time, entry.path()));
+        if let Some((time, version)) = entry.file_name().to_str().and_then(named_as) {
+            found.push((time, version, entry.path()));
         }
     }
     found.sort();
@@ -196,23 +198,51 @@ fn after_the_last(folder: &Path) -> io::Result<u64> {
         .and_then(|since| u64::try_from(since.as_millis()).ok())
         .unwrap_or(0);
     let last = copies(folder)?.pop();
-    Ok(last.map_or(now, |(time, _)| now.max(time + 1)))
+    Ok(last.map_or(now, |(time, ..)| now.max(time + 1)))
 }
 
 /// Removes the named copies that the one about to be named makes needless: those with the
-/// same bytes, then the oldest, so that with it there are at most [`KEPT`]. Inputs: the folder
-/// and the copy without a name. Output: Ok, or the first failure.
-fn make_room(folder: &Path, unnamed: &Path) -> io::Result<()> {
-    let new = fs::read(unnamed)?;
+/// same bytes, then the oldest, so that with it there are at most [`KEPT`]. The newest copy of
+/// a version older than the one being copied stays: it is the store as it was before the change
+/// that made this version. Inputs: the folder, the copy without a name and its version.
+/// Output: Ok, or the first failure.
+fn make_room(folder: &Path, unnamed: &Path, version: i64) -> io::Result<()> {
     let mut others = Vec::new();
-    for (_, path) in copies(folder)? {
-        let same =
-            fs::symlink_metadata(&path)?.len() == new.len() as u64 && fs::read(&path)? == new;
-        match same {
+    for (_, of, path) in copies(folder)? {
+        match same_bytes(&path, unnamed)? {
             true => clear(&path)?,
-            false => others.push(path),
+            false => others.push((of, path)),
         }
     }
-    let beyond = others.len().saturating_sub(KEPT - 1);
-    others.iter().take(beyond).try_for_each(|path| clear(path))
+    let before = others.iter().rposition(|(of, _)| *of < version);
+    let stays = before.map(|at| others.remove(at));
+    let beyond = others
+        .len()
+        .saturating_sub(KEPT - 1 - usize::from(stays.is_some()));
+    others
+        .iter()
+        .take(beyond)
+        .try_for_each(|(_, path)| clear(path))
+}
+
+/// Whether a file, itself and not one it links to, holds the bytes of another.
+fn same_bytes(one: &Path, other: &Path) -> io::Result<bool> {
+    let found = fs::symlink_metadata(one)?;
+    if !found.is_file() || found.len() != fs::metadata(other)?.len() {
+        return Ok(false);
+    }
+    let mut one = io::BufReader::new(fs::File::open(one)?);
+    let mut other = io::BufReader::new(fs::File::open(other)?);
+    loop {
+        let (mine, theirs) = (one.fill_buf()?, other.fill_buf()?);
+        let both = mine.len().min(theirs.len());
+        if both == 0 {
+            return Ok(mine.len() == theirs.len());
+        }
+        if mine[..both] != theirs[..both] {
+            return Ok(false);
+        }
+        one.consume(both);
+        other.consume(both);
+    }
 }

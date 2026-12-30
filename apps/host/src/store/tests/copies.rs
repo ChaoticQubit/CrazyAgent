@@ -162,6 +162,20 @@ fn the_copy_of_a_committed_change_outlives_any_number_of_failed_commits() {
 }
 
 #[test]
+fn the_copy_of_the_older_version_outlives_failed_commits_of_a_store_that_differs() {
+    let root = old_store(&[steps::SHAPE_1]);
+    drop(open(root.path()).unwrap());
+    let committed = names(root.path());
+    for revision in 0..5 {
+        set_revision(root.path(), revision);
+        fails_to_commit(root.path());
+    }
+    let after = names(root.path());
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert!(after.contains(&committed[0]), "{committed:?} in {after:?}");
+}
+
+#[test]
 fn failed_changes_of_a_store_that_differs_each_time_keep_three_copies() {
     let root = old_store(&[steps::SHAPE_1]);
     for revision in 0..6 {
@@ -443,7 +457,7 @@ fn killed_while_copying(root: &Path) -> bool {
 
 #[cfg(unix)]
 #[test]
-fn a_kill_while_the_copy_is_written_leaves_the_store_and_no_part_of_a_copy_behind() {
+fn a_kill_while_the_copy_is_written_leaves_the_store_and_the_next_open_replaces_the_part() {
     let landed = (0..20).any(|_| {
         let root = old_store(&[steps::SHAPE_1]);
         let db = Connection::open(store_of(root.path())).unwrap();
@@ -506,7 +520,7 @@ fn a_kill_after_the_change_is_committed_keeps_the_change_and_its_copy() {
 
 #[cfg(unix)]
 #[test]
-fn a_second_process_without_the_instance_lock_waits_out_a_change_and_makes_no_copy() {
+fn a_second_process_without_the_instance_lock_is_refused_during_a_change_and_makes_no_copy() {
     use std::io::Write as _;
     let root = old_store(&[steps::SHAPE_1]);
     let held = everything(&Connection::open(store_of(root.path())).unwrap());
