@@ -14,6 +14,7 @@ use super::*;
 const SHARE_READ: u32 = 0x1;
 const SHARE_ALL: u32 = 0x7;
 const LOW: u32 = 0x1000;
+const FOLDERS_TOO: u32 = 0x0200_0000;
 
 /// A folder of its own for one row, held open.
 struct Case {
@@ -100,10 +101,12 @@ impl Holder {
     }
 }
 
-/// Holds a file open in this process as a program does that lets others do only `share`.
+/// Holds a file or folder open in this process as a program does that lets others do only
+/// `share`.
 fn held(file: &Path, share: u32) -> File {
     let mut options = OpenOptions::new();
     options.read(true).share_mode(share);
+    options.custom_flags(FOLDERS_TOO);
     options.open(file).expect("held")
 }
 
@@ -459,7 +462,7 @@ fn a_file_with_two_names_is_known_by_the_one_asked_for() {
     assert!(case.nothing("in/second.txt"));
 }
 
-/// The access list and the integrity level of a file, the list with its inherited marks off.
+/// The access list and the integrity level of a file or folder, the list with its inherited marks off.
 fn rights(file: &Path) -> (Vec<u8>, Option<u32>) {
     let facts = private::facts(&held(file, SHARE_ALL)).expect("read");
     let list = private::uninherited(&facts.list.expect("a list")).expect("whole");
@@ -544,6 +547,7 @@ fn a_private_folder_and_file_give_nobody_else_a_right() {
     assert_eq!(rights(&case.at("lock")).0, private::list(&user, false));
     for folder in ["mine", "mine/deep"] {
         private::open_dir(&case.at(folder)).expect(folder);
+        assert_eq!(rights(&case.at(folder)).0, private::list(&user, true));
         assert!(matches!(
             case.below.stood(folder.as_bytes()),
             Ok(Stood::Folder(0o755))
@@ -553,6 +557,7 @@ fn a_private_folder_and_file_give_nobody_else_a_right() {
             ErrorKind::Unsupported
         );
     }
+    assert_ne!(rights(&case.at("usual")).0, private::list(&user, true));
     case.below.remove_empty(b"mine/deep").expect("removed");
     case.below.remove_empty(b"usual").expect("removed");
 }
