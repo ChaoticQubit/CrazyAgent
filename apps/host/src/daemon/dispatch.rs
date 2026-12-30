@@ -520,11 +520,8 @@ impl Dispatch {
             .map_or(Providers::NONE.agents, |agents| agents.as_ref());
         #[cfg(not(unix))]
         let agents = Providers::NONE.agents;
-        let folders = FolderCaps {
-            state_root: &self.state_root,
-            owner_home: self.owner_home.as_deref(),
-            until: Instant::now() + COPYING,
-        };
+        let until = Instant::now() + COPYING;
+        let folders = FolderCaps::new(&self.state_root, self.owner_home.as_deref(), until);
         let providers = Providers {
             agents,
             folders: &folders,
