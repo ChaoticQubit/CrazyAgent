@@ -535,9 +535,6 @@ pub trait Host {
         version: u64,
     ) -> Result<u64, Refusal>;
 
-    /// Calls context.default_process (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn context_default_process(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
-
     /// Calls context.items (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_items(
         &self,

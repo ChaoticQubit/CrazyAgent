@@ -5,7 +5,6 @@ extern crate alloc;
 
 mod bundle;
 mod chunks;
-mod default_process;
 mod edit;
 mod repeats;
 mod sections;
@@ -18,7 +17,6 @@ pub use self::bundle::{
     BUDGET_OVER, GIVEN_BYTES_MAX, TOO_LARGE_APP, TOO_LARGE_PROJECT, bundle, given,
 };
 pub use self::chunks::{CHUNK_BYTES_MAX, CHUNKS_MAX, chunks};
-pub use self::default_process::DEFAULT_PROCESS;
 pub use self::edit::{
     ITEM_ID, ITEM_ID_BYTES_MAX, ITEM_MISSING, ITEM_READ_BYTES_MAX, ITEMS_FULL,
     ITEMS_PER_PROJECT_MAX, add_item, delete_item, item, items,

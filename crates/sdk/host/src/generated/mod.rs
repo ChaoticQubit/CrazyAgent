@@ -679,16 +679,6 @@ impl context::Serve for Unserved {
         })
     }
 
-    fn default_process(
-        &self,
-        _host: &dyn sdk::Host,
-        _caller: &'static str,
-    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
-        Err(Refusal::Failed {
-            code: "capability_unserved".into(),
-        })
-    }
-
     fn items(
         &self,
         _host: &dyn sdk::Host,
@@ -4356,27 +4346,6 @@ impl sdk::Host for Bound<'_, '_> {
                 )
             },
             context::check_save_process_text_output,
-        )
-    }
-
-    /// Calls context.default_process (context.cap) through the gateway.
-    /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn context_default_process(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
-        self.caller.serve(
-            &context::DEFAULT_PROCESS,
-            (),
-            |_| context::check_default_process_input(),
-            |provider, _| {
-                let host = Bound {
-                    caller: provider,
-                    providers: self.providers,
-                    served: self.served,
-                };
-                self.served
-                    .context
-                    .default_process(&host, self.caller.plugin())
-            },
-            |output| context::check_default_process_output(output),
         )
     }
 

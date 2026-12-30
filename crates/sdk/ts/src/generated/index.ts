@@ -175,7 +175,6 @@ export const CAPABILITIES: readonly Capability[] = [
   context.SEARCH,
   context.PROCESS_TEXT,
   context.SAVE_PROCESS_TEXT,
-  context.DEFAULT_PROCESS,
   context.ITEMS,
   context.ADD_ITEM,
   context.DELETE_ITEM,
