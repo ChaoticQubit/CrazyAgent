@@ -53,6 +53,9 @@ pub enum Picking {
     UseProjectFolder,
 }
 
+/// The most paths a pick names that are not in the copy.
+const LEFT_OUT_NAMED: usize = 32;
+
 /// What a page keeps a copy of a folder for, and the permission it must hold to.
 const KEPT_FOR: [(&str, &str); 2] = [("skill", "packs.write"), ("hooks", "packs.write")];
 
@@ -319,7 +322,8 @@ impl Dispatch {
     }
 
     /// Keeps the app's own copy of a picked folder. Input: what it is for and the picked
-    /// path. Output: `{"done":true,"folder":"<id>"}`, or the refusal.
+    /// path. Output: `{"done":true,"folder":"<id>","left_out":[..],"left_out_count":n}`, the
+    /// first paths that are not in the copy and how many there are, or the refusal.
     fn keep_folder(&self, value: &str) -> Vec<u8> {
         let Some((_, picked)) = kept_for(value) else {
             return refused(PICK_REFUSED);
@@ -331,9 +335,14 @@ impl Dispatch {
             })
             .and_then(|folder| sdk_folders::keep(&self.state_root, &folder));
         match kept {
-            Ok(id) => serde_json::json!({ "done": true, "folder": id })
-                .to_string()
-                .into_bytes(),
+            Ok(kept) => serde_json::json!({
+                "done": true,
+                "folder": kept.id,
+                "left_out": kept.left_out.iter().take(LEFT_OUT_NAMED).collect::<Vec<_>>(),
+                "left_out_count": kept.left_out.len(),
+            })
+            .to_string()
+            .into_bytes(),
             Err(code) => {
                 eprintln!("folders_keep_refused code={code}");
                 refused(code)

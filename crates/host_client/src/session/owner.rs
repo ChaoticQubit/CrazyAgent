@@ -801,7 +801,7 @@ impl Session {
         };
         if picked["done"] == true {
             let mut added = serde_json::Map::new();
-            for key in ["folder", "copying"] {
+            for key in ["folder", "copying", "left_out", "left_out_count"] {
                 if let Some(value) = picked.get(key) {
                     added.insert(key.to_owned(), value.clone());
                 }

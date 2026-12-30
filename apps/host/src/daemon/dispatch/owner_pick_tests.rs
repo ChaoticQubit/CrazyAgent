@@ -524,9 +524,13 @@ fn a_picked_folder_is_kept_as_the_apps_own_copy_and_no_path_is_answered() {
         );
     }
     std::fs::write(rig.base.join("next/SKILL.md"), "body\n").unwrap();
+    std::fs::write(rig.base.join("next/.env"), "private\n").unwrap();
     let kept = rig.pick(Picking::KeepFolder, &skill(&rig.folder("next")));
     let id = kept["folder"].as_str().expect("an id").to_owned();
-    assert_eq!(kept, json!({"done": true, "folder": id}));
+    assert_eq!(
+        kept,
+        json!({"done": true, "folder": id, "left_out": [".env"], "left_out_count": 1})
+    );
     let copy = rig.state.join("plugin-folders").join(&id);
     assert_eq!(std::fs::read(copy.join("SKILL.md")).unwrap(), b"body\n");
 }

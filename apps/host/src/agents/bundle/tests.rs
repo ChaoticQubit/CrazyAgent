@@ -584,7 +584,9 @@ fn kept(state_root: &std::path::Path, files: &[(&str, &str, bool)]) -> String {
         }
     }
     std::fs::create_dir_all(state_root).expect("made");
-    crate::sdk_folders::keep(state_root, &picked).expect("kept")
+    crate::sdk_folders::keep(state_root, &picked)
+        .expect("kept")
+        .id
 }
 
 /// A state folder with one stored skill, whose header names a hook and a tool, one stored

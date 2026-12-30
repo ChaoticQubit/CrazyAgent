@@ -43,7 +43,7 @@ impl Case {
     }
 
     fn keep(&self) -> Result<String, &'static str> {
-        keep(&self.state(), &self.picked())
+        keep(&self.state(), &self.picked()).map(|kept| kept.id)
     }
 
     fn store(&self) -> Vec<String> {
@@ -105,6 +105,18 @@ fn hidden_and_key_like_files_of_a_picked_folder_are_not_kept() {
         "api_key.txt",
         "secrets/values.yaml",
         "notes/Credentials.json",
+        "AuthKey_AB12.p8",
+        "login.ppk",
+        "vault.kdbx",
+        "signing.asc",
+        "kubeconfig",
+        "service-account.json",
+        "serviceAccountProd.json",
+        "client_secret_1.json",
+        "clientSecret.json",
+        "apiKey.json",
+        "APIKey.txt",
+        "myToken.txt",
     ] {
         case.put(left_out, "private");
     }
@@ -112,6 +124,7 @@ fn hidden_and_key_like_files_of_a_picked_folder_are_not_kept() {
         "keyboard.md",
         "tokenizer.py",
         "notes/monkey.md",
+        "notes/accountService.md",
         ".claude-plugin/plugin.json",
         ".codex-plugin/plugin.json",
     ] {
@@ -132,10 +145,27 @@ fn hidden_and_key_like_files_of_a_picked_folder_are_not_kept() {
             ".codex-plugin/plugin.json",
             "SKILL.md",
             "keyboard.md",
+            "notes/accountService.md",
             "notes/monkey.md",
             "scripts/run.sh",
             "tokenizer.py",
         ]
+    );
+    let kept = keep(&case.state(), &case.picked()).expect("kept");
+    assert_eq!(kept.id, id);
+    for named in [
+        ".git",
+        "secrets",
+        "serviceAccountProd.json",
+        "notes/Credentials.json",
+        "scripts/.claude-plugin",
+    ] {
+        assert!(kept.left_out.iter().any(|path| path == named), "{named}");
+    }
+    assert!(
+        kept.left_out
+            .iter()
+            .all(|path| !files.contains(&path.as_str()))
     );
 }
 
@@ -156,8 +186,6 @@ fn the_id_changes_with_any_byte_name_folder_or_run_permission() {
     )
     .expect("renamed");
     changed(&case, "a name");
-    fs::create_dir(case.picked().join("empty")).expect("made");
-    changed(&case, "an empty folder");
     set_mode(&case.picked().join("SKILL.mD"), 0o744);
     changed(&case, "the run permission");
     case.put("ab", "c");
@@ -165,6 +193,17 @@ fn the_id_changes_with_any_byte_name_folder_or_run_permission() {
     fs::remove_file(case.picked().join("ab")).expect("removed");
     case.put("a", "bc");
     changed(&case, "a byte moved from the name to the content");
+}
+
+#[test]
+fn an_empty_folder_is_not_kept() {
+    let case = Case::new();
+    let id = case.keep().expect("kept");
+    fs::create_dir_all(case.picked().join("empty/inner")).expect("made");
+    case.put("private/.env", "left out");
+    assert_eq!(case.keep().expect("kept"), id);
+    let copy = case.state().join(STORE).join(&id);
+    assert!(!copy.join("empty").exists() && !copy.join("private").exists());
 }
 
 #[test]
@@ -293,7 +332,18 @@ fn a_folder_over_the_bounds_or_with_nothing_in_it_is_refused() {
 
 #[test]
 fn a_name_that_hides_characters_is_refused() {
-    for name in ["a\u{202e}b", "a\nb", "a\u{200b}"] {
+    let names = [
+        "a\u{202e}b",
+        "a\nb",
+        "a\tb",
+        "a\u{200b}",
+        "a\u{2800}",
+        "a\u{3164}",
+        "a\u{115f}",
+        "a\u{34f}",
+        "a\u{fe01}",
+    ];
+    for name in names {
         let case = Case::new();
         case.put(name, "");
         assert_eq!(case.keep(), Err("folders_name"), "{name:?}");
