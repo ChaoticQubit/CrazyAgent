@@ -306,19 +306,21 @@ fn screens<R: Runtime>(window: &Window<R>) -> Vec<[f64; 4]> {
     found.iter().map(area).collect()
 }
 
-/// Adds a hidden editor view to the main window, whose pages open no link by themselves and
-/// reach nothing past their content policy. Inputs: the app, the address to load, whose
-/// origin is the editor server's, and the port its own web views are served on. Output: the
-/// view, which [`EditorView::place`] shows.
+/// Adds a hidden editor view to the main window, whose pages open no link by themselves.
+/// Inputs: the app, the address to load, whose origin is the editor server's, the port its own
+/// web views are served on, and whether its pages are held to a network that is not open, so
+/// that they reach nothing past their content policy. Output: the view, which
+/// [`EditorView::place`] shows.
 ///
 /// # Errors
 ///
-/// `editor_window_missing`, or `editor_view_failed`, also when this macOS cannot hold a page to
-/// its policy.
+/// `editor_window_missing`, `editor_view_failed`, or `editor_network_unheld` when pages that
+/// must be held cannot be on this macOS.
 pub fn open<R: Runtime>(
     app: &AppHandle<R>,
     address: Url,
     webview_port: u16,
+    held: bool,
 ) -> Result<EditorView<R>, &'static str> {
     let window = app.get_window(PAGE).ok_or("editor_window_missing")?;
     let label = format!("editor-{}", OPENED.fetch_add(1, Ordering::Relaxed) + 1);
@@ -341,19 +343,19 @@ pub fn open<R: Runtime>(
         )
         .map_err(|_| "editor_view_failed")?;
     view.hide().map_err(|_| "editor_view_failed")?;
-    let (told, held) = mpsc::channel();
+    let (told, done) = mpsc::channel();
     let guarded = view.with_webview(move |native| {
         // SAFETY: Tauri runs this on the main thread with the web view it has just made.
         let governed = unsafe {
             native_terminal::webview::only_pressed_links(native.inner());
-            native_terminal::webview::only_governed_requests(native.inner())
+            held && native_terminal::webview::only_governed_requests(native.inner())
         };
         let _ = told.send(governed);
     });
     guarded.map_err(|_| "editor_view_failed")?;
-    if held.recv() == Ok(false) {
+    if held && done.recv() != Ok(true) {
         let _ = view.close();
-        return Err("editor_view_failed");
+        return Err("editor_network_unheld");
     }
     Ok(EditorView { view })
 }
