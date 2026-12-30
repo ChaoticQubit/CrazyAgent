@@ -39,7 +39,8 @@ pub fn machine_folder(server_data: &Path) -> PathBuf {
 }
 
 /// The keys the workspace file carries, the layer above the machine settings for window
-/// keys: AI, MCP and extension tools off, no AI search, recommendations or start page.
+/// keys: AI, MCP and extension tools off, no AI search, recommendations or start page, and
+/// diffs that show changes of white space.
 pub fn workspace_keys() -> Map<String, Value> {
     keys(json!({
         "chat.disableAIFeatures": true,
@@ -48,6 +49,7 @@ pub fn workspace_keys() -> Map<String, Value> {
         "workbench.settings.showAISearchToggle": false,
         "extensions.ignoreRecommendations": true,
         "workbench.startupEditor": "none",
+        "diffEditor.ignoreTrimWhitespace": false,
     }))
 }
 

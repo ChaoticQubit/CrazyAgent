@@ -210,12 +210,12 @@ pub async fn editor_ask(
     }
     let project = named(&project)?;
     if let Some((phase, body)) = wanted::request(&action, project)? {
+        #[cfg(target_os = "macos")]
+        if matches!(action, Action::Page) {
+            return asked_page(&editor, project, phase, body).await;
+        }
         let reply = editor.ask(phase, body).await;
         let told = wanted::answer(&action, &reply.map_err(|lost| lost.code().to_owned())?)?;
-        #[cfg(target_os = "macos")]
-        if told["changes"] == true || told["push"]["fresh"] == true {
-            editor.come_forward();
-        }
         return Ok(told);
     }
     let (phase, body) = match action {
@@ -239,6 +239,35 @@ pub async fn editor_ask(
     };
     let reply = editor.ask(phase, body).await;
     public(reply.map_err(|lost| lost.code().to_owned())?)
+}
+
+/// What the project's editor asks of the app: its Changes page, only while the owner is using
+/// that editor, and an answer about a push, always. The app comes forward only for an editor
+/// that is used. Output: the host's answer with `apart`, whether the editor has its own window.
+///
+/// # Errors
+///
+/// The host's refusal for an editor that is used, or a `*_malformed` code.
+#[cfg(target_os = "macos")]
+async fn asked_page(
+    editor: &Editor,
+    project: &str,
+    phase: Phase,
+    mut body: Value,
+) -> Result<Value, String> {
+    let (apart, used) = editor.keeper.used(project);
+    body["used"] = used.into();
+    let reply = editor.ask(phase, body).await;
+    let reply = reply.map_err(|lost| lost.code().to_owned());
+    let mut told = match reply.and_then(|reply| wanted::answer(&Action::Page, &reply)) {
+        Err(_) if !used => json!({ "changes": false }),
+        told => told?,
+    };
+    told["apart"] = apart.into();
+    if used && (told["changes"] == true || told["push"]["fresh"] == true) {
+        editor.come_forward();
+    }
+    Ok(told)
 }
 
 /// Opens a project's editor in a hidden view, or keeps the one already open for it.

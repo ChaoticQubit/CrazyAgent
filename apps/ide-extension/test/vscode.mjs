@@ -63,6 +63,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
   const moved = emitter();
   const watched = emitter();
   const edited = emitter();
+  const closed = emitter();
   const tabs = [];
   const terminals = [];
   const profiles = new Map();
@@ -89,6 +90,16 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     return { scheme, path, fsPath: path, query, toString: () => text };
   }
   const controls = [];
+  const loaded = new Map();
+  const show = async (of) => {
+    const read = readers.get(of?.scheme);
+    if (read === undefined || loaded.has(of.toString())) return;
+    try {
+      loaded.set(of.toString(), await read(of));
+    } catch {
+      loaded.delete(of.toString());
+    }
+  };
   const commenting = [];
   const marking = [];
   const readers = new Map();
@@ -137,6 +148,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
       }
     },
     CommentMode: { Editing: 0, Preview: 1 },
+    CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
     MarkdownString: class {
       value = "";
       appendText(text) {
@@ -146,7 +158,12 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     },
     comments: {
       createCommentController(id, label) {
-        const made = { id, label, dispose() {} };
+        const made = { id, label, threads: [], dispose() {} };
+        made.createCommentThread = (uri, range, comments) => {
+          const thread = { uri, range, comments, dispose: () => made.threads.splice(made.threads.indexOf(thread), 1) };
+          made.threads.push(thread);
+          return thread;
+        };
         commenting.push(made);
         return made;
       },
@@ -204,14 +221,22 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
         commands.set(name, run);
         return { dispose: () => commands.delete(name) };
       },
-      executeCommand: async (...call) => void (call[0] === "setContext" ? contexts.set(call[1], call[2]) : ran.push(call)),
+      executeCommand: async (...call) => {
+        if (call[0] === "setContext") return void contexts.set(call[1], call[2]);
+        ran.push(call);
+        for (const of of call.slice(1, 3)) await show(of);
+      },
     },
     workspace: {
       workspaceFolders,
       textDocuments: documents,
       onDidChangeTextDocument: edited.event,
       onDidSaveTextDocument: edited.event,
-      onDidCloseTextDocument: edited.event,
+      onDidCloseTextDocument: (listener) => {
+        const other = { uri: { toString: () => "" } };
+        const heard = [edited.event(() => listener(other)), closed.event(listener)];
+        return { dispose: () => heard.forEach((one) => one.dispose()) };
+      },
       getWorkspaceFolder: (of) =>
         workspaceFolders
           .filter(({ uri: { fsPath } }) => of.fsPath === fsPath || of.fsPath.startsWith(`${fsPath}/`))
@@ -245,7 +270,17 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     user.set(key, value);
     configured.fire({ affectsConfiguration: (asked) => asked === key });
   };
-  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, readers, commenting, marking };
+  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, closed, readers, commenting, marking, threads: () => commenting.flatMap((one) => one.threads) };
+}
+
+/** Workspace state as the editor keeps it, over a plain map of JSON texts. */
+export function memento() {
+  const held = new Map();
+  return {
+    held,
+    get: (key, other) => (held.has(key) ? JSON.parse(held.get(key)) : other),
+    update: async (key, value) => void held.set(key, JSON.stringify(value)),
+  };
 }
 
 /** Loads a fresh copy of the built extension over a stand-in. Input: the stand-in. */
@@ -258,7 +293,8 @@ export function load(stand) {
     if (name.startsWith(OUT)) delete require.cache[name];
   }
   try {
-    return require(join(OUT, "extension.js"));
+    const { activate } = require(join(OUT, "extension.js"));
+    return { activate: (context) => activate(Object.assign(context, { workspaceState: context.workspaceState ?? memento() })) };
   } finally {
     Module._load = before;
   }

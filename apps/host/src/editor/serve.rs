@@ -51,6 +51,8 @@ enum Action {
     Seats {},
     Page {
         project: String,
+        #[serde(default)]
+        used: bool,
     },
     Push {
         project: String,
@@ -178,9 +180,10 @@ impl EditorHost {
                     });
                 Ok(json!({ "keeps": keeps }))
             }
-            Action::Page { project } => {
+            Action::Page { project, used } => {
                 let bridge = self.servers.bridge(&project).ok_or(NOT_OPEN)?;
-                Ok(json!({ "changes": bridge.page_wanted(), "push": bridge.push_asked() }))
+                let changes = used && bridge.page_wanted();
+                Ok(json!({ "changes": changes, "push": bridge.push_asked() }))
             }
             Action::Push {
                 project,

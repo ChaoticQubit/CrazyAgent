@@ -327,13 +327,15 @@ export function createEditorBox({ window, document, invoke, asks }) {
   }
 
   /** Goes to a project's Changes page when the owner pressed that editor's button for it, and
-   * asks about its push, whatever the app shows: an editor in its own window is used beside any page. */
+   * asks about its push, whatever the app shows: an editor in its own window is used beside any
+   * page. A window that is closed leaves the list of windows. */
   async function follows(project) {
     if (asking.has(project)) return;
     asking.add(project);
     const told = await ask({ project }, "page").catch(() => null);
     asking.delete(project);
     if (told !== null) pushes(project, told.push);
+    if (told?.apart === false) windows.delete(project);
     if (told?.changes === true) window.location.hash = `#/project/${project}/changes`;
   }
 

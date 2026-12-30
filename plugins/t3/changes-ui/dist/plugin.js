@@ -909,6 +909,10 @@ const WORDS                                      = {
   agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_moved_after_stop:
+    "The agent's files changed since you read them. The agent was stopped and nothing else was changed. Read the new diff, then decide.",
+  agents_changes_unchecked:
+    "The agent is still writing, or its files take too long to check, so nothing was changed. Stop the agent first, then try again.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
   agents_after_invalid: "That part of the diff is no longer there.",
   cap_input_too_large: "That text is too long. Use 8 KB or less.",
@@ -1807,9 +1811,9 @@ function settled(result                 , note        )          {
   return result.ok;
 }
 
-function movedSince(id        )       {
+function movedSince(id        , why = "The agent's files changed since you read them, so nothing was discarded. These are the new changes.")       {
   page.note = "";
-  page.problem = "The agent's files changed since you read them, so nothing was discarded. These are the new changes.";
+  page.problem = why;
   pick(id);
 }
 
@@ -1825,6 +1829,8 @@ async function discardChanges(host      , id        , read                      
     page.unkept = code === "agents_ignored_files_not_kept" ? await lost(host, id) : NOTHING;
     if (code === "agents_changes_moved") {
       movedSince(id);
+    } else if (!discarded.ok && code === "agents_changes_moved_after_stop") {
+      movedSince(id, words(discarded.refusal));
     } else if (settled(discarded, read === null
       ? "Discarded. You can restore these changes."
       : "Discarded without the files that were listed. You can restore the rest.")) {
@@ -1855,7 +1861,7 @@ async function acceptChanges(host      , id        , message        )           
   const land = page.shown.read?.cut === true ? acceptUnshown : accept;
   const accepted = await land(host, id, tree, message);
   const code = !accepted.ok && "code" in accepted.refusal ? accepted.refusal.code : "";
-  if (code === "agents_changes_moved") page.shown.newer = true;
+  if (code === "agents_changes_moved" || code === "agents_changes_moved_after_stop") page.shown.newer = true;
   const inTheWay = code === "agents_your_files_in_the_way";
   page.blocked = inTheWay ? { id, message } : { id: "", message: "" };
   if (inTheWay) page.draft.open = false;
@@ -1867,8 +1873,10 @@ async function acceptChanges(host      , id        , message        )           
     return;
   }
   page.note = "";
-  page.problem = "";
-  unaccepted(code === "agents_commit_message_invalid" ? INVALID : code === "agents_changes_moved" ? MOVED : words(accepted.refusal));
+  page.problem = !accepted.ok && code === "agents_changes_moved_after_stop" ? words(accepted.refusal) : "";
+  if (page.problem === "") {
+    unaccepted(code === "agents_commit_message_invalid" ? INVALID : code === "agents_changes_moved" ? MOVED : words(accepted.refusal));
+  }
 }
 
 async function answered(host      , verb        , id        , typed        )                {

@@ -11,7 +11,6 @@ import { sourceControl } from "./scm.js";
 import { connectHost, type Call } from "./session.js";
 import { changeSets } from "./sets.js";
 import { keepSettings } from "./settings.js";
-import { sideDocuments } from "./sides.js";
 import { showTerminal, terminals } from "./terminal.js";
 import { reportUnsaved } from "./unsaved.js";
 import { settingsWarning } from "./warning.js";
@@ -20,14 +19,13 @@ const LOST =
   "This editor is not connected to CrazyAgent, so its side panel cannot work. Press Close editor above it in CrazyAgent, then open it again.";
 
 /** Everything that shows the agents' change sets, over one read of them. */
-function changes(call: Call | undefined): vscode.Disposable[] {
+function changes(call: Call | undefined, state: vscode.Memento): vscode.Disposable[] {
   if (!call) return changesView(undefined);
   const sets = changeSets(call);
   return [
     sets,
     ...changesView(sets),
-    ...sideDocuments(call),
-    ...sourceControl(call, sets),
+    ...sourceControl(call, sets, state),
     ...changeComments(call, sets),
     ...settingsWarning(sets),
   ];
@@ -47,7 +45,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ...contextView(),
     ...editAnywayCommand(call),
     ...terminals(call, process.env),
-    ...changes(call),
+    ...changes(call, context.workspaceState),
     ...(call ? doAsked(call, new Map([["reveal", reveal], ["terminal", showTerminal(call)]])) : []),
   );
 }
