@@ -8,11 +8,16 @@ pub const PROFILE_FLAG: &str = "--profile";
 /// The flag before the size of the terminal the agent gets, such as `80x25`. Without it the
 /// agent's input and output are the helper's own pipes.
 pub const TERMINAL_FLAG: &str = "--terminal";
+/// The flag that says programs in a box made a pipe on this computer since the host started and no
+/// start failed after it. Without it a start first has a program of ours make one in the box.
+pub const PIPES_FLAG: &str = "--pipes-checked";
 /// The marker between the helper's own arguments and the agent's program.
 pub const SEPARATOR: &str = "--";
 /// The only argument of the second helper, which the first one starts in a logon of its own. What
 /// it starts comes in its variables ([`crate::handover`]).
 pub const LOGON_FLAG: &str = "--in-its-own-logon";
+/// The only argument of the helper's program in the box, which makes one pipe there and ends.
+pub const PIPE_FLAG: &str = "--make-a-pipe";
 /// The exit code the helper returns when it refuses to start the agent.
 pub const REFUSED_EXIT: u8 = 125;
 /// The exit code the helper returns when it ended a started agent because its terminal or what
@@ -21,24 +26,27 @@ pub const BROKEN_EXIT: u8 = 124;
 /// The most arguments the helper passes to the agent.
 pub const ARGS_MAX: usize = 1024;
 /// How the helper is called, shown when its arguments are wrong.
-pub const USAGE: &str = "usage: crazyagent-win-boundary --profile <file> [--terminal <columns>x<rows>] -- <program> [arguments]";
+pub const USAGE: &str = "usage: crazyagent-win-boundary --profile <file> [--terminal <columns>x<rows>] [--pipes-checked] -- <program> [arguments]";
 
 /// One launch the helper was asked for: the profile file, the size of the agent's terminal or
-/// none for a pipe run, the agent's program as a plain drive path, and the program's arguments.
+/// none for a pipe run, whether pipes are known to work in a box, the agent's program as a plain
+/// drive path, and the program's arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub profile: PathBuf,
     pub terminal: Option<Size>,
+    pub pipes_checked: bool,
     pub program: String,
     pub args: Vec<OsString>,
 }
 
-/// What the helper is asked to do: start an agent for the host, or, as the second helper, start the
-/// agent's box in the logon it runs in.
+/// What the helper is asked to do: start an agent for the host; as the second helper, start the
+/// agent's box in the logon it runs in; or, in the box, make a pipe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Order {
     Start(Request),
     Box,
+    Pipe,
 }
 
 /// Reads the helper's arguments, without the helper's own name. Output: what to do, or the plain
@@ -46,16 +54,31 @@ pub enum Order {
 pub fn order(args: Vec<OsString>) -> Result<Order, &'static str> {
     match args.as_slice() {
         [flag] if flag == LOGON_FLAG => Ok(Order::Box),
+        [flag] if flag == PIPE_FLAG => Ok(Order::Pipe),
         _ => parse(args).map(Order::Start),
     }
 }
 
 impl Request {
+    /// A start of the helper's own program in a box. Inputs: its path and its only argument.
+    pub(crate) fn of_our_own(program: String, flag: &str) -> Self {
+        Self {
+            profile: PathBuf::new(),
+            terminal: None,
+            pipes_checked: true,
+            program,
+            args: vec![flag.into()],
+        }
+    }
+
     /// The arguments [`parse`] reads this request from.
     pub(crate) fn words(&self) -> Vec<OsString> {
         let mut words = vec![PROFILE_FLAG.into(), self.profile.clone().into()];
         if let Some(size) = self.terminal {
             words.extend([TERMINAL_FLAG.into(), size.to_string().into()]);
+        }
+        if self.pipes_checked {
+            words.push(PIPES_FLAG.into());
         }
         words.extend([SEPARATOR.into(), self.program.clone().into()]);
         words.extend(self.args.iter().cloned());
@@ -64,7 +87,7 @@ impl Request {
 }
 
 /// Reads a request to start an agent, without the helper's own name: `--profile <file> [--terminal
-/// <columns>x<rows>] -- <program> [arguments]`. The profile and program must be plain drive paths, and batch files are refused
+/// <columns>x<rows>] [--pipes-checked] -- <program> [arguments]`. The profile and program must be plain drive paths, and batch files are refused
 /// because Windows runs them through `cmd.exe` with its own parsing. Input: the arguments.
 /// Output: the request, or the plain reason it was refused.
 pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
@@ -81,6 +104,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
     } else {
         None
     };
+    let pipes_checked = marker.as_deref() == Some(OsStr::new(PIPES_FLAG));
+    if pipes_checked {
+        marker = args.next();
+    }
     if marker.as_deref() != Some(OsStr::new(SEPARATOR)) {
         return Err(USAGE);
     }
@@ -107,6 +134,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
     Ok(Request {
         profile: PathBuf::from(profile),
         terminal,
+        pipes_checked,
         program,
         args: rest,
     })
@@ -232,8 +260,32 @@ mod tests {
     }
 
     #[test]
+    fn a_host_says_that_pipes_were_checked_before_the_program_only() {
+        let (profile, program) = (r"C:\p\a.profile", r"C:\bin\tool.exe");
+        let asked = |words: &[&str]| parse(args(&[&["--profile", profile], words].concat()));
+        for (words, checked) in [
+            (&["--", program][..], false),
+            (&["--", program, PIPES_FLAG], false),
+            (&[PIPES_FLAG, "--", program], true),
+            (&["--terminal", "80x25", PIPES_FLAG, "--", program], true),
+        ] {
+            let request = asked(words).unwrap();
+            assert_eq!(request.pipes_checked, checked, "{words:?}");
+            assert_eq!(parse(request.words()), Ok(request));
+        }
+        for words in [
+            &[PIPES_FLAG, PIPES_FLAG, "--", program][..],
+            &[PIPES_FLAG, "--terminal", "80x25", "--", program],
+            &[PIPES_FLAG, program],
+        ] {
+            assert_eq!(asked(words), Err(USAGE), "{words:?}");
+        }
+    }
+
+    #[test]
     fn the_second_helper_is_called_by_its_flag_alone() {
         assert_eq!(order(args(&[LOGON_FLAG])), Ok(Order::Box));
+        assert_eq!(order(args(&[PIPE_FLAG])), Ok(Order::Pipe));
         for more in [&[][..], &[LOGON_FLAG, "x"], &["x", LOGON_FLAG]] {
             assert_eq!(order(args(more)), Err(USAGE), "{more:?}");
         }
