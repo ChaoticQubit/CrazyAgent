@@ -106,9 +106,9 @@ const DRAWN_CELLS_MAX: usize = 8;
 const JOINER: char = '\u{200d}';
 
 /// A text with nothing in it that a terminal would drop, hide or draw over. Input: the text.
-/// Output: it, where each hidden character, each one that terminals give different widths and
-/// each one without a width that no visible letter carries is written out as its code; line
-/// feeds and tabs stay.
+/// Output: it, where each hidden character, each one that terminals give different widths, each
+/// code point no character has and each one without a width that no visible letter carries is
+/// written out as its code; line feeds and tabs stay.
 pub fn seen(text: &str) -> String {
     seen_on(text, |_| true)
 }
@@ -172,7 +172,8 @@ fn write_seen(
                 && width(&[drawn, letter.encode_utf8(&mut [0; 4])].concat()) <= DRAWN_CELLS_MAX
         };
         let bare = wide == 0 && !carried;
-        if hidden || bare || !whole || uneven::uneven(letter, next, draws) {
+        let odd = uneven::unassigned(letter) || uneven::uneven(letter, next, draws);
+        if hidden || bare || !whole || odd {
             write_count(marks, shown);
             shown.push_str(&code(letter));
             (open, carried, marks, joins) = (shown.len(), false, 0, 0);

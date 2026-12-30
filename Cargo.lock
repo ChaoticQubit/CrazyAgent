@@ -1262,6 +1262,7 @@ dependencies = [
  "crazyagent-kernel-security",
  "crazyagent-ui",
  "crossterm",
+ "icu_properties",
  "libc",
  "ratatui",
  "rquickjs",
