@@ -361,7 +361,8 @@ fn outside_worktrees(origin: &Path) -> usize {
         .count()
 }
 
-/// Whose git data a checkout with a git link in place of a git folder uses.
+/// Whose git data a checkout uses: its own, or, with a git link or a link to one or to a git
+/// folder in place of its git folder, that of another place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shares {
     Nobody,
@@ -371,8 +372,14 @@ enum Shares {
 }
 
 fn shares(origin: &Path) -> Shares {
-    let Some(text) = link_text(&origin.join(".git")) else {
+    let git = origin.join(".git");
+    let found = std::fs::symlink_metadata(&git);
+    if !found.is_ok_and(|found| found.is_file() || found.is_symlink()) {
         return Shares::Nobody;
+    }
+    let real = git.canonicalize().ok();
+    let Some(text) = real.and_then(|real| link_text(&real)) else {
+        return Shares::Elsewhere;
     };
     let link = Path::new(text.trim_end().trim_start_matches("gitdir:").trim());
     let named = |name: &str| link.components().any(|part| part.as_os_str() == name);

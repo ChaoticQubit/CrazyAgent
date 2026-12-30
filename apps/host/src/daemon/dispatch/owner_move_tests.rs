@@ -550,6 +550,33 @@ fn a_linked_checkout_is_not_copied() {
 }
 
 #[test]
+fn a_checkout_whose_git_entry_is_a_link_offers_no_copy() {
+    let rig = rig();
+    let outside = rig.home.with_file_name("outside");
+    let git = rig.kept.join(".git");
+    fs::rename(&git, &outside).unwrap();
+    let file = rig.home.with_file_name("file");
+    fs::write(&file, "gitdir: /elsewhere/.git/worktrees/x\n").unwrap();
+    for (to, linked) in [(&outside, false), (&file, true)] {
+        std::os::unix::fs::symlink(to, &git).unwrap();
+        let before = files(&rig.kept);
+        let plan = rig.plan();
+        assert_eq!(
+            (&plan["can_copy"], &plan["linked"]),
+            (&json!(false), &json!(linked)),
+            "{to:?}"
+        );
+        assert_eq!(rig.move_it("copy")["refused"], "home_copy_linked_checkout");
+        assert_eq!(files(&rig.kept), before);
+        assert_eq!(rig.folder(), Ok(rig.kept.clone()));
+        assert!(!rig.home.join("project").exists() && !rig.pending());
+        fs::remove_file(&git).unwrap();
+    }
+    fs::write(&git, vec![b'x'; 65 * 1024]).unwrap();
+    assert_eq!(rig.plan()["can_copy"], false);
+}
+
+#[test]
 fn a_folder_the_host_did_not_put_there_is_never_taken_for_the_project() {
     let rig = rig();
     let target = rig.home.join("project");
