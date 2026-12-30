@@ -37,6 +37,8 @@ const PROCESS_DEVICE_MAP: u32 = 23;
 const DIRECTORY_ALL: u32 = 0x000F_000F;
 const LINK_ALL: u32 = 0x000F_0001;
 const IGNORE_CASE: u32 = 0x40;
+/// Everything for the user and the system; a container may look at the link, never change it.
+const LINK_LIST: &str = "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x20001;;;AC)";
 /// Everything for the user and the system, looking up for every container.
 const LIST: &str = "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x20003;;;AC)";
 
@@ -76,7 +78,9 @@ fn string(units: &mut [u16]) -> UNICODE_STRING {
 
 impl Names {
     pub fn new() -> Result<Self, String> {
-        let list = List::new(LIST).map_err(|code| format!("list=error-{code}"))?;
+        let [list, link_list] = [List::new(LIST), List::new(LINK_LIST)]
+            .map(|list| list.map_err(|code| format!("list=error-{code}")));
+        let (list, link_list) = (list?, link_list?);
         let mut of = OBJECT_ATTRIBUTES {
             Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
             SecurityDescriptor: list.0.cast(),
@@ -92,6 +96,7 @@ impl Names {
             let first = NtCreateDirectoryObject(&mut table, DIRECTORY_ALL, &of);
             of.RootDirectory = table;
             of.ObjectName = &raw const name;
+            of.SecurityDescriptor = link_list.0.cast();
             let second = if first < 0 {
                 first
             } else {
@@ -239,7 +244,7 @@ pub fn link(name: &str, target: &str) -> Result<Handle, u32> {
     let mut name: Vec<u16> = format!(r"\??\{name}").encode_utf16().collect();
     let mut target: Vec<u16> = target.encode_utf16().collect();
     let (name, target) = (string(&mut name), string(&mut target));
-    let list = List::new(LIST)?;
+    let list = List::new(LINK_LIST)?;
     let of = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         ObjectName: &raw const name,

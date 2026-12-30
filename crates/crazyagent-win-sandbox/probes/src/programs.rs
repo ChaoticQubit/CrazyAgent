@@ -612,6 +612,22 @@ fn variables_with(case: &Case, tools: &Tools) -> Vec<(String, String)> {
     all
 }
 
+/// Runs the Go row once outside the box, so that Go's own library is compiled before the rows,
+/// whose time is short, need it.
+fn warm_go(case: &Case, tools: &Tools) {
+    let project = case.project.join("warm");
+    copy(&tools.sample, &project);
+    let mut go = Command::new(tools.go.join(r"bin\go.exe"));
+    go.args(["test", "./..."])
+        .current_dir(project.join("go"))
+        .env_clear()
+        .envs(variables_with(case, tools));
+    println!(
+        "PROBE 11.warm-go {}",
+        bounded(&mut go, Duration::from_secs(400)).line()
+    );
+}
+
 /// Ends the process that waits for a box in a logon of its own, and says whether the helper and
 /// the box end with it.
 fn clean_up(case: &Case, variables: &[(String, String)]) {
@@ -650,6 +666,7 @@ fn clean_up(case: &Case, variables: &[(String, String)]) {
         each.collect::<Vec<_>>().join(",")
     };
     let before = gone(Duration::ZERO);
+    println!("PROBE 11.name-outside pipe-leads={}", leads_to("pipe"));
     let _ = waits.kill();
     let _ = waits.wait();
     println!(
@@ -785,6 +802,7 @@ pub fn all(helper: &str, tools: &str) {
         container: &other.container,
         variables: &variables,
     };
+    warm_go(&case, &tools);
     for way in ["outside", "plain", "own-logon", "library", "table-each"] {
         let mut second = listens
             .again()
