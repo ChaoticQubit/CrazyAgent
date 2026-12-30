@@ -118,29 +118,9 @@ impl Dispatch {
             .unwrap_or_default()
     }
 
-    /// Reads each saved key of a server reached by address and records which are too short
-    /// to be sent there, so the server's page says it before any agent starts. A value that
-    /// can't be read is left as it was.
-    pub(crate) fn measure_keys(&self) {
-        let saved = self
-            .as_mcp(|host, _| crazyagent_plugin_mcp::addressed(host))
-            .unwrap_or_default();
-        for (id, url, kept) in saved {
-            let value = super::security::server_key(&self.security, &id, Some(&url), &kept);
-            let Some(value) = value else {
-                continue;
-            };
-            let short = value.expose().len() < KEY_CHARS_MIN;
-            let noted = self.as_mcp(|host, emits| {
-                if crazyagent_plugin_mcp::key_measured(host, &id, &kept, short)? {
-                    told(emits);
-                }
-                Ok(())
-            });
-            if noted.is_err() {
-                eprintln!("host_server_key_unmeasured");
-            }
-        }
+    /// What the host does with the saved MCP servers before it answers.
+    pub(crate) fn mcp_at_start(&self) {
+        self.abandon_checks();
     }
 
     /// Stores the owner's paste for one server's key: the write that readies it, the store of

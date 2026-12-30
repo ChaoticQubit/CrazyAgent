@@ -454,6 +454,7 @@ fn saving_refuses_exactly_the_addresses_no_launch_sends_a_key_to() {
         "localhost",
         "127.0.0.1",
         "127.0.0.2",
+        "127.255.255.254",
         "127.1",
         "0x7f.0.0.1",
         "2130706433",
@@ -490,10 +491,37 @@ fn saving_refuses_exactly_the_addresses_no_launch_sends_a_key_to() {
         "[::ffff:0:127.0.0.1]",
         "[::127.0.0.1]",
         "[100::1]",
+        "xn--bcher-kva.example",
+        "XN--BCHER-KVA.example",
+        "www.xn--mnchen-3ya.example",
+        "xn--ls8h.example",
+        "xn--p1ai",
+        "xn--mgbh0fb.xn--kgbechtv",
+        "xn--fiqs8s",
+        "xn--zca.example",
+        "xn--nxasmm1c.example",
+        "xn--",
+        "xn--.example",
+        "docs.xn--.example",
+        "xn--a.example",
+        "xn--a-.example",
+        "xn--abc-.example",
+        "xn--999999999.example",
+        "xn--99999999999999999999.example",
+        "xn---.example",
+        "xn----.example",
+        "xn--ab.example",
+        "xn--0ca.example",
+        "xn--maana-pta.example",
+        "xn--bcher-kva8.example",
+        "a.b.xn--bcher-.example",
     ];
     let mut apart = Vec::new();
     let mut judge = |url: String| {
-        let launched = Place::of(&url).is_some();
+        let elsewhere_here = url::Url::parse(&url).is_ok_and(|parsed| {
+            matches!(parsed.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback() && ip != Ipv4Addr::LOCALHOST)
+        });
+        let launched = Place::of(&url).is_some() && !elsewhere_here;
         if crazyagent_plugin_mcp::takes_keys(&url) != launched {
             apart.push(format!("{url} launch {launched}"));
         }

@@ -36,7 +36,9 @@ fn keys(text: &str, codex: bool, printed: &[u8], cut: bool) -> Result<Vec<u8>, &
     if !pastes && !cut && !turned_off() {
         return Err("agents_terminal_not_ready");
     }
-    if !typing::ready(codex, screen) && asks(&screen.contents()) {
+    let contents = screen.contents();
+    let open = typing::ready(codex, screen) && (codex || input_box(&contents).is_some());
+    if !open && asks(&contents) {
         return Err("agents_terminal_asking");
     }
     let typed = if pastes {
@@ -74,11 +76,10 @@ fn alone(typed: Option<Duration>, codex: bool, printed: &[u8]) -> Result<(), &'s
 /// the mark of a message as the first in it. The rules of a box start at the edge of the screen,
 /// where no later line of a draft does.
 fn input_box(screen: &str) -> Option<bool> {
-    let shown = |row: &&str| !row.trim().is_empty();
     let rows: Vec<&str> = screen.lines().collect();
-    let footer = rows.iter().rposition(shown)?;
-    let bottom = rows[..footer].iter().rposition(shown)?;
-    if !bypasses(rows[footer]) || !ruled(rows[bottom]) {
+    let footer = typing::footer(&rows)?;
+    let bottom = rows[..footer].iter().rposition(typing::shown)?;
+    if !ruled(rows[bottom]) {
         return None;
     }
     let top = rows[..bottom].iter().rposition(|row| ruled(row))?;
@@ -89,12 +90,6 @@ fn input_box(screen: &str) -> Option<bool> {
     }
     let bare = first.chars().count() == 1;
     Some(bare && more.iter().all(|row| inside(row).is_empty()))
-}
-
-/// Whether a row is the line under the input box while permissions are bypassed.
-fn bypasses(row: &str) -> bool {
-    row.trim_start_matches(|each: char| !each.is_alphanumeric())
-        .starts_with("bypass permissions on")
 }
 
 /// Whether a row is the upper or lower rule of the input box.
@@ -125,7 +120,7 @@ fn asks(screen: &str) -> bool {
         let rest = choice.trim_start_matches(|each: char| each.is_ascii_digit());
         rest.len() < choice.len() && rest.starts_with(['.', ')'])
     };
-    let shown = screen.lines().rev().filter(|line| !line.trim().is_empty());
+    let shown = screen.lines().rev().filter(typing::shown);
     shown.take(ASKED_LINES).any(marked)
 }
 
@@ -311,6 +306,27 @@ mod tests {
     }
 
     #[test]
+    fn printed_words_of_a_live_screen_leave_an_open_choice_a_choice() {
+        let dialog =
+            " Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No\r\n\r\n Esc to cancel";
+        let footer = "  bypass permissions on (shift+tab to cycle)";
+        let codex_foot = "  model default \u{b7} /copy\r\n  ? for shortcuts";
+        for (codex, printed) in [
+            (false, footer.to_owned()),
+            (false, format!("{RULE}\r\n\u{276f} \r\n{RULE}\r\n{footer}")),
+            (true, codex_foot.to_owned()),
+            (
+                true,
+                format!("\u{203a} Ask Codex to do anything\r\n{codex_foot}"),
+            ),
+        ] {
+            let screen = format!("{ON}{printed}\r\n\r\n{dialog}");
+            let seen = keys("go", codex, screen.as_bytes(), false);
+            assert_eq!(seen, Err("agents_terminal_asking"), "{codex} {printed}");
+        }
+    }
+
+    #[test]
     fn a_choice_on_the_screen_is_not_made_by_a_message() {
         let asked = |shown: &str| typed(&format!("{ON}{shown}"), false);
         for choice in [
@@ -319,11 +335,10 @@ mod tests {
         ] {
             assert_eq!(asked(choice), Err("agents_terminal_asking"), "{choice}");
         }
-        for open in [
-            "\u{276f} 1. my own words\r\n  bypass permissions on",
-            "\u{276f} \r\n  working",
-            "\u{276f} 3 files",
-        ] {
+        let box_of =
+            |inside: &str| format!("{RULE}\r\n{inside}\r\n{RULE}\r\n  bypass permissions on");
+        let own = box_of("\u{276f} 1. my own words");
+        for open in [own.as_str(), "\u{276f} \r\n  working", "\u{276f} 3 files"] {
             assert!(asked(open).is_ok(), "{open}");
         }
         let above = format!("> 1. old{}", "\r\nmore".repeat(ASKED_LINES));

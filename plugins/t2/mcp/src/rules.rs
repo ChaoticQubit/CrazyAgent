@@ -271,13 +271,15 @@ fn address(url: &str) -> Result<(), Refusal> {
 
 /// Checks an address that keys are sent to, which [`form`] took. Every launch holds it to
 /// this rule, so one it would leave out is refused: a part after `#`, a dot after the name, a
-/// number not written as four decimal parts or standing for another, one no server is at, or
-/// a port that is kept on this computer or a private network.
+/// number not written as four decimal parts or standing for another, one no server is at, a
+/// number of this computer other than `127.0.0.1`, an `xn--` part that is not a coded name,
+/// or a port that is kept on this computer or a private network.
 pub(crate) fn keyed(url: &str) -> Result<(), Refusal> {
     let unkeyed = || refused("mcp_url_unkeyed");
     let (secure, host, bracketed, port) = parts(url)?;
     let digits = port.is_none_or(|port| port.bytes().all(|byte| byte.is_ascii_digit()));
-    if url.contains('#') || !digits {
+    let elsewhere_here = host.starts_with("127.") && host != "127.0.0.1" && this_computer(host);
+    if url.contains('#') || !digits || elsewhere_here || !host.split('.').all(coded_well) {
         return Err(unkeyed());
     }
     let port = port.and_then(|port| port.parse().ok());
@@ -292,6 +294,67 @@ pub(crate) fn keyed(url: &str) -> Result<(), Refusal> {
         return Err(refused("mcp_port_reserved"));
     }
     Ok(())
+}
+
+/// Whether one part of a host name either does not begin with `xn--` or goes on with
+/// Punycode for characters outside ASCII, none of them a control or a space.
+fn coded_well(label: &str) -> bool {
+    let Some((mark, coded)) = label.split_at_checked(4) else {
+        return true;
+    };
+    if !mark.eq_ignore_ascii_case("xn--") {
+        return true;
+    }
+    let (plain, digits) = coded.rsplit_once('-').unwrap_or(("", coded));
+    !digits.is_empty() && punycode_reads(plain.len(), digits.bytes()).is_some()
+}
+
+/// Reads the Punycode digits of a name, as RFC 3492 gives them. Inputs: how many plain
+/// characters stand before them and the digits. Output: none when they name no character.
+fn punycode_reads(plain: usize, mut digits: impl ExactSizeIterator<Item = u8>) -> Option<()> {
+    const BASE: u32 = 36;
+    const MOST: u32 = 26;
+    let (mut code, mut at, mut bias) = (128_u32, 0_u32, 72_u32);
+    let mut length = u32::try_from(plain).ok()?;
+    while digits.len() > 0 {
+        let (before, mut weight, mut place) = (at, 1_u32, BASE);
+        loop {
+            let digit = char::from(digits.next()?).to_digit(BASE)?;
+            let digit = match digit {
+                0..10 => digit + MOST,
+                _ => digit - 10,
+            };
+            at = at.checked_add(digit.checked_mul(weight)?)?;
+            let least = place.saturating_sub(bias).clamp(1, MOST);
+            if digit < least {
+                break;
+            }
+            weight = weight.checked_mul(BASE - least)?;
+            place = place.checked_add(BASE)?;
+        }
+        length = length.checked_add(1)?;
+        bias = adapted(at - before, length, before == 0);
+        code = code.checked_add(at / length)?;
+        at %= length;
+        let named = char::from_u32(code)?;
+        if named.is_control() || named.is_whitespace() {
+            return None;
+        }
+        at += 1;
+    }
+    Some(())
+}
+
+/// The bias after one character, as RFC 3492 adapts it.
+fn adapted(step: u32, length: u32, first: bool) -> u32 {
+    let mut step = step / if first { 700 } else { 2 };
+    step += step / length;
+    let mut turns = 0;
+    while step > 455 {
+        step /= 35;
+        turns += 36;
+    }
+    turns + 36 * step / (step + 38)
 }
 
 fn this_computer(host: &str) -> bool {

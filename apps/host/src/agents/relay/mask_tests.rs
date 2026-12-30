@@ -205,6 +205,50 @@ fn no_part_of_a_key_cut_by_the_reply_limit_is_passed_on() {
     }
 }
 
+/// A text written inside a JSON string, once for each level.
+fn nested(mut text: String, levels: usize) -> String {
+    for _ in 0..levels {
+        let quoted = serde_json::to_string(&text).expect("a JSON string");
+        text = quoted[1..quoted.len() - 1].to_owned();
+    }
+    text
+}
+
+#[test]
+fn a_key_echoed_in_json_inside_json_is_covered() {
+    let inner = [
+        ("raw", raw as fn(char) -> String),
+        ("json short", json_short),
+        ("json all", json_all),
+        ("json gson", json_gson),
+    ];
+    let mut missed = Vec::new();
+    for key in KEYS {
+        let mask = mask(key);
+        for (name, way) in inner {
+            let once: String = key.chars().map(way).collect();
+            for levels in 1..=2 {
+                let written = nested(once.clone(), levels);
+                if !covered(&mask, &written) {
+                    missed.push(format!("{levels} {name}: {written}"));
+                }
+                let body = format!("data: {written}\n");
+                let mut out = Vec::new();
+                mask.pour(&mut Single(body.as_bytes()), &mut out, usize::MAX);
+                assert_eq!(out, poured(&mask, &body).into_bytes(), "{written}");
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn a_run_of_backslashes_longer_than_any_escape_takes_is_passed_on() {
+    let mask = mask(KEYS[0]);
+    let body = format!("c2VjcmV0{}/a2V5+bWF0ZXJpYWw=\n", "\\".repeat(9));
+    assert_eq!(poured(&mask, &body), body);
+}
+
 struct Single<'a>(&'a [u8]);
 
 impl std::io::Read for Single<'_> {

@@ -245,9 +245,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
         #[cfg(unix)]
-        dispatch.abandon_checks();
-        #[cfg(unix)]
-        dispatch.measure_keys();
+        dispatch.mcp_at_start();
         #[cfg(unix)]
         let mover = tick::Job::new("project-move", dispatch.project_mover());
         let installs = dispatch.installs();

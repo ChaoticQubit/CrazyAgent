@@ -223,7 +223,7 @@ fn a_saved_key_does_not_follow_a_changed_command() {
 }
 
 #[test]
-fn a_short_key_of_an_address_is_marked_until_it_is_saved_again() {
+fn a_short_mark_kept_on_a_key_is_shown_until_it_is_saved_again() {
     let mut store = Kept::default();
     let url = "https://docs.example/mcp";
     let draft = Draft {
@@ -232,15 +232,13 @@ fn a_short_key_of_an_address_is_marked_until_it_is_saved_again() {
         keys: Vec::from(["Authorization".to_string()]),
     };
     add(&mut store, "docs", None, draft).expect("added");
-    assert_eq!(addressed(&store).expect("read").len(), 0);
     let kept = begin(&mut store, "docs", "Authorization", url).expect("begun");
     stored(&mut store, "docs", &kept).expect("stored");
-    let all = Vec::from([("docs".to_string(), url.to_string(), kept.clone())]);
-    assert_eq!(addressed(&store).expect("read"), all);
     let short = |store: &Kept| list(store, None).expect("listed")[0].keys[0].short;
     assert!(!short(&store));
-    assert_eq!(measured(&mut store, "docs", &kept, true), Ok(true));
-    assert_eq!(measured(&mut store, "docs", &kept, true), Ok(false));
+    let mut found = record(&store, "docs").expect("read");
+    found.held[0].short = true;
+    save(&mut store, "docs", &found).expect("kept");
     assert!(short(&store));
     stored(&mut store, "docs", &kept).expect("stored again");
     assert!(!short(&store));
