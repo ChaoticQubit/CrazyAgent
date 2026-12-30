@@ -836,7 +836,7 @@ fn guarded() -> LandlockPolicy {
                 entries: vec![PathBuf::from("/p/.git/worktrees/a/HEAD")],
                 trees: vec![PathBuf::from("/p/.git/worktrees/a/modules")],
                 stores: vec![PathBuf::from("/c/.git/objects")],
-                ..Held::default()
+                openings: vec![PathBuf::from("/p/.git/worktrees/a/modules/free")],
             }),
         },
         ..LandlockPolicy::default()
@@ -864,6 +864,8 @@ fn a_guarded_policy_reads_back_from_its_own_arguments() {
         "/p/.git/worktrees/a/modules",
         GUARD_HELD_STORE,
         "/c/.git/objects",
+        GUARD_HELD_OPENING,
+        "/p/.git/worktrees/a/modules/free",
     ]
     .iter()
     .map(OsString::from)
@@ -938,6 +940,15 @@ fn each_guard_stands_alone_and_a_guard_that_does_not_fit_its_policy_is_refused()
         &[PROBE, GUARD_HELD, "/p/a"],
         &[GUARD_HELD_STORE, "c/s", "--", "/bin/true"],
         &[PROBE, GUARD_HELD_STORE, "/c/s"],
+        &[GUARD_HELD_OPENING, "/p/t/free", "--", "/bin/true"],
+        &[
+            GUARD_HELD_TREE,
+            "/p/t",
+            GUARD_HELD_OPENING,
+            "/p/t/a/free",
+            "--",
+            "/bin/true",
+        ],
     ] {
         assert!(parse(refused).is_err(), "{refused:?}");
     }

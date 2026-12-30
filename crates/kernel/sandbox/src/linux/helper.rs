@@ -87,6 +87,8 @@ pub(crate) const GUARD_HELD: &str = "--guard-held";
 pub(crate) const GUARD_HELD_TREE: &str = "--guard-held-tree";
 
 pub(crate) const GUARD_HELD_STORE: &str = "--guard-held-store";
+/// Names one entry directly in a held tree that the tree leaves free ([`Held`]).
+pub(crate) const GUARD_HELD_OPENING: &str = "--guard-held-opening";
 
 pub(crate) const PROBE_SUPERVISOR: &str = "--probe-supervisor";
 
