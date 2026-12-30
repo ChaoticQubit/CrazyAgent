@@ -80,11 +80,12 @@ mod profile_rows {
 
     #[test]
     fn a_host_or_port_limit_widens_to_the_internet_client_and_a_loopback_port_is_refused() {
-        let client = vec![Capability::InternetClient, Capability::AgentPlaces];
+        let client = vec![Capability::InternetClient];
         assert_eq!(capabilities(&SandboxNetwork::Open).unwrap(), client);
-        assert_eq!(
-            capabilities(&SandboxNetwork::Only(Vec::new())).unwrap(),
-            vec![Capability::AgentPlaces]
+        assert!(
+            capabilities(&SandboxNetwork::Only(Vec::new()))
+                .unwrap()
+                .is_empty()
         );
         for hosts in [
             vec![SandboxRemote::AnyHost(443)],
@@ -113,14 +114,33 @@ mod profile_rows {
     }
 
     #[test]
+    fn only_a_container_marked_as_an_agents_gets_the_agents_capability() {
+        let folders = folders();
+        for network in [
+            SandboxNetwork::Open,
+            SandboxNetwork::Only(Vec::new()),
+            SandboxNetwork::Only(vec![SandboxRemote::AnyHost(443)]),
+        ] {
+            let reach = capabilities(&network).unwrap();
+            assert!(!reach.contains(&Capability::AgentPlaces));
+            let unmarked = policy(&folders, network);
+            for sandbox in [unmarked.clone(), unmarked.clone().as_job_folder()] {
+                let profile = boundary_profile(&sandbox, &folders.grants).unwrap();
+                assert_eq!(profile.capabilities, reach);
+            }
+            let agents = boundary_profile(&unmarked.for_agent(), &folders.grants).unwrap();
+            let mut expected = reach;
+            expected.push(Capability::AgentPlaces);
+            assert_eq!(agents.capabilities, expected);
+        }
+    }
+
+    #[test]
     fn the_profile_keeps_the_policy_and_each_agent_gets_its_own_container() {
         let folders = folders();
         let sandbox = policy(&folders, SandboxNetwork::Open);
         let profile = boundary_profile(&sandbox, &folders.grants).unwrap();
-        assert_eq!(
-            profile.capabilities,
-            vec![Capability::InternetClient, Capability::AgentPlaces]
-        );
+        assert_eq!(profile.capabilities, vec![Capability::InternetClient]);
         assert_eq!(profile.grants, folders.grants.to_str().unwrap());
         assert_eq!(
             profile.write_roots,
@@ -213,7 +233,7 @@ mod profile_rows {
         let _held = WindowsSandbox::install(limited, &helper, &widened, &folders.grants).unwrap();
         assert_eq!(
             BoundaryProfile::load(&widened).unwrap().capabilities,
-            vec![Capability::InternetClient, Capability::AgentPlaces]
+            vec![Capability::InternetClient]
         );
         let local = policy(
             &folders,

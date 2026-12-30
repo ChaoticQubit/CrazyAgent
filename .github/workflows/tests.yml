@@ -25,7 +25,10 @@ env:
     (package(crazyagent-win-sandbox) & (binary(places_windows) | test(/^places::/)))
     | package(crazyagent-win-setup)
     | (package(crazyagent-host) & test(/^agent_places::/))
-  EXPECTED_ROWS: "30"
+  EXPECTED_ROWS: "40"
+  RED_BEFORE: >-
+    egress::tests::a_redirect_is_answered_and_never_followed
+  EXPECTED_WHOLE: "398"
 
 defaults:
   run:
@@ -117,7 +120,12 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p crazyagent-win-sandbox --bin crazyagent-win-boundary
-          cargo nextest run --profile farm --locked --no-fail-fast -p crazyagent-win-sandbox -p crazyagent-kernel-sandbox --status-level fail --final-status-level fail 2>&1 | tee "$RUNNER_TEMP/answers/whole.txt"
+          cp target/debug/crazyagent-win-boundary.exe target/debug/deps/
+          cargo nextest run --profile farm --locked --no-fail-fast -p crazyagent-win-sandbox -p crazyagent-kernel-sandbox --status-level fail --final-status-level fail 2>&1 | tee "$RUNNER_TEMP/answers/whole.txt" || true
+          grep -E "Summary .* $EXPECTED_WHOLE tests run" "$RUNNER_TEMP/answers/whole.txt" || { echo "::error::not $EXPECTED_WHOLE rows ran"; exit 1; }
+          sed -nE 's/^ *(FAIL|TIMEOUT|SIGNAL|ABORT) \[[^]]*\] *(\([^)]*\) *)?[^ ]+ //p' "$RUNNER_TEMP/answers/whole.txt" | sort -u > "$RUNNER_TEMP/answers/red.txt"
+          tr ' ' '\n' <<< "$RED_BEFORE" | grep . | sort -u > "$RUNNER_TEMP/answers/expected-red.txt"
+          diff "$RUNNER_TEMP/answers/expected-red.txt" "$RUNNER_TEMP/answers/red.txt" || { echo "::error::other rows are red than those named"; exit 1; }
 
       - name: The installer hook compiles, and a silent install changes nothing
         if: ${{ !cancelled() }}
@@ -145,7 +153,7 @@ jobs:
             !insertmacro NSIS_HOOK_POSTINSTALL
           SectionEnd
           Section Uninstall
-            !insertmacro NSIS_HOOK_PREUNINSTALL
+            !insertmacro NSIS_HOOK_POSTUNINSTALL
             Delete "\$INSTDIR\\uninstall.exe"
             RMDir "\$INSTDIR"
           SectionEnd

@@ -453,3 +453,66 @@ fn an_ordinary_run_reads_whether_the_places_are_open_and_changes_none() {
     assert!(read.iter().all(|read| *read == Ok(true)), "{read:?}");
     assert!(changed.iter().all(Result::is_err), "{changed:?}");
 }
+
+/// Which of the four places git needs when it is told its repository, as the app tells the git
+/// it runs for the owner: the same commands with one place closed at a time. Only the null
+/// device is certain; the row prints the others.
+#[test]
+#[ignore = "changes access lists of this computer and takes them back; needs an administrator"]
+fn git_told_its_repository_still_needs_the_null_device() {
+    let _alone = alone();
+    let opened = Opened::new();
+    let tried = |name: &str| {
+        let agent = Agent::new(name, vec![Capability::AgentPlaces]);
+        let made = Command::new(GIT)
+            .args(["init", "-q", "."])
+            .current_dir(&agent.project)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        [
+            &["--version"][..],
+            &["status", "--porcelain"],
+            &["add", "-A"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            &["update-ref", "refs/heads/second", "HEAD"],
+            &["init", "-q", "."],
+        ]
+        .map(|args| {
+            let mut command = agent.command(GIT, args);
+            if args[0] != "init" {
+                command.envs([("GIT_DIR", ".git"), ("GIT_WORK_TREE", ".")]);
+            }
+            let done = command.output().unwrap();
+            let said = String::from_utf8_lossy(&done.stderr)
+                .trim()
+                .replace('\n', " | ");
+            println!("GIT {name} {args:?} exit={:?} {said}", done.status.code());
+            done.status.success()
+        })
+    };
+    assert_eq!(tried("crazyagent.test.git.all"), [true; 6]);
+    let kinds = [
+        (Kind::NullDevice, "crazyagent.test.git.null"),
+        (Kind::MountManager, "crazyagent.test.git.mounts"),
+        (Kind::UsersFolder, "crazyagent.test.git.users"),
+        (Kind::DriveRoot, "crazyagent.test.git.roots"),
+    ];
+    for (kind, name) in kinds {
+        let closed: Vec<&Place> = opened
+            .0
+            .iter()
+            .filter(|place| place.kind() == kind)
+            .collect();
+        for place in &closed {
+            assert!(place.close().unwrap());
+        }
+        let worked = tried(name);
+        for place in &closed {
+            assert!(place.open().unwrap());
+        }
+        if kind == Kind::NullDevice {
+            assert_eq!(worked, [false; 6]);
+        }
+    }
+}

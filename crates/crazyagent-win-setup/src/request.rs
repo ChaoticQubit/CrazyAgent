@@ -13,6 +13,21 @@ pub enum Ended {
     Needed = 3,
     /// The administrator's approval was not given; nothing changed.
     Declined = 4,
+    /// This account is off the record; the step stays for the other accounts on it.
+    Others = 5,
+    /// All of it is taken back but on a drive that is not connected.
+    Away = 6,
+}
+
+impl Ended {
+    /// How a run with an administrator's approval ended. Input: its exit code. Output: that
+    /// ending, [`Self::Failed`] for any code such a run does not choose itself.
+    pub fn of_an_approved_run(code: u32) -> Self {
+        [Self::Done, Self::Partly, Self::Others, Self::Away]
+            .into_iter()
+            .find(|ended| *ended as u32 == code)
+            .unwrap_or(Self::Failed)
+    }
 }
 
 /// What the program inside the installer is asked for.
@@ -138,6 +153,21 @@ mod tests {
         assert!(setup(&[]).is_err() && access(&[]).is_err());
         assert!(setup(&args("devices")).is_err());
         assert!(access(&args("needed")).is_err());
+    }
+
+    #[test]
+    fn a_run_says_how_it_ended_in_a_number_that_reads_back() {
+        for (code, ended) in [
+            (0, Ended::Done),
+            (2, Ended::Partly),
+            (5, Ended::Others),
+            (6, Ended::Away),
+            (1, Ended::Failed),
+            (0xC000_0005, Ended::Failed),
+        ] {
+            assert_eq!(Ended::of_an_approved_run(code), ended);
+        }
+        assert_eq!((Ended::Others as u8, Ended::Away as u8), (5, 6));
     }
 
     #[test]

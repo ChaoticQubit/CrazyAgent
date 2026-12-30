@@ -3,6 +3,7 @@
 //! the last account that installed CrazyAgent removes it.
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
+pub mod files;
 pub mod request;
 pub mod steps;
 pub mod task;

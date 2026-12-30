@@ -1,7 +1,7 @@
 use super::sys::{Security, wide};
 use crate::request::is_account;
-use crate::steps::Record;
-use crate::text::{from_units, to_units};
+use crate::steps::{Drive, Record};
+use crate::text::{from_line, from_units, to_line, to_units};
 use crazyagent_win_sandbox::places::is_volume_root;
 use std::io;
 use windows_sys::Win32::Foundation::{
@@ -41,10 +41,13 @@ fn checked(code: WIN32_ERROR) -> io::Result<()> {
 /// Reads the record from the part of the registry only administrators can change. Output: the
 /// record, empty when there is none, or the error.
 pub fn read() -> io::Result<Record> {
-    let (accounts, drives) = (names(ACCOUNTS)?, names(DRIVES)?);
-    if !accounts.iter().all(|name| is_account(name))
-        || !drives.iter().all(|name| is_volume_root(name))
-    {
+    let accounts = names(ACCOUNTS)?;
+    let drives: Vec<Drive> = names(DRIVES)?
+        .iter()
+        .map(|line| from_line(line).filter(|drive| is_volume_root(&drive.volume)))
+        .collect::<Option<_>>()
+        .ok_or(io::ErrorKind::InvalidData)?;
+    if !accounts.iter().all(|name| is_account(name)) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Record { accounts, drives })
@@ -104,7 +107,8 @@ pub fn write(record: &Record) -> io::Result<()> {
         )
     })?;
     let key = Key(key);
-    for (value, names) in [(DRIVES, &record.drives), (ACCOUNTS, &record.accounts)] {
+    let drives = record.drives.iter().map(to_line).collect();
+    for (value, names) in [(DRIVES, &drives), (ACCOUNTS, &record.accounts)] {
         let units = to_units(names);
         // SAFETY: the key is open, the name is zero-terminated, and the units are readable for
         // the size passed.
