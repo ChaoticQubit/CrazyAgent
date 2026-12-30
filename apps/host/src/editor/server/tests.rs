@@ -70,7 +70,7 @@ fn place(access: AgentAccess) -> Place {
     for (name, text) in [
         (LAUNCHER, launcher),
         ("node", ""),
-        (SERVER_MAIN, ""),
+        (hide::SERVER, ""),
         ("stand-in.pl", STAND_IN),
     ] {
         fs::write(build.join(name), text).unwrap();

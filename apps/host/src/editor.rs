@@ -8,7 +8,7 @@ pub mod builtin;
 pub mod env;
 /// The program a confined editor starts as git.
 pub mod git_shim;
-/// The parts of the pinned build that no setting can hide.
+/// The edits of the pinned build for what no setting can do.
 pub mod hide;
 /// The settings the owner's projects and extensions cannot change.
 pub mod lock;
