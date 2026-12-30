@@ -27,7 +27,7 @@ const ENDED: Readonly<Record<string, string>> = {
   usage_reading_old: "The limits were not read lately enough, so nothing was sent.",
   usage_spend_signed_out: "The account signed out before the request left, so no reset was used.",
   usage_spend_signed_out_unknown: "The account signed out before the provider answered, so it is not known whether a reset was used.",
-  usage_reset_just_used: "A free reset had just been used for this pool, so no second one was.",
+  usage_reset_just_used: "This pool already had a try open or made within the hour, so no second reset was used.",
   usage_pool_open: "The pool was no longer at its limit, so no reset was used.",
 };
 const REFUSED: Readonly<Record<string, string>> = {
@@ -37,8 +37,10 @@ const REFUSED: Readonly<Record<string, string>> = {
   usage_no_reset: "This account holds no free reset.",
   usage_reset_likely_used: LIKELY_USED,
 };
-const USED = ["reset", "already_redeemed", "usage_reset_likely_used", "usage_spend_signed_out_unknown"];
+const USED = ["reset", "already_redeemed"];
+const MAYBE_USED = ["usage_reset_likely_used", "usage_spend_signed_out_unknown"];
 const SECOND = "One was used within the last hour, so this would be a second.";
+const MAYBE_SECOND = "One may have been used within the last hour, so this could be a second.";
 const HOUR_MS = 3_600_000;
 const DECLINED = ["owner_declined", "confirm_refused", "capability_needs_owner"];
 
@@ -84,7 +86,10 @@ function attemptLines(held: AccountResets, now: number): Tree[] {
 
 function second(held: AccountResets, now: number): Tree[] {
   const lately = held.settled_ms !== null && now - Number(held.settled_ms) < HOUR_MS;
-  return held.state === "settled" && lately && USED.includes(held.outcome ?? "") ? [text(SECOND, "muted")] : [];
+  if (held.state !== "settled" || !lately) return [];
+  const outcome = held.outcome ?? "";
+  if (USED.includes(outcome)) return [text(SECOND, "muted")];
+  return MAYBE_USED.includes(outcome) ? [text(MAYBE_SECOND, "muted")] : [];
 }
 
 function use(account: string, held: AccountResets, confirm: string, now: number): Tree[] {

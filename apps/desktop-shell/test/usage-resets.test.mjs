@@ -104,7 +104,7 @@ test("how the last try ended is said in words", async () => {
     ["usage_reading_old", "The limits were not read lately enough, so nothing was sent."],
     ["usage_spend_signed_out", "The account signed out before the request left, so no reset was used."],
     ["usage_spend_signed_out_unknown", "The account signed out before the provider answered, so it is not known whether a reset was used."],
-    ["usage_reset_just_used", "A free reset had just been used for this pool, so no second one was."],
+    ["usage_reset_just_used", "This pool already had a try open or made within the hour, so no second reset was used."],
     ["something_new", "It is not known how the last try ended."],
   ]) {
     const plugin = await load({ resets: [held(1, { state: "settled", outcome, settled_ms: String(Date.now()) })] });
@@ -188,10 +188,12 @@ test("a reset used on its own is said to have been", async () => {
 
 test("a use soon after another says it would be a second one, and can still be pressed", async () => {
   const SECOND = "One was used within the last hour, so this would be a second.";
+  const MAYBE = "One may have been used within the last hour, so this could be a second.";
   const ago = (minutes) => String(Date.now() - minutes * 60_000);
   for (const [changed, said] of [
     [{ outcome: "reset", origin: "auto", settled_ms: ago(5) }, true],
-    [{ outcome: "usage_reset_likely_used", origin: "auto", settled_ms: ago(5) }, true],
+    [{ outcome: "usage_reset_likely_used", origin: "auto", settled_ms: ago(5) }, MAYBE],
+    [{ outcome: "usage_spend_signed_out_unknown", origin: "confirmed", settled_ms: ago(5) }, MAYBE],
     [{ outcome: "reset", origin: "confirmed", settled_ms: ago(5) }, true],
     [{ outcome: "reset", origin: "auto", settled_ms: ago(61) }, false],
     [{ outcome: "usage_rate_limited", origin: "auto", settled_ms: ago(5) }, false],
@@ -199,7 +201,9 @@ test("a use soon after another says it would be a second one, and can still be p
     const plugin = await load({ resets: [held(1, { state: "settled", ...changed })] });
     const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
     for (const drawn of [desktop, tui]) {
-      assert.equal(texts(drawn.page).includes(SECOND), said, JSON.stringify(changed));
+      const shown = [SECOND, MAYBE].filter((line) => texts(drawn.page).includes(line));
+      const wanted = said === true ? [SECOND] : said === false ? [] : [said];
+      assert.deepEqual(shown, wanted, JSON.stringify(changed));
       assert.deepEqual(presses(drawn.page), ["reset:ask:1"]);
     }
   }
