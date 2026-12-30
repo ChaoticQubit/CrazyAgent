@@ -118,6 +118,16 @@ test("staging goes through the host's hold and a command that stages nothing dro
   assert.deepEqual(app.calls.map(([name]) => name), ["ide.git_begin", "ide.git_drop"]);
 });
 
+test("a hold without a whole path to its index runs nothing and removes nothing", async (t) => {
+  for (const index of [undefined, "index", 7]) {
+    const app = place(t, (name) => ok(name === "ide.git_begin" ? { hold: "h", index } : { done: true, left: null }));
+    writeFileSync(join(app.project, "b.txt"), "two\n");
+    assert.equal((await app.run(["add", "b.txt"])).code, 128);
+    assert.ok(existsSync(join(app.project, "b.txt")), "the project is as it was");
+    assert.deepEqual(app.calls.map(([name]) => name), ["ide.git_begin", "ide.git_drop"]);
+  }
+});
+
 test("a refusal of the host is what git says, and a commit that ran says so", async (t) => {
   let refuse = "ide.git_begin";
   const app = place(t, (name, args, at) => (name === refuse ? ok({ refused: "Not now." }) : holding(name, args, at)));
