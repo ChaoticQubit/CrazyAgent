@@ -59,8 +59,8 @@ impl Supervised {
             create: self.git.is_some(),
             signal: self.signals,
             held: self.held.is_some(),
-        }
             steer: true,
+        }
     }
 }
 
@@ -240,10 +240,6 @@ fn seen_above(folder: BorrowedFd<'_>, up: usize, name: &OsStr) -> Result<Option<
     }
 }
 
-/// Tells whether open flags may change a file: write, read and write, cut or create.
-fn writes(asked: OFlags) -> bool {
-    asked.bits() & filter::O_WRITES != 0
-}
 /// Tells whether a file with more than one name is what a held path names now ([`Held::linked`]).
 /// Inputs: the held places and the file's stat. Output: false for anything else than such a file.
 fn linked(held: &Held, stat: &rustix::fs::Stat) -> bool {
@@ -251,6 +247,10 @@ fn linked(held: &Held, stat: &rustix::fs::Stat) -> bool {
     file && stat.st_nlink > 1 && held.linked(node_of(stat), node_at_path)
 }
 
+/// Tells whether open flags may change a file: write, read and write, cut or create.
+fn writes(asked: OFlags) -> bool {
+    asked.bits() & filter::O_WRITES != 0
+}
 
 /// Tells whether a name is there, a link itself and not what it points at.
 fn exists(place: &Place) -> bool {
@@ -485,8 +485,8 @@ impl Server {
             Call::Connect => job.connect(),
             Call::Fcntl | Call::Ioctl => job.owner(call == Call::Fcntl),
             call if filter::SIGNALLING.contains(&call) => job.signal(call),
-            Call::Truncate => job.truncate(),
             call if filter::STEERING.contains(&call) => job.steer(call),
+            Call::Truncate => job.truncate(),
             call if filter::REMOVING.contains(&call) => job.remove(call),
             call if filter::CHANGING.contains(&call) => job.change(call),
             call => job.create(call),
@@ -618,7 +618,6 @@ impl Job<'_> {
         inside.then_some(Answer::Continue).ok_or(Errno::PERM)
     }
 
-    /// Sends a signal through a process descriptor for the caller: the descriptor is
     /// Judges a call that changes how a process runs by its registers and lets the kernel run it
     /// when it names the caller, a program the agent started or a process group one of them leads,
     /// never the group this process is in. Input: which call. Output: continue, or `EPERM`.
@@ -634,6 +633,7 @@ impl Job<'_> {
         (!refused).then_some(Answer::Continue).ok_or(Errno::PERM)
     }
 
+    /// Sends a signal through a process descriptor for the caller: the descriptor is
     /// copied, the process it names is judged, and the signal goes out from here. A
     /// signal with made-up details or flags is refused. Output: zero, or the error.
     fn signal_held(&self) -> Result<Answer, Errno> {
@@ -849,6 +849,9 @@ impl Job<'_> {
         };
         let target = found.as_ref().map(node_of);
         let chain = chain_for(nodes, place.folder.as_fd())?;
+        let named = named
+            || nodes.named(chain[0], place.name())
+            || (!moves && found.is_some_and(|stat| linked(held, &stat)));
         let entered = nodes.entered(&chain, &entry);
         let known = if moves {
             nodes.pins(target, &entered)
@@ -869,9 +872,6 @@ impl Job<'_> {
     fn kept_pin(&self, pin: BorrowedFd<'_>) -> Result<(), Errno> {
         let (Some(held), Some(nodes)) = (&self.server.config.held, &self.server.nodes) else {
             return Ok(());
-        let named = named
-            || nodes.named(chain[0], place.name())
-            || (!moves && found.is_some_and(|stat| linked(held, &stat)));
         };
         let stat = rustix::fs::fstat(pin)?;
         let kind = FileType::from_raw_mode(stat.st_mode);
