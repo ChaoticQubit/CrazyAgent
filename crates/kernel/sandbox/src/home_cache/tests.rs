@@ -107,6 +107,7 @@ fn held(home: &Path) -> (bool, bool) {
 
 const NARROW: &str = "what the narrowest runs had";
 
+type Spoil = (&'static str, fn(&Path));
 type Got = Result<Option<String>, &'static str>;
 
 fn narrow() -> Got {
@@ -222,7 +223,7 @@ fn two_shelves_or_a_note_that_cannot_be_read_give_no_caches() {
     fs::create_dir(root.shelf().with_file_name(format!("{}wide", prefix("a1")))).unwrap();
     unclear(&root, "two shelves");
 
-    let spoils: [(&str, fn(&Path)); 4] = [
+    let spoils: [Spoil; 4] = [
         ("no note", |note| fs::remove_file(note).unwrap()),
         ("a link", |note| {
             fs::remove_file(note).unwrap();

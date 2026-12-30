@@ -23,6 +23,7 @@ const PROBE: &str = "#!/bin/sh\nread -r task\n\
     echo \"found-$seen$npm-done\"\n";
 const STAYS: &str = "while read -r line; do :; done\n";
 
+type Raise = (&'static str, fn(&mut AgentPolicy));
 type Saved = Arc<Mutex<AgentPolicy>>;
 
 fn choosing(access: AgentAccess, choice: HomeCaches) -> (Case, Saved) {
@@ -134,7 +135,7 @@ fn more_than_a_wider_level_clears_the_caches() {
         },
         ..AgentPolicy::default()
     };
-    let raises: [(&str, fn(&mut AgentPolicy)); 4] = [
+    let raises: [Raise; 4] = [
         ("network", |policy| policy.network = AgentNetwork::Open),
         ("tool cache", |policy| {
             policy.tool_cache = ToolCacheScope::Shared

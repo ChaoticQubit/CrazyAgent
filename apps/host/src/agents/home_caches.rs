@@ -244,7 +244,10 @@ mod macos {
             let both = joined(joined(Vec::new(), open.clone()), offline.clone());
             assert_eq!(both, [open.clone(), offline.clone()]);
             assert_eq!(joined(both.clone(), full.clone()), both);
-            assert_eq!(joined(vec![full], open.clone()), [open.clone()]);
+            assert_eq!(
+                joined(vec![full], open.clone()),
+                std::slice::from_ref(&open)
+            );
             for run in [&open, &offline] {
                 assert!(both.iter().any(|one| run.beyond(one)), "{run:?}");
             }
@@ -254,11 +257,15 @@ mod macos {
 
         #[test]
         fn a_note_that_names_no_run_or_not_all_of_one_is_not_read() {
-            let note = serde_json::to_string(&[sandboxed()]).expect("a note");
+            let mut run = serde_json::to_value(sandboxed()).expect("a run");
+            let note = serde_json::to_string(&[&run]).expect("a note");
             assert!(fillers(&note).is_some());
+            let had = run["had"].as_object_mut().expect("what it had");
+            had.remove("shared").expect("its shared folders");
+            let unshared = serde_json::to_string(&[&run]).expect("a note");
             let lacking = note.replace(r#""network":"open","#, "");
             let unknown = note.replace(r#""network":"#, r#""later":1,"network":"#);
-            for spoiled in ["", "[]", "{}", lacking.as_str(), unknown.as_str()] {
+            for spoiled in ["", "[]", "{}", &lacking, &unknown, &unshared] {
                 assert_ne!(spoiled, note);
                 assert_eq!(fillers(spoiled), None, "{spoiled}");
             }
