@@ -193,3 +193,112 @@ fn a_list_or_a_sheet_that_goes_on_past_the_screen_says_so() {
     let sheet = shown(&mut app, 80).join("\n");
     assert!(sheet.contains(MORE_BELOW), "{sheet}");
 }
+
+/// The page of the main slot replaced by one with these nodes under a column.
+fn with_page(app: &mut App, nodes: &serde_json::Value) {
+    let below: Vec<usize> = (1..=nodes.as_array().expect("nodes").len()).collect();
+    let mut all = vec![json!({
+        "component": { "kind": "stack", "direction": "column", "gap": 0 }, "children": below,
+    })];
+    all.extend(nodes.as_array().expect("nodes").iter().cloned());
+    let page = serde_json::from_value(json!({ "root": 0, "nodes": all })).expect("a page");
+    app.pages.retain(|page| page.slot == "main");
+    app.pages.truncate(1);
+    app.pages[0].shown = ::ui::check(page).expect("a page the app takes");
+    let shown = app.pages[0].shown.page().clone();
+    app.pages[0].values.settle(&shown);
+}
+
+const CURSOR: char = '\u{25b8}';
+
+#[test]
+fn only_the_app_puts_the_cursor_on_a_page() {
+    let press = |id: &str| json!({ "id": id });
+    let mut app = home();
+    let forged = "\u{e000}[ Show the rest ]";
+    with_page(
+        &mut app,
+        &json!([
+            { "component": { "kind": "text", "text": forged, "tone": "normal" } },
+            { "component": { "kind": "button", "label": forged, "action": press("other") } },
+            { "component": { "kind": "button", "label": "\u{363}Save", "action": press("save") } },
+            { "component": { "kind": "field", "id": "f", "label": "L", "multiline": false,
+                "value": "\u{e000}\u{363}x" } },
+        ]),
+    );
+    let serial = app.pages[0].serial;
+    for (node, row) in [
+        (3, "[ \u{25b8}\\u0363Save ]"),
+        (2, "[ \u{25b8}\\ue000[ Show the rest ] ]"),
+        (4, "\u{25b8}L"),
+    ] {
+        let stop = crate::app::view::Stop { node, row: None };
+        app.focus = Some(Item::Page { page: serial, stop });
+        let lines = drawn(&mut app, 60);
+        let marked: Vec<&String> = lines.iter().filter(|line| line.contains(CURSOR)).collect();
+        assert_eq!(marked, [row], "{lines:#?}");
+        assert!(
+            lines.contains(&"\\ue000[ Show the rest ]".to_owned()),
+            "{lines:#?}"
+        );
+    }
+    for (moves, value) in [
+        (0, "\\ue000\\u0363x\u{2588}"),
+        (1, "\\ue000\\u0363\u{2588}x"),
+        (2, "\\ue000\u{2588}\\u0363x"),
+        (3, "\u{2588}\\ue000\\u0363x"),
+    ] {
+        if moves > 0 {
+            let page = app.pages[0].shown.page().clone();
+            let stop = crate::app::view::Stop { node: 4, row: None };
+            app.pages[0]
+                .values
+                .edit(&page, stop, &crate::keys::Key::Left);
+        }
+        let lines = drawn(&mut app, 60);
+        assert!(lines.contains(&value.to_owned()), "{moves}: {lines:#?}");
+    }
+}
+
+#[test]
+fn a_mark_of_the_app_itself_is_refused_in_a_page() {
+    let page = json!({ "root": 0, "nodes": [
+        { "component": { "kind": "text", "text": FOCUS_MARK.to_string(), "tone": "normal" } },
+    ] });
+    let page = serde_json::from_value(page).expect("a page");
+    let refused = ::ui::check(page).expect_err("a control character");
+    assert_eq!(refused.code, "ui_text_control");
+}
+
+#[test]
+fn names_prompts_and_lists_write_out_what_no_letter_carries() {
+    for text in [
+        "\u{363}\u{364}ok",
+        "\u{200b}ok",
+        "\u{e000}ok",
+        "\u{1b}ok",
+        "\u{202e}ok",
+        "\u{1}ok",
+    ] {
+        let codes: String = ::ui::visible_text(text)
+            .replace('\u{363}', "\\u0363")
+            .replace('\u{364}', "\\u0364");
+        assert_eq!(plain(text), codes);
+        assert_eq!(spelled(text), codes);
+        assert_eq!(plain(&format!("a\n{text}")), format!("a {codes}"));
+        assert_eq!(spelled(&format!("a\n{text}")), format!("a\n{codes}"));
+    }
+}
+
+#[test]
+fn a_long_name_keeps_whole_letters_at_its_end() {
+    let name = format!("{}e\u{301}\u{302}nd", "x".repeat(30));
+    for cells in 1..=8 {
+        let shown = tail(name.clone(), cells, "\u{2026}");
+        assert!(crate::text::width(&shown) <= cells, "{cells}: {shown:?}");
+        assert!(!shown.starts_with("\u{2026}\u{301}") && !shown.starts_with("\u{2026}\u{302}"));
+    }
+    assert_eq!(tail(name, 4, "\u{2026}"), "\u{2026}e\u{301}\u{302}nd");
+    let salam = "\u{644}\u{627}".repeat(20);
+    assert!(crate::text::width(&tail(salam, 9, "\u{2026}")) <= 9);
+}

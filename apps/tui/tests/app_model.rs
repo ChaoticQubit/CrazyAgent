@@ -393,7 +393,8 @@ fn a_dead_link_shows_why_without_the_controls_of_a_hostile_reason() {
         shown.contains("background service did not start"),
         "{shown}"
     );
-    assert!(shown.contains("bad[2Jreason"), "{shown}");
+    assert!(shown.contains("bad\\u001b[2J\\u202ereason"), "{shown}");
+    assert!(!shown.contains(['\u{1b}', '\u{202e}']), "{shown}");
 }
 
 #[test]

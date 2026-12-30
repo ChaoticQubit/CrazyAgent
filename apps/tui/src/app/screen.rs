@@ -1,12 +1,12 @@
 //! Draws the client: the links, the tabs or areas, the pages placed on the route and the
-//! overlay over them. Every word that did not come from this crate is stripped of control
-//! characters before it reaches the terminal.
+//! overlay over them. Every word that did not come from this crate has what cannot be seen
+//! written out before it reaches the terminal.
 
 use std::time::Instant;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::confirm::Prompt;
@@ -18,7 +18,7 @@ use super::{App, Instance, Item};
 use crate::glyphs::Glyphs;
 use crate::modal::draw_lines;
 use crate::render;
-use crate::text::{join, squeeze, styled, wrap};
+use crate::text::{join, seen, squeeze, styled, wrap};
 use crate::theme::{Role, Theme};
 
 const NAV_CELLS: u16 = 30;
@@ -29,22 +29,18 @@ const FROZEN: &str = "This page will not update by itself.";
 const UNCERTAIN: &str =
     "We couldn't confirm that change. The page shows what the app has now. Esc dismisses this.";
 
-/// A text from outside this crate as the terminal may draw it: no control and no bidi
-/// character, a line break as a space. Input: the text. Output: the plain text.
+/// A text from outside this crate as the terminal may draw it on one line: every character
+/// that cannot be seen is written out as its code, a line break is a space. Input: the text.
+/// Output: the plain text.
 pub fn plain(text: &str) -> String {
-    text.chars()
-        .map(|c| if c == '\n' { ' ' } else { c })
-        .filter(|&c| !::ui::is_refused_control(c) && !::ui::is_bidi_control(c) && c != FOCUS_MARK)
-        .collect()
+    seen(&text.replace(['\n', '\t'], " "))
 }
 
 /// A value the owner decides on as the terminal may draw it: every character that cannot be
 /// seen or that reorders the text is written out as its code. Input: the text. Output: the
 /// text, with its line breaks.
 pub(super) fn spelled(text: &str) -> String {
-    ::ui::visible_text(text)
-        .replace(FOCUS_MARK, "")
-        .replace('\t', " ")
+    seen(&text.replace('\t', " "))
 }
 
 /// One row of a sheet. Only its first line starts at the edge, so no value can look like a
@@ -302,13 +298,20 @@ fn tail(label: String, cells: usize, ellipsis: &str) -> String {
         return label;
     }
     let room = cells.saturating_sub(crate::text::width(ellipsis));
+    let span = Span::raw(&label);
     let mut used = 0;
-    let kept = label.char_indices().rev().take_while(|(_, c)| {
-        used += crate::text::char_width(*c);
+    let mut kept: Vec<&str> = span
+        .styled_graphemes(Style::default())
+        .map(|drawn| drawn.symbol)
+        .collect();
+    kept.reverse();
+    let whole = kept.iter().take_while(|drawn| {
+        used += crate::text::width(drawn);
         used <= room
     });
-    let from = kept.last().map_or(label.len(), |(at, _)| at);
-    format!("{ellipsis}{}", &label[from..])
+    kept.truncate(whole.count());
+    kept.reverse();
+    format!("{ellipsis}{}", kept.concat())
 }
 
 /// Go to, alone on the screen: the typed query over the rows it matches, those around the
