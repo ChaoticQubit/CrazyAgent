@@ -213,7 +213,6 @@ fn difference(from: &Entries, to: &Entries) -> Difference {
 /// have changed in the second they were staged in, and git takes a file for one of them by its
 /// time and size alone, as the least careful settings of a project do. An index git keeps in two
 /// files becomes one, which git reads as well and splits again when the project's settings say so.
-/// A file that is left out of the project's folder on purpose, as in a sparse checkout, stays left out.
 /// A file that is left out of the project's folder on purpose, as in a sparse checkout, stays so.
 /// Inputs: the provider, the held index and the private one. Output: nothing, or the sentence
 /// that says why the project's own index is as it was.

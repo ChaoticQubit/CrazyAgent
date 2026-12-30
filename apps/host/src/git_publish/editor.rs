@@ -16,6 +16,8 @@ pub(super) mod allowed;
 pub(super) mod index;
 /// The host's own copy of a remote, where its git signs in.
 pub(crate) mod mirror;
+/// Patterns for the names of files.
+mod pattern;
 /// What a command that reaches a remote asks for, with none of its words left for git.
 pub(super) mod plan;
 /// Pushing for the editor, once the owner has seen what goes where.
@@ -26,6 +28,8 @@ pub(super) mod reach;
 pub(super) mod remote;
 /// How the owner signs in.
 pub(super) mod sign_in;
+/// The files ssh takes the owner's settings from.
+mod ssh_settings;
 
 const STOPPING: &str = "CrazyAgent is closing. Run the command again once it is open.";
 

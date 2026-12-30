@@ -560,10 +560,16 @@ fn the_owners_settings_from_a_place_an_agent_writes_are_not_used() {
         ),
     ] {
         case.settings(&more);
+        let there = match more.starts_with("[credential]") {
+            true => "https://127.0.0.1:9/repo.git",
+            false => ADDRESS,
+        };
+        case.git(&["config", "remote.origin.url", there]);
         let refused = case.reaches("fetch").0.unwrap_err();
         assert!(refused.contains("an agent may change it"), "{refused}");
     }
     assert!(!case.went_out());
+    case.git(&["config", "remote.origin.url", ADDRESS]);
 
     let linked = case.home().join("linked.config");
     symlink(&own, &linked).unwrap();
@@ -572,14 +578,17 @@ fn the_owners_settings_from_a_place_an_agent_writes_are_not_used() {
     assert!(!case.went_out());
 }
 
-/// Whether one of the owner's settings is taken when agents write below `/home/o/projects`.
+/// Whether one of the owner's settings is taken for `a.invalid` when agents write below `/home/o/projects`.
 fn taken(key: &str, value: &str) -> Result<(), String> {
     let found = Found {
         file: "/home/o/.gitconfig".into(),
         key: key.into(),
         value: Some(value.into()),
     };
-    kept(vec![found], &trust()).map(|_| ())
+    let sign_in = kept(vec![found], &trust())?;
+    let fits = sign_in.fits(&address("https://a.invalid/x.git")?);
+    assert!(fits.is_ok() || sign_in.config().is_empty());
+    fits
 }
 
 /// The owner whose home is `/home/o` when agents write below `/home/o/projects`.
@@ -657,6 +666,7 @@ fn the_owners_usual_sign_in_settings_are_used() {
             "core.sshcommand",
             "ssh -F \"$HOME/.ssh/config\" 2>/dev/null",
         ),
+        ("core.sshcommand", "ssh -o ProxyJump=o@a.invalid:22"),
         ("core.sshcommand", "ssh -i /home/o/.ssh/key..backup"),
         ("core.sshcommand", "ssh -i ~/.ssh/..key -F ~/a...b/c"),
         ("credential.helper", ""),
