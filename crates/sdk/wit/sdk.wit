@@ -2706,6 +2706,8 @@ interface project-policy-types {
     toolchains: list<toolchain-row>,
     tool-cache: string,
     tool-cache-unavailable: string,
+    home-caches: string,
+    home-caches-unavailable: string,
   }
 
   record instruction-file {

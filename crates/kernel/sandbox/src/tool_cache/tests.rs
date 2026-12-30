@@ -592,3 +592,148 @@ fn a_pinned_file_in_the_way_gives_a_fresh_cache_beside_it() {
     );
     assert!(!first.exists() && !beside.exists());
 }
+
+/// What pnpm does to install from its store: it locks the store in a private folder of
+/// `XDG_RUNTIME_DIR`, or of the folder every program shares when that is not set, writes the
+/// package's metadata and files, and clones and links them into the project.
+#[cfg(target_os = "macos")]
+const INSTALLS: &str = r#"set -e
+locks="${XDG_RUNTIME_DIR:-$1}/pnpm-store-operation-locks"
+mkdir -p -m 700 "$locks"
+/usr/bin/perl -MFcntl=:flock -e 'open(my $l, ">>", $ARGV[0]) or exit 1; flock($l, LOCK_EX | LOCK_NB) or exit 2' "$locks/all-stores.lock"
+mkdir -p "$pnpm_config_store_dir/files" "$pnpm_config_cache_dir/metadata"
+echo x > "$pnpm_config_store_dir/files/a"
+echo x > "$pnpm_config_cache_dir/metadata/a"
+cp -c "$pnpm_config_store_dir/files/a" cloned
+ln "$pnpm_config_store_dir/files/a" linked"#;
+
+#[cfg(target_os = "macos")]
+struct Agent {
+    folder: PathBuf,
+    sandbox: crate::profile::ProjectSandbox,
+}
+
+#[cfg(target_os = "macos")]
+impl Agent {
+    /// An agent with folders of its own below `root`, given a cache when it has one.
+    fn at(root: &Path, name: &str, cache: Option<&Path>) -> Self {
+        let folder = root.join(name);
+        let [project, home, tmp] = ["project", "home", "tmp"].map(|part| folder.join(part));
+        for made in [&project, &home, &tmp] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let hooks = &crate::test_hooks::STAND_IN;
+        let network = crate::net::SandboxNetwork::Open;
+        let sandbox =
+            crate::profile::ProjectSandbox::new(hooks, &project, &home, &tmp, network).unwrap();
+        let sandbox = match cache {
+            Some(cache) => sandbox.allow_tool_cache(cache, false).unwrap(),
+            None => sandbox,
+        };
+        Self { folder, sandbox }
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let profile = self.folder.join("agent.sb");
+        self.sandbox.install(&profile).unwrap();
+        self.sandbox.command(&profile, Path::new(program))
+    }
+
+    fn runs(&self, script: &str, argument: &Path) -> std::process::Output {
+        let mut command = self.command("/bin/sh");
+        command.args(["-c", script, "row"]).arg(argument);
+        kernel_processes::spawn_gate::collected(&mut command).unwrap()
+    }
+
+    fn variable(&self, name: &str) -> Option<PathBuf> {
+        let command = self.command("/usr/bin/true");
+        let mut held = command.get_envs().filter(|(known, _)| *known == name);
+        held.next()?.1.map(PathBuf::from)
+    }
+}
+
+/// Agents of one cache install from its store and lock it in the same place, with nothing
+/// written in the folder every program shares.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_agent_installs_from_the_store_it_is_given() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(scratch.path()).unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let prepared = || prepare(&hooks, &root, "project", "sandboxed-worktree", None);
+    let shared = root.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+
+    let cache = prepared().unwrap().root;
+    let agents = ["one", "two"].map(|name| Agent::at(&root, name, Some(&cache)));
+    for agent in &agents {
+        let done = agent.runs(INSTALLS, &shared);
+        assert!(done.status.success(), "{done:?}");
+    }
+    assert_eq!(names_in(&shared), Vec::<String>::new());
+    let locks = agents[0].variable("XDG_RUNTIME_DIR").expect("a folder");
+    assert_eq!(agents[1].variable("XDG_RUNTIME_DIR"), Some(locks.clone()));
+
+    std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o777)).unwrap();
+    prepared().unwrap();
+    let mode = std::fs::metadata(&locks).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "pnpm locks only in a private folder");
+}
+
+/// The owner's store and locks, and another agent's cache and home, take no write, no lock and
+/// no link from an agent that installs from its own store.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_agents_store_opens_no_other_store() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(scratch.path()).unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let [mine, theirs] = ["mine", "theirs"].map(|agent| {
+        let cache = prepare(&hooks, &root, "project", &own(agent), None).unwrap();
+        Agent::at(&root, agent, Some(&cache.root))
+    });
+    let held = |name: &str| theirs.variable(name).expect("a folder");
+    let kept_out = [
+        root.join("owner/Library/pnpm/store"),
+        root.join("owner/pnpm-store-operation-locks"),
+        held("pnpm_config_store_dir"),
+        held("pnpm_config_cache_dir"),
+        held("XDG_RUNTIME_DIR"),
+    ];
+    let tries = [
+        "echo y > \"$1/kept\"",
+        "echo y > \"$1/new\"",
+        "ln \"$1/kept\" linked",
+        "/usr/bin/perl -MFcntl=:flock -e 'open(my $l, \"<\", $ARGV[0]) or exit 1; flock($l, LOCK_EX) or exit 2' \"$1/kept\"",
+    ];
+    for folder in &kept_out {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("kept"), "x").unwrap();
+        for script in tries {
+            let done = mine.runs(script, folder);
+            assert!(!done.status.success(), "{script} in {folder:?}");
+        }
+        assert_eq!(names_in(folder), ["kept"], "{folder:?}");
+        assert_eq!(std::fs::read(folder.join("kept")).unwrap(), b"x");
+    }
+}
+
+/// Without a tool cache, as at Full access, pnpm's store and metadata both lie in the `.cache`
+/// that is carried from run to run; with one only the metadata does.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_pnpm_needs_offline_lies_in_folders_that_are_kept() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(scratch.path()).unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let cache = prepare(&hooks, &root, "project", &own("one"), None).unwrap();
+    for (name, granted) in [("one", Some(cache.root.as_path())), ("two", None)] {
+        let agent = Agent::at(&root, name, granted);
+        let carried = agent.folder.join("home/.cache");
+        let metadata = agent.variable("pnpm_config_cache_dir").expect("a folder");
+        assert!(metadata.starts_with(&carried), "{metadata:?}");
+        let store = agent.variable("pnpm_config_store_dir").expect("a folder");
+        assert!(store.starts_with(granted.unwrap_or(&carried)), "{store:?}");
+    }
+}

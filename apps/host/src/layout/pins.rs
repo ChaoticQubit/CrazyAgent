@@ -147,9 +147,10 @@ fn a_removal_takes_links_as_links_and_stops_at_its_bounds() {
         Err(Some(HOME_WALK_TOO_DEEP))
     );
     assert!(tree.join("a").exists());
-    chmod(&tree, 0o500);
+    chmod(&root, 0o500);
     assert_eq!(remove(&root, "tree", 0, &mut 9), Err(None));
-    chmod(&tree, 0o700);
+    chmod(&root, 0o700);
+    chmod(&tree, 0o500);
     assert_eq!(remove(&root, "tree", HOME_DEPTH_MAX - 1, &mut 9), Ok(()));
 }
 

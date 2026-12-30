@@ -135,6 +135,8 @@ pub(crate) struct Records {
     untouched: BTreeSet<String>,
     /// The agents found recorded as running when the folder was opened.
     cut_off: Vec<String>,
+    /// Whether a record file was there that could not be read.
+    unread: bool,
 }
 
 impl Records {
@@ -149,7 +151,12 @@ impl Records {
         let mut held = BTreeMap::new();
         let mut untouched = BTreeSet::new();
         let mut cut_off = Vec::new();
-        for entry in fs::read_dir(folder)?.take(RECORDS_MAX) {
+        let mut unread = false;
+        for (count, entry) in fs::read_dir(folder)?.enumerate() {
+            if count == RECORDS_MAX {
+                unread = true;
+                break;
+            }
             let path = entry?.path();
             if path.extension().is_none_or(|extension| extension != "json") {
                 continue;
@@ -162,6 +169,7 @@ impl Records {
                 .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
             let Some(mut record) = read else {
                 eprintln!("agent_record_unreadable file={}", path.display());
+                unread = true;
                 continue;
             };
             if record.state == State::Running {
@@ -179,7 +187,13 @@ impl Records {
             held,
             untouched,
             cut_off,
+            unread,
         })
+    }
+
+    /// Whether every record file of the folder was read.
+    pub(crate) fn all_read(&self) -> bool {
+        !self.unread
     }
 
     /// The agents an ended host left recorded as running, given once.

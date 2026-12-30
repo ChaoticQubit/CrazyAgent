@@ -172,6 +172,9 @@ pub(crate) fn discard_unlisted(layout: &HostLayout, kept: Option<&[PathBuf]>) {
     let _ = (layout, kept);
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{named, removing};
+
 /// The uv a row runs in place of the host's, on the thread that sets it.
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod stand_in {
@@ -321,7 +324,7 @@ mod macos {
 
     /// The canonical spelling of a project's folder that its caches are named by, else the one
     /// given, for a folder no longer there.
-    fn named(project: &Path) -> Option<String> {
+    pub(crate) fn named(project: &Path) -> Option<String> {
         let canonical = kernel_sandbox::paths::canonical(project);
         let project = canonical.as_deref().unwrap_or(project);
         project.to_str().map(str::to_owned)
@@ -348,7 +351,10 @@ mod macos {
     /// Sets caches aside, then deletes all that is set aside on a thread of its own, so the
     /// caller never waits for a large cache. What fails is logged and tried again by the next
     /// removal or the next start.
-    fn removing(layout: &HostLayout, aside: impl FnOnce(&Path) -> Result<(), &'static str>) {
+    pub(crate) fn removing(
+        layout: &HostLayout,
+        aside: impl FnOnce(&Path) -> Result<(), &'static str>,
+    ) {
         let Ok(runtime) = kernel_sandbox::paths::canonical(layout.state_root()) else {
             return;
         };

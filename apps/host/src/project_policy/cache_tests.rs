@@ -10,7 +10,7 @@ use kernel_sandbox::shared_folders::{SharedAccess, SharedScope};
 use kernel_sandbox::toolchains::ToolHomes;
 use std::fs;
 use std::os::fd::AsFd;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 fn launch(
@@ -66,10 +66,13 @@ fn agents_share_a_cache_only_with_the_same_access() {
 
     let sandbox = build(&folders, &launch(Sandboxed, Shared, ReadOnly, "a1")).unwrap();
     for kept_out in &all[1..] {
-        let file = kept_out.join("pnpm-store/probe");
-        assert!(file.is_file(), "{file:?}");
-        assert!(!reads(&sandbox, &file), "{file:?}");
-        assert!(!writes(&sandbox, &file), "{file:?}");
+        fs::write(kept_out.join("locks/probe"), "x").unwrap();
+        for held in ["pnpm-store/probe", "locks/probe"] {
+            let file = kept_out.join(held);
+            assert!(file.is_file(), "{file:?}");
+            assert!(!reads(&sandbox, &file), "{file:?}");
+            assert!(!writes(&sandbox, &file), "{file:?}");
+        }
     }
     assert!(reads(&sandbox, &narrow.join("pnpm-store/probe")));
 }
@@ -152,6 +155,33 @@ fn removing_from_a_tool_cache_stays_in_it_and_follows_no_link() {
     assert_eq!(fs::read(outside.join("kept")).unwrap(), b"value");
 }
 
+/// A cache nested deeper than the bounded walk goes is removed, and so is one that holds a shut
+/// folder; what a link in either names stays.
+#[test]
+fn a_cache_an_agent_nested_or_shut_is_removed_and_no_link_followed() {
+    let folders = prepared();
+    let _scope = LayoutScope::enter(&folders.layout);
+    let outside = folders.project.parent().unwrap().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("kept"), "value").unwrap();
+    let caches = folders.layout.state_root().join("tool-cache");
+    for (inner, mode) in [(["d"; 100].join("/"), 0o700), ("shut".to_owned(), 0o500)] {
+        let inner = caches.join("left").join(inner);
+        fs::create_dir_all(&inner).unwrap();
+        symlink(&outside, inner.join("away")).unwrap();
+        fs::set_permissions(&inner, fs::Permissions::from_mode(mode)).unwrap();
+        let open = fs::File::open(&caches).unwrap();
+        let removed = remove_cache_entry(open.as_fd(), "left", "no");
+        assert_eq!(removed, Ok(()), "{mode:o}");
+        assert!(!caches.join("left").exists(), "{mode:o}");
+    }
+    symlink(&outside, caches.join("link")).unwrap();
+    let open = fs::File::open(&caches).unwrap();
+    remove_cache_entry(open.as_fd(), "link", "no").unwrap();
+    assert!(!caches.join("link").is_symlink());
+    assert_eq!(fs::read(outside.join("kept")).unwrap(), b"value");
+}
+
 #[test]
 fn full_access_and_a_launch_of_no_agent_get_no_cache() {
     let folders = prepared();
@@ -163,11 +193,17 @@ fn full_access_and_a_launch_of_no_agent_get_no_cache() {
     );
     let no_agent = choice(SharedScope::All, SharedAccess::ReadOnly, &[]);
     for paths in [full, no_agent] {
-        let installed = build(&folders, &paths).unwrap();
-        for name in ["pnpm_config_store_dir", "UV_CACHE_DIR"] {
-            assert_eq!(variable(&installed, name), None, "{name}");
-        }
+        no_cache(&build(&folders, &paths).unwrap());
     }
+}
+
+fn no_cache(installed: &InstalledSandbox) {
+    for name in ["UV_CACHE_DIR", "XDG_RUNTIME_DIR"] {
+        assert_eq!(variable(installed, name), None, "{name}");
+    }
+    let home = variable(installed, "HOME").expect("a home");
+    let store = variable(installed, "pnpm_config_store_dir").expect("a store");
+    assert!(store.starts_with(home.join(".cache")), "{store:?}");
 }
 
 #[test]
@@ -184,9 +220,7 @@ fn a_cache_that_cannot_be_checked_starts_the_agent_without_one() {
     fs::create_dir(&outside).unwrap();
     symlink(&outside, folders.layout.state_root().join("tool-cache")).unwrap();
     let installed = build(&folders, &paths).unwrap();
-    for name in ["pnpm_config_store_dir", "UV_CACHE_DIR"] {
-        assert_eq!(variable(&installed, name), None, "{name}");
-    }
+    no_cache(&installed);
     assert!(!writes(&installed, &outside.join("probe")));
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
@@ -205,4 +239,23 @@ fn a_stored_cache_choice_nobody_knows_reads_as_the_stricter_one() {
     let launched = launch_policy(Some(odd)).unwrap();
     assert_eq!(launched.tool_cache, ToolCacheScope::PerAgent);
     assert_eq!(launched.home_caches, HomeCaches::ClearEveryLaunch);
+}
+
+#[test]
+fn the_page_reads_the_saved_clearing_choice() {
+    let folder = tempfile::tempdir().unwrap();
+    let homes = ToolHomes::at(folder.path());
+    let shown = |saved: Option<&str>| {
+        let shown = choices(saved, folder.path(), &homes).unwrap();
+        (shown.home_caches, shown.home_caches_unavailable)
+    };
+    let kept = r#"{"access":"sandboxed","toolchains":[],"home_caches":"keep"}"#;
+    let odd = r#"{"access":"sandboxed","toolchains":[],"home_caches":7}"#;
+    for (saved, choice) in [
+        (None, "clear_when_raised"),
+        (Some(kept), "keep"),
+        (Some(odd), "clear_every_launch"),
+    ] {
+        assert_eq!(shown(saved), (choice.into(), String::new()), "{saved:?}");
+    }
 }
