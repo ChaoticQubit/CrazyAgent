@@ -113,6 +113,8 @@ pub(super) enum Told<'a> {
     Left(&'a [PathBuf]),
     /// The change is on its branch, and the project's index could not be brought up to it.
     OldIndex,
+    /// The agent's copy was written to since its accept, so it is not removed.
+    CopyStays,
 }
 
 /// The folders of a row, in words.
@@ -129,13 +131,13 @@ impl Told<'_> {
         match self {
             Self::Settled { done: true } => "landing_finished",
             Self::Settled { done: false } => "landing_undone",
-            Self::Kept(_) => "files_kept",
+            Self::Kept(_) | Self::CopyStays => "files_kept",
             Self::Left(_) => "files_left",
             Self::OldIndex => "index_left",
         }
     }
 
-    fn words(self, goal: &str) -> String {
+    fn words(self, goal: &str, agent: &str) -> String {
         match self {
             Self::Settled { done: true } => {
                 format!("Changing your files for \"{goal}\" was cut short. It is now complete")
@@ -154,6 +156,10 @@ impl Told<'_> {
             ),
             Self::OldIndex => format!(
                 "Your branch changed for \"{goal}\", but Git's list of the project's files could not be updated. Run git reset in the project's folder"
+            ),
+            Self::CopyStays => format!(
+                "Files in the agent's copy for \"{goal}\" changed after you accepted it, so the copy was kept. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
             ),
             Self::Left(places) => format!(
                 "Some of your files could not be put back after \"{goal}\". They are in {} in the project's folder",
@@ -277,7 +283,7 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
         at_ms,
         agent: &record.id,
         kind: told.kind(),
-        text: told.words(&goal),
+        text: told.words(&goal, &record.id),
         goal,
     };
     let names_a_folder = matches!(told, Told::Kept(_) | Told::Left(_));

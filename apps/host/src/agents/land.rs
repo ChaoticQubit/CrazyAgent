@@ -236,6 +236,7 @@ impl AgentCaps {
         let target = landing.branch.unwrap_or_else(|| record.target.clone());
         let old = Self::tip(&git, &target, chosen).map_err(failed)?;
         let (agent_tree, copied) = (tree.clone(), tree.clone());
+        record.copy_changed = false;
         let tree = if old == record.base {
             tree
         } else {
@@ -275,15 +276,7 @@ impl AgentCaps {
         };
         let indexed = self.landed(held, &git, &to, record.clone())?;
         if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
-            let same = Self::agent_snapshot(&git, &record).is_ok_and(|(_, now)| now == copied);
-            let gone = match same {
-                true => self.remove_copy(&record),
-                false => Err("agents_copy_written_to_since"),
-            };
-            match gone {
-                Ok(()) => super::kept::forget(self.layout.state_root(), &record.id),
-                Err(why) => eprintln!("{why} id={id}"),
-            }
+            self.clean_up(held, record, &copied);
         }
         up_to_date(indexed)?;
         Ok(Accepted { commit: new })

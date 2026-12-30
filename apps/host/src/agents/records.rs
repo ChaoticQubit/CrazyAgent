@@ -87,6 +87,9 @@ pub(crate) struct Record {
     /// When the changes were accepted, in milliseconds since the epoch.
     #[serde(default)]
     pub(crate) accepted_at_ms: u64,
+    /// Whether the agent's copy was written to after its accept, so only the owner removes it.
+    #[serde(default)]
+    pub(crate) copy_changed: bool,
     /// The chosen branch an accept landed on, none when it went to `target`.
     #[serde(default)]
     pub(crate) landed_on: Option<String>,

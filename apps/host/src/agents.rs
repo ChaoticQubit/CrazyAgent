@@ -717,7 +717,7 @@ impl agents::Provide for AgentCaps {
     fn list(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
-        self.expire(&held);
+        self.expire(&mut held);
         Ok(Self::listed(&held, &project, after, |_| true))
     }
 
@@ -916,7 +916,7 @@ impl agents::Provide for AgentCaps {
     fn finished(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
-        self.expire(&held);
+        self.expire(&mut held);
         Ok(Self::listed(&held, &project, after, |record| {
             !at_work(record)
         }))
@@ -1192,6 +1192,7 @@ impl AgentCaps {
             kept: None,
             accepted: None,
             accepted_at_ms: 0,
+            copy_changed: false,
             landed_on: None,
             started_from: Some(base),
             session: Some(session),

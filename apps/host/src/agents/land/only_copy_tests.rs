@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use sdk::generated::agents::{CleanupMode, CleanupSettings, Provide};
+use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide};
 
 use super::putback_tests::{accept, branch_held, commit, file, finished, kept, on_disk, put};
 use super::settle_tests::activity;
@@ -165,5 +165,52 @@ fn a_file_saved_in_the_agents_copy_while_it_lands_keeps_the_copy() {
             let mine = fs::read_to_string(copy.join("mine.txt")).expect("still there");
             assert_eq!(mine, "written meanwhile\n");
         }
+        assert_eq!(copies_told(&case, &agent), usize::from(late));
+    }
+}
+
+/// How many rows say that an agent's copy was changed since and where it is.
+fn copies_told(case: &Case, agent: &Agent) -> usize {
+    let place = format!(".crazyagent/worktrees/{}", agent.id);
+    let rows = activity(case);
+    let named = |(kind, text): &&(String, String)| {
+        kind == "files_kept" && text.contains(&place) && text.contains("changed after you accepted")
+    };
+    rows.iter().filter(named).count()
+}
+
+#[test]
+fn a_file_saved_in_an_accepted_agents_copy_keeps_the_copy_when_its_days_are_over() {
+    for late in [true, false] {
+        let mut case = Case::new();
+        let (agent, copy) = finished(&case);
+        put(&copy, "kept.txt", "the agent's\n");
+        accept(&case, &agent).expect("accepted");
+        if late {
+            put(&copy, "mine.txt", "written after\n");
+        }
+        let mut held = case.caps.held();
+        let mut record = held.records.get(&agent.id).expect("a record").clone();
+        record.accepted_at_ms -= 25 * 60 * 60 * 1000;
+        held.records.put(record).expect("saved");
+        drop(held);
+        let listed = |case: &Case| {
+            let listed = case.caps.finished(PLUGIN, "p1".into(), 0);
+            assert_eq!(listed.expect("listed").items.len(), 1);
+        };
+        listed(&case);
+        listed(&case);
+        case.caps = case.restarted();
+        listed(&case);
+        assert_eq!(copy.exists(), late);
+        assert_eq!(copies_told(&case, &agent), usize::from(late));
+        if late {
+            let mine = fs::read_to_string(copy.join("mine.txt")).expect("still there");
+            assert_eq!(mine, "written after\n");
+        }
+        case.caps
+            .remove(PLUGIN, agent.id.clone())
+            .expect("the owner may still remove it");
+        assert!(!copy.exists());
     }
 }
