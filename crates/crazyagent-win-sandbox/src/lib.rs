@@ -31,7 +31,7 @@ pub use win::runs_under;
 
 #[cfg(windows)]
 pub use win::{
-    BoundaryError, Place, PlaceError, ProcessTree, administrators_only, changeable_part,
+    Blocked, BoundaryError, Place, PlaceError, ProcessTree, administrators_only, changeable_part,
     closed_to_agents, container_sid, elevated, elevated_on_request, file_id, final_name,
     fixed_drives, listener_beside, owner_only, program_trusted, release, run, system_folder,
     unreadable_drive_root, unreadable_read_root, unreadable_root, wait_for_exit,

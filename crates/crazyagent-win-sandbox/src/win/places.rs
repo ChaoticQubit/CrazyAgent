@@ -311,7 +311,7 @@ pub fn closed_to_agents<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option
 
 /// The letter of the drive a path is spelled on, in capitals. Input: the path. Output: the
 /// letter, none for a share or a relative path.
-fn letter_of(path: &Path) -> Option<char> {
+pub(super) fn letter_of(path: &Path) -> Option<char> {
     match path.components().next()? {
         Component::Prefix(prefix) => match prefix.kind() {
             Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
