@@ -165,6 +165,9 @@ pub enum Verb {
     Untracked {
         lease: Lease,
     },
+    Ignored {
+        lease: Lease,
+    },
     ChangedTree {
         from: String,
         to: String,
@@ -447,6 +450,17 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             words.extend(scoped(lease)?);
             fixed(&["ls-files", "-z", "--others", "--exclude-standard"])
         }
+        Verb::Ignored { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ])
+        }
         Verb::TreeFolder { tree, folder } => {
             let tree = object(tree)?;
             let spec = if folder.is_empty() {
@@ -683,7 +697,8 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         }
         Verb::Refresh { lease: held }
         | Verb::DiffFiles { lease: held }
-        | Verb::Untracked { lease: held } => {
+        | Verb::Untracked { lease: held }
+        | Verb::Ignored { lease: held } => {
             all.extend(lease(held));
         }
         Verb::StagedEntries { paths } => all.extend(paths.iter().map(String::as_bytes)),

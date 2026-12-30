@@ -66,7 +66,7 @@ pub(super) const ACTIONS: &[Action] = actions![
         "This change is too large to show in full. All of it lands on your branch."
         ["id" "Agent", "tree" "Changed files", "message" "Commit message"];
     "agent_desk.discard" "Discard an agent's changes"
-        "The agent is stopped and its copy removed. Its changes are set aside, so you can restore them."
+        "The agent is stopped and its copy removed. Its changes are set aside, so you can restore them, with the files Git ignores, such as .env. Not kept: ignored folders that tools make again, such as installed npm packages, target, dist and build, and the largest ignored files once all of them pass 64 MB or 4,096 files."
         ["id" "Agent"];
     "agent_desk.remove" "Remove a finished agent's copy"
         "The agent's separate copy of the project and its branch are deleted." ["id" "Agent"];

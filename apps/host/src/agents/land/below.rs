@@ -37,6 +37,10 @@ impl Mark {
         }
     }
 
+    pub(crate) fn size(&self) -> u64 {
+        self.size
+    }
+
     /// Whether both are one file, written to since or not.
     pub(crate) fn one_file(&self, other: &Self) -> bool {
         (self.device, self.number) == (other.device, other.number)

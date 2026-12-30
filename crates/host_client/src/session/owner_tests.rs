@@ -586,6 +586,10 @@ fn the_sheet_names_the_project_the_host_holds_and_never_the_id_alone() {
             ask["rows"],
             json!([["Project", "Shop"], ["Agent's task", "Fix the cart"]])
         );
+        let words = ask["words"].as_str().expect("what it changes");
+        for part in [".env", "Not kept", "npm packages", "64 MB"] {
+            assert!(words.contains(part), "{part}: {words}");
+        }
         let ask = asked("agent_desk.discard", json!({ "id": "a9" })).await;
         assert_eq!(ask["rows"], json!([["Agent", "a9"]]));
         let input = json!({ "id": "a1", "tree": "a".repeat(40), "message": "Add data" });

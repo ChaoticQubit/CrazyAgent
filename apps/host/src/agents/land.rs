@@ -6,16 +6,19 @@ use landing::{Lease, RefKind, Verb, Why};
 use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, LandingMode};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
+use super::activity::{self, Told};
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, failed, now_ms, rejected};
+use ignored::Ignored;
 use in_the_way::Tracked;
 use list::{List, Noted};
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
 use steps::at;
 
 pub(super) mod below;
+mod ignored;
 mod in_the_way;
 pub(super) mod list;
 pub(super) mod settle;
@@ -318,8 +321,9 @@ impl AgentCaps {
         up_to_date(self.landed(held, &git, &to, record)?)
     }
 
-    /// Stops an agent, keeps its changes under a ref of its own and removes its copy,
-    /// refused unless they are the tree `shown`, the one the caller's diff was read at.
+    /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores
+    /// aside and removes its copy, refused unless its changes are the tree `shown`, the one
+    /// the caller's diff was read at.
     pub(super) fn discarded(&self, held: &mut Held, id: &str, shown: &str) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
         open(&Self::record(held, id)?)?;
@@ -330,15 +334,18 @@ impl AgentCaps {
         if tree != shown {
             return Err(failed("agents_changes_moved"));
         }
-        git.output(&Verb::KeepRef {
+        let ignored = Ignored::open(&record).map_err(failed)?;
+        ignored.set_aside(&git, &record).map_err(failed)?;
+        let kept = git.output(&Verb::KeepRef {
             kind: RefKind::Discarded,
             id: change_id(id),
             new: snapshot.clone(),
-        })
-        .map_err(failed)?;
+        });
         record.state = State::Discarded;
         record.kept = Some(snapshot);
-        Self::put(held, record.clone())?;
+        let saved = kept.map_err(failed);
+        let saved = saved.and_then(|_| Self::put(held, record.clone()));
+        saved.inspect_err(|_| drop(ignored.put_back()))?;
         self.remove_copy(&record).map_err(failed)
     }
 
@@ -365,7 +372,8 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes in it.
+    /// Makes a discarded agent's copy again with its changes and its ignored files in it.
+    /// Activity names the folder of those whose place is taken.
     pub(super) fn restored(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
         let mut record = Self::record(held, id)?;
@@ -385,6 +393,10 @@ impl AgentCaps {
             to: kept.clone(),
         })
         .map_err(failed)?;
+        if let Some(place) = Ignored::open(&record).map_err(failed)?.put_back() {
+            let told = Told::Left(std::slice::from_ref(&place));
+            activity::tell(self.layout.state_root(), &record, told, now_ms());
+        }
         git.output(&Verb::DropRef {
             kind: RefKind::Discarded,
             id: change_id(id),
@@ -491,6 +503,10 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     }
     fs::remove_dir_all(folder).map_err(|_| "agents_copy_remove_failed")
 }
+
+#[cfg(test)]
+#[path = "land/ignored_tests.rs"]
+mod ignored_tests;
 
 #[cfg(test)]
 #[path = "land/in_the_way_tests.rs"]
