@@ -27,6 +27,26 @@ const ENTRIES_MAX: usize = 2 * FILES_MAX;
 /// The most bytes of a file one read answers.
 const PART_BYTES: usize = 32 * 1024;
 
+/// The two folders at a picked folder's top that a copy keeps although their names are hidden.
+const MANIFEST_FOLDERS: [&str; 2] = [".claude-plugin", ".codex-plugin"];
+
+/// The endings, starts and words of a file name that marks a key or a password.
+const KEY_ENDINGS: [&str; 7] = [".env", ".jks", ".key", ".keystore", ".p12", ".pem", ".pfx"];
+const KEY_STARTS: [&str; 4] = ["id_dsa", "id_ecdsa", "id_ed25519", "id_rsa"];
+const KEY_WORDS: [&str; 11] = [
+    "apikey",
+    "credential",
+    "credentials",
+    "key",
+    "keys",
+    "password",
+    "passwords",
+    "secret",
+    "secrets",
+    "token",
+    "tokens",
+];
+
 /// The start of the name of a copy that is not yet, or no longer, a kept folder.
 const PARTIAL: &str = ".partial-";
 
@@ -65,14 +85,16 @@ struct Left {
     files: usize,
     bytes: usize,
     entries: usize,
+    skipped: fn(&str) -> bool,
 }
 
 impl Left {
-    fn new() -> Self {
+    fn new(skipped: fn(&str) -> bool) -> Self {
         Self {
             files: FILES_MAX,
             bytes: BYTES_MAX,
             entries: ENTRIES_MAX,
+            skipped,
         }
     }
 }
@@ -90,8 +112,17 @@ impl Tree {
     }
 
     fn read_watched(root: &Path, watch: Watch<'_>) -> Result<Self, &'static str> {
+        Self::read_without(root, |_| false, watch)
+    }
+
+    /// Reads a folder but for the paths `skipped` names, which are never opened.
+    fn read_without(
+        root: &Path,
+        skipped: fn(&str) -> bool,
+        watch: Watch<'_>,
+    ) -> Result<Self, &'static str> {
         let mut entries = Vec::new();
-        walk::read(root, &mut Left::new(), &mut entries, watch)?;
+        walk::read(root, &mut Left::new(skipped), &mut entries, watch)?;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(Self(entries))
     }
@@ -181,6 +212,20 @@ fn shown(name: &str) -> bool {
     })
 }
 
+/// Whether a picked folder's entry stays out of the app's copy: a hidden one, or one whose
+/// name marks a key or a password.
+fn private(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    if name.starts_with('.') {
+        return !MANIFEST_FOLDERS.contains(&path);
+    }
+    KEY_ENDINGS.iter().any(|ending| name.ends_with(ending))
+        || KEY_STARTS.iter().any(|start| name.starts_with(start))
+        || name
+            .split(|mark: char| !mark.is_alphanumeric())
+            .any(|word| KEY_WORDS.contains(&word))
+}
+
 /// The kept copy an id names, read whole and checked against the id.
 ///
 /// # Errors
@@ -206,8 +251,9 @@ pub(crate) fn stored(state_root: &Path, id: &str) -> Result<Tree, &'static str> 
     }
 }
 
-/// Keeps the app's own copy of a folder. Inputs: the state folder and the picked folder by
-/// its real path. Output: the copy's id, the same for the same content.
+/// Keeps the app's own copy of a folder, but for hidden files and those named like a key.
+/// Inputs: the state folder and the picked folder by its real path. Output: the copy's id,
+/// the same for the same content.
 ///
 /// # Errors
 ///
@@ -226,7 +272,7 @@ fn keep_watched(
     if !cfg!(unix) {
         return Err("folders_unsupported");
     }
-    let tree = Tree::read_watched(picked, watch)?;
+    let tree = Tree::read_without(picked, private, watch)?;
     if tree.0.iter().all(|entry| entry.file.is_none()) {
         return Err("folders_empty");
     }
@@ -471,6 +517,9 @@ mod walk {
                 FileType::Symlink => return Err("folders_link"),
                 _ => return Err("folders_special"),
             }
+            if (left.skipped)(&path) {
+                continue;
+            }
             watch(Step::Listed(&path)).map_err(failed)?;
             let opened = openat(folder, name.as_str(), HELD, Mode::empty()).map_err(refusal)?;
             let before = fstat(&opened).map_err(refusal)?;
@@ -572,6 +621,9 @@ mod walk {
                 return Err("folders_name");
             }
             let path = format!("{below}{name}");
+            if (left.skipped)(&path) {
+                continue;
+            }
             let kind = entry.file_type().map_err(|_| "folders_failed")?;
             if kind.is_dir() {
                 let deeper = depth.checked_sub(1).ok_or("folders_too_large")?;
