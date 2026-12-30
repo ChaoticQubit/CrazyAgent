@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.refusal = refusal;
 const GONE = "This editor has lost CrazyAgent. Press Close editor above it in CrazyAgent, then open it again.";
 const NO_SHELL = "CrazyAgent could not start a shell for this project.";
+const NO_NETWORK = "The project's network limit could not be set up, so no terminal was opened.";
 const RESTART = "CrazyAgent is stopping. Open it again.";
 const SHAPE = "The message has no text, or more than fits.";
 const SENTENCES = {
@@ -36,6 +37,10 @@ const SENTENCES = {
     terminal_unserved: NO_SHELL,
     terminal_input_invalid: "CrazyAgent could not read what was typed.",
     agents_project_unknown: "The project's folder could not be found.",
+    agents_project_missing: "The project's folder is missing. Put it back, then try again.",
+    agents_network_unavailable: NO_NETWORK,
+    agents_proxy_unavailable: NO_NETWORK,
+    agents_endpoint_refused: NO_NETWORK,
     agents_host_stopping: RESTART,
     ide_agents_unavailable: "CrazyAgent could not reach its agents.",
     ide_reply_too_large: "There are more than fit in one answer.",
