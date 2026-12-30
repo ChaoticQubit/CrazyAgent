@@ -8,7 +8,7 @@ use super::super::editor::mirror::{COPIES, shown};
 use super::super::editor::reach::reach;
 use super::super::editor::sign_in::{Found, added_for, kept};
 use super::{Case, PROJECT};
-use crate::editor::git_shim::{Reach, Reached};
+use crate::editor::git_shim::{Reach, Reached, Sending};
 
 pub(super) const ADDRESS: &str = "ssh://git@far.invalid/repo.git";
 
@@ -96,6 +96,16 @@ impl Case {
     }
 
     fn reaches_until(&self, line: &str, stop: &dyn Fn() -> bool) -> Left {
+        self.asks(line, stop, &|_| panic!("asked"))
+    }
+
+    /// Runs one command. Inputs: its words, what says to stop and the owner's answer to a push.
+    pub(super) fn asks(
+        &self,
+        line: &str,
+        stop: &dyn Fn() -> bool,
+        confirm: &dyn Fn(Sending) -> bool,
+    ) -> Left {
         let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
         let place = tempfile::tempdir_in(self.folder.path()).unwrap().keep();
         let folder = OwnedFd::from(File::open(&place).unwrap());
@@ -105,6 +115,7 @@ impl Case {
             have: &have,
             folder: &folder,
             stop,
+            confirm,
         };
         let left = self.with_stop(stop, |publish| reach(publish, PROJECT, &asked));
         (left, place)
@@ -446,6 +457,10 @@ fn what_git_says_reaches_the_editor_without_a_sign_in() {
     assert_eq!(
         shown(said),
         "fatal: unable to access 'https://far.invalid/x/': no\n[31mred"
+    );
+    assert_eq!(
+        shown("to 'ssh://git:secret@far.invalid/x'"),
+        "to 'ssh://git@far.invalid/x'"
     );
     assert_eq!(shown("10%\r20%\rdone\n"), "done");
 }

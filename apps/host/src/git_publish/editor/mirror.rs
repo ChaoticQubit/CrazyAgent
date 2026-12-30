@@ -1,6 +1,7 @@
 //! The host's own copy of one remote. The git that signs in for the owner runs here and nowhere
 //! else: it opens no file of the project, so nothing in the project can change what it does.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, Write as _};
@@ -70,7 +71,7 @@ pub(crate) struct Signed<'a> {
     git: PathBuf,
     path: OsString,
     folder: Making,
-    since: Instant,
+    since: Cell<Instant>,
     pub(crate) sign_in: SignIn,
 }
 
@@ -96,7 +97,7 @@ impl<'a> Signed<'a> {
             git,
             path,
             folder,
-            since: Instant::now(),
+            since: Cell::new(Instant::now()),
             sign_in: SignIn::default(),
         };
         let mut found = signed.settings(&[])?;
@@ -210,17 +211,27 @@ impl<'a> Signed<'a> {
 
     fn give_up(&self) -> Option<&'static str> {
         command::overdue(
-            self.since,
+            self.since.get(),
             WORK_TIME,
             self.publish.stopping,
             STOPPED,
             TOO_LONG,
         )
     }
+
+    /// Whether the command goes on: nobody stopped it and its time is not over.
+    pub(crate) fn goes_on(&self) -> Result<(), String> {
+        self.give_up().map_or(Ok(()), |words| Err(words.to_owned()))
+    }
+
+    /// Starts the clock again, after the owner was asked.
+    pub(crate) fn asked(&self) {
+        self.since.set(Instant::now());
+    }
 }
 
 /// What git said, for the editor: no control character but line ends, and no address with a
-/// name or password in it.
+/// password in it, or with a name unless it is one of ssh.
 pub(crate) fn shown(text: &str) -> String {
     let plain = |line: &str| {
         let line = line.trim_end_matches('\r');
@@ -233,7 +244,12 @@ pub(crate) fn shown(text: &str) -> String {
                 let rest = &word[start..];
                 let end = rest.find('/').unwrap_or(rest.len());
                 let at = rest[..end].rfind('@')?;
-                Some(format!("{}{}", &word[..start], &rest[at + 1..]))
+                let user = rest[..at].split(':').next().unwrap_or_default();
+                let user = match word[..start].ends_with("ssh://") {
+                    true => format!("{user}@"),
+                    false => String::new(),
+                };
+                Some(format!("{}{user}{}", &word[..start], &rest[at + 1..]))
             });
             words.push(hidden.unwrap_or_else(|| word.to_owned()));
         }
@@ -364,5 +380,32 @@ impl<'s, 'a> Mirror<'s, 'a> {
         let told = self.told(&["cat-file", "--batch-check=%(objectname)"], &asked)?;
         let held = told.lines().filter(|line| !line.ends_with(" missing"));
         Ok(held.map(str::to_owned).collect())
+    }
+
+    /// Sends one commit to one branch, only while that branch is what the copy last saw.
+    /// Inputs: the commit, the branch and what it was, none for a new one. Output: what git
+    /// left.
+    pub(crate) fn push(
+        &self,
+        commit: &str,
+        branch: &str,
+        was: Option<&str>,
+    ) -> Result<Ran, String> {
+        let only = format!(
+            "--force-with-lease=refs/heads/{branch}:{}",
+            was.unwrap_or_default()
+        );
+        let rule = format!("{commit}:refs/heads/{branch}");
+        let args = [
+            "push",
+            "--no-verify",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            &only,
+            "--",
+            &self.address,
+            &rule,
+        ];
+        self.git(&args, "", None)
     }
 }

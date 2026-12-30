@@ -331,6 +331,7 @@ impl Served {
                 have: &run.have,
                 folder: &folder,
                 stop: &|| stop.load(Ordering::SeqCst),
+                confirm: &|_| false,
             };
             let Reached { code, said } = git.reach(&project, &asked)?;
             Ok(json!({ "code": code, "said": said, "folder": place }))

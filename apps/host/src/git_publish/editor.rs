@@ -14,6 +14,8 @@ pub(super) mod index;
 pub(super) mod mirror;
 /// What a command that reaches a remote asks for, with none of its words left for git.
 pub(super) mod plan;
+/// Pushing for the editor, once the owner has seen what goes where.
+pub(super) mod push;
 /// Fetching for the editor.
 pub(super) mod reach;
 /// Where a remote is, as the project's own settings alone say it.

@@ -23,24 +23,25 @@ use crate::git_remote::push::{branch_plain, commit_plain};
 const NO_REPOSITORY: &str = "This project has no git repository of its own that the editor can \
      reach a remote from. Use your own terminal.";
 const NO_BRANCH: &str = "You are not currently on a branch.";
-const NO_PUSH: &str = "The editor cannot push yet. Use your own terminal.";
 const PULLS_OWN: &str = "The editor pulls only from the branch the current one follows. Use your \
      own terminal.";
 
 /// The files the editor's git takes a fetch from.
 const PACK: &str = "pack";
-const REFS: &str = "refs";
+pub(super) const REFS: &str = "refs";
 
 /// The project of one command, as its own git folder says it, read by no git that signs in.
-pub(super) struct Project {
+pub(super) struct Project<'a> {
     pub path: PathBuf,
+    pub git: OwnedFd,
+    pub work: Work<'a>,
     pub settings: Vec<(String, Option<String>)>,
     /// The branch HEAD names, none when it names a commit.
     pub branch: Option<String>,
 }
 
-impl Project {
-    fn open(publish: &GitPublish<'_>, project: &str) -> Result<Self, String> {
+impl<'a> Project<'a> {
+    pub(super) fn open(publish: &'a GitPublish<'a>, project: &str) -> Result<Self, String> {
         let path = commit::folder_of(publish, project).map_err(|_| NO_REPOSITORY)?;
         let top = files::folder(&path).map_err(|_| NO_REPOSITORY)?;
         let git = files::inside(top.as_fd(), ".git").ok().flatten();
@@ -62,6 +63,8 @@ impl Project {
             branch: branch.filter(|name| branch_plain(name)).map(str::to_owned),
             path,
             settings,
+            git,
+            work,
         })
     }
 
@@ -91,7 +94,7 @@ pub(crate) fn reach(
 ) -> Result<Reached, String> {
     match plan(asked.words)? {
         Plan::Fetch(wanted) => fetch(publish, project, &wanted, asked),
-        Plan::Push(_) => Err(NO_PUSH.to_owned()),
+        Plan::Push(wanted) => super::push::push(publish, project, &wanted, asked),
     }
 }
 
@@ -142,7 +145,7 @@ fn fetch(
 }
 
 /// A new file in the folder the editor's git takes a fetch from, never through a link.
-fn new_in(folder: &OwnedFd, name: &str) -> Result<File, String> {
+pub(super) fn new_in(folder: &OwnedFd, name: &str) -> Result<File, String> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let file = rustix::fs::openat(folder, name, flags, Mode::from_raw_mode(0o600));
     file.map(File::from).map_err(|_| FAILED.to_owned())
@@ -155,7 +158,7 @@ fn new_in(folder: &OwnedFd, name: &str) -> Result<File, String> {
 /// line `all` with the start of the names says that no other of them is there any more.
 fn one_remote(
     signed: &Signed<'_>,
-    project: &Project,
+    project: &Project<'_>,
     remote: &Remote,
     (only, tags): (&Option<String>, bool),
     asked: &Reach<'_>,

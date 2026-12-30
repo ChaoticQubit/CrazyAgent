@@ -33,6 +33,25 @@ pub(crate) struct Reach<'r> {
     pub folder: &'r OwnedFd,
     /// Whether the command was given up.
     pub stop: &'r dyn Fn() -> bool,
+    /// Asks the owner whether a push may go, in the app and nowhere else.
+    pub confirm: &'r dyn Fn(Sending) -> bool,
+}
+
+/// What the owner is shown of a push before it goes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Sending {
+    /// Where it goes, with every rewriting followed.
+    pub address: String,
+    pub branch: String,
+    pub commit: String,
+    /// The first line of the commit's message.
+    pub subject: String,
+    /// How many commits the remote gets.
+    pub commits: u64,
+    /// Whether the remote has no such branch yet.
+    pub new: bool,
+    /// How many commits of the remote branch go away.
+    pub lost: u64,
 }
 
 /// How a command that reached a remote went: its exit code and what git said.

@@ -18,6 +18,8 @@ use crate::sdk_install::Installs;
 mod editor_index;
 #[path = "git_publish_tests/editor_plan.rs"]
 mod editor_plan;
+#[path = "git_publish_tests/editor_push.rs"]
+mod editor_push;
 #[path = "git_publish_tests/editor_reach.rs"]
 mod editor_reach;
 #[path = "git_publish_tests/hostile.rs"]
