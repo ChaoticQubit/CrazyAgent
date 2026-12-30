@@ -8,6 +8,7 @@ use crate::embedding::{self, Manifest};
 use crate::generated::permissions::BUNDLED_GRANTS;
 use crate::manifest::MANIFEST_BYTES_MAX;
 use crate::problem::{PORT_HANDED_OUT, Problem};
+use crate::sources;
 use crate::store::{Keys, Loaded, binding_rows, forget_key_file, refused, resolve, sqlite};
 use crate::store_log;
 use crate::trust;
@@ -64,10 +65,13 @@ pub(crate) fn is_code_plugin(name: &str) -> bool {
     BUNDLED_GRANTS.iter().any(|grant| grant.plugin == name)
 }
 
+/// The refusal of a name another plugin the owner added already holds.
+pub(crate) const NAME_SHARED: &str = "app_plugin_name_shared";
+
 /// Whether a user plugin may not take a name: a bundled plugin or a bundled code plugin
 /// already holds it, and with it that plugin's on and off state. Input: the name. Output:
 /// the answer.
-fn name_taken(name: &str) -> bool {
+pub(crate) fn name_taken(name: &str) -> bool {
     is_bundled(name) || is_code_plugin(name)
 }
 
@@ -417,6 +421,11 @@ pub fn preview(db: &Connection, engine: &Engine<'_>, source: &Path) -> Result<Pr
             problem: Problem::new("app_plugin_name_taken", None, Some("plugin")),
         });
     }
+    if sources::approval(db, &manifest.name)?.is_some() {
+        return Ok(Preview::Refused {
+            problem: Problem::new(NAME_SHARED, None, Some("plugin")),
+        });
+    }
     if let Some(problem) = handed_problem(&manifest, engine.handed_out.as_ref()) {
         return Ok(Preview::Refused { problem });
     }
@@ -445,7 +454,8 @@ pub fn review(db: &Connection, engine: &Engine<'_>, name: &str) -> Result<Previe
 /// so what runs is what was reviewed. Keys bound to an older version stay only while its
 /// hosts are unchanged. Inputs: database, engine facts, the picked folder, the SHA-256 the
 /// trust screen showed, whether to replace a plugin of that name, and the time. Output: Ok,
-/// or `app_plugin_changed`, `_refused`, `_name_taken` (a built-in's name), `_name_used` (a
+/// or `app_plugin_changed`, `_refused`, `_name_taken` (a built-in's name), `_name_shared` (a
+/// page plugin the owner approved holds it), `_name_used` (a
 /// user plugin holds the name and this add does not replace it), `_past_cap` (the listing
 /// would not show it, or would drop a listed plugin for it), `_port_handed_out` (its
 /// loopback port is in the range the engine reads now), or the folder's refusal; outside the
@@ -470,6 +480,9 @@ pub fn add(
     assert_eq!(manifest.sha256, sha256);
     if name_taken(&manifest.name) {
         return Err(refused("app_plugin_name_taken"));
+    }
+    if sources::approval(db, &manifest.name)?.is_some() {
+        return Err(refused(NAME_SHARED));
     }
     if !replace && folder::read(engine.root, &manifest.name)?.is_some() {
         return Err(refused("app_plugin_name_used"));
@@ -546,7 +559,7 @@ pub(crate) fn code_key(name: &str) -> String {
     format!("{CODE_KEY_PREFIX}{name}")
 }
 
-const CODE_KEY_PREFIX: &str = "code:";
+pub(crate) const CODE_KEY_PREFIX: &str = "code:";
 
 /// Turns a bundled code plugin on or off under its `code:<id>` key in the switch table,
 /// where no row reads as on. An essential one is refused with `app_plugin_essential` while the
@@ -601,18 +614,24 @@ pub fn off_code_plugins(db: &Connection) -> Result<std::collections::BTreeSet<St
         .collect())
 }
 
-/// Removes a user plugin: its folder moved aside under its removal name, then its bindings,
-/// trust record and state as one Forgotten event in a savepoint, then the keys entered for
-/// it; the folder moved aside and any .yaml file an older version left are deleted only
-/// after the capture's commit, and the folder goes back after its rollback. A failed row
-/// write, or a savepoint release that cannot commit outside a capture, changes nothing. Account keys stay. Under a bundled plugin's name it removes only
-/// what the owner's folder still holds, which the bundled plugin shadows. Outside the
-/// capture of its own transaction it is refused before anything is written. Inputs:
-/// database, engine facts and name. Output: Ok, or `app_plugin_bundled`,
-/// `app_plugin_not_found`, `app_plugins_unavailable`, the database's or the folder's refusal.
+/// Removes a user plugin. A page plugin added from a folder goes with its approval, its
+/// switch and every copy the app keeps of it ([`sources::remove`]); any other: its folder
+/// moved aside under its removal name, then its bindings, trust record and state as one
+/// Forgotten event in a savepoint, then the keys entered for it; the folder moved aside and
+/// any .yaml file an older version left are deleted only after the capture's commit, and
+/// the folder goes back after its rollback. A failed row write, or a savepoint release that
+/// cannot commit outside a capture, changes nothing. Account keys stay. Under a bundled
+/// plugin's name it removes only what the owner's folder still holds, which the bundled
+/// plugin shadows. Outside the capture of its own transaction it is refused before anything
+/// is written. Inputs: database, engine facts and name. Output: Ok, or
+/// `app_plugin_bundled`, `app_plugin_not_found`, `app_plugins_unavailable`, the database's
+/// or the folder's refusal.
 pub fn remove(db: &Connection, engine: &Engine<'_>, name: &str) -> Result<(), Refused> {
     let captured = store_log::in_capture(db)?;
     prepare(db, engine)?;
+    if !name_taken(name) && sources::approval(db, name)?.is_some() {
+        return sources::remove(db, engine.root, name);
+    }
     if is_bundled(name) {
         return if folder::remove(engine.root, name, engine.keys.new_ref)? {
             Ok(())
@@ -759,6 +778,13 @@ fn known(db: &Connection, name: &str) -> Result<bool, Refused> {
         |row| row.get(0),
     )
     .map_err(sqlite)
+}
+
+/// Whether an embedding plugin of the owner's holds a name: a folder or an old file of it is in
+/// the plugins folder, or a row a removal deletes names it. Inputs: the database, the engine
+/// root and a valid name. Output: the answer, or the database's or the folder's refusal.
+pub(crate) fn user_holds(db: &Connection, root: &Path, name: &str) -> Result<bool, Refused> {
+    Ok(known(db, name)? || folder::read(root, name)?.is_some())
 }
 
 /// Settles at start each folder a removal moved aside, by the rows that removal deletes:

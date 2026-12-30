@@ -55,7 +55,7 @@ async function filesOf(call, { id, head }) {
 }
 function changeSets(call) {
     const changed = new vscode.EventEmitter();
-    let listing = { sets: [], worktrees: "", more: false, reading: true };
+    let listing = { sets: [], worktrees: "", more: false, whole: false, reading: true };
     let shown = "";
     let work;
     let again = false;
@@ -83,7 +83,7 @@ function changeSets(call) {
             const files = readable ? (known.get(`${row.id} ${row.head}`) ?? (await filesOf(call, row))) : undefined;
             next.push({ ...row, name: (0, panel_js_1.plain)(row.name) || row.id, target: (0, panel_js_1.plain)(row.target), files });
         }
-        take({ sets: next, worktrees, more, reading: reading && next.length === 0 });
+        take({ sets: next, worktrees, more, whole: !more && !reading, reading: reading && next.length === 0 });
     };
     const refresh = (anew = false) => {
         again = true;

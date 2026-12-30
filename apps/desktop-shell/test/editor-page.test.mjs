@@ -66,3 +66,26 @@ test("the button works from an editor in its own window, whatever the app shows"
   await app.second();
   assert.equal(asks(), before, "an editor nobody sees is not asked");
 });
+
+test("an editor window the owner closed is asked about no more", async () => {
+  let apart = false;
+  const app = rig(states([READY], {
+    editor_place: () => ({ lost: false, apart }),
+    editor_window: (asked) => {
+      apart = asked.apart;
+      return null;
+    },
+    editor_ask: ({ action }) => (action === "page" ? { changes: false, apart } : READY),
+  }));
+  const asks = () => app.names().filter((name) => name === "page").length;
+  await app.show();
+  await app.tap("Open in its own window");
+  await app.leave();
+  await app.second();
+  assert.ok(asks() > 0, "an editor in its own window is asked about");
+  apart = false;
+  await app.second();
+  const before = asks();
+  await app.second();
+  assert.equal(asks(), before);
+});

@@ -124,6 +124,13 @@ test("an Accept the host finds stale shows the newer changes are waiting", async
   assert.ok(actions(page).includes("review:ag-1"));
 });
 
+test("an Accept of an agent that cannot be checked says to stop it first", async () => {
+  const loaded = await load({ "agent_desk.accept": () => refused("agents_changes_unchecked") });
+  await send(loaded, await open(loaded), "mine");
+  const said = texts(await loaded.draw()).join("\n");
+  assert.match(said, /Stop the agent first/u);
+});
+
 test("committing your own files first accepts with the message already written", async () => {
   let dirty = true;
   const loaded = await load({

@@ -323,6 +323,29 @@ test("Discard is not sent when the files changed since they were read, and the n
   assert.deepEqual(sent(plugin, "discard"), [{ id: "ag-1", tree: "b".repeat(40) }]);
 });
 
+test("a refusal after the agent was stopped says so for Accept and Discard", async () => {
+  const said = "The agent's files changed since you read them. The agent was stopped and nothing else was changed. Read the new diff, then decide.";
+  for (const verb of ["discard", "accept"]) {
+    let tree = "a".repeat(40);
+    const moved = () => {
+      tree = "b".repeat(40);
+      return refused("agents_changes_moved_after_stop");
+    };
+    const plugin = await loadPlugin("changes-ui", fixtures({
+      "agent_desk.diff": () => ok(part({ tree })), "agent_desk.discard": moved, "agent_desk.accept": moved,
+    }));
+    await draw(plugin);
+    if (verb === "discard") await plugin.act("discard:ag-1");
+    else {
+      await plugin.act("accept:ag-1");
+      const field = (await draw(plugin)).nodes.find((node) => node.component.kind === "field" && node.component.id.startsWith("message."));
+      await plugin.act("send:ag-1", { [field.component.id]: "feat: x" });
+    }
+    assert.equal(sent(plugin, verb).length, 1, verb);
+    assert.ok(texts(await draw(plugin)).includes(said), verb);
+  }
+});
+
 test("a Discard the host refuses shows the newer changes and says why", async () => {
   let tree = "a".repeat(40);
   const plugin = await loadPlugin("changes-ui", fixtures({

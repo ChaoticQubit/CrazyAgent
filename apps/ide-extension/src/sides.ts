@@ -59,15 +59,24 @@ async function textOf(call: Call, side: string, of: Side): Promise<string> {
 
 /**
  * Serves the sides of changed files as documents nobody can write, with the text the host
- * keeps for the head they name. Input: the way to the host. Output: what to dispose.
+ * keeps for the head they name. Inputs: the way to the host, and what is told of a document
+ * when it is asked for and once its whole text is given. Output: what to dispose.
  */
-export function sideDocuments(call: Call): vscode.Disposable[] {
+export function sideDocuments(
+  call: Call,
+  asked: (uri: vscode.Uri) => void,
+  served: (uri: vscode.Uri) => void,
+): vscode.Disposable[] {
   return SIDES.map(([scheme, side]) =>
     vscode.workspace.registerTextDocumentContentProvider(scheme, {
       provideTextDocumentContent: (uri) => {
         const of = sideAt(uri);
         if (of === undefined) throw new Error(refusal("ide_change_unknown"));
-        return textOf(call, side, of);
+        asked(uri);
+        return textOf(call, side, of).then((text) => {
+          served(uri);
+          return text;
+        });
       },
     }));
 }

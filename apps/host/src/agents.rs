@@ -267,6 +267,8 @@ pub struct AgentCaps {
     ready_within: Duration,
     /// How long a call that reads a change waits before it is told that the read goes on.
     answer_within: Duration,
+    /// The longest the git runs of the check before a stop take together.
+    check_within: Duration,
     reads: Arc<reads::Reads>,
 }
 
@@ -295,6 +297,7 @@ impl AgentCaps {
             ready_within: typing::READY_WITHIN,
             inputs: input_gate::Gates::default(),
             answer_within: reads::ANSWER_WITHIN,
+            check_within: land::CHECK_WITHIN,
             reads: Arc::default(),
             held: Mutex::new(Held {
                 records,
