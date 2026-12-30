@@ -77,7 +77,6 @@ pub(crate) mod server_check;
 mod session;
 mod sign_in;
 pub(crate) use land::below::Below;
-pub(crate) use sign_in::{Browser, system_browser};
 pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;

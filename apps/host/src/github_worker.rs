@@ -19,7 +19,7 @@ use sdk::generated::storage;
 use sdk::{Capability, Refusal};
 use sdk_host::{Bound, Providers};
 
-use crate::agents::{Browser, system_browser};
+use crate::browser::{Browser, system_browser};
 use crate::daemon::dispatch::{self, Security};
 use crate::gateway::{bundled_grants, host_refusals};
 use crate::git_publish::{self, GitPublish};
@@ -256,8 +256,12 @@ impl Worker {
             at_ms: Clock::System.now_ms(),
         };
         let job = work.job.clone();
+        #[cfg(unix)]
         let root_of = git_publish::saved_projects(&self.state_root);
+        #[cfg(unix)]
         let publish = GitPublish::host(&root_of, &self.installs, &stopping);
+        #[cfg(not(unix))]
+        let publish = GitPublish;
         dispatch::lend(&self.security, |secrets, net| {
             let remote = GitRemote::new(
                 &secrets.0,
