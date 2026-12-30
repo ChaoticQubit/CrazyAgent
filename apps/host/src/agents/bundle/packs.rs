@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sdk::launch::{FolderId, Hook, Skill};
+use sdk::launch::{FolderId, Hook, Skill, hook_event};
 use serde_json::{Map, Value, json};
 
 use super::{Unapplied, codex_hooks, private};
@@ -16,45 +16,6 @@ use crate::sdk_folders::{self, Tree};
 
 /// The plugin folder a Claude Code agent's skills and hooks are in, inside its home.
 const CLAUDE_PLUGIN: &str = "crazyagent-plugin";
-
-/// Each event Claude Code 2.1.358 has; it ignores a hook on any other.
-const CLAUDE_EVENTS: [&str; 35] = [
-    "ConfigChange",
-    "CwdChanged",
-    "DirectoryAdded",
-    "Elicitation",
-    "ElicitationResult",
-    "FileChanged",
-    "InstructionsLoaded",
-    "Interrupt",
-    "MessageDisplay",
-    "Notification",
-    "PermissionDenied",
-    "PermissionRequest",
-    "PostCompact",
-    "PostModelSwitch",
-    "PostToolBatch",
-    "PostToolUse",
-    "PostToolUseFailure",
-    "PreCompact",
-    "PreModelSwitch",
-    "PreSkillShellCommand",
-    "PreToolUse",
-    "SessionEnd",
-    "SessionStart",
-    "Setup",
-    "Stop",
-    "StopFailure",
-    "SubagentStart",
-    "SubagentStop",
-    "TaskCompleted",
-    "TaskCreated",
-    "TeammateIdle",
-    "UserPromptExpansion",
-    "UserPromptSubmit",
-    "WorktreeCreate",
-    "WorktreeRemove",
-];
 
 /// The manifests that make Codex name a skill's folder a plugin's.
 const MANIFEST_FOLDERS: [&str; 2] = [".codex-plugin", ".claude-plugin"];
@@ -179,7 +140,7 @@ impl Packs {
         layout: &HostLayout,
         budget: &mut Budget,
     ) -> Result<(), Unapplied> {
-        if !codex && !CLAUDE_EVENTS.contains(&hook.event.as_str()) {
+        if !codex && !hook_event(&hook.event) {
             return Err(Unapplied::HookUnplaced);
         }
         let from =
