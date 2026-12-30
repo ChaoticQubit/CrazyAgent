@@ -1,5 +1,4 @@
 use crazyagent_plugin_harnesses::spec::{self, Harness};
-use kernel_storage::namespace::{self, Namespace};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +10,7 @@ use rusqlite::{Connection, Transaction};
 use sdk::Refusal;
 use sdk::generated::model_rows::Provide as _;
 use sdk::generated::model_store::Provide as _;
+use sdk::generated::storage::Provide as _;
 
 use super::{Accounts, Keys, Picked, Projects, SavedKey};
 use crate::model_rows::{ModelRows, NO_POOL};
@@ -39,9 +39,9 @@ pub(super) fn chosen_file(
     harness: &Harness,
 ) -> Result<Option<Vec<u8>>, &'static str> {
     const UNREADABLE: &str = "agents_choice_unreadable";
-    let namespace = Namespace::for_plugin(spec::PLUGIN).map_err(|_| UNREADABLE)?;
     reading(state_root, |tx| {
-        namespace::get(tx, &namespace, &spec::path_key(harness))
+        let log = HostLog::reading(tx);
+        StorageCaps::new(&log, 0).get(spec::PLUGIN, spec::path_key(harness))
     })
     .ok_or(UNREADABLE)?
     .map_err(|_| UNREADABLE)

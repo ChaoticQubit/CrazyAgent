@@ -104,8 +104,15 @@ fn a_sign_in_runs_the_chosen_file() {
 
 #[test]
 fn a_chosen_file_that_is_gone_or_does_not_run_gives_way_to_the_first_found() {
-    let breaks: [fn(&Path, &Case); 3] = [
+    let breaks: [fn(&Path, &Case); 5] = [
         |file, _| fs::remove_file(file).expect("gone"),
+        |file, _| {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o777)).expect("open to others");
+        },
+        |file, _| {
+            let folder = file.parent().expect("a folder");
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o777)).expect("open to others");
+        },
         |file, _| {
             fs::set_permissions(file, fs::Permissions::from_mode(0o644)).expect("not runnable");
         },
@@ -120,6 +127,24 @@ fn a_chosen_file_that_is_gone_or_does_not_run_gives_way_to_the_first_found() {
         let (case, first, second) = two();
         choose(&case, &second);
         broken(&second, &case);
+
+        assert_eq!(shown(&case), (text(&first), true));
+        runs(&case, "ran-first");
+    }
+}
+
+#[test]
+fn a_chosen_file_the_search_does_not_find_never_runs() {
+    let (case, first, _) = two();
+    let inside = case.project.join("claude");
+    let elsewhere = case
+        .bin
+        .parent()
+        .expect("a folder")
+        .join("elsewhere/claude");
+    for file in [inside, elsewhere] {
+        standin(&file, "ran-elsewhere");
+        choose(&case, &file);
 
         assert_eq!(shown(&case), (text(&first), true));
         runs(&case, "ran-first");
