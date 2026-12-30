@@ -2,7 +2,7 @@ use std::path::Path;
 
 const PLUGINS_DIR: &str = "../../plugins/t3";
 const BUNDLES_OUT: &str = "frontend/plugins";
-const COMMANDS: [&str; 23] = [
+const COMMANDS: [&str; 24] = [
     "shell_status",
     "engine_start",
     "host_call",
@@ -26,6 +26,7 @@ const COMMANDS: [&str; 23] = [
     "editor_open",
     "editor_place",
     "editor_leave",
+    "editor_window",
 ];
 
 /// Whether a folder name is a bundle name: 1 to 64 of a-z, 0-9 and `-`, the names the plugin
