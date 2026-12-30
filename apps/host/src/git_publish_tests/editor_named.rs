@@ -250,6 +250,10 @@ fn a_file_a_line_of_the_ssh_settings_names_is_used_by_its_whole_path_alone() {
         "SmartcardDevice library.so",
         "SecurityKeyProvider library.so",
         "XAuthLocation xauth",
+        "ForwardAgent agent.sock",
+        "LocalForward ./near.sock a.invalid:80",
+        "LocalForward 8080 ~/far.sock",
+        "RemoteForward 8080 sub/near.sock",
         "ProxyCommand ./connect %h %p",
         "ProxyCommand = bin/connect %h",
         "ProxyCommand ssh -F conf -W %h:%p jump.invalid",
@@ -284,6 +288,8 @@ fn a_file_a_line_of_the_ssh_settings_names_is_none_an_agent_writes() {
         "ControlPath ~/away/%C".to_owned(),
         format!("UserKnownHostsFile /dev/null {theirs}"),
         format!("IdentityAgent {theirs}"),
+        format!("ForwardAgent {theirs}"),
+        format!("RemoteForward /run/far.sock {theirs}"),
         format!("ProxyCommand {theirs} %h"),
         "ProxyCommand sh -c '~/away/connect %h'".to_owned(),
         "Match exec ~/away/check".to_owned(),
@@ -337,7 +343,9 @@ fn the_owners_usual_ssh_settings_are_used() {
          ControlPath ~/.ssh/cm-%r@%h:%p\nControlPath none\nUserKnownHostsFile /dev/null\n\
          UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/known_hosts2\nRevokedHostKeys none\n\
          PKCS11Provider /usr/lib/ssh-keychain.dylib\nSecurityKeyProvider internal\n\
-         ProxyJump o@jump.invalid:22\nProxyCommand none\n\
+         ForwardAgent Yes\nForwardAgent no\n\
+         ForwardAgent $SSH_AUTH_SOCK\nForwardAgent ~/agent.sock\nLocalForward 8080 a.invalid:80\n\
+         RemoteForward {0}/project/far.sock %d/near.sock\nProxyJump o@jump.invalid:22\nProxyCommand none\n\
          ProxyCommand ssh -W %h:%p jump.invalid 2>/dev/null\n\
          ProxyCommand ssh -F ~/.ssh/config -W %h:%p jump.invalid\n\
          ProxyCommand '{0}/My App/helper' connect 501\n\
