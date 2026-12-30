@@ -8,7 +8,7 @@ use super::{
 };
 use crate::git_remote::git_in;
 use crate::layout::{HostLayout, LayoutScope};
-use crate::sdk_exec::{PROGRAM_MISSING, program_words};
+use crate::sdk_exec::{PROGRAM_MISSING, program_words, resolve_in};
 use crate::sdk_install::programs::Programs;
 use sdk::generated::programs::Provide as _;
 
@@ -178,6 +178,56 @@ fn a_git_another_user_can_replace_is_refused() {
         others_may_change(part, false);
         starts(&places, &case.program);
     }
+}
+
+/// A program is found in its folder under the file names Windows gives it, and under its bare
+/// name alone on another system.
+#[test]
+fn a_program_is_found_in_its_folder_by_the_file_names_of_the_system() {
+    let case = Case::with("other");
+    let _scope = LayoutScope::enter(&case.layout);
+    let places = case.places(&case.folder);
+    let file = case.folder.join("claude.exe");
+    stand_in(&file);
+    let found = |windows| resolve_in(&case.folder, "claude", &places, windows);
+    assert_eq!(found(true).expect("the program").entry, file);
+    assert!(found(false).is_err());
+}
+
+/// The search the Harnesses page reads lists a program by the file this system runs.
+#[test]
+fn the_program_search_lists_the_file_this_system_runs() {
+    let case = Case::with("claude");
+    let _scope = LayoutScope::enter(&case.layout);
+    let search = Programs::over_app_folders(&case.layout, case.places(&case.folder));
+    let listed: Vec<String> = search
+        .resolved("claude")
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(listed, [case.program.to_str().expect("a plain path")]);
+    assert!(search.resolved("codex").is_empty());
+}
+
+/// The `.cmd` npm 11 writes for Codex.
+#[cfg(windows)]
+const NPM_CODEX: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+
+/// A program npm installed on Windows is listed by the `.cmd` npm wrote for it.
+#[cfg(windows)]
+#[test]
+fn the_program_search_lists_a_program_npm_installed_on_windows() {
+    let case = Case::with("node");
+    let _scope = LayoutScope::enter(&case.layout);
+    let package = case.folder.join("node_modules\\@openai\\codex\\bin");
+    std::fs::create_dir_all(&package).expect("the package");
+    std::fs::write(package.join("codex.js"), "#!/usr/bin/env node\n").expect("the script");
+    let shim = case.folder.join("codex.cmd");
+    std::fs::write(&shim, NPM_CODEX).expect("the shim");
+    let search = Programs::over_app_folders(&case.layout, case.places(&case.folder));
+    let listed = search.resolved("codex");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(Some(listed[0].0.as_str()), shim.to_str());
 }
 
 /// The search names the file or folder another user can change, and names nothing for a
