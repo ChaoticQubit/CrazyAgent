@@ -278,8 +278,10 @@ impl AgentCaps {
     ) -> Result<bool, &'static str> {
         noted.keep = true;
         if !matches!(noted.list.stage, Stage::Moved | Stage::Saved) {
+            Self::whole_or_none(&noted.list).map_err(|_| UNSETTLED)?;
             noted.list.stage = Stage::Moved;
             let _ = noted.write();
+            at("told");
         }
         let list = &noted.list;
         let swap = Swap::open(list).map_err(|_| UNSETTLED)?;
@@ -324,6 +326,18 @@ impl AgentCaps {
         }
         at("swept");
         Ok(indexed)
+    }
+
+    /// Removes a change's own lock that cannot take the place of the index any more, so that a
+    /// list that says its branch has moved never stands beside one that is not whole, which
+    /// says that it has not. Input: the list. Output: the error of a lock that cannot be looked
+    /// at or removed.
+    fn whole_or_none(list: &List) -> std::io::Result<()> {
+        let swap = Swap::open(list).map_err(|_| std::io::ErrorKind::NotFound)?;
+        if swap.lock_ours()? && !swap.lock_whole()? {
+            swap.unlock()?;
+        }
+        Ok(())
     }
 
     /// Adds a row on a change to its project's activity, none for the owner's own commit.

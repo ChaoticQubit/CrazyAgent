@@ -246,8 +246,10 @@ fn an_accept_and_a_commit_from_the_editor_wait_for_each_other() {
     assert!(!case.project.join(".git/index.lock").exists());
 }
 
+type Touch = fn(&Path);
+
 /// What another program does to a lock.
-const TOUCHES: [(&str, fn(&Path)); 2] = [
+const TOUCHES: [(&str, Touch); 2] = [
     ("more bytes", |lock| {
         let file = fs::File::options().append(true).open(lock);
         let written = file.and_then(|mut file| std::io::Write::write_all(&mut file, b"more"));
@@ -395,6 +397,30 @@ fn a_stopped_change_whose_lock_was_written_to_keeps_the_older_index_and_says_so(
             assert_eq!(leftovers(&stopped.case), Vec::<PathBuf>::new(), "{told}");
             let rows = activity(&stopped.case);
             assert!(rows.iter().any(|(kind, _)| kind == "index_left"), "{told}");
+        }
+    }
+}
+
+#[test]
+fn a_change_whose_branch_moved_is_finished_however_often_the_host_is_stopped() {
+    for undoing in [false, true] {
+        for (what, touch) in TOUCHES {
+            let mut stopped = stopped(undoing, "moved");
+            let told = format!("{what} undoing {undoing}");
+            let project = stopped.case.project.clone();
+            let before = (index(&stopped.case), head(&stopped.case), on_disk(&project));
+            touch(&project.join(".git/index.lock"));
+            let (passed, ended) = stopped_at(1, || stopped.case.restarted());
+            assert!(ended.is_none(), "{told}");
+            assert_eq!(passed, ["told"], "{told}");
+            stopped.case.caps = stopped.case.restarted();
+            let after = (index(&stopped.case), head(&stopped.case), on_disk(&project));
+            assert!(after == before, "{told}");
+            assert_eq!(leftovers(&stopped.case), Vec::<PathBuf>::new(), "{told}");
+            let rows = activity(&stopped.case);
+            for kind in ["index_left", "landing_finished"] {
+                assert!(rows.iter().any(|(name, _)| name == kind), "{told} {kind}");
+            }
         }
     }
 }

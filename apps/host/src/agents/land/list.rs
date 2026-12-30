@@ -22,7 +22,7 @@ pub(crate) const INDEX_LOCK: &[u8] = b"index.lock";
 
 /// The mode of a lock this host has made and its list does not name yet, its owner's alone and
 /// to run, which no git gives a file.
-const UNNAMED: rustix::fs::Mode = rustix::fs::Mode::RWXU;
+const UNNAMED: u32 = 0o700;
 
 /// A name or path as its bytes, which need not be text.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -85,7 +85,7 @@ impl Lock {
     /// Makes the lock that a list on disk says is next. Input: the project's git folder.
     /// Output: it, open to be written, or the error, `AlreadyExists` while another git has one.
     pub(crate) fn make(git: &Below) -> io::Result<File> {
-        git.create_as(INDEX_LOCK, UNNAMED)
+        git.create_as(INDEX_LOCK, rustix::fs::Mode::RWXU)
     }
 
     /// Whether the project's index lock is this one. Input: the project's git folder. Output:
@@ -96,8 +96,7 @@ impl Lock {
             Self::Next => git.file(INDEX_LOCK)?,
         };
         let about = lock.map(|lock| lock.metadata()).transpose()?;
-        let unnamed = u32::from(UNNAMED.bits());
-        Ok(about.is_some_and(|about| about.len() == 0 && about.mode() & 0o777 == unnamed))
+        Ok(about.is_some_and(|about| about.len() == 0 && about.mode() & 0o777 == UNNAMED))
     }
 
     /// Whether the project's index is the file this lock was. Input and output: as

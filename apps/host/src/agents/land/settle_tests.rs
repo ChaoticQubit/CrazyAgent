@@ -126,7 +126,7 @@ fn settled_whole(case: &Case, passed: &[String]) {
 }
 
 /// Every point of a change in the order it passes them.
-const POINTS: [&str; 16] = [
+const POINTS: [&str; 17] = [
     "noted",
     "made",
     "locked",
@@ -140,6 +140,7 @@ const POINTS: [&str; 16] = [
     "indexed",
     "ready",
     "moved",
+    "told",
     "installed",
     "saved",
     "swept",
