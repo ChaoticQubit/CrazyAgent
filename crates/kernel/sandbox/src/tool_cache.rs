@@ -91,23 +91,38 @@ pub struct Prepared {
 
 /// The folder name of one launch's tool cache inside its project's folder: none at Full
 /// access, which gets no cache; under Shared the level and the shape; under One per agent
-/// the level and the agent, so an agent's cache does not follow it to a wider level.
-/// Inputs: the setting, the level, the shape and the agent's id. Output: a plain name, or
-/// None.
+/// the level and the agent, so an agent's cache does not follow it to a wider level. Runs
+/// given different things have different names in each. Inputs: the setting, the level, the
+/// shape, the agent's id and what the run is given that other runs of the same name may not
+/// be, if anything, of which the name holds a digest. Output: a plain name, or None.
 pub fn key(
     scope: ToolCacheScope,
     access: AgentAccess,
     shape: CacheShape,
     agent: &str,
+    given: Option<&str>,
 ) -> Option<String> {
-    let level = access.id().replace('_', "-");
     let key = match (access, scope) {
         (AgentAccess::Full, _) => return None,
-        (_, ToolCacheScope::Shared) => format!("{level}-{}", shape.id()),
-        (_, ToolCacheScope::PerAgent) => format!("{level}-agent-{}", digest(agent, 16)),
+        (_, ToolCacheScope::Shared) => format!("{}-{}", level(access), shape.id()),
+        (_, ToolCacheScope::PerAgent) => own_name(access, agent),
     };
-    assert!(plain_name(&key));
+    let key = match given {
+        Some(given) => format!("{key}-{}", digest(given, 16)),
+        None => key,
+    };
+    assert!(plain_name(&key) && key.len() + "-0".len() <= NAME_BYTES_MAX);
     Some(key)
+}
+
+/// A level as a part of a folder name.
+fn level(access: AgentAccess) -> String {
+    access.id().replace('_', "-")
+}
+
+/// What the name of every cache One per agent gives an agent at one level starts with.
+fn own_name(access: AgentAccess, agent: &str) -> String {
+    format!("{}-agent-{}", level(access), digest(agent, 16))
 }
 
 /// The folder holding one project's tool caches and their priming records,
@@ -140,8 +155,8 @@ fn plain_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// Sets aside the caches One per agent gave some agents of one project, at every level, and the
-/// shelves of their home caches, each in
+/// Sets aside the caches One per agent gave some agents of one project, at every level and
+/// whatever their runs were given, and the shelves of their home caches, each in
 /// one rename into the tool cache folder, so it returns at once; [`sweep_removed`] deletes them.
 /// A shared cache stays, since other agents of its level use it. No link is followed: a link in a
 /// cache's place is moved as it is, and a link or another user's folder above the caches fails
@@ -159,15 +174,17 @@ pub fn set_aside_agents(
     let Some(owned) = existing_engine_folder(&tools, &digest(project, 32))? else {
         return Ok(());
     };
+    let held = names(&owned)?;
     for agent in agents {
         crate::home_cache::set_aside_shelves(&tools, &owned, agent)?;
-        for access in AgentAccess::ALL {
-            let shape = CacheShape::Worktree;
-            if let Some(key) = key(ToolCacheScope::PerAgent, access, shape, agent) {
-                for name in cache_names(&key) {
-                    set_aside(&tools, &owned, &name)?;
-                }
-            }
+        let own = AgentAccess::ALL.map(|access| own_name(access, agent));
+        let theirs = |name: &str| {
+            own.iter()
+                .filter_map(|own| name.strip_prefix(own.as_str()))
+                .any(|rest| rest.is_empty() || rest.starts_with('-'))
+        };
+        for name in held.iter().filter(|name| theirs(name)) {
+            set_aside(&tools, &owned, name)?;
         }
     }
     Ok(())

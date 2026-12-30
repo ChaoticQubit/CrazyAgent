@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kernel_sandbox::policy::{AgentPolicy, HomeCaches, ToolCacheScope};
 use kernel_sandbox::profile::ProjectSandbox;
+use sdk::launch::Server;
 use serde::Deserialize;
 
 use super::LaunchPaths;
@@ -39,11 +40,32 @@ pub(super) fn stored(text: &str) -> serde_json::Result<AgentPolicy> {
     serde_json::from_value(saved)
 }
 
+/// Whose tool cache a launch gets: the agent, the number of the account it runs on and the
+/// plugins' servers it may be given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) struct Agent {
+    id: String,
+    account: u64,
+    servers: Vec<Server>,
+}
+
 impl LaunchPaths {
-    /// Lets the launch of one agent have a tool cache. Input: the agent's id.
+    /// Lets the launch of one agent have a tool cache. Inputs: the agent's id, the number of
+    /// its account and the plugins' servers it is given, one that its sandbox cannot read
+    /// included.
     #[cfg(unix)]
-    pub(crate) fn caching(mut self, agent: &str) -> Self {
-        self.agent = Some(agent.to_owned());
+    pub(crate) fn caching<'a>(
+        mut self,
+        agent: &str,
+        account: u64,
+        servers: impl Iterator<Item = &'a Server>,
+    ) -> Self {
+        self.agent = Some(Agent {
+            id: agent.to_owned(),
+            account,
+            servers: servers.cloned().collect(),
+        });
         self
     }
 
@@ -71,7 +93,7 @@ impl LaunchPaths {
                 agent,
                 sandbox,
                 state_root,
-                project,
+                [project, worktree],
                 (checkout, writes_checkout),
             )
         }
@@ -81,6 +103,17 @@ impl LaunchPaths {
             sandbox
         }
     }
+}
+
+/// Whether a sandboxed launch reads a folder: one that resolves to a place under a system folder,
+/// a folder its sandbox was given or the project. Inputs: the sandbox, the project's folder and
+/// the agent's, and the folder.
+#[cfg(unix)]
+pub(crate) fn opens(sandbox: &ProjectSandbox, project: [&Path; 2], folder: &Path) -> bool {
+    let Ok(real) = kernel_sandbox::paths::canonical(folder) else {
+        return false;
+    };
+    project.iter().any(|root| real.starts_with(root)) || sandbox.reads(&real)
 }
 
 /// The starts preparing a tool cache: each one's flag to give up, under the agent it starts
@@ -173,7 +206,7 @@ pub(crate) fn discard_unlisted(layout: &HostLayout, kept: Option<&[PathBuf]>) {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{named, removing};
+pub(crate) use macos::{Served, named, removing, served};
 
 /// The uv a row runs in place of the host's, on the thread that sets it.
 #[cfg(all(test, target_os = "macos"))]
@@ -197,18 +230,22 @@ pub(crate) mod stand_in {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::OsStr;
     use std::os::fd::BorrowedFd;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
-    use kernel_sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::{AgentAccess, ToolCacheScope};
     use kernel_sandbox::profile::ProjectSandbox;
     use kernel_sandbox::profile::seatbelt::priming_profile;
     use kernel_sandbox::tool_cache::{self, CacheShape, PRIMING_ENV, ToolCacheHooks};
+    use sdk::launch::{Runs, Server};
+    use serde::{Deserialize, Serialize};
+    use sha2::{Digest as _, Sha256};
 
-    use super::{Checkout, HostLayout, LaunchPaths};
+    use super::{Agent, Checkout, HostLayout, LaunchPaths, opens};
 
     /// The program that enforces a Seatbelt profile.
     const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -218,6 +255,57 @@ mod macos {
         remove_agent_entry: crate::layout::remove_cache_entry,
         priming_command: priming,
     };
+
+    /// One tool server a run was given: a digest of its program and arguments or of its address,
+    /// since an owner may write a password in either, and the names of its keys, never a value.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Served {
+        pub(crate) runs: String,
+        pub(crate) keys: BTreeSet<String>,
+    }
+
+    /// The tool servers a run is given, by name.
+    pub(crate) fn served<'a>(
+        servers: impl IntoIterator<Item = &'a Server>,
+    ) -> BTreeMap<String, Served> {
+        let of = |server: &Server| {
+            let words = match &server.runs {
+                Runs::Command { program, args } => serde_json::json!({ program: args }),
+                Runs::Url(url) => serde_json::json!(url),
+            };
+            Served {
+                runs: format!("{:x}", Sha256::digest(words.to_string())),
+                keys: server.secrets.iter().map(|key| key.name.clone()).collect(),
+            }
+        };
+        let servers = servers.into_iter();
+        servers
+            .map(|server| (server.name.clone(), of(server)))
+            .collect()
+    }
+
+    /// What sets the tool cache of a launch apart: its account and the servers its sandbox lets
+    /// it have. Under Shared the runs given no server have one cache whatever their account.
+    /// Inputs: the agent, the setting, the sandbox, the project's folder and the agent's.
+    /// Output: it as text, none for those runs.
+    fn given(
+        agent: &Agent,
+        scope: ToolCacheScope,
+        sandbox: &ProjectSandbox,
+        folders: [&Path; 2],
+    ) -> Option<String> {
+        let servers = served(agent.servers.iter().filter(|server| {
+            match &server.runs {
+                Runs::Url(_) => true,
+                Runs::Command { program, .. } => Path::new(program)
+                    .parent()
+                    .is_some_and(|folder| opens(sandbox, folders, folder)),
+            }
+        }));
+        let apart = scope == ToolCacheScope::PerAgent || !servers.is_empty();
+        apart.then(|| serde_json::json!([agent.account, servers]).to_string())
+    }
 
     /// Leaves a flagged entry as it is, since the host runs no unsafe code to clear a flag:
     /// a cache with such an entry in the way is refused.
@@ -267,23 +355,26 @@ mod macos {
 
     pub(super) fn granted(
         paths: &LaunchPaths,
-        agent: &str,
+        agent: &Agent,
         sandbox: ProjectSandbox,
         state_root: &Path,
-        project: &Path,
+        folders: [&Path; 2],
         (checkout, writes_checkout): (Checkout, bool),
     ) -> ProjectSandbox {
         let policy = paths.policy();
         let owner = match writes_checkout {
-            true => format!("{agent}+writes"),
-            false => agent.to_owned(),
+            true => format!("{}+writes", agent.id),
+            false => agent.id.clone(),
         };
         let shape = shape(checkout, writes_checkout);
-        let Some(key) = tool_cache::key(policy.tool_cache, policy.access, shape, &owner) else {
+        let scope = policy.tool_cache;
+        let given = given(agent, scope, &sandbox, folders);
+        let key = tool_cache::key(scope, policy.access, shape, &owner, given.as_deref());
+        let Some(key) = key else {
             return sandbox;
         };
         let uv = uv(&sandbox);
-        let cached = made(state_root, project, &key, uv.as_deref()).and_then(|(root, uv)| {
+        let cached = made(state_root, folders[0], &key, uv.as_deref()).and_then(|(root, uv)| {
             sandbox
                 .clone()
                 .allow_tool_cache(&root, uv)

@@ -25,13 +25,17 @@ fn a_folder_name_from_uv_is_lowercase_letters_digits_and_dashes_only() {
 }
 
 /// No two level and shape pairs share a cache, Full access gets none, and under One per agent each
-/// agent gets its own, apart from every shared one.
+/// agent gets its own, apart from every shared one. What a run is given sets each of them apart, and
+/// a run given nothing has the plain name.
 #[test]
 fn shared_caches_differ_by_level_and_shape_and_full_access_gets_none() {
     let mut keys = std::collections::BTreeSet::new();
     for access in [AgentAccess::Sandboxed, AgentAccess::OwnBranch] {
         for shape in CacheShape::ALL {
-            assert!(keys.insert(key(ToolCacheScope::Shared, access, shape, "35").unwrap()));
+            for given in [None, Some("a server"), Some("a key")] {
+                let shared = key(ToolCacheScope::Shared, access, shape, "35", given);
+                assert!(keys.insert(shared.unwrap()));
+            }
         }
         for agent in ["35", "52", "master"] {
             let own = key(
@@ -39,19 +43,27 @@ fn shared_caches_differ_by_level_and_shape_and_full_access_gets_none() {
                 access,
                 CacheShape::Worktree,
                 agent,
+                None,
             )
             .unwrap();
-            assert_eq!(
-                own,
-                key(ToolCacheScope::PerAgent, access, CacheShape::Clone, agent).unwrap()
-            );
+            let clone = CacheShape::Clone;
+            let scope = ToolCacheScope::PerAgent;
+            assert_eq!(own, key(scope, access, clone, agent, None).unwrap());
             keys.insert(own);
+            keys.insert(key(scope, access, clone, agent, Some("a server")).unwrap());
         }
     }
-    assert_eq!(keys.len(), 2 * CacheShape::ALL.len() + 6);
+    assert_eq!(keys.len(), 2 * 3 * CacheShape::ALL.len() + 12);
+    assert!(keys.contains("sandboxed-worktree") && keys.contains("own-branch-clone"));
     for scope in [ToolCacheScope::Shared, ToolCacheScope::PerAgent] {
         assert_eq!(
-            key(scope, AgentAccess::Full, CacheShape::ProjectRoot, "35"),
+            key(
+                scope,
+                AgentAccess::Full,
+                CacheShape::ProjectRoot,
+                "35",
+                None
+            ),
             None
         );
     }
@@ -463,8 +475,13 @@ fn cached(runtime: &Path, project: &str, names: &[&str]) -> PathBuf {
 }
 
 fn own(agent: &str) -> String {
+    given(agent, None)
+}
+
+fn given(agent: &str, given: Option<&str>) -> String {
     let scope = ToolCacheScope::PerAgent;
-    key(scope, AgentAccess::Sandboxed, CacheShape::Worktree, agent).unwrap()
+    let access = AgentAccess::Sandboxed;
+    key(scope, access, CacheShape::Worktree, agent, given).unwrap()
 }
 
 /// Setting an agent's caches aside moves only its own, a shut one included, and follows no link;
@@ -476,10 +493,20 @@ fn an_agents_caches_are_set_aside_and_then_deleted_without_following_a_link() {
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("decoy"), "x").unwrap();
     let [mine, theirs, writes] = [own("mine"), own("theirs"), own("mine+writes")];
+    let served = given("mine", Some("a server"));
+    let beside = format!("{served}-2");
+    let served_theirs = given("theirs", Some("a server"));
     let owned = cached(
         runtime.path(),
         "project",
-        &[&mine, &theirs, "sandboxed-root"],
+        &[
+            &mine,
+            &served,
+            &beside,
+            &theirs,
+            &served_theirs,
+            "sandboxed-root",
+        ],
     );
     std::os::unix::fs::symlink(outside.path(), owned.join(&writes)).unwrap();
     std::os::unix::fs::symlink(outside.path(), owned.join(&mine).join("out")).unwrap();
@@ -489,7 +516,7 @@ fn an_agents_caches_are_set_aside_and_then_deleted_without_following_a_link() {
     assert_eq!(set_aside_agents(runtime.path(), "project", &agents), Ok(()));
     let mut left = names_in(&owned);
     left.sort();
-    let mut expected = vec![theirs, "sandboxed-root".to_owned()];
+    let mut expected = vec![theirs, served_theirs, "sandboxed-root".to_owned()];
     expected.sort();
     assert_eq!(left, expected);
 

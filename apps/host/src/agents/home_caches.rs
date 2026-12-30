@@ -75,46 +75,22 @@ pub(super) fn discard_strays(layout: &HostLayout, held: &Held) {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::path::Path;
 
     use kernel_sandbox::home_cache;
     use kernel_sandbox::policy::HomeCaches;
-    use sdk::launch::{Runs, Server};
     use serde::{Deserialize, Serialize};
-    use sha2::{Digest as _, Sha256};
 
     use super::{Held, HostLayout, Starting};
     use crate::agents::began::Had;
     use crate::agents::records::State;
-    use crate::project_policy::caches::{named, removing};
+    use crate::project_policy::caches::{Served, named, removing, served};
 
     pub(super) struct Kept {
         project: String,
         agent: String,
         note: String,
-    }
-
-    /// One tool server a run was given: a digest of its program and arguments or of its address,
-    /// since an owner may write a password in either, and the names of its keys, never a value.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub(super) struct Served {
-        runs: String,
-        keys: BTreeSet<String>,
-    }
-
-    impl Served {
-        fn of(server: &Server) -> Self {
-            let words = match &server.runs {
-                Runs::Command { program, args } => serde_json::json!({ program: args }),
-                Runs::Url(url) => serde_json::json!(url),
-            };
-            Self {
-                runs: format!("{:x}", Sha256::digest(words.to_string())),
-                keys: server.secrets.iter().map(|key| key.name.clone()).collect(),
-            }
-        }
     }
 
     /// One run that filled the caches: its harness, whether it worked in the owner's checkout
@@ -166,11 +142,7 @@ mod macos {
             harness: starting.harness.to_owned(),
             in_checkout: starting.in_checkout || !starting.began.confined(),
             had: starting.began.had.clone(),
-            servers: starting
-                .servers
-                .iter()
-                .map(|server| (server.name.clone(), Served::of(server)))
-                .collect(),
+            servers: served(starting.servers.iter().copied()),
         };
         let allowed = |note: &str| {
             fillers(note).is_some_and(|fillers| match starting.choice {
