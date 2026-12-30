@@ -140,7 +140,7 @@ const ROWS: [(&str, &str); 33] = [
 ];
 
 /// Every row of a table, each column as SQLite holds it.
-type Held = Vec<Vec<Value>>;
+pub(super) type Held = Vec<Vec<Value>>;
 
 /// The columns of a table, in order. Inputs: the store and the table. Output: their names.
 fn columns(db: &Connection, table: &str) -> Vec<String> {
@@ -171,7 +171,7 @@ fn tables(db: &Connection) -> Vec<String> {
 
 /// Everything a store holds: each table with its columns and its rows. Input: the store.
 /// Output: it.
-fn everything(db: &Connection) -> BTreeMap<String, (Vec<String>, Held)> {
+pub(super) fn everything(db: &Connection) -> BTreeMap<String, (Vec<String>, Held)> {
     let names = tables(db).into_iter();
     names
         .map(|name| {
@@ -204,7 +204,7 @@ fn made_by(root: &Path, builds: &[&str]) -> Connection {
 
 /// A state root whose store the builds of these statements made, closed. Input: the
 /// statements. Output: the root.
-fn old_store(builds: &[&str]) -> TempDir {
+pub(super) fn old_store(builds: &[&str]) -> TempDir {
     let root = tempfile::tempdir().unwrap();
     drop(made_by(root.path(), builds));
     root
@@ -212,17 +212,17 @@ fn old_store(builds: &[&str]) -> TempDir {
 
 /// The bytes of the store and of its write-ahead log, so a row sees any change of either.
 /// Input: the root. Output: both.
-fn bytes(root: &Path) -> [Option<Vec<u8>>; 2] {
+pub(super) fn bytes(root: &Path) -> [Option<Vec<u8>>; 2] {
     ["", "-wal"].map(|end| std::fs::read(root.join(format!("{ENGINE_DATABASE}{end}"))).ok())
 }
 
 /// The version a store says it is at.
-fn number(db: &Connection) -> i64 {
+pub(super) fn number(db: &Connection) -> i64 {
     db.query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap()
 }
 
-fn store_of(root: &Path) -> PathBuf {
+pub(super) fn store_of(root: &Path) -> PathBuf {
     root.join(ENGINE_DATABASE)
 }
 

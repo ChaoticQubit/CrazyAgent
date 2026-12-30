@@ -1,8 +1,9 @@
+use copy::Copy;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_storage::fs_home::home;
 use kernel_storage::{StorageError, namespace, plugin_emits, questions, state_log, subscriptions};
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavior};
 use shape::Shape;
 use std::ffi::OsString;
 use std::io;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use steps::{STEPS, Step};
 
+mod copy;
 mod shape;
 mod steps;
 #[cfg(test)]
@@ -72,13 +74,14 @@ fn or(code: &'static str) -> impl Fn(rusqlite::Error) -> StorageError {
 /// Opens the host's store in its state root for writing, with a write-ahead log and full sync.
 /// A store that is not there is made with every table and the `state` revision at 0. One an
 /// older 2.5 build made is changed to this build's version, all of it or nothing, with every
-/// row kept. A store this build cannot take is left as it is. Input: the state root. Output:
+/// row kept, after a whole copy of it is made in the `backups` folder beside it. A store this
+/// build cannot take is left as it is. Input: the state root. Output:
 /// the connection.
 ///
 /// # Errors
 ///
 /// `host_store_newer`, `host_store_unknown`, `host_store_damaged`, `host_store_held`,
-/// `host_store_linked`, `host_store_upgrade`, `host_store_wal_refused` for a store that keeps
+/// `host_store_linked`, `host_store_copy` when no copy could be made, `host_store_upgrade`, `host_store_wal_refused` for a store that keeps
 /// another journal, `host_store_schema` when a new store's tables cannot be made, or
 /// `host_store_open` for any other store that will not open.
 pub fn open(state_root: &Path) -> Result<Connection, StorageError> {
@@ -95,7 +98,7 @@ fn open_by(state_root: &Path, steps: &[Step]) -> Result<Connection, StorageError
         Ok(_) | Err(_) => {}
     }
     let mut db = Connection::open(&path).map_err(or(OPEN))?;
-    match prepare(&mut db, steps) {
+    match prepare(&mut db, &path, steps) {
         Ok(()) => Ok(db),
         Err(refusal) => {
             leave(db, &path);
@@ -106,9 +109,9 @@ fn open_by(state_root: &Path, steps: &[Step]) -> Result<Connection, StorageError
 
 /// Makes a connection's store ready for this build: its version first, before anything is
 /// written, then its journal, and a read through that journal, which makes the files a
-/// [`reader`] needs. Inputs: the connection and the steps. Output: Ok, or the refusal
+/// [`reader`] needs. Inputs: the connection, the store's path and the steps. Output: Ok, or the refusal
 /// of [`open`].
-fn prepare(db: &mut Connection, steps: &[Step]) -> Result<(), StorageError> {
+fn prepare(db: &mut Connection, path: &Path, steps: &[Step]) -> Result<(), StorageError> {
     let newest = steps::newest(steps);
     db.busy_timeout(BUSY).map_err(or(OPEN))?;
     let found = version(db)?;
@@ -119,7 +122,7 @@ fn prepare(db: &mut Connection, steps: &[Step]) -> Result<(), StorageError> {
         if found == 0 && Shape::of(db).map_err(or(OPEN))?.is_empty() {
             keep_log(db)?;
         }
-        bring(db, steps, newest)?;
+        bring(db, path, steps, newest)?;
     }
     keep_log(db)?;
     if version(db)? != newest {
@@ -189,12 +192,18 @@ fn new_shape() -> Result<Shape, StorageError> {
     Shape::of(&db).map_err(or(SCHEMA))
 }
 
-/// Makes an empty store's tables, or runs every step an older store has not had, in one
-/// transaction with the version it reaches, so a stop at any moment leaves the store as it was
-/// or at that version. The write lock is held from before the version is read again to the
-/// end, so of two hosts one does it and the other finds it done. Inputs: the connection, the
-/// steps and the version they reach. Output: Ok, or the refusal, with nothing changed.
-fn bring(db: &mut Connection, steps: &[Step], newest: i64) -> Result<(), StorageError> {
+/// Makes an empty store's tables, or copies an older store and runs every step it has not had,
+/// in one transaction with the version it reaches, so a stop at any moment leaves the store as
+/// it was or at that version. The write lock is held from before the version is read again to
+/// the end, so of two hosts one does it and the other finds it done, and nothing is written
+/// between the copy and the first step. Inputs: the connection, the store's path, the steps
+/// and the version they reach. Output: Ok, or the refusal, with nothing changed.
+fn bring(
+    db: &mut Connection,
+    path: &Path,
+    steps: &[Step],
+    newest: i64,
+) -> Result<(), StorageError> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(or(OPEN))?;
@@ -209,22 +218,40 @@ fn bring(db: &mut Connection, steps: &[Step], newest: i64) -> Result<(), Storage
     let found = Shape::of(&tx).map_err(or(OPEN))?;
     if from == 0 && found.is_empty() {
         make_tables(&tx)?;
-    } else {
-        if from == 0 && !steps::is_unnumbered(&found).map_err(or(OPEN))? {
-            return Err(refused(UNKNOWN));
-        }
-        for step in steps.iter().filter(|step| step.to > from) {
-            (step.run)(&tx).map_err(or(UPGRADE))?;
-            assert!(!tx.is_autocommit(), "a step leaves its transaction open");
-        }
-        let reached = Shape::of(&tx).map_err(or(UPGRADE))?;
-        if !reached.holds(&new_shape()?) {
-            return Err(refused(UNKNOWN));
-        }
+        number(&tx, newest)?;
+        return tx.commit().map_err(or(SCHEMA));
     }
-    tx.pragma_update(None, "user_version", newest)
-        .map_err(or(UPGRADE))?;
-    tx.commit().map_err(or(UPGRADE))
+    if from == 0 && !steps::is_unnumbered(&found).map_err(or(OPEN))? {
+        return Err(refused(UNKNOWN));
+    }
+    let mut copy = Copy::take(path)?;
+    for step in steps.iter().filter(|step| step.to > from) {
+        (step.run)(&tx).map_err(or(UPGRADE))?;
+        assert!(!tx.is_autocommit(), "a step leaves its transaction open");
+    }
+    let reached = Shape::of(&tx).map_err(or(UPGRADE))?;
+    if !reached.holds(&new_shape()?) {
+        return Err(refused(UNKNOWN));
+    }
+    number(&tx, newest)?;
+    copy.name(from)?;
+    if let Err(error) = tx.commit() {
+        if error.sqlite_error_code() != Some(ErrorCode::DiskFull) {
+            copy.keep();
+        }
+        return Err(or(UPGRADE)(error));
+    }
+    copy.keep();
+    if let Err(error) = copy::drop_oldest(path) {
+        eprintln!("host_store_copies_not_dropped {error}");
+    }
+    Ok(())
+}
+
+/// Says which version a store is at. Inputs: the open transaction and the version.
+fn number(tx: &Transaction<'_>, version: i64) -> Result<(), StorageError> {
+    tx.pragma_update(None, "user_version", version)
+        .map_err(or(UPGRADE))
 }
 
 /// Opens the host's store for reading only, so no request a client makes can write to it. The
