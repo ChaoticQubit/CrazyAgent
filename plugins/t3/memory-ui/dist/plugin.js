@@ -968,7 +968,7 @@ const { button, clean, el, heading, row, stack, text } = __m0;
 const PICK_SENTENCES                                   = {
   folders_link: "That folder holds a link, so none of it was read. Remove the link and pick it again.",
   folders_special: "That folder holds something that is not a file, so none of it was read.",
-  folders_too_large: "That folder is too big: up to 200 files and 8 MB.",
+  folders_too_large: "That folder is too big: up to 64 files and 8 MB.",
   folders_changed: "That folder changed while it was read. Pick it again.",
   folders_not_folder: "Pick a folder.",
   folders_empty: "That folder has no files.",

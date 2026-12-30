@@ -264,7 +264,7 @@ test("a cancelled import and a refused folder save nothing", async () => {
   assert.ok(texts((await many.render(project)).page).includes("That folder has more than 64 files. Put your notes in a smaller one."));
 
   for (const [code, said] of [["folders_link", "That folder holds a link, so none of it was read. Remove the link and pick it again."],
-    ["folders_too_large", "That folder is too big: up to 200 files and 8 MB."], ["folders_empty", "That folder has no files."],
+    ["folders_too_large", "That folder is too big: up to 64 files and 8 MB."], ["folders_empty", "That folder has no files."],
     ["folders_unsupported", "Importing a folder doesn't work on this computer yet."], ["owner_declined", null]]) {
     const plugin = await importing({ "owner.keep_folder": refused(code) });
     await plugin.render(project);
