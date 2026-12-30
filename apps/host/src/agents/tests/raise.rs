@@ -615,3 +615,40 @@ fn an_agent_whose_processes_nothing_can_tell_of_does_not_start_at_full_access() 
     let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
     assert_eq!(refused, "agents_copy_still_written");
 }
+
+#[test]
+fn an_interactive_session_that_was_closed_opens_again_at_full_access() {
+    let (case, saved) = at(AgentAccess::OwnBranch);
+    case.fake("claude", "#!/bin/sh\necho up > up.txt\nread -r line\n");
+    let id = super::terminal::opened(
+        &case,
+        Action::Session {
+            project: "p1".into(),
+            harness: "claude-code".into(),
+            rows: 24,
+            cols: 80,
+        },
+    );
+    let up = case
+        .project
+        .join(".crazyagent/worktrees")
+        .join(&id)
+        .join("up.txt");
+    assert!(crate::poll_support::poll_until(
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        || up.exists()
+    ));
+    case.caps
+        .terminal(Action::Close { id: id.clone() })
+        .expect("closed");
+    raise(&case, &saved);
+    let again = Action::Agent {
+        id: id.clone(),
+        rows: 24,
+        cols: 80,
+    };
+    assert_eq!(
+        case.caps.terminal(again).expect("opened"),
+        Answer::Opened(id)
+    );
+}
