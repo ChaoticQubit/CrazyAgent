@@ -7,7 +7,7 @@ use kernel_processes::finding::{self, Places};
 use kernel_storage::fs_home::home;
 use rusqlite::{Connection, params};
 
-use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
+use crate::layout::{HOST_FINDING_HOOKS, HostLayout, LayoutScope, host_finding_seed};
 use crate::projects_ns_tests::record;
 use crate::sdk_exec::ExecCaps;
 
@@ -31,6 +31,19 @@ fn in_made_up_home(row: &str, body: fn(Case)) {
     }
     let temp = tempfile::tempdir().expect("a temp folder");
     in_home_below(temp.path(), &[Path::new(".volta/bin")], row);
+}
+
+/// A new folder that lies in no temp folder: beside the test binary, else in the home of who runs
+/// the row. A checkout is none, since agents may write where one is.
+fn away_from_temp() -> tempfile::TempDir {
+    let built = std::env::current_exe().expect("the test binary");
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let beside = built.parent().map(Path::to_owned);
+    let temps = finding::temp_roots(&HOST_FINDING_HOOKS);
+    let base = [beside, home].into_iter().flatten().find(|folder| {
+        folder.is_dir() && !finding::in_temp_of(&HOST_FINDING_HOOKS, folder, &temps)
+    });
+    tempfile::tempdir_in(base.expect("a folder outside every temp folder")).expect("a folder")
 }
 
 /// Starts one row's child with a made-up HOME. Inputs: the folder HOME is made in, the folders
@@ -290,8 +303,7 @@ fn a_launch_sees_a_project_added_while_the_host_runs() {
 fn a_temp_folder_on_the_path_is_not_looked_in_by_the_git_that_signs_in() {
     const ROW: &str = "a_temp_folder_on_the_path_is_not_looked_in_by_the_git_that_signs_in";
     if std::env::var_os(CHILD).is_none() {
-        let built = std::env::current_exe().expect("the test binary");
-        let away = tempfile::tempdir_in(built.parent().expect("its folder")).expect("a folder");
+        let away = away_from_temp();
         let temp = tempfile::tempdir().expect("a temp folder");
         return in_home_below(away.path(), &[Path::new("tools"), temp.path()], ROW);
     }
