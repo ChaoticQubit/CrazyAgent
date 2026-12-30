@@ -283,6 +283,33 @@ pub(super) fn sandbox(sheet: &mut Sheet, value: &Value) {
     }
 }
 
+/// Every hook of a list, one row each for its event, what it matches, its command as written
+/// and its time. Inputs: the sheet, the label of a hook that cannot be read and the list.
+pub(super) fn hooks(sheet: &mut Sheet, label: &'static str, value: &Value) {
+    let Some(entries) = value.as_array() else {
+        return sheet.unread(label, value);
+    };
+    for entry in entries {
+        let (Some(record), Some(event), Some(command)) = (
+            entry.as_object(),
+            entry["event"].as_str(),
+            entry["command"].as_str(),
+        ) else {
+            sheet.unread(label, entry);
+            continue;
+        };
+        sheet.known(record, &["event", "matcher", "command", "timeout"]);
+        sheet.say("When", event);
+        if !entry["matcher"].is_null() {
+            sheet.say("Matching", raw(&entry["matcher"]));
+        }
+        sheet.say("Runs", command);
+        if !entry["timeout"].is_null() {
+            sheet.say("Seconds it may take", raw(&entry["timeout"]));
+        }
+    }
+}
+
 /// The rows for a change too large to show. Input: the read of its first page. Output: the
 /// rows, none when the read does not hold what they need.
 pub(super) fn large(read: &Value) -> Option<Vec<(&'static str, String)>> {
