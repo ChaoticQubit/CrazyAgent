@@ -731,6 +731,26 @@ fn an_agent_call_answers_while_another_write_holds_the_lock() {
     assert_eq!(reply["refusal"]["code"], "cap_provider_absent", "{reply}");
 }
 
+/// An app for Windows starts no agent and opens no terminal of one, and is built without the
+/// switch that lets the agents code be compiled there.
+#[cfg(windows)]
+#[test]
+fn agents_and_their_terminals_are_refused_on_windows() {
+    assert!(!cfg!(windows_agents), "no app and no row is built with it");
+    let (_root, _writer, dispatch) = rig();
+    let start = r#"{"project":"one","harness":"claude-code","task":"say hi"}"#;
+    for (phase, cap, input) in [
+        (Phase::Act, "agents.start", start),
+        (Phase::Render, "agents.counts", "{}"),
+    ] {
+        let reply = call(&dispatch, "agents", phase, cap, input);
+        assert_eq!(reply["refusal"]["code"], "cap_provider_absent", "{reply}");
+    }
+    let opened = dispatch.terminal(json!({ "open": { "agent": "one" } }));
+    let opened: Value = serde_json::from_slice(&opened).unwrap();
+    assert_eq!(opened["refused"], "terminal_unserved", "{opened}");
+}
+
 /// The installer and setup reads are served to a plugin that holds them, and the program
 /// search is absent while no host layout is recorded.
 #[test]
