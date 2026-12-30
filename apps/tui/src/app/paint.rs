@@ -145,7 +145,7 @@ pub(super) fn ask_draws(
 ) -> io::Result<Draws> {
     const NARROW: &str = "α─•→…é";
     const JOINED: [&str; 4] = [
-        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}",
         "\u{1f44d}\u{1f3fd}",
         "\u{1f1e9}\u{1f1ea}",
         "\u{1112}\u{1161}\u{11ab}",
@@ -155,7 +155,7 @@ pub(super) fn ask_draws(
         write!(out, "{text}")?;
         out.flush()?;
         let found = cursor().ok();
-        Ok(found.map(|(x, y)| y == 0 && usize::from(x) <= width(text)))
+        Ok(found.map(|(x, y)| y == 0 && usize::from(x) == width(text)))
     };
     let narrow = fits(NARROW)?;
     let joined = match narrow {

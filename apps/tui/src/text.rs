@@ -101,7 +101,7 @@ pub fn squeeze(text: &str) -> String {
 pub const MARKS_MAX: usize = 8;
 /// The most joiners in one drawn emoji, and the most bytes and cells one drawn character has.
 const JOINS_MAX: usize = 3;
-const DRAWN_BYTES_MAX: usize = 32;
+const DRAWN_BYTES_MAX: usize = 31;
 const DRAWN_CELLS_MAX: usize = 8;
 const JOINER: char = '\u{200d}';
 
