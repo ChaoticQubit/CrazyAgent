@@ -85,6 +85,8 @@ fn verbs() -> Vec<Verb> {
             lease: lease(),
             path: "a b/c".to_owned(),
         },
+        Verb::Gone { lease: lease() },
+        Verb::IndexInfo { lease: lease() },
         Verb::Refresh { lease: lease() },
         Verb::DiffFiles { lease: lease() },
     ]
@@ -182,6 +184,18 @@ fn with_each_field(value: &str) -> Vec<(Prefix, Verb)> {
         ),
         (
             prefix(),
+            Verb::IndexInfo {
+                lease: bad_lease(path.clone(), at("/w/lease")),
+            },
+        ),
+        (
+            prefix(),
+            Verb::Gone {
+                lease: bad_lease(at("/w/repo/.git/worktrees/lease"), path.clone()),
+            },
+        ),
+        (
+            prefix(),
             Verb::StagedOut {
                 lease: lease(),
                 path: text.clone(),
@@ -221,7 +235,7 @@ fn an_option_shaped_caller_value_is_refused_or_passed_after_the_separator() {
             refused += 1;
         }
     }
-    assert_eq!(refused, OPTION_SHAPED_VALUES.len() * 13);
+    assert_eq!(refused, OPTION_SHAPED_VALUES.len() * 15);
     for verb in verbs() {
         let built = words(&prefix(), &verb).unwrap();
         assert!(
@@ -520,6 +534,18 @@ fn every_verb_builds_its_fixed_words_then_the_separator() {
             ],
         ),
         (true, vec!["checkout-index", "-q", "--", "a b/c"]),
+        (
+            true,
+            vec![
+                "diff-files",
+                "--raw",
+                "-z",
+                "--no-abbrev",
+                "--diff-filter=D",
+                "--ignore-submodules=all",
+            ],
+        ),
+        (true, vec!["update-index", "-z", "--index-info"]),
         (true, vec!["update-index", "-q", "--refresh"]),
         (true, vec!["diff-files", "--name-only", "-z"]),
     ]
@@ -643,7 +669,7 @@ fn no_verb_prunes_or_forces() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 15);
+    assert_eq!(checked, 17);
 }
 
 /// A commit that is not 40 or 64 lower-case hex is refused in every verb that takes one,

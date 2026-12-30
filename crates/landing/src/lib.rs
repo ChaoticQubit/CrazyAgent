@@ -159,6 +159,16 @@ pub enum Verb {
         lease: Lease,
         paths: Vec<String>,
     },
+    /// The files the index of a working copy holds that are not in the copy, as raw records. No
+    /// repository in the copy is read.
+    Gone {
+        lease: Lease,
+    },
+    /// Puts the entries of the input into the index of a working copy, each a mode, an object, a
+    /// tab and a path ended by NUL.
+    IndexInfo {
+        lease: Lease,
+    },
     /// Writes the file the index of a working copy holds at a path into the copy, over nothing.
     StagedOut {
         lease: Lease,
@@ -365,6 +375,7 @@ impl Verb {
             | Verb::ReadTree { .. }
             | Verb::SkipWorktree { .. }
             | Verb::StagedOut { .. }
+            | Verb::IndexInfo { .. }
             | Verb::Refresh { .. }
             | Verb::MergeTree { .. }
             | Verb::CommitTree { .. }
@@ -393,6 +404,7 @@ impl Verb {
             | Verb::CatFileBatch
             | Verb::List
             | Verb::DiffFiles { .. }
+            | Verb::Gone { .. }
             | Verb::StagedEntries { .. }
             | Verb::StagedNames { .. }
             | Verb::HoldsDiff { .. }
@@ -429,6 +441,7 @@ impl Verb {
             Verb::ReadTree { lease, .. }
             | Verb::SkipWorktree { lease, .. }
             | Verb::StagedOut { lease, .. }
+            | Verb::IndexInfo { lease }
             | Verb::Refresh { lease }
             | Verb::MaySwitch { lease, .. }
             | Verb::StageAll { lease, .. }
@@ -542,6 +555,21 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
                 tail.push(inside(path)?.to_owned());
             }
             tail
+        }
+        Verb::Gone { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&[
+                "diff-files",
+                "--raw",
+                "-z",
+                "--no-abbrev",
+                "--diff-filter=D",
+                "--ignore-submodules=all",
+            ])
+        }
+        Verb::IndexInfo { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&["update-index", "-z", "--index-info"])
         }
         Verb::StagedOut { lease, path } => {
             words.extend(scoped(lease)?);
@@ -921,6 +949,8 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         }
         Verb::Refresh { lease: held }
         | Verb::DiffFiles { lease: held }
+        | Verb::Gone { lease: held }
+        | Verb::IndexInfo { lease: held }
         | Verb::Untracked { lease: held }
         | Verb::Ignored { lease: held } => {
             all.extend(lease(held));
