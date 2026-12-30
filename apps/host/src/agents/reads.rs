@@ -396,5 +396,7 @@ impl AgentCaps {
     }
 }
 
+/// The change sets of a project as its editor lists them.
+pub(crate) mod sets;
 #[cfg(test)]
 mod tests;
