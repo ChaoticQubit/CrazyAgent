@@ -1431,6 +1431,12 @@ pub trait Host {
         program: alloc::string::String,
     ) -> Result<alloc::vec::Vec<programs::Program>, Refusal>;
 
+    /// Calls programs.elsewhere (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_elsewhere(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
+
     /// Calls programs.pin (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn programs_pin(
         &self,

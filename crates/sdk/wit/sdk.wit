@@ -2468,6 +2468,8 @@ interface programs {
 
   find: func(program: string) -> result<list<program>, refusal>;
 
+  elsewhere: func(program: string) -> result<option<string>, refusal>;
+
   pin: func(program: string) -> result<option<programs-pin>, refusal>;
 }
 

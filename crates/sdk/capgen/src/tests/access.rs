@@ -262,6 +262,7 @@ const SHIPPED_ACCESS: [(&str, Access); 353] = [
     ("model_store.usage_table", Access::Read),
     ("net.request", Access::Write),
     ("process.install", Access::Write),
+    ("programs.elsewhere", Access::Read),
     ("programs.find", Access::Read),
     ("programs.pin", Access::Read),
     ("project_policy.choices", Access::Read),

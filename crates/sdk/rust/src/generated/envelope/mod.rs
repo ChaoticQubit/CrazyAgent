@@ -1667,6 +1667,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<programs::FindInput>(input)?.into_parts();
             crate::wire::call_output(host.programs_find(p0).map(programs::FindOutput::from))
         }
+        "programs.elsewhere" => {
+            let (p0,) = crate::wire::call_input::<programs::ElsewhereInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.programs_elsewhere(p0)
+                    .map(programs::ElsewhereOutput::from),
+            )
+        }
         "programs.pin" => {
             let (p0,) = crate::wire::call_input::<programs::PinInput>(input)?.into_parts();
             crate::wire::call_output(host.programs_pin(p0).map(programs::PinOutput::from))
@@ -2493,6 +2500,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "net.request" => Some(&super::net::REQUEST),
         "process.install" => Some(&super::process::INSTALL),
         "programs.find" => Some(&super::programs::FIND),
+        "programs.elsewhere" => Some(&super::programs::ELSEWHERE),
         "programs.pin" => Some(&super::programs::PIN),
         "project_policy.choices" => Some(&super::project_policy::CHOICES),
         "project_policy.get" => Some(&super::project_policy::GET),

@@ -7963,6 +7963,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls programs.elsewhere (programs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_elsewhere(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        self.caller.call(
+            &programs::ELSEWHERE,
+            program,
+            |program| programs::check_elsewhere_input(program),
+            |program| {
+                self.providers
+                    .programs
+                    .elsewhere(self.caller.plugin(), program)
+            },
+            programs::check_elsewhere_output,
+        )
+    }
+
     /// Calls programs.pin (programs.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn programs_pin(
