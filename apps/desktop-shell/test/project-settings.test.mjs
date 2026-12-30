@@ -115,6 +115,9 @@ test("General says whether the project has a code graph, from when, and why not"
     [graphIs("ready", twoHours), "Built 2 h ago from commit 0123456."],
     [graphIs("failed", { reason: "graph_took_too_long" }), "The graph couldn't be built. It took longer than 10 minutes, so it was ended. It's tried again after the next commit."],
     [graphIs("failed", { reason: "graph_new_reason" }), "The graph couldn't be built. It's tried again after the next commit."],
+    [graphIs("waiting", { reason: "graph_hidden_changed" }), "The hidden folders changed, so the old graph isn't used. New agents start without one until it's built again."],
+    [graphIs("building", { reason: "graph_hidden_changed" }), "The hidden folders changed, so the old graph isn't used. New agents start without one until it's built again."],
+    [graphIs("failed", { reason: "graph_took_too_long" }), "New agents start without a graph."],
   ];
   for (const [state, line] of cases) {
     const plugin = await settings({ "agent_desk.graph": state });
@@ -126,6 +129,18 @@ test("General says whether the project has a code graph, from when, and why not"
   }
   const none = await settings({ "agent_desk.graph": graphIs("not_installed") });
   assert.ok(actions((await none.render(GENERAL)).page).includes("go:settings:harnesses"));
+});
+
+test("a code graph notice stays with the project it was made on", async () => {
+  const other = { ...GENERAL, target: { kind: "project", id: "p2" } };
+  const unsaved = "Your choice couldn't be saved. Check that the disk has room, then try again.";
+  for (const [done, mark] of [[refused("agents_graph_write_failed"), unsaved], [ok(null), "Saved"]]) {
+    const plugin = await settings({ "agent_desk.save_graph": done });
+    await plugin.render(GENERAL);
+    await plugin.act("graph", { "graph-on": "false" });
+    assert.ok(texts((await plugin.render(GENERAL)).page).includes(mark), mark);
+    assert.ok(!texts((await plugin.render(other)).page).includes(mark), `${mark} on the other project`);
+  }
 });
 
 test("the code graph's switch saves on the click and says why when it can't", async () => {

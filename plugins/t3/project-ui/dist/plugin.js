@@ -4187,8 +4187,9 @@ const WHY_NOT                                      = {
   graph_sandbox_refused: `The sandbox it's built in couldn't start. ${LATER}`,
 };
 
-let note = "";
-let saved = false;
+const HIDDEN_CHANGED = "The hidden folders changed, so the old graph isn't used. New agents start without one until it's built again.";
+
+let told = { project: "", note: "", saved: false };
 
 const built = (found       )                => found.built_ms === null ? null
   : `${ago(Number(found.built_ms), Date.now()).toLowerCase()}${found.commit === null ? "" : ` from commit ${clean(found.commit.slice(0, 7))}`}`;
@@ -4196,6 +4197,7 @@ const built = (found       )                => found.built_ms === null ? null
 function standing(found       )         {
   const when = built(found);
   const until = when === null ? [] : [text(`Until then new agents get the graph built ${when}.`, "muted")];
+  const changed = found.reason === "graph_hidden_changed" ? [text(HIDDEN_CHANGED, "muted")] : [];
   switch (found.state) {
     case "off": return [text("Agents work without a graph.", "muted")];
     case "unsupported": return [text("CrazyAgent builds graphs on macOS only for now.", "muted")];
@@ -4203,12 +4205,12 @@ function standing(found       )         {
       text("Graphify isn't installed, so no graph is built."),
       row(button("Install it in Settings", "go:settings:harnesses")),
     ];
-    case "waiting": return [text("No graph yet. It's built in the background soon.")];
-    case "building": return [text("Building it now."), ...until];
+    case "waiting": return changed.length === 0 ? [text("No graph yet. It's built in the background soon.")] : changed;
+    case "building": return [text("Building it now."), ...until, ...changed];
     case "ready": return [text(when === null ? "Built." : `Built ${when}.`)];
     default: return [
       el({ kind: "notice", text: `The graph couldn't be built. ${WHY_NOT[found.reason ?? ""] ?? NEXT_COMMIT}`, tone: "warning" }),
-      ...until,
+      ...(when === null ? [text("New agents start without a graph.", "muted")] : until),
     ];
   }
 }
@@ -4222,6 +4224,7 @@ async function graphSection(host      , project        )                {
       button("Try again", "retry:graph"),
     );
   }
+  const { note, saved } = told.project === project ? told : { note: "", saved: false };
   return stack(
     titled("Code graph", saved),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
@@ -4235,12 +4238,10 @@ async function graphSection(host      , project        )                {
 }
 
 async function graphAct(host      , project        , id        , inputs                                    )                {
-  note = "";
-  saved = false;
+  told = { project, note: "", saved: false };
   if (id !== "graph") return;
   const done = await saveGraph(host, project, inputs["graph-on"] === "true");
-  saved = done.ok;
-  note = done.ok ? "" : words(done.refusal);
+  told = { project, note: done.ok ? "" : words(done.refusal), saved: done.ok };
 }
 return { graphSection, graphAct };
 })();
