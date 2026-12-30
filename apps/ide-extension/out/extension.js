@@ -47,6 +47,7 @@ const scm_js_1 = require("./scm.js");
 const session_js_1 = require("./session.js");
 const sets_js_1 = require("./sets.js");
 const settings_js_1 = require("./settings.js");
+const shells_js_1 = require("./shells.js");
 const terminal_js_1 = require("./terminal.js");
 const unsaved_js_1 = require("./unsaved.js");
 const warning_js_1 = require("./warning.js");
@@ -65,5 +66,5 @@ function changes(call, state) {
 }
 function activate(context) {
     const call = (0, session_js_1.connectHost)(process.env, context.secrets, () => void vscode.window.showErrorMessage(LOST));
-    context.subscriptions.push(...(0, settings_js_1.keepSettings)(process.env), ...(0, git_relay_js_1.gitRelay)(call, process.env), ...(0, unsaved_js_1.reportUnsaved)(call), ...(0, agents_js_1.agentsView)(call), ...(0, context_js_1.contextView)(), ...(0, readonly_js_1.editAnywayCommand)(call), ...(0, terminal_js_1.terminals)(call, process.env), ...changes(call, context.workspaceState), ...(call ? (0, asked_js_1.doAsked)(call, new Map([["reveal", reveal_js_1.reveal], ["terminal", (0, terminal_js_1.showTerminal)(call)]])) : []));
+    context.subscriptions.push(...(0, settings_js_1.keepSettings)(process.env), ...(0, git_relay_js_1.gitRelay)(call, process.env), ...(0, unsaved_js_1.reportUnsaved)(call), ...(0, agents_js_1.agentsView)(call), ...(0, context_js_1.contextView)(), ...(0, readonly_js_1.editAnywayCommand)(call), ...(0, terminal_js_1.terminals)(call, process.env), ...(0, shells_js_1.endShells)(vscode.window, (pid, signal) => process.kill(pid, signal)), ...changes(call, context.workspaceState), ...(call ? (0, asked_js_1.doAsked)(call, new Map([["reveal", reveal_js_1.reveal], ["terminal", (0, terminal_js_1.showTerminal)(call)]])) : []));
 }
