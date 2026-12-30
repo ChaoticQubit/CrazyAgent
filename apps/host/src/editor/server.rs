@@ -11,7 +11,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::editor::{self, Grants};
-use kernel_sandbox::policy::{AgentAccess, AgentFilesRule, AgentNetwork, IdeAgentFiles};
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::policy::{
+    AgentAccess, AgentFilesRule, AgentNetwork, IdeAgentFiles, ide_network,
+};
 use kernel_sandbox::profile::ProfileHooks;
 use kernel_sandbox::profile::command::{SANDBOX_EXEC, SESSION_SHIM};
 use kernel_sandbox::profile::env::{LINEAGE_VARIABLE, LineageToken};
@@ -853,7 +856,7 @@ impl Servers {
                 readable: &readable,
                 locked: &[machine.as_path()],
             };
-            let network = kernel_sandbox::policy::ide_network(access, launch.policy.network);
+            let network = ide_network(access, launch.policy.network);
             let rule = AgentFilesRule {
                 choice: launch.policy.agent_files,
                 older_agents: false,
@@ -1066,6 +1069,10 @@ impl Running {
             token,
             workspace: self.info.workspace.to_str().ok_or(STATE)?.to_owned(),
             defaults: serde_json::Value::Object(lock::page_defaults()),
+            network: match self.policy.access {
+                AgentAccess::Full => SandboxNetwork::Open,
+                access => ide_network(access, self.policy.network),
+            },
             served: Box::new(move || {
                 let holds = holder(upstream, group);
                 if holds.lost() {
