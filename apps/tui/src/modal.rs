@@ -1,7 +1,7 @@
 use crate::glyphs::Glyphs;
 use crate::keys::Key;
 use crate::render::MODAL_WIDTH_MIN;
-use crate::text::{cut, join, pad, width};
+use crate::text::{cut, join, line_width, pad, width};
 use crate::theme::{Role, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -18,7 +18,7 @@ const SCROLL_ROWS_MIN: usize = 5;
 pub fn draw_lines(buffer: &mut Buffer, area: Rect, lines: &[Line<'static>], glyphs: &Glyphs) {
     let wide = usize::from(area.width);
     for (row, line) in (area.y..area.bottom()).zip(lines) {
-        if line.width() > wide {
+        if line_width(line) > wide {
             let marked = pad(line.clone(), wide, glyphs);
             buffer.set_line(area.x, row, &marked, area.width);
         } else {

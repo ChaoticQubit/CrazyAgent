@@ -3,6 +3,10 @@ use super::theme::{Role, Theme};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
+/// The app's own mark on the focused control, drawn as the cursor. It is a control character, so
+/// `ui::check` lets no page hold it and [`seen`] writes it out everywhere else.
+pub const FOCUS_MARK: char = '\u{1}';
+
 /// Display width of one character in terminal cells.
 /// Input: the character. Output: 0, 1 or 2 cells as ratatui measures it.
 pub fn char_width(character: char) -> usize {
@@ -11,9 +15,21 @@ pub fn char_width(character: char) -> usize {
 }
 
 /// Display width of a string in terminal cells.
-/// Input: the text. Output: its width as ratatui draws it.
+/// Input: the text. Output: the cells ratatui fills with it, one drawn character after
+/// another, so letters a font could join still count apart.
 pub fn width(text: &str) -> usize {
-    Span::raw(text).width()
+    let span = Span::raw(text);
+    if text.is_ascii() {
+        return span.width();
+    }
+    let drawn = span.styled_graphemes(Style::default());
+    drawn.map(|one| Span::raw(one.symbol).width()).sum()
+}
+
+/// Display width of a line in terminal cells, measured as [`width`] does.
+/// Input: the line. Output: its cells.
+pub fn line_width(line: &Line<'_>) -> usize {
+    line.spans.iter().map(|span| width(&span.content)).sum()
 }
 
 /// Shortens text to a width, marking the loss with the ellipsis.
@@ -46,7 +62,7 @@ pub fn cut(text: &str, limit: usize, ellipsis: &str) -> String {
 /// The most blanks, and the most line feeds, one run of them is drawn with.
 const BLANKS_MAX: usize = 16;
 const BLANK_LINES_MAX: usize = 3;
-const BLANK_MARK: &str = "[blank space]";
+pub const BLANK_MARK: &str = "[blank space]";
 
 /// Shows each long run of blanks short, so it can push no words out of sight. Input: the
 /// text. Output: it with such a run as a mark, on its own line when the run broke lines.
@@ -76,6 +92,83 @@ pub fn squeeze(text: &str) -> String {
     }
     shown.push_str(rest);
     shown
+}
+
+/// The most marks one letter is drawn with; those past them are counted.
+pub const MARKS_MAX: usize = 8;
+
+/// A text with nothing in it that a terminal would drop or hide. Input: the text. Output:
+/// it, where each hidden character, and each one without a width that no visible letter
+/// carries, is written out as its code; line feeds and tabs stay.
+pub fn seen(text: &str) -> String {
+    seen_on(text, |_| true)
+}
+
+/// [`seen`] for a text whose own syntax is taken out before it is drawn. Inputs: the text
+/// and whether a visible letter is still there to carry marks. Output: the text.
+pub fn seen_on(text: &str, carries: impl Fn(char) -> bool) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for (at, line) in text.split('\n').enumerate() {
+        if at > 0 {
+            shown.push('\n');
+        }
+        if line.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+            shown.push_str(line);
+            continue;
+        }
+        let span = Span::raw(line);
+        let mut letters = ::ui::marked(line);
+        for drawn in span.styled_graphemes(Style::default()) {
+            let count = drawn.symbol.chars().count();
+            write_seen(letters.by_ref().take(count), &carries, &mut shown);
+        }
+    }
+    shown
+}
+
+/// Writes one drawn character so that all of it shows. Inputs: its characters, each with
+/// whether it is hidden, whether a letter carries marks and the text so far. Output: none.
+fn write_seen(
+    letters: impl Iterator<Item = (char, bool)>,
+    carries: &impl Fn(char) -> bool,
+    shown: &mut String,
+) {
+    let (mut carried, mut marks) = (false, 0_usize);
+    for (letter, hidden) in letters {
+        if !hidden && char_width(letter) > 0 {
+            write_count(marks, shown);
+            shown.push(letter);
+            (carried, marks) = (!letter.is_whitespace() && carries(letter), 0);
+        } else if hidden || !carried {
+            write_count(marks, shown);
+            shown.push_str(&code(letter));
+            (carried, marks) = (false, 0);
+        } else {
+            marks += 1;
+            if marks <= MARKS_MAX {
+                shown.push(letter);
+            }
+        }
+    }
+    write_count(marks, shown);
+}
+
+/// Says how many marks one letter had past those drawn. Inputs: all its marks and the text so
+/// far. Output: none.
+fn write_count(marks: usize, shown: &mut String) {
+    if let Some(more) = marks.checked_sub(MARKS_MAX + 1) {
+        shown.push_str(&format!("[+{} marks]", more + 1));
+    }
+}
+
+/// The code a character is written out as, the same as [`ui::visible_text`] writes.
+fn code(letter: char) -> String {
+    let point = u32::from(letter);
+    if point > 0xffff {
+        format!("\\u{{{point:x}}}")
+    } else {
+        format!("\\u{point:04x}")
+    }
 }
 
 /// Breaks text into lines no wider than a width, at spaces where it can.
@@ -151,7 +244,7 @@ fn head_bytes(word: &str, limit: usize) -> (usize, usize) {
 /// Inputs: the line, the width and the glyph set for the ellipsis. Output: the
 /// line filled with spaces, or cut short when it is too wide.
 pub fn pad(mut line: Line<'static>, limit: usize, glyphs: &Glyphs) -> Line<'static> {
-    let taken = line.width();
+    let taken = line_width(&line);
     if taken == limit {
         return line;
     }
@@ -162,7 +255,7 @@ pub fn pad(mut line: Line<'static>, limit: usize, glyphs: &Glyphs) -> Line<'stat
     let mut room = limit;
     let mut kept = Vec::new();
     for span in line.spans {
-        let cells = span.width();
+        let cells = width(&span.content);
         if cells < room {
             room -= cells;
             kept.push(span);
@@ -194,13 +287,13 @@ pub fn row(
     right: Line<'static>,
     glyphs: &Glyphs,
 ) -> Line<'static> {
-    let room = limit.saturating_sub(right.width());
-    let left = if left.width() > room {
+    let room = limit.saturating_sub(line_width(&right));
+    let left = if line_width(&left) > room {
         pad(left, room.saturating_sub(1), glyphs)
     } else {
         left
     };
-    let gap = Line::from(blank(room.saturating_sub(left.width())));
+    let gap = Line::from(blank(room.saturating_sub(line_width(&left))));
     pad(join([left, gap, right]), limit, glyphs)
 }
 

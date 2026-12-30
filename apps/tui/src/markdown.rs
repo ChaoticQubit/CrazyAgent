@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::text::char_width;
+use crate::text::{char_width, seen_on, width as cells};
 
 /// Names how one piece of a rendered report is styled.
 /// Heading and Bold are bold, Code and Rule are muted, Link uses the accent.
@@ -98,9 +98,7 @@ fn opening(content: &str, depth: usize) -> (String, &str, Role) {
 /// Takes the line.
 /// Returns its width in cells.
 pub fn line_width(line: &MdLine) -> usize {
-    line.iter()
-        .map(|(text, _)| text.chars().map(char_width).sum::<usize>())
-        .sum()
+    line.iter().map(|(text, _)| cells(text)).sum()
 }
 
 /// Gives the plain text of a rendered line.
@@ -137,7 +135,8 @@ fn fence_closes(trimmed: &str, marker: char, run: usize) -> bool {
 }
 
 /// Removes terminal escape sequences and control characters, and shows hidden, zero-width,
-/// tag and direction-changing characters as visible escapes. Takes untrusted text.
+/// tag and direction-changing characters as visible escapes, a mark on ASCII punctuation too,
+/// since that may be markup the drawing takes out. Takes untrusted text.
 /// Returns printable text with newlines kept and tabs expanded to spaces.
 pub fn sanitize(text: &str) -> String {
     let mut printable = String::with_capacity(text.len());
@@ -151,7 +150,7 @@ pub fn sanitize(text: &str) -> String {
             other => printable.push(other),
         }
     }
-    ::ui::visible_text(&printable)
+    seen_on(&printable, |letter| !letter.is_ascii_punctuation())
 }
 
 /// Passes over what follows an escape character: a control sequence up to its final byte,
@@ -895,16 +894,25 @@ fn wrap(pieces: &[(char, Role)], width: usize, hang: usize, words: bool) -> Vec<
     }
 }
 
-/// Counts the leading characters that fit a number of cells.
+/// Counts the leading characters that fit a number of cells, a letter and its marks together.
 fn fitting(pieces: &[(char, Role)], cells: usize) -> usize {
-    let mut used = 0;
-    pieces
-        .iter()
-        .take_while(|&&(c, _)| {
-            used += char_width(c);
-            used <= cells
-        })
-        .count()
+    let (mut used, mut letter, mut wide) = (0, 0, 0);
+    for (at, &(c, _)) in pieces.iter().enumerate() {
+        let added = match char_width(c) {
+            0 if c == '\u{fe0f}' && wide == 1 => 1,
+            0 => continue,
+            own => {
+                (letter, wide) = (at, 0);
+                own
+            }
+        };
+        used += added;
+        wide += added;
+        if used > cells {
+            return letter;
+        }
+    }
+    pieces.len()
 }
 
 /// Joins characters into pieces of one role each. Inputs: the indent and the characters.
