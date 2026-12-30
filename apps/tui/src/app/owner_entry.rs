@@ -10,11 +10,11 @@ use ratatui::text::Line;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use super::confirm::CONFIRM_DWELL_MS;
 use super::screen::{fact, plain, spelled};
+use super::sheet::{Asked, Sheet, sheet_width};
 use super::{App, Effect};
 use crate::keys::Key;
-use crate::text::{styled, wrap};
+use crate::text::{squeeze, styled, wrap};
 use crate::theme::{Role, Theme};
 
 /// How long an ask waits for the owner's next key before it is declined.
@@ -23,14 +23,8 @@ pub const ASK_WAIT_MAX: Duration = Duration::from_secs(300);
 /// How long an ask waits in all, sooner than the host drops an idle session.
 pub const ASK_HELD_MAX: Duration = Duration::from_secs(540);
 
-/// What a sheet says while a part of it is under the screen's end.
-pub(super) const MORE_BELOW: &str = "There is more below. PageDown shows it, PageUp goes back.";
-/// What it says once its end is on the screen.
-const MORE_ABOVE: &str = "There is more above. PageUp goes back.";
-
 const PATH_BYTES_MAX: usize = 4_096;
 const MASK_MAX: usize = 32;
-const PAGE_LINES: usize = 10;
 
 const KEY_TOO_LONG: &str = "That is longer than a key can be. Nothing was added.";
 const KEY_NOT_ONE_LINE: &str = "A key is one line of text. Nothing was added.";
@@ -54,7 +48,7 @@ struct Held {
     action: String,
     words: String,
     rows: Vec<(String, String)>,
-    drawn: Option<Instant>,
+    sheet: Sheet,
     raised: Instant,
     typed: Instant,
 }
@@ -68,7 +62,6 @@ pub(crate) struct Owner {
     note: Option<&'static str>,
     /// What lapsed while something could still be typed for it, until the owner has seen it.
     lapsed: Option<String>,
-    scroll: usize,
 }
 
 /// A buffer that holds a whole key without growing, so no copy of it is left behind.
@@ -85,7 +78,6 @@ impl Default for Owner {
             reviewing: None,
             note: None,
             lapsed: None,
-            scroll: 0,
         }
     }
 }
@@ -106,7 +98,7 @@ fn held(page: u64, call: u64, ask: &Value, now: Instant) -> Option<Held> {
         },
         _ => return None,
     };
-    let text = |name: &str| plain(ask[name].as_str().unwrap_or_default());
+    let text = |name: &str| squeeze(&plain(ask[name].as_str().unwrap_or_default()));
     let mut rows = pairs(&ask["rows"]);
     let hosts = ask["hosts"].as_array().map(Vec::as_slice);
     let hosts: Vec<String> = hosts
@@ -125,7 +117,7 @@ fn held(page: u64, call: u64, ask: &Value, now: Instant) -> Option<Held> {
         action: text("action"),
         words: text("words"),
         rows,
-        drawn: None,
+        sheet: Sheet::default(),
         raised: now,
         typed: now,
     })
@@ -158,7 +150,6 @@ impl Owner {
         self.typed = empty();
         self.reviewing = None;
         self.note = None;
-        self.scroll = 0;
     }
 
     /// Adds typed or pasted text, all of it or none. Input: the text.
@@ -271,28 +262,28 @@ impl App {
             return;
         };
         held.typed = typed;
-        let dwell = Duration::from_millis(CONFIRM_DWELL_MS);
-        let seen = held.drawn.is_some_and(|drawn| typed >= drawn + dwell);
+        if held.sheet.turn(key) {
+            return;
+        }
         let wants = held.wants;
+        let decides = wants == Wants::Yes || self.owner.reviewing.is_some();
         match key {
             Key::Esc => self.decide(false, None),
-            Key::PageUp => self.owner.scroll = self.owner.scroll.saturating_sub(PAGE_LINES),
-            Key::PageDown => self.owner.scroll = self.owner.scroll.saturating_add(PAGE_LINES),
-            Key::Char('y') if wants == Wants::Yes && seen => self.decide(true, None),
-            Key::Char('n') if wants == Wants::Yes => self.decide(false, None),
-            Key::Char('y') if self.owner.reviewing.is_some() && seen => {
-                let folder = self.owner.reviewing.take();
-                self.decide(true, folder);
+            Key::Char('y') if decides => {
+                if held.sheet.answers(typed) {
+                    let folder = self.owner.reviewing.take();
+                    self.decide(true, folder);
+                }
             }
-            Key::Char('n') if self.owner.reviewing.is_some() => self.decide(false, None),
-            _ if self.owner.reviewing.is_some() || wants == Wants::Yes => {}
+            Key::Char('n') if decides => self.decide(false, None),
+            _ if decides => {}
             Key::Char(letter) => self.owner.add(letter.encode_utf8(&mut [0; 4])),
             Key::Paste(text) => self.owner.add(text),
             Key::Backspace => {
                 self.owner.typed.pop();
             }
             Key::Ctrl('u') => self.owner.clear(),
-            Key::Enter if seen => self.send_typed(wants),
+            Key::Enter if held.sheet.answers(typed) => self.send_typed(wants),
             _ => {}
         }
     }
@@ -306,7 +297,7 @@ impl App {
                 Some(path) => {
                     self.owner.reviewing = Some(path);
                     if let Some(held) = self.owner.waiting.front_mut() {
-                        held.drawn = None;
+                        held.sheet.ask_on();
                     }
                 }
             },
@@ -314,9 +305,9 @@ impl App {
         }
     }
 
-    /// The prompt's lines, its keys last; none while nothing waits. The dwell of the oldest
-    /// ask starts with its first drawing. Inputs: the area's size, the theme, whether the
-    /// terminal draws ASCII only and the time.
+    /// The prompt's lines, its keys last; none while nothing waits. The rows of the oldest ask
+    /// on them count as drawn. Inputs: the area's size, the theme, whether the terminal draws
+    /// ASCII only and the time.
     pub(super) fn owner_lines(
         &mut self,
         (width, height): (u16, u16),
@@ -325,7 +316,7 @@ impl App {
         now: Instant,
     ) -> Option<Vec<Line<'static>>> {
         if let Some(action) = &self.owner.lapsed {
-            let wide = usize::from(width.max(1));
+            let wide = sheet_width(width);
             let words = "This waited too long for an answer. Nothing was added. Esc goes on.";
             let parts = [(action.as_str(), Role::Heading), (words, Role::Warning)];
             let lines = parts.iter().flat_map(|(text, role)| {
@@ -335,8 +326,7 @@ impl App {
             return Some(lines.collect());
         }
         let held = self.owner.waiting.front_mut()?;
-        held.drawn.get_or_insert(now);
-        let wide = usize::from(width.max(1));
+        let wide = sheet_width(width);
         let said = |text: &str, role: Role| {
             let parts = wrap(text, wide).into_iter();
             parts
@@ -349,6 +339,7 @@ impl App {
         for (label, value) in &held.rows {
             lines.extend(fact(label, value, wide));
         }
+        let asked = lines.len();
         let typed = self.owner.typed.as_str();
         let cursor = if ascii { "_" } else { "\u{2588}" };
         let keys = match (held.wants, &self.owner.reviewing) {
@@ -375,27 +366,12 @@ impl App {
         if let Some(note) = self.owner.note {
             lines.extend(said(note, Role::Error));
         }
-        let mut foot = said(keys, Role::Accent);
-        let mut room = usize::from(height).saturating_sub(foot.len() + 1).max(1);
-        if lines.len() > room {
-            let mut hint = said(MORE_BELOW, Role::Warning);
-            let taken = hint.len();
-            room = room.saturating_sub(taken).max(1);
-            if self.owner.scroll + room >= lines.len() {
-                hint = said(MORE_ABOVE, Role::Warning);
-                hint.resize(taken, Line::default());
-            }
-            foot.splice(0..0, hint);
-        }
-        self.owner.scroll = self.owner.scroll.min(lines.len().saturating_sub(room));
-        let mut shown: Vec<Line<'static>> = lines
-            .into_iter()
-            .skip(self.owner.scroll)
-            .take(room)
-            .collect();
-        shown.resize(room, Line::default());
-        shown.push(Line::default());
-        shown.extend(foot);
-        Some(shown)
+        let decides = held.wants == Wants::Yes || self.owner.reviewing.is_some();
+        let asked = Asked {
+            needed: if decides { lines.len() } else { asked },
+            rows: lines,
+            keys,
+        };
+        Some(held.sheet.lay((width, height), asked, theme, now))
     }
 }

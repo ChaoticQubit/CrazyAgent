@@ -3,8 +3,8 @@ use std::time::Instant;
 use serde_json::json;
 
 use super::*;
-use crate::app::owner_entry::MORE_BELOW;
 use crate::app::places::Places;
+use crate::app::sheet::MORE_BELOW;
 use crate::glyphs::UNICODE;
 use crate::js_host::HostCall;
 use crate::theme::{Appearance, Colors, Depth};

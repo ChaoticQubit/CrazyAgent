@@ -12,6 +12,7 @@ use ratatui::text::{Line, Span};
 use super::confirm::Prompt;
 use super::places::{LATER_AREA, LATER_TITLE};
 use super::route::Route;
+use super::sheet::{Asked, SHEET_CELLS_MIN};
 use super::terminal_area::{TERMINAL_AREA, TERMINAL_TITLE};
 use super::view::FOCUS_MARK;
 use super::{App, Instance, Item};
@@ -266,30 +267,24 @@ fn confirmation(
     theme: &Theme,
     glyphs: &Glyphs,
 ) {
-    let width = area.width.max(PAGE_CELLS_MIN);
-    let mut lines = paragraphs("Confirm this change", Role::Heading, width, theme);
+    let width = area.width.max(SHEET_CELLS_MIN);
+    let mut rows = paragraphs("Confirm this change", Role::Heading, width, theme);
     let asks = format!("{} asks to run {}", prompt.asker, prompt.capability);
-    lines.extend(paragraphs(&asks, Role::Warning, width, theme));
-    lines.push(Line::default());
+    rows.extend(paragraphs(&squeeze(&asks), Role::Warning, width, theme));
+    rows.push(Line::default());
     for (name, value) in &prompt.fields {
-        lines.extend(fact(name, value, usize::from(width)));
+        rows.extend(fact(name, value, usize::from(width)));
     }
-    let room = usize::from(area.height).saturating_sub(2).max(1);
-    app.asks.scroll = app.asks.scroll.min(lines.len().saturating_sub(room));
-    let more = lines.len() > room;
-    let mut shown: Vec<Line<'static>> =
-        lines.into_iter().skip(app.asks.scroll).take(room).collect();
-    shown.resize(room, Line::default());
-    let rest = if more {
-        "  PgUp PgDn shows the rest."
-    } else {
-        ""
+    let asked = Asked {
+        needed: rows.len(),
+        rows,
+        keys: "y confirms. n or Esc cancels.",
     };
-    let keys = format!("y confirms. n or Esc cancels.{rest}");
-    shown.push(Line::default());
-    shown.push(styled(keys, Role::Accent, theme));
-    draw_lines(buffer, area, &shown, glyphs);
-    app.prompt_drawn(Instant::now());
+    if let Some(sheet) = app.prompt_sheet() {
+        let size = (area.width, area.height);
+        let lines = sheet.lay(size, asked, theme, Instant::now());
+        draw_lines(buffer, area, &lines, glyphs);
+    }
 }
 
 /// A label cut to a width from its start, so a long path keeps its file name.
@@ -381,7 +376,7 @@ fn go_to(app: &App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Gly
 /// glyphs. The client keeps the scroll that shows its focus.
 pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) {
     let width = area.width.max(PAGE_CELLS_MIN);
-    let size = (width, area.height);
+    let size = (area.width, area.height);
     if let Some(lines) = app.owner_lines(size, theme, glyphs.ascii, Instant::now()) {
         draw_lines(buffer, area, &lines, glyphs);
         return;
@@ -431,5 +426,7 @@ pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyph
     }
 }
 
+#[cfg(test)]
+mod sheet_tests;
 #[cfg(test)]
 mod tests;
