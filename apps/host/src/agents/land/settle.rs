@@ -321,15 +321,9 @@ impl AgentCaps {
 
     /// Has the discarded ref of an agent hold a commit, whatever held it before.
     fn kept_again(git: &Git<'_>, id: &str, commit: &str) -> bool {
-        let (kind, id) = (RefKind::Discarded, change_id(id));
-        let _ = git.run(&Verb::DropRef {
-            kind,
-            id: id.clone(),
-            old: commit.to_owned(),
-        });
         git.output(&Verb::KeepRef {
-            kind,
-            id,
+            kind: RefKind::Discarded,
+            id: change_id(id),
             new: commit.to_owned(),
         })
         .is_ok()
@@ -388,7 +382,7 @@ impl AgentCaps {
     ) -> Result<(), Refusal> {
         let mut all = Ok(());
         if root.is_none() {
-            Self::ignored_back(held);
+            self.ignored_back(held);
         }
         let (lists, whole) = Noted::all(self.layout.state_root());
         if !whole {

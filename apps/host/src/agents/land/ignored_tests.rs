@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use sdk::generated::agents::{Agent, Provide};
 
 use super::putback_tests::{Thing, commit, file, finished, on_disk, put};
 use super::settle_tests::{activity, leftovers, stopped_at};
+use super::steps::acting;
 use crate::agents::tests::{Case, PLUGIN};
 
 const IGNORES: &str = ".env\nlogs/\nnode_modules/\ntarget/\nlink\n*.bin\n";
@@ -140,4 +141,83 @@ fn a_discard_stopped_part_way_leaves_the_agent_open_with_its_ignored_files() {
     discard(&case, &agent).expect("the agent is still open");
     restore(&case, &agent);
     assert_eq!(on_disk(&copy), had);
+}
+
+/// An agent with three ignored files, and what its copy holds.
+fn with_ignored_files() -> (Case, Agent, PathBuf, BTreeMap<PathBuf, Thing>) {
+    let (case, agent, copy) = ignoring();
+    put(&copy, ".env", "KEY=mine\n");
+    put(&copy, "logs/one.log", "a log\n");
+    put(&copy, "logs/deep/two.log", "another\n");
+    let had = on_disk(&copy);
+    (case, agent, copy, had)
+}
+
+#[test]
+fn a_restore_stopped_at_any_point_ends_with_every_file_in_the_copy() {
+    let (mut case, agent, copy, had) = with_ignored_files();
+    discard(&case, &agent).expect("discarded");
+    let (points, _) = stopped_at(usize::MAX, || restore(&case, &agent));
+    assert_eq!(points[..2], ["copy made", "restored"]);
+    assert_eq!(points[2..], ["ignored file back"; 3]);
+    for number in 1..=points.len() {
+        discard(&case, &agent).expect("discarded");
+        let (_, ended) = stopped_at(number, || restore(&case, &agent));
+        assert!(ended.is_none(), "{number}");
+        case.caps = case.restarted();
+        if number == 1 {
+            restore(&case, &agent);
+        }
+        assert_eq!(on_disk(&copy), had, "{number}");
+        assert_eq!(leftovers(&case), Vec::<PathBuf>::new(), "{number}");
+    }
+}
+
+#[test]
+fn a_restore_whose_record_cannot_be_saved_can_be_tried_again() {
+    let (mut case, agent, copy, had) = with_ignored_files();
+    discard(&case, &agent).expect("discarded");
+    let records = case.records_folder();
+    let rights = |folder: &Path, mode| {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).expect("mode");
+    };
+    let shuts = {
+        let records = records.clone();
+        move |point: &str| {
+            if point == "copy made" {
+                rights(&records, 0o500);
+            }
+        }
+    };
+    let id = agent.id.clone();
+    let refused = acting(shuts, || case.caps.restore(PLUGIN, id)).expect_err("refused");
+    rights(&records, 0o700);
+    let refused = format!("{refused:?}");
+    assert!(refused.contains("agents_record_write_failed"), "{refused}");
+    assert!(!copy.exists());
+    case.caps = case.restarted();
+    restore(&case, &agent);
+    assert_eq!(on_disk(&copy), had);
+    assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_restore_that_cannot_drop_its_ref_is_done_and_can_be_discarded_again() {
+    let (case, agent, copy, had) = with_ignored_files();
+    discard(&case, &agent).expect("discarded");
+    let refs = case.project.join(".git/refs/landing/discarded");
+    let mut held = fs::read_dir(refs).expect("refs");
+    let held = held.next().expect("one").expect("a ref").path();
+    let lock = held.with_extension("lock");
+    fs::write(&lock, "").expect("held");
+    restore(&case, &agent);
+    assert_eq!(on_disk(&copy), had);
+    assert!(held.exists());
+    fs::remove_file(lock).expect("released");
+    put(&copy, "kept.txt", "more of the agent's\n");
+    let had = on_disk(&copy);
+    discard(&case, &agent).expect("discarded again");
+    restore(&case, &agent);
+    assert_eq!(on_disk(&copy), had);
+    assert!(!held.exists());
 }

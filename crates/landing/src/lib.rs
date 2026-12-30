@@ -878,9 +878,8 @@ fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str
         Verb::KeepRef { kind, id, new } => {
             let reference = own_ref(*kind, id)?;
             let new = real_object(new)?.to_owned();
-            let absent = "0".repeat(new.len());
             let mut tail = fixed(&["update-ref", "--no-deref", "--end-of-options"]);
-            tail.extend([reference, new, absent]);
+            tail.extend([reference, new]);
             tail
         }
         Verb::DropRef { kind, id, old } => {

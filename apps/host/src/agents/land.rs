@@ -7,7 +7,6 @@ use landing::{Lease, RefKind, Verb, Why};
 use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, LandingMode};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
-use super::activity::{self, Told};
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex, last_id};
 use super::records::{Record, State};
@@ -390,40 +389,56 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes and its ignored files in it.
-    /// Activity names the folder of those whose place is taken.
+    /// Makes a discarded agent's copy again with its changes in it. Input: the record, still
+    /// discarded, and the commit of the changes.
+    fn copy_again(&self, record: &Record, kept: &str) -> Result<(), &'static str> {
+        let git = self.git(&record.root);
+        self.checkout(record, &Self::worktree(record))?;
+        let lease = Self::lease(record);
+        in_the_way::clear(&git, &lease.path, &record.base, kept, Tracked::FromTree)?;
+        git.output(&Verb::SwitchFiles {
+            lease: Some(lease),
+            from: record.base.clone(),
+            to: kept.to_owned(),
+        })?;
+        at("copy made");
+        Ok(())
+    }
+
+    /// Makes a discarded agent's copy again with its changes and its ignored files in it. The
+    /// record says so before the first ignored file is moved, so a stop leaves the agent either
+    /// discarded, with all of them aside, or open, with the rest moved at the next start. What
+    /// an earlier try left of the copy is removed first. Activity names the folder of files
+    /// whose place is taken.
     pub(super) fn restored(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
         let mut record = Self::record(held, id)?;
         let (State::Discarded, Some(kept)) = (record.state, record.kept.clone()) else {
             return Err(rejected("agents_nothing_to_restore"));
         };
-        let git = self.git(&record.root);
+        let root = record.root.clone();
+        let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
-        self.checkout(&record, &Self::worktree(&record))
-            .map_err(failed)?;
-        let lease = Self::lease(&record);
-        in_the_way::clear(&git, &lease.path, &record.base, &kept, Tracked::FromTree)
-            .map_err(failed)?;
-        git.output(&Verb::SwitchFiles {
-            lease: Some(lease),
-            from: record.base.clone(),
-            to: kept.clone(),
-        })
-        .map_err(failed)?;
-        if let Some(place) = Ignored::open(&record).map_err(failed)?.put_back() {
-            let told = Told::Left(std::slice::from_ref(&place));
-            activity::tell(self.layout.state_root(), &record, told, now_ms());
-        }
-        git.output(&Verb::DropRef {
+        self.remove_copy(&record).map_err(failed)?;
+        let made = self.copy_again(&record, &kept).map_err(failed);
+        let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
+        record.state = State::Stopped;
+        record.kept = None;
+        let saved = ignored.and_then(|ignored| {
+            Self::put(held, record.clone())?;
+            Ok(ignored)
+        });
+        let ignored = saved.inspect_err(|_| {
+            let _ = self.remove_copy(&record);
+        })?;
+        at("restored");
+        self.back(&ignored, &record);
+        let _ = git.output(&Verb::DropRef {
             kind: RefKind::Discarded,
             id: change_id(id),
             old: kept,
-        })
-        .map_err(failed)?;
-        record.state = State::Stopped;
-        record.kept = None;
-        Self::put(held, record)
+        });
+        Ok(())
     }
 
     /// Merges the target branch's newer commits into a stopped agent's copy.

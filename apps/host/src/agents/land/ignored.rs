@@ -3,9 +3,10 @@ use std::path::PathBuf;
 
 use landing::Verb;
 
+use super::super::activity::{self, Told};
 use super::super::git::Git;
 use super::super::records::Record;
-use super::super::{AgentCaps, Held};
+use super::super::{AgentCaps, Held, now_ms};
 use super::below::{Below, Stood, folders_of};
 use super::steps::at;
 
@@ -114,20 +115,32 @@ fn chosen(git: &Git<'_>, record: &Record, copy: &Below) -> Result<Vec<Vec<u8>>, 
 }
 
 impl AgentCaps {
-    /// Moves the ignored files a discard cut short had set aside into the copies again, of
-    /// every agent that is still open. Input: what is held.
-    pub(super) fn ignored_back(held: &Held) {
+    /// Moves the ignored files that a stopped discard or restore left aside into the copies
+    /// again, of every agent that is still open. Activity names the folder of those that stay
+    /// aside. Input: what is held.
+    pub(super) fn ignored_back(&self, held: &Held) {
         for record in held
             .records
             .all()
             .filter(|record| super::open(record).is_ok())
         {
             let set = record.root.join(".git").join(place(&record.id));
-            if set.exists()
-                && let Ok(ignored) = Ignored::open(record)
-            {
-                ignored.put_back();
+            if matches!(set.try_exists(), Ok(false)) {
+                continue;
             }
+            match Ignored::open(record) {
+                Ok(ignored) => self.back(&ignored, record),
+                Err(code) => eprintln!("{code} id={}", record.id),
+            }
+        }
+    }
+
+    /// Moves an agent's ignored files into its copy again. Activity names the folder of those
+    /// that stay aside.
+    pub(super) fn back(&self, ignored: &Ignored, record: &Record) {
+        if let Some(place) = ignored.put_back() {
+            let told = Told::Left(std::slice::from_ref(&place));
+            activity::tell(self.layout.state_root(), record, told, now_ms());
         }
     }
 }
@@ -156,11 +169,12 @@ impl Ignored {
     pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Result<(), &'static str> {
         let chosen = chosen(git, record, &self.copy)?;
         let numbered = (1..).map(|number| format!("{}/{number}", self.place));
-        let mut free = numbered.filter(|part| {
+        let mut taken = numbered.skip_while(|part| {
             let stood = self.git.stood(part.as_bytes());
-            !matches!(stood, Ok(Stood::Folder(_) | Stood::Thing(_)))
+            matches!(stood, Ok(Stood::Folder(_) | Stood::Thing(_)))
         });
-        let part = free.next().ok_or(NOT_KEPT)?;
+        let part = taken.next().ok_or(NOT_KEPT)?;
+        self.git.stood(part.as_bytes()).map_err(|_| NOT_KEPT)?;
         for path in &chosen {
             let to = [part.as_bytes(), b"/", path].concat();
             if let Err(error) = moved(&self.copy, path, &self.git, &to) {
@@ -177,7 +191,10 @@ impl Ignored {
     /// the folder, from the project's, of those whose place is taken, none when all are back.
     pub(super) fn put_back(&self) -> Option<PathBuf> {
         let place = self.place.as_bytes();
-        let mut parts = self.git.names(place).unwrap_or_default();
+        let mut parts = self.git.names(place).unwrap_or_else(|error| {
+            eprintln!("agents_put_back_failed {}", error.kind());
+            Vec::new()
+        });
         parts.sort();
         for (part, _) in parts.iter().rev() {
             let part = [place, b"/", part].concat();
@@ -185,8 +202,9 @@ impl Ignored {
             let read = files_in(&self.git, &part, |_| false, &mut files);
             for (_, path) in files {
                 let to = &path[part.len() + 1..];
-                if let Err(error) = moved(&self.git, &path, &self.copy, to) {
-                    eprintln!("agents_put_back_failed {}", error.kind());
+                match moved(&self.git, &path, &self.copy, to) {
+                    Ok(()) => at("ignored file back"),
+                    Err(error) => eprintln!("agents_put_back_failed {}", error.kind()),
                 }
             }
             if let Err(error) = read {
@@ -194,7 +212,7 @@ impl Ignored {
             }
         }
         self.git.remove_empty_all(place);
-        let left = matches!(self.git.stood(place), Ok(Stood::Folder(_)));
+        let left = !matches!(self.git.stood(place), Ok(Stood::Nothing));
         left.then(|| PathBuf::from(".git").join(&self.place))
     }
 }
