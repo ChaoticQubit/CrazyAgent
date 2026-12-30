@@ -258,6 +258,7 @@ impl Desk for HostDesk {
         self.write(|log, at_ms| {
             let switches = HostSwitches::load(log.tx());
             let storage = StorageCaps::new(log, at_ms);
+            crate::project_policy::project_name(&storage, project)?;
             let emits = HostEmits::bundled(log, at_ms);
             let gateway =
                 Gateway::new(bundled_grants(), host_refusals(), &switches).with_emits(&emits);

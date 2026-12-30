@@ -246,10 +246,32 @@ fn desk_and_owner() -> (Owner, Arc<dyn Desk>) {
     let state_root = owner.case.state_root();
     let serving = Arc::new(Serving::new());
     let desk = HostDesk::new(state_root.clone(), Arc::clone(&serving));
-    let writer = store::open(&state_root).expect("the store");
+    let mut writer = store::open(&state_root).expect("the store");
+    stored(&mut writer, &["p1", "p2"]);
     let switches = HostSwitches::load(&writer);
     owner.dispatch = Dispatch::new(state_root, bundled_grants(), switches, writer, serving);
     (owner, Arc::new(desk))
+}
+
+/// Gives the store a record of each project, as the projects plugin keeps one.
+#[cfg(target_os = "macos")]
+fn stored(db: &mut rusqlite::Connection, projects: &[&str]) {
+    let tx = db.transaction().expect("a write");
+    {
+        let log = crate::serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = crate::sdk_storage::StorageCaps::new(&log, 1);
+        for id in projects {
+            let key = crazyagent_plugin_projects::head_key(id).expect("a project id");
+            let mut record = vec![1, u8::try_from(id.len()).expect("a short id")];
+            record.extend_from_slice(id.as_bytes());
+            record.extend_from_slice(&[4, 0]);
+            record.extend_from_slice(b"demo");
+            record.extend_from_slice(&[0, 0]);
+            sdk::generated::storage::Provide::put(&storage, "projects", key, record)
+                .expect("the project");
+        }
+    }
+    tx.commit().expect("committed");
 }
 
 #[cfg(target_os = "macos")]
@@ -325,4 +347,14 @@ fn an_agent_saves_directly_only_while_the_owner_chose_that() {
     );
     assert_eq!(kept, json!({ "status": "waiting", "for": "this project" }));
     assert_eq!(sections(desk.as_ref(), "p1"), ["- Saved."]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_project_the_store_no_longer_lists_takes_no_note() {
+    let (_owner, desk) = desk_and_owner();
+    assert!(desk.remember("p1", "Codex", false, "Listed.").is_ok());
+    let gone = desk.remember("p9", "Codex", false, "Late.");
+    assert!(gone.is_err(), "a note was kept for a removed project");
+    assert_eq!(desk.recall("p9", "").expect("searched").notes.len(), 0);
 }
