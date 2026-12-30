@@ -1,7 +1,7 @@
 import { button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import {
-  addHooks, addSkill, hooks, hooksIn, leaveFolder, removeHooks, removeSkill, skill, skills, switchHook, switchSkill,
+  addHooks, addSkill, findSkills, hooks, hooksIn, importSkills, leaveFolder, removeHooks, removeSkill, skill, skills, switchHook, switchSkill,
 } from "../../../../crates/sdk/ts/src/generated/packs.ts";
 import type { HookFolder } from "../../../../crates/sdk/ts/src/generated/packs.ts";
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
@@ -10,6 +10,8 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { underSections } from "../../project-ui/src/sections.ts";
 import { reading, written } from "./detail.ts";
 import { groupCard, preview } from "./hooks.ts";
+import { finding, outcome, picked as pickedOf, wanted } from "./import.ts";
+import type { Finding } from "./import.ts";
 import { card } from "./skills.ts";
 
 const KINDS = ["packs.PacksChanged"];
@@ -21,6 +23,8 @@ const SENTENCES: Readonly<Record<string, string>> = {
   folders_changed: "A file changed while it was read. Nothing was added.",
   folders_empty: "That folder has no files to keep.",
   folders_failed: "The folder couldn't be copied.",
+  folders_gone: "It is no longer there.",
+  folders_later: "There was no time left for this one. Import it again.",
   folders_link: "That folder holds a link or a second name of a file, so nothing was added.",
   folders_name: "A file name in that folder hides characters, so nothing was added.",
   folders_not_folder: "That is not a folder.",
@@ -45,6 +49,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   packs_hooks_too_long: "The commands of one plugin's hooks can be up to 12 KB together.",
   packs_hooks_unreadable: "hooks.json or plugin.json can't be read as JSON.",
   packs_skill_description: "SKILL.md needs a description of at most 1024 bytes, without ---.",
+  packs_skill_differs: "It is not the skill you were shown any more, so it was not added. Look again.",
   packs_skill_file_too_large: "SKILL.md can be up to 128 KB.",
   packs_skill_files: "A skill can have up to 64 files.",
   packs_skill_header: "SKILL.md needs a header between two --- lines at its top.",
@@ -64,13 +69,15 @@ let here: string | null = null;
 let open: { readonly name: string; readonly from: string } | null = null;
 let removing: { readonly name: string; readonly hooks: boolean } | null = null;
 let picked: { readonly folder: string; readonly project: string | null; readonly found: HookFolder; readonly out: readonly string[] } | null = null;
+let importing: Finding | null = null;
 let problem = "";
+let failed: readonly string[] = [];
+let imported = "";
 let leftOut: readonly string[] = [];
 
-function sentence(refusal: Refusal): string {
-  const code = "code" in refusal ? refusal.code : refusal.kind;
-  return SENTENCES[code] ?? "That did not work. Try again.";
-}
+const worded = (code: string): string => SENTENCES[code] ?? "That did not work. Try again.";
+const sentence = (refusal: Refusal): string => worded("code" in refusal ? refusal.code : refusal.kind);
+const notice = (said: string): Tree => el({ kind: "notice", text: said, tone: "danger" });
 
 function removal({ name, hooks: group }: { readonly name: string; readonly hooks: boolean }): Tree {
   return el(
@@ -104,7 +111,7 @@ async function opened(host: Host): Promise<readonly Tree[]> {
   const read = await skill(host, open.name, BigInt(open.from));
   if (read.ok) return [reading(read.value, open.from !== "0")];
   return [
-    el({ kind: "notice", text: sentence(read.refusal), tone: "danger" }),
+    notice(sentence(read.refusal)),
     row(button("Close", "close", [], { look: "quiet" })),
   ];
 }
@@ -124,13 +131,16 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     return paged(stack(...top, el({ kind: "load_error", text: said }), row(button("Try again", "retry"))));
   }
   if (open !== null) return paged(stack(...top, ...await opened(host)));
+  const problems = [...(problem === "" ? [] : [problem]), ...failed].map(notice);
+  if (importing !== null && importing.project === here) return paged(stack(...top, ...problems, ...finding(importing)));
   const names = here === null ? await projectNames(host, [...read.value, ...groups.value]) : new Map<string, string>();
   return paged(stack(
     ...top,
-    ...(problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })]),
+    ...problems,
+    ...(imported === "" ? [] : [text(imported)]),
     ...(leftOut.length === 0 ? [] : [heading("Left out of the app's copy"), ...leftOut.map((line) => text(line, "muted"))]),
     ...(read.value.length === 0 ? [text(WHAT)] : []),
-    row(button("Add a skill", "add", [], { icon: "plus" })),
+    row(button("Add a skill", "add", [], { icon: "plus" }), button("Import my skills", "import", [], { look: "quiet" })),
     text("The app keeps its own copy and runs nothing in it. Hidden files and files that look like keys are left out.", "muted"),
     text("Claude Code running on an API key gets no skills.", "muted"),
     ...read.value.map((each) => card(each, here, names.get(each.project ?? ""))),
@@ -146,8 +156,8 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   ));
 }
 
-function report(done: Result<unknown>): void {
-  if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
+function report(answer: Result<unknown>): void {
+  if (!answer.ok && !("code" in answer.refusal && answer.refusal.code === "owner_declined")) problem = sentence(answer.refusal);
 }
 
 /** Has the frame ask the owner for a folder. Input: what the app's copy of it is for. Output:
@@ -175,6 +185,29 @@ async function adding(host: Host): Promise<void> {
   const done = await addSkill(host, here, copy.folder);
   report(done);
   if (done.ok) leftOut = copy.out;
+}
+
+/** Looks for the skills of the owner's own tools, to be listed. */
+async function looking(host: Host): Promise<void> {
+  const read = await findSkills(host);
+  report(read);
+  if (read.ok) importing = { project: here, found: read.value, picks: new Set() };
+}
+
+/** Asks the owner to confirm the skills they picked and imports them. Only a cancelled sheet or
+ * a refused call keeps the list open. */
+async function bringing(host: Host, inputs: Readonly<Record<string, string>>): Promise<void> {
+  if (importing === null) return;
+  importing = { ...importing, picks: pickedOf(importing.found, inputs) };
+  if (importing.picks.size === 0) {
+    problem = "Pick at least one skill.";
+    return;
+  }
+  const read = await importSkills(host, importing.project, wanted(importing));
+  report(read);
+  if (!read.ok) return;
+  importing = null;
+  ({ done: imported, failed, out: leftOut } = outcome(read.value, worded));
 }
 
 /** Shows the hooks of a folder the owner picks. One that cannot be read is not kept. */
@@ -208,6 +241,11 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   const [verb, first = "", at = "all"] = press.id.split(":");
   problem = "";
   leftOut = [];
+  failed = [];
+  imported = "";
+  if (verb === "import") await looking(host);
+  if (verb === "import-go") await bringing(host, press.inputs ?? {});
+  if (verb === "import-leave") importing = null;
   if (verb === "add") await adding(host);
   if (verb === "add-hooks") await picking(host);
   if (verb === "approve") await approving(host);

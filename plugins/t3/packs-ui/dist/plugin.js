@@ -275,6 +275,38 @@ function addSkill(
   return call(host, ADD_SKILL, { project, folder }, (value) => value          );
 }
 
+const FIND_SKILLS             = {
+  name: "packs.find_skills",
+  tier: "t2",
+  needs: "packs.write",
+};
+
+function findSkills(host      )                               {
+  return call(host, FIND_SKILLS, {}, (value) => value               );
+}
+
+const IMPORT_SKILLS             = {
+  name: "packs.import_skills",
+  tier: "t2",
+  needs: "packs.confirm",
+};
+
+function importSkills(
+  host      ,
+  project               ,
+  skills                        ,
+)                                            {
+  return call(
+    host,
+    IMPORT_SKILLS,
+    {
+      project,
+      skills,
+    },
+    (value) => value                            ,
+  );
+}
+
 const SWITCH_SKILL             = {
   name: "packs.switch_skill",
   tier: "t2",
@@ -382,7 +414,7 @@ function decodePacksEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeSkillFile, decodeSkillFile, encodeSkillDetail, decodeSkillDetail, SKILLS, skills, SKILL, skill, ADD_SKILL, addSkill, SWITCH_SKILL, switchSkill, REMOVE_SKILL, removeSkill, HOOKS, hooks, HOOKS_IN, hooksIn, ADD_HOOKS, addHooks, SWITCH_HOOK, switchHook, REMOVE_HOOKS, removeHooks, LEAVE_FOLDER, leaveFolder, PACKS_EVENT_KINDS, decodePacksEvent };
+return { encodeSkillFile, decodeSkillFile, encodeSkillDetail, decodeSkillDetail, SKILLS, skills, SKILL, skill, ADD_SKILL, addSkill, FIND_SKILLS, findSkills, IMPORT_SKILLS, importSkills, SWITCH_SKILL, switchSkill, REMOVE_SKILL, removeSkill, HOOKS, hooks, HOOKS_IN, hooksIn, ADD_HOOKS, addHooks, SWITCH_HOOK, switchHook, REMOVE_HOOKS, removeHooks, LEAVE_FOLDER, leaveFolder, PACKS_EVENT_KINDS, decodePacksEvent };
 })();
 
 const __m3 = (() => {
@@ -977,6 +1009,95 @@ return { preview, groupCard };
 })();
 
 const __m7 = (() => {
+const { button, clean, el, heading, list, listRow, row, stack, text } = __m0;
+const { written } = __m5;
+const TOOLS                                   = { claude: "Claude Code", codex: "Codex" };
+const UNREAD = "it can't be read";
+const WHY                                   = {
+  folders_failed: UNREAD,
+  folders_gone: "it leads to a folder that is not there",
+  folders_hidden: "SKILL.md has hidden or right-to-left characters",
+  folders_link: "SKILL.md is a link",
+  folders_name: "the folder's name has hidden characters",
+  folders_special: "SKILL.md is not a file",
+  folders_unsafe: "it leads to your home folder or the app's data",
+  packs_skill_description: "SKILL.md has no description, or one that can't be used",
+  packs_skill_header: "SKILL.md has no header between two --- lines at its top",
+  packs_skill_hidden: "SKILL.md has hidden or right-to-left characters",
+  packs_skill_name: "the name in SKILL.md can't be used",
+  packs_skill_taken: "already added",
+  packs_skill_twice: "another skill above has the same name",
+};
+const WHOLE                                   = {
+  folders_too_many: "holds more than 1024 things, so it was not read.",
+  folders_unsafe: "leads to your home folder or the app's data, so it was not read.",
+};
+
+const named = (tool        )         => TOOLS[tool] ?? clean(tool);
+const pick = (at        )         => `pick-${at}`;
+
+function leftLine({ tool, folder, why }           )         {
+  if (folder === "") return `Your ${named(tool)} skills folder ${WHOLE[why] ?? "can't be read."}`;
+  return `${clean(folder)} (${named(tool)}): ${WHY[why] ?? UNREAD}`;
+}
+
+function offer(skill            , at        , on         )       {
+  const label = `${clean(skill.name)} (${skill.tools.map(named).join(" and ")})`;
+  return listRow(null, stack(el({ kind: "switch", id: pick(at), label, on }), text(clean(skill.description), "muted")));
+}
+
+function finding({ project, found, picks }         )                  {
+  const { skills, more, left, left_more: leftMore } = found;
+  const none = left.length === 0
+    ? "No skills found. Claude Code keeps yours in .claude/skills and Codex in .codex/skills, in your home folder."
+    : "None of your own skills can be imported.";
+  const place = project === null ? "every project" : "this project";
+  return [
+    heading("Import my skills"),
+    ...(skills.length === 0 ? [text(none)] : [
+      text(`Pick the skills agents in ${place} should get. The app keeps its own copy, so later changes to yours change nothing here.`),
+      list(...skills.map((skill, at) => offer(skill, at, picks.has(at)))),
+      ...(more === 0 ? [] : [text(`${more} more are not shown. Import some of these first, then look again.`, "muted")]),
+      text("A skill that is a link is copied from the folder it leads to. Hidden files and files that look like keys are left out.", "muted"),
+    ]),
+    row(
+      ...(skills.length === 0 ? [] : [button("Import", "import-go", skills.map((_, at) => pick(at)), { look: "primary" })]),
+      button(skills.length === 0 ? "Close" : "Cancel", "import-leave", [], { look: "quiet" }),
+    ),
+    ...(left.length === 0 ? [] : [
+      heading("Can't be imported"),
+      ...left.map((one) => text(leftLine(one), "muted")),
+      ...(leftMore === 0 ? [] : [text(`and ${leftMore} more`, "muted")]),
+    ]),
+  ];
+}
+
+function picked(found             , inputs                                  )                      {
+  return new Set(found.skills.flatMap((_, at) => inputs[pick(at)] === "true" ? [at] : []));
+}
+
+function wanted({ found, picks }         )                {
+  return found.skills.flatMap(({ tools, folder, name, description }, at) =>
+    picks.has(at) ? [{ tool: tools[0] ?? "", folder, name, description }] : []);
+}
+
+function outcome(results                          , sentence                          )
+
+  {
+  const good = results.filter(({ problem }) => problem === null);
+  return {
+    done: good.length === 0 ? "" : `Imported ${good.map(({ name }) => clean(name)).join(", ")}.`,
+    failed: results.flatMap(({ name, problem }) => problem === null ? [] : [`${clean(name)} was not imported. ${sentence(problem)}`]),
+    out: good.flatMap(({ name, left_out: out, left_out_count: count }) => [
+      ...out.map((path) => `${clean(name)}: ${written(path)}`),
+      ...(count > out.length ? [`${clean(name)}: and ${count - out.length} more`] : []),
+    ]),
+  };
+}
+return { finding, picked, wanted, outcome };
+})();
+
+const __m8 = (() => {
 const { actionable, button, clean, el, heading, icon, row, stack, text } = __m0;
 function toggle(skill       , here               )       {
   const own = here !== null && skill.project === here;
@@ -1016,12 +1137,13 @@ return { card };
 })();
 
 const { button, el, heading, reply, row, stack, text } = __m0;
-const { addHooks, addSkill, hooks, hooksIn, leaveFolder, removeHooks, removeSkill, skill, skills, switchHook, switchSkill } = __m2;
+const { addHooks, addSkill, findSkills, hooks, hooksIn, importSkills, leaveFolder, removeHooks, removeSkill, skill, skills, switchHook, switchSkill } = __m2;
 const { list: projects } = __m3;
 const { underSections } = __m4;
 const { reading, written } = __m5;
 const { groupCard, preview } = __m6;
-const { card } = __m7;
+const { finding, outcome, picked: pickedOf, wanted } = __m7;
+const { card } = __m8;
 
 const KINDS = ["packs.PacksChanged"];
 const NAME_PAGE = 32;
@@ -1032,6 +1154,8 @@ const SENTENCES                                   = {
   folders_changed: "A file changed while it was read. Nothing was added.",
   folders_empty: "That folder has no files to keep.",
   folders_failed: "The folder couldn't be copied.",
+  folders_gone: "It is no longer there.",
+  folders_later: "There was no time left for this one. Import it again.",
   folders_link: "That folder holds a link or a second name of a file, so nothing was added.",
   folders_name: "A file name in that folder hides characters, so nothing was added.",
   folders_not_folder: "That is not a folder.",
@@ -1056,6 +1180,7 @@ const SENTENCES                                   = {
   packs_hooks_too_long: "The commands of one plugin's hooks can be up to 12 KB together.",
   packs_hooks_unreadable: "hooks.json or plugin.json can't be read as JSON.",
   packs_skill_description: "SKILL.md needs a description of at most 1024 bytes, without ---.",
+  packs_skill_differs: "It is not the skill you were shown any more, so it was not added. Look again.",
   packs_skill_file_too_large: "SKILL.md can be up to 128 KB.",
   packs_skill_files: "A skill can have up to 64 files.",
   packs_skill_header: "SKILL.md needs a header between two --- lines at its top.",
@@ -1075,13 +1200,15 @@ let here                = null;
 let open                                                          = null;
 let removing                                                            = null;
 let picked                                                                                                                                   = null;
+let importing                 = null;
 let problem = "";
+let failed                    = [];
+let imported = "";
 let leftOut                    = [];
 
-function sentence(refusal         )         {
-  const code = "code" in refusal ? refusal.code : refusal.kind;
-  return SENTENCES[code] ?? "That did not work. Try again.";
-}
+const worded = (code        )         => SENTENCES[code] ?? "That did not work. Try again.";
+const sentence = (refusal         )         => worded("code" in refusal ? refusal.code : refusal.kind);
+const notice = (said        )       => el({ kind: "notice", text: said, tone: "danger" });
 
 function removal({ name, hooks: group }                                                    )       {
   return el(
@@ -1112,7 +1239,7 @@ async function opened(host      )                           {
   const read = await skill(host, open.name, BigInt(open.from));
   if (read.ok) return [reading(read.value, open.from !== "0")];
   return [
-    el({ kind: "notice", text: sentence(read.refusal), tone: "danger" }),
+    notice(sentence(read.refusal)),
     row(button("Close", "close", [], { look: "quiet" })),
   ];
 }
@@ -1130,13 +1257,16 @@ async function render(host      , input             )                       {
     return paged(stack(...top, el({ kind: "load_error", text: said }), row(button("Try again", "retry"))));
   }
   if (open !== null) return paged(stack(...top, ...await opened(host)));
+  const problems = [...(problem === "" ? [] : [problem]), ...failed].map(notice);
+  if (importing !== null && importing.project === here) return paged(stack(...top, ...problems, ...finding(importing)));
   const names = here === null ? await projectNames(host, [...read.value, ...groups.value]) : new Map                ();
   return paged(stack(
     ...top,
-    ...(problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })]),
+    ...problems,
+    ...(imported === "" ? [] : [text(imported)]),
     ...(leftOut.length === 0 ? [] : [heading("Left out of the app's copy"), ...leftOut.map((line) => text(line, "muted"))]),
     ...(read.value.length === 0 ? [text(WHAT)] : []),
-    row(button("Add a skill", "add", [], { icon: "plus" })),
+    row(button("Add a skill", "add", [], { icon: "plus" }), button("Import my skills", "import", [], { look: "quiet" })),
     text("The app keeps its own copy and runs nothing in it. Hidden files and files that look like keys are left out.", "muted"),
     text("Claude Code running on an API key gets no skills.", "muted"),
     ...read.value.map((each) => card(each, here, names.get(each.project ?? ""))),
@@ -1152,8 +1282,8 @@ async function render(host      , input             )                       {
   ));
 }
 
-function report(done                 )       {
-  if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
+function report(answer                 )       {
+  if (!answer.ok && !("code" in answer.refusal && answer.refusal.code === "owner_declined")) problem = sentence(answer.refusal);
 }
 
 async function kept(host      , purpose                   )                                                                               {
@@ -1178,6 +1308,26 @@ async function adding(host      )                {
   const done = await addSkill(host, here, copy.folder);
   report(done);
   if (done.ok) leftOut = copy.out;
+}
+
+async function looking(host      )                {
+  const read = await findSkills(host);
+  report(read);
+  if (read.ok) importing = { project: here, found: read.value, picks: new Set() };
+}
+
+async function bringing(host      , inputs                                  )                {
+  if (importing === null) return;
+  importing = { ...importing, picks: pickedOf(importing.found, inputs) };
+  if (importing.picks.size === 0) {
+    problem = "Pick at least one skill.";
+    return;
+  }
+  const read = await importSkills(host, importing.project, wanted(importing));
+  report(read);
+  if (!read.ok) return;
+  importing = null;
+  ({ done: imported, failed, out: leftOut } = outcome(read.value, worded));
 }
 
 async function picking(host      )                {
@@ -1207,6 +1357,11 @@ async function act(host      , press                                            
   const [verb, first = "", at = "all"] = press.id.split(":");
   problem = "";
   leftOut = [];
+  failed = [];
+  imported = "";
+  if (verb === "import") await looking(host);
+  if (verb === "import-go") await bringing(host, press.inputs ?? {});
+  if (verb === "import-leave") importing = null;
   if (verb === "add") await adding(host);
   if (verb === "add-hooks") await picking(host);
   if (verb === "approve") await approving(host);
