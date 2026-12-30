@@ -188,6 +188,11 @@ impl LaunchPaths {
         self.asking.as_deref()
     }
 
+    /// Whether the launch starts an agent, not a plugin's run or a check. Output: the answer.
+    pub(crate) fn starts_agent(&self) -> bool {
+        self.agent.is_some()
+    }
+
     /// The access level, network and toolchain choices of the launch.
     pub(crate) fn policy(&self) -> &AgentPolicy {
         &self.policy
