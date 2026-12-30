@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
+
+const note = (over = {}) => ({ id: "1", project: null, text: "Use pnpm.", state: "approved", left_out: false, ...over });
+const waiting = (over = {}) => note({ id: "2", project: "p1", text: "Tests need\nDocker.", state: "waiting", ...over });
+const settings = { page: "notes", target: { kind: "none" } };
+const project = { page: "notes", target: { kind: "project", id: "p1" } };
+const PROJECTS = ok({ items: [{ id: "p1", name: "Shop" }, { id: "p2", name: "Site" }], more: false });
+const served = (notes, more = {}) => loadPlugin("memory-ui", {
+  "memory.notes": () => ok({ notes, next: null, left_out: notes.filter((each) => each.left_out).length }),
+  "memory.add": ok(null), "memory.approve": ok(null), "memory.remove": ok(null), "memory.place": ok(null),
+  "projects.list": PROJECTS, ...more,
+});
+const writes = (plugin) => plugin.calls.filter(([name]) => !["memory.notes", "projects.list"].includes(name));
+
+test("a waiting note offers Save, Edit first and Dismiss", async () => {
+  const plugin = await served([waiting()]);
+  const { desktop, tui } = await plugin.renderBoth(project);
+  for (const reply of [desktop, tui]) {
+    for (const word of ["Waiting for you", "Tests need\nDocker.", "Agents get this from their next start."]) {
+      assert.ok(texts(reply.page).includes(word), word);
+    }
+    for (const id of ["approve:2", "edit:2", "remove:2"]) assert.ok(actions(reply.page).includes(id), id);
+  }
+  await plugin.act("approve:2");
+  await plugin.act("remove:2");
+  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", text: null }], ["memory.remove", { id: "2" }]]);
+});
+
+test("Edit first saves the owner's words, which approves the note", async () => {
+  const plugin = await served([waiting()]);
+  await plugin.render(project);
+  await plugin.act("edit:2");
+  await plugin.render(project);
+  await plugin.act("save", { note: "Tests need OrbStack." });
+  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", text: "Tests need OrbStack." }]]);
+});
+
+test("an empty page says what a note is for and offers to add one", async () => {
+  const plugin = await served([]);
+  const { desktop, tui } = await plugin.renderBoth(settings);
+  for (const reply of [desktop, tui]) {
+    assert.ok(texts(reply.page).includes("A note is something you want your agents to know."));
+    assert.ok(actions(reply.page).includes("add"));
+  }
+});
+
+test("adding sends the words and the place chosen", async () => {
+  for (const [input, picked, scope] of [[settings, "0", null], [settings, "2", "p2"], [project, "0", "p1"], [project, "1", null]]) {
+    const plugin = await served([]);
+    await plugin.render(input);
+    await plugin.act("add");
+    await plugin.render(input);
+    await plugin.act("save", { note: "Use pnpm.", place: picked });
+    assert.deepEqual(writes(plugin), [["memory.add", { project: scope, text: "Use pnpm." }]], `${picked} ${scope}`);
+  }
+});
+
+test("a refused save keeps what was typed and says why", async () => {
+  const plugin = await served([], { "memory.add": refused("memory_duplicate") });
+  await plugin.render(settings);
+  await plugin.act("add");
+  await plugin.render(settings);
+  await plugin.act("save", { note: "Twice", place: "0" });
+  const reply = await plugin.render(settings);
+  assert.ok(texts(reply.page).includes("You already have this note there."));
+  assert.ok(reply.page.nodes.some((node) => node.component.kind === "field" && node.component.value === "Twice"));
+});
+
+test("a project note is used everywhere and an app note moves into a project", async () => {
+  const here = await served([note(), note({ id: "3", project: "p1", text: "Mine" })]);
+  const { desktop } = await here.renderBoth(project);
+  assert.ok(texts(desktop.page).includes("This project") && texts(desktop.page).includes("Every project"));
+  await here.act("place:3:every");
+  await here.act("place:1:here");
+  assert.deepEqual(writes(here), [["memory.place", { id: "3", project: null }], ["memory.place", { id: "1", project: "p1" }]]);
+
+  const app = await served([note(), note({ id: "3", project: "p2", text: "Theirs" })]);
+  const drawn = await app.render(settings);
+  assert.ok(texts(drawn.page).includes("Site"));
+  await app.act("move:1");
+  await app.render(settings);
+  await app.act("moved", { place: "1" });
+  assert.deepEqual(writes(app), [["memory.place", { id: "1", project: "p2" }]]);
+});
+
+test("deleting asks first", async () => {
+  const plugin = await served([note()]);
+  await plugin.render(settings);
+  await plugin.act("delete:1");
+  const asked = await plugin.render(settings);
+  assert.ok(actions(asked.page).includes("remove:1"));
+  assert.deepEqual(writes(plugin), []);
+});
+
+test("a note that does not fit is marked and the page says how many", async () => {
+  const plugin = await served([note({ left_out: true })]);
+  const reply = await plugin.render(settings);
+  assert.ok(texts(reply.page).includes("1 note doesn't fit. An agent gets at most 24 notes and 12 KB, project notes first."));
+  assert.ok(texts(reply.page).includes("Doesn't fit. Agents don't get it."));
+});
+
+test("a search is sent and older notes are asked for by the last one shown", async () => {
+  const plugin = await served([], {
+    "memory.notes": (input) => ok({ notes: [note()], next: input.after === null ? "1" : null, left_out: 0 }),
+  });
+  await plugin.render(settings);
+  await plugin.act("search", { q: " pnpm " });
+  await plugin.render(settings);
+  await plugin.act("older");
+  await plugin.render(settings);
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "memory.notes").map(([, input]) => [input.search, input.after]),
+    [[null, null], ["pnpm", null], ["pnpm", "1"]]);
+});
+
+test("a refused read says it could not load and offers to try again", async () => {
+  const plugin = await served([], { "memory.notes": refused("offline") });
+  const reply = await plugin.render(settings);
+  assert.ok(texts(reply.page).includes("Couldn't load your notes."));
+  assert.ok(actions(reply.page).includes("retry"));
+});

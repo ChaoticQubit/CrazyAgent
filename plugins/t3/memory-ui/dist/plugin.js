@@ -1,0 +1,989 @@
+const __m0 = (() => {
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (
+  label        , id        , inputs                    = [],
+  drawn                                                                           = {},
+)       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [], asks       = {})              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds, ...asks };
+}
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
+})();
+
+const __m1 = (() => {
+const TEXT_BYTES_MAX = 8_192;
+const BYTES_MAX = 4_194_304;
+const LIST_ITEMS_MAX = 64;
+
+const U64_LIMIT = 1n << 64n;
+const DECIMAL = /^(0|[1-9][0-9]{0,19})$/;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+async function call   (
+  host      ,
+  capability            ,
+  input                                  ,
+  decode                    ,
+)                     {
+  let reply           ;
+  try {
+    reply = await host.call(capability.name, input);
+  } catch {
+    return { ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } };
+  }
+  if ("refused" in reply) {
+    return { ok: false, refusal: reply.refused };
+  }
+  return { ok: true, value: decode(reply.ok) };
+}
+
+function subscribe   (
+  host      ,
+  kinds                   ,
+  decode                                        ,
+  after               ,
+  handler                                                                      ,
+)              {
+  if (kinds.length === 0 || kinds.length > LIST_ITEMS_MAX) {
+    throw new RangeError("sdk_subscribe_kinds");
+  }
+  const start = after === null ? null : encodeU64(after);
+  const wanted = new Set(kinds);
+  const undecodable = () =>
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_event_undecodable" } });
+  let last = after;
+  let open = true;
+  const onRecord = (record             )       => {
+    if (!open) {
+      return;
+    }
+    let seq        ;
+    try {
+      seq = decodeU64(record.seq);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (last !== null && seq <= last) {
+      return;
+    }
+    last = seq;
+    if (!wanted.has(record.kind)) {
+      return;
+    }
+    let event          ;
+    try {
+      event = decode(record.kind, record.body);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (event !== null) {
+      handler({ ok: true, value: { seq, event } });
+    }
+  };
+  let stop             ;
+  try {
+    stop = host.subscribe(kinds, start, onRecord);
+  } catch {
+    open = false;
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } });
+    return () => {};
+  }
+  return () => {
+    if (open) {
+      open = false;
+      stop();
+    }
+  };
+}
+
+function encodeU64(value        )         {
+  if (value < 0n || value >= U64_LIMIT) {
+    throw new RangeError("sdk_u64_out_of_range");
+  }
+  return value.toString(10);
+}
+
+function decodeU64(value      )         {
+  if (typeof value !== "string" || !DECIMAL.test(value)) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  const parsed = BigInt(value);
+  if (parsed >= U64_LIMIT) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  return parsed;
+}
+
+function encodeBytes(value            )         {
+  let text = "";
+  for (let index = 0; index < value.length; index += 3) {
+    const a = value[index] ;
+    const b = value[index + 1];
+    const c = value[index + 2];
+    text += ALPHABET[a >> 2] ;
+    text += ALPHABET[((a & 3) << 4) | ((b ?? 0) >> 4)] ;
+    text += b === undefined ? "=" : ALPHABET[((b & 15) << 2) | ((c ?? 0) >> 6)] ;
+    text += c === undefined ? "=" : ALPHABET[c & 63] ;
+  }
+  return text;
+}
+
+const room = (size        )             =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0)                          : new Uint8Array(size);
+
+function decodeBytes(value      )             {
+  if (typeof value !== "string" || value.length % 4 !== 0) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const out = room((value.length / 4) * 3 - pad);
+  let at = 0;
+  for (let index = 0; index < value.length; index += 4) {
+    const quad = [0, 1, 2, 3].map((offset) => {
+      const char = value[index + offset] ;
+      return char === "=" && index + offset >= value.length - pad ? 0 : ALPHABET.indexOf(char);
+    });
+    if (quad.some((sextet) => sextet < 0)) {
+      throw new TypeError("sdk_wire_bytes");
+    }
+    const triple = (quad[0]  << 18) | (quad[1]  << 12) | (quad[2]  << 6) | quad[3] ;
+    for (const shift of [16, 8, 0]) {
+      if (at < out.length) {
+        out[at++] = (triple >> shift) & 255;
+      }
+    }
+  }
+  if (encodeBytes(out) !== value) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  return out;
+}
+return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, decodeU64, encodeBytes, decodeBytes };
+})();
+
+const __m2 = (() => {
+const { call } = __m1;
+const NOTES             = {
+  name: "memory.notes",
+  tier: "t2",
+  needs: "memory.read",
+};
+
+function notes(
+  host      ,
+  project               ,
+  search               ,
+  after               ,
+)                            {
+  return call(host, NOTES, { project, search, after }, (value) => value            );
+}
+
+const ADD             = {
+  name: "memory.add",
+  tier: "t2",
+  needs: "memory.write",
+};
+
+function add(host      , project               , text        )                        {
+  return call(host, ADD, { project, text }, () => null);
+}
+
+const APPROVE             = {
+  name: "memory.approve",
+  tier: "t2",
+  needs: "memory.write",
+};
+
+function approve(host      , id        , text               )                        {
+  return call(host, APPROVE, { id, text }, () => null);
+}
+
+const REMOVE             = {
+  name: "memory.remove",
+  tier: "t2",
+  needs: "memory.write",
+};
+
+function remove(host      , id        )                        {
+  return call(host, REMOVE, { id }, () => null);
+}
+
+const PLACE             = {
+  name: "memory.place",
+  tier: "t2",
+  needs: "memory.write",
+};
+
+function place(host      , id        , project               )                        {
+  return call(host, PLACE, { id, project }, () => null);
+}
+
+const MEMORY_EVENT_KINDS = ["MemoryChanged"]         ;
+
+function decodeMemoryEvent(kind        , body      )                     {
+  switch (kind) {
+    case "MemoryChanged":
+      return { kind: "MemoryChanged", body: body                  };
+    default:
+      return null;
+  }
+}
+return { NOTES, notes, ADD, add, APPROVE, approve, REMOVE, remove, PLACE, place, MEMORY_EVENT_KINDS, decodeMemoryEvent };
+})();
+
+const __m3 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeOverviewTab(value             )       {
+  return {
+    tab: value.tab,
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeOverviewTab(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview_tab");
+  }
+  const record = value                                    ;
+  return {
+    tab: record.tab                 ,
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+function encodeOverview(value          )       {
+  return {
+    tabs: value.tabs.map(encodeOverviewTab),
+    refresh: value.refresh,
+  };
+}
+
+function decodeOverview(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview");
+  }
+  const record = value                                    ;
+  return {
+    tabs: (record.tabs                   ).map(decodeOverviewTab),
+    refresh: record.refresh                   ,
+  };
+}
+
+function encodeRoadmapStatus(value               )       {
+  return {
+    pages: value.pages,
+    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
+    running: value.running,
+    stale: value.stale,
+    refresh: value.refresh,
+    problem: value.problem,
+  };
+}
+
+function decodeRoadmapStatus(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap_status");
+  }
+  const record = value                                    ;
+  return {
+    pages: record.pages                              ,
+    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
+    running: record.running           ,
+    stale: record.stale           ,
+    refresh: record.refresh               ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRoadmap(value         )       {
+  return {
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeRoadmap(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap");
+  }
+  const record = value                                    ;
+  return {
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+function encodeCommandList(value             )       {
+  return {
+    items: value.items,
+    mode: value.mode,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeCommandList(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_command_list");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                             ,
+    mode: record.mode               ,
+    version: decodeU64(record.version),
+  };
+}
+
+const LIST             = {
+  name: "projects.list",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function list(
+  host      ,
+  after               ,
+  limit        ,
+)                               {
+  return call(host, LIST, { after, limit }, (value) => value               );
+}
+
+const CARDS             = {
+  name: "projects.cards",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function cards(host      , after               , limit        )                            {
+  return call(host, CARDS, { after, limit }, (value) => value            );
+}
+
+const FOUND             = {
+  name: "projects.found",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function found(host      , after               , limit        )                             {
+  return call(host, FOUND, { after, limit }, (value) => value             );
+}
+
+const HOME             = {
+  name: "projects.home",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function home(host      )                              {
+  return call(host, HOME, {}, (value) => value              );
+}
+
+const SETUP             = {
+  name: "projects.setup",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function setup(host      , project        )                               {
+  return call(host, SETUP, { project }, (value) => value               );
+}
+
+const SAVE_SETUP             = {
+  name: "projects.save_setup",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveSetup(host      , project        , setup             )                        {
+  return call(host, SAVE_SETUP, { project, setup }, () => null);
+}
+
+const ADOPT             = {
+  name: "projects.adopt",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function adopt(host      , folder        )                               {
+  return call(host, ADOPT, { folder }, (value) => value               );
+}
+
+const REMOVE             = {
+  name: "projects.remove",
+  tier: "t1",
+  needs: "projects.remove",
+};
+
+function remove(host      , project        )                           {
+  return call(host, REMOVE, { project }, (value) => value           );
+}
+
+const RENAME             = {
+  name: "projects.rename",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function rename(host      , project        , name        )                        {
+  return call(host, RENAME, { project, name }, () => null);
+}
+
+const MOVE_PROJECT             = {
+  name: "projects.move_project",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveProject(
+  host      ,
+  project        ,
+  name        ,
+)                                {
+  return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
+}
+
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
+const MOVE_HOME             = {
+  name: "projects.move_home",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveHome(host      , target          )                                     {
+  return call(host, MOVE_HOME, { target }, (value) => value                     );
+}
+
+const ROADMAP             = {
+  name: "projects.roadmap",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmap(host      , project        )                           {
+  return call(host, ROADMAP, { project }, decodeRoadmap);
+}
+
+const ROADMAP_ACCEPT             = {
+  name: "projects.roadmap_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapAccept(
+  host      ,
+  project        ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    ROADMAP_ACCEPT,
+    {
+      project,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const ROADMAP_REJECT             = {
+  name: "projects.roadmap_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapReject(host      , project        )                        {
+  return call(host, ROADMAP_REJECT, { project }, () => null);
+}
+
+const ROADMAP_STATUS             = {
+  name: "projects.roadmap_status",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmapStatus(host      , project        )                                 {
+  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
+}
+
+const ROADMAP_STATUS_REFRESH             = {
+  name: "projects.roadmap_status_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapStatusRefresh(host      , project        )                        {
+  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW_REFRESH             = {
+  name: "projects.overview_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewRefresh(host      , project        )                        {
+  return call(host, OVERVIEW_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW             = {
+  name: "projects.overview",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function overview(host      , project        )                            {
+  return call(host, OVERVIEW, { project }, decodeOverview);
+}
+
+const COMMANDS             = {
+  name: "projects.commands",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function commands(host      , project        )                               {
+  return call(host, COMMANDS, { project }, decodeCommandList);
+}
+
+const SAVE_COMMAND_MODE             = {
+  name: "projects.save_command_mode",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveCommandMode(
+  host      ,
+  project        ,
+  mode             ,
+)                        {
+  return call(host, SAVE_COMMAND_MODE, { project, mode }, () => null);
+}
+
+const OVERVIEW_SAVE             = {
+  name: "projects.overview_save",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewSave(
+  host      ,
+  project        ,
+  tab               ,
+  text            ,
+  version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_SAVE,
+    {
+      project,
+      tab,
+      text: encodeBytes(text),
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_ACCEPT             = {
+  name: "projects.overview_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewAccept(
+  host      ,
+  project        ,
+  tab               ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_ACCEPT,
+    {
+      project,
+      tab,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_REJECT             = {
+  name: "projects.overview_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewReject(
+  host      ,
+  project        ,
+  tab               ,
+)                        {
+  return call(host, OVERVIEW_REJECT, { project, tab }, () => null);
+}
+
+const SAVE_REFRESH             = {
+  name: "projects.save_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveRefresh(
+  host      ,
+  project        ,
+  settings                 ,
+)                        {
+  return call(host, SAVE_REFRESH, { project, settings }, () => null);
+}
+
+const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
+
+function decodeProjectsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "ProjectsChanged":
+      return { kind: "ProjectsChanged", body: body                    };
+    default:
+      return null;
+  }
+}
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, RENAME, rename, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, SAVE_COMMAND_MODE, saveCommandMode, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+})();
+
+const __m4 = (() => {
+const { actionable, button, row, stack, text } = __m0;
+const SECTIONS                                         = [
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
+];
+
+function underSections(input                                        , tab        , drawn      )       {
+  const { client, target } = input;
+  if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
+  const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
+  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+}
+return { underSections };
+})();
+
+const __m5 = (() => {
+const { button, clean, el, heading, row, stack, text } = __m0;
+function offered(here               , places        )                   {
+  if (here !== null) return [["This project", here], ["Every project", null]];
+  const each = [...places].map(([id, name])        => [name, id]);
+  return [["Every project", null], ...each];
+}
+
+const select = (choices                  , selected        )       =>
+  el({ kind: "select", id: "place", label: "For", choices: choices.map(([name], at) => ({ value: String(at), label: clean(name) })), selected });
+
+function formTree(form      , places                  , said                 )       {
+  const cancel = row(button("Cancel", "cancel", [], { look: "quiet" }));
+  if (form.kind === "move") {
+    const projects = places.filter(([, project]) => project !== null);
+    return el(
+      { kind: "card" },
+      stack(
+        heading("Move to a project"),
+        el({ kind: "form", id: "move", label: "Move", submit: { id: "moved", inputs: ["place"] } }, select(projects, 0)),
+        ...said,
+        cancel,
+      ),
+    );
+  }
+  const adding = form.kind === "add";
+  return el(
+    { kind: "card" },
+    stack(
+      heading(adding ? "Add a note" : "Edit the note"),
+      el(
+        { kind: "form", id: "write", label: "Save", submit: { id: "save", inputs: adding ? ["note", "place"] : ["note"] } },
+        el({ kind: "field", id: "note", multiline: true, label: "Note", value: form.typed }),
+        ...(adding ? [select(places, form.picked)] : []),
+      ),
+      ...said,
+      text("Agents get the words exactly as written.", "muted"),
+      cancel,
+    ),
+  );
+}
+return { offered, formTree };
+})();
+
+const __m6 = (() => {
+const { button, clean, el, heading, row, stack, text } = __m0;
+function shown(words        )         {
+  return words.replace(/\t/gu, "    ");
+}
+
+function moves(note      , here               , places        )         {
+  if (note.project !== null) return [button("Use in every project", `place:${note.id}:every`, [], { look: "quiet" })];
+  if (here !== null) return [button("Keep to this project", `place:${note.id}:here`, [], { look: "quiet" })];
+  return places.size === 0 ? [] : [button("Move to a project", `move:${note.id}`, [], { look: "quiet" })];
+}
+
+function card(note      , here               , places        )       {
+  const waiting = note.state === "waiting";
+  const place = note.project === null ? "Every project" : note.project === here ? "This project" : places.get(note.project) ?? "A project";
+  const ways = waiting
+    ? [
+      button("Save", `approve:${note.id}`, [], { look: "primary" }),
+      button("Edit first", `edit:${note.id}`),
+      button("Dismiss", `remove:${note.id}`, [], { look: "quiet" }),
+    ]
+    : [
+      button("Edit", `edit:${note.id}`, [], { look: "quiet" }),
+      ...moves(note, here, places),
+      button("Delete", `delete:${note.id}`, [], { look: "quiet" }),
+    ];
+  return el(
+    { kind: "card" },
+    stack(
+      text(shown(note.text)),
+      ...(waiting ? [text(clean(`For: ${place}`), "muted")] : []),
+      ...(note.left_out ? [text("Doesn't fit. Agents don't get it.", "warning")] : []),
+      row(...ways),
+    ),
+  );
+}
+
+function groups(notes                 , here               , places        )         {
+  const drawn         = [];
+  let last = "";
+  for (const note of notes) {
+    const title = note.state === "waiting" ? "Waiting for you"
+      : note.project === null ? "Every project"
+        : note.project === here ? "This project" : clean(places.get(note.project) ?? "A project");
+    if (title !== last) drawn.push(heading(title));
+    last = title;
+    drawn.push(card(note, here, places));
+  }
+  return drawn;
+}
+return { shown, groups };
+})();
+
+const { button, el, heading, reply, row, stack, text } = __m0;
+const { add, approve, notes, place, remove } = __m2;
+const { list: projects } = __m3;
+const { underSections } = __m4;
+const { formTree, offered } = __m5;
+const { groups, shown } = __m6;
+
+const KINDS = ["memory.MemoryChanged"];
+const NAME_PAGE = 32;
+const NAME_PAGES = 16;
+const SENTENCES                                   = {
+  memory_note_blank: "Write the note first.",
+  memory_note_too_long: "A note can be up to 2,000 bytes. Shorten it or split it.",
+  memory_note_hidden: "Take out hidden characters. Agents get a note exactly as written.",
+  memory_duplicate: "You already have this note there.",
+  memory_full: "There is no room for more: 200 notes in one place, 2,000 in all. Delete some first.",
+  memory_note_missing: "This note was deleted.",
+  memory_search_long: "Search with fewer words.",
+  plugin_off: "Memory is turned off under App plugins.",
+};
+
+let here                = null;
+let names                              = new Map();
+let drawn                  = [];
+let form              = null;
+let deleting                = null;
+let search = "";
+let after                = null;
+let next                = null;
+let problem = "";
+
+async function projectNames(host      )                                       {
+  const found = new Map                ();
+  let from                = null;
+  for (let page = 0; page < NAME_PAGES; page += 1) {
+    const read = await projects(host, from, NAME_PAGE);
+    if (!read.ok) break;
+    for (const each of read.value.items) found.set(each.id, each.name);
+    const last = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    from = last.id;
+  }
+  return found;
+}
+
+function deletion(id        )       {
+  return el(
+    { kind: "dialog", title: "Delete this note?", close: "delete-no" },
+    text("Agents stop getting it from their next start."),
+    row(button("Cancel", "delete-no"), button("Delete", `remove:${id}`, [], { look: "danger" })),
+  );
+}
+
+const searching = ()       => stack(
+  el(
+    { kind: "form", id: "find", label: "Search", submit: { id: "search", inputs: ["q"] } },
+    el({ kind: "field", id: "q", multiline: false, label: "Search notes", value: search }),
+  ),
+  ...(search === "" ? [] : [row(button("Show all", "all", [], { look: "quiet" }))]),
+);
+
+function listed(page          )         {
+  if (page.notes.length > 0) return groups(page.notes, here, names);
+  if (search !== "") return [el({ kind: "empty", text: "No note matches." })];
+  return form === null ? [el({ kind: "empty", text: "A note is something you want your agents to know." })] : [];
+}
+
+function overflow(count        )         {
+  if (count === 0) return [];
+  const which = count === 1 ? "1 note doesn't" : `${count} notes don't`;
+  return [el({ kind: "notice", text: `${which} fit. An agent gets at most 24 notes and 12 KB, project notes first.`, tone: "warning" })];
+}
+
+async function render(host      , input             )                       {
+  here = input.target.kind === "project" ? input.target.id : null;
+  const paged = (tree      )              => reply(underSections(input, "settings-memory", tree), KINDS);
+  const read = await notes(host, here, search === "" ? null : search, after);
+  const top = [heading("Memory"), text("Agents get this from their next start.", "muted")];
+  if (!read.ok) {
+    return paged(stack(...top, el({ kind: "load_error", text: "Couldn't load your notes." }), row(button("Try again", "retry"))));
+  }
+  names = await projectNames(host);
+  drawn = read.value.notes;
+  next = read.value.next;
+  const said = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
+  const opening = form === null
+    ? [...said, row(button("Add a note", "add", [], { icon: "plus" }))]
+    : [formTree(form, offered(here, names), said)];
+  const turning = [
+    ...(after === null ? [] : [button("Back to the first", "first", [], { look: "quiet" })]),
+    ...(next === null ? [] : [button("Show older", "older")]),
+  ];
+  return paged(stack(
+    ...top,
+    ...opening,
+    ...(drawn.length > 0 || search !== "" ? [searching()] : []),
+    ...overflow(read.value.left_out),
+    ...listed(read.value),
+    ...(turning.length === 0 ? [] : [row(...turning)]),
+    ...(deleting === null ? [] : [deletion(deleting)]),
+  ));
+}
+
+function report(done              )          {
+  if (!done.ok) problem = sentence(done.refusal);
+  return done.ok;
+}
+
+function sentence(refusal         )         {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return SENTENCES[code] ?? "That did not work. Try again.";
+}
+
+async function saving(host      , open      , inputs                                  )                {
+  if (open.kind === "move") return;
+  const words = inputs["note"] ?? "";
+  if (open.kind === "edit") {
+    form = { ...open, typed: words };
+    if (report(await approve(host, open.id, words))) form = null;
+    return;
+  }
+  const picked = Number(inputs["place"] ?? "0");
+  form = { ...open, typed: words, picked };
+  const chosen = offered(here, names)[picked];
+  if (chosen !== undefined && report(await add(host, chosen[1], words))) form = null;
+}
+
+async function act(host      , press                                                                             )                {
+  const inputs = press.inputs ?? {};
+  const [verb, id = "", where = ""] = press.id.split(":");
+  problem = "";
+  if (verb === "add") form = { kind: "add", typed: "", picked: 0 };
+  if (verb === "cancel") form = null;
+  if (verb === "move") form = { kind: "move", id };
+  if (verb === "edit") {
+    const note = drawn.find((each) => each.id === id);
+    if (note !== undefined) form = { kind: "edit", id, typed: shown(note.text) };
+  }
+  if (verb === "save" && form !== null) await saving(host, form, inputs);
+  if (verb === "approve") report(await approve(host, id, null));
+  if (verb === "place") report(await place(host, id, where === "here" ? here : null));
+  if (verb === "moved" && form?.kind === "move") {
+    const chosen = offered(here, names).filter(([, project]) => project !== null)[Number(inputs["place"] ?? "0")];
+    if (chosen !== undefined && report(await place(host, form.id, chosen[1]))) form = null;
+  }
+  if (verb === "delete") deleting = id;
+  if (verb === "delete-no") deleting = null;
+  if (verb === "remove") {
+    deleting = null;
+    report(await remove(host, id));
+  }
+  if (verb === "search") {
+    search = (inputs["q"] ?? "").trim();
+    after = null;
+  }
+  if (verb === "all") {
+    search = "";
+    after = null;
+  }
+  if (verb === "older") after = next;
+  if (verb === "first") after = null;
+}
+
+export { render, act };

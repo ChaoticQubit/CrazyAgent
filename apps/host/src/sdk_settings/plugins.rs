@@ -55,6 +55,7 @@ fn name(plugin: &str) -> &str {
         "mcp" => "MCP servers",
         "memory" => "Memory",
         "mcp-ui" => "MCP servers page",
+        "memory-ui" => "Memory page",
         "model-access" => "Accounts and models",
         "models-ui" => "Accounts and Pools pages",
         "packs" => "Skills and hooks",

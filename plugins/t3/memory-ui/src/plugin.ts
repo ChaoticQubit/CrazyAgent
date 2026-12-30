@@ -1,0 +1,171 @@
+import { button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { add, approve, notes, place, remove } from "../../../../crates/sdk/ts/src/generated/memory.ts";
+import type { Note, NotePage } from "../../../../crates/sdk/ts/src/generated/memory.ts";
+import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
+import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { underSections } from "../../project-ui/src/sections.ts";
+import { formTree, offered } from "./forms.ts";
+import type { Form } from "./forms.ts";
+import { groups, shown } from "./notes.ts";
+
+const KINDS = ["memory.MemoryChanged"];
+const NAME_PAGE = 32;
+const NAME_PAGES = 16;
+const SENTENCES: Readonly<Record<string, string>> = {
+  memory_note_blank: "Write the note first.",
+  memory_note_too_long: "A note can be up to 2,000 bytes. Shorten it or split it.",
+  memory_note_hidden: "Take out hidden characters. Agents get a note exactly as written.",
+  memory_duplicate: "You already have this note there.",
+  memory_full: "There is no room for more: 200 notes in one place, 2,000 in all. Delete some first.",
+  memory_note_missing: "This note was deleted.",
+  memory_search_long: "Search with fewer words.",
+  plugin_off: "Memory is turned off under App plugins.",
+};
+
+let here: string | null = null;
+let names: ReadonlyMap<string, string> = new Map();
+let drawn: readonly Note[] = [];
+let form: Form | null = null;
+let deleting: string | null = null;
+let search = "";
+let after: string | null = null;
+let next: string | null = null;
+let problem = "";
+
+async function projectNames(host: Host): Promise<ReadonlyMap<string, string>> {
+  const found = new Map<string, string>();
+  let from: string | null = null;
+  for (let page = 0; page < NAME_PAGES; page += 1) {
+    const read = await projects(host, from, NAME_PAGE);
+    if (!read.ok) break;
+    for (const each of read.value.items) found.set(each.id, each.name);
+    const last = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    from = last.id;
+  }
+  return found;
+}
+
+function deletion(id: string): Tree {
+  return el(
+    { kind: "dialog", title: "Delete this note?", close: "delete-no" },
+    text("Agents stop getting it from their next start."),
+    row(button("Cancel", "delete-no"), button("Delete", `remove:${id}`, [], { look: "danger" })),
+  );
+}
+
+const searching = (): Tree => stack(
+  el(
+    { kind: "form", id: "find", label: "Search", submit: { id: "search", inputs: ["q"] } },
+    el({ kind: "field", id: "q", multiline: false, label: "Search notes", value: search }),
+  ),
+  ...(search === "" ? [] : [row(button("Show all", "all", [], { look: "quiet" }))]),
+);
+
+function listed(page: NotePage): Tree[] {
+  if (page.notes.length > 0) return groups(page.notes, here, names);
+  if (search !== "") return [el({ kind: "empty", text: "No note matches." })];
+  return form === null ? [el({ kind: "empty", text: "A note is something you want your agents to know." })] : [];
+}
+
+function overflow(count: number): Tree[] {
+  if (count === 0) return [];
+  const which = count === 1 ? "1 note doesn't" : `${count} notes don't`;
+  return [el({ kind: "notice", text: `${which} fit. An agent gets at most 24 notes and 12 KB, project notes first.`, tone: "warning" })];
+}
+
+/** Draws the owner's notes, all of them in Settings and one project's and every project's on
+ * that project's settings. Inputs: the bound host and the page asked for. Output: the reply. */
+export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
+  here = input.target.kind === "project" ? input.target.id : null;
+  const paged = (tree: Tree): RenderReply => reply(underSections(input, "settings-memory", tree), KINDS);
+  const read = await notes(host, here, search === "" ? null : search, after);
+  const top = [heading("Memory"), text("Agents get this from their next start.", "muted")];
+  if (!read.ok) {
+    return paged(stack(...top, el({ kind: "load_error", text: "Couldn't load your notes." }), row(button("Try again", "retry"))));
+  }
+  names = await projectNames(host);
+  drawn = read.value.notes;
+  next = read.value.next;
+  const said = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
+  const opening = form === null
+    ? [...said, row(button("Add a note", "add", [], { icon: "plus" }))]
+    : [formTree(form, offered(here, names), said)];
+  const turning = [
+    ...(after === null ? [] : [button("Back to the first", "first", [], { look: "quiet" })]),
+    ...(next === null ? [] : [button("Show older", "older")]),
+  ];
+  return paged(stack(
+    ...top,
+    ...opening,
+    ...(drawn.length > 0 || search !== "" ? [searching()] : []),
+    ...overflow(read.value.left_out),
+    ...listed(read.value),
+    ...(turning.length === 0 ? [] : [row(...turning)]),
+    ...(deleting === null ? [] : [deletion(deleting)]),
+  ));
+}
+
+function report(done: Result<null>): boolean {
+  if (!done.ok) problem = sentence(done.refusal);
+  return done.ok;
+}
+
+function sentence(refusal: Refusal): string {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return SENTENCES[code] ?? "That did not work. Try again.";
+}
+
+async function saving(host: Host, open: Form, inputs: Readonly<Record<string, string>>): Promise<void> {
+  if (open.kind === "move") return;
+  const words = inputs["note"] ?? "";
+  if (open.kind === "edit") {
+    form = { ...open, typed: words };
+    if (report(await approve(host, open.id, words))) form = null;
+    return;
+  }
+  const picked = Number(inputs["place"] ?? "0");
+  form = { ...open, typed: words, picked };
+  const chosen = offered(here, names)[picked];
+  if (chosen !== undefined && report(await add(host, chosen[1], words))) form = null;
+}
+
+/** Carries out one action of the page. Inputs: the bound host, the action id and the form's
+ * inputs. Output: none. */
+export async function act(host: Host, press: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
+  const inputs = press.inputs ?? {};
+  const [verb, id = "", where = ""] = press.id.split(":");
+  problem = "";
+  if (verb === "add") form = { kind: "add", typed: "", picked: 0 };
+  if (verb === "cancel") form = null;
+  if (verb === "move") form = { kind: "move", id };
+  if (verb === "edit") {
+    const note = drawn.find((each) => each.id === id);
+    if (note !== undefined) form = { kind: "edit", id, typed: shown(note.text) };
+  }
+  if (verb === "save" && form !== null) await saving(host, form, inputs);
+  if (verb === "approve") report(await approve(host, id, null));
+  if (verb === "place") report(await place(host, id, where === "here" ? here : null));
+  if (verb === "moved" && form?.kind === "move") {
+    const chosen = offered(here, names).filter(([, project]) => project !== null)[Number(inputs["place"] ?? "0")];
+    if (chosen !== undefined && report(await place(host, form.id, chosen[1]))) form = null;
+  }
+  if (verb === "delete") deleting = id;
+  if (verb === "delete-no") deleting = null;
+  if (verb === "remove") {
+    deleting = null;
+    report(await remove(host, id));
+  }
+  if (verb === "search") {
+    search = (inputs["q"] ?? "").trim();
+    after = null;
+  }
+  if (verb === "all") {
+    search = "";
+    after = null;
+  }
+  if (verb === "older") after = next;
+  if (verb === "first") after = null;
+}
