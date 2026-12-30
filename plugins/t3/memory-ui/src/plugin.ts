@@ -98,7 +98,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   turnTo(input.target.kind === "project" ? input.target.id : null);
   const paged = (tree: Tree): RenderReply => reply(underSections(input, "settings-memory", tree), KINDS);
   const read = await notes(host, here, search === "" ? null : search, after);
-  const top = [heading("Memory"), text("Agents get this from their next start.", "muted")];
+  const top = [heading("Memory"), text("New agents start with as many saved notes as fit, and can search the rest.", "muted")];
   if (!read.ok) {
     return paged(stack(...top, el({ kind: "load_error", text: "Couldn't load your notes." }), row(button("Try again", "retry"))));
   }

@@ -1015,7 +1015,7 @@ function card(note      , here               , places        )       {
       text(shown(note.text)),
       ...(waiting ? [text(clean(`For: ${place}`), "muted")] : []),
       ...(note.from === null ? [] : [text(clean(`From ${note.from}`), "muted")]),
-      ...(note.left_out ? [text("Doesn't fit. Agents don't get it.", "warning")] : []),
+      ...(note.left_out ? [text("Left out of what new agents start with: no room. A search still finds it.", "warning")] : []),
       row(...ways),
     ),
   );
@@ -1204,7 +1204,7 @@ async function render(host      , input             )                       {
   turnTo(input.target.kind === "project" ? input.target.id : null);
   const paged = (tree      )              => reply(underSections(input, "settings-memory", tree), KINDS);
   const read = await notes(host, here, search === "" ? null : search, after);
-  const top = [heading("Memory"), text("Agents get this from their next start.", "muted")];
+  const top = [heading("Memory"), text("New agents start with as many saved notes as fit, and can search the rest.", "muted")];
   if (!read.ok) {
     return paged(stack(...top, el({ kind: "load_error", text: "Couldn't load your notes." }), row(button("Try again", "retry"))));
   }
