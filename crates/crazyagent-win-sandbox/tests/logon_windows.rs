@@ -2,6 +2,10 @@
 
 #[expect(dead_code, reason = "these rows need only a part of it")]
 mod agent_windows;
+#[path = "logon_windows/keys.rs"]
+mod keys;
+#[path = "logon_windows/kinds.rs"]
+mod kinds;
 
 use agent_windows::{Agent, user_folder};
 use crazyagent_win_sandbox::ProcessTree;
@@ -88,8 +92,11 @@ fn plays_a_role() {
             std::io::stderr().write_all(&heard).unwrap();
             std::process::exit(ECHO_EXIT);
         }
+        Ok("nothing") => {}
+        Ok("asks") => println!("\nWORDS outside word: {}", said(&read(OUTSIDE))),
         Ok("keeps") => {
-            println!("\nWORDS outside word: {}", said(&read(OUTSIDE)));
+            println!("\nWORDS box: {}", keys::logon());
+            println!("WORDS outside word: {}", said(&read(OUTSIDE)));
             let kept = sealed(b"inside");
             println!("WORDS kept a word: {}", kept.is_ok());
             fs::write(INSIDE, kept.unwrap_or_default()).unwrap();
