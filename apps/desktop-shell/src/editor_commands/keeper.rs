@@ -3,13 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::io::ErrorKind;
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use host_client::session::{Lost, Phase};
+use kernel_processes::spawn_gate::connect_tcp;
 use serde_json::{Value, json};
 use tauri::Url;
+use tokio::io::AsyncReadExt;
 
 use super::Placed;
 use super::view::{Workbench, started, workbench};
@@ -17,6 +21,10 @@ use super::view::{Workbench, started, workbench};
 #[cfg(test)]
 mod tests;
 
+/// A connection that ends sooner than this was not ended by the server's own limit on silence.
+const SILENCE_MIN: Duration = Duration::from_secs(4);
+/// The pause after a connection that ended early.
+const FOLLOW_PAUSE: Duration = Duration::from_millis(200);
 const MISSING: &str = "editor_view_missing";
 
 /// One editor view of the window.
@@ -468,6 +476,60 @@ impl<W: Window> Keeper<W> {
                 self.take_out(&mut rooms, room);
                 rooms.lost.insert(project);
             }
+        }
+    }
+
+    /// Whether a loaded view shows this address.
+    fn shows(&self, address: &Url) -> bool {
+        let rooms = self.rooms();
+        rooms.held.values().any(|room| room.address == *address)
+    }
+
+    /// Takes out the view that shows this address, if one is loaded, as one that ended by
+    /// itself.
+    fn gone(&self, address: &Url) {
+        let mut rooms = self.rooms();
+        let shown = rooms
+            .held
+            .iter()
+            .find(|(_, room)| room.address == *address)
+            .map(|(project, _)| project.clone());
+        if let Some(project) = shown
+            && let Some(room) = rooms.held.remove(&project)
+        {
+            self.take_out(&mut rooms, room);
+            rooms.lost.insert(project);
+        }
+    }
+
+    /// Takes a view out as soon as nothing serves its port. It keeps one silent connection to
+    /// the port, which a server ends after a while and a stopped one at once. Inputs: the
+    /// view's address, and what looks at the host when connections keep ending early. It returns
+    /// once the view is gone.
+    pub(super) async fn follow<F, Fut>(&self, address: &Url, look: F)
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let port = address.port().expect("an editor's address names its port");
+        let mut hasty = false;
+        while self.shows(address) {
+            let began = Instant::now();
+            match connect_tcp((Ipv4Addr::LOCALHOST, port)).await {
+                Ok(mut silent) => drop(silent.read(&mut [0]).await),
+                Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                    return self.gone(address);
+                }
+                Err(_) => {}
+            }
+            let early = began.elapsed() < SILENCE_MIN;
+            if early && hasty {
+                look().await;
+            }
+            if early {
+                tokio::time::sleep(FOLLOW_PAUSE).await;
+            }
+            hasty = early;
         }
     }
 

@@ -280,8 +280,14 @@ impl Window for Shell {
     type View = EditorView<Wry>;
     type Apart = Apart;
     fn open(&self, found: &Workbench) -> Result<Self::View, &'static str> {
-        let (address, port) = (found.address.clone(), found.webview_port);
-        editor_view::open(&self.0, address, port, found.held)
+        let (address, app) = (found.address.clone(), self.0.clone());
+        let view = editor_view::open(&app, address.clone(), found.webview_port, found.held)?;
+        tauri::async_runtime::spawn(async move {
+            if let Some(editor) = app.try_state::<Editor>() {
+                editor.keeper.follow(&address, || editor.look()).await;
+            }
+        });
+        Ok(view)
     }
     fn menu(&self, editor: bool) {
         set_menu(&self.0, editor);
