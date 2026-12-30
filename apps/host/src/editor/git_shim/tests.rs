@@ -12,10 +12,10 @@ use crate::layout::HOST_HOOKS;
 const GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 
 /// A project with one commit and what one confined editor of it is started with.
-struct Desk {
-    _held: tempfile::TempDir,
+pub(crate) struct Desk {
+    held: tempfile::TempDir,
     project: PathBuf,
-    tmp: PathBuf,
+    pub(crate) tmp: PathBuf,
     profile: PathBuf,
     shim: PathBuf,
     env: Vec<(OsString, OsString)>,
@@ -32,18 +32,39 @@ impl Desk {
             .prefix("ca-gs-")
             .tempdir_in("/private/tmp")
             .unwrap();
+        let project = fs::canonicalize(held.path()).unwrap().join("project");
+        made(&project);
+        let desk = Self::around(held, project, |_, _| Vec::new());
+        desk.outside(&["init", "-q", "-b", "main"]);
+        fs::write(desk.project.join("a.txt"), "one\n").unwrap();
+        desk.outside(&["add", "."]);
+        desk.outside(&["commit", "-q", "-m", "first"]);
+        desk
+    }
+
+    /// What an editor of a project is started with. Inputs: a short temp folder, the project
+    /// and what is put in place first, given the editor's own folder and its temp folder, which
+    /// says the files the editor may read besides. The folder `build` is there to be read.
+    pub(crate) fn around(
+        held: tempfile::TempDir,
+        project: PathBuf,
+        before: impl FnOnce(&Path, &Path) -> Vec<PathBuf>,
+    ) -> Self {
         let top = fs::canonicalize(held.path()).unwrap();
-        let (project, state) = (top.join("project"), top.join("state"));
+        let state = top.join("state");
         let (folder, tmp) = (state.join("ide/project/p1"), top.join("tmp"));
         let (data, build) = (folder.join("server-data"), state.join("build"));
-        for each in [&project, &data, &tmp, &build] {
+        for each in [&data, &tmp, &build] {
             made(each);
         }
+        let more = before(&folder, &tmp);
         let written =
             lock::write(&folder, &data, AgentAccess::Sandboxed, Some(Path::new(GIT))).unwrap();
         let machine = lock::machine_folder(&data);
         let config = folder.join("gitconfig");
         fs::write(&config, env::git_config(Some(("o", "o@example.invalid")))).unwrap();
+        let mut readable = vec![written.locked.as_path(), &config];
+        readable.extend(more.iter().map(PathBuf::as_path));
         let grants = Grants {
             data: &state,
             root: &project,
@@ -52,7 +73,7 @@ impl Desk {
             tmp: &tmp,
             writable: &[],
             read_only: &[],
-            readable: &[&written.locked, &config],
+            readable: &readable,
             locked: &[machine.as_path()],
         };
         let rule = AgentFilesRule {
@@ -72,19 +93,35 @@ impl Desk {
             .map(|(name, value)| (name.into(), value.into()));
         let mut env = env::server(source, &written.locked, AgentAccess::Sandboxed, Some(git));
         env.push(("TMPDIR".into(), tmp.clone().into()));
-        let desk = Self {
-            _held: held,
+        Self {
+            held,
             project,
             tmp,
             profile,
             shim: machine.join(LEAF),
             env,
-        };
-        desk.outside(&["init", "-q", "-b", "main"]);
-        fs::write(desk.project.join("a.txt"), "one\n").unwrap();
-        desk.outside(&["add", "."]);
-        desk.outside(&["commit", "-q", "-m", "first"]);
-        desk
+        }
+    }
+
+    /// The program the editor starts as git.
+    pub(crate) fn shim(&self) -> &Path {
+        &self.shim
+    }
+
+    /// The folder of the editor's build, which it may read and never write.
+    pub(crate) fn build(&self) -> PathBuf {
+        self.held.path().join("state/build")
+    }
+
+    /// A program in the editor's sandbox, in the project, with the editor's variables and more.
+    pub(crate) fn command(&self, program: &Path, more: &[(&str, &str)]) -> Command {
+        let mut command = editor::command(&self.profile, program);
+        command
+            .env_clear()
+            .envs(self.env.iter().cloned())
+            .envs(more.iter().copied())
+            .current_dir(&self.project);
+        command
     }
 
     /// The owner's own git, outside any sandbox.
@@ -108,14 +145,8 @@ impl Desk {
 
     /// The editor's git, in the editor's sandbox, with more variables.
     fn inside(&self, args: &[&str], more: &[(&str, &str)]) -> Output {
-        let mut command = editor::command(&self.profile, &self.shim);
-        command
-            .args(args)
-            .env_clear()
-            .envs(self.env.iter().cloned())
-            .envs(more.iter().copied())
-            .current_dir(&self.project)
-            .stdin(Stdio::null());
+        let mut command = self.command(&self.shim, more);
+        command.args(args).stdin(Stdio::null());
         kernel_processes::spawn_gate::output(command.stdout(Stdio::piped()).stderr(Stdio::piped()))
             .unwrap()
     }

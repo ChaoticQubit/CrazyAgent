@@ -22,6 +22,8 @@ mod editor_plan;
 mod editor_push;
 #[path = "git_publish_tests/editor_reach.rs"]
 mod editor_reach;
+#[path = "git_publish_tests/editor_whole.rs"]
+mod editor_whole;
 #[path = "git_publish_tests/hostile.rs"]
 mod hostile;
 #[path = "git_publish_tests/ignored.rs"]

@@ -28,7 +28,7 @@ impl Case {
     }
 
     /// The commit a branch of the made-up remote is at, empty when it has no such branch.
-    fn there(&self, branch: &str) -> String {
+    pub(super) fn there(&self, branch: &str) -> String {
         let reference = format!("refs/heads/{branch}");
         let out = Command::new("/usr/bin/git")
             .args(["for-each-ref", "--format=%(objectname)", &reference])

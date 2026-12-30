@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use super::replace;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// What the host does for the git of a project's editor.
 pub(crate) trait OwnGit: Send + Sync {
