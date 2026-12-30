@@ -528,5 +528,6 @@ fn a_picked_folder_is_kept_as_the_apps_own_copy_and_no_path_is_answered() {
     assert_eq!(kept, json!({"done": true, "folder": id}));
     let copy = rig.state.join("plugin-folders").join(&id);
     assert_eq!(std::fs::read(copy.join("SKILL.md")).unwrap(), b"body\n");
-    assert_eq!(Picking::KeepFolder.needs(), "folders.write");
+    assert!(Picking::KeepFolder.allows(&["memory.write"]));
+    assert!(!Picking::KeepFolder.allows(&["folders.write", "memory.read", "projects.write"]));
 }

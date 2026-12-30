@@ -750,3 +750,50 @@ fn an_editor_request_needs_a_session_and_is_no_capability() {
         ]
     );
 }
+
+#[test]
+fn the_memory_page_picks_a_folder_and_its_files_become_notes() {
+    let rig = rig();
+    let picked = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(picked.path()).unwrap();
+    fs::write(folder.join("style.md"), "Keep it short.\n").unwrap();
+    fs::write(folder.join(".hidden.md"), "Never this.\n").unwrap();
+    let session = rig.session_of("memory-ui");
+    let call = |capability: &str, phase: &str, input: Value| {
+        let input = input.to_string();
+        rig.ask(&json!({
+            "op":"call","session":session,"capability":capability,"phase":phase,"input":input
+        }))
+    };
+
+    let picked = rig.ask(&json!({
+        "op":"pick","session":session,"picking":"keep_folder","value":folder
+    }));
+    assert_eq!(picked["done"], true, "{picked}");
+    let project = json!({"project": "p1", "folder": picked["folder"]});
+    let seen = call("memory.preview_folder", "render", project.clone());
+    assert_eq!(seen["output"]["notes"], json!(["style.md"]), "{seen}");
+    let read = json!({"project": "p1", "search": null, "after": null});
+    let before = call("memory.notes", "render", read.clone());
+    assert_eq!(before["output"]["notes"], json!([]), "{before}");
+
+    let done = call("memory.import_folder", "act", project);
+    assert_eq!(done["output"]["notes"], json!(["style.md"]), "{done}");
+    let after = call("memory.notes", "render", read);
+    assert_eq!(
+        after["output"]["notes"][0]["text"], "Keep it short.",
+        "{after}"
+    );
+}
+
+#[test]
+fn a_folder_is_kept_only_for_a_page_that_may_write_what_it_is_for() {
+    let rig = rig();
+    let picked = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(picked.path()).unwrap();
+    let session = rig.session_of("projects-ui");
+    let refused = rig.ask(&json!({
+        "op":"pick","session":session,"picking":"keep_folder","value":folder
+    }));
+    assert_eq!(refused["refused"], super::PICK_REFUSED, "{refused}");
+}

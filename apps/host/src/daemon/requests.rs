@@ -398,9 +398,9 @@ impl Requests {
                 let Some(plugin) = self.sessions.touch(&id, now) else {
                     return refused(session::SESSION_UNKNOWN);
                 };
-                let may = BUNDLED_GRANTS.iter().any(|grant| {
-                    grant.plugin == plugin && grant.permissions.contains(&picking.needs())
-                });
+                let may = BUNDLED_GRANTS
+                    .iter()
+                    .any(|grant| grant.plugin == plugin && picking.allows(grant.permissions));
                 if !may {
                     return refused(PICK_REFUSED);
                 }
