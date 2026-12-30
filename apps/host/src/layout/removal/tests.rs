@@ -11,7 +11,7 @@ use kernel_processes::spawn_gate;
 use rustix::fs::{Mode, fchmod};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
-use crate::layout::{HostLayout, LayoutScope, remove_cache_entry};
+use crate::layout::{HostLayout, LayoutScope, hook_layout, remove_cache_entry};
 
 /// Set in the child that runs a row with few open files allowed.
 const CHILD: &str = "CRAZYAGENT_REMOVAL_ROW";
@@ -432,4 +432,73 @@ fn a_place_is_read_as_the_kernel_writes_it() {
     let read = |written: &str| super::unescaped(written.as_bytes());
     assert_eq!(read("/plain"), Path::new("/plain"));
     assert_eq!(read("/a\\040b\\134\\012c"), Path::new("/a b\\\nc"));
+}
+
+/// The folder of a run goes as a tool cache does: as deep as an agent made it, with few files to
+/// open, and with the disk mounted in it and what a link or a second name leads to left alone.
+#[test]
+fn a_run_folder_goes_whatever_its_depth_and_what_is_mounted_in_it_stays() {
+    with_few_open_files(
+        "a_run_folder_goes_whatever_its_depth_and_what_is_mounted_in_it_stays",
+        |caches| {
+            let layout = hook_layout().expect("the layout");
+            let run = layout.agents().join("run");
+            let profile = layout.profiles().join("run");
+            let gone = || crate::sdk_exec::torn_down(&run, &profile);
+            let outside = caches.folder.with_file_name("outside");
+            fs::write(&outside, "value").expect("a file");
+            fs::create_dir(&run).expect("a folder");
+            nested(&run.join("home"), 3000, &[70, 2999]);
+            symlink(&outside, run.join("link")).expect("a link");
+            fs::hard_link(&outside, run.join("second")).expect("a second name");
+            assert!(gone());
+            assert!(!run.exists());
+            assert_eq!(fs::read(&outside).expect("the file"), b"value");
+
+            let image = caches.folder.with_file_name("disk.dmg");
+            for place in ["mount", "home/a/b/mount"] {
+                let mount = run.join(place);
+                fs::create_dir_all(&mount).expect("folders");
+                let Some(mounted) = Mounted::at(&mount, &image) else {
+                    return eprintln!("SKIP: hdiutil could not mount an image");
+                };
+                fs::write(mount.join("kept"), "value").expect("a file");
+                assert!(!gone(), "{place}");
+                assert_eq!(fs::read(mount.join("kept")).expect(place), b"value");
+                drop(mounted);
+                assert!(gone(), "{place}");
+                fs::remove_file(&image).expect("the image");
+                assert!(!run.exists(), "{place}");
+            }
+        },
+    );
+}
+
+/// A folder of a run that gives its name to a link right after it was looked at goes as that link,
+/// and what the link leads to stays.
+#[test]
+fn a_folder_swapped_for_a_link_while_its_run_goes_is_not_followed() {
+    let caches = caches();
+    let layout = hook_layout().expect("the layout");
+    let (run, profile) = (layout.agents().join("run"), layout.profiles().join("run"));
+    let outside = caches.folder.with_file_name("outside");
+    fs::create_dir(&outside).expect("a folder");
+    fs::write(outside.join("kept"), "value").expect("a file");
+    let [inner, away] = ["home/inner", "home/away"].map(|name| run.join(name));
+    fs::create_dir_all(inner.join("deep")).expect("folders");
+    let (to, mut looks) = (outside.clone(), 0);
+    let swap = move |moment: &str| {
+        looks += usize::from(moment == "looked");
+        let home = inner.parent().expect("a folder");
+        if looks == 2 && moment == "looked" {
+            let home = fs::read_dir(home.parent().expect("the run"));
+            let home = home.expect("the run").next().expect("the home");
+            let home = home.expect("the home").path();
+            fs::rename(home.join("inner"), home.join("away")).expect("moved away");
+            symlink(&to, home.join("inner")).expect("a link");
+        }
+    };
+    let gone = acting(swap, || crate::sdk_exec::torn_down(&run, &profile));
+    assert!(gone && !run.exists() && !away.exists());
+    assert_eq!(fs::read(outside.join("kept")).expect("kept"), b"value");
 }
