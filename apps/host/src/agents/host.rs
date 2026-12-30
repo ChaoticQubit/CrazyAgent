@@ -1,3 +1,5 @@
+use crazyagent_plugin_harnesses::spec::{self, Harness};
+use kernel_storage::namespace::{self, Namespace};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -27,6 +29,22 @@ fn reading<T>(state_root: &Path, read: impl FnOnce(&Transaction<'_>) -> T) -> Op
     let mut db: Connection = store::reader(state_root).ok()?;
     let tx = db.transaction().ok()?;
     Some(read(&tx))
+}
+
+/// The file the owner chose for a harness, as the harnesses plugin stored it, read from the
+/// host's own store. Inputs: the state root and the harness. Output: the stored bytes, none
+/// without a choice, or `agents_choice_unreadable`.
+pub(super) fn chosen_file(
+    state_root: &Path,
+    harness: &Harness,
+) -> Result<Option<Vec<u8>>, &'static str> {
+    const UNREADABLE: &str = "agents_choice_unreadable";
+    let namespace = Namespace::for_plugin(spec::PLUGIN).map_err(|_| UNREADABLE)?;
+    reading(state_root, |tx| {
+        namespace::get(tx, &namespace, &spec::path_key(harness))
+    })
+    .ok_or(UNREADABLE)?
+    .map_err(|_| UNREADABLE)
 }
 
 /// The owner's projects as the host's store holds them.

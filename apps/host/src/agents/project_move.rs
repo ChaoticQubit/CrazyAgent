@@ -1,7 +1,7 @@
 //! What an agent's records and copies hold of its project's folder, rewritten when that
 //! folder moves.
 
-use super::AgentCaps;
+use super::{AgentCaps, discarded_git};
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -141,7 +141,7 @@ fn rewrite(root: &Path, file: &Path, prefix: &str, from: &Path, to: &Path) -> io
 
 /// Points the git links of a moved project's agent copies and worktrees at its new folder:
 /// the project's note of each worktree inside it, that worktree's note back, and the objects
-/// an agent's own git folder borrows. Worktrees outside the project are left as they are, and
+/// an agent's own git folder borrows, in its copy or set aside. Worktrees outside the project are left as they are, and
 /// a link that may not be written is passed over. A second run changes nothing. Inputs: the folder the project was in and the one it is in.
 ///
 /// # Errors
@@ -165,6 +165,9 @@ pub(crate) fn relink(from: &Path, to: &Path) -> Result<(), &'static str> {
     for copy in folders(&to.join(CRAZYAGENT_DIRECTORY).join("worktrees")).map_err(|_| FAILED)? {
         point(copy.join(".git"), "gitdir: ");
         point(copy.join(".git/objects/info/alternates"), "");
+    }
+    for kept in folders(&to.join(discarded_git::FOLDER)).map_err(|_| FAILED)? {
+        point(kept.join("objects/info/alternates"), "");
     }
     if failed { Err(FAILED) } else { Ok(()) }
 }

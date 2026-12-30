@@ -39,12 +39,8 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 9] = [
     ),
     (
         "harness.write",
-        &[
-            "harness.choose_path",
-            "harness.sign_in_cancel",
-            "harness.sign_in_code",
-        ],
-        "steps of a sign-in the owner already confirmed and the choice of a found program",
+        &["harness.sign_in_cancel", "harness.sign_in_code"],
+        "steps of a sign-in the owner already confirmed",
     ),
     (
         "mcp.write",

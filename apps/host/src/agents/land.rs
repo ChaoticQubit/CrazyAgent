@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use kernel_sandbox::policy::AgentAccess;
 use landing::diff::{Status, raw};
 use landing::{Lease, RefKind, Verb, Why};
 use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, LandingMode};
@@ -9,7 +10,7 @@ use sdk::{LIST_ITEMS_MAX, Refusal};
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
-use super::{AgentCaps, Held, failed, now_ms, rejected};
+use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
 use in_the_way::Tracked;
 use list::{List, Noted};
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
@@ -345,6 +346,9 @@ impl AgentCaps {
         .map_err(failed)?;
         record.state = State::Discarded;
         record.kept = Some(snapshot);
+        if record.own_branch {
+            discarded_git::keep(&record, &Self::worktree(&record)).map_err(failed)?;
+        }
         Self::put(held, record.clone())?;
         self.remove_copy(&record).map_err(failed)
     }
@@ -392,6 +396,9 @@ impl AgentCaps {
             to: kept.clone(),
         })
         .map_err(failed)?;
+        if record.own_branch {
+            self.own_git_again(&record).map_err(failed)?;
+        }
         git.output(&Verb::DropRef {
             kind: RefKind::Discarded,
             id: change_id(id),
@@ -400,7 +407,27 @@ impl AgentCaps {
         .map_err(failed)?;
         record.state = State::Stopped;
         record.kept = None;
+        record.writer = record
+            .writer
+            .begun(AgentAccess::Sandboxed, writer::boot())
+            .ended(true);
         Self::put(held, record)
+    }
+
+    /// Gives a restored own-branch copy its git folder: the one set aside when it was
+    /// discarded, else a new one at the agent's base.
+    fn own_git_again(&self, record: &Record) -> Result<(), &'static str> {
+        let copy = Self::worktree(record);
+        if discarded_git::give_back(record, &copy)? {
+            return Ok(());
+        }
+        own_branch::give(
+            &record.root,
+            &copy,
+            &Self::lease(record).gitdir,
+            &record.branch,
+            &record.base,
+        )
     }
 
     /// Merges the target branch's newer commits into a stopped agent's copy.

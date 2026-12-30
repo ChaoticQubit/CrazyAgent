@@ -72,12 +72,19 @@ fn own_folders(layout: &HostLayout, program: &str) -> Option<Vec<PathBuf>> {
 
 impl Programs {
     /// The search for one program, only in [`own_folders`] for a tool that has them.
-    fn of(layout: &HostLayout, program: &str) -> Self {
+    pub(crate) fn of(layout: &HostLayout, program: &str) -> Self {
         let seed = layout::host_finding_seed(layout);
         let places = crate::search_places::places(layout);
         if let Some(own) = own_folders(layout, program) {
             return Self::over(places, seed, own, probed);
         }
+        Self::over_app_folders(layout, places)
+    }
+
+    /// The search over the app's own install folders, then every folder of `places`.
+    /// Inputs: the layout and the places. Output: the provider.
+    pub(crate) fn over_app_folders(layout: &HostLayout, places: Places) -> Self {
+        let seed = layout::host_finding_seed(layout);
         #[cfg(unix)]
         let mut folders = {
             let setup = layout.setup();
@@ -106,8 +113,10 @@ impl Programs {
         }
     }
 
-    fn search(&self, program: &str) -> Vec<Program> {
-        let mut found: Vec<Program> = Vec::new();
+    /// The files of a program name the folders hold, in folder order, each with how the
+    /// host would start it. Input: the name. Output: at most [`FOUND_MAX`], each path once.
+    pub(crate) fn resolved(&self, program: &str) -> Vec<(String, finding::Resolved)> {
+        let mut found: Vec<(String, finding::Resolved)> = Vec::new();
         for folder in &self.folders {
             if found.len() == FOUND_MAX {
                 break;
@@ -119,18 +128,24 @@ impl Programs {
             let Some(path) = file.to_str().filter(|path| path.len() <= PATH_BYTES_MAX) else {
                 continue;
             };
-            if found.iter().any(|one| one.path == path) {
+            if found.iter().any(|(one, _)| one == path) {
                 continue;
             }
-            let version = (self.version)(&resolved.program, self.seed.clone())
-                .filter(|version| version.len() <= VERSION_BYTES_MAX);
-            found.push(Program {
-                path: path.to_owned(),
-                version,
-            });
+            found.push((path.to_owned(), resolved));
         }
         assert!(found.len() <= FOUND_MAX);
         found
+    }
+
+    fn search(&self, program: &str) -> Vec<Program> {
+        self.resolved(program)
+            .into_iter()
+            .map(|(path, resolved)| Program {
+                path,
+                version: (self.version)(&resolved.program, self.seed.clone())
+                    .filter(|version| version.len() <= VERSION_BYTES_MAX),
+            })
+            .collect()
     }
 }
 

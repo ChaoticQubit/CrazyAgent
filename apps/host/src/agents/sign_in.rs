@@ -72,7 +72,7 @@ const FAILED: &str = "agents_sign_in_failed";
 /// A vendor's own command line, run for one account in its sign-in home.
 #[derive(Clone)]
 pub(super) struct Cli {
-    words: Vec<PathBuf>,
+    pub(super) words: Vec<PathBuf>,
     home: PathBuf,
     codex: bool,
 }
@@ -637,8 +637,7 @@ impl AgentCaps {
     /// harness id a caller named and the account. Output: the harness and the command line.
     pub(super) fn cli(&self, harness: &str, account: u64) -> Result<(&'static str, Cli), Refusal> {
         let spec = known_harness(harness).map_err(rejected)?;
-        let name = spec.programs.first().expect("a harness names a program");
-        let (program, first) = self.exec.found(name).map_err(failed)?;
+        let (program, first) = self.harness_file(spec).map_err(failed)?;
         let program = fs::canonicalize(program).map_err(|_| failed("agents_program_unreadable"))?;
         let home = sign_in_home(self.layout.state_root(), spec.id, account);
         fs::DirBuilder::new()

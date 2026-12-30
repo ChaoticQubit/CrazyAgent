@@ -50,10 +50,12 @@ mod codex;
 mod codex_folder;
 pub(crate) mod desk;
 mod diff;
+mod discarded_git;
 mod editor_message;
 mod finished;
 mod git;
 pub(crate) mod graph;
+mod harness_file;
 pub(crate) mod host;
 mod input_gate;
 mod kept;
@@ -248,6 +250,7 @@ pub struct AgentCaps {
     runs: Arc<Runs>,
     projects: Box<dyn Projects>,
     accounts: Arc<dyn Accounts>,
+    search: harness_file::Search,
     desk: Option<Arc<dyn Desk>>,
     held: Mutex<Held>,
     inputs: input_gate::Gates,
@@ -269,6 +272,7 @@ impl AgentCaps {
         kept::sweep(layout.state_root(), &records);
         let unended = unended::Unended::read(records.folder(), boot());
         let caps = Self {
+            search: harness_file::over(&layout, places.clone()),
             exec: ExecCaps::new(layout.clone(), places),
             layout,
             runs: Arc::new(Runs::contained(kernel_sandbox::profile::warden::contained)),
@@ -291,6 +295,13 @@ impl AgentCaps {
         caps.settle_cut_off();
         let _ = caps.settled(&mut caps.held(), None);
         Ok(caps)
+    }
+
+    /// Searches for a harness file as the page does, over the places of this moment, so a
+    /// program installed or a project added since the start counts. Output: the provider.
+    pub(crate) fn finding_afresh(mut self) -> Self {
+        self.search = harness_file::afresh(&self.layout);
+        self
     }
 
     /// Gives every agent started from here the owner's instructions. Input: the desk that
@@ -1040,6 +1051,7 @@ impl agents::Provide for AgentCaps {
             return Err(rejected("agents_still_open"));
         }
         self.remove_copy(&record).map_err(failed)?;
+        discarded_git::forget(&record).map_err(failed)?;
         kept::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
         let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));

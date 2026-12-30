@@ -453,7 +453,7 @@ fn agent_provider(layout: &HostLayout, serving: &Arc<Serving>) -> std::io::Resul
             Box::new(dispatch::SavedKeys::new(&state_root)),
         )),
     )?;
-    Ok(agents.with_desk(Arc::new(desk)))
+    Ok(agents.finding_afresh().with_desk(Arc::new(desk)))
 }
 
 /// The tick's job that installs what the installer queue holds, over a writer of its own.
