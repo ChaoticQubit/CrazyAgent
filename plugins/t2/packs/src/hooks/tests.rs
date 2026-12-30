@@ -157,6 +157,16 @@ fn what_is_not_taken_is_named_and_nothing_of_it_can_be_added() {
         (command("echo \u{200b}"), "hidden", "PreToolUse"),
         (command("echo \u{202e}"), "hidden", "PreToolUse"),
         (command("true\nrm x"), "hidden", "PreToolUse"),
+        (command("echo\u{a0}x"), "hidden", "PreToolUse"),
+        (command("echo \u{3000}x"), "hidden", "PreToolUse"),
+        (
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash\u2003","hooks":[
+                {"type":"command","command":"true"}]}]}}"#
+                .to_string(),
+            "hidden",
+            "PreToolUse",
+        ),
+        (one("Stop\u{a0}", "true"), "event", "Stop\\u{a0}"),
         (command("echo \u{5d0}"), "hidden", "PreToolUse"),
         (command(&long), "long", "PreToolUse"),
         (
