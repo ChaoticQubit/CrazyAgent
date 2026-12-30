@@ -77,11 +77,11 @@ function choices(agent: Agent, shown: Shown, { acceptable, unshown, reading: lat
 }
 
 /** One change set: whose it is, its files and what the owner may do with it. Inputs: the
- * host, the agent, the page of files, what is shown of the diff, the form that commits the
- * owner's files, when it is needed, and whether the desktop app draws it. Output: the tree and
- * whether the host still reads the change. */
+ * host, the agent, the page of files, what is shown of the diff, what the owner is asked
+ * first, if anything, and whether the desktop app draws it. Output: the tree and whether the
+ * host still reads the change. */
 export async function detail(
-  host: Host, agent: Agent, paging: Paging, shown: Shown, commit: readonly Tree[], desktop: boolean,
+  host: Host, agent: Agent, paging: Paging, shown: Shown, asked: readonly Tree[], desktop: boolean,
 ): Promise<{ tree: Tree; reading: boolean }> {
   const kept = agent.state !== "accepted" && agent.state !== "discarded";
   const from = desktop && kept && actionable(agent.id) ? agent.id : null;
@@ -94,7 +94,7 @@ export async function detail(
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
     row(...choices(agent, shown, diff)),
-    ...commit,
+    ...asked,
     ...table,
     ...(paging.read === null && diff.reading ? [] : [diff.tree]),
   );

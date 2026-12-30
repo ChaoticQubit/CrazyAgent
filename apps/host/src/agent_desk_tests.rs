@@ -190,6 +190,21 @@ impl agents::Provide for Seen {
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
         self.unit(format!("discard {id} {}", &tree[..4]))
     }
+    fn unkept(&self, _: &'static str, id: String) -> Result<agents::Unkept, Refusal> {
+        self.note(format!("unkept {id}"));
+        let files = vec!["logs/ (no permission to open or move it)".to_owned()];
+        Ok(agents::Unkept { files })
+    }
+    fn discard_without(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        files: Vec<String>,
+    ) -> Result<(), Refusal> {
+        let files = files.join(", ");
+        self.unit(format!("discard_without {id} {} {files}", &tree[..4]))
+    }
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("restore {id}"))
     }
@@ -417,6 +432,10 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
 fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
     match name {
         "agent_desk.discard" => agent_desk::discard(h, text("ag-1"), text(&"a".repeat(40))),
+        "agent_desk.discard_without" => {
+            let files = vec![text("logs/ (the disk is full)")];
+            agent_desk::discard_without(h, text("ag-1"), text(&"a".repeat(40)), files)
+        }
         "agent_desk.accept_unshown" => {
             agent_desk::accept_unshown(h, text("ag-1"), text(&"a".repeat(40)), text("wip"))
                 .map(drop)
@@ -446,6 +465,10 @@ fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
     let seen = Seen::default();
     let rows = [
         ("agent_desk.discard", "discard ag-1 aaaa"),
+        (
+            "agent_desk.discard_without",
+            "discard_without ag-1 aaaa logs/ (the disk is full)",
+        ),
         ("agent_desk.remove", "remove ag-1"),
         (
             "agent_desk.accept_unshown",

@@ -603,6 +603,20 @@ fn the_sheet_names_the_project_the_host_holds_and_never_the_id_alone() {
             ask["rows"],
             json!([["Project", "Shop"], ["Agent's task", "Fix the cart"]])
         );
+        let words = ask["words"].as_str().expect("what it changes");
+        for part in [".env", "Not kept", "npm packages", "64 MB"] {
+            assert!(words.contains(part), "{part}: {words}");
+        }
+        let files = ["logs/ (no permission to open or move it)", "and 3 more"];
+        let input = json!({ "id": "a1", "tree": "a".repeat(40), "files": files });
+        let ask = asked("agent_desk.discard_without", input).await;
+        assert_eq!(ask["rows"][1], json!(["Agent's task", "Fix the cart"]));
+        assert_eq!(ask["rows"][2][0], "Lost for good");
+        for file in files {
+            assert!(ask["rows"].to_string().contains(file), "{ask}");
+        }
+        let words = ask["words"].as_str().expect("what it changes");
+        assert!(words.contains("cannot come back"), "{words}");
         let ask = asked("agent_desk.discard", json!({ "id": "a9" })).await;
         assert_eq!(ask["rows"], json!([["Agent", "a9"]]));
         let input = json!({ "id": "a1", "tree": "a".repeat(40), "message": "Add data" });

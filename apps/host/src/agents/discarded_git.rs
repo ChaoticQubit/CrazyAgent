@@ -2,6 +2,7 @@
 //! which no confined agent can write, so a restore gives the copy its commits back.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::records::Record;
@@ -51,15 +52,38 @@ pub(super) fn keep(record: &Record, copy: &Path) -> Result<(), &'static str> {
 }
 
 /// Puts a git folder set aside back into a new copy, over its link into the project's
-/// repository. Inputs: the record and the copy. Output: whether there was one, or
-/// `agents_own_branch_failed`.
+/// repository or where there is none. Inputs: the record and the copy. Output: whether there
+/// was one, or `agents_own_branch_failed`.
 pub(super) fn give_back(record: &Record, copy: &Path) -> Result<bool, &'static str> {
     let kept = place(record)?;
     if !is_folder(&kept) {
         return Ok(false);
     }
     let git = copy.join(".git");
-    fs::remove_file(&git).map_err(|_| FAILED)?;
+    match fs::remove_file(&git) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(FAILED),
+        _ => {}
+    }
     fs::rename(kept, git).map_err(|_| FAILED)?;
     Ok(true)
+}
+
+/// Sets the git folder of a copy a restore did not finish aside again, before that copy is
+/// removed. Nothing is moved while one is already aside, since that is the agent's. Inputs:
+/// the record and the copy. Output: done, or `agents_own_branch_failed`.
+pub(super) fn keep_left(record: &Record, copy: &Path) -> Result<(), &'static str> {
+    match is_folder(&place(record)?) {
+        true => Ok(()),
+        false => keep(record, copy),
+    }
+}
+
+/// Puts a git folder set aside back into a copy that has none, as a discard that stopped
+/// half way leaves it. A failure goes to the log alone. Inputs: the record and the copy.
+pub(super) fn back_if_missing(record: &Record, copy: &Path) {
+    let missing = fs::symlink_metadata(copy.join(".git"))
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound);
+    if missing && let Err(code) = give_back(record, copy) {
+        eprintln!("{code} id={}", record.id);
+    }
 }

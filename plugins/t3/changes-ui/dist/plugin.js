@@ -118,12 +118,15 @@ function encodeBytes(value            )         {
   return text;
 }
 
+const room = (size        )             =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0)                          : new Uint8Array(size);
+
 function decodeBytes(value      )             {
   if (typeof value !== "string" || value.length % 4 !== 0) {
     throw new TypeError("sdk_wire_bytes");
   }
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  const out = room((value.length / 4) * 3 - pad);
   let at = 0;
   for (let index = 0; index < value.length; index += 4) {
     const quad = [0, 1, 2, 3].map((offset) => {
@@ -490,6 +493,31 @@ function discard(host      , id        , tree        )                        {
   return call(host, DISCARD, { id, tree }, () => null);
 }
 
+const UNKEPT             = {
+  name: "agent_desk.unkept",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function unkept(host      , id        )                          {
+  return call(host, UNKEPT, { id }, (value) => value          );
+}
+
+const DISCARD_WITHOUT             = {
+  name: "agent_desk.discard_without",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function discardWithout(
+  host      ,
+  id        ,
+  tree        ,
+  files                   ,
+)                        {
+  return call(host, DISCARD_WITHOUT, { id, tree, files }, () => null);
+}
+
 const RESTORE             = {
   name: "agent_desk.restore",
   tier: "t2",
@@ -708,7 +736,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, UNKEPT, unkept, DISCARD_WITHOUT, discardWithout, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m2 = (() => {
@@ -849,6 +877,8 @@ const WORDS                                      = {
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
   agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
+  agents_ignored_files_not_kept: "Nothing was discarded: the files Git ignores in the agent's copy could not be set aside. Check that the disk has room and the project's folder can be written to, then try again.",
+  agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
   agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",
   agents_landing_write_failed: "The files couldn't be written, so your project is as it was. Check that the disk has room and that the project's folders can be changed, then try again.",
@@ -856,6 +886,7 @@ const WORDS                                      = {
   agents_project_folder_unsafe: "The project's folder or its .git folder is missing or was replaced by a link, so nothing was changed.",
   agents_index_locked: "Another git command is using this project. Wait until it ends, then try again.",
   agents_index_lock_taken: "Git's lock on this project was taken away while your files were changing, so the change was stopped and your branch is as it was. Try again.",
+  agents_disk_cannot_lock: "This project is on a disk that has no safe way to lock Git's files, so nothing was changed. Move the project to the disk of this computer, then try again.",
   agents_index_left_old: "The change is on your branch, but Git's list of the project's files could not be updated, so git status shows it as undone. Run git reset in the project's folder before you commit.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
@@ -864,6 +895,7 @@ const WORDS                                      = {
   agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_held: "Git couldn't move your branch, so your project is as it was. Another git command may be using it, or the disk may be full. Try again in a moment.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_copy_unreadable: "The agent's copy can't be read right now, so nothing was changed. Check that the project's folder can be opened, then try again.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
@@ -1497,7 +1529,7 @@ function choices(agent       , shown       , { acceptable, unshown, reading: lat
 }
 
 async function detail(
-  host      , agent       , paging        , shown       , commit                 , desktop         ,
+  host      , agent       , paging        , shown       , asked                 , desktop         ,
 )                                            {
   const kept = agent.state !== "accepted" && agent.state !== "discarded";
   const from = desktop && kept && actionable(agent.id) ? agent.id : null;
@@ -1510,7 +1542,7 @@ async function detail(
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
     row(...choices(agent, shown, diff)),
-    ...commit,
+    ...asked,
     ...table,
     ...(paging.read === null && diff.reading ? [] : [diff.tree]),
   );
@@ -1626,7 +1658,29 @@ function dialog(draft       , newer         )       {
 return { INVALID, MOVED, none, fieldId, mayCommit, opened, dialog };
 })();
 
-const { accept, acceptUnshown, commitOwnerFiles, discard, list, restore, undo, update } = __m1;
+const __m11 = (() => {
+const { unkept } = __m1;
+const { button, clean, el, heading, row, text } = __m3;
+const NOTHING         = { id: "", files: [] };
+
+async function lost(host      , id        )                  {
+  const read = await unkept(host, id);
+  return read.ok && read.value.files.length > 0 ? { id, files: read.value.files } : NOTHING;
+}
+
+function without({ id, files }        )       {
+  return el(
+    { kind: "card", action: null },
+    heading("Files that cannot be kept"),
+    text("These files could not be set aside. If you go on, they are deleted for good. Everything else can be restored."),
+    ...files.map((file) => text(clean(file), "muted")),
+    row(button("Discard without these files", `without:${id}`)),
+  );
+}
+return { NOTHING, lost, without };
+})();
+
+const { accept, acceptUnshown, commitOwnerFiles, discard, discardWithout, list, restore, undo, update } = __m1;
 const { TICK } = __m2;
 const { button, el, heading, reply, row, stack, text } = __m3;
 const { failed, words } = __m4;
@@ -1634,6 +1688,7 @@ const { detail } = __m9;
 const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m10;
 const { turn, unchanged, unseen, wait } = __m7;
 const { changed, forget, sets } = __m8;
+const { NOTHING, lost, without } = __m11;
 
 const KINDS = ["agent_desk.AgentsChanged"];
 
@@ -1642,6 +1697,7 @@ const page = {
   note: "",
   problem: "",
   blocked: { id: "", message: "" },
+  unkept: NOTHING,
   turn: 0,
   older: 0,
   agent: null                ,
@@ -1657,6 +1713,7 @@ function pick(id        )       {
   }
   page.paging = { after: 0, earlier: [], read: null };
   page.shown = unseen(id);
+  page.unkept = NOTHING;
 }
 
 function commitForm(id        )         {
@@ -1694,7 +1751,10 @@ async function changesPage(host      , project        , desktop         )       
   ];
   const card = shown === null
     ? null
-    : await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : [], desktop);
+    : await detail(host, shown, page.paging, page.shown, [
+      ...(page.blocked.id === shown.id ? commitForm(shown.id) : []),
+      ...(page.unkept.id === shown.id ? [without(page.unkept)] : []),
+    ], desktop);
   const nothing = reading ? [wait()] : [
     el({ kind: "empty", text: "No changes yet" }),
     text("When an agent edits files, its changes wait here for you to review and accept.", "muted"),
@@ -1744,17 +1804,27 @@ function movedSince(id        )       {
   pick(id);
 }
 
-async function discardChanges(host      , id        )                {
+async function discardChanges(host      , id        , read                          )                {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
   if (tree === "") {
     page.problem = "Read the changes, then discard them.";
   } else if (!(await unchanged(host, page.shown)).same && page.shown.newer) {
     movedSince(id);
   } else {
-    const discarded = await discard(host, id, tree);
-    if (!discarded.ok && "code" in discarded.refusal && discarded.refusal.code === "agents_changes_moved") {
+    const discarded = read === null ? await discard(host, id, tree) : await discardWithout(host, id, tree, read);
+    const code = !discarded.ok && "code" in discarded.refusal ? discarded.refusal.code : "";
+    page.unkept = code === "agents_ignored_files_not_kept" ? await lost(host, id) : NOTHING;
+    if (code === "agents_changes_moved") {
       movedSince(id);
-    } else if (settled(discarded, "Discarded. You can restore these changes.")) pick(id);
+    } else if (settled(discarded, read === null
+      ? "Discarded. You can restore these changes."
+      : "Discarded without the files that were listed. You can restore the rest.")) {
+      pick(id);
+    } else if (page.unkept.id === id) {
+      page.problem = read === null
+        ? "Nothing was discarded: some files cannot be kept."
+        : "Nothing was discarded: the files that cannot be kept are other ones now.";
+    }
   }
 }
 
@@ -1836,7 +1906,8 @@ async function act(
   } else if (verb === "send" || verb === "keep" || verb === "review") {
     await answered(host, verb, id, action.inputs?.[fieldId(page.draft)] ?? page.draft.typed);
   }
-  else if (verb === "discard") await discardChanges(host, id);
+  else if (verb === "discard") await discardChanges(host, id, null);
+  else if (verb === "without" && page.unkept.id === id) await discardChanges(host, id, page.unkept.files);
   else if (verb === "restore") await wrote(await restore(host, id), id, "Restored. The changes are ready to review again.");
   else if (verb === "undo") await wrote(await undo(host, id), id, "Taken off your branch. The changes are kept.");
   else if (verb === "update") await wrote(await update(host, id), id, "Your branch is merged into the agent's copy.");

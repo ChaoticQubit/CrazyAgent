@@ -11,8 +11,9 @@ const NAMING: Duration = Duration::from_secs(2);
 
 /// The input fields with no row: a revision or digest the host checks and writes nowhere, and
 /// the warning the sheet shows as its own words.
-const ROWLESS: [(&str, &str); 8] = [
+const ROWLESS: [(&str, &str); 9] = [
     ("agent_desk.create_repository", "digest"),
+    ("agent_desk.discard_without", "tree"),
     ("mcp.approve", "version"),
     ("project_policy.save", "version"),
     ("project_policy.save_full_access", "version"),
@@ -72,8 +73,11 @@ pub(super) const ACTIONS: &[Action] = actions![
         "This change is too large to show in full. All of it lands on your branch."
         ["id" "Agent", "tree" "Changed files", "message" "Commit message"];
     "agent_desk.discard" "Discard an agent's changes"
-        "The agent is stopped and its copy removed. Its changes are set aside, so you can restore them."
+        "The agent is stopped and its copy removed. Its changes are set aside, so you can restore them, with the files Git ignores, such as .env. Not kept: ignored folders that tools make again, such as installed npm packages, target, dist and build, and the largest ignored files once all of them pass 64 MB or 4,096 files."
         ["id" "Agent"];
+    "agent_desk.discard_without" "Discard an agent's changes without some files"
+        "The agent is stopped and its copy deleted. Its changes are set aside, so you can restore them. The files listed here cannot be set aside. They are deleted and cannot come back."
+        ["id" "Agent", "files" "Lost for good"];
     "agent_desk.remove" "Remove a finished agent's copy"
         "The agent's separate copy of the project and its branch are deleted." ["id" "Agent"];
     "agent_desk.remove_leftover" "Delete a left over agent copy"

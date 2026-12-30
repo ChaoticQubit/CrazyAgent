@@ -8,6 +8,8 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
+use super::steps::{Step, lacks};
+
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -35,6 +37,10 @@ impl Mark {
             size: found.st_size as u64,
             written: (found.st_mtime as i64, found.st_mtime_nsec as i64),
         }
+    }
+
+    pub(crate) fn size(&self) -> u64 {
+        self.size
     }
 
     /// Whether both are one file, written to since or not.
@@ -126,6 +132,28 @@ impl Below {
         }
     }
 
+    /// When the file or link at a path, or what is known of it, last changed, in milliseconds
+    /// since the epoch, zero when there is none.
+    #[allow(clippy::unnecessary_cast)]
+    pub(crate) fn changed_ms(&self, path: &[u8]) -> io::Result<u64> {
+        let (parent, leaf) = split(path)?;
+        let Some(parent) = self.folder(parent)? else {
+            return Ok(0);
+        };
+        let found = match rustix::fs::statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => return Ok(0),
+            found => found?,
+        };
+        let since = |seconds: i64, nanos: i64| {
+            let millis = seconds
+                .saturating_mul(1_000)
+                .saturating_add(nanos / 1_000_000);
+            u64::try_from(millis).unwrap_or_default()
+        };
+        Ok(since(found.st_ctime as i64, found.st_ctime_nsec as i64)
+            .max(since(found.st_mtime as i64, found.st_mtime_nsec as i64)))
+    }
+
     /// The names in the folder at a path with their file numbers, none for no folder.
     pub(crate) fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
         let Some(folder) = self.folder(path)? else {
@@ -206,22 +234,100 @@ impl Below {
         Ok(())
     }
 
+    /// Gives the folder at a path a mode, whatever rights to it there are.
+    #[allow(clippy::useless_conversion)]
+    pub(crate) fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        let (parent, leaf) = split(path)?;
+        let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
+        let mode = mode.try_into().map_err(|_| ErrorKind::InvalidInput)?;
+        let mode = Mode::from_raw_mode(mode);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let held = rustix::fs::openat(&parent, leaf, FOLDER | OFlags::PATH, Mode::empty())?;
+            let at = format!("/proc/self/fd/{}", held.as_raw_fd());
+            Ok(rustix::fs::chmod(at, mode)?)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(rustix::fs::chmodat(
+            &parent,
+            leaf,
+            mode,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?)
+    }
+
+    /// Gives the owner every right to the folder at a path and to those in it, as far as the
+    /// disk lets it.
+    pub(crate) fn open_up(&self, path: &[u8]) {
+        let mut folders = vec![path.to_vec()];
+        while let Some(folder) = folders.pop() {
+            let Ok(Stood::Folder(mode)) = self.stood(&folder) else {
+                continue;
+            };
+            if mode & 0o700 != 0o700 {
+                let _ = self.set_mode(&folder, mode | 0o700);
+            }
+            let names = self.names(&folder).unwrap_or_default();
+            folders.extend(
+                names
+                    .iter()
+                    .map(|(name, _)| [&folder[..], b"/", name].concat()),
+            );
+        }
+    }
+
     /// Renames what stands at a path to a path below another folder, whose folders are
-    /// there, replacing nothing. Output: the error, `AlreadyExists` for a taken path.
+    /// there, replacing nothing. A disk that cannot do that in one step first gets an empty
+    /// file at the new path, which no other program can then make, and the file goes over it.
+    /// Output: the error, `AlreadyExists` for a taken path.
     pub(crate) fn rename(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
+        match self.rename_new(from, other, to) {
+            Err(error) if error.kind() == ErrorKind::Unsupported => {}
+            renamed => return renamed,
+        }
+        let ((folder, old), (into, new)) = (split(from)?, split(to)?);
+        let folder = self.folder(folder)?.ok_or(ErrorKind::NotFound)?;
+        rustix::fs::statat(&folder, old, AtFlags::SYMLINK_NOFOLLOW)?;
+        drop(other.create(to)?);
+        let into = other.folder(into)?.ok_or(ErrorKind::NotADirectory)?;
+        rustix::fs::renameat(&folder, old, &into, new).map_err(|error| {
+            let _ = rustix::fs::unlinkat(&into, new, AtFlags::empty());
+            error.into()
+        })
+    }
+
+    /// Renames as [`Self::rename`] does, in one step of the disk or as a second name that then
+    /// becomes the only one, so the file is the same one all along. Output: the error,
+    /// `Unsupported` for a disk that can do neither, with nothing moved.
+    pub(crate) fn rename_new(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
         let ((from, old), (to, new)) = (split(from)?, split(to)?);
         let from = self.folder(from)?.ok_or(ErrorKind::NotFound)?;
         let to = other.folder(to)?.ok_or(ErrorKind::NotADirectory)?;
-        match rustix::fs::renameat_with(&from, old, &to, new, RenameFlags::NOREPLACE) {
-            Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => {
-                match rustix::fs::statat(&to, new, AtFlags::SYMLINK_NOFOLLOW) {
-                    Err(Errno::NOENT) => Ok(rustix::fs::renameat(&from, old, &to, new)?),
-                    Ok(_) => Err(ErrorKind::AlreadyExists.into()),
-                    Err(error) => Err(error.into()),
-                }
-            }
-            renamed => Ok(renamed?),
+        let renamed = if lacks(Step::RenameNew) {
+            Err(Errno::NOTSUP)
+        } else {
+            rustix::fs::renameat_with(&from, old, &to, new, RenameFlags::NOREPLACE)
+        };
+        match renamed {
+            Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => {}
+            renamed => return Ok(renamed?),
         }
+        let linked = if lacks(Step::Link) {
+            Err(Errno::NOTSUP)
+        } else {
+            rustix::fs::linkat(&from, old, &to, new, AtFlags::empty())
+        };
+        match linked {
+            Err(Errno::PERM | Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => {
+                return Err(ErrorKind::Unsupported.into());
+            }
+            linked => linked?,
+        }
+        rustix::fs::unlinkat(&from, old, AtFlags::empty()).map_err(|error| {
+            let _ = rustix::fs::unlinkat(&to, new, AtFlags::empty());
+            error.into()
+        })
     }
 
     /// Renames a file over another in one folder.

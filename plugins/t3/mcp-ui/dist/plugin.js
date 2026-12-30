@@ -162,12 +162,15 @@ function encodeBytes(value            )         {
   return text;
 }
 
+const room = (size        )             =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0)                          : new Uint8Array(size);
+
 function decodeBytes(value      )             {
   if (typeof value !== "string" || value.length % 4 !== 0) {
     throw new TypeError("sdk_wire_bytes");
   }
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  const out = room((value.length / 4) * 3 - pad);
   let at = 0;
   for (let index = 0; index < value.length; index += 4) {
     const quad = [0, 1, 2, 3].map((offset) => {

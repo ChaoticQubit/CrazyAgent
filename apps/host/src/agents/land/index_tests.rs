@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -141,6 +142,18 @@ fn a_lock_on_head_our_own_git_left_when_it_was_ended_goes_at_the_next_start() {
         assert_eq!(accept(&case, &agent).is_ok(), moment == "indexed");
         case.caps.undo(PLUGIN, agent.id).expect("undone");
     }
+}
+
+#[test]
+fn a_lock_on_head_that_cannot_be_read_at_a_start_goes_at_the_next_try() {
+    let (mut case, agent, lock) = with_head_lock("moved", "", Duration::ZERO);
+    let rights = |mode| fs::set_permissions(&lock, fs::Permissions::from_mode(mode));
+    rights(0).expect("shut");
+    case.caps = case.restarted();
+    assert!(lock.exists());
+    rights(0o644).expect("open");
+    case.caps.undo(PLUGIN, agent.id).expect("undone");
+    assert!(!lock.exists());
 }
 
 #[test]

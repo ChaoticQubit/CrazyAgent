@@ -105,8 +105,9 @@ impl Event {
 /// What the owner is told of a change of the project's files that did not run to its end.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Told<'a> {
-    /// It was cut short, and it was finished or undone afterwards.
-    Settled { done: bool },
+    /// It was cut short, and it was finished or undone afterwards. `stays` says that the
+    /// branch of one that was undone is where the owner moved it since.
+    Settled { done: bool, stays: bool },
     /// Newer files of the owner's are in these folders, given from the project's.
     Kept(&'a [PathBuf]),
     /// Files of the owner's could not be put back and are in these folders, none when only
@@ -114,6 +115,9 @@ pub(super) enum Told<'a> {
     Left(&'a [PathBuf]),
     /// The change is on its branch, and the project's index could not be brought up to it.
     OldIndex,
+    /// The agent's copy was written to since its accept, or not all of it can be looked at, so
+    /// it is not removed.
+    CopyStays,
 }
 
 /// The folders of a row, in words.
@@ -128,20 +132,23 @@ fn named(places: &[PathBuf]) -> String {
 impl Told<'_> {
     fn kind(self) -> &'static str {
         match self {
-            Self::Settled { done: true } => "landing_finished",
-            Self::Settled { done: false } => "landing_undone",
-            Self::Kept(_) => "files_kept",
+            Self::Settled { done: true, .. } => "landing_finished",
+            Self::Settled { done: false, .. } => "landing_undone",
+            Self::Kept(_) | Self::CopyStays => "files_kept",
             Self::Left(_) => "files_left",
             Self::OldIndex => "index_left",
         }
     }
 
-    fn words(self, goal: &str) -> String {
+    fn words(self, goal: &str, agent: &str) -> String {
         match self {
-            Self::Settled { done: true } => {
+            Self::Settled { done: true, .. } => {
                 format!("Changing your files for \"{goal}\" was cut short. It is now complete")
             }
-            Self::Settled { done: false } => {
+            Self::Settled { stays: true, .. } => format!(
+                "Changing your files for \"{goal}\" was cut short. Your files were put back, but your branch stays where you moved it, so git status can show the change as staged"
+            ),
+            Self::Settled { .. } => {
                 format!(
                     "Changing your files for \"{goal}\" was cut short. The change was taken back"
                 )
@@ -155,6 +162,10 @@ impl Told<'_> {
             ),
             Self::OldIndex => format!(
                 "Your branch changed for \"{goal}\", but Git's list of the project's files could not be updated. Run git reset in the project's folder"
+            ),
+            Self::CopyStays => format!(
+                "Files in the agent's copy for \"{goal}\" changed after you accepted it, or could not all be checked, so the copy was kept. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
             ),
             Self::Left(places) => format!(
                 "Some of your files could not be put back after \"{goal}\". They are in {} in the project's folder",
@@ -278,7 +289,7 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
         at_ms,
         agent: &record.id,
         kind: told.kind(),
-        text: told.words(&goal),
+        text: told.words(&goal, &record.id),
         goal,
     };
     let names_a_folder = matches!(told, Told::Kept(_) | Told::Left(_));

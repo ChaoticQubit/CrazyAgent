@@ -1,5 +1,6 @@
 use began::Began;
-use std::collections::HashMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -242,6 +243,10 @@ struct Held {
     shells: terminal::Shells,
     unended: unended::Unended,
     closing: bool,
+    /// The changes a stopped host left whose lock on HEAD could not be looked at yet.
+    heads: BTreeSet<String>,
+    /// What the last refused discard of an agent could not set aside, by the agent's id.
+    unkept: HashMap<String, Vec<String>>,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -301,6 +306,8 @@ impl AgentCaps {
                 shells: terminal::Shells::new(),
                 unended,
                 closing: false,
+                heads: BTreeSet::new(),
+                unkept: HashMap::new(),
             }),
         };
         caps.settle_cut_off();
@@ -375,6 +382,7 @@ impl AgentCaps {
             runs: &self.runs,
             root,
             wait_max: git::WAIT_MAX,
+            owner: OnceCell::new(),
         }
     }
 
@@ -872,7 +880,7 @@ impl agents::Provide for AgentCaps {
     fn list(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
-        self.expire(&held);
+        self.expire(&mut held);
         Ok(Self::listed(&held, &project, after, |_| true))
     }
 
@@ -1023,7 +1031,26 @@ impl agents::Provide for AgentCaps {
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
         let _still = self.reads.changing(Some(&id));
-        self.discarded(&mut self.held(), &id, &tree)
+        self.discarded(&mut self.held(), &id, &tree, None)
+    }
+
+    fn unkept(&self, _: &'static str, id: String) -> Result<agents::Unkept, Refusal> {
+        let held = self.held();
+        Self::record(&held, &id)?;
+        let lines = held.unkept.get(&id).into_iter().flatten().cloned();
+        let files = repository::bounded(lines);
+        Ok(agents::Unkept { files })
+    }
+
+    fn discard_without(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        files: Vec<String>,
+    ) -> Result<(), Refusal> {
+        let _still = self.reads.changing(Some(&id));
+        self.discarded(&mut self.held(), &id, &tree, Some(&files))
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -1084,7 +1111,7 @@ impl agents::Provide for AgentCaps {
     fn finished(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
-        self.expire(&held);
+        self.expire(&mut held);
         Ok(Self::listed(&held, &project, after, |record| {
             !at_work(record)
         }))
@@ -1372,6 +1399,7 @@ impl AgentCaps {
             kept: None,
             accepted: None,
             accepted_at_ms: 0,
+            copy_changed: false,
             landed_on: None,
             started_from: Some(base),
             session: Some(session),

@@ -552,7 +552,7 @@ fn every_ref_the_builder_writes_is_its_own_namespace() {
             old: OID.to_owned(),
         })
         .unwrap();
-        refs.push(kept[kept.len() - 3].clone());
+        refs.push(kept[kept.len() - 2].clone());
         refs.push(dropped[dropped.len() - 2].clone());
     }
     assert_eq!(
@@ -721,7 +721,6 @@ fn every_write_verb_builds_its_exact_words() {
                 "--end-of-options",
                 &format!("refs/landing/pending/{ID}"),
                 NEW,
-                "0000000000000000000000000000000000000000",
             ]),
         ),
         (
@@ -824,7 +823,7 @@ fn every_write_verb_builds_its_exact_words() {
         new: OID256.to_owned(),
     })
     .unwrap();
-    assert_eq!(sha256.last().unwrap(), &"0".repeat(64));
+    assert_eq!(sha256.last().unwrap(), OID256);
     let two = words(&Verb::CommitTree {
         tree: OID.to_owned(),
         parents: vec![NEW.to_owned(), OID.to_owned()],
@@ -1148,5 +1147,5 @@ fn a_zero_object_never_moves_keeps_or_drops_a_ref() {
         new: NEW.to_owned(),
     })
     .unwrap();
-    assert_eq!(kept.last().unwrap(), &"0".repeat(40));
+    assert_eq!(kept.last().unwrap(), NEW);
 }

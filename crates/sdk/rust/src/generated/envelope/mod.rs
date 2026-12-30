@@ -186,6 +186,21 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::DiscardOutput::from),
             )
         }
+        "agent_desk.unkept" => {
+            let (p0,) = crate::wire::call_input::<agent_desk::UnkeptInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_unkept(p0)
+                    .map(agent_desk::UnkeptOutput::from),
+            )
+        }
+        "agent_desk.discard_without" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<agent_desk::DiscardWithoutInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_discard_without(p0, p1, p2)
+                    .map(agent_desk::DiscardWithoutOutput::from),
+            )
+        }
         "agent_desk.restore" => {
             let (p0,) = crate::wire::call_input::<agent_desk::RestoreInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -381,6 +396,18 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "agents.discard" => {
             let (p0, p1) = crate::wire::call_input::<agents::DiscardInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_discard(p0, p1).map(agents::DiscardOutput::from))
+        }
+        "agents.unkept" => {
+            let (p0,) = crate::wire::call_input::<agents::UnkeptInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_unkept(p0).map(agents::UnkeptOutput::from))
+        }
+        "agents.discard_without" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<agents::DiscardWithoutInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_discard_without(p0, p1, p2)
+                    .map(agents::DiscardWithoutOutput::from),
+            )
         }
         "agents.restore" => {
             let (p0,) = crate::wire::call_input::<agents::RestoreInput>(input)?.into_parts();
@@ -2247,6 +2274,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.accept" => Some(&super::agent_desk::ACCEPT),
         "agent_desk.accept_unshown" => Some(&super::agent_desk::ACCEPT_UNSHOWN),
         "agent_desk.discard" => Some(&super::agent_desk::DISCARD),
+        "agent_desk.unkept" => Some(&super::agent_desk::UNKEPT),
+        "agent_desk.discard_without" => Some(&super::agent_desk::DISCARD_WITHOUT),
         "agent_desk.restore" => Some(&super::agent_desk::RESTORE),
         "agent_desk.undo" => Some(&super::agent_desk::UNDO),
         "agent_desk.update" => Some(&super::agent_desk::UPDATE),
@@ -2280,6 +2309,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.accept" => Some(&super::agents::ACCEPT),
         "agents.accept_unshown" => Some(&super::agents::ACCEPT_UNSHOWN),
         "agents.discard" => Some(&super::agents::DISCARD),
+        "agents.unkept" => Some(&super::agents::UNKEPT),
+        "agents.discard_without" => Some(&super::agents::DISCARD_WITHOUT),
         "agents.restore" => Some(&super::agents::RESTORE),
         "agents.undo" => Some(&super::agents::UNDO),
         "agents.update" => Some(&super::agents::UPDATE),

@@ -138,6 +138,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "agent_desk.commit_owner_files",
         "agent_desk.create_repository",
         "agent_desk.discard",
+        "agent_desk.discard_without",
         "agent_desk.remove",
         "agent_desk.remove_leftover",
         "agent_desk.save_landing",

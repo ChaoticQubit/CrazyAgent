@@ -123,6 +123,12 @@ fn with_each_field(value: &str) -> Vec<Verb> {
         Verb::Untracked {
             lease: lease_with(at("/w/repo/.git/worktrees/lease"), PathBuf::from(value)),
         },
+        Verb::Ignored {
+            lease: lease_with(PathBuf::from(value), at("/w/lease")),
+        },
+        Verb::Ignored {
+            lease: lease_with(at("/w/repo/.git/worktrees/lease"), PathBuf::from(value)),
+        },
         Verb::ChangedTree {
             from: text.clone(),
             to: NEW.to_owned(),
@@ -148,6 +154,7 @@ fn check_verbs() -> Vec<Verb> {
             commit: OID.to_owned(),
         },
         Verb::Untracked { lease: lease() },
+        Verb::Ignored { lease: lease() },
         Verb::ChangedTree {
             from: OID.to_owned(),
             to: NEW.to_owned(),
@@ -164,7 +171,7 @@ fn an_option_shaped_value_in_any_check_field_is_refused() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 3 * 9);
+    assert_eq!(checked, 3 * 11);
     for verb in check_verbs() {
         assert!(words(&verb).is_ok(), "{verb:?}");
     }
@@ -200,6 +207,14 @@ fn every_check_verb_builds_its_exact_words() {
             "--",
         ]),
         leased(&["ls-files", "-z", "--others", "--exclude-standard"]),
+        leased(&[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ]),
         owned(&[
             "diff-tree",
             "-r",

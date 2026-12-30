@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use landing::Verb;
 use landing::diff::{RawChange, Status};
@@ -9,7 +10,7 @@ use landing::diff::{RawChange, Status};
 use super::super::git::Git;
 use super::below::{Below, Mark, Names, Stood, beside, folders_of};
 use super::in_the_way::{IN_THE_WAY, SUBMODULE};
-use super::list::{Bytes, Entry, Folder, List, Now, Was};
+use super::list::{Bytes, Entry, Folder, INDEX_LOCK as LOCK, List, Now, Stage, Was};
 use super::steps::at;
 
 /// The refusal when a file changed between the look at it and its turn.
@@ -22,7 +23,6 @@ const NEW_CHANGED: &str = "agents_new_files_changed";
 pub(super) const UNWRITTEN: &str = "agents_landing_write_failed";
 
 const FOLDER_UNSAFE: &str = "agents_project_folder_unsafe";
-const LOCK: &[u8] = b"index.lock";
 const HEAD_LOCK: &[u8] = b"HEAD.lock";
 
 /// The most time between the two locks git makes to move the branch a project is on.
@@ -38,12 +38,14 @@ pub(super) struct Left {
     pub(super) waiting: Vec<PathBuf>,
     /// The folder something newer of the owner's was moved to, from the project's folder.
     pub(super) kept: Option<PathBuf>,
+    /// Whether a folder of the change's own could not be looked at.
+    pub(super) unread: bool,
 }
 
 impl Left {
     /// Whether every file of the owner's is in its place or the kept folder.
     pub(super) fn whole(&self) -> bool {
-        self.unsettled.is_empty() && self.waiting.is_empty()
+        self.unsettled.is_empty() && self.waiting.is_empty() && !self.unread
     }
 }
 
@@ -69,6 +71,27 @@ fn stage_error(error: &io::Error) -> &'static str {
         kind => {
             eprintln!("{UNWRITTEN} {kind}");
             UNWRITTEN
+        }
+    }
+}
+
+/// Whether two files hold the same bytes.
+fn same_files(one: File, other: File) -> io::Result<bool> {
+    if one.metadata()?.len() != other.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut one, mut other) = (io::BufReader::new(one), io::BufReader::new(other));
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    loop {
+        left.clear();
+        right.clear();
+        one.by_ref().take(1 << 16).read_to_end(&mut left)?;
+        other.by_ref().take(1 << 16).read_to_end(&mut right)?;
+        if left != right {
+            return Ok(false);
+        }
+        if left.is_empty() {
+            return Ok(true);
         }
     }
 }
@@ -393,9 +416,10 @@ impl<'a> Swap<'a> {
     /// newer files stay and the older ones go to the kept folder. Only a file the change put
     /// in, or one in the place of an older file that still waits, is ever moved: any other is
     /// the owner's, however old the list is. Every step finds out from the disk whether it is
-    /// still to do. Output: the paths whose step failed.
-    pub(super) fn undo(&self) -> BTreeSet<Vec<u8>> {
-        let newer_stay = !self.lock_ours();
+    /// still to do. Output: the paths whose step failed, or the error of a lock that cannot be
+    /// looked at, with nothing moved.
+    pub(super) fn undo(&self) -> io::Result<BTreeSet<Vec<u8>>> {
+        let newer_stay = !self.lock_ours()?;
         let mut unsettled = BTreeSet::new();
         let mut note = |path: &[u8], done: io::Result<()>| {
             if let Err(error) = done {
@@ -444,7 +468,7 @@ impl<'a> Swap<'a> {
             }
             at("undoing");
         }
-        unsettled
+        Ok(unsettled)
     }
 
     /// Takes one new file out of the project. One the owner wrote to since is kept. Inputs:
@@ -550,55 +574,88 @@ impl<'a> Swap<'a> {
         if let Some(target) = self.git.link(older)? {
             return Ok(self.project.link(own)? == Some(target));
         }
-        let (Some(one), Some(other)) = (self.git.file(older)?, self.project.file(own)?) else {
-            return Ok(false);
-        };
-        if one.metadata()?.len() != other.metadata()?.len() {
-            return Ok(false);
-        }
-        let (mut one, mut other) = (io::BufReader::new(one), io::BufReader::new(other));
-        let (mut left, mut right) = (Vec::new(), Vec::new());
-        loop {
-            left.clear();
-            right.clear();
-            one.by_ref().take(1 << 16).read_to_end(&mut left)?;
-            other.by_ref().take(1 << 16).read_to_end(&mut right)?;
-            if left != right {
-                return Ok(false);
-            }
-            if left.is_empty() {
-                return Ok(true);
-            }
+        match (self.git.file(older)?, self.project.file(own)?) {
+            (Some(one), Some(other)) => same_files(one, other),
+            _ => Ok(false),
         }
     }
 
     /// The change's folder of a name when it holds anything, from the project's folder.
-    fn place(&self, part: &str) -> Option<PathBuf> {
-        let full = self.work(part, b"");
-        match self.git.names(&full) {
-            Ok(names) if names.is_empty() => return None,
-            _ => {}
+    fn place(&self, part: &str) -> io::Result<Option<PathBuf>> {
+        if self.git.names(&self.work(part, b""))?.is_empty() {
+            return Ok(None);
         }
         let work = work_name(&self.list.name);
-        Some(Path::new(".git").join(work).join(part))
+        Ok(Some(Path::new(".git").join(work).join(part)))
     }
 
-    /// Whether the project's index lock is the one this change made.
-    pub(super) fn lock_ours(&self) -> bool {
-        self.list.lock.is_some_and(|lock| lock.is(&self.git, LOCK))
+    /// Whether the project's index lock is the one this change made. Output: the answer, or
+    /// the error of a lock that cannot be looked at.
+    pub(super) fn lock_ours(&self) -> io::Result<bool> {
+        let lock = self.list.lock;
+        lock.map_or(Ok(false), |lock| lock.is(&self.git, LOCK))
     }
 
-    /// Puts the index in the lock in place of the owner's when the lock is the change's own.
-    /// Output: whether the project's index is the change's now, true for a change that has
-    /// none.
-    pub(super) fn install(&self) -> bool {
-        let Some(lock) = self.list.lock else {
-            return true;
+    /// Whether the change's own lock holds the whole next index: every byte of the private
+    /// one it is copied from, or anything at all where git has removed that one.
+    fn lock_filled(&self) -> io::Result<bool> {
+        let private = format!("worktrees/{}/index", lease_name(&self.list.name));
+        let Some(lock) = self.git.file(LOCK)? else {
+            return Ok(false);
         };
-        if self.lock_ours()
-            && let Err(error) = self.git.replace(LOCK, b"index")
+        match self.git.file(private.as_bytes())? {
+            Some(private) => same_files(lock, private),
+            None => Ok(lock.metadata()?.len() > 0),
+        }
+    }
+
+    /// Whether the change can have moved its branch, from what it left on the disk. The next
+    /// index is written after the last file is switched and before the branch moves, so a
+    /// lock without it says no. A list that does not say how far the change is says yes only
+    /// with that index there and no file taken back. Output: the answer, or the error of
+    /// anything it depends on that cannot be read.
+    pub(super) fn may_have_moved(&self) -> io::Result<bool> {
+        let Some(lock) = self.list.lock else {
+            return Ok(true);
+        };
+        let ours = self.lock_ours()?;
+        if ours && !self.lock_filled()? {
+            return Ok(false);
+        }
+        if self.list.stage != Stage::Open || lock.is(&self.git, b"index")? {
+            return Ok(true);
+        }
+        if !ours || self.place("out")?.is_some() {
+            return Ok(false);
+        }
+        let mut unread = Ok(());
+        let waiting = self.waiting(|_, error| unread = Err(error));
+        unread?;
+        let mut entries = self.list.entries.iter();
+        Ok(entries.all(|entry| {
+            !matches!(entry.was, Was::Thing(..)) || waiting.contains(entry.path.0.as_slice())
+        }))
+    }
+
+    /// Puts the index in the lock in place of the owner's when the lock is the change's own
+    /// and holds one. Output: whether the project's index is the change's now, true for a
+    /// change that has none, or the error of a lock or index that cannot be looked at or put
+    /// in place, with the lock where it was.
+    pub(super) fn install(&self) -> io::Result<bool> {
+        let Some(lock) = self.list.lock else {
+            return Ok(true);
+        };
+        if self.lock_ours()?
+            && let Some(held) = self.git.file(LOCK)?
+            && held.metadata()?.len() > 0
         {
-            eprintln!("agents_index_write_failed {}", error.kind());
+            match self.git.replace(LOCK, b"index") {
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    eprintln!("agents_index_write_failed {}", error.kind());
+                    return Err(error);
+                }
+                _ => {}
+            }
         }
         lock.is(&self.git, b"index")
     }
@@ -618,56 +675,67 @@ impl<'a> Swap<'a> {
         entries.any(|entry| names.contains(entry.path.0.as_slice()))
     }
 
-    /// Whether a file git made for the branch holds the change's commit, and when it was made.
-    fn branch_file(&self, name: &str) -> Option<SystemTime> {
-        let file = self.git.file(name.as_bytes()).ok().flatten()?;
-        let made = file.metadata().ok()?.created().ok()?;
-        let mut text = String::new();
-        file.take(128).read_to_string(&mut text).ok()?;
-        (Some(text.trim_end()) == self.list.new.as_deref()).then_some(made)
+    /// A file git made for the branch, none unless it holds the change's commit.
+    fn branch_file(&self, name: &str) -> io::Result<Option<File>> {
+        let (Some(mut file), Some(new)) = (self.git.file(name.as_bytes())?, &self.list.new) else {
+            return Ok(None);
+        };
+        let mut text = Vec::new();
+        file.by_ref().take(128).read_to_end(&mut text)?;
+        Ok((text.trim_ascii_end() == new.as_bytes()).then_some(file))
     }
 
-    /// Removes the lock on HEAD that the change's git left when it was ended with the host
-    /// while it moved the branch, since no git can commit while it is there. It is that one
-    /// when it is empty, as git makes it, and was made with the branch's own lock, which
-    /// holds the change's commit or has become the branch. Only for a change a stopped host
-    /// left: that git no longer runs.
-    pub(super) fn unlock_head(&self) {
-        let branch = format!("refs/heads/{}", self.list.branch);
-        let locked = self.branch_file(&format!("{branch}.lock"));
-        let Some(moved) = locked.or_else(|| self.branch_file(&branch)) else {
-            return;
+    /// Removes a lock on HEAD that looks like the one the change's git left when it was ended
+    /// with the host while it moved the branch, since no git can commit while it is there. It
+    /// is empty, as git makes it, and was made within [`ONE_MOVE`] of the branch's own lock,
+    /// which holds the change's commit or has become the branch. A lock another git made
+    /// within that time looks the same and is removed too, whether that git still runs or
+    /// not. Only for a change a stopped host left. Output: done, or the error of a file that
+    /// cannot be looked at or removed.
+    pub(super) fn unlock_head(&self) -> io::Result<()> {
+        let Some(head) = self.git.file(HEAD_LOCK)? else {
+            return Ok(());
         };
-        let head = self.git.file(HEAD_LOCK).ok().flatten();
-        let head = head.and_then(|file| file.metadata().ok());
-        let made = head.filter(|found| found.len() == 0);
-        let Some(made) = made.and_then(|found| found.created().ok()) else {
-            return;
+        let branch = format!("refs/heads/{}", self.list.branch);
+        let moved = match self.branch_file(&format!("{branch}.lock"))? {
+            None => self.branch_file(&branch)?,
+            locked => locked,
+        };
+        let (head, Some(moved)) = (head.metadata()?, moved) else {
+            return Ok(());
+        };
+        let (Ok(made), Ok(moved)) = (head.created(), moved.metadata()?.created()) else {
+            return Ok(());
         };
         let apart = made
             .duration_since(moved)
             .unwrap_or_else(|before| before.duration());
-        if apart <= ONE_MOVE {
-            let _ = self.git.remove_own(HEAD_LOCK);
+        if head.len() == 0 && apart <= ONE_MOVE {
+            return self.unlinked(HEAD_LOCK);
         }
+        Ok(())
     }
 
     /// Removes the locks the change left: its own index lock and a branch lock that holds
-    /// its commit.
-    pub(super) fn unlock(&self) {
-        if self.lock_ours() {
-            let _ = self.git.remove_own(LOCK);
-        }
-        let Some(new) = &self.list.new else {
-            return;
+    /// its commit. Output: done, or the error when one stays or cannot be looked at.
+    pub(super) fn unlock(&self) -> io::Result<()> {
+        let index = match self.lock_ours() {
+            Ok(true) => self.unlinked(LOCK),
+            Ok(false) => Ok(()),
+            Err(error) => Err(error),
         };
-        let lock = format!("refs/heads/{}.lock", self.list.branch).into_bytes();
-        if let Ok(Some(file)) = self.git.file(&lock) {
-            let mut text = String::new();
-            let read = file.take(128).read_to_string(&mut text);
-            if read.is_ok() && text.trim_end() == new {
-                let _ = self.git.remove_own(&lock);
-            }
+        let lock = format!("refs/heads/{}.lock", self.list.branch);
+        if self.branch_file(&lock)?.is_some() {
+            self.unlinked(lock.as_bytes())?;
+        }
+        index
+    }
+
+    /// Removes a lock, done when it is gone already.
+    fn unlinked(&self, lock: &[u8]) -> io::Result<()> {
+        match self.git.remove_own(lock) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            removed => removed,
         }
     }
 
@@ -717,13 +785,24 @@ impl<'a> Swap<'a> {
         }
         let _ = self.git.remove_empty(&self.work("kept", b""));
         let _ = self.git.remove_empty(work_name(&self.list.name).as_bytes());
+        let mut unread = false;
+        let mut place = |part: &str| {
+            self.place(part).unwrap_or_else(|error| {
+                eprintln!("agents_keep_failed {}", error.kind());
+                unread = true;
+                None
+            })
+        };
+        let waiting = ["older", "out"]
+            .into_iter()
+            .filter_map(&mut place)
+            .collect();
+        let kept = place("kept");
         Left {
             unsettled,
-            waiting: ["older", "out"]
-                .iter()
-                .filter_map(|part| self.place(part))
-                .collect(),
-            kept: self.place("kept"),
+            waiting,
+            kept,
+            unread,
         }
     }
 }

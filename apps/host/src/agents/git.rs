@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -9,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Ending, Owner, RunId, Runs};
 use landing::diff::DIFF_BYTES_MAX;
-use landing::{Identity, IdentityKey, LISTING_BYTES_MAX, Lease, Prefix, Verb};
+use landing::reads::{self, Tip};
+use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use super::land::below::Below;
-use super::land::list::{Noted, Same};
-use super::land::settle::INDEX_LEFT;
-use super::land::steps::at;
+use super::land::list::{INDEX_LOCK, Noted, Same};
+use super::land::settle::{INDEX_LEFT, UNSETTLED};
+use super::land::steps::{at, git_began, git_ended};
 use super::land::swap::lease_name;
 use crate::layout::{HostLayout, repo_sandbox};
 use crate::plain_file;
@@ -35,8 +37,8 @@ pub(crate) const WAIT_MAX: Duration = Duration::from_secs(120);
 /// The wait between two reads of a quiet run.
 const POLL: Duration = Duration::from_millis(2);
 
-/// The lock git holds the owner's index with, below the git folder.
-const INDEX_LOCK: &[u8] = b"index.lock";
+/// The refusal while the project is on no branch.
+pub(crate) const DETACHED: &str = "agents_head_detached";
 
 /// The settings the host refuses a repository for, because git would start a program they
 /// name while it reads or writes files.
@@ -60,6 +62,7 @@ pub(crate) struct Git<'a> {
     pub(crate) root: &'a Path,
     /// The longest one run is waited for.
     pub(crate) wait_max: Duration,
+    pub(crate) owner: OnceCell<Identity>,
 }
 
 /// A git run's exit code and output, standard error included.
@@ -173,22 +176,19 @@ impl Git<'_> {
         self.run(verb)?.ok()
     }
 
-    /// The identity the repository names for the owner's commits, else the engine's.
-    /// Output: the identity.
+    /// The identity the repository names for the owner's commits, else the engine's. It is
+    /// read once for one `Git`, so every commit of one change carries the same. Output: the
+    /// identity.
     pub(crate) fn owner_identity(&self) -> Result<Identity, &'static str> {
-        let read = |key| -> Result<Option<String>, &'static str> {
-            let ran = self.run(&Verb::IdentityGet { key })?;
-            let text = String::from_utf8_lossy(&ran.out);
-            Ok((ran.code == 0)
-                .then(|| text.lines().next_back().unwrap_or_default().to_owned())
-                .filter(|value| !value.trim().is_empty()))
-        };
-        Ok(
-            match (read(IdentityKey::Name)?, read(IdentityKey::Email)?) {
-                (Some(name), Some(email)) => Identity { name, email },
-                _ => landing::engine_identity(),
-            },
-        )
+        if let Some(known) = self.owner.get() {
+            return Ok(known.clone());
+        }
+        let ran = self.run(&Verb::OwnerIdentity)?;
+        let found = Some(ran)
+            .filter(|ran| ran.code == 0)
+            .and_then(|ran| reads::identity(&ran.out))
+            .unwrap_or_else(landing::engine_identity);
+        Ok(self.owner.get_or_init(|| found).clone())
     }
 
     /// Runs one verb to its end. Input: the verb. Output: its code and output, or the
@@ -257,10 +257,12 @@ impl Git<'_> {
         );
         let leaves = self.exec.reserve(&key, owner)?;
         let ran = verb(&leaves.home)
+            .inspect(git_began)
             .and_then(|verb| landing::argv(&prefix, &verb))
             .and_then(|words| self.confined(&leaves, program, words, input, &enough))
             .and_then(|ran| then(&leaves.home, ran));
         torn_down(&leaves.folder, &leaves.profile);
+        git_ended();
         ran
     }
 
@@ -342,19 +344,32 @@ impl Git<'_> {
 
     /// The object id a verb prints on its last line. Input: the verb. Output: the id.
     pub(crate) fn id(&self, verb: &Verb) -> Result<String, &'static str> {
-        let out = self.run(verb)?.ok()?;
-        let text = String::from_utf8_lossy(&out);
-        let last = text.lines().next_back().unwrap_or_default();
-        landing::object_id(format!("{last}\n").as_bytes())
+        last_id(&self.run(verb)?.ok()?)
     }
 
-    /// The branch the project is on. Output: its short name, or `agents_head_detached`.
+    /// Where a branch is, read by one run. Input: the branch. Output: its commit, that
+    /// commit's tree and whether the project is on it, or none when one run cannot tell,
+    /// which the reads of one thing each then say why.
+    pub(crate) fn branch_tip(&self, branch: &str) -> Option<Tip> {
+        let ran = self.run(&Verb::BranchTip {
+            branch: branch.to_owned(),
+        });
+        let ran = ran.ok().filter(|ran| ran.code == 0)?;
+        reads::branch_tip(branch, &ran.out)
+    }
+
+    /// The branch the project is on. Output: its short name, `agents_head_detached` when it is
+    /// on none, or the failure when git cannot tell.
     pub(crate) fn current_branch(&self) -> Result<String, &'static str> {
+        const ON_NONE: i32 = 1;
         let ran = self.run(&Verb::CurrentBranch)?;
-        let text = String::from_utf8(ran.out).map_err(|_| FAILED)?;
+        if ran.code == ON_NONE {
+            return Err(DETACHED);
+        }
+        let text = String::from_utf8(ran.ok()?).map_err(|_| FAILED)?;
         let name = text.lines().next_back().unwrap_or_default();
-        if ran.code != 0 || name.is_empty() {
-            return Err("agents_head_detached");
+        if name.is_empty() {
+            return Err(FAILED);
         }
         Ok(name.to_owned())
     }
@@ -436,6 +451,13 @@ impl Git<'_> {
     }
 }
 
+/// The object id on the last line of a run's output. Input: the output. Output: the id.
+pub(crate) fn last_id(out: &[u8]) -> Result<String, &'static str> {
+    let text = String::from_utf8_lossy(out);
+    let last = text.lines().next_back().unwrap_or_default();
+    landing::object_id(format!("{last}\n").as_bytes())
+}
+
 /// The failure for a link or a file where the host keeps a folder of its own in a project.
 const UNSAFE: &str = "agents_project_folder_unsafe";
 
@@ -465,8 +487,8 @@ pub(crate) struct OwnerIndex {
 impl OwnerIndex {
     /// Locks the project's index and copies it. The change's list names the lock before it is
     /// in place. Inputs: the project folder and the change's list, on disk. Output: the held
-    /// index, or `agents_index_locked` while another git holds it, or
-    /// `agents_project_folder_unsafe`.
+    /// index, `agents_index_locked` while another git holds it, `agents_disk_cannot_lock` for
+    /// a disk that has no safe way to take the lock, or `agents_project_folder_unsafe`.
     pub(crate) fn take(root: &Path, noted: &mut Noted) -> Result<Self, &'static str> {
         const LOCKED: &str = "agents_index_locked";
         let project = Below::open(root).map_err(|_| UNSAFE)?;
@@ -488,8 +510,11 @@ impl OwnerIndex {
         let placed = noted.write().and_then(|()| {
             at("noted");
             held.git
-                .rename(&own, &held.git, INDEX_LOCK)
-                .map_err(|_| LOCKED)
+                .rename_new(&own, &held.git, INDEX_LOCK)
+                .map_err(|error| match error.kind() {
+                    ErrorKind::Unsupported => "agents_disk_cannot_lock",
+                    _ => LOCKED,
+                })
         });
         if placed.is_err() {
             let _ = held.git.remove_own(&own);
@@ -532,9 +557,7 @@ impl OwnerIndex {
             .git
             .remove_own(format!("{}/index", self.folder).as_bytes())
         {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err("agents_index_write_failed")
-            }
+            Err(error) if error.kind() != ErrorKind::NotFound => Err("agents_index_write_failed"),
             _ => Ok(()),
         }
     }
@@ -550,21 +573,33 @@ impl OwnerIndex {
     }
 
     /// Whether the project's index lock is still the one made here.
-    fn lock_ours(&self) -> bool {
-        let made = self.lock.metadata().ok();
-        made.is_some_and(|made| Same::of(&made).is(&self.git, INDEX_LOCK))
+    fn lock_ours(&self) -> std::io::Result<bool> {
+        Same::of(&self.lock.metadata()?).is(&self.git, INDEX_LOCK)
     }
 
     /// Puts the staged index in place of the owner's, once the branch has moved. Output:
-    /// done, or `agents_index_left_old`, which leaves a lock of another git where it is.
+    /// done, `agents_index_left_old`, which leaves a lock of another git where it is, or
+    /// `agents_landing_unsettled`, which leaves a lock that cannot be looked at or put in
+    /// place for the change's list.
     pub(crate) fn install(mut self) -> Result<(), &'static str> {
-        if !self.lock_ours() {
-            return Err(INDEX_LEFT);
+        let placed = self.lock_ours().and_then(|ours| {
+            if ours {
+                self.git.replace(INDEX_LOCK, b"index")?;
+            }
+            Ok(ours)
+        });
+        match placed {
+            Ok(true) => {
+                self.held = false;
+                Ok(())
+            }
+            Ok(false) => Err(INDEX_LEFT),
+            Err(error) => {
+                eprintln!("agents_index_write_failed {}", error.kind());
+                self.leave();
+                Err(UNSETTLED)
+            }
         }
-        let placed = self.git.replace(INDEX_LOCK, b"index");
-        placed.map_err(|_| INDEX_LEFT)?;
-        self.held = false;
-        Ok(())
     }
 
     /// Leaves the lock and the private folder for the change's list to settle.
@@ -578,7 +613,7 @@ impl Drop for OwnerIndex {
         if self.left || std::thread::panicking() {
             return;
         }
-        if self.held && self.lock_ours() {
+        if self.held && matches!(self.lock_ours(), Ok(true)) {
             let _ = self.git.remove_own(INDEX_LOCK);
         }
         let _ = self.git.remove_all_own(self.folder.as_bytes());

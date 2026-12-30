@@ -1,6 +1,6 @@
 import type { Host, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import {
-  accept, acceptUnshown, commitOwnerFiles, discard, list, restore, undo, update,
+  accept, acceptUnshown, commitOwnerFiles, discard, discardWithout, list, restore, undo, update,
 } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { TICK } from "../../../../crates/sdk/ts/src/tick.ts";
@@ -15,6 +15,7 @@ import { turn, unchanged, unseen, wait } from "./diff.ts";
 import type { Shown } from "./diff.ts";
 import type { Paging } from "./detail.ts";
 import { changed, forget, sets } from "./list.ts";
+import { NOTHING, lost, without } from "./unkept.ts";
 
 const KINDS = ["agent_desk.AgentsChanged"];
 
@@ -23,6 +24,7 @@ const page = {
   note: "",
   problem: "",
   blocked: { id: "", message: "" },
+  unkept: NOTHING,
   turn: 0,
   older: 0,
   agent: null as Agent | null,
@@ -39,6 +41,7 @@ function pick(id: string): void {
   }
   page.paging = { after: 0, earlier: [], read: null };
   page.shown = unseen(id);
+  page.unkept = NOTHING;
 }
 
 /** The form that commits the owner's uncommitted files and accepts after it. */
@@ -77,7 +80,10 @@ async function changesPage(host: Host, project: string, desktop: boolean): Promi
   ];
   const card = shown === null
     ? null
-    : await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : [], desktop);
+    : await detail(host, shown, page.paging, page.shown, [
+      ...(page.blocked.id === shown.id ? commitForm(shown.id) : []),
+      ...(page.unkept.id === shown.id ? [without(page.unkept)] : []),
+    ], desktop);
   const nothing = reading ? [wait()] : [
     el({ kind: "empty", text: "No changes yet" }),
     text("When an agent edits files, its changes wait here for you to review and accept.", "muted"),
@@ -134,18 +140,30 @@ function movedSince(id: string): void {
   pick(id);
 }
 
-/** Discards only the changes on screen: the host refuses a set that is no longer them. */
-async function discardChanges(host: Host, id: string): Promise<void> {
+/** Discards only the changes on screen: the host refuses a set that is no longer them. Files
+ * it cannot keep are named, and a second press goes on without those that were read. Inputs:
+ * the host, the set and the files that were read, none for the first press. */
+async function discardChanges(host: Host, id: string, read: readonly string[] | null): Promise<void> {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
   if (tree === "") {
     page.problem = "Read the changes, then discard them.";
   } else if (!(await unchanged(host, page.shown)).same && page.shown.newer) {
     movedSince(id);
   } else {
-    const discarded = await discard(host, id, tree);
-    if (!discarded.ok && "code" in discarded.refusal && discarded.refusal.code === "agents_changes_moved") {
+    const discarded = read === null ? await discard(host, id, tree) : await discardWithout(host, id, tree, read);
+    const code = !discarded.ok && "code" in discarded.refusal ? discarded.refusal.code : "";
+    page.unkept = code === "agents_ignored_files_not_kept" ? await lost(host, id) : NOTHING;
+    if (code === "agents_changes_moved") {
       movedSince(id);
-    } else if (settled(discarded, "Discarded. You can restore these changes.")) pick(id);
+    } else if (settled(discarded, read === null
+      ? "Discarded. You can restore these changes."
+      : "Discarded without the files that were listed. You can restore the rest.")) {
+      pick(id);
+    } else if (page.unkept.id === id) {
+      page.problem = read === null
+        ? "Nothing was discarded: some files cannot be kept."
+        : "Nothing was discarded: the files that cannot be kept are other ones now.";
+    }
   }
 }
 
@@ -202,7 +220,8 @@ async function answered(host: Host, verb: string, id: string, typed: string): Pr
 }
 
 /** Runs one press: pick a set, turn its file pages or diff parts, show newer changes,
- * accept, undo, discard, restore, update from the branch, or commit the owner's files and
+ * accept, undo, discard, discard without the files that cannot be kept, restore, update from
+ * the branch, or commit the owner's files and
  * accept. The shell confirms a discard and a commit before they run. Inputs: the bound host
  * and the action. Output: none. */
 export async function act(
@@ -235,7 +254,8 @@ export async function act(
   } else if (verb === "send" || verb === "keep" || verb === "review") {
     await answered(host, verb, id, action.inputs?.[fieldId(page.draft)] ?? page.draft.typed);
   }
-  else if (verb === "discard") await discardChanges(host, id);
+  else if (verb === "discard") await discardChanges(host, id, null);
+  else if (verb === "without" && page.unkept.id === id) await discardChanges(host, id, page.unkept.files);
   else if (verb === "restore") await wrote(await restore(host, id), id, "Restored. The changes are ready to review again.");
   else if (verb === "undo") await wrote(await undo(host, id), id, "Taken off your branch. The changes are kept.");
   else if (verb === "update") await wrote(await update(host, id), id, "Your branch is merged into the agent's copy.");

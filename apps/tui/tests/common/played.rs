@@ -42,12 +42,17 @@ pub struct Host {
     /// The id of the one waiting question, none without one.
     pub question: Option<u32>,
     pub made: Vec<(String, Value)>,
+    /// Whole replies by their capability, given instead of the host's own.
+    pub replies: Vec<(&'static str, Value)>,
 }
 
 impl Host {
     pub fn answer(&mut self, capability: &str, input: &Value) -> Value {
         let task = self.task.clone().unwrap_or_else(|| "Fix the cart".into());
         self.made.push((capability.to_owned(), input.clone()));
+        if let Some((_, reply)) = self.replies.iter().find(|(name, _)| *name == capability) {
+            return reply.clone();
+        }
         let ok = match capability {
             "questions.list" => {
                 let items: Vec<Value> = self.question.iter().map(|id| question(*id)).collect();

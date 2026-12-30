@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
 
 use sdk::generated::agents::{CleanupMode, CleanupSettings, Provide};
 
@@ -60,6 +61,47 @@ fn a_restored_own_branch_agent_starts_with_its_commits_and_files() {
     case.caps
         .restart(PLUGIN, agent.id.clone())
         .expect("starts at Full access");
+}
+
+/// Runs a step while no agent's record can be saved. Input: the case and the step. Output:
+/// what the step answered.
+fn unsaved<T>(case: &Case, step: impl FnOnce() -> T) -> T {
+    let folder = case.caps.held().records.folder().to_owned();
+    let mode = |mode| {
+        fs::set_permissions(&folder, Permissions::from_mode(mode)).expect("the records' mode");
+    };
+    mode(0o500);
+    let answer = step();
+    mode(0o700);
+    answer
+}
+
+#[test]
+fn a_discard_or_restore_that_cannot_be_saved_loses_none_of_the_agents_commits() {
+    let Some(policy) = confined_own_branch() else {
+        return;
+    };
+    let (case, _) = under(policy);
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let copy = case.worktree(&agent);
+    git(&copy, &["config", "user.name", "Agent"]);
+    git(&copy, &["config", "user.email", "agent@example.invalid"]);
+    git(&copy, &["add", "added.txt"]);
+    git(&copy, &["commit", "-qm", "the agent's own commit"]);
+    let committed = git(&copy, &["rev-parse", "HEAD"]);
+    let tree = shown(&case, &agent);
+    let discard = || case.caps.discard(PLUGIN, agent.id.clone(), tree.clone());
+    let restore = || case.caps.restore(PLUGIN, agent.id.clone());
+
+    unsaved(&case, discard).expect_err("a discard that is not saved");
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), committed);
+
+    discard().expect("discarded");
+    unsaved(&case, restore).expect_err("a restore that is not saved");
+    restore().expect("restored");
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), committed);
 }
 
 #[test]
