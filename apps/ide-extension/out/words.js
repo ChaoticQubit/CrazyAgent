@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.refusal = refusal;
 const GONE = "This editor has lost CrazyAgent. Press Close editor above it in CrazyAgent, then open it again.";
+const NO_SHELL = "CrazyAgent could not start a shell for this project.";
+const RESTART = "CrazyAgent is stopping. Open it again.";
 const SHAPE = "The message has no text, or more than fits.";
 const SENTENCES = {
     agents_terminal_asking: "The agent is waiting for a choice in its terminal. Answer that first.",
@@ -20,6 +22,21 @@ const SENTENCES = {
     editor_path_invalid: "This is not a file CrazyAgent can name.",
     editor_path_outside: "A link leads out of the folder.",
     editor_path_missing: "The file is no longer there.",
+    ide_terminal_unknown: "CrazyAgent ended this terminal.",
+    ide_terminal_unserved: NO_SHELL,
+    ide_terminals_too_many: "That was many terminals in a short time. Wait a few seconds.",
+    terminal_level_above: "Raise project access to use this level: open the project's Settings, Agent access.",
+    terminal_unknown: "CrazyAgent ended this terminal. That happens when the project's access is lowered.",
+    terminal_shells_full: "Too many terminals of CrazyAgent are open. Close one first.",
+    terminal_command_changed: "The project's settings changed meanwhile. Open the terminal again.",
+    terminal_home_unwritable: NO_SHELL,
+    terminal_refused: NO_SHELL,
+    terminal_shell_refused: NO_SHELL,
+    terminal_shell_unserved: NO_SHELL,
+    terminal_unserved: NO_SHELL,
+    terminal_input_invalid: "CrazyAgent could not read what was typed.",
+    agents_project_unknown: "The project's folder could not be found.",
+    agents_host_stopping: RESTART,
     ide_agents_unavailable: "CrazyAgent could not reach its agents.",
     ide_reply_too_large: "There are more than fit in one answer.",
     ide_request_invalid: "The editor and CrazyAgent do not agree. Restart CrazyAgent.",

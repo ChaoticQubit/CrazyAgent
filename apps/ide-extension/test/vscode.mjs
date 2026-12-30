@@ -56,6 +56,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
   const commands = new Map();
   const said = [];
   const ran = [];
+  const contexts = new Map();
   const asked = [];
   const written = [];
   const configured = emitter();
@@ -63,6 +64,20 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
   const watched = emitter();
   const edited = emitter();
   const tabs = [];
+  const terminals = [];
+  const profiles = new Map();
+  const open = ({ name, pty }) => {
+    const written = [];
+    const made = { name, pty, revealed: false, closed: false, text: () => written.join("") };
+    pty.onDidWrite((text) => written.push(text));
+    pty.onDidClose(() => {
+      made.closed = true;
+      pty.close();
+    });
+    terminals.push(made);
+    pty.open({ rows: 30, columns: 100 });
+    return made;
+  };
   const documents = [];
   const user = new Map(Object.entries(settings));
   const workspaceFolders = folders.map(([name, path]) => ({ name, uri: uri(path) }));
@@ -97,7 +112,20 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
       return emitter();
     },
     Uri: { file: uri, joinPath: (from, ...parts) => uri(join(from.fsPath, ...parts)) },
+    TerminalProfile: class {
+      constructor(options) {
+        this.options = options;
+      }
+    },
     window: {
+      createTerminal: (options) => {
+        const made = open(options);
+        return { show: () => (made.revealed = true) };
+      },
+      registerTerminalProfileProvider(id, provider) {
+        profiles.set(id, provider);
+        return { dispose: () => profiles.delete(id) };
+      },
       activeTextEditor: active && { document: { uri: uri(active) } },
       tabGroups: { get all() { return [{ tabs }]; }, onDidChangeTabs: edited.event, onDidChangeTabGroups: edited.event },
       createTreeView(id, { treeDataProvider }) {
@@ -120,7 +148,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
         commands.set(name, run);
         return { dispose: () => commands.delete(name) };
       },
-      executeCommand: async (...call) => void ran.push(call),
+      executeCommand: async (...call) => void (call[0] === "setContext" ? contexts.set(call[1], call[2]) : ran.push(call)),
     },
     workspace: {
       workspaceFolders,
@@ -157,7 +185,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     user.set(key, value);
     configured.fire({ affectsConfiguration: (asked) => asked === key });
   };
-  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents };
+  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts };
 }
 
 /** Loads a fresh copy of the built extension over a stand-in. Input: the stand-in. */

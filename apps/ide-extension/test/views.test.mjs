@@ -110,9 +110,9 @@ test("a message that was refused or unconfirmed says which in plain words", asyn
 test("every refusal the host can give has its own sentence and shows no code", () => {
   const { refusal } = part("words.js");
   const read = (path) => readFileSync(new URL(`../../host/src/${path}`, import.meta.url), "utf8");
-  const sources = ["editor/bridge.rs", "editor/bridge/files.rs", "agents/editor_message.rs"].map((path) => read(path).split("#[cfg(test)]\nmod tests {")[0]);
-  const codes = new Set(sources.flatMap((text) => [...text.matchAll(/"((?:ide|agents|editor_path)_[a-z_]+)"/gu)].map((match) => match[1])));
-  assert.ok(codes.size >= 18, `${codes.size} codes found`);
+  const sources = ["editor/bridge.rs", "editor/bridge/files.rs", "editor/bridge/terminal.rs", "agents/editor_message.rs"].map((path) => read(path).split("#[cfg(test)]\nmod tests {")[0]);
+  const codes = new Set(sources.flatMap((text) => [...text.matchAll(/"((?:ide|agents|terminal|editor_path)_[a-z_]+)"/gu)].map((match) => match[1])));
+  assert.ok(codes.size >= 21, `${codes.size} codes found`);
   const other = refusal("no_such_code");
   for (const code of [...codes, "host_reply_unreadable"]) {
     assert.notEqual(refusal(code), other, code);

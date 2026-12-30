@@ -6,6 +6,7 @@ import { editAnywayCommand } from "./readonly.js";
 import { reveal } from "./reveal.js";
 import { connectHost } from "./session.js";
 import { keepSettings } from "./settings.js";
+import { showTerminal, terminals } from "./terminal.js";
 import { reportUnsaved } from "./unsaved.js";
 
 const LOST =
@@ -23,6 +24,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ...agentsView(call),
     ...contextView(),
     ...editAnywayCommand(call),
-    ...doAsked(call, new Map([["reveal", reveal]])),
+    ...terminals(call, process.env),
+    ...(call ? doAsked(call, new Map([["reveal", reveal], ["terminal", showTerminal(call)]])) : []),
   );
 }
