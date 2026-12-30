@@ -4811,13 +4811,19 @@ impl sdk::Host for Bound<'_, '_> {
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_found(
         &self,
-    ) -> Result<alloc::vec::Vec<sdk::generated::folders::FoundFolder>, Refusal> {
+        tool: alloc::string::String,
+        from: u32,
+    ) -> Result<sdk::generated::folders::FoundFolders, Refusal> {
         self.caller.call(
             &folders::FOUND,
-            (),
-            |_| folders::check_found_input(),
-            |_| self.providers.folders.found(self.caller.plugin()),
-            |output| folders::check_found_output(output),
+            (tool, from),
+            |(tool, from)| folders::check_found_input(tool, from),
+            |(tool, from)| {
+                self.providers
+                    .folders
+                    .found(self.caller.plugin(), tool, from)
+            },
+            folders::check_found_output,
         )
     }
 
@@ -4852,18 +4858,19 @@ impl sdk::Host for Bound<'_, '_> {
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_keep_found(
         &self,
-        names: alloc::vec::Vec<alloc::string::String>,
-    ) -> Result<alloc::vec::Vec<sdk::generated::folders::KeptFolder>, Refusal> {
+        tool: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<sdk::generated::folders::KeptFolder, Refusal> {
         self.caller.call(
             &folders::KEEP_FOUND,
-            names,
-            |names| folders::check_keep_found_input(names),
-            |names| {
+            (tool, folder),
+            |(tool, folder)| folders::check_keep_found_input(tool, folder),
+            |(tool, folder)| {
                 self.providers
                     .folders
-                    .keep_found(self.caller.plugin(), names)
+                    .keep_found(self.caller.plugin(), tool, folder)
             },
-            |output| folders::check_keep_found_output(output),
+            folders::check_keep_found_output,
         )
     }
 

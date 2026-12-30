@@ -799,8 +799,8 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.folders_read(p0, p1, p2).map(folders::ReadOutput::from))
         }
         "folders.found" => {
-            crate::wire::call_input::<folders::FoundInput>(input)?.into_parts();
-            crate::wire::call_output(host.folders_found().map(folders::FoundOutput::from))
+            let (p0, p1) = crate::wire::call_input::<folders::FoundInput>(input)?.into_parts();
+            crate::wire::call_output(host.folders_found(p0, p1).map(folders::FoundOutput::from))
         }
         "folders.drop" => {
             let (p0,) = crate::wire::call_input::<folders::DropInput>(input)?.into_parts();
@@ -811,9 +811,9 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.folders_shipped(p0).map(folders::ShippedOutput::from))
         }
         "folders.keep_found" => {
-            let (p0,) = crate::wire::call_input::<folders::KeepFoundInput>(input)?.into_parts();
+            let (p0, p1) = crate::wire::call_input::<folders::KeepFoundInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.folders_keep_found(p0)
+                host.folders_keep_found(p0, p1)
                     .map(folders::KeepFoundOutput::from),
             )
         }

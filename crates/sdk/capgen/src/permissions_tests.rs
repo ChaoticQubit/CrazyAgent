@@ -148,7 +148,6 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "app_settings.trust_plugin",
         "app_settings.unlock_essential",
         "editor.approve_extension",
-        "folders.keep_found",
         "github.clone",
         "github.publish_approve",
         "github.set_rule",
