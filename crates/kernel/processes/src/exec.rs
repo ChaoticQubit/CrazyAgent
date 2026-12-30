@@ -663,7 +663,7 @@ impl Runs {
     ) -> Result<(), &'static str> {
         let run = self.found(owner, id)?;
         let kept = locked(&run.output);
-        if kept.start + kept.ring.len() as u64 != at {
+        if kept.out.start + kept.out.bytes.len() as u64 != at {
             return Err(OUTPUT_MOVED);
         }
         queue_input(&run, data)
