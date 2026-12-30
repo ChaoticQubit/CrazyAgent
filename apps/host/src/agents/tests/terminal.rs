@@ -4,15 +4,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
 use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
 
 use super::usage::{account, counted, counts};
 use super::{Case, PLUGIN, git, signed_in_as};
+#[cfg(target_os = "macos")]
+use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer, interactive, only_wheel, serve};
-use crate::agents::{Accounts, Picked, Projects};
+use crate::agents::{Accounts, Picked};
 use crate::poll_support::poll_until;
+#[cfg(target_os = "macos")]
 use crate::project_policy::LaunchPaths;
 use crate::store;
 use crazyagent_plugin_harnesses::launch::Account;
@@ -428,8 +432,10 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
     assert_eq!(listed(), Answer::Shells(Vec::new()));
 }
 
+#[cfg(target_os = "macos")]
 struct Unbounded(PathBuf);
 
+#[cfg(target_os = "macos")]
 impl Projects for Unbounded {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -493,8 +499,10 @@ fn a_full_access_shell_and_session_start_on_a_terminal_with_no_sandbox() {
     case.caps.terminal(Action::Close { id }).expect("closed");
 }
 
+#[cfg(target_os = "macos")]
 struct Hiding(PathBuf);
 
+#[cfg(target_os = "macos")]
 impl Projects for Hiding {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.0.clone())

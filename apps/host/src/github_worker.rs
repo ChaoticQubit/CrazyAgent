@@ -97,7 +97,7 @@ impl Worker {
     }
 
     /// Clones as a test says. Production has no way to change where a clone comes from.
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, target_os = "macos"))]
     fn cloning_with(mut self, cloning: Cloning) -> Self {
         self.cloning = cloning;
         self

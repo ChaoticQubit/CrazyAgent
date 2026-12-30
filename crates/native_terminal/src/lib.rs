@@ -6,12 +6,14 @@ mod a11y;
 #[cfg(target_os = "macos")]
 mod clip;
 mod codec;
+#[cfg_attr(target_os = "linux", expect(dead_code))]
 mod event;
 pub mod host;
 #[cfg(any(test, target_os = "macos", windows))]
 mod ime;
 #[cfg(any(test, target_os = "macos", windows))]
 mod keymap;
+#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 mod pane;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub mod probe;

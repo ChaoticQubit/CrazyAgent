@@ -61,6 +61,10 @@ jobs:
       - name: Check the shipped programs
         id: programs
         run: cargo check --locked --keep-going -p crazyagent-host -p crazyagent-tui -p crazyagent-desktop-shell
-      - name: Check their tests
+      - name: List every problem
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked --keep-going --all-targets -p crazyagent-host -p crazyagent-tui -p crazyagent-desktop-shell -p crazyagent-kernel-sandbox -p crazyagent-kernel-processes -p crazyagent-kernel-storage -- -D warnings
+        run: |
+          cargo clippy --locked --keep-going --all-targets --message-format short -p crazyagent-host -p crazyagent-tui -p crazyagent-desktop-shell -p crazyagent-native-terminal -p crazyagent-kernel-sandbox -p crazyagent-kernel-processes -p crazyagent-kernel-storage 2>&1 | tee lint.txt || true
+          echo "== problems"
+          if grep -E '^(crates|apps|plugins)[\\/][^ ]*:[0-9]+:[0-9]+: (warning|error)' lint.txt | sort -u; then exit 1; fi
+          if grep -E '^error' lint.txt; then exit 1; fi
