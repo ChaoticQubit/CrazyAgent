@@ -3,6 +3,8 @@ use super::*;
 #[cfg(not(windows))]
 #[test]
 fn a_sandbox_is_opened_only_to_a_port_of_this_computer_nothing_else_keeps() {
+    let proxies = *kernel_sandbox::ports::PROXY_PORTS.start();
+    let proxy = format!("http://127.0.0.1:{proxies}");
     for (url, port) in [
         ("http://localhost:8123/mcp", Some(8123)),
         ("http://LOCALHOST:8123", Some(8123)),
@@ -16,7 +18,7 @@ fn a_sandbox_is_opened_only_to_a_port_of_this_computer_nothing_else_keeps() {
         ("http://127.0.0.1:1455", None),
         ("http://127.0.0.1:11434", None),
         ("http://127.0.0.1:9222", None),
-        ("http://127.0.0.1:41300", None),
+        (proxy.as_str(), None),
         ("data:text/plain,x", None),
         ("not an address", None),
         ("mailto:a@localhost", None),
