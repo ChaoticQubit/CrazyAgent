@@ -1,12 +1,16 @@
 use super::shape::Shape;
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 
 /// The tables, indexes and first row of a store of version 1, each made only where it is
 /// missing. It never changes: a store of version 1 is one that these statements make.
 pub(super) const SHAPE_1: &str = include_str!("shape_1.sql");
 
-/// The tables of the builds before version 1 that version 1 has no more or writes otherwise.
+/// The tables of the builds before version 1 that version 1 has no more or writes otherwise,
+/// each made only where it is missing.
 const BEFORE_1: &str = include_str!("before_1.sql");
+
+/// The move tables as the builds that first kept one record for each project wrote them.
+const BEFORE_1_EXCHANGE: &str = include_str!("before_1_exchange.sql");
 
 /// One change of an existing store.
 #[derive(Clone, Copy)]
@@ -45,45 +49,124 @@ pub(super) fn newest(steps: &[Step]) -> i64 {
 ///
 /// SQLite's when the known shapes cannot be made.
 pub(super) fn is_unnumbered(found: &Shape) -> rusqlite::Result<bool> {
-    let known = [Shape::made_by(SHAPE_1)?, Shape::made_by(BEFORE_1)?];
+    let known = [
+        Shape::made_by(SHAPE_1)?,
+        Shape::made_by(BEFORE_1)?,
+        Shape::made_by(BEFORE_1_EXCHANGE)?,
+    ];
     Ok(found.has("state") && found.has("events") && found.is_written_as(&known))
 }
 
-/// What becomes of each table that version 1 has no more, in this order: its rows go where
-/// version 1 keeps them, then the table goes. Where a later build already wrote about the same
-/// project, what it wrote stands.
-const CARRIED: [(&str, &str); 4] = [
-    (
-        "model_project_strategy",
+/// Which of two rows without a time of their own stands, when both are about one project.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Later {
+    /// The one version 1 keeps: nothing says which was written last.
+    Kept,
+    /// The old table's: a build wrote it into a store that was already at version 1.
+    Old,
+}
+
+/// The tables version 1 has no more.
+const OLD_TABLES: [&str; 4] = [
+    "model_project_strategy",
+    "fs_home_project_pending",
+    "fs_home_project_landing",
+    "fs_home_project_end",
+];
+
+/// Takes the project moves on record from their old tables. A move whose project or exchange
+/// version 1 already has another record of stays, with the folder on record for it, until that
+/// record is gone.
+const MOVES: &str = "INSERT INTO fs_home_project_moves
+         (exchange, request, project, origin, target, mode)
+     SELECT exchange, request, project, origin, target, mode FROM fs_home_project_pending AS old
+     WHERE NOT EXISTS (SELECT 1 FROM fs_home_project_moves AS kept
+         WHERE kept.exchange = old.exchange OR kept.project = old.project);
+     DELETE FROM fs_home_project_pending AS old WHERE EXISTS (
+         SELECT 1 FROM fs_home_project_moves AS kept WHERE kept.exchange = old.exchange
+             AND kept.project = old.project AND kept.request = old.request
+             AND kept.origin = old.origin AND kept.target = old.target AND kept.mode = old.mode);
+     INSERT INTO fs_home_project_move_marks (exchange, device, inode, made_ns)
+         SELECT exchange, device, inode, made_ns FROM fs_home_project_landing
+         WHERE exchange IN (SELECT exchange FROM fs_home_project_moves)
+             AND exchange NOT IN (SELECT exchange FROM fs_home_project_pending)
+         ON CONFLICT DO NOTHING;
+     DELETE FROM fs_home_project_landing
+         WHERE exchange NOT IN (SELECT exchange FROM fs_home_project_pending);";
+
+/// Takes how each project's last move ended; of two, the one that ended later stands.
+const ENDS: &str = "INSERT INTO fs_home_project_ends (project, code, at_ms)
+         SELECT project, code, at_ms FROM fs_home_project_end WHERE true
+         ON CONFLICT (project) DO UPDATE SET code = excluded.code, at_ms = excluded.at_ms
+             WHERE excluded.at_ms > fs_home_project_ends.at_ms;
+     DROP TABLE fs_home_project_end;";
+
+/// Whether an old table holds a row version 1 can take now. Input: the store. Output: the
+/// answer.
+///
+/// # Errors
+///
+/// SQLite's when the store cannot be read.
+pub(super) fn is_owed(db: &Connection) -> rusqlite::Result<bool> {
+    let mut named = db.prepare_cached("SELECT name FROM sqlite_schema WHERE name = ?1")?;
+    for table in OLD_TABLES {
+        if !named.exists([table])? {
+            continue;
+        }
+        let rows = match table {
+            "fs_home_project_landing" => continue,
+            "fs_home_project_pending" => {
+                "SELECT EXISTS(SELECT 1 FROM fs_home_project_pending AS old
+                     WHERE NOT EXISTS (SELECT 1 FROM fs_home_project_moves AS kept
+                         WHERE (kept.exchange = old.exchange OR kept.project = old.project)
+                             AND NOT (kept.exchange = old.exchange AND kept.project = old.project
+                                 AND kept.request = old.request AND kept.origin = old.origin
+                                 AND kept.target = old.target AND kept.mode = old.mode)))"
+                    .to_owned()
+            }
+            _ => format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+        };
+        if db.query_row(&rows, [], |row| row.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Puts the rows of each table that version 1 has no more where version 1 keeps them, and
+/// drops each old table that is then empty. Inputs: the open transaction of a store that has
+/// every table of version 1, and which of two rows stands.
+///
+/// # Errors
+///
+/// SQLite's when a statement fails.
+pub(super) fn carry(tx: &Transaction<'_>, later: Later) -> rusqlite::Result<()> {
+    tx.execute_batch(BEFORE_1)?;
+    let strategy = match later {
+        Later::Kept => "DO NOTHING",
+        Later::Old => "(key) DO UPDATE SET value = excluded.value",
+    };
+    tx.execute_batch(&format!(
         "INSERT INTO model_settings (key, value)
              SELECT 'project_strategy:' || project, strategy FROM model_project_strategy WHERE true
-             ON CONFLICT DO NOTHING;
-         DROP TABLE model_project_strategy;",
-    ),
-    (
-        "fs_home_project_pending",
-        "INSERT INTO fs_home_project_moves (exchange, request, project, origin, target, mode)
-             SELECT exchange, request, project, origin, target, mode
-             FROM fs_home_project_pending WHERE true
-             ON CONFLICT DO NOTHING;
-         DROP TABLE fs_home_project_pending;",
-    ),
-    (
-        "fs_home_project_landing",
-        "INSERT INTO fs_home_project_move_marks (exchange, device, inode, made_ns)
-             SELECT exchange, device, inode, made_ns FROM fs_home_project_landing
-             WHERE exchange IN (SELECT exchange FROM fs_home_project_moves)
-             ON CONFLICT DO NOTHING;
-         DROP TABLE fs_home_project_landing;",
-    ),
-    (
-        "fs_home_project_end",
-        "INSERT INTO fs_home_project_ends (project, code, at_ms)
-             SELECT project, code, at_ms FROM fs_home_project_end WHERE true
-             ON CONFLICT DO NOTHING;
-         DROP TABLE fs_home_project_end;",
-    ),
-];
+             ON CONFLICT {strategy};
+         DROP TABLE model_project_strategy;"
+    ))?;
+    tx.execute_batch(MOVES)?;
+    tx.execute_batch(ENDS)?;
+    let emptied: bool = tx.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM fs_home_project_pending)
+             AND NOT EXISTS(SELECT 1 FROM fs_home_project_landing)",
+        [],
+        |row| row.get(0),
+    )?;
+    match emptied {
+        true => tx.execute_batch(
+            "DROP TABLE fs_home_project_pending; DROP TABLE fs_home_project_landing;",
+        ),
+        false => Ok(()),
+    }
+}
 
 /// Gives the spent resets of a store made before they named their pool the two columns that
 /// do. They stay empty: no such attempt says which pool or window it was for.
@@ -95,10 +178,7 @@ const SPENDS: &str = "ALTER TABLE model_reset_spends ADD COLUMN pool TEXT;
 /// open in several of those builds, so it can hold an old table, the new one, or both.
 fn adopt(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(SHAPE_1)?;
-    let held = Shape::of(tx)?;
-    for (_, change) in CARRIED.iter().filter(|(table, _)| held.has(table)) {
-        tx.execute_batch(change)?;
-    }
+    carry(tx, Later::Kept)?;
     let pooled: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('model_reset_spends') WHERE name = 'pool')",
         [],

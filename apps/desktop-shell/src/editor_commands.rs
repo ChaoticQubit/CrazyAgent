@@ -126,6 +126,14 @@ impl Editor {
         }
     }
 
+    /// Brings the app's main window forward, for an editor in a window of its own.
+    #[cfg(target_os = "macos")]
+    fn come_forward(&self) {
+        if let Some(window) = self.app.get_window("main") {
+            let _ = window.set_focus();
+        }
+    }
+
     /// Sends one action over the owner's request, waking a session an earlier loss silenced.
     async fn ask(&self, phase: Phase, action: Value) -> Result<Value, Lost> {
         if self.host.state() == Link::HostSilent {
@@ -163,6 +171,8 @@ pub enum Action {
     Close,
     /// Names the editors that are open.
     Seats,
+    /// Whether the owner pressed the editor's button for the project's Changes page.
+    Page,
     /// What the owner is shown of one saved command before the editor's terminal runs it.
     Plan { version: u64, line: u32 },
     /// Runs the planned command in a new terminal the open editor shows.
@@ -198,7 +208,12 @@ pub async fn editor_ask(
     let project = named(&project)?;
     if let Some((phase, body)) = wanted::request(&action, project)? {
         let reply = editor.ask(phase, body).await;
-        return wanted::answer(&action, &reply.map_err(|lost| lost.code().to_owned())?);
+        let told = wanted::answer(&action, &reply.map_err(|lost| lost.code().to_owned())?)?;
+        #[cfg(target_os = "macos")]
+        if told["changes"] == true {
+            editor.come_forward();
+        }
+        return Ok(told);
     }
     let (phase, body) = match action {
         Action::State => (Phase::Render, json!({ "do": "state", "project": project })),
@@ -211,7 +226,7 @@ pub async fn editor_ask(
         Action::Close => return public(editor.close(project).await?),
         #[cfg(not(target_os = "macos"))]
         Action::Close => return Err("editor_platform_unqualified".to_owned()),
-        Action::Plan { .. } | Action::Run { .. } | Action::Reveal { .. } => {
+        Action::Page | Action::Plan { .. } | Action::Run { .. } | Action::Reveal { .. } => {
             return Err("editor_command_invalid".to_owned());
         }
     };

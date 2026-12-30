@@ -40,6 +40,10 @@ if ($ENV{"CRAZYAGENT_IDE_SOCKET"} && fork() == 0) {
   exit 0 unless $traded && $traded->{kind} eq "ok";
   my $session = pack("H64", $traded->{data}{token});
   while (getppid() == $server_pid) {
+    if (unlink("$data/press-changes")) {
+      my $opened = call($session, "ide.open_changes", {});
+      add("pressed", ($opened ? $opened->{kind} : "none") . "\\n");
+    }
     my $reply = call($session, "ide.next", {});
     my $ask = $reply && $reply->{kind} eq "ok" ? $reply->{data} : undef;
     unless ($ask) { select(undef, undef, undef, 0.3); next }
@@ -138,7 +142,8 @@ const FILES = Object.freeze([["bin/codium-server", LAUNCHER], ["node", ""], ["ou
  * repository. Output: `build`, its folder, and `mode`, which sets how the next start goes.
  * Each start adds its mode to `starts` in the server's data folder. It also answers the host as
  * the editor's extension does, keeping what was asked in `asked` and what a terminal it was
- * shown printed in `ran`. `probe` sets whether a page
+ * shown printed in `ran`. A file `press-changes` in the server's data folder has it press the
+ * button for the Changes page once, with the kind of the answer added to `pressed`. `probe` sets whether a page
  * loaded from then on tries, with no press, to open links and to read the clipboard. */
 export function installStandIn(home, repository) {
   const read = (path) => readFileSync(join(repository, path), "utf8");

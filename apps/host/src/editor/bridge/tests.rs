@@ -146,7 +146,7 @@ impl Place {
     }
 }
 
-fn refused(code: &str) -> Value {
+pub(super) fn refused(code: &str) -> Value {
     json!({"kind": "rejected", "code": code})
 }
 

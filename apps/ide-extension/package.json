@@ -38,6 +38,10 @@
           "name": "Agents"
         },
         {
+          "id": "crazyagent.changes",
+          "name": "Change sets"
+        },
+        {
           "id": "crazyagent.context",
           "name": "Brief and documents"
         }
@@ -104,6 +108,40 @@
         "command": "crazyagent.terminal.fullAbove",
         "title": "Full access - Raise project access to use this",
         "category": "New terminal at access level"
+      },
+      {
+        "command": "crazyagent.changes.accept",
+        "title": "Accept",
+        "category": "CrazyAgent changes",
+        "icon": "$(check)"
+      },
+      {
+        "command": "crazyagent.changes.discard",
+        "title": "Discard",
+        "category": "CrazyAgent changes",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "crazyagent.changes.restore",
+        "title": "Restore",
+        "category": "CrazyAgent changes",
+        "icon": "$(history)"
+      },
+      {
+        "command": "crazyagent.changes.refresh",
+        "title": "Refresh",
+        "category": "CrazyAgent changes",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "crazyagent.changes.page",
+        "title": "Open Changes in CrazyAgent",
+        "category": "CrazyAgent changes",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "crazyagent.comments.send",
+        "title": "Send to the agent"
       }
     ],
     "menus": {
@@ -111,6 +149,11 @@
         {
           "command": "crazyagent.agents.refresh",
           "when": "view == crazyagent.agents",
+          "group": "navigation"
+        },
+        {
+          "command": "crazyagent.changes.refresh",
+          "when": "view == crazyagent.changes",
           "group": "navigation"
         },
         {
@@ -172,6 +215,22 @@
         {
           "command": "crazyagent.terminal.fullAbove",
           "when": "crazyagent.ideAccess != full"
+        },
+        {
+          "command": "crazyagent.changes.accept",
+          "when": "false"
+        },
+        {
+          "command": "crazyagent.changes.discard",
+          "when": "false"
+        },
+        {
+          "command": "crazyagent.changes.restore",
+          "when": "false"
+        },
+        {
+          "command": "crazyagent.comments.send",
+          "when": "false"
         }
       ],
       "editor/title": [
@@ -205,6 +264,47 @@
           "command": "crazyagent.terminal.fullRaise",
           "when": "crazyagent.ideAccess != full",
           "group": "levels@3"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "crazyagent.changes.page",
+          "when": "scmProvider == crazyagent",
+          "group": "navigation@1"
+        },
+        {
+          "command": "crazyagent.changes.refresh",
+          "when": "scmProvider == crazyagent",
+          "group": "navigation@2"
+        }
+      ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "crazyagent.changes.accept",
+          "when": "scmProvider == crazyagent && scmResourceGroupState =~ /^(open)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "crazyagent.changes.discard",
+          "when": "scmProvider == crazyagent && scmResourceGroupState =~ /^(open|large)$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "crazyagent.changes.restore",
+          "when": "scmProvider == crazyagent && scmResourceGroupState =~ /^(aside)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "crazyagent.changes.page",
+          "when": "scmProvider == crazyagent && scmResourceGroupState =~ /^(large|unread)$/",
+          "group": "inline@3"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "crazyagent.comments.send",
+          "when": "commentController == crazyagent.comments",
+          "group": "inline"
         }
       ]
     },

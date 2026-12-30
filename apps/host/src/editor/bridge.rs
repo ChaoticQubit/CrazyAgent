@@ -20,12 +20,15 @@ use crate::agents::terminal::{Action, Answer};
 use crate::agents::{AgentCaps, TASK_BYTES_MAX};
 use crate::project_policy::LaunchPaths;
 use asks::{Asks, HOLD};
+use changes::{Changes, Sets};
 use kernel_processes::exec::Size;
 use kernel_sandbox::policy::{AgentAccess, IdeAgentFiles};
 use terminal::{Output, Shells, Shown, Use};
 
 /// What the host asks of an editor.
 mod asks;
+/// The changes of the project's agents, as the editor's Source Control lists them.
+mod changes;
 /// The files an editor is asked to show or let the owner change.
 mod files;
 /// The project shells an editor shows.
@@ -133,6 +136,10 @@ pub trait Agents: Send + Sync {
     fn shells(&self) -> Option<&dyn Shells> {
         None
     }
+    /// The change sets of the host's agents, none where it has none to show in an editor.
+    fn sets(&self) -> Option<&dyn Sets> {
+        None
+    }
 }
 
 fn code(refusal: Refusal) -> String {
@@ -169,6 +176,10 @@ impl Agents for AgentCaps {
     }
 
     fn shells(&self) -> Option<&dyn Shells> {
+        Some(self)
+    }
+
+    fn sets(&self) -> Option<&dyn Sets> {
         Some(self)
     }
 }
@@ -241,6 +252,7 @@ pub(crate) struct Served {
     lists: Mutex<Allowance>,
     opens: Mutex<Allowance>,
     asks: Asks,
+    changes: Changes,
     shown: Shown,
     /// Held while a message goes in, so two never mix in one terminal.
     sending: Mutex<()>,
@@ -317,6 +329,7 @@ impl Bridge {
             lists: Mutex::new(Allowance::full(LISTS, Instant::now())),
             opens: Mutex::new(Allowance::full(OPENS, Instant::now())),
             asks: Asks::default(),
+            changes: Changes::new(Instant::now()),
             shown: Shown::default(),
             sending: Mutex::default(),
             unsaved: Mutex::default(),
@@ -368,6 +381,7 @@ impl Drop for Bridge {
     fn drop(&mut self) {
         self.served.grant().ended = true;
         self.served.asks.end();
+        self.served.changes.page.end();
         self.served.shut_every();
         self.closed.store(true, Ordering::SeqCst);
         let _ = self.thread.take().map(JoinHandle::join);
@@ -473,7 +487,7 @@ impl Served {
         locked(&self.grant)
     }
 
-    fn exchange(&self, mut stream: UnixStream) {
+    fn exchange(self: &Arc<Self>, mut stream: UnixStream) {
         let deadline = Instant::now() + EXCHANGE;
         if stream.set_nonblocking(false).is_err()
             || stream.set_write_timeout(Some(EXCHANGE)).is_err()
@@ -514,7 +528,7 @@ impl Served {
             .and_then(|()| stream.write_all(&body));
     }
 
-    fn answer(&self, token: &Token, call: Call) -> Result<Value, String> {
+    fn answer(self: &Arc<Self>, token: &Token, call: Call) -> Result<Value, String> {
         if let Some(session) = self.admit(token, &call.name)? {
             let Nothing {} = read(call.args)?;
             return Ok(json!({"token": hex(&session)}));
@@ -534,6 +548,17 @@ impl Served {
                 Ok(Value::Null)
             }
             "ide.edit" => self.edit(read(call.args)?),
+            "ide.changes" => self.change_list(read(call.args)?),
+            "ide.change_files" => self.change_files(&read(call.args)?),
+            "ide.change_text" => self.change_text(&read(call.args)?),
+            "ide.accept" => self.change_accept(read(call.args)?),
+            "ide.discard" => self.change_discard(&read(call.args)?),
+            "ide.restore" => self.change_restore(&read(call.args)?),
+            "ide.change_comment" => self.change_comment(&read(call.args)?),
+            "ide.open_changes" => {
+                let Nothing {} = read(call.args)?;
+                self.open_changes()
+            }
             "ide.next" => {
                 let Nothing {} = read(call.args)?;
                 Ok(self.asks.take(HOLD))
@@ -602,7 +627,7 @@ impl Served {
             let worktree = worktrees.join(&agent.id);
             json!({
                 "id": agent.id,
-                "name": titled(&agent),
+                "name": titled(&agent.task, &agent.id),
                 "harness": agent.harness,
                 "state": agent.state,
                 "terminal": agent.terminal,
@@ -615,7 +640,12 @@ impl Served {
     /// Sends a message to an agent of the launch's project, marked as the editor's.
     fn message(&self, message: Message) -> Result<Value, String> {
         let Message { agent, text } = message;
-        let framed = framed(&text).ok_or("ide_message_invalid")?;
+        self.send(&agent, &text)
+    }
+
+    /// Sends a text to an agent of the launch's project, under the line that says who wrote it.
+    fn send(&self, agent: &str, text: &str) -> Result<Value, String> {
+        let framed = framed(text).ok_or("ide_message_invalid")?;
         if !locked(&self.messages).take(Instant::now()) {
             return Err("ide_messages_too_many".to_owned());
         }
@@ -624,17 +654,17 @@ impl Served {
         if !listed.iter().any(|one| one.id == agent) {
             return Err("ide_agent_unknown".to_owned());
         }
-        self.agents.sent(&agent, framed)?;
+        self.agents.sent(agent, framed)?;
         Ok(json!({"agent": agent}))
     }
 }
 
 /// An agent's name as the editor shows it: the first line of its task, or its id.
-fn titled(agent: &Agent) -> String {
-    let first = agent.task.lines().next();
+fn titled(task: &str, id: &str) -> String {
+    let first = task.lines().next();
     first
         .filter(|line| !line.trim().is_empty())
-        .unwrap_or(&agent.id)
+        .unwrap_or(id)
         .chars()
         .take(NAME_CHARS_MAX)
         .collect()

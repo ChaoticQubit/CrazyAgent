@@ -1,0 +1,206 @@
+import * as vscode from "vscode";
+import { plain, shownPath } from "./panel.js";
+import type { Call } from "./session.js";
+import type { ChangedFile, ChangeSet, ChangeSets } from "./sets.js";
+import { AFTER, BEFORE, sideOf } from "./sides.js";
+import { refusal } from "./words.js";
+
+const MESSAGE_BYTES_MAX = 4096;
+const INVALID =
+  "Write a commit message of up to 4096 bytes that has no hidden characters and does not start with a dash.";
+const PAGE = "Open Changes";
+const DISCARD = "Discard";
+const UNSURE = "CrazyAgent has not answered. The list shows what became of it once CrazyAgent does.";
+const GONE = "These changes are no longer listed as they were shown. Look at the list again.";
+const CURRENT = "This opens the agent's current file. Accept takes the version CrazyAgent read.";
+
+/** The refusals after which the owner has a choice only the Changes page offers. */
+const PAGE_CODES: ReadonlySet<string> = new Set([
+  "agents_accept_conflict",
+  "agents_changes_too_large",
+  "agents_files_set_aside",
+  "agents_ignored_files_not_kept",
+  "agents_project_left_changed",
+  "agents_your_files_in_the_way",
+  "ide_change_unread",
+]);
+
+const STATUS = {
+  added: ["Added", "diff-added"],
+  deleted: ["Deleted", "diff-removed"],
+  modified: ["Modified", "diff-modified"],
+  renamed: ["Renamed", "diff-renamed"],
+} as const;
+
+const KINDS = { text: "", binary: "Binary", link: "Symlink", submodule: "Submodule commit" } as const;
+
+const MARKS: Readonly<Record<string, string>> = {
+  program: "Can run as a program",
+  mode: "File mode changed",
+  attributes: ".gitattributes",
+  modules: ".gitmodules",
+  settings: "IDE settings",
+};
+
+/** What the owner can do with a set in Source Control: the group's state in the menus. */
+function stateOf(set: ChangeSet): "open" | "large" | "unread" | "aside" {
+  if (!set.open) return "aside";
+  if (set.problem === "too_large") return "large";
+  return set.files === undefined ? "unread" : "open";
+}
+
+function labelOf(set: ChangeSet): string {
+  if (set.problem === "too_large") return `${set.name} (too large to show here)`;
+  if (set.problem === "unread") return `${set.name} (CrazyAgent couldn't read these changes)`;
+  if (set.files === undefined) return `${set.name} (reading the files)`;
+  if (!set.open) return `${set.name} (discarded, can be restored)`;
+  return set.running ? `${set.name} (still working)` : set.name;
+}
+
+function tooltip(file: ChangedFile): string {
+  const status = file.old_path === null ? STATUS[file.status][0] : `Renamed from ${shownPath(file.old_path)}`;
+  const kind = KINDS[file.kind];
+  const current = file.kind === "binary" && file.status !== "deleted" ? CURRENT : "";
+  return [status, kind, ...file.marks.map((mark) => MARKS[mark] ?? ""), current].filter(Boolean).join("\n");
+}
+
+/** Whether a typed commit message can be sent; the host judges it again. */
+function problem(text: string): string | undefined {
+  const fits = text.trim() !== "" && Buffer.byteLength(text) <= MESSAGE_BYTES_MAX;
+  return fits && !text.startsWith("-") && !/[^\P{Cc}\n\t]/u.test(text) ? undefined : INVALID;
+}
+
+/**
+ * Lists the agents' change sets in Source Control, one group for each, with the diff of every
+ * file and Accept, Discard and Restore. A choice that only the Changes page offers is a button
+ * that opens it. Inputs: the way to the host and the change sets. Output: what to dispose.
+ */
+export function sourceControl(call: Call, sets: ChangeSets): vscode.Disposable[] {
+  const control = vscode.scm.createSourceControl("crazyagent", "CrazyAgent changes");
+  control.inputBox.visible = false;
+  let groups: vscode.SourceControlResourceGroup[] = [];
+  let shown = new Map<string, ChangeSet>();
+  const busy = new Set<string>();
+
+  const row = (set: ChangeSet, file: ChangedFile): vscode.SourceControlResourceState => ({
+    resourceUri: vscode.Uri.file(`${sets.listing().worktrees}/${set.id}/${shownPath(file.path)}`),
+    command: { command: "crazyagent.changes.file", title: "Open", arguments: [set.id, set.head, file.path] },
+    decorations: {
+      strikeThrough: file.status === "deleted",
+      tooltip: tooltip(file),
+      iconPath: new vscode.ThemeIcon(STATUS[file.status][1]),
+    },
+  });
+
+  const draw = (): void => {
+    const { sets: all, more, trouble } = sets.listing();
+    const lines = all.map((set) => ({ id: `set:${set.id}`, label: labelOf(set), set }));
+    const notes = [
+      ...(trouble === undefined ? [] : [{ id: "trouble", label: trouble, set: undefined }]),
+      ...(more ? [{ id: "more", label: "More changes are on the Changes page", set: undefined }] : []),
+    ];
+    const wanted = [...lines, ...notes];
+    if (wanted.map(({ id }) => id).join(" ") !== groups.map(({ id }) => id).join(" ")) {
+      for (const group of groups) group.dispose();
+      groups = wanted.map(({ id, label }) => control.createResourceGroup(id, label));
+    }
+    shown = new Map(lines.map(({ id, set }) => [id, set]));
+    for (const [at, { label, set }] of wanted.entries()) {
+      groups[at].label = label;
+      groups[at].contextValue = set && stateOf(set);
+      groups[at].resourceStates = set?.files?.map((file) => row(set, file)) ?? [];
+    }
+    control.count = all.reduce((count, set) => count + (set.open ? set.total : 0), 0);
+  };
+
+  const openPage = async (): Promise<void> => {
+    const reply = await call("ide.open_changes", {}).catch(() => undefined);
+    if (reply?.kind === "ok") return;
+    const line = reply === undefined ? UNSURE : refusal(reply.code);
+    await vscode.window.showWarningMessage(line);
+  };
+
+  const refused = async (code: string): Promise<void> => {
+    const { showWarningMessage } = vscode.window;
+    if (!PAGE_CODES.has(code)) await showWarningMessage(refusal(code));
+    else if ((await showWarningMessage(refusal(code), PAGE)) === PAGE) await openPage();
+  };
+
+  /** Runs one decision about a set at a time, reads the list again and says what came of it. */
+  const decide = async (set: ChangeSet, name: string, args: object, done: (data: unknown) => string): Promise<void> => {
+    if (busy.has(set.id)) return;
+    busy.add(set.id);
+    let reply;
+    try {
+      reply = await call(name, { id: set.id, ...args }).catch(() => undefined);
+    } finally {
+      busy.delete(set.id);
+    }
+    void sets.refresh(true);
+    if (reply === undefined) await vscode.window.showWarningMessage(UNSURE);
+    else if (reply.kind !== "ok") await refused(reply.code);
+    else await vscode.window.showInformationMessage(done(reply.data));
+  };
+
+  const accept = async (set: ChangeSet): Promise<void> => {
+    const stops = set.running ? " The agent stops." : "";
+    const message = await vscode.window.showInputBox({
+      title: `Accept ${set.name}`,
+      prompt: `Commit message. CrazyAgent puts these changes on ${set.target}.${stops}`,
+      value: set.message,
+      ignoreFocusOut: true,
+      validateInput: problem,
+    });
+    if (message === undefined || problem(message)) return;
+    await decide(set, "ide.accept", { head: set.head, message }, (data) => {
+      const { commit, branch } = data as { commit: string; branch: string };
+      return `Accepted as ${commit.replace(/[^0-9a-f]/gu, "").slice(0, 7)} on ${plain(branch)}.`;
+    });
+  };
+
+  const discard = async (set: ChangeSet): Promise<void> => {
+    const detail = `You can restore them.${set.running ? " The agent stops." : ""}`;
+    const asked = `Discard the changes of ${set.name}?`;
+    if ((await vscode.window.showWarningMessage(asked, { modal: true, detail }, DISCARD)) !== DISCARD) return;
+    await decide(set, "ide.discard", { head: set.head }, () => "Discarded. You can restore these changes.");
+  };
+
+  const restore = (set: ChangeSet): Promise<void> =>
+    decide(set, "ide.restore", {}, () => "Restored. The changes are ready to review again.");
+
+  const openFile = async (id: string, head: string, path: string): Promise<void> => {
+    const set = sets.listing().sets.find((one) => one.id === id && one.head === head);
+    const file = set?.files?.find((one) => one.path === path);
+    const { executeCommand } = vscode.commands;
+    if (set === undefined || file === undefined) {
+      await vscode.window.showInformationMessage(GONE);
+    } else if (!file.named || file.kind === "submodule" || (file.kind === "binary" && (file.status === "deleted" || !set.open))) {
+      await vscode.window.showInformationMessage("This change has no text to show.");
+    } else if (file.kind === "binary") {
+      await executeCommand("vscode.open", vscode.Uri.file(`${sets.listing().worktrees}/${id}/${path}`));
+    } else if (file.status === "deleted" || file.status === "added") {
+      await executeCommand("vscode.open", sideOf(file.status === "added" ? AFTER : BEFORE, set, file));
+    } else {
+      const title = `${shownPath(path)} (${set.name})`;
+      await executeCommand("vscode.diff", sideOf(BEFORE, set, file), sideOf(AFTER, set, file), title);
+    }
+  };
+
+  const onSet = (name: string, states: string[], act: (set: ChangeSet) => Promise<void>): vscode.Disposable =>
+    vscode.commands.registerCommand(name, async (group?: { id: string }) => {
+      const set = group && shown.get(group.id);
+      if (set && states.includes(stateOf(set))) await act(set);
+    });
+
+  draw();
+  return [
+    control,
+    sets.onDidChange(draw),
+    onSet("crazyagent.changes.accept", ["open"], accept),
+    onSet("crazyagent.changes.discard", ["open", "large"], discard),
+    onSet("crazyagent.changes.restore", ["aside"], restore),
+    vscode.commands.registerCommand("crazyagent.changes.refresh", () => sets.refresh(true)),
+    vscode.commands.registerCommand("crazyagent.changes.page", openPage),
+    vscode.commands.registerCommand("crazyagent.changes.file", openFile),
+  ];
+}

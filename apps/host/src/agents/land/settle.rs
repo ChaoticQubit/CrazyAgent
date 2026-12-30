@@ -394,6 +394,7 @@ impl AgentCaps {
         let mut all = Ok(());
         if root.is_none() {
             self.ignored_back(held);
+            Self::sweep_open_projects(held);
         }
         let (lists, whole) = Noted::all(self.layout.state_root());
         if !whole {

@@ -2,6 +2,7 @@ use super::{open, reader};
 use kernel_common::names::ENGINE_DATABASE;
 use rusqlite::Connection;
 
+mod after;
 mod copies;
 mod guard;
 mod old;

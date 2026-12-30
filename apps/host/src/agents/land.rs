@@ -30,6 +30,7 @@ mod outside_merges;
 pub(super) mod settle;
 pub(super) mod steps;
 pub(super) mod swap;
+pub(super) mod update;
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;
@@ -115,17 +116,23 @@ impl AgentCaps {
         })
     }
 
-    /// The agent's changes as a commit over its base, and that commit's tree.
+    /// The agent's last commit in a copy that shares the project's git folder, read with no git
+    /// run; none for a copy with its own or where no file says it plainly.
+    fn shared_head(record: &Record) -> Option<String> {
+        let git = record.root.join(".git");
+        let shares = !record.own_branch;
+        shares.then(|| own_branch::tip(&git, &record.branch))?
+    }
+
+    /// The agent's changes as a commit over its last one, or over its base where that is not in
+    /// the project's git folder, and that commit's tree.
     pub(super) fn agent_snapshot(
         git: &Git<'_>,
         record: &Record,
     ) -> Result<(String, String), &'static str> {
-        Self::snapshot(
-            git,
-            &Self::lease(record),
-            &record.base,
-            subject(&record.task),
-        )
+        let head = Self::shared_head(record);
+        let over = head.as_ref().unwrap_or(&record.base);
+        Self::snapshot(git, &Self::lease(record), over, subject(&record.task))
     }
 
     /// The commit a branch is on, refused unless the project has that branch checked out.
@@ -206,6 +213,7 @@ impl AgentCaps {
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
         let git = self.git(&root);
+        let head = Self::shared_head(&record);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
         may_land(&git, &record.base, &snapshot, &tree, shown, read).map_err(failed)?;
         let landing = Self::landing_of(held, &record.project);
@@ -267,6 +275,7 @@ impl AgentCaps {
             .map_err(failed)?;
         record.state = State::Accepted;
         record.kept = Some(kept);
+        record.kept_head = head;
         record.landed_on = chosen.then(|| target.clone());
         record.accepted = Some((old.clone(), new.clone()));
         record.accepted_at_ms = now_ms();
@@ -305,6 +314,7 @@ impl AgentCaps {
         let copy = Self::worktree(&record).try_exists();
         if copy.map_err(|_| failed("agents_copy_unreadable"))? {
             record.kept = None;
+            record.kept_head = None;
             record.state = State::Stopped;
         } else {
             if record.kept.is_none() {
@@ -341,6 +351,7 @@ impl AgentCaps {
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
+        let head = Self::shared_head(&record);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
         if tree != shown {
             return Err(failed("agents_changes_moved"));
@@ -362,6 +373,7 @@ impl AgentCaps {
         });
         record.state = State::Discarded;
         record.kept = Some(snapshot);
+        record.kept_head = head;
         let copy = Self::worktree(&record);
         let aside = match record.own_branch {
             true => kept.and_then(|_| discarded_git::keep(&record, &copy)),
@@ -385,9 +397,9 @@ impl AgentCaps {
         let git = self.git(&record.root);
         git.may_change()?;
         let lease = Self::lease(record);
-        for folder in [&lease.path, &lease.gitdir] {
-            remove_real_folder(folder)?;
-        }
+        remove_real_folder(&lease.path)?;
+        at("copy removed");
+        remove_real_folder(&lease.gitdir)?;
         let branch = git.run(&Verb::BranchCommit {
             branch: record.branch.clone(),
         })?;
@@ -402,7 +414,7 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes in it. Inputs: the git, the record,
+    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Inputs: the git, the record,
     /// still discarded, and the commit of the changes.
     fn copy_again(&self, git: &Git<'_>, record: &Record, kept: &str) -> Result<(), &'static str> {
         Self::checkout(git, record, &Self::worktree(record))?;
@@ -415,6 +427,19 @@ impl AgentCaps {
         })?;
         if record.own_branch {
             self.own_git_again(record)?;
+        } else if let Some(head) = record
+            .kept_head
+            .as_ref()
+            .filter(|head| **head != record.base)
+        {
+            git.output(&Verb::MoveBranch {
+                branch: record.branch.clone(),
+                new: head.clone(),
+                old: record.base.clone(),
+                why: Why::Reset,
+                id: change_id(&record.id),
+                identity: landing::engine_identity(),
+            })?;
         }
         at("copy made");
         Ok(())
@@ -433,6 +458,7 @@ impl AgentCaps {
         };
         let root = record.root.clone();
         let git = self.git(&root);
+        Self::room(held, &root)?;
         git.worktrees_folder().map_err(failed)?;
         if record.own_branch {
             discarded_git::keep_left(&record, &Self::worktree(&record)).map_err(failed)?;
@@ -442,6 +468,7 @@ impl AgentCaps {
         let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
         record.state = State::Stopped;
         record.kept = None;
+        record.kept_head = None;
         record.writer = record
             .writer
             .begun(AgentAccess::Sandboxed, writer::boot())
@@ -480,53 +507,6 @@ impl AgentCaps {
             &record.branch,
             &record.base,
         )
-    }
-
-    /// Merges the target branch's newer commits into a stopped agent's copy.
-    pub(super) fn updated(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        self.reap(held)?;
-        self.settled_for(held, id)?;
-        let mut record = Self::record(held, id)?;
-        open(&record)?;
-        if record.state == State::Running {
-            return Err(rejected("agents_still_running"));
-        }
-        let git = self.git(&record.root);
-        let branch = Self::landing_of(held, &record.project)?
-            .branch
-            .unwrap_or_else(|| record.target.clone());
-        let target = git.id(&Verb::BranchCommit { branch }).map_err(failed)?;
-        if target == record.base {
-            return Ok(());
-        }
-        let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
-        let merged = Self::merge(
-            &git,
-            &record.base,
-            &snapshot,
-            &target,
-            "agents_update_conflict",
-        )
-        .map_err(failed)?;
-        let lease = Self::lease(&record);
-        in_the_way::clear(&git, &lease.path, &tree, &merged, Tracked::FromTree).map_err(failed)?;
-        git.output(&Verb::SwitchFiles {
-            lease: Some(lease),
-            from: tree,
-            to: merged,
-        })
-        .map_err(failed)?;
-        git.output(&Verb::MoveBranch {
-            branch: record.branch.clone(),
-            new: target.clone(),
-            old: record.base.clone(),
-            why: Why::Reset,
-            id: change_id(id),
-            identity: landing::engine_identity(),
-        })
-        .map_err(failed)?;
-        record.base = target;
-        Self::put(held, record)
     }
 
     /// Commits the owner's uncommitted files on the branch the project is on.
@@ -617,7 +597,7 @@ mod only_copy_tests;
 
 #[cfg(test)]
 #[path = "land/putback_tests.rs"]
-mod putback_tests;
+pub(super) mod putback_tests;
 
 #[cfg(test)]
 #[path = "land/reads_tests.rs"]
@@ -629,13 +609,17 @@ mod runs_tests;
 
 #[cfg(test)]
 #[path = "land/settle_tests.rs"]
-mod settle_tests;
+pub(super) mod settle_tests;
 
 #[cfg(test)]
 mod replace_tests;
 #[cfg(test)]
 #[path = "land/unread_tests.rs"]
 mod unread_tests;
+
+#[cfg(test)]
+#[path = "land/update_tests.rs"]
+mod update_tests;
 
 #[cfg(test)]
 #[path = "land/window_tests.rs"]

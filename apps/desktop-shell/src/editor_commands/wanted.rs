@@ -22,6 +22,10 @@ fn plain_path(path: &str) -> bool {
 /// or an agent's name that is not plain.
 pub(super) fn request(action: &Action, project: &str) -> Result<Option<(Phase, Value)>, String> {
     let body = match action {
+        Action::Page => {
+            let body = json!({ "do": "page", "project": project });
+            return Ok(Some((Phase::Render, body)));
+        }
         Action::Plan { version, line } => {
             json!({ "do": "run_plan", "project": project, "version": version, "line": line })
         }
@@ -51,7 +55,7 @@ pub(super) fn request(action: &Action, project: &str) -> Result<Option<(Phase, V
 }
 
 /// What the page is told of the host's reply to [`request`]: the plan of a command, or only
-/// that it ran or that the file is shown.
+/// that it ran, that the file is shown or whether the Changes page is asked for.
 ///
 /// # Errors
 ///
@@ -61,6 +65,11 @@ pub(super) fn answer(action: &Action, reply: &Value) -> Result<Value, String> {
     match action {
         Action::Plan { .. } => {
             serde_json::to_value(editor_plan_of(reply)?).map_err(|_| malformed())
+        }
+        Action::Page => {
+            refusal(reply)?;
+            let wanted = reply["changes"].as_bool().ok_or_else(malformed)?;
+            Ok(json!({ "changes": wanted }))
         }
         Action::Run { .. } => {
             refusal(reply)?;

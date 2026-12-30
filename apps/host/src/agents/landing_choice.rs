@@ -11,6 +11,7 @@ use sdk::generated::agents::{Landing, LandingMode};
 use serde::{Deserialize, Serialize};
 
 use super::git::Git;
+use super::land::update::holds;
 use super::own_branch;
 use super::records::Record;
 use super::{AgentCaps, Held, failed, rejected};
@@ -184,8 +185,9 @@ impl AgentCaps {
 
     /// The agent's own last commit, and the commit a merge commit takes as its second parent:
     /// that one, or one over it holding what the agent left uncommitted. Refused unless both
-    /// the agent's commit and the target descend from where the agent started, so no history
-    /// the owner's diff left out comes in.
+    /// the agent's commit and the target descend from where the agent started, and the target
+    /// holds what updates brought into the agent's commits, so no history the owner's diff left
+    /// out comes in.
     pub(super) fn own_commits(
         git: &Git<'_>,
         record: &Record,
@@ -203,6 +205,12 @@ impl AgentCaps {
                 newer: newer.to_owned(),
             })?;
             if ran.code != 0 {
+                return Err("agents_merge_needs_shared_history");
+            }
+        }
+        let updated = record.brought.iter().chain([&record.base]);
+        for commit in updated.filter(|commit| *commit != started) {
+            if !holds(git, commit, old)? && holds(git, commit, &head)? {
                 return Err("agents_merge_needs_shared_history");
             }
         }
