@@ -203,8 +203,8 @@ mod tests {
 
     #[test]
     fn a_message_is_a_paste_only_while_the_program_takes_one() {
-        let paste = "\x1b[200~a line\r> b[201~\tc\rd\x1b[201~ ";
-        let line = "a line > b [201~ c d ";
+        let paste = "\x1b[200~a line\r> b[201~\tc\rd\x1b[201~";
+        let line = "a line > b [201~ c d";
         let on = boxed("\u{276f} ");
         let bare = on.replace(ON, "");
         let seen = |printed: &str, cut| typed(TEXT, false, printed.as_bytes(), cut);

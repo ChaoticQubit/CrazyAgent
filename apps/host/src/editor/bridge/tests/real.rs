@@ -220,7 +220,7 @@ fn a_question_that_opens_after_the_paste_gets_no_enter() {
     );
     let got = real.reads(&id).expect("kept");
     let all: Vec<u8> = got.iter().flat_map(|(_, bytes)| bytes.clone()).collect();
-    assert_eq!(String::from_utf8_lossy(&all), "\x1b[200~go on\x1b[201~ ");
+    assert_eq!(String::from_utf8_lossy(&all), "\x1b[200~go on\x1b[201~");
 }
 
 #[test]

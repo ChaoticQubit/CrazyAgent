@@ -1158,7 +1158,7 @@ fn a_question_that_opens_over_a_task_gets_no_enter_and_the_record_says_so() {
             "The task was pasted into the program's terminal and may not have been sent, because the program may be asking something."
         )
     );
-    assert_eq!(read_in(&case, &agent, "typed"), "\x1b[200~fix it\x1b[201~ ");
+    assert_eq!(read_in(&case, &agent, "typed"), "\x1b[200~fix it\x1b[201~");
 }
 
 #[test]

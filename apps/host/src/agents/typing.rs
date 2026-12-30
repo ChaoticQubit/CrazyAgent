@@ -34,7 +34,7 @@ pub(super) const HELD: &str = "The task was pasted into the program's terminal a
 
 const LOOK: Duration = Duration::from_millis(100);
 const QUIET: Duration = Duration::from_secs(1);
-/// The rest between the text's first sight in the box and Enter, so Enter is not read as part
+/// The rest before Enter, with the text in the box all the while, so Enter is not read as part
 /// of the paste. Codex takes an Enter that comes right after a typed key for a line break.
 const SETTLE: Duration = Duration::from_millis(500);
 
@@ -45,10 +45,10 @@ const ENTER_AGAIN: Duration = Duration::from_millis(50);
 
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
-/// Typed after every text. A harness opens a list for a `/`, `@` or `$` word at the cursor,
-/// from which Enter picks an entry instead of sending; a space closes it, and both harnesses
-/// send the text without the space.
-const LIST_CLOSED: &str = " ";
+/// Typed once the box shows a text. A harness opens a list for a `/`, `@` or `$` word at the
+/// cursor, from which Enter picks an entry instead of sending; a space closes it, and both
+/// harnesses send the text without the space.
+const LIST_CLOSED: &[u8] = b" ";
 const ENTER: &[u8] = b"\r";
 
 const _: () = {
@@ -72,9 +72,7 @@ pub(super) fn is_unsent(state_root: &Path, id: &str) -> bool {
 /// takes pastes, else one line in which no line break or tab is left to press a key. Inputs:
 /// the text and whether the program takes pastes. Output: none when nothing is left to type.
 pub(super) fn keys(text: &str, pastes: bool) -> Option<Vec<u8>> {
-    let mut keys = if pastes { paste(text) } else { one_line(text) }?;
-    keys.extend(LIST_CLOSED.as_bytes());
-    Some(keys)
+    if pastes { paste(text) } else { one_line(text) }
 }
 
 /// The bytes of one paste of a text. Every control character but tab and line breaks is
@@ -133,15 +131,16 @@ pub(super) fn printed(
     Ok((printed, cut, from))
 }
 
-/// Types Enter after a text that was just written, once the screen shows text in the
-/// harness's input box and nothing was printed past what was looked at, and waits until the
-/// text left the box. No question is answered so: it stands in the box's place. Inputs: the runs, the run, whether its harness
-/// is Codex, the text, the screen before it and the position after that screen.
+/// Sends a text that was just written: types a space that closes a list, and after a rest
+/// Enter, then waits until the text left the box. Each key goes in only while the screen shows
+/// text in the harness's input box and nothing was printed past what was looked at, so none
+/// answers a question: it stands in the box's place. Inputs: the runs, the run, whether its
+/// harness is Codex, the text, the screen before it and the position after that screen.
 ///
 /// # Errors
 ///
 /// `agents_message_held` when the box did not show the text in time, or
-/// `agents_message_unconfirmed` when Enter could not follow or the text stayed in the box.
+/// `agents_message_unconfirmed` when a key could not follow or the text stayed in the box.
 pub(super) fn enter(
     runs: &Runs,
     at: (Owner, RunId),
@@ -158,27 +157,29 @@ pub(super) fn enter(
         next = to;
         Ok((live_box::holds(codex, drawn.screen(), shell), to))
     };
-    let mut deadline = Instant::now() + ENTER_WITHIN;
-    let mut shown: Option<Instant> = None;
-    loop {
-        let (holds, seen) = look().map_err(|_| UNSENT)?;
-        let late = Instant::now() >= deadline;
-        if holds != Some(Holds::Text) {
-            shown = None;
-        } else if shown.get_or_insert_with(Instant::now).elapsed() >= SETTLE {
-            match runs.write_if_unmoved(at.0, at.1, seen, ENTER) {
-                Ok(()) => break,
-                Err(OUTPUT_MOVED) if !late => continue,
-                Err(INPUT_FULL) if !late => {}
-                Err(_) => return Err(UNSENT),
+    let deadline = Instant::now() + ENTER_WITHIN;
+    for (key, rest) in [(LIST_CLOSED, Duration::ZERO), (ENTER, SETTLE)] {
+        let mut shown: Option<Instant> = None;
+        loop {
+            let (holds, seen) = look().map_err(|_| UNSENT)?;
+            let late = Instant::now() >= deadline;
+            if holds != Some(Holds::Text) {
+                shown = None;
+            } else if shown.get_or_insert_with(Instant::now).elapsed() >= rest {
+                match runs.write_if_unmoved(at.0, at.1, seen, key) {
+                    Ok(()) => break,
+                    Err(OUTPUT_MOVED) if !late => continue,
+                    Err(INPUT_FULL) if !late => {}
+                    Err(_) => return Err(UNSENT),
+                }
             }
+            if late {
+                return Err("agents_message_held");
+            }
+            thread::sleep(ENTER_AGAIN);
         }
-        if late {
-            return Err("agents_message_held");
-        }
-        thread::sleep(ENTER_AGAIN);
     }
-    deadline = Instant::now() + ENTER_WITHIN;
+    let deadline = Instant::now() + ENTER_WITHIN;
     while matches!(look(), Ok((Some(Holds::Text), _))) {
         if Instant::now() >= deadline {
             return Err(UNSENT);
@@ -284,7 +285,7 @@ mod tests {
     fn a_task_is_one_paste_with_its_lines_and_wide_characters() {
         assert_eq!(
             pasted("one\ntwo\r\nthree\tfour \u{6f22}\u{5b57} \u{1f600}"),
-            "\x1b[200~one\rtwo\rthree\tfour \u{6f22}\u{5b57} \u{1f600}\x1b[201~ "
+            "\x1b[200~one\rtwo\rthree\tfour \u{6f22}\u{5b57} \u{1f600}\x1b[201~"
         );
     }
 
@@ -295,7 +296,6 @@ mod tests {
         assert_eq!(keys.matches('\x1b').count(), 2);
         let inner = keys
             .strip_prefix(PASTE_START)
-            .and_then(|keys| keys.strip_suffix(LIST_CLOSED))
             .and_then(|keys| keys.strip_suffix(PASTE_END))
             .expect("one paste");
         assert!(
