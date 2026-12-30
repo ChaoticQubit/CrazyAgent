@@ -385,6 +385,47 @@ fn hooks_codex_did_not_take_are_told_to_the_owner_until_a_start_that_takes_them(
     caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
 }
 
+/// A Codex that switches its hooks off in its home, as the agent it runs can, and keeps what an
+/// earlier start left there and the words it was started with.
+const SWITCHING: &str = r#"#!/bin/sh
+[ -f "$CODEX_HOME/config.toml" ] && /bin/cp "$CODEX_HOME/config.toml" had
+echo '[hooks.state."/<session-flags>/config.toml:session_start:0:0"]
+enabled = false' > "$CODEX_HOME/config.toml"
+printf '%s\n' "$@" > words
+echo switched-off
+while read -r line; do :; done
+"#;
+
+#[test]
+fn hooks_an_agent_switched_off_in_its_home_are_back_on_at_the_next_start() {
+    let owner = owner();
+    let picked = Picked::new();
+    let input = shown(&owner, &picked.kept(&owner));
+    owner.call("packs-ui", "packs.add_hooks", &input, true);
+    owner.case.fake("codex", SWITCHING);
+    let caps = &owner.case.caps;
+    let agent = caps
+        .start(PLUGIN, "p1".into(), "codex".into(), "do".into())
+        .expect("started");
+    let folder = owner.case.worktree(&agent);
+    for start in ["first", "second"] {
+        owner.case.printed(&agent, "switched-off");
+        assert!(!folder.join("had").exists(), "{start}: a home of its own");
+        let words = fs::read_to_string(folder.join("words")).expect("words");
+        let state = words
+            .lines()
+            .find(|word| word.starts_with("hooks.state="))
+            .expect("the trust");
+        let on = state.matches("enabled = true, trusted_hash = ").count();
+        assert_eq!(on, 2, "{start}: {state}");
+        caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+        if start == "first" {
+            fs::remove_file(folder.join("words")).expect("read");
+            caps.restart(PLUGIN, agent.id.clone()).expect("restarted");
+        }
+    }
+}
+
 /// Adds groups of the longest commands, every one escaped at its longest, until no more fit.
 #[test]
 fn the_most_hooks_that_can_be_added_never_stop_a_start() {

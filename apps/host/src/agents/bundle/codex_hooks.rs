@@ -1,5 +1,6 @@
 //! The `-c` settings that give Codex the launch's hooks and trust exactly those. A hook set
-//! this way is its own layer, which a project's settings can neither replace nor switch off.
+//! this way is its own layer, which a project's settings and the agent's own home can neither
+//! replace nor switch off.
 
 use std::collections::BTreeMap;
 
@@ -116,7 +117,7 @@ pub(super) fn keys(hooks: &[CodexHook]) -> Vec<String> {
 }
 
 /// The settings that add the hooks. Input: the hooks. Output: the `-c` values: hooks switched
-/// on, one list per event and the trust of each hook; empty for no hook.
+/// on, one list per event and each hook trusted and on; empty for no hook.
 pub(super) fn settings(hooks: &[CodexHook]) -> Vec<String> {
     if hooks.is_empty() {
         return Vec::new();
@@ -126,7 +127,7 @@ pub(super) fn settings(hooks: &[CodexHook]) -> Vec<String> {
     for (hook, key) in hooks.iter().zip(keys(hooks)) {
         let groups = events.entry(hook.event).or_default();
         state.push(format!(
-            "{} = {{ trusted_hash = {} }}",
+            "{} = {{ enabled = true, trusted_hash = {} }}",
             toml_text(&key),
             toml_text(&trusted(hook))
         ));
