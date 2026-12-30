@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use sdk::generated::agents::Provide;
 
 use super::moved_tests::stopped;
-use super::putback_tests::{on_disk, put, undo};
-use super::settle_tests::{head, leftovers, stopped_at};
+use super::putback_tests::{accept, on_disk, put, undo};
+use super::settle_tests::{every_kind, head, leftovers, stopped_at};
 use super::steps::acting;
 use crate::agents::tests::{Case, PLUGIN, git};
 
@@ -181,6 +181,23 @@ fn a_lock_on_the_branch_that_cannot_be_read_is_removed_once_it_can() {
     open();
     stopped.taken_back("the branch's lock");
     assert!(!lock.exists());
+}
+
+#[test]
+fn a_copy_that_cannot_be_looked_at_is_neither_gone_nor_removed() {
+    let (case, agent, copy) = every_kind();
+    accept(&case, &agent).expect("accepted");
+    let on = head(&case);
+    let open = shut(copy.parent().expect("the folder of the copies"));
+    let undone = undo(&case, &agent);
+    let removed = case.caps.remove(PLUGIN, agent.id.clone());
+    open();
+    assert_eq!(undone, Err("agents_copy_unreadable".into()));
+    assert!(format!("{removed:?}").contains("agents_copy_remove_failed"));
+    assert_eq!(head(&case), on);
+    assert!(copy.exists());
+    undo(&case, &agent).expect("undone");
+    accept(&case, &agent).expect("the copy is still the agent's");
 }
 
 #[test]

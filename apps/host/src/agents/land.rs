@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use landing::diff::{Status, raw};
@@ -321,7 +322,8 @@ impl AgentCaps {
         }
         record.accepted = None;
         record.landed_on = None;
-        if Self::worktree(&record).exists() {
+        let copy = Self::worktree(&record).try_exists();
+        if copy.map_err(|_| failed("agents_copy_unreadable"))? {
             record.kept = None;
             record.state = State::Stopped;
         } else {
@@ -513,13 +515,15 @@ impl AgentCaps {
 /// Removes a folder that is a real folder at exactly its path; an absent one is done.
 pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     const UNSAFE: &str = "agents_project_folder_unsafe";
-    if fs::symlink_metadata(folder).is_err() {
-        return Ok(());
-    }
+    const UNREMOVED: &str = "agents_copy_remove_failed";
+    match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        found => found.map_err(|_| UNREMOVED)?,
+    };
     if kernel_sandbox::paths::canonical(folder).map_err(|_| UNSAFE)? != folder {
         return Err(UNSAFE);
     }
-    fs::remove_dir_all(folder).map_err(|_| "agents_copy_remove_failed")
+    fs::remove_dir_all(folder).map_err(|_| UNREMOVED)
 }
 
 #[cfg(test)]

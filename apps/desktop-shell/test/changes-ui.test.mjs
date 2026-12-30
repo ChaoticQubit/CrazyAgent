@@ -440,6 +440,7 @@ test("a large change the host finds moved is told so and never sent as one that 
 const STOPPED = {
   agents_project_left_changed: /could not be put back.*Activity/u,
   agents_ignored_files_not_kept: /Nothing was discarded: the files Git ignores.*try again/u,
+  agents_copy_unreadable: /copy can.t be read right now, so nothing was changed/u,
   agents_files_set_aside: /saved meanwhile.*Activity/u,
   agents_your_files_changed: /changed at that moment/u,
   agents_landing_write_failed: /disk has room/u,
