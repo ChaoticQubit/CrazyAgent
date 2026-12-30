@@ -1,16 +1,21 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::io;
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::process::Command;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{Held, apply, hold};
 
 /// An open handle on a checked working folder. Only [`hold`] makes one, so the handle
 /// names the folder whose path the caller checked, and [`apply`] starts a child in it.
