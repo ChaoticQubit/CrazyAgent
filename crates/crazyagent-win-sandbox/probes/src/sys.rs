@@ -7,7 +7,7 @@ use windows_sys::Win32::Security::{
     GetSidSubAuthorityCount, GetTokenInformation, ImpersonateLoggedOnUser, PSID, RevertToSelf,
     SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityImpersonation, TOKEN_DUPLICATE,
     TOKEN_IMPERSONATE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation,
-    TokenIntegrityLevel, TokenIsAppContainer,
+    TokenIntegrityLevel, TokenIsAppContainer, TokenSessionId, TokenStatistics,
 };
 use windows_sys::Win32::System::Console::HPCON;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -209,8 +209,10 @@ pub fn token_facts(process: &Handle) -> String {
             }
         }
     };
+    let session = token_value(&token, TokenSessionId).map_or(0, |value| value[0] as u32);
+    let logon = token_value(&token, TokenStatistics).map_or(0, |value| value[1]);
     format!(
-        "container={} elevated={} integrity={level}",
+        "container={} elevated={} integrity={level} session={session} logon=0x{logon:X}",
         flag(TokenIsAppContainer),
         flag(TokenElevation)
     )
@@ -291,8 +293,6 @@ pub struct Launch<'a> {
     pub capability: Option<&'a [u8]>,
     pub console: HPCON,
     pub empty_handles: bool,
-    /// What is done to the program after it is in the job and before it runs.
-    pub before: Option<&'a dyn Fn(HANDLE) -> Result<(), u32>>,
 }
 
 /// Starts the program suspended with its console and container set in one call, puts it in the
@@ -391,10 +391,6 @@ pub fn launch(start: &Launch<'_>, job: &Handle) -> Result<(Handle, u32), (&'stat
     if let Err(code) = assign(job, process.0) {
         end(&process);
         return Err(("job", code));
-    }
-    if let Some(Err(code)) = start.before.map(|before| before(process.0)) {
-        end(&process);
-        return Err(("before", code));
     }
     // SAFETY: the thread handle is the live one the start returned.
     if unsafe { ResumeThread(thread.0) } == u32::MAX {

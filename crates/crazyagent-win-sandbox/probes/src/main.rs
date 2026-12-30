@@ -4,8 +4,6 @@
 //! `PROBE <number> <answer>`; a command ends with success whatever the answer is.
 
 #[cfg(windows)]
-mod capable;
-#[cfg(windows)]
 mod case;
 #[cfg(windows)]
 mod console;
@@ -25,15 +23,19 @@ fn main() {
     match words.as_slice() {
         ["console", helper] => console::all(helper),
         ["programs", helper, tools] => programs::all(helper, tools),
-        ["capable", helper] => capable::all(helper),
+        ["hold-open", ready, done] => programs::hold_open(ready, done),
+        ["try-logon", name] => programs::try_logon(name),
+        ["wait-in-own-logon", rest @ ..] => programs::wait_in_own_logon(rest),
         ["console-run", rest @ ..] => console::run_one(rest),
         ["console-hold", rest @ ..] => console::hold_one(rest),
         ["child-console", report] => console::child(report),
         ["child-idle"] => std::thread::sleep(std::time::Duration::from_secs(90)),
         ["boxed-run", rest @ ..] => programs::run_one(rest),
-        ["child-output"] => programs::child_output(),
+        ["child-facts", rest @ ..] => programs::facts(rest),
+        ["child-listen"] => programs::listen_on(),
+        ["child-nothing"] => {}
         _ => {
-            eprintln!("usage: win-probes console|programs|capable <helper> [folder of the tools]");
+            eprintln!("usage: win-probes console|programs <helper> [folder of the tools]");
             std::process::exit(2);
         }
     }

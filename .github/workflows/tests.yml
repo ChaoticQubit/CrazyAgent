@@ -15,8 +15,6 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
-  NEWER_NODE: "v27.0.0-alpha.0.6.0"
-  NEWER_NODE_SHA256: "aca880e4f5672fe7044201e4b769b154f0c4d20923e8977578786980e04e2077"
   CLAUDE_CODE_VERSION: "2.1.358"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
@@ -27,9 +25,9 @@ defaults:
 
 jobs:
   windows:
-    name: ask a real Windows computer (W0, round five)
+    name: ask a real Windows computer (W0, round six)
     runs-on: windows-2022
-    timeout-minutes: 100
+    timeout-minutes: 80
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
@@ -47,8 +45,7 @@ jobs:
           {
             echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN"
             echo "ANSWERS=$(cygpath -m "$RUNNER_TEMP/w0/answers.txt")"
-            echo "TOOLS=$(cygpath -m "$USERPROFILE")/ca-probe/tools"
-            echo "RUST_BIN=$(cygpath -w "$(rustc "+$RUST_TOOLCHAIN" --print sysroot)/bin")"
+            echo "TOOLS=C:/plain/tools"
             echo "PROBES=crates/crazyagent-win-sandbox/probes"
           } >> "$GITHUB_ENV"
       - name: Describe the computer
@@ -70,59 +67,82 @@ jobs:
         run: |
           cargo build --locked --keep-going --manifest-path "$PROBES/Cargo.toml" --target-dir target/w0
           echo "PROBE=$(cygpath -m "$PWD/target/w0/debug/win-probes.exe")" >> "$GITHUB_ENV"
-      - name: Fetch the first Node that carries the pipe repair
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: |
-          curl -sSfL "https://nodejs.org/dist/$NEWER_NODE/node-$NEWER_NODE-win-x64.zip" -o newer.zip
-          echo "$NEWER_NODE_SHA256  newer.zip" | sha256sum -c -
-          mkdir -p "$TOOLS/newer"
-          "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf newer.zip -C "$TOOLS/newer" --strip-components 1
-          echo "PROBE 0.nodes path=$(node --version) newer=$("$TOOLS/newer/node.exe" --version)" | tee -a "$ANSWERS"
-      - name: Install Claude Code from npm
+      - name: Gather what an ordinary user of the computer runs
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: |
-          mkdir -p "$TOOLS/harness"
+          mkdir -p "$TOOLS/harness" "$TOOLS/sample/test"
+          cp "$PROBE" C:/plain/win-probes.exe
+          cp "$HELPER" C:/plain/helper.exe
+          cp -a "$(dirname "$(command -v node)")" "$TOOLS/node"
+          cp -a "$(dirname "$(command -v python)")" "$TOOLS/python"
           npm install --global --prefix "$(cygpath -w "$TOOLS/harness")" --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
-          find "$TOOLS/harness" -name 'claude.exe' -printf 'PROBE 0.claude %s %P\n' | tee -a "$ANSWERS"
-      - name: Make a small real project
+          echo '{"name":"sample","version":"1.0.0","private":true,"scripts":{"test":"node --test"}}' > "$TOOLS/sample/package.json"
+          echo "require('node:test')('adds', () => require('node:assert').equal(1 + 1, 2));" > "$TOOLS/sample/test/sum.test.js"
+          echo "PROBE 0.tools node=$("$TOOLS/node/node.exe" --version) python=$("$TOOLS/python/python.exe" --version)" | tee -a "$ANSWERS"
+      - name: Question 11, a logon of its own for the box of an ordinary user
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 35
+        shell: powershell
         run: |
-          mkdir -p "$TOOLS/sample/test" "$TOOLS/sample/crate/src"
-          cd "$TOOLS/sample"
-          echo '{"name":"sample","version":"1.0.0","private":true,"scripts":{"hello":"node hello.js","test":"node --test"}}' > package.json
-          echo "console.log('hello from a script');" > hello.js
-          echo "require('node:test')('adds', () => require('node:assert').equal(1 + 1, 2));" > test/sum.test.js
-          printf '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n' > crate/Cargo.toml
-          echo 'pub fn double(number: u32) -> u32 { number * 2 }' > crate/src/lib.rs
-          npm install --save-exact --ignore-scripts --no-audit --no-fund typescript@5.9.3 esbuild@0.25.12
-          echo "PROBE 0.sample $(npx --no-install tsc --version)" | tee -a "$ANSWERS"
-      - name: Question 10, programs that start others in the box and ways round the pipe name
+          $ErrorActionPreference = 'Stop'
+          $word = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'aA1!') -AsPlainText -Force
+          New-LocalUser -Name plain -Password $word | Out-Null
+          Add-LocalGroupMember -SID 'S-1-5-32-545' -Member plain
+          icacls C:\plain /grant 'plain:(OI)(CI)M' /T /Q | Out-Null
+          $lines = @(
+            '@echo off',
+            'cd /d C:\plain',
+            'set USERNAME=plain',
+            'set USERPROFILE=C:\Users\plain',
+            'set APPDATA=C:\Users\plain\AppData\Roaming',
+            'set LOCALAPPDATA=C:\Users\plain\AppData\Local',
+            'set TEMP=C:\Users\plain\AppData\Local\Temp',
+            'set TMP=C:\Users\plain\AppData\Local\Temp',
+            'set HOME=',
+            'if not exist "%TEMP%" mkdir "%TEMP%"',
+            '%SystemRoot%\System32\robocopy.exe C:\plain\tools C:\Users\plain\tools /E /NFL /NDL /NJH /NJS /NP > copied.txt 2>&1',
+            'win-probes.exe programs C:\plain\helper.exe C:\Users\plain\tools > answers.txt 2>&1',
+            'echo done > done.txt'
+          )
+          Set-Content -Path C:\plain\run.cmd -Value $lines -Encoding Ascii
+          $open = Start-Process -FilePath C:\plain\win-probes.exe -ArgumentList 'hold-open C:\plain\open.txt C:\plain\close.txt' -RedirectStandardOutput C:\plain\places.txt -RedirectStandardError C:\plain\places-errors.txt -NoNewWindow -PassThru
+          foreach ($turn in 1..60) { if (Test-Path C:\plain\open.txt) { break }; Start-Sleep -Seconds 1 }
+          $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\plain", $word)
+          Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c C:\plain\run.cmd' -WorkingDirectory C:\plain -Credential $who -LoadUserProfile
+          foreach ($turn in 1..1320) { if (Test-Path C:\plain\done.txt) { break }; Start-Sleep -Seconds 1 }
+          Set-Content -Path C:\plain\close.txt -Value 'close'
+          $open.WaitForExit(60000) | Out-Null
+          Get-Content C:\plain\places.txt, C:\plain\places-errors.txt
+          Get-Content C:\plain\answers.txt -Encoding UTF8
+      - name: Question 11, the same start with the sign-in service off
         if: ${{ !cancelled() }}
-        timeout-minutes: 45
-        continue-on-error: true
+        timeout-minutes: 5
+        shell: powershell
         run: |
-          "$PROBE" programs "$HELPER" "$(cygpath -w "$TOOLS")" 2>&1 | tee -a "$ANSWERS"
+          C:\plain\win-probes.exe try-logon service-on | Tee-Object C:\plain\service.txt
+          Set-Service -Name seclogon -StartupType Disabled
+          Stop-Service -Name seclogon -Force
+          C:\plain\win-probes.exe try-logon service-off | Tee-Object -Append C:\plain\service.txt
+          Set-Service -Name seclogon -StartupType Manual
       - name: Every question has an answer
         if: ${{ !cancelled() }}
         run: |
-          wanted=(0.computer 0.git 0.python 0.nodes 0.claude 0.sample 10.box 10.box-after)
-          for way in outside plain table-once table-each own-logon library newer; do
-            for label in pipes pipes-later fork test-runner npm-run npm-test npx-tsc esbuild claude-mcp; do
-              wanted+=("10.$way.$label")
+          grep -ha '^PROBE' C:/plain/places.txt C:/plain/answers.txt >> "$ANSWERS" || true
+          tr -d '\000\377\376' < C:/plain/service.txt >> "$ANSWERS" || true
+          wanted=(0.computer 0.tools 11.user 11.closed 11.box 11.other-box 11.own-places 11.outside-pipe 11.user-drive 11.clean-up 11.own-places-after 11.service-on 11.service-off)
+          for way in outside plain own-logon; do
+            for label in other-box facts pipes fork npm-test python-pool secret claude-mcp; do
+              wanted+=("11.$way.$label")
             done
           done
-          for way in outside plain table-once table-each own-logon; do
-            for label in python-run python-pool python-asyncio rust-output cargo-check; do
-              wanted+=("10.$way.$label")
-            done
-          done
+          for way in plain own-logon; do wanted+=("11.start-ms.$way.quiet" "11.start-ms.$way.loaded"); done
           missing=0
           for number in "${wanted[@]}"; do
-            grep -qF "PROBE $number " "$ANSWERS" || { echo "::error::no answer for $number"; missing=$((missing + 1)); }
+            grep -qaF "PROBE $number " "$ANSWERS" || { echo "::error::no answer for $number"; missing=$((missing + 1)); }
           done
+          grep -qaE '^PROBE 11.user .*elevated=no integrity=medium' "$ANSWERS" || { echo "::error::the user was not an ordinary one, so the rows answer nothing about one"; missing=$((missing + 1)); }
+          if grep -qaE '^PROBE 11.outside.claude-mcp .*Not checked' "$ANSWERS"; then echo "::error::Claude Code did not try the tool server, so its rows answer nothing"; missing=$((missing + 1)); fi
           echo "wanted ${#wanted[@]}, missing $missing"
           [ "$missing" -eq 0 ]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

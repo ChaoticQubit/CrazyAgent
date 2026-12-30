@@ -34,14 +34,6 @@ pub struct Place {
 }
 
 impl Place {
-    /// Whether this thread may open the place with exactly the rights its entry gives.
-    pub fn opens(&self) -> String {
-        match open(&self.path, self.rights, self.flags) {
-            Ok(_) => "yes".into(),
-            Err(code) => format!("error-{code}"),
-        }
-    }
-
     /// The same place and rights with the entry naming another identifier.
     pub fn naming(self, sid: &[u8]) -> Self {
         Self {
