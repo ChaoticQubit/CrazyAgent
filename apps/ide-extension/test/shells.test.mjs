@@ -26,19 +26,20 @@ test("a shell of the editor ends with its window", async (t) => {
   assert.deepEqual(await ended, [[null, "SIGHUP"], [null, "SIGHUP"]]);
 });
 
-test("only a shell the window still shows is ended, once, and never a number that is no process", async () => {
+test("a shell the window lets go of is ended unless it ended by itself, and never a number that is no process", async () => {
   const stand = editor();
   const told = [];
   const held = part("shells").endShells(stand.vscode.window, (...args) => {
     told.push(args);
     throw new Error("ESRCH");
   });
-  const closed = pid(4001);
-  const early = pid(4002);
-  for (const each of [closed, early, pid(-1), pid(0), pid(1), pid(undefined), pid(4003)]) stand.shells.opened.fire(each);
+  const [left, early, over] = [pid(4001), pid(4002), pid(4003)];
+  for (const each of [left, early, over, pid(-1), pid(0), pid(1), pid(undefined), pid(4004)]) stand.shells.opened.fire(each);
   stand.shells.closed.fire(early);
   await settled();
-  stand.shells.closed.fire(closed);
+  stand.shells.closed.fire(left);
+  stand.shells.closed.fire(Object.assign(over, { exitStatus: { code: 0 } }));
+  assert.deepEqual(told, [[4002, "SIGHUP"], [4001, "SIGHUP"]]);
   for (const each of [...held, ...held]) each.dispose();
-  assert.deepEqual(told, [[4003, "SIGHUP"]]);
+  assert.deepEqual(told.slice(2), [[4004, "SIGHUP"]]);
 });
