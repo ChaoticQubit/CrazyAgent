@@ -3,11 +3,11 @@ import { createSeen } from "./ask-seen.js";
 export const ARM_MS = 500;
 export const ASK_MS_MAX = 300_000;
 export const KEY_BYTES_MAX = 1024;
-const UNSAFE = /(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{2065}\u{e0000}-\u{e001f}]/gu;
+const UNSAFE = /(?![\n ])[\p{Cc}\p{Cf}\p{Z}\u{2065}\u{e0000}-\u{e001f}]/gu;
 
-/** Text safe to show the owner: every control, format and direction character is written out
- * as its code, so nothing in a value reorders or hides what the sheet says. Input: any text.
- * Output: the shown text. */
+/** Text safe to show the owner: every control, format and direction character, and every blank
+ * that only looks like a space, is written out as its code, so nothing in a value reorders or
+ * hides what the sheet says. Input: any text. Output: the shown text. */
 export function shown(text) {
   return String(text).replace(UNSAFE, (mark) => `\\u{${mark.codePointAt(0).toString(16)}}`);
 }
