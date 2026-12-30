@@ -36,8 +36,9 @@ const VARIANTS: [&str; 4] = ["open-plain", "open-empty", "box-plain", "box-empty
 /// as the helper makes it today, or the helper itself in a job before it makes the console.
 const SHAPES: [&str; 2] = ["child-in-job", "helper-in-job"];
 
-struct Screen {
-    console: HPCON,
+/// A pseudo console this program made, with what it has drawn so far.
+pub struct Screen {
+    pub console: HPCON,
     input: Option<PipeWriter>,
     shown: Arc<Mutex<Vec<u8>>>,
     hosts: Vec<(u32, String)>,
@@ -46,7 +47,7 @@ struct Screen {
 impl Screen {
     /// Makes a pseudo console, notes the processes Windows started for it and starts reading
     /// all it draws.
-    fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         let before = children(std::process::id());
         let (from_host, input) = std::io::pipe().map_err(|error| error.to_string())?;
         let (output, to_host) = std::io::pipe().map_err(|error| error.to_string())?;
@@ -76,7 +77,8 @@ impl Screen {
         })
     }
 
-    fn text(&self) -> String {
+    /// All the console has drawn, with its control sequences.
+    pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.shown.lock().expect("the screen text")).into_owned()
     }
 
@@ -93,7 +95,7 @@ impl Screen {
     }
 
     /// Closes the console on a thread of its own, since the call may wait for the console host.
-    fn close(&self) -> String {
+    pub fn close(&self) -> String {
         let console = self.console;
         let (send, receive) = channel();
         let started = Instant::now();
@@ -186,6 +188,7 @@ pub fn run_one(words: &[&str]) {
         args: &["child-console", &text(&note)],
         folder: project,
         container: container.as_deref(),
+        capability: None,
         console: screen.console,
         empty_handles: variant.ends_with("empty"),
     };
@@ -259,6 +262,7 @@ pub fn hold_one(words: &[&str]) {
         args: &["child-idle"],
         folder: project,
         container: container.as_deref(),
+        capability: None,
         console: screen.console,
         empty_handles: true,
     };

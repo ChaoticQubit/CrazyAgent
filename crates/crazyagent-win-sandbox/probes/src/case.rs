@@ -34,12 +34,17 @@ pub struct Ran {
 impl Ran {
     /// The run as one line: exit code, time and the start of both outputs.
     pub fn line(&self) -> String {
+        self.said(160, 240)
+    }
+
+    /// The run as one line with at most so many characters of its output and of its errors.
+    pub fn said(&self, out: usize, err: usize) -> String {
         format!(
             "exit={} ms={} out=\"{}\" err=\"{}\"",
             exit(self.code),
             self.took.as_millis(),
-            short(&self.out, 160),
-            short(&self.err, 240)
+            short(&self.out, out),
+            short(&self.err, err)
         )
     }
 }
