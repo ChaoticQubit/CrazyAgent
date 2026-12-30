@@ -178,12 +178,17 @@ pub(crate) struct Case {
 
 impl Case {
     pub(crate) fn new() -> Self {
+        Self::within(None)
+    }
+
+    /// A case whose project is in a folder of another disk, or beside its home for none.
+    pub(super) fn within(disk: Option<&Path>) -> Self {
         let root = tempfile::tempdir().expect("a temp folder");
         let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
         let home = base.join("home");
         let data = base.join("data");
         let bin = home.join(".local/bin");
-        let project = base.join("project");
+        let project = disk.unwrap_or(&base).join("project");
         for folder in [&home, &data, &bin, &project] {
             fs::create_dir_all(folder).expect("a fixture folder");
         }
@@ -194,6 +199,10 @@ impl Case {
         git(&project, &["config", "user.name", "Owner"]);
         git(&project, &["config", "user.email", "owner@example.invalid"]);
         fs::write(project.join("kept.txt"), "first\n").expect("a file");
+        if disk.is_some() {
+            let exclude = project.join(".git/info/exclude");
+            fs::write(exclude, "._*\n").expect("without what macOS puts beside a file there");
+        }
         git(&project, &["add", "-A"]);
         git(&project, &["commit", "-qm", "first"]);
         let env = vec![

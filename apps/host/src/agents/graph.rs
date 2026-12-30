@@ -69,6 +69,9 @@ const NO_COMMIT: &str = "graph_no_commit";
 /// Why a project's kept graph is not used: the hidden folders changed since it was built.
 const HIDDEN_CHANGED: &str = "graph_hidden_changed";
 
+/// What an agent's graph note says while its copy is being made; no digest reads so.
+const PLACING: &str = "placing";
+
 /// What a file is told from its next version by: its number, its size and when it was written.
 type Mark = Option<(u64, u64, i64, i64)>;
 
@@ -423,7 +426,10 @@ impl AgentCaps {
         record: &Record,
         hidden: &[String],
     ) -> Result<(), &'static str> {
-        let Some(made_for) = records.graph_note(&record.id) else {
+        let note = records
+            .graph_note(&record.id)
+            .map_err(|_| "agents_record_unreadable")?;
+        let Some(made_for) = note else {
             return Ok(());
         };
         let current = store::digest(hidden);
@@ -438,7 +444,8 @@ impl AgentCaps {
         let worktree = Self::worktree(record);
         let copy = worktree.join(FOLDER);
         if !made_for.is_empty() {
-            removed(&copy).map_err(|_| "agents_graph_copy_stays")?;
+            self.cleared(record)
+                .map_err(|_| "agents_graph_copy_stays")?;
             noted("")?;
         }
         let Some(store) = Store::of(self.layout.state_root(), &record.project) else {
@@ -450,14 +457,58 @@ impl AgentCaps {
         if self.graph_tool().is_none() || !ready || fs::symlink_metadata(&copy).is_ok() {
             return Ok(());
         }
-        noted(&current)?;
-        if let Err(error) = store.place(&worktree, &current) {
-            eprintln!("graph_not_copied kind={:?}", error.kind());
+        noted(PLACING)?;
+        match store.place(&worktree, &current) {
+            Ok(true) => noted(&current),
+            Ok(false) => noted(""),
+            Err(unplaced) => {
+                eprintln!("graph_not_copied kind={:?}", unplaced.error.kind());
+                if unplaced.stays {
+                    return Err("agents_graph_copy_stays");
+                }
+                noted("")
+            }
         }
-        if fs::symlink_metadata(&copy).is_err() {
-            noted("")?;
+    }
+
+    /// Removes the host's graph copy from an agent's worktree. A folder git tracks nothing
+    /// of goes whole; else the graph's files git does not track go, and the folder once empty.
+    /// Without git's answer the graph's files go by name. Input: the record. Output: done, or
+    /// the disk error.
+    fn cleared(&self, record: &Record) -> std::io::Result<()> {
+        let copy = Self::worktree(record).join(FOLDER);
+        let git = self.git(&record.root);
+        let lease = Self::lease(record);
+        let ignored = git.output(&Verb::Ignored {
+            lease: lease.clone(),
+        });
+        let untracked = ignored.and_then(|ignored| {
+            let others = git.output(&Verb::Untracked { lease })?;
+            Ok([ignored, others].concat())
+        });
+        let is_untracked = |path: &str| {
+            untracked.as_ref().map_or(true, |listed| {
+                listed
+                    .split(|byte| *byte == 0)
+                    .any(|entry| entry == path.as_bytes())
+            })
+        };
+        let whole = [format!("{FOLDER}/"), FOLDER.to_owned()];
+        if untracked.is_ok() && whole.iter().any(|path| is_untracked(path)) {
+            return removed(&copy);
         }
-        Ok(())
+        if !fs::symlink_metadata(&copy).is_ok_and(|found| found.is_dir()) {
+            return Ok(());
+        }
+        for name in FILES {
+            if is_untracked(&format!("{FOLDER}/{name}")) {
+                removed(&copy.join(name))?;
+            }
+        }
+        match fs::remove_dir(&copy) {
+            Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => Ok(()),
+            done => done,
+        }
     }
 }
 

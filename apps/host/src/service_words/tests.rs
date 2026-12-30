@@ -138,9 +138,20 @@ impl Control for Played {
     fn pause(&self) {}
 }
 
+/// A folder for the row's program that no other user can change.
+fn own_folder() -> tempfile::TempDir {
+    #[cfg(unix)]
+    return kernel_processes::service::test_support::durable_folder();
+    #[cfg(not(unix))]
+    tempfile::tempdir().unwrap()
+}
+
 /// This app's service with its definition moved into a folder of the row's own.
 fn service() -> (tempfile::TempDir, Service) {
-    let folder = tempfile::tempdir().unwrap();
+    service_in(own_folder())
+}
+
+fn service_in(folder: tempfile::TempDir) -> (tempfile::TempDir, Service) {
     let program = folder.path().join("crazyagent-host");
     std::fs::write(&program, "").unwrap();
     let mut service = host_service(program, &folder.path().join("state")).unwrap();
@@ -390,6 +401,16 @@ fn install_replace_from_a_folder_others_can_change_refuses_before_it_stops_anyth
     let played = Played::beside_the_app(1);
     let said = act("install", true, &service, &played).unwrap_err();
     std::fs::set_permissions(shared, std::fs::Permissions::from_mode(0o700)).unwrap();
+    says(&said, &["other users can change"]);
+    assert!(played.did().is_empty(), "{:?}", played.did());
+}
+
+#[cfg(unix)]
+#[test]
+fn install_of_a_program_under_tmp_is_refused() {
+    let (_folder, service) = service_in(tempfile::tempdir_in("/tmp").unwrap());
+    let played = Played::default();
+    let said = act("install", false, &service, &played).unwrap_err();
     says(&said, &["other users can change"]);
     assert!(played.did().is_empty(), "{:?}", played.did());
 }

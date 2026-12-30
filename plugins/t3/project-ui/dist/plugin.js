@@ -4130,6 +4130,8 @@ const WORDS                                      = {
   agents_index_left_old: "Your branch was moved, but Git's list of the project's files could not be updated, so git status shows the move backwards. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
+  agents_record_unreadable:
+    "The app couldn't read its record of this agent, so it didn't start. Try again.",
   agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
   diff_too_large: "This change names more files than can be read, so it can't be shown or accepted.",
   agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",

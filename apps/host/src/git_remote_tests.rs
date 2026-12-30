@@ -257,6 +257,38 @@ fn the_cli_token_is_kept_for_github_only_and_gh_gets_only_what_it_was_given() {
 }
 
 #[test]
+fn a_cli_that_a_link_leads_into_a_project_is_not_started() {
+    use crate::layout::{HostLayout, LayoutScope};
+    let rig = Rig::new();
+    let home = rig.root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let layout = HostLayout::from_env(|name| {
+        ["HOME", "LOCALAPPDATA"]
+            .contains(&name)
+            .then(|| home.clone().into_os_string())
+    })
+    .unwrap();
+    layout.prepare().unwrap();
+    let _scope = LayoutScope::enter(&layout);
+    let project = rig.root.join("projects/p1");
+    std::fs::create_dir_all(project.join(".crazyagent")).unwrap();
+    let ran = rig.root.join("ran");
+    let gh = rig.script(&format!(": > '{}'; echo gho_FromTheCli", ran.display()));
+    let (theirs, own) = (project.join("gh"), rig.root.join("tools/gh"));
+    std::fs::create_dir(rig.root.join("tools")).unwrap();
+    std::fs::copy(&gh, &theirs).unwrap();
+    std::fs::rename(&gh, &own).unwrap();
+
+    symlink(&theirs, &gh).unwrap();
+    assert!(!rig.keep_cli_token(Cli::at(vec![gh.clone()], Vec::new()).checked()));
+    assert!(!ran.exists());
+
+    std::fs::remove_file(&gh).unwrap();
+    symlink(&own, &gh).unwrap();
+    assert!(rig.keep_cli_token(Cli::at(vec![gh], Vec::new()).checked()));
+}
+
+#[test]
 fn a_cli_that_is_missing_signed_out_or_noisy_keeps_nothing() {
     let rig = Rig::new();
     assert!(!rig.keep_cli_token(Cli::none()));
