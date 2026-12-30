@@ -200,6 +200,23 @@ fn an_engine_scratch_passes_its_own_guard_and_the_same_folder_as_a_plain_root_do
     );
 }
 
+/// Only a scratch the engine made is written whole: neither an agent's project nor the git that
+/// adds worktrees to one is, not even over a folder that lies where a scratch does.
+#[test]
+fn only_an_engine_scratch_is_written_whole() {
+    let (_scratch, root) = engine_root();
+    let (home, tmp) = agent_folders(&root);
+    let made =
+        crate::engine_scratch::EngineScratch::make(&STAND_IN, &root, &["setup"], "check").unwrap();
+    let network = || super::SandboxNetwork::Only(Vec::new());
+    let scratch =
+        super::ProjectSandbox::in_engine_scratch(&STAND_IN, &made, &home, &tmp, network()).unwrap();
+    assert!(scratch.writes_whole_root());
+    let plain = super::ProjectSandbox::new(&STAND_IN, made.path(), &home, &tmp, network()).unwrap();
+    assert!(!plain.writes_whole_root());
+    assert!(!plain.adding_worktrees().writes_whole_root());
+}
+
 /// A scratch made in a runtime folder is refused when guarded against the wider engine
 /// root around it: the exemption holds only for the engine folder it was made in.
 #[test]

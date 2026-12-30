@@ -340,7 +340,7 @@ fn state(state_root: &Path) {
     kernel_storage::plugin_emits::initialize(&db).expect("the emits");
 }
 
-fn save(state_root: &Path, settings: sandbox::SandboxSettings) {
+pub(super) fn save(state_root: &Path, settings: sandbox::SandboxSettings) {
     let mut db = Connection::open(state_root.join(ENGINE_DATABASE)).expect("the database");
     let version = {
         let tx = db.transaction().expect("a read");

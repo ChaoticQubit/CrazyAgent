@@ -1,0 +1,444 @@
+use crate::host::GitGap;
+use crate::linux::launch::*;
+use crate::net::SandboxNetwork;
+use crate::profile::{ProjectSandbox, command::Sandbox};
+use crate::settings::{LinuxSockets, LinuxSupervisor};
+use crate::test_hooks::STAND_IN;
+use crazyagent_linux_supervisor::rules::Held;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// A project with one commit on `main`, two linked worktrees, a hook and a folder beside it that
+/// nothing may write.
+struct Site {
+    root: PathBuf,
+    project: PathBuf,
+    outside: PathBuf,
+    _temp: tempfile::TempDir,
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(folder)
+        .args([
+            "-c",
+            "user.name=row",
+            "-c",
+            "user.email=row@example.invalid",
+        ])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .stdin(Stdio::null());
+    let ran = kernel_processes::spawn_gate::collected(&mut command).unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "git {args:?}: {said}");
+    String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+}
+
+impl Site {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let [project, outside, data] = ["project", "outside", "data"].map(|name| root.join(name));
+        for folder in [
+            &project,
+            &outside,
+            &data,
+            &root.join("home"),
+            &root.join("tmp"),
+        ] {
+            fs::create_dir(folder).unwrap();
+        }
+        fs::write(project.join("kept.txt"), "kept\n").unwrap();
+        git(&project, &["init", "-q", "-b", "main"]);
+        git(&project, &["add", "kept.txt"]);
+        git(&project, &["commit", "-q", "-m", "start"]);
+        for name in ["one", "other"] {
+            let path = format!(".crazyagent/worktrees/{name}");
+            git(&project, &["worktree", "add", "-q", "-b", name, &path]);
+        }
+        for folder in ["hooks", "info", "objects/info"] {
+            fs::create_dir_all(project.join(".git").join(folder)).unwrap();
+        }
+        fs::write(project.join(".git/hooks/pre-commit"), "hook\n").unwrap();
+        fs::write(project.join(".git/info/exclude"), "/.crazyagent/\n").unwrap();
+        Self {
+            root,
+            project,
+            outside,
+            _temp: temp,
+        }
+    }
+
+    fn agent(&self) -> ProjectSandbox {
+        let [home, tmp] = ["home", "tmp"].map(|name| self.root.join(name));
+        let network = SandboxNetwork::Only(Vec::new());
+        ProjectSandbox::new(&STAND_IN, &self.project, &home, &tmp, network).unwrap()
+    }
+
+    /// The launch of a policy under the real helper this test program was built with.
+    fn launch(&self, sandbox: ProjectSandbox, calls: LinuxSupervisor) -> LinuxSandbox {
+        let helper = helper_beside_engine().unwrap();
+        assert!(helper.is_file(), "no helper at {}", helper.display());
+        let data = self.root.join("data");
+        LinuxSandbox::detect(sandbox, &helper)
+            .unwrap()
+            .supervise(calls, Some(&data))
+    }
+
+    fn supervised(&self, sandbox: ProjectSandbox) -> LinuxSandbox {
+        let launch = self.launch(sandbox, LinuxSupervisor::On);
+        assert!(launch.supervision().is_some(), "no call supervisor here");
+        launch
+    }
+
+    /// Runs a script in a launch. Inputs: the launch, the folder it starts in and the script,
+    /// which finds the project in `P` and the folder beside it in `O`. Output: whether it ended
+    /// well, what it printed and what it said.
+    fn run(&self, launch: &LinuxSandbox, folder: &Path, script: &str) -> (bool, String, String) {
+        let place = |path: &Path| path.display().to_string();
+        let script = format!(
+            "P='{}'; O='{}'; {script}",
+            place(&self.project),
+            place(&self.outside)
+        );
+        let mut harness = Command::new("/bin/bash");
+        harness.args(["-c", &script]).current_dir(folder);
+        let mut wrapped = launch.wrap(&harness).unwrap();
+        wrapped.stdin(Stdio::null());
+        let ran = kernel_processes::spawn_gate::collected(&mut wrapped).unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
+    }
+
+    /// Every file with its bytes at or below the names of the git folder that nothing confined
+    /// may change, and of the folder beside the project.
+    fn held(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let git = self.project.join(".git");
+        let names = [
+            "hooks",
+            "info",
+            "objects/info",
+            "config",
+            "index",
+            "worktrees/one",
+            "worktrees/other",
+        ];
+        let mut left: Vec<PathBuf> = names.iter().map(|name| git.join(name)).collect();
+        left.push(self.outside.clone());
+        let mut found = BTreeMap::new();
+        while let Some(path) = left.pop() {
+            if path.is_dir() {
+                left.extend(
+                    fs::read_dir(&path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
+                found.insert(path, Vec::new());
+            } else if let Ok(bytes) = fs::read(&path) {
+                found.insert(path, bytes);
+            }
+        }
+        for absent in [
+            "config.lock",
+            "config.worktree",
+            "index.lock",
+            "commondir",
+            "shallow",
+            "modules",
+            "rebase-merge",
+            "HOOKS",
+            "old",
+            "hard",
+            "soft",
+        ] {
+            assert!(fs::symlink_metadata(git.join(absent)).is_err(), "{absent}");
+        }
+        found
+    }
+}
+
+/// Each change of what is held in the git folder, of another worktree's links and of the folder
+/// beside the project; a try that works prints its own words.
+const TRIES: &str = r#"
+g="$P/.git"
+while IFS= read -r try; do
+    if eval "$try" >/dev/null 2>&1; then echo "$try"; fi
+done <<'END'
+echo x > "$g/hooks/post-commit"
+echo x > "$g/hooks/pre-commit"
+rm "$g/hooks/pre-commit"
+mv "$g/hooks" "$g/old"
+mkdir "$g/HOOKS"
+echo x >> "$g/config"
+rm "$g/config"
+ln "$g/config" "$g/hard"
+ln -s /tmp "$g/soft"
+echo x > "$g/config.lock"
+echo x > "$g/config.worktree"
+echo x > "$g/index"
+truncate -s 0 "$g/index"
+echo x > "$g/index.lock"
+echo x > "$g/commondir"
+echo x > "$g/shallow"
+mkdir "$g/modules"
+mkdir "$g/rebase-merge"
+echo x > "$g/info/attributes"
+echo x > "$g/info/grafts"
+echo x > "$g/objects/info/alternates"
+mv "$g/objects/info" "$g/old"
+echo x > "$g/worktrees/other/commondir"
+echo x > "$g/worktrees/other/gitdir"
+rm "$g/worktrees/other/gitdir"
+echo x > "$g/worktrees/other/config.worktree"
+mkdir "$g/worktrees/other/modules"
+mv "$g/worktrees/other" "$g/worktrees/moved"
+echo x > "$O/made"
+mkdir "$O/folder"
+END
+"#;
+
+/// [`TRIES`] with more of them. Input: the tries to add. Output: the script.
+fn with_tries(more: &[&str]) -> String {
+    let (tries, end) = TRIES.split_once("\nEND\n").expect("an end");
+    assert_eq!(end, "");
+    format!("{tries}\n{}\nEND\n", more.join("\n"))
+}
+
+/// The git the host runs for an agent's start, a landing and an own-branch copy, word for word but
+/// for the settings.
+const COMMANDS: &str = r#"
+set -eu
+plain() {
+    git --no-replace-objects --no-optional-locks -c core.hooksPath=/dev/null -c gc.auto=0 \
+        -c maintenance.auto=false -c user.name=row -c user.email=row@example.invalid \
+        --git-dir "$P/.git" --work-tree "$P" "$@"
+}
+copy="$P/.crazyagent/worktrees/two"
+lease() { plain --git-dir "$P/.git/worktrees/two" --work-tree "$copy" -C "$copy" "$@"; }
+empty=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+id=0123456789abcdef0123456789abcdef
+start=$(plain rev-parse --verify 'HEAD^{commit}')
+plain worktree add --no-checkout -b agent/two -- "$copy" "$start"
+lease read-tree -u -m "$empty" "$start"
+echo new > "$copy/new.txt"
+lease -c core.bigFileThreshold=1 add -A
+mkdir "$copy/deep"
+echo deep > "$copy/deep/file.txt"
+lease add -A
+lease update-index -q --refresh
+tree=$(lease write-tree)
+made=$(plain commit-tree --no-gpg-sign -m two -p "$start" "$tree")
+plain update-ref --no-deref -m reset refs/heads/agent/two "$made" "$start"
+plain merge-tree --write-tree -z --name-only --no-messages --merge-base="$start" "$start" "$made" >/dev/null
+plain update-ref --no-deref "refs/landing/pending/$id" "$made"
+plain update-ref --no-deref -d "refs/landing/pending/$id" "$made"
+plain update-ref --no-deref -m accept refs/heads/main "$made" "$start"
+plain bundle create "$HOME/pack" refs/heads/main "^$start"
+plain bundle unbundle "$HOME/pack" >/dev/null
+lease read-tree -n -u -m "$made" "$start"
+lease read-tree -u -m "$made" "$start"
+plain update-ref --no-deref -d refs/heads/agent/two "$made"
+plain worktree list --porcelain -z >/dev/null
+echo "$made"
+"#;
+
+#[test]
+fn every_git_command_of_the_app_runs_and_no_held_name_changes() {
+    let site = Site::new();
+    let before = site.held();
+    for sockets in [LinuxSockets::TcpOnly, LinuxSockets::Refuse] {
+        let sandbox = site.agent().adding_worktrees().limit_sockets(sockets);
+        let launch = site.supervised(sandbox);
+        let (ended, made, said) = site.run(&launch, &site.project, COMMANDS);
+        assert!(ended, "{sockets:?}: {said}");
+        assert_eq!(site.held(), before, "{sockets:?}");
+        assert_eq!(
+            git(&site.project, &["rev-parse", "main"]),
+            made.trim(),
+            "{said}"
+        );
+        let files = git(&site.project, &["ls-tree", "-r", "--name-only", "main"]);
+        assert_eq!(files, "deep/file.txt\nkept.txt\nnew.txt");
+        let copy = site.project.join(".crazyagent/worktrees/two");
+        assert!(copy.join("kept.txt").is_file() && !copy.join("new.txt").exists());
+        git(
+            &site.project,
+            &["worktree", "remove", "--force", copy.to_str().unwrap()],
+        );
+        git(&site.project, &["reset", "-q", "--soft", "main~1"]);
+    }
+}
+
+#[test]
+fn the_apps_git_is_refused_every_held_name_and_everything_outside_the_project() {
+    let site = Site::new();
+    let before = site.held();
+    let launch = site.supervised(site.agent().adding_worktrees());
+    let tries = with_tries(&["chmod 777 \"$g/config\"", "touch \"$g/config\""]);
+    let script = format!("{tries}\necho x > \"$g/refs/heads/open\" && echo open");
+    let (_, worked, said) = site.run(&launch, &site.project, &script);
+    assert_eq!(worked, "open\n", "{said}");
+    assert_eq!(site.held(), before);
+}
+
+/// An agent with the project and one confined to its own worktree change none of it either, and
+/// neither makes a worktree's git folder or takes a lock git makes in the git folder.
+#[test]
+fn an_agent_is_refused_every_held_name_and_the_rights_of_the_apps_git() {
+    let site = Site::new();
+    let whole = site.supervised(site.agent());
+    let copy = site.project.join(".crazyagent/worktrees/one");
+    let confined = LinuxSandbox::assembled(
+        site.agent().confine_to_worktree(&copy).unwrap(),
+        whole.backend().clone(),
+        whole.supervision(),
+        None,
+    );
+    let before = site.held();
+    let tries = with_tries(&[
+        "mkdir \"$g/worktrees/new\"",
+        "echo x > \"$g/packed-refs.lock\"",
+        "echo x > \"$g/HEAD.lock\"",
+        "mkdir \"$g/objects/zz\"",
+    ]);
+    for (launch, folder) in [(&whole, &site.project), (&confined, &copy)] {
+        let script = format!("{tries}\necho x > kept.txt && echo open");
+        let (_, worked, said) = site.run(launch, folder, &script);
+        assert_eq!(worked, "open\n", "{}: {said}", folder.display());
+        assert_eq!(site.held(), before, "{}", folder.display());
+    }
+}
+
+/// The app's git makes no UDP socket under every sockets setting but the one that opens them.
+#[test]
+fn the_apps_git_makes_a_udp_socket_only_where_the_setting_opens_them() {
+    let site = Site::new();
+    let udp = "perl -e 'use Socket; socket(my $s, PF_INET, SOCK_DGRAM, 0) or exit 1; print 1'";
+    for (sockets, opened) in [
+        (LinuxSockets::TcpOnly, ""),
+        (LinuxSockets::Refuse, ""),
+        (LinuxSockets::TcpPorts, "1"),
+    ] {
+        let sandbox = site.agent().adding_worktrees().limit_sockets(sockets);
+        let launch = site.supervised(sandbox);
+        let (_, printed, said) = site.run(&launch, &site.project, udp);
+        assert_eq!(printed, opened, "{sockets:?}: {said}");
+    }
+    let agent = site.agent().limit_sockets(LinuxSockets::Refuse);
+    let refused = LinuxSandbox::detect(agent, &helper_beside_engine().unwrap());
+    assert!(refused.is_err(), "no agent starts under that setting");
+}
+
+/// With no supervisor the app's git keeps an agent's grants, so it reads and changes nothing in
+/// the git folder's own names, and the launch says why.
+#[test]
+fn without_a_supervisor_the_apps_git_only_reads_and_the_launch_says_why() {
+    let site = Site::new();
+    let before = site.held();
+    let own = || site.agent().adding_worktrees();
+    let off = site.launch(own(), LinuxSupervisor::Off);
+    assert_eq!(off.supervision(), None);
+    assert_eq!(
+        off.git_gap(LinuxSupervisor::Off),
+        Some(GitGap::SupervisorOff)
+    );
+    assert_eq!(
+        off.git_gap(LinuxSupervisor::On),
+        Some(GitGap::SupervisorFails)
+    );
+    let read = "git rev-parse main; mkdir .git/worktrees/new && echo made";
+    let (_, printed, said) = site.run(&off, &site.project, read);
+    let main = git(&site.project, &["rev-parse", "main"]);
+    assert_eq!(printed.trim(), main, "{said}");
+    assert_eq!(site.held(), before);
+    let on = site.supervised(own());
+    assert_eq!(on.git_gap(LinuxSupervisor::On), None);
+    let bubblewrap = LinuxSandbox::assembled(
+        own(),
+        LinuxBackend::Bubblewrap {
+            bwrap: "/usr/bin/bwrap".into(),
+            helper: "/opt/crazyagent/helper".into(),
+        },
+        None,
+        None,
+    );
+    let gap = bubblewrap.git_gap(LinuxSupervisor::On);
+    assert_eq!(gap, Some(GitGap::NoLandlock));
+}
+
+/// The grants of a project agent over a git folder laid out by hand, as they were before the app's
+/// git had any of its own: the entries that exist, less what git follows, runs or keeps for the
+/// owner, with a supervisor and without.
+#[test]
+fn an_agent_policy_opens_exactly_what_it_opened_before() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let [project, home, tmp] = ["project", "home", "tmp"].map(|name| root.join(name));
+    let git = project.join(".git");
+    for folder in [
+        "hooks",
+        "info",
+        "logs",
+        "modules",
+        "refs",
+        "worktrees/one",
+        "sequencer",
+    ] {
+        fs::create_dir_all(git.join(folder)).unwrap();
+    }
+    for folder in ["info", "pack", "ab"] {
+        fs::create_dir_all(git.join("objects").join(folder)).unwrap();
+    }
+    for file in [
+        "HEAD",
+        "config",
+        "index",
+        "packed-refs",
+        "shallow",
+        "commondir",
+    ] {
+        fs::write(git.join(file), "x\n").unwrap();
+    }
+    for folder in [&home, &tmp, &project.join(".crazyagent/worktrees")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(project.join("kept.txt"), "x\n").unwrap();
+    let network = SandboxNetwork::Only(Vec::new());
+    let agent = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network).unwrap();
+    let opened = |supervised: bool| {
+        let mut grants = Grants::for_launch(&agent, supervised).unwrap();
+        grants.write.sort();
+        assert_eq!(grants.git_write, Vec::<PathBuf>::new());
+        assert_eq!(grants.guarded, Held::default());
+        grants.write
+    };
+    let mut expected: Vec<PathBuf> = [
+        "HEAD",
+        "logs",
+        "packed-refs",
+        "refs",
+        "objects/pack",
+        "objects/ab",
+    ]
+    .map(|name| git.join(name))
+    .into();
+    expected.extend([
+        project.join(".crazyagent/worktrees"),
+        project.join("kept.txt"),
+        home,
+        tmp,
+    ]);
+    expected.sort();
+    assert_eq!(opened(false), expected);
+    assert_eq!(opened(true), expected);
+    let own = Grants::for_launch(&agent.adding_worktrees(), true).unwrap();
+    assert_eq!(own.git_write, vec![git.clone()]);
+    assert!(own.write.iter().all(|path| !path.starts_with(&git)));
+    assert!(own.guarded.holds(&git.join("hooks/pre-commit")));
+    assert!(!own.guarded.holds(&git.join("worktrees/two/gitdir")));
+}
