@@ -1048,9 +1048,9 @@ const WHOLE                                   = {
 };
 
 const NOT_IMPORTED                                   = {
-  folders_unknown: "The app can't import it.",
+  folders_unknown: "The app can't use it.",
   folders_unsafe: "It leads to your home folder, the app's data or a place with your keys or sign-ins.",
-  packs_skill_failed: "The app can't import it.",
+  packs_skill_failed: "The app can't use it.",
 };
 
 const named = (tool        )         => TOOLS[tool] ?? clean(tool);
@@ -1081,8 +1081,8 @@ function finding({ project, found, picks }         )                  {
       text("A skill that is a link is copied from the folder it leads to. Files that look like keys are left out. So are hidden files, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
     ]),
     row(
-      ...(skills.length === 0 ? [] : [button("Import", "import-go", skills.map((_, at) => pick(at)), { look: "primary" })]),
-      button(skills.length === 0 ? "Close" : "Cancel", "import-leave", [], { look: "quiet" }),
+      ...(skills.length === 0 ? [] : [button("Import", "bring-go", skills.map((_, at) => pick(at)), { look: "primary" })]),
+      button(skills.length === 0 ? "Close" : "Cancel", "bring-leave", [], { look: "quiet" }),
     ),
     ...(left.length === 0 ? [] : [
       heading("Can't be imported"),
@@ -1289,7 +1289,7 @@ async function render(host      , input             )                       {
     ...(imported === "" ? [] : [text(imported)]),
     ...(leftOut.length === 0 ? [] : [heading("Left out of the app's copy"), ...leftOut.map((line) => text(line, "muted"))]),
     ...(read.value.length === 0 ? [text(WHAT)] : []),
-    row(button("Add a skill", "add", [], { icon: "plus" }), button("Import my skills", "import", [], { look: "quiet" })),
+    row(button("Add a skill", "add", [], { icon: "plus" }), button("Import my skills", "bring", [], { look: "quiet" })),
     text("The app keeps its own copy and runs nothing in it. Files that look like keys are left out. So are hidden files, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
     text("Claude Code running on an API key gets no skills.", "muted"),
     ...read.value.map((each) => card(each, here, names.get(each.project ?? ""))),
@@ -1382,9 +1382,9 @@ async function act(host      , press                                            
   leftOut = [];
   failed = [];
   imported = "";
-  if (verb === "import") await looking(host);
-  if (verb === "import-go") await bringing(host, press.inputs ?? {});
-  if (verb === "import-leave") importing = null;
+  if (verb === "bring") await looking(host);
+  if (verb === "bring-go") await bringing(host, press.inputs ?? {});
+  if (verb === "bring-leave") importing = null;
   if (verb === "add") await adding(host);
   if (verb === "add-hooks") await picking(host);
   if (verb === "approve") await approving(host);

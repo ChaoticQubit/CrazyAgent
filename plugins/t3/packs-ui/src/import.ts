@@ -30,9 +30,9 @@ const WHOLE: Readonly<Record<string, string>> = {
 };
 
 const NOT_IMPORTED: Readonly<Record<string, string>> = {
-  folders_unknown: "The app can't import it.",
+  folders_unknown: "The app can't use it.",
   folders_unsafe: "It leads to your home folder, the app's data or a place with your keys or sign-ins.",
-  packs_skill_failed: "The app can't import it.",
+  packs_skill_failed: "The app can't use it.",
 };
 
 const named = (tool: string): string => TOOLS[tool] ?? clean(tool);
@@ -64,8 +64,8 @@ export function finding({ project, found, picks }: Finding): readonly Tree[] {
       text("A skill that is a link is copied from the folder it leads to. Files that look like keys are left out. So are hidden files, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
     ]),
     row(
-      ...(skills.length === 0 ? [] : [button("Import", "import-go", skills.map((_, at) => pick(at)), { look: "primary" })]),
-      button(skills.length === 0 ? "Close" : "Cancel", "import-leave", [], { look: "quiet" }),
+      ...(skills.length === 0 ? [] : [button("Import", "bring-go", skills.map((_, at) => pick(at)), { look: "primary" })]),
+      button(skills.length === 0 ? "Close" : "Cancel", "bring-leave", [], { look: "quiet" }),
     ),
     ...(left.length === 0 ? [] : [
       heading("Can't be imported"),
