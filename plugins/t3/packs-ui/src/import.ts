@@ -29,6 +29,12 @@ const WHOLE: Readonly<Record<string, string>> = {
   folders_unsafe: "leads to your home folder, the app's data or a place with your keys or sign-ins, so it was not read.",
 };
 
+const NOT_IMPORTED: Readonly<Record<string, string>> = {
+  folders_unknown: "The app can't import it.",
+  folders_unsafe: "It leads to your home folder, the app's data or a place with your keys or sign-ins.",
+  packs_skill_failed: "The app can't import it.",
+};
+
 const named = (tool: string): string => TOOLS[tool] ?? clean(tool);
 const pick = (at: number): string => `pick-${at}`;
 
@@ -74,9 +80,9 @@ export function picked(found: FoundSkills, inputs: Readonly<Record<string, strin
   return new Set(found.skills.flatMap((_, at) => inputs[pick(at)] === "true" ? [at] : []));
 }
 
-/** A picked skill as the page sends it: the shell adds the digest of its files when it asks the
- * owner. */
-export type Wanted = Omit<WantedSkill, "digest">;
+/** A picked skill as the page sends it: the shell adds the digest of its files, or why it has none,
+ * when it asks the owner. */
+export type Wanted = Omit<WantedSkill, "digest" | "problem">;
 
 /** The picked skills exactly as they were shown, for the owner to confirm. */
 export function wanted({ found, picks }: Finding): Wanted[] {
@@ -93,7 +99,7 @@ export function outcome(results: readonly ImportedSkill[], sentence: (code: stri
   const good = results.filter(({ problem }) => problem === null);
   return {
     done: good.length === 0 ? "" : `Imported ${good.map(({ name }) => clean(name)).join(", ")}.`,
-    failed: results.flatMap(({ name, problem }) => problem === null ? [] : [`${clean(name)} was not imported. ${sentence(problem)}`]),
+    failed: results.flatMap(({ name, problem }) => problem === null ? [] : [`${clean(name)} was not imported. ${NOT_IMPORTED[problem] ?? sentence(problem)}`]),
     out: good.flatMap(({ name, left_out: out, left_out_count: count }) => [
       ...out.map((path) => `${clean(name)}: ${written(path)}`),
       ...(count > out.length ? [`${clean(name)}: and ${count - out.length} more`] : []),

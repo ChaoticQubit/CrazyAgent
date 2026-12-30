@@ -2469,6 +2469,7 @@ interface packs-types {
     name: string,
     description: string,
     digest: option<string>,
+    problem: option<string>,
   }
 
   record looked-skill {

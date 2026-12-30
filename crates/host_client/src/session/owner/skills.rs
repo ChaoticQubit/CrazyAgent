@@ -45,15 +45,18 @@ pub(super) fn why(problem: &Value) -> &'static str {
 
 impl Session {
     /// Has the host look at the skills of an import, so the owner's answer holds only for the
-    /// files that are there now. Each skill of the input gets the digest of them, whatever the
-    /// page sent, and none when the host could not read it, which the host then does not import.
+    /// files that are there now. Each skill of the input gets the digest of them and the look's
+    /// reason when it was not read, whatever the page sent. The host does not import one with no
+    /// digest and reports that reason.
     /// Inputs: the plugin and the input the owner is asked to confirm. Output: that input as the
     /// sheet draws it, each skill with its real place when a link leads there, or why it could
     /// not be read.
     pub(super) async fn look_at_skills(&self, plugin: &str, input: &mut Value) -> Value {
         let sent = input["skills"].as_array_mut().into_iter().flatten();
         for skill in sent.filter_map(Value::as_object_mut) {
-            skill.insert("digest".to_owned(), Value::Null);
+            for field in ["digest", "problem"] {
+                skill.insert(field.to_owned(), Value::Null);
+            }
         }
         let asked = json!({ "skills": input["skills"] });
         let looked = Box::pin(self.call(plugin, Phase::Act, LOOK, &asked)).await;
@@ -75,6 +78,8 @@ impl Session {
             }
             drawn.insert("digest".to_owned(), digest.clone());
             skill.insert("digest".to_owned(), digest);
+            let problem = seen["problem"].as_str().map_or(Value::Null, Value::from);
+            skill.insert("problem".to_owned(), problem);
         }
         shown
     }

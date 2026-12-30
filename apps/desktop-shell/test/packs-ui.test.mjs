@@ -372,6 +372,9 @@ test("each skill that was not imported says why beside what was and what was lef
     ["folders_gone", "It is no longer there."],
     ["folders_later", "There was no time left for this one. Import it again."],
     ["folders_link", "That folder holds a link or a second name of a file, so nothing was added."],
+    ["folders_unsafe", "It leads to your home folder, the app's data or a place with your keys or sign-ins."],
+    ["folders_unknown", "The app can't import it."],
+    ["packs_skill_failed", "The app can't import it."],
   ];
   const plugin = await served([], {
     "packs.import_skills": ok([imported({ left_out: [".env"], left_out_count: 3 }),

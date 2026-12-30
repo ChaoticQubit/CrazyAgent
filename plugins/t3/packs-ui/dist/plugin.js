@@ -1046,6 +1046,12 @@ const WHOLE                                   = {
   folders_unsafe: "leads to your home folder, the app's data or a place with your keys or sign-ins, so it was not read.",
 };
 
+const NOT_IMPORTED                                   = {
+  folders_unknown: "The app can't import it.",
+  folders_unsafe: "It leads to your home folder, the app's data or a place with your keys or sign-ins.",
+  packs_skill_failed: "The app can't import it.",
+};
+
 const named = (tool        )         => TOOLS[tool] ?? clean(tool);
 const pick = (at        )         => `pick-${at}`;
 
@@ -1100,7 +1106,7 @@ function outcome(results                          , sentence                    
   const good = results.filter(({ problem }) => problem === null);
   return {
     done: good.length === 0 ? "" : `Imported ${good.map(({ name }) => clean(name)).join(", ")}.`,
-    failed: results.flatMap(({ name, problem }) => problem === null ? [] : [`${clean(name)} was not imported. ${sentence(problem)}`]),
+    failed: results.flatMap(({ name, problem }) => problem === null ? [] : [`${clean(name)} was not imported. ${NOT_IMPORTED[problem] ?? sentence(problem)}`]),
     out: good.flatMap(({ name, left_out: out, left_out_count: count }) => [
       ...out.map((path) => `${clean(name)}: ${written(path)}`),
       ...(count > out.length ? [`${clean(name)}: and ${count - out.length} more`] : []),
