@@ -5,13 +5,13 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { available } from "./prerequisite.mjs";
 import { buildRcli, rcliCommands } from "./rcli.mjs";
 
-function required(name) {
-  const value = process.env[name];
-  assert(value, `${name} must name the prerequisite for this test (bun executable or pinned Backboard-R-CLI checkout with installed node_modules)`);
-  return value;
-}
+const BUN = process.env.CRAZYAGENT_BUN;
+const SDK = process.env.CRAZYAGENT_RCLI_SDK;
+const NO_BUN = "not run: CRAZYAGENT_BUN names no bun executable (make test-node sets it from PATH)";
+const NO_SDK = "not run: CRAZYAGENT_RCLI_SDK names no Backboard-R-CLI checkout with node_modules (see scripts/rcli/source-lock.json)";
 
 test("the rcli host compiles in two bun stages with no environment, dotenv or install access", () => {
   const [bundle, compile] = rcliCommands({ bun: "/b/bun", entry: "/r/scripts/rcli/entry.ts", work: "/w", output: "/o/crazyagent-rcli" });
@@ -24,18 +24,21 @@ test("an rcli source alias that points elsewhere is refused before bun runs", as
   try {
     await mkdir(join(root, ".local-state/tools"), { recursive: true });
     await mkdir(join(root, "elsewhere"));
+    await mkdir(join(root, "sdk"));
     await symlink(join(root, "elsewhere"), join(root, ".local-state/tools/rcli-source"));
-    await assert.rejects(buildRcli({ repo: root, sdk: required("CRAZYAGENT_RCLI_SDK"), bun: required("CRAZYAGENT_BUN"), output: join(root, "crazyagent-rcli") }), /release_rcli_sdk_alias_rejected/);
+    await assert.rejects(buildRcli({ repo: root, sdk: join(root, "sdk"), bun: join(root, "no-bun"), output: join(root, "crazyagent-rcli") }), /release_rcli_sdk_alias_rejected/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("the built rcli host is a native executable that runs the CrazyAgent entry", async () => {
+test("the built rcli host is a native executable that runs the CrazyAgent entry", async (t) => {
+  if (!available(t, existsSync(BUN ?? ""), NO_BUN)) return;
+  if (!available(t, Boolean(SDK) && existsSync(join(SDK, "node_modules")), NO_SDK)) return;
   const root = await mkdtemp(join(tmpdir(), "release-rcli-"));
   try {
     const output = join(root, process.platform === "win32" ? "crazyagent-rcli.exe" : "crazyagent-rcli");
-    const built = await buildRcli({ sdk: required("CRAZYAGENT_RCLI_SDK"), bun: required("CRAZYAGENT_BUN"), output });
+    const built = await buildRcli({ sdk: SDK, bun: BUN, output });
     assert.equal(built.output, output);
     const bytes = await readFile(output);
     assert.equal(built.bytes, bytes.length);
@@ -52,14 +55,14 @@ test("the built rcli host is a native executable that runs the CrazyAgent entry"
   }
 });
 
-test("a compiled rcli host takes no bunfig preload or .env from the folder it runs in", async () => {
+test("a compiled rcli host takes no bunfig preload or .env from the folder it runs in", async (t) => {
+  if (!available(t, existsSync(BUN ?? ""), NO_BUN)) return;
   const root = await mkdtemp(join(tmpdir(), "release-rcli-autoload-"));
   try {
-    const bun = required("CRAZYAGENT_BUN");
     const entry = join(root, "entry.ts");
     await writeFile(entry, 'process.stdout.write("DUMMY=" + (process.env.DUMMY_VALUE ?? "none"));\n');
     const output = join(root, process.platform === "win32" ? "host.exe" : "host");
-    for (const argv of rcliCommands({ bun, entry, work: join(root, "work"), output })) {
+    for (const argv of rcliCommands({ bun: BUN, entry, work: join(root, "work"), output })) {
       const built = spawnSync(argv[0], argv.slice(1), { cwd: root, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
       assert.equal(built.status, 0, String(built.stderr));
     }

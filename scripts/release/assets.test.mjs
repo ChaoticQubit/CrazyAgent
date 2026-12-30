@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
+import { TAURI, hasTauri } from "./prerequisite.mjs";
 import { TARGETS, cliArchiveName, collectDesktop, needsLoader, packageCli, bundled, sidecars, signFile, stageSidecars, verifySignature } from "./assets.mjs";
 
 const REPO = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const TAURI = join(REPO, "apps/desktop-shell/node_modules/@tauri-apps/cli/tauri.js");
 const VERSION = "0.2.0-dev.202610251607";
 
 const SCRATCH = new Set();
@@ -190,7 +190,8 @@ test("staging refuses a Linux helper that needs the dynamic loader, so no shippe
   }
 });
 
-test("CLI archives hold exactly the target's executables, signed and bound to the version", async () => {
+test("CLI archives hold exactly the target's executables, signed and bound to the version", async (t) => {
+  if (!hasTauri(t)) return;
   const root = await scratch("release-cli-");
   try {
     const { env, publicKey } = await keyPair(root);
@@ -222,7 +223,8 @@ test("CLI archives hold exactly the target's executables, signed and bound to th
   }
 });
 
-test("a signature fails for changed bytes, another version, another key or a missing key", async () => {
+test("a signature fails for changed bytes, another version, another key or a missing key", async (t) => {
+  if (!hasTauri(t)) return;
   const root = await scratch("release-sig-");
   try {
     const { env, publicKey } = await keyPair(root);
@@ -246,7 +248,8 @@ test("a signature fails for changed bytes, another version, another key or a mis
   }
 });
 
-test("desktop bundles are collected under release names with a signature for every asset", async () => {
+test("desktop bundles are collected under release names with a signature for every asset", async (t) => {
+  if (!hasTauri(t)) return;
   const root = await scratch("release-collect-");
   try {
     const { env, publicKey } = await keyPair(root);
