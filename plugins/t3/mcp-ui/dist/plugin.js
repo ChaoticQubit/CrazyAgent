@@ -857,6 +857,22 @@ return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, e
 })();
 
 const __m4 = (() => {
+const { actionable, button, row, stack, text } = __m0;
+const SECTIONS                                         = [
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
+];
+
+function underSections(input                                        , tab        , drawn      )       {
+  const { client, target } = input;
+  if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
+  const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
+  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+}
+return { underSections };
+})();
+
+const __m5 = (() => {
 const { button, el, heading, row, stack, text } = __m0;
 const KINDS = [{ value: "command", label: "Command on this computer" }, { value: "url", label: "URL" }];
 
@@ -914,7 +930,7 @@ function formTree({ server, kind, typed: kept }      , said                 )   
 return { drafted, formTree };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { actionable, button, clean, el, heading, icon, row, stack, text } = __m0;
 const whole = (value        )         => (value.match(/.{1,200}/gsu) ?? []).map((part) => clean(part)).join("");
 
@@ -1017,7 +1033,7 @@ function card(server        , here               , name         , tools         
 return { card };
 })();
 
-const __m6 = (() => {
+const __m7 = (() => {
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const BUILTIN = "crazyagent-team";
 
@@ -1062,9 +1078,10 @@ return { switches, builtin };
 const { button, clean, el, heading, reply, row, stack, text } = __m0;
 const { add, approve, change, check, forgetSecret, remove, restoreTools, saveSecret, servers, setOn, switchTool, tools } = __m2;
 const { list: projects } = __m3;
-const { drafted, formTree } = __m4;
-const { card } = __m5;
-const { builtin, switches } = __m6;
+const { underSections } = __m4;
+const { drafted, formTree } = __m5;
+const { card } = __m6;
+const { builtin, switches } = __m7;
 
 const KINDS = ["mcp.McpChanged"];
 const NAME_PAGE = 32;
@@ -1139,25 +1156,26 @@ function listed(all                   , names                             , know
 
 async function render(host      , input             )                       {
   here = input.target.kind === "project" ? input.target.id : null;
+  const paged = (tree      )              => reply(underSections(input, "settings-mcp", tree), KINDS);
   const read = await servers(host, here);
   const top = [
     heading("MCP servers"),
     text("Extra tools for agents. You approve each server before any agent gets it. Agents get a change from their next start.", "muted"),
   ];
   if (!read.ok) {
-    return reply(stack(...top, el({ kind: "load_error", text: "Couldn't load your MCP servers." }), row(button("Try again", "retry"))), KINDS);
+    return paged(stack(...top, el({ kind: "load_error", text: "Couldn't load your MCP servers." }), row(button("Try again", "retry"))));
   }
   const offered = await tools(host, here);
   const known = offered.ok ? offered.value : [];
   const refusal = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
   const opening = form === null ? [...refusal, row(button("Add MCP server", "add", [], { icon: "plus" }))] : [formTree(form, refusal)];
-  return reply(stack(
+  return paged(stack(
     ...top,
     ...opening,
     ...listed(read.value, here === null ? await projectNames(host, read.value) : new Map(), known),
     ...builtin(known, here !== null),
     ...(removing === null ? [] : [removal(removing)]),
-  ), KINDS);
+  ));
 }
 
 async function found(host      , id        )                              {

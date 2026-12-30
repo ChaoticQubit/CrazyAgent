@@ -3486,6 +3486,22 @@ return { pickedTab, overviewPage, overviewAct };
 })();
 
 const __m18 = (() => {
+const { actionable, button, row, stack, text } = __m0;
+const SECTIONS                                         = [
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
+];
+
+function underSections(input                                        , tab        , drawn      )       {
+  const { client, target } = input;
+  if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
+  const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
+  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+}
+return { underSections };
+})();
+
+const __m19 = (() => {
 const { choices, get, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, option, titled, unread } = __m8;
@@ -3648,7 +3664,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { accessSection, accessAct };
 })();
 
-const __m19 = (() => {
+const __m20 = (() => {
 const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, titled, unread } = __m8;
@@ -3800,7 +3816,7 @@ async function foldersAct(host      , project        , id        , inputs       
 return { foldersSection, foldersAct };
 })();
 
-const __m20 = (() => {
+const __m21 = (() => {
 const { button, el, stack, text } = __m0;
 const WORDS                                      = {
   project_files_no_git: "Files can be found once the project has a first commit.",
@@ -3912,10 +3928,10 @@ const leftOutWords = (count        )         => count === 1
 return { words, failed, leftOutWords };
 })();
 
-const __m21 = (() => {
+const __m22 = (() => {
 const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m20;
+const { words } = __m21;
 const { codeOf, declined, option, titled } = __m8;
 const MODES                                                                                             = [
   { value: "squash", label: "Squash", means: "Each accepted change set lands as one commit." },
@@ -3964,11 +3980,11 @@ async function landingAct(host      , project        , id        , inputs       
 return { landingSection, landingAct };
 })();
 
-const __m22 = (() => {
+const __m23 = (() => {
 const { saveSetup, setup } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { PLATFORMS, codeOf, prose, titled, unread } = __m8;
-const { landingAct, landingSection } = __m21;
+const { landingAct, landingSection } = __m22;
 const FAILURES                                      = {
   project_about_invalid: "The description is too long or has characters that can't be saved.",
   tech_stack_too_long: "Pick at most 32 tech stack items.",
@@ -4036,7 +4052,7 @@ async function generalAct(host      , project        , id        , inputs       
 return { generalSection, generalAct };
 })();
 
-const __m23 = (() => {
+const __m24 = (() => {
 const { moveState, placedOutside } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4167,7 +4183,7 @@ async function moveAct(host      , project        , id        )                {
 return { moveSection, findAct, moveAct };
 })();
 
-const __m24 = (() => {
+const __m25 = (() => {
 const { rename } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, projectName } = __m8;
@@ -4199,7 +4215,7 @@ async function renameAct(host      , project        , inputs                    
 return { nameSection, renameAct };
 })();
 
-const __m25 = (() => {
+const __m26 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4255,7 +4271,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m26 = (() => {
+const __m27 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -4277,10 +4293,10 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m27 = (() => {
+const __m28 = (() => {
 const { commands, overview, saveCommandMode, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
-const { ELSEWHERE, UNWRITTEN, picks } = __m26;
+const { ELSEWHERE, UNWRITTEN, picks } = __m27;
 const { titled, unread } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -4389,7 +4405,7 @@ async function refreshAct(host      , project        , id        , inputs       
 return { refreshSection, refreshAct };
 })();
 
-const __m28 = (() => {
+const __m29 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4454,22 +4470,21 @@ async function removeAct(host      , project        , id        )               
 return { removeSection, removeAct };
 })();
 
-const __m29 = (() => {
-const { actionable, button, el, row, stack, text } = __m0;
-const { accessAct, accessSection } = __m18;
-const { foldersAct, foldersSection } = __m19;
-const { generalAct, generalSection } = __m22;
-const { findAct, moveAct, moveSection } = __m23;
-const { nameSection, renameAct } = __m24;
-const { poolSection, savePoolChoice } = __m25;
-const { refreshAct, refreshSection } = __m27;
-const { removeAct, removeSection } = __m28;
+const __m30 = (() => {
+const { el, stack } = __m0;
+const { accessAct, accessSection } = __m19;
+const { foldersAct, foldersSection } = __m20;
+const { generalAct, generalSection } = __m23;
+const { findAct, moveAct, moveSection } = __m24;
+const { nameSection, renameAct } = __m25;
+const { poolSection, savePoolChoice } = __m26;
+const { refreshAct, refreshSection } = __m28;
+const { removeAct, removeSection } = __m29;
 let poolNote = "";
 
 const SECTIONS                     = [
   {
     page: "settings",
-    label: "General",
     draw: async (host, project) =>
       stack(await nameSection(host, project), await generalSection(host, project), await moveSection(host, project)),
     act: (host, project, id, inputs) => id === "rename" ? renameAct(host, project, inputs)
@@ -4477,10 +4492,9 @@ const SECTIONS                     = [
       : id === "find-folder" ? findAct(host, project)
       : generalAct(host, project, id, inputs),
   },
-  { page: "settings-overview", label: "Overview", draw: refreshSection, act: refreshAct },
+  { page: "settings-overview", draw: refreshSection, act: refreshAct },
   {
     page: "settings-pool",
-    label: "Pool",
     async draw(host, project) {
       const drawn = await poolSection(host, project);
       return poolNote === "" ? drawn : stack(drawn, el({ kind: "notice", text: poolNote, tone: "warning" }));
@@ -4489,33 +4503,19 @@ const SECTIONS                     = [
       poolNote = id === "save-pool" ? await savePoolChoice(host, project, inputs) : "";
     },
   },
-  { page: "settings-access", label: "Agent access", draw: accessSection, act: accessAct },
-  { page: "settings-sandbox", label: "Sandbox", draw: foldersSection, act: foldersAct },
-  { page: "settings-remove", label: "Remove project", draw: removeSection, act: removeAct },
+  { page: "settings-access", draw: accessSection, act: accessAct },
+  { page: "settings-sandbox", draw: foldersSection, act: foldersAct },
+  { page: "settings-remove", draw: removeSection, act: removeAct },
 ];
 
 let open                                                                 = null;
 
 const isSettings = (page        )          => SECTIONS.some((section) => section.page === page);
 
-const OTHERS                                                                                        = [
-  { page: "settings-mcp", label: "MCP servers", before: "settings-access" },
-  { page: "settings-github", label: "GitHub", before: "settings-remove" },
-];
-
-const listed = SECTIONS.flatMap((section) => [...OTHERS.filter(({ before }) => before === section.page), section]);
-
-function links(project        , page        )       {
-  const all = listed.map((section) =>
-    section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`));
-  return stack(row(...all.slice(0, 4)), row(...all.slice(4)));
-}
-
-async function settingsPage(host      , page        , project        , client                                                       )                {
+async function settingsPage(host      , page        , project        , mac         )                {
   const section = SECTIONS.find((each) => each.page === page) ?? SECTIONS[0] ;
   open = { section, project };
-  const drawn = await section.draw(host, project, client.mac);
-  return client.terminal && actionable(project) ? stack(links(project, section.page), drawn) : drawn;
+  return section.draw(host, project, mac);
 }
 
 async function settingsAct(host      , id        , inputs        )                {
@@ -4527,7 +4527,8 @@ return { isSettings, settingsPage, settingsAct };
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage, pickedTab } = __m17;
-const { isSettings, settingsAct, settingsPage } = __m29;
+const { underSections } = __m18;
+const { isSettings, settingsAct, settingsPage } = __m30;
 
 const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
 
@@ -4538,7 +4539,7 @@ async function render(host      , input             )                       {
   page = input.page;
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
   if (isSettings(page)) {
-    return reply(await settingsPage(host, page, input.target.id, { terminal: input.client === "tui", mac: input.modifier === "Cmd" }), KINDS);
+    return reply(underSections(input, page, await settingsPage(host, page, input.target.id, input.modifier === "Cmd")), KINDS);
   }
   const drawn = await overviewPage(host, input.target.id, input.client === "desktop", input.keep);
   return reply(drawn, KINDS, { keep: pickedTab() });

@@ -5,6 +5,7 @@ import type { Server, Tool } from "../../../../crates/sdk/ts/src/generated/mcp.t
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { underSections } from "../../project-ui/src/sections.ts";
 import { drafted, formTree } from "./form.ts";
 import type { Form } from "./form.ts";
 import { card } from "./servers.ts";
@@ -87,25 +88,26 @@ function listed(all: readonly Server[], names: ReadonlyMap<string, string>, know
  * settings. Inputs: the bound host and the page asked for. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   here = input.target.kind === "project" ? input.target.id : null;
+  const paged = (tree: Tree): RenderReply => reply(underSections(input, "settings-mcp", tree), KINDS);
   const read = await servers(host, here);
   const top = [
     heading("MCP servers"),
     text("Extra tools for agents. You approve each server before any agent gets it. Agents get a change from their next start.", "muted"),
   ];
   if (!read.ok) {
-    return reply(stack(...top, el({ kind: "load_error", text: "Couldn't load your MCP servers." }), row(button("Try again", "retry"))), KINDS);
+    return paged(stack(...top, el({ kind: "load_error", text: "Couldn't load your MCP servers." }), row(button("Try again", "retry"))));
   }
   const offered = await tools(host, here);
   const known = offered.ok ? offered.value : [];
   const refusal = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
   const opening = form === null ? [...refusal, row(button("Add MCP server", "add", [], { icon: "plus" }))] : [formTree(form, refusal)];
-  return reply(stack(
+  return paged(stack(
     ...top,
     ...opening,
     ...listed(read.value, here === null ? await projectNames(host, read.value) : new Map(), known),
     ...builtin(known, here !== null),
     ...(removing === null ? [] : [removal(removing)]),
-  ), KINDS);
+  ));
 }
 
 async function found(host: Host, id: string): Promise<Server | undefined> {

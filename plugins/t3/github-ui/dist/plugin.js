@@ -1788,8 +1788,25 @@ return { defaultsCard, defaultsAct };
 })();
 
 const __m9 = (() => {
+const { actionable, button, row, stack, text } = __m2;
+const SECTIONS                                         = [
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
+];
+
+function underSections(input                                        , tab        , drawn      )       {
+  const { client, target } = input;
+  if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
+  const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
+  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+}
+return { underSections };
+})();
+
+const __m10 = (() => {
 const { rules, rulesLoad, setRule } = __m1;
 const { button, clean, el, heading, reply, row, stack, text } = __m2;
+const { underSections } = __m9;
 const { codeOf, notice, prose, ruleLabel, sentence } = __m5;
 const KINDS = ["github.GithubChanged"];
 const FILES                    = ["dependabot_version_updates", "security_policy"];
@@ -1840,7 +1857,8 @@ async function rulesPage(host      , input             )                       {
   const read = await rules(host, project);
   const note = notes.get(project);
   const kids = read.ok ? body(project, read.value) : [el({ kind: "load_error", text: "Couldn't load this project's branch rules." })];
-  return reply(el({ kind: "card", action: null }, heading("GitHub branch rules"), ...(note === undefined ? [] : [notice(sentence(note))]), ...kids), KINDS);
+  const drawn = el({ kind: "card", action: null }, heading("GitHub branch rules"), ...(note === undefined ? [] : [notice(sentence(note))]), ...kids);
+  return reply(underSections(input, "settings-github", drawn), KINDS);
 }
 
 async function rulesAct(host      , id        , inputs                                  )                {
@@ -1859,7 +1877,7 @@ const { button, clean, el, heading, reply, row, stack, text } = __m2;
 const { cloneAct, clonePage } = __m3;
 const { publishAct, publishPage } = __m7;
 const { defaultsAct, defaultsCard } = __m8;
-const { rulesAct, rulesPage } = __m9;
+const { rulesAct, rulesPage } = __m10;
 
 const KINDS = ["github.GithubChanged"];
 const USER_CODE = /^[A-Z0-9-]{4,16}$/u;
