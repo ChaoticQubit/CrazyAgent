@@ -3,11 +3,26 @@ export const ASK_MS_MAX = 300_000;
 export const KEY_BYTES_MAX = 1024;
 const UNSAFE = /(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{2065}\u{e0000}-\u{e001f}]/gu;
 
+const BLANKS = /[\s\u{2800}\u{3164}\u{115f}\u{1160}\u{ffa0}]+/gu;
+const BLANKS_MAX = 16;
+const BLANK_LINES_MAX = 3;
+
+/** Text with each long run of blanks shown short, so it can push no words out of sight. Input:
+ * any text. Output: it with such a run as a mark, on its own line when the run broke lines. */
+export function squeeze(text) {
+  return String(text).replace(BLANKS, (run) => {
+    const feeds = run.split("\n").length - 1;
+    if (feeds <= BLANK_LINES_MAX && run.length - feeds <= BLANKS_MAX) return run;
+    const gap = feeds === 0 ? " " : "\n";
+    return `${gap}[blank space]${gap}`;
+  });
+}
+
 /** Text safe to show the owner: every control, format and direction character is written out
  * as its code, so nothing in a value reorders or hides what the sheet says. Input: any text.
  * Output: the shown text. */
 export function shown(text) {
-  return String(text).replace(UNSAFE, (mark) => `\\u{${mark.codePointAt(0).toString(16)}}`);
+  return squeeze(String(text).replace(UNSAFE, (mark) => `\\u{${mark.codePointAt(0).toString(16)}}`));
 }
 
 /** Text safe to show on one line: as `shown`, line ends written out too. Input: any text.
