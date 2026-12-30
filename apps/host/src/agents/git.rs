@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use kernel_processes::exec::{Owner, RunId, Runs};
+use kernel_processes::exec::{Ending, Owner, RunId, Runs};
 use landing::diff::DIFF_BYTES_MAX;
 use landing::{Identity, IdentityKey, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
@@ -270,8 +270,9 @@ impl Git<'_> {
     }
 
     /// Reads a run until it ends. Output: its code and output, [`FAILED`] when bytes were
-    /// dropped, the bound passed or the wait ran out.
-    fn collected(&self, owner: Owner, id: RunId) -> Result<Ran, &'static str> {
+    /// dropped, the bound passed or the wait ran out. A run that ended without an exit code
+    /// answered nothing, so it is [`FAILED`] too, and how it ended is logged.
+    pub(super) fn collected(&self, owner: Owner, id: RunId) -> Result<Ran, &'static str> {
         let deadline = Instant::now() + WAIT_MAX;
         let mut out = Vec::new();
         let mut at = 0;
@@ -283,11 +284,12 @@ impl Git<'_> {
             at = read.next;
             let quiet = read.data.is_empty();
             out.extend_from_slice(&read.data);
-            if read.ended && quiet {
-                return Ok(Ran {
-                    code: read.exit_code.unwrap_or(-1),
-                    out,
-                });
+            if let Some(ending) = read.ending.filter(|_| read.ended && quiet) {
+                let Ending::Code(code) = ending else {
+                    eprintln!("{FAILED} {ending} out_bytes={}", out.len());
+                    return Err(FAILED);
+                };
+                return Ok(Ran { code, out });
             }
             if quiet {
                 if Instant::now() >= deadline {

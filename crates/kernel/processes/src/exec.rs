@@ -104,7 +104,8 @@ pub struct Owner(pub u64);
 
 /// One read of a run's output: the bytes from the position read, the position after them,
 /// how many bytes before the oldest kept one the read asked for, whether the run has ended
-/// and this read reached the end, and the exit code, none until the exit or after a signal.
+/// and this read reached the end, the exit code, none until the exit or when the run ended
+/// without one, and how the run ended, none until the exit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Output {
     pub data: Vec<u8>,
@@ -112,6 +113,60 @@ pub struct Output {
     pub dropped: u64,
     pub ended: bool,
     pub exit_code: Option<i32>,
+    pub ending: Option<Ending>,
+}
+
+/// How a run ended. A signal carries its number; the failures carry the system's error
+/// number, 0 when it gave none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The leader exited with this code.
+    Code(i32),
+    /// A signal ended the leader.
+    Signal(i32),
+    /// The leader ended, but its exit status could not be read.
+    ReapFailed(i32),
+    /// The system could not be asked whether the leader exited, so the run was ended unseen.
+    WatchFailed(i32),
+}
+
+impl Ending {
+    /// The ending a reap's answer tells. Input: the leader's status or the reap's error.
+    /// Output: the ending.
+    fn of(status: std::io::Result<std::process::ExitStatus>) -> Self {
+        let status = match status {
+            Ok(status) => status,
+            Err(error) => return Self::ReapFailed(error.raw_os_error().unwrap_or_default()),
+        };
+        if let Some(code) = status.code() {
+            return Self::Code(code);
+        }
+        #[cfg(unix)]
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+            return Self::Signal(signal);
+        }
+        unreachable!("a reaped process ended with a code or a signal")
+    }
+
+    /// The exit code. Output: it, or none for an ending without one.
+    #[must_use]
+    pub fn code(self) -> Option<i32> {
+        match self {
+            Self::Code(code) => Some(code),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Ending {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Code(code) => write!(to, "code={code}"),
+            Self::Signal(signal) => write!(to, "signal={signal}"),
+            Self::ReapFailed(errno) => write!(to, "reap_failed errno={errno}"),
+            Self::WatchFailed(errno) => write!(to, "watch_failed errno={errno}"),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -212,7 +267,7 @@ struct Kept {
     start: u64,
     reader_done: bool,
     closed: bool,
-    exit: Option<Option<i32>>,
+    exit: Option<Ending>,
 }
 
 /// A run's queued input, whether an empty write ended it, and whether nothing will take it
@@ -225,10 +280,12 @@ struct Queue {
 }
 
 /// What ends a run's processes: the group its leader leads on Unix, the kill-on-close job
-/// on Windows, whether the leader was reaped, after which nothing is signalled, and on macOS
-/// the leader's unique id, which its descendants name as their forking parent.
+/// on Windows, whether the leader was reaped, after which nothing is signalled, whether its
+/// table ended the run before its leader was seen to exit, and on macOS the leader's unique
+/// id, which its descendants name as their forking parent.
 struct Life {
     reaped: bool,
+    ended_here: bool,
     #[cfg(unix)]
     group: u32,
     #[cfg(target_os = "macos")]
@@ -399,7 +456,8 @@ impl Runs {
             next,
             dropped: at - from,
             ended: kept.exit.is_some() && next == end,
-            exit_code: kept.exit.flatten(),
+            exit_code: kept.exit.and_then(Ending::code),
+            ending: kept.exit,
         })
     }
 
@@ -508,6 +566,7 @@ impl Run {
     fn retired(&self) -> Result<(), &'static str> {
         let unconfirmed = {
             let mut life = locked(&self.life);
+            life.ended_here = true;
             end_group(&mut life);
             life.unconfirmed
         };
@@ -626,6 +685,7 @@ fn launch(
     let (mut child, containment) = spawned.map_err(|_| SPAWN_FAILED)?;
     let life = Life {
         reaped: false,
+        ended_here: false,
         #[cfg(unix)]
         group: child.id(),
         #[cfg(target_os = "macos")]
@@ -674,7 +734,7 @@ fn launch(
         terminal,
     });
     #[cfg(unix)]
-    if exited_early(&child) {
+    if exit_wait::has_exited(&child) == Ok(true) {
         let mut life = locked(&run.life);
         end_group(&mut life);
         life.reaped = true;
@@ -747,26 +807,6 @@ fn end_descendants(leader: u64) {
     }
 }
 
-/// Whether the leader has already exited, read without reaping it, so its group is ended
-/// while its number is still held: arming the watch reaps a leader that has exited, after
-/// which the group is never signalled. Input: the child, not yet reaped. Output: true once
-/// it has exited.
-#[cfg(unix)]
-fn exited_early(child: &Child) -> bool {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-    let pid = i32::try_from(child.id())
-        .ok()
-        .and_then(Pid::from_raw)
-        .expect("a child's id is a pid above 0");
-    matches!(
-        waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
-        ),
-        Ok(Some(_))
-    )
-}
-
 /// Sets a pipe end the run's threads use as non-blocking, so they wait for it in poll(2)
 /// with the run's wake instead of in a read or write. Input: the end. Output: none, or the
 /// error.
@@ -808,7 +848,9 @@ fn ready_or_terminal(
         PollFd::new(&end, events),
         PollFd::new(&run.woken, PollFlags::IN),
     ];
-    if crate::fd_wait::ready(&mut fds, None).is_err() {
+    if let Err(error) = crate::fd_wait::ready(&mut fds, None) {
+        let errno = error.raw_os_error().unwrap_or_default();
+        eprintln!("exec_pipe_failed errno={errno}");
         return false;
     }
     if fds[1].revents().contains(PollFlags::IN) {
@@ -941,17 +983,42 @@ fn written(run: &Run, stdin: &mut ChildStdin, chunk: &[u8]) -> bool {
 }
 
 /// Waits for the leader's exit, ends what is left of its group or job, reaps it, gives the
-/// output `DRAIN_TIME` to reach its end, then records the exit. Inputs: the run, the child
-/// and its armed watch. Output: none.
+/// output `DRAIN_TIME` to reach its end, then records how it ended. A leader someone else
+/// reaped has its group left alone, since the number may name another one by now. A run that
+/// ended without an exit code, and was not ended by its table, is named on stderr with its
+/// process number, its age and, on macOS, the program that sent the signal. Inputs: the run, the child and its armed watch. Output: none.
 fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
-    while let Ok(false) = watch.exited_by(&child, Instant::now() + EXIT_WAIT) {}
-    let status = {
-        let mut life = locked(&run.life);
-        end_group(&mut life);
-        let status = watch.reap(&mut child);
-        life.reaped = true;
-        status
+    let began = Instant::now();
+    let unseen = loop {
+        match watch.exited_by(&child, Instant::now() + EXIT_WAIT) {
+            Ok(true) => break None,
+            Ok(false) => {}
+            Err(error) => break Some(error.raw_os_error().unwrap_or_default()),
+        }
     };
+    let (ending, ended_here, reason) = {
+        let mut life = locked(&run.life);
+        #[cfg(target_os = "macos")]
+        let reason = i32::try_from(child.id())
+            .ok()
+            .and_then(crazyagent_macos_fs::exit_reason)
+            .map_or_else(String::new, |reason| format!(" {reason}"));
+        #[cfg(not(target_os = "macos"))]
+        let reason = "";
+        #[cfg(unix)]
+        if watch.gone() {
+            life.reaped = true;
+        }
+        end_group(&mut life);
+        let reaped = Ending::of(watch.reap(&mut child));
+        life.reaped = true;
+        let ending = unseen.map_or(reaped, Ending::WatchFailed);
+        (ending, life.ended_here, reason)
+    };
+    if ending.code().is_none() && !ended_here {
+        let (pid, age) = (child.id(), began.elapsed().as_millis());
+        eprintln!("exec_run_ended {ending} pid={pid} after_ms={age}{reason}");
+    }
     run.exited.store(true, Ordering::Release);
     {
         let mut queue = locked(&run.input);
@@ -965,7 +1032,7 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         .wait_timeout_while(output, DRAIN_TIME, |output| !output.reader_done)
         .unwrap_or_else(PoisonError::into_inner);
     output.closed = true;
-    output.exit = Some(status.ok().and_then(|status| status.code()));
+    output.exit = Some(ending);
     drop(output);
     run.roused();
 }

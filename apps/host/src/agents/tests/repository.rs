@@ -97,3 +97,24 @@ fn a_secret_the_ignore_file_takes_back_stops_the_commit() {
     assert_eq!(code(made), "agents_repository_changed");
     assert!(!case.project.join(".git").exists());
 }
+
+/// A git run that something ended before it could answer is a failure, never the answer that
+/// a git run gives with a code other than 0.
+#[test]
+fn a_git_run_ended_by_a_signal_is_no_answer() {
+    use kernel_processes::exec::Owner;
+    let case = Case::new();
+    let git = case.caps.git(&case.project);
+    let shell = std::path::Path::new("/bin/sh");
+    let ran = |script: &str| {
+        let mut command = std::process::Command::new(shell);
+        command.args(["-c", script]);
+        let run = git
+            .runs
+            .start(Owner(0), &mut command, shell, true)
+            .expect("started");
+        git.collected(Owner(0), run).map(|ran| ran.code)
+    };
+    assert_eq!(ran("exit 1"), Ok(1));
+    assert_eq!(ran("kill -KILL $$"), Err("agents_git_failed"));
+}

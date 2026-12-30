@@ -26,6 +26,12 @@ pub(crate) mod hooks {
         static HOLD: Cell<bool> = const { Cell::new(false) };
         #[cfg(unix)]
         static ALIVE: RefCell<Option<Arc<()>>> = const { RefCell::new(None) };
+        #[cfg(unix)]
+        static POLL_ERROR: Cell<Option<rustix::io::Errno>> = const { Cell::new(None) };
+        #[cfg(unix)]
+        static LOOK_ERROR: Cell<Option<rustix::io::Errno>> = const { Cell::new(None) };
+        #[cfg(unix)]
+        static ANSWER: Cell<Option<super::super::Heard>> = const { Cell::new(None) };
         #[cfg(target_os = "linux")]
         static PIDFD_ERROR: Cell<Option<rustix::io::Errno>> = const { Cell::new(None) };
     }
@@ -157,6 +163,41 @@ pub(crate) mod hooks {
         ALIVE.with(|alive| *alive.borrow_mut() = token);
     }
 
+    /// Makes the polls of the watches this thread arms next fail with `error`, on whichever
+    /// thread waits. Input: the error, or none to poll. Output: none.
+    #[cfg(unix)]
+    pub(crate) fn fail_poll(error: Option<rustix::io::Errno>) {
+        POLL_ERROR.with(|failed| failed.set(error));
+    }
+
+    /// The error a watch armed now on this thread is to fail its polls with. Output: it, if
+    /// any.
+    #[cfg(unix)]
+    pub(crate) fn forced_poll_error() -> Option<rustix::io::Errno> {
+        POLL_ERROR.with(Cell::get)
+    }
+
+    /// Makes the looks of the watches this thread arms next fail with `error`. Input: the
+    /// error, or none to look. Output: none.
+    #[cfg(unix)]
+    pub(crate) fn fail_look(error: Option<rustix::io::Errno>) {
+        LOOK_ERROR.with(|failed| failed.set(error));
+    }
+
+    /// The error a watch armed now on this thread is to fail its looks with. Output: it, if
+    /// any.
+    #[cfg(unix)]
+    pub(crate) fn forced_look_error() -> Option<rustix::io::Errno> {
+        LOOK_ERROR.with(Cell::get)
+    }
+
+    /// Makes this thread's next waiters answer `heard` at once instead of waiting. Input: the
+    /// answer, or none to wait. Output: none.
+    #[cfg(unix)]
+    pub(crate) fn answer(heard: Option<super::super::Heard>) {
+        ANSWER.with(|answer| answer.set(heard));
+    }
+
     /// Makes this thread's process descriptors fail with `error`. Input: the error, or none
     /// to open them. Output: none.
     #[cfg(target_os = "linux")]
@@ -170,10 +211,11 @@ pub(crate) mod hooks {
         PIDFD_ERROR.with(Cell::get)
     }
 
-    /// What one waiter thread carries: the hold it waits on before its `waitid`, and the
-    /// token it drops when it ends.
+    /// What one waiter thread carries: the hold it waits on before its `waitid`, the answer
+    /// it gives instead of one, and the token it drops when it ends.
     #[cfg(unix)]
     pub(crate) struct WaiterHooks {
+        pub(crate) answer: Option<super::super::Heard>,
         hold: Option<Receiver<()>>,
         _alive: Option<Arc<()>>,
     }
@@ -202,6 +244,7 @@ pub(crate) mod hooks {
         (
             release,
             WaiterHooks {
+                answer: ANSWER.with(Cell::get),
                 hold,
                 _alive: alive,
             },
@@ -518,4 +561,44 @@ fn linux_waits_on_a_process_descriptor() {
             .unwrap()
     );
     assert!(watch.reap(&mut child).unwrap().success());
+}
+
+/// A child that runs past its wait in a shell, then exits 3. Output: the child.
+#[cfg(unix)]
+fn slow() -> Child {
+    started("/bin/sh", &["-c", "/bin/sleep 0.4; exit 3"])
+}
+
+/// Waits for a slow child through a watch that cannot hear of its exit: a wait shorter than
+/// the child ends at its deadline, a longer one at the exit, and the reap reads its code.
+#[cfg(unix)]
+fn waits_for_a_slow_child(case: &str) {
+    let mut child = slow();
+    let mut watch = watch(&mut child).unwrap();
+    let start = Instant::now();
+    let early = start + Duration::from_millis(50);
+    assert!(!watch.exited_by(&child, early).unwrap(), "{case}");
+    let late = start + Duration::from_secs(30);
+    assert!(watch.exited_by(&child, late).unwrap(), "{case}");
+    assert!(start.elapsed() >= Duration::from_millis(350), "{case}");
+    assert_eq!(watch.reap(&mut child).unwrap().code(), Some(3), "{case}");
+}
+
+/// A wait whose poll fails, or whose waiter thread fails or wrongly says the child is gone,
+/// still ends only at the child's exit or at its deadline.
+#[cfg(unix)]
+#[test]
+fn a_watch_that_fails_still_waits_for_the_exit() {
+    hooks::fail_poll(Some(Errno::INVAL));
+    waits_for_a_slow_child("poll");
+    hooks::fail_poll(None);
+    #[cfg(target_os = "linux")]
+    hooks::refuse_pidfd(Some(Errno::PERM));
+    for heard in [Heard::Failed, Heard::Gone] {
+        hooks::answer(Some(heard));
+        waits_for_a_slow_child(&format!("{heard:?}"));
+    }
+    hooks::answer(None);
+    #[cfg(target_os = "linux")]
+    hooks::refuse_pidfd(None);
 }

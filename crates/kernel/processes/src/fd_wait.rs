@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 const CALL_WAIT_MAX: Duration = Duration::from_secs(3600);
 
+/// The wait before poll(2) is asked again after it had no memory for the call.
+#[cfg(unix)]
+const SHORT_PAUSE: Duration = Duration::from_millis(5);
+
 /// The most descriptors one wait watches.
 #[cfg(unix)]
 const FDS_MAX: usize = 8;
@@ -106,8 +110,20 @@ pub fn wait_for_clients(
     }
 }
 
+/// One poll(2) call, or the failure a test set for this thread. Inputs: as poll(2) takes.
+/// Output: how many descriptors are ready, or the error.
+#[cfg(unix)]
+fn polled(fds: &mut [PollFd<'_>], wait: Option<&Timespec>) -> Result<usize, Errno> {
+    #[cfg(test)]
+    if tests::short_of_memory() {
+        return Err(Errno::AGAIN);
+    }
+    poll(fds, wait)
+}
+
 /// Waits in poll(2) until one of `fds` is ready or `until` passes, and waits again for the
-/// time then left after a signal interrupts the call. Inputs: the descriptors with the events
+/// time then left after a signal interrupts the call or, [`SHORT_PAUSE`] later, after the
+/// system was short of memory for it. Inputs: the descriptors with the events
 /// each waits for, and the instant to stop at, or none to wait until one is ready. Output:
 /// how many descriptors are ready, 0 once `until` has passed, or the poll error.
 #[cfg(unix)]
@@ -120,7 +136,7 @@ pub fn ready(fds: &mut [PollFd<'_>], until: Option<Instant>) -> io::Result<usize
             Timespec::try_from(left.min(CALL_WAIT_MAX))
                 .expect("a wait of at most an hour fits a timespec")
         });
-        match poll(fds, wait.as_ref()) {
+        match polled(fds, wait.as_ref()) {
             Ok(0) => {
                 let Some(until) = until else {
                     unreachable!("poll(2) without a timeout returned with nothing ready");
@@ -134,7 +150,16 @@ pub fn ready(fds: &mut [PollFd<'_>], until: Option<Instant>) -> io::Result<usize
                 return Ok(count);
             }
             Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) => {
+                if until.is_some_and(|until| Instant::now() >= until) {
+                    return Ok(0);
+                }
+                std::thread::sleep(SHORT_PAUSE);
+            }
             Err(error) => return Err(error.into()),
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;
