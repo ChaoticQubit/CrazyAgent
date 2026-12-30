@@ -472,7 +472,11 @@ fn the_service_is_named_for_its_data_folder_and_never_the_old_engines() {
         format!("crazyagent-engine-{short}.service")
     };
     assert_eq!(service.name, expected);
-    assert!(service.definition.to_str().unwrap().contains(&short));
+    if cfg!(windows) {
+        assert_eq!(service.definition.parent(), Some(root.as_path()));
+    } else {
+        assert!(service.definition.to_str().unwrap().contains(&short));
+    }
 }
 
 #[cfg(unix)]

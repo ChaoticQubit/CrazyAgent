@@ -139,7 +139,11 @@ pub(super) fn build(
     agent_sandbox(
         &folders.layout,
         &folders.project,
-        &folders.project.join(".crazyagent/worktrees/w"),
+        &folders
+            .project
+            .join(".crazyagent")
+            .join("worktrees")
+            .join("w"),
         &run.join("home"),
         &run.join("tmp"),
         SandboxNetwork::Open,
