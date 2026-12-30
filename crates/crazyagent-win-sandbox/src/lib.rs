@@ -5,6 +5,7 @@ pub mod dacl;
 pub mod grants;
 pub mod name;
 pub mod pipe;
+pub mod places;
 pub mod plan;
 /// Test only: lowered principals a test thread impersonates, a restricted token (R4) and the
 /// user's medium duplicate (R6), behind the `test-principals` feature that only a

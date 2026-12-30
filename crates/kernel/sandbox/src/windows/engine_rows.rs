@@ -80,12 +80,11 @@ mod profile_rows {
 
     #[test]
     fn a_host_or_port_limit_widens_to_the_internet_client_and_a_loopback_port_is_refused() {
-        let client = vec![Capability::InternetClient];
+        let client = vec![Capability::InternetClient, Capability::AgentPlaces];
         assert_eq!(capabilities(&SandboxNetwork::Open).unwrap(), client);
-        assert!(
-            capabilities(&SandboxNetwork::Only(Vec::new()))
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            capabilities(&SandboxNetwork::Only(Vec::new())).unwrap(),
+            vec![Capability::AgentPlaces]
         );
         for hosts in [
             vec![SandboxRemote::AnyHost(443)],
@@ -118,7 +117,10 @@ mod profile_rows {
         let folders = folders();
         let sandbox = policy(&folders, SandboxNetwork::Open);
         let profile = boundary_profile(&sandbox, &folders.grants).unwrap();
-        assert_eq!(profile.capabilities, vec![Capability::InternetClient]);
+        assert_eq!(
+            profile.capabilities,
+            vec![Capability::InternetClient, Capability::AgentPlaces]
+        );
         assert_eq!(profile.grants, folders.grants.to_str().unwrap());
         assert_eq!(
             profile.write_roots,
@@ -211,7 +213,7 @@ mod profile_rows {
         let _held = WindowsSandbox::install(limited, &helper, &widened, &folders.grants).unwrap();
         assert_eq!(
             BoundaryProfile::load(&widened).unwrap().capabilities,
-            vec![Capability::InternetClient]
+            vec![Capability::InternetClient, Capability::AgentPlaces]
         );
         let local = policy(
             &folders,

@@ -44,4 +44,5 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 
 [dev-dependencies]
+sha2 = "=0.10.9"
 tempfile = "=3.27.0"

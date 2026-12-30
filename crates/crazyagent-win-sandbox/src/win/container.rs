@@ -1,4 +1,5 @@
 use super::{BoundaryError, Words, last_error, wide, windows};
+use crate::places::CAPABILITY;
 use crate::profile::Capability;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
@@ -78,11 +79,10 @@ pub(super) fn delete(name: &str) -> Result<(), BoundaryError> {
 /// Output: one SID each, or the failed step.
 pub(super) fn capabilities(list: &[Capability]) -> Result<Vec<Words>, BoundaryError> {
     list.iter()
-        .map(|capability| {
-            well_known(match capability {
-                Capability::InternetClient => WinCapabilityInternetClientSid,
-            })
-            .map_err(windows("build a capability SID"))
+        .map(|capability| match capability {
+            Capability::InternetClient => well_known(WinCapabilityInternetClientSid)
+                .map_err(windows("build a capability SID")),
+            Capability::AgentPlaces => Ok(Words::from_bytes(&CAPABILITY)),
         })
         .collect()
 }
