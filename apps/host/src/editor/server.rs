@@ -589,7 +589,8 @@ impl Servers {
     ///
     /// # Errors
     ///
-    /// [`STOP_UNCONFIRMED`].
+    /// [`STOP_UNCONFIRMED`] when this stop, or an earlier one of an editor that is not running,
+    /// left a process that may still be there.
     pub fn touch(
         &self,
         project: &str,
@@ -601,6 +602,7 @@ impl Servers {
         };
         let mut stage = locked(&slot.stage);
         match &mut *stage {
+            Stage::Idle if self.unconfirmed(project) => Err(STOP_UNCONFIRMED),
             Stage::Idle | Stage::Ending => Ok(false),
             Stage::Opening(asked) => {
                 if *asked == Asked::Nothing {

@@ -37,18 +37,17 @@ pub fn branch_tip(branch: &str, out: &[u8]) -> Option<Tip> {
 }
 
 /// Reads the output of [`crate::Verb::OwnerIdentity`] as git reads one key: the last value
-/// of each counts, and of that its last line. Text before a key is a warning and is
-/// skipped. Input: the output. Output: the identity, or none unless both are there and
-/// not blank.
+/// of each counts, and of that its last line. Input: the output. Output: the identity, or none
+/// unless both are there and not blank.
 pub fn identity(out: &[u8]) -> Option<Identity> {
     let (mut name, mut email) = (None, None);
     for record in out.split(|byte| *byte == 0) {
         let record = String::from_utf8_lossy(record);
         let mut lines = record.split('\n');
-        let slot = match lines.find(|line| matches!(*line, "user.name" | "user.email")) {
+        let slot = match lines.next() {
             Some("user.name") => &mut name,
-            Some(_) => &mut email,
-            None => continue,
+            Some("user.email") => &mut email,
+            _ => continue,
         };
         let last = lines.next_back().unwrap_or_default();
         let last = last.strip_suffix('\r').unwrap_or(last);
