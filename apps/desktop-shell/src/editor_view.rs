@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Url, Webview, WebviewUrl,
-    Window, WindowEvent,
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Rect,
+    Runtime, Url, Webview, WebviewUrl, Window, WindowEvent,
 };
 
 use crate::terminal_commands::placed;
@@ -90,14 +90,40 @@ impl<R: Runtime> OwnWindow<R> {
     }
 }
 
+/// What a window's place is read from.
+trait Measured {
+    fn scale_factor(&self) -> tauri::Result<f64>;
+    fn outer_position(&self) -> tauri::Result<PhysicalPosition<i32>>;
+    fn inner_size(&self) -> tauri::Result<PhysicalSize<u32>>;
+    fn is_fullscreen(&self) -> tauri::Result<bool>;
+}
+
+impl<R: Runtime> Measured for Window<R> {
+    fn scale_factor(&self) -> tauri::Result<f64> {
+        Window::scale_factor(self)
+    }
+
+    fn outer_position(&self) -> tauri::Result<PhysicalPosition<i32>> {
+        Window::outer_position(self)
+    }
+
+    fn inner_size(&self) -> tauri::Result<PhysicalSize<u32>> {
+        Window::inner_size(self)
+    }
+
+    fn is_fullscreen(&self) -> tauri::Result<bool> {
+        Window::is_fullscreen(self)
+    }
+}
+
 /// Reads where a window is into `last`, which keeps the size it had before full screen. The
 /// window is read before `last` is held, since the main thread, which answers, takes `last` too.
 /// Output: what `last` then holds.
-fn note<R: Runtime>(window: &Window<R>, last: &Mutex<Option<Frame>>) -> Option<Frame> {
+fn note(window: &impl Measured, last: &Mutex<Option<Frame>>) -> Option<Frame> {
     let read = || -> tauri::Result<Frame> {
         let scale = window.scale_factor()?;
         let at = window.outer_position()?.to_logical::<f64>(scale);
-        let size = window.outer_size()?.to_logical::<f64>(scale);
+        let size = window.inner_size()?.to_logical::<f64>(scale);
         let full = window.is_fullscreen()?;
         Ok(Frame::new([at.x, at.y, size.width, size.height], full))
     };

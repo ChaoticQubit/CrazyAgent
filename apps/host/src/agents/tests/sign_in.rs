@@ -392,7 +392,7 @@ fn the_browser_opener_is_given_the_address_and_nothing_else() {
     );
     std::fs::write(&page, script).expect("a page");
     let address = page.to_str().expect("text").to_owned();
-    crate::browser::opening("/bin/sh")(&address);
+    crate::browser::opening("/bin/sh".into(), &[])(&address);
     let wait = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let ran = crate::poll_support::poll_until(wait, || told.exists());
     assert!(ran, "the opener ran");
