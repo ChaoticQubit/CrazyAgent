@@ -12,13 +12,13 @@ use super::records::{Record, State};
 use super::{AgentCaps, Held, failed, now_ms, rejected};
 use in_the_way::Tracked;
 use list::{List, Noted};
-use settle::Move;
+use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
 use steps::at;
 
 pub(super) mod below;
 mod in_the_way;
 pub(super) mod list;
-mod settle;
+pub(super) mod settle;
 pub(super) mod steps;
 pub(super) mod swap;
 
@@ -31,6 +31,11 @@ fn open(record: &Record) -> Result<(), Refusal> {
         State::Accepted | State::Discarded => Err(rejected("agents_already_closed")),
         State::Running | State::Stopped | State::Finished => Ok(()),
     }
+}
+
+/// Refuses to call a change done as asked while the project's index is an older one.
+fn up_to_date(indexed: bool) -> Result<(), Refusal> {
+    indexed.then_some(()).ok_or_else(|| failed(INDEX_LEFT))
 }
 
 /// The 32 hex digits landing names an agent's refs and reflog lines with, from its id.
@@ -206,6 +211,7 @@ impl AgentCaps {
     /// Stops an agent and puts its changes on the project's chosen branch, else the one it
     /// started from, as the chosen kind of commit with `message` as typed, refused unless
     /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says.
+    /// A copy that was written to since it was read is not removed.
     pub(super) fn accepted(
         &self,
         held: &mut Held,
@@ -229,7 +235,7 @@ impl AgentCaps {
         let chosen = landing.branch.is_some();
         let target = landing.branch.unwrap_or_else(|| record.target.clone());
         let old = Self::tip(&git, &target, chosen).map_err(failed)?;
-        let agent_tree = tree.clone();
+        let (agent_tree, copied) = (tree.clone(), tree.clone());
         let tree = if old == record.base {
             tree
         } else {
@@ -267,13 +273,19 @@ impl AgentCaps {
             new: &new,
             why: Why::Accept,
         };
-        self.landed(held, &git, &to, record.clone())?;
+        let indexed = self.landed(held, &git, &to, record.clone())?;
         if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
-            match self.remove_copy(&record) {
+            let same = Self::agent_snapshot(&git, &record).is_ok_and(|(_, now)| now == copied);
+            let gone = match same {
+                true => self.remove_copy(&record),
+                false => Err("agents_copy_written_to_since"),
+            };
+            match gone {
                 Ok(()) => super::kept::forget(self.layout.state_root(), &record.id),
                 Err(why) => eprintln!("{why} id={id}"),
             }
         }
+        up_to_date(indexed)?;
         Ok(Accepted { commit: new })
     }
 
@@ -310,7 +322,7 @@ impl AgentCaps {
             new: &old,
             why: Why::Undo,
         };
-        self.landed(held, &git, &to, record)
+        up_to_date(self.landed(held, &git, &to, record)?)
     }
 
     /// Stops an agent, keeps its changes under a ref of its own and removes its copy,
@@ -462,15 +474,13 @@ impl AgentCaps {
         noted.write().map_err(failed)?;
         owner.stage().map_err(failed)?;
         at("indexed");
-        git.output(&Verb::MoveBranch {
-            branch,
-            new: commit.clone(),
-            old: head,
-            why: Why::CommitFirst,
-            id: change_id("owner"),
-            identity: git.owner_identity().map_err(failed)?,
-        })
-        .map_err(failed)?;
+        if let Err(why) = advanced(&git, &noted.list, Why::CommitFirst, change_id("owner")) {
+            if why == UNSETTLED {
+                noted.keep = true;
+                owner.leave();
+            }
+            return Err(failed(why));
+        }
         at("moved");
         owner.install().map_err(failed)?;
         Ok(Accepted { commit })
@@ -494,9 +504,25 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
 mod in_the_way_tests;
 
 #[cfg(test)]
+#[path = "land/index_tests.rs"]
+mod index_tests;
+
+#[cfg(test)]
+#[path = "land/list_tests.rs"]
+mod list_tests;
+
+#[cfg(test)]
+#[path = "land/only_copy_tests.rs"]
+mod only_copy_tests;
+
+#[cfg(test)]
 #[path = "land/putback_tests.rs"]
 mod putback_tests;
 
 #[cfg(test)]
 #[path = "land/settle_tests.rs"]
 mod settle_tests;
+
+#[cfg(test)]
+#[path = "land/window_tests.rs"]
+mod window_tests;

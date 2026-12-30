@@ -82,7 +82,7 @@ fn code(refusal: Refusal) -> String {
 }
 
 /// Holds the branch as another git does, so it cannot move, while `run` runs.
-fn branch_held<T>(case: &Case, run: impl FnOnce() -> T) -> T {
+pub(super) fn branch_held<T>(case: &Case, run: impl FnOnce() -> T) -> T {
     let lock = case.project.join(".git/refs/heads/main.lock");
     fs::write(&lock, "").expect("a held branch");
     let done = run();
@@ -241,7 +241,7 @@ fn a_file_named_in_another_letter_case_comes_back_under_its_own_name() {
 }
 
 /// Makes a folder one nothing can be written into, or an ordinary one again.
-fn locked(folder: &Path, locked: bool) {
+pub(super) fn locked(folder: &Path, locked: bool) {
     let mode = if locked { 0o500 } else { 0o755 };
     fs::set_permissions(folder, fs::Permissions::from_mode(mode)).expect("mode");
 }

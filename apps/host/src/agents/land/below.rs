@@ -258,6 +258,17 @@ impl Below {
         }
     }
 
+    /// Removes the folder at a path and those in it that hold no file, and no file.
+    pub(crate) fn remove_empty_all(&self, path: &[u8]) {
+        for (name, _) in self.names(path).unwrap_or_default() {
+            let path = [path, b"/", &name].concat();
+            if let Ok(Stood::Folder(_)) = self.stood(&path) {
+                self.remove_empty_all(&path);
+            }
+        }
+        let _ = self.remove_empty(path);
+    }
+
     fn unlinked(&self, path: &[u8], flags: AtFlags) -> io::Result<()> {
         let (parent, leaf) = split(path)?;
         let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;

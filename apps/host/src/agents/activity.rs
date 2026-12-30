@@ -16,7 +16,7 @@ const GOAL_BYTES_MAX: usize = 120;
 const TEXT_BYTES_MAX: usize = 600;
 const AGENT_BYTES_MAX: usize = 64;
 const PAGE_ROWS: usize = 64;
-const KINDS: [&str; 16] = [
+const KINDS: [&str; 17] = [
     "started",
     "resumed",
     "finished",
@@ -33,6 +33,7 @@ const KINDS: [&str; 16] = [
     "landing_undone",
     "files_kept",
     "files_left",
+    "index_left",
 ];
 
 /// How far a workflow run of a project is.
@@ -105,10 +106,22 @@ impl Event {
 pub(super) enum Told<'a> {
     /// It was cut short, and it was finished or undone afterwards.
     Settled { done: bool },
-    /// Newer files of the owner's were moved to a folder, given from the project's.
-    Kept(&'a Path),
-    /// Older files of the owner's could not be put back and are in a folder.
-    Left(&'a Path),
+    /// Newer files of the owner's are in these folders, given from the project's.
+    Kept(&'a [PathBuf]),
+    /// Files of the owner's could not be put back and are in these folders, none when only
+    /// files of the agent's could not be taken out.
+    Left(&'a [PathBuf]),
+    /// The change is on its branch, and the project's index could not be brought up to it.
+    OldIndex,
+}
+
+/// The folders of a row, in words.
+fn named(places: &[PathBuf]) -> String {
+    let names: Vec<String> = places
+        .iter()
+        .map(|place| place.display().to_string())
+        .collect();
+    names.join(" and ")
 }
 
 impl Told<'_> {
@@ -118,6 +131,7 @@ impl Told<'_> {
             Self::Settled { done: false } => "landing_undone",
             Self::Kept(_) => "files_kept",
             Self::Left(_) => "files_left",
+            Self::OldIndex => "index_left",
         }
     }
 
@@ -131,13 +145,19 @@ impl Told<'_> {
                     "Changing your files for \"{goal}\" was cut short. The change was taken back"
                 )
             }
-            Self::Kept(place) => format!(
+            Self::Kept(places) => format!(
                 "Files you saved while your files were changing for \"{goal}\" are in {} in the project's folder",
-                place.display()
+                named(places)
             ),
-            Self::Left(place) => format!(
+            Self::Left([]) => format!(
+                "Some of the agent's files could not be taken out of your project after \"{goal}\". CrazyAgent tries again when it starts"
+            ),
+            Self::OldIndex => format!(
+                "Your branch changed for \"{goal}\", but Git's list of the project's files could not be updated. Run git reset in the project's folder"
+            ),
+            Self::Left(places) => format!(
                 "Some of your files could not be put back after \"{goal}\". They are in {} in the project's folder",
-                place.display()
+                named(places)
             ),
         }
     }
