@@ -29,6 +29,7 @@ mod in_the_way;
 pub(super) mod list;
 mod outside_merges;
 pub(super) mod settle;
+mod shared;
 pub(super) mod steps;
 pub(super) mod swap;
 pub(super) mod update;
@@ -615,6 +616,10 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     }
     fs::remove_dir_all(folder).map_err(|_| UNREMOVED)
 }
+
+#[cfg(test)]
+#[path = "land/history_tests.rs"]
+mod history_tests;
 
 #[cfg(test)]
 #[path = "land/ignored_tests.rs"]

@@ -1,6 +1,6 @@
 //! Brings the owner's newer commits into a stopped agent's copy.
 
-use landing::{Lease, Verb, Why};
+use landing::{Verb, Why};
 use sdk::Refusal;
 
 use super::super::git::Git;
@@ -8,7 +8,7 @@ use super::super::own_branch;
 use super::super::records::{Record, State};
 use super::super::{AgentCaps, Held, failed, rejected};
 use super::in_the_way::{self, Tracked};
-use super::outside_merges::beside_own;
+use super::shared;
 use super::steps::at;
 use super::{change_id, open};
 
@@ -60,45 +60,20 @@ struct Update<'a> {
     snapshot: &'a str,
     tree: &'a str,
     target: &'a str,
+    files: shared::Files,
 }
 
 impl Update<'_> {
-    /// The agent's files with the target's changes in them. Where both changed the same lines,
-    /// what the agent's own history holds of the target's counts as settled there. Input: the
-    /// agent's last commit. Output: the tree, or [`CONFLICT`].
-    fn merged(&self, own: &str) -> Result<String, &'static str> {
-        let from =
-            |base: &str| AgentCaps::merge(self.git, base, self.snapshot, self.target, CONFLICT);
-        let base = &self.record.base;
-        match from(base) {
-            Err(CONFLICT) if own != base => match self.met(own)? {
-                Some(met) => from(&met),
-                None => Err(CONFLICT),
-            },
-            merged => merged,
-        }
-    }
-
-    /// The newest commit of the target's history the agent's own commits hold, none when that is
-    /// not newer than the agent's base.
-    fn met(&self, own: &str) -> Result<Option<String>, &'static str> {
-        let best = |lease: Option<Lease>| {
-            self.git.run(&Verb::MergeBase {
-                lease,
-                ours: own.to_owned(),
-                theirs: self.target.to_owned(),
-            })
-        };
-        let ran = match self.record.own_branch {
-            true => beside_own(self.record, own, |lease| best(Some(lease)))?,
-            false => best(None)?,
-        };
-        if ran.code != 0 {
-            return Ok(None);
-        }
-        let met = landing::object_id(&ran.out)?;
-        let newer = met != self.record.base && holds(self.git, &self.record.base, &met)?;
-        Ok(newer.then_some(met))
+    /// The agent's files with the target's changes in them. What the agent's own history holds
+    /// of the target counts as settled there. Output: the tree, or [`CONFLICT`].
+    fn merged(&self) -> Result<String, &'static str> {
+        shared::merged(
+            self.git,
+            &self.files.over,
+            self.snapshot,
+            self.target,
+            CONFLICT,
+        )
     }
 
     /// Where the agent's branch in the project goes from `tip`: to the target when it holds no
@@ -117,7 +92,11 @@ impl Update<'_> {
         let tree = if git.tree_of(tip)? == self.tree {
             merged.to_owned()
         } else {
-            match AgentCaps::merge(git, &self.record.base, tip, target, CONFLICT) {
+            let over = match self.files.on.as_deref() == Some(tip) {
+                true => self.files.over.clone(),
+                false => shared::for_branch(git, self.record, target, tip)?,
+            };
+            match shared::merged(git, &over, tip, target, CONFLICT) {
                 Err(CONFLICT) => merged.to_owned(),
                 tree => tree?,
             }
@@ -220,6 +199,7 @@ impl AgentCaps {
             snapshot: &snapshot,
             tree: &tree,
             target,
+            files: shared::for_files(git, record, target)?,
         };
         let lease = Self::lease(record);
         let tip = tip_of(git, record)?;
@@ -227,7 +207,7 @@ impl AgentCaps {
             true => own_branch::head(&lease.path, &record.branch)?,
             false => tip.clone(),
         };
-        let merged = update.merged(&own)?;
+        let merged = update.merged()?;
         let next = update.next(&tip, &merged)?;
         let brought = update.brought(&own)?;
         at("update made");

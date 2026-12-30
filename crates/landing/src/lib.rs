@@ -235,12 +235,13 @@ pub enum Verb {
         older: String,
         newer: String,
     },
-    /// The best commit two others both hold, read in the repository of the `lease` when one is
-    /// given. It ends with 1 when they share none.
+    /// The newest commits that `commit` and any of the `others` both hold, none of them held by
+    /// another, for [`object_ids`]. Read in the repository of the `lease` when one is given. It
+    /// ends with 1 when there are none.
     MergeBase {
         lease: Option<Lease>,
-        ours: String,
-        theirs: String,
+        commit: String,
+        others: Vec<String>,
     },
     /// The commits the `tips` hold and no `known` commit does, for [`merges::outside`]. A
     /// `shallow` file is not heeded, so it hides no parent.
@@ -741,14 +742,19 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
         }
         Verb::MergeBase {
             lease,
-            ours,
-            theirs,
+            commit,
+            others,
         } => {
             if let Some(lease) = lease {
                 words.extend(scoped(lease)?);
             }
-            let mut tail = fixed(&["merge-base", "--end-of-options"]);
-            tail.extend([object(ours)?.to_owned(), object(theirs)?.to_owned()]);
+            if others.is_empty() || others.len() > TIPS_MAX {
+                return Err(TOO_MANY);
+            }
+            let mut tail = fixed(&["merge-base", "--all", "--end-of-options"]);
+            for commit in [commit].into_iter().chain(others) {
+                tail.push(object(commit)?.to_owned());
+            }
             tail
         }
         Verb::DropBranch { branch, old } => {
@@ -843,11 +849,12 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         }
         Verb::MergeBase {
             lease: scope,
-            ours,
-            theirs,
+            commit,
+            others,
         } => {
             all.extend(scope.iter().flat_map(&lease));
-            all.extend([ours.as_bytes(), theirs.as_bytes()]);
+            all.push(commit.as_bytes());
+            all.extend(others.iter().map(String::as_bytes));
         }
         Verb::DropBranch { branch, old } => all.extend([branch.as_bytes(), old.as_bytes()]),
         Verb::BranchRefs { branch }
@@ -1386,6 +1393,19 @@ fn entry(fields: &[&[u8]]) -> Result<Entry, &'static str> {
 pub fn object_id(bytes: &[u8]) -> Result<String, &'static str> {
     let line = one_line(bytes).ok_or(COMMIT_INVALID)?;
     Ok(object(line)?.to_owned())
+}
+
+/// Reads a `merge-base --all` output: full object ids, each ended by a newline. Input: the
+/// output. Output: the ids, [`TOO_MANY`] for more than [`TIPS_MAX`], or [`COMMIT_INVALID`].
+pub fn object_ids(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
+    let mut ids = Vec::new();
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        if ids.len() == TIPS_MAX {
+            return Err(TOO_MANY);
+        }
+        ids.push(object_id(line)?);
+    }
+    Ok(ids)
 }
 
 /// Reads a `rev-parse --show-toplevel` output: one absolute folder and a newline. Input:

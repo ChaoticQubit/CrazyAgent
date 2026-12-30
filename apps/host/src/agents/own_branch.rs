@@ -135,6 +135,14 @@ pub(super) fn checked_out(git: &Path) -> Option<On> {
     }
 }
 
+/// The commits a merge that is not committed yet brings in, read as a file with no git run.
+/// Input: the folder the copy's `HEAD` is in. Output: them, none when no merge is under way.
+pub(super) fn merging(git: &Path) -> Vec<String> {
+    let text = inside(git, "MERGE_HEAD").unwrap_or_default();
+    let commits = text.lines().filter(|line| is_commit(line));
+    commits.map(str::to_owned).collect()
+}
+
 /// Makes the repository the host packs an agent's commits from: its own files only, which
 /// borrow the objects of the agent and of the project, so no setting of the agent's is read.
 /// Inputs: the folder to make, the project root, the worktree, the branch and its commit.
