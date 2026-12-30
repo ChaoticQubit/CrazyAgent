@@ -3,7 +3,8 @@ use crate::sys::{CREATE_NO_WINDOW, Handle, assign, end, job, last, wait, wide};
 use std::ffi::c_void;
 use std::path::Path;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -12,17 +13,193 @@ use windows_sys::Win32::Storage::FileSystem::{
     DDD_NO_BROADCAST_SYSTEM, DDD_RAW_TARGET_PATH, DDD_REMOVE_DEFINITION, DefineDosDeviceW,
     PIPE_ACCESS_DUPLEX, QueryDosDeviceW,
 };
+use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus};
+use windows_sys::Win32::System::JobObjects::{
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JobObjectAssociateCompletionPortInformation,
+    SetInformationJobObject,
+};
 use windows_sys::Win32::System::Pipes::CreateNamedPipeW;
+use windows_sys::Win32::System::SystemServices::JOB_OBJECT_MSG_NEW_PROCESS;
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithLogonW,
-    LOGON_NETCREDENTIALS_ONLY, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithLogonW, INFINITE,
+    LOGON_NETCREDENTIALS_ONLY, OpenProcess, PROCESS_INFORMATION, PROCESS_SET_INFORMATION,
+    ResumeThread, STARTUPINFOW,
 };
 
 /// Where Windows puts a container's own pipes.
-const OWN_PIPES: &str = r"\Device\NamedPipe\LOCAL";
+pub const OWN_PIPES: &str = r"\Device\NamedPipe\LOCAL";
 
 /// Everything for the owner, reading and writing for every container, at the lowest level.
 const TO_BOXES: &str = "D:(A;;GA;;;OW)(A;;GRGW;;;AC)S:(ML;;NW;;;LW)";
+
+/// The process information class that gives a process its own table of device names.
+const PROCESS_DEVICE_MAP: u32 = 23;
+const DIRECTORY_ALL: u32 = 0x000F_000F;
+const LINK_ALL: u32 = 0x000F_0001;
+const IGNORE_CASE: u32 = 0x40;
+/// Everything for the user and the system, looking up for every container.
+const LIST: &str = "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x20003;;;AC)";
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtCreateDirectoryObject(made: *mut HANDLE, access: u32, of: *const OBJECT_ATTRIBUTES)
+    -> i32;
+    fn NtCreateSymbolicLinkObject(
+        made: *mut HANDLE,
+        access: u32,
+        of: *const OBJECT_ATTRIBUTES,
+        target: *const UNICODE_STRING,
+    ) -> i32;
+    fn NtSetInformationProcess(process: HANDLE, class: u32, value: *const c_void, size: u32)
+    -> i32;
+}
+
+/// A table of device names with one entry of its own: `pipe` leads to the container's pipes.
+/// Every other name is looked up where it always is.
+pub struct Names {
+    table: Handle,
+    _link: Handle,
+}
+
+// SAFETY: both handles are kernel objects of this process that any thread may use; nothing else is
+// held.
+unsafe impl Send for Names {}
+
+fn string(units: &mut [u16]) -> UNICODE_STRING {
+    let bytes = size_of_val(units) as u16;
+    UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: units.as_mut_ptr(),
+    }
+}
+
+impl Names {
+    pub fn new() -> Result<Self, String> {
+        let list = List::new(LIST).map_err(|code| format!("list=error-{code}"))?;
+        let mut of = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            SecurityDescriptor: list.0.cast(),
+            Attributes: IGNORE_CASE,
+            ..Default::default()
+        };
+        let (mut table, mut link): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let mut name: Vec<u16> = "pipe".encode_utf16().collect();
+        let mut target: Vec<u16> = OWN_PIPES.encode_utf16().collect();
+        let (name, target) = (string(&mut name), string(&mut target));
+        // SAFETY: every structure, text and answer outlives both calls.
+        let (first, second) = unsafe {
+            let first = NtCreateDirectoryObject(&mut table, DIRECTORY_ALL, &of);
+            of.RootDirectory = table;
+            of.ObjectName = &raw const name;
+            let second = if first < 0 {
+                first
+            } else {
+                NtCreateSymbolicLinkObject(&mut link, LINK_ALL, &of, &target)
+            };
+            (first, second)
+        };
+        let (table, link) = (Handle(table), Handle(link));
+        if first < 0 || second < 0 {
+            return Err(format!("table=0x{first:08X} link=0x{second:08X}"));
+        }
+        Ok(Self { table, _link: link })
+    }
+
+    /// Gives one process this table. Output: the status Windows answered, 0 when done.
+    pub fn give(&self, process: HANDLE) -> i32 {
+        let table = self.table.0;
+        // SAFETY: the process and the table are live; the value is one handle, as the class asks.
+        unsafe {
+            NtSetInformationProcess(
+                process,
+                PROCESS_DEVICE_MAP,
+                (&raw const table).cast(),
+                size_of::<HANDLE>() as u32,
+            )
+        }
+    }
+}
+
+/// Gives the table to every process that starts in the job from now on, as soon as Windows
+/// tells of it; the process already runs by then.
+pub fn give_to_each(names: Names, job: &Handle) -> Result<(), String> {
+    // SAFETY: no file and no earlier port are named, which asks for a new port.
+    let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
+    if port.is_null() {
+        return Err(format!("port=error-{}", last()));
+    }
+    let told = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
+        CompletionKey: std::ptr::null_mut(),
+        CompletionPort: port,
+    };
+    // SAFETY: the job and the port are live and the structure has the size passed.
+    let set = unsafe {
+        SetInformationJobObject(
+            job.0,
+            JobObjectAssociateCompletionPortInformation,
+            (&raw const told).cast(),
+            size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+        )
+    };
+    if set == 0 {
+        return Err(format!("tell=error-{}", last()));
+    }
+    let port = port as usize;
+    std::thread::spawn(move || {
+        loop {
+            let (mut message, mut key, mut number) = (0u32, 0usize, std::ptr::null_mut());
+            // SAFETY: the port lives as long as this program and every answer outlives the call.
+            let got = unsafe {
+                let port = port as HANDLE;
+                GetQueuedCompletionStatus(port, &mut message, &mut key, &mut number, INFINITE)
+            };
+            if got == 0 {
+                return;
+            }
+            if message == JOB_OBJECT_MSG_NEW_PROCESS {
+                // SAFETY: for this message the third answer is a process number, not a pointer.
+                let process = Handle(unsafe {
+                    OpenProcess(PROCESS_SET_INFORMATION, 0, number as usize as u32)
+                });
+                if !process.0.is_null() {
+                    names.give(process.0);
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// An access list made from its text, freed when dropped.
+struct List(*mut c_void);
+
+impl List {
+    fn new(text: &str) -> Result<Self, u32> {
+        let mut list: *mut c_void = std::ptr::null_mut();
+        // SAFETY: the text is zero-terminated and the answer outlives the call.
+        let read = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide(text).as_ptr(),
+                SDDL_REVISION_1,
+                &mut list,
+                std::ptr::null_mut(),
+            )
+        };
+        if read == 0 {
+            Err(last())
+        } else {
+            Ok(Self(list))
+        }
+    }
+}
+
+impl Drop for List {
+    fn drop(&mut self) {
+        // SAFETY: Windows allocated the list for this value alone.
+        unsafe { LocalFree(self.0) };
+    }
+}
 
 /// Defines a device name for the calling process's logon only. Output: the code Windows gave.
 pub fn define(name: &str, target: &str) -> Result<(), u32> {
@@ -56,32 +233,45 @@ pub fn leads_to(name: &str) -> String {
     String::from_utf16_lossy(&answer[..end])
 }
 
-/// Leads `pipe` to the container's pipes for the calling process's logon. Only a process
-/// started by [`in_own_logon`] may call this.
-pub fn lead_pipes() -> Result<(), String> {
-    define("pipe", OWN_PIPES).map_err(|code| format!("name=error-{code}"))
+/// Defines a device name in the calling process's own logon with the call Windows does not
+/// document. Output: the name, which is gone when it is dropped, or the status Windows gave.
+pub fn link(name: &str, target: &str) -> Result<Handle, u32> {
+    let mut name: Vec<u16> = format!(r"\??\{name}").encode_utf16().collect();
+    let mut target: Vec<u16> = target.encode_utf16().collect();
+    let (name, target) = (string(&mut name), string(&mut target));
+    let list = List::new(LIST)?;
+    let of = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        ObjectName: &raw const name,
+        SecurityDescriptor: list.0.cast(),
+        Attributes: IGNORE_CASE,
+        ..Default::default()
+    };
+    let mut made: HANDLE = std::ptr::null_mut();
+    // SAFETY: every structure, text and answer outlives the call.
+    let status = unsafe { NtCreateSymbolicLinkObject(&mut made, LINK_ALL, &of, &target) };
+    let made = Handle(made);
+    if status < 0 {
+        Err(status as u32)
+    } else {
+        Ok(made)
+    }
+}
+
+/// Leads `pipe` to the container's pipes for the calling process's logon, as long as the answer
+/// is kept. Only a process started by [`in_own_logon`] may call this.
+pub fn lead_pipes() -> Result<Handle, String> {
+    link("pipe", OWN_PIPES).map_err(|status| format!("name=0x{status:08X}"))
 }
 
 /// Makes `count` instances of a pipe, with Windows' default access list or, with `to_boxes`, one
 /// that also admits every container. Output: the pipes, or the code Windows gave.
 pub fn listen(name: &str, count: usize, to_boxes: bool) -> Result<Vec<Handle>, u32> {
     let name = wide(name);
-    let mut list: *mut c_void = std::ptr::null_mut();
-    // SAFETY: the text is zero-terminated and the answer outlives the call.
-    let read = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide(TO_BOXES).as_ptr(),
-            SDDL_REVISION_1,
-            &mut list,
-            std::ptr::null_mut(),
-        )
-    };
-    if read == 0 {
-        return Err(last());
-    }
+    let list = List::new(TO_BOXES)?;
     let security = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: list.cast(),
+        lpSecurityDescriptor: list.0.cast(),
         bInheritHandle: 0,
     };
     let security = if to_boxes {
@@ -109,10 +299,7 @@ pub fn listen(name: &str, count: usize, to_boxes: bool) -> Result<Vec<Handle>, u
             Ok(Handle(pipe))
         }
     });
-    let made = made.collect();
-    // SAFETY: Windows allocated the list, and nothing uses it after this.
-    unsafe { LocalFree(list) };
-    made
+    made.collect()
 }
 
 /// Starts this program again in a logon of its own that is still the same user on this
