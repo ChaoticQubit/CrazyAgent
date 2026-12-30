@@ -494,13 +494,20 @@ fn a_terminals_host_opens_no_shortcut_a_program_names() {
         let mut run = case.plays_with("new-console", name);
         let code = run.ended();
         println!("MEASURE link box exit={code:?} {}", case.note().trim());
+        if !case.note().contains(LINK_EXIT) {
+            println!("MEASURE link box void: the program with a console of its own never ran");
+        }
         assert_eq!(code, Some(0), "{:?}", run.text());
     });
-    assert!(window.iter().all(|look| !look.contained), "{window:?}");
+    assert!(
+        window.iter().all(|look| look.contained != Some(true)),
+        "{window:?}"
+    );
     assert!(terminal.is_empty(), "{terminal:?}");
     let itself = boxed.pop().expect("the box's own look is seen");
-    assert!(itself.contained, "{itself:?}");
-    assert!(boxed.iter().all(|look| look.contained), "{boxed:?}");
+    assert_eq!(itself.contained, Some(true), "{itself:?}");
+    let users = |look: &Look| look.contained == Some(false);
+    assert!(!boxed.iter().any(users), "{boxed:?}");
 }
 
 /// The program the rows above start on a terminal, playing the role its environment names; in
@@ -782,11 +789,12 @@ fn looks_itself(link: &str) {
     let _ = pipe.read(&mut [0u8; 1]);
 }
 
-/// One program's look at a watched pipe: its name, and whether it runs as a container.
+/// One program's look at a watched pipe: its name, and whether it runs as a container, none
+/// when it was gone before it could be asked.
 #[derive(Debug)]
 struct Look {
     who: String,
-    contained: bool,
+    contained: Option<bool>,
 }
 
 /// Makes a named pipe any program may open and tells, for each that does, which one that was.
@@ -835,17 +843,18 @@ fn watched(name: &str) -> Receiver<Look> {
             if came == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
                 let _ = tell.send(Look {
                     who: format!("error-{}", std::io::Error::last_os_error()),
-                    contained: false,
+                    contained: Some(false),
                 });
                 return;
             }
             let mut pid = 0;
             // SAFETY: the pipe is live and the number outlives the call.
             unsafe { GetNamedPipeClientProcessId(handle, &mut pid) };
+            let contained = hosts::runs_contained(pid);
             let who = processes(None).into_iter().find(|(it, _)| *it == pid);
             let look = Look {
                 who: who.map_or_else(|| format!("{pid}"), |(_, name)| name),
-                contained: hosts::runs_contained(pid),
+                contained,
             };
             if tell.send(look).is_err() {
                 return;
@@ -875,12 +884,12 @@ fn pseudo_console() -> (std::io::PipeWriter, std::io::PipeReader, HPCON) {
     (input, output, console)
 }
 
-/// Runs `cmd`, saying it was started from the shortcut `link`: on the pseudo console given, or
+/// Runs `cmd` for a few seconds, saying it was started from the shortcut `link`: on the pseudo console given, or
 /// with a hidden window of its own. Its console's host looks at a shortcut before the program
 /// runs, so any look came before this returns. Output: its exit code, or why it has none.
 fn shortcut_run(link: &str, console: Option<HPCON>) -> String {
     let program = wide(&system("cmd.exe"));
-    let mut line = wide("cmd.exe /D /C exit 5");
+    let mut line = wide("cmd.exe /D /C ping -n 3 127.0.0.1 >nul & exit 5");
     let mut title = wide(link);
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;

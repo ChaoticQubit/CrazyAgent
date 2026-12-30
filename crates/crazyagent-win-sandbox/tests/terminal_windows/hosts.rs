@@ -152,9 +152,9 @@ fn token(process: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u6
     (read != 0).then_some(words)
 }
 
-/// Whether the process of this number runs as a container; one that is gone does not.
-pub(super) fn runs_contained(pid: u32) -> bool {
-    opened(pid).is_some_and(|process| contained(&process))
+/// Whether the process of this number runs as a container, none when that cannot be read.
+pub(super) fn runs_contained(pid: u32) -> Option<bool> {
+    token(&opened(pid)?, TokenIsAppContainer).map(|words| words[0] as u32 != 0)
 }
 
 /// Whether a process runs as a container; one whose token cannot be read counts as the user's.
@@ -264,7 +264,8 @@ fn named(terminal: bool) -> &'static str {
 
 /// Which console a contained program has from its start, and which it reaches when it asks for
 /// the helper's. On pipes no console may be the user's; a terminal's host is the user's by
-/// design, so there the answers are only printed. Neither start names a shortcut.
+/// design, so there the answers are only printed, and finding that host shows that one would be
+/// found on pipes. Neither start names a shortcut.
 #[test]
 fn a_program_on_pipes_reaches_no_console_of_the_users() {
     let mut reached = Vec::new();
@@ -278,15 +279,19 @@ fn a_program_on_pipes_reaches_no_console_of_the_users() {
             println!("MEASURE reach {kind} {line}");
         }
         let program = processes(None);
+        let mut hosts = Vec::new();
         for (name, pid) in noted_processes(&case) {
             let process = opened(pid).unwrap_or_else(|| panic!("{name} {pid} is gone"));
             let its = program.iter().find(|(it, _)| *it == pid);
             let facts = outer.facts(&process, its.map_or("unknown", |(_, it)| it));
             println!("MEASURE reach {kind} {name} {}", facts.told);
+            hosts.push((name.clone(), facts.program.clone()));
             if !terminal && !facts.contained {
                 reached.push(format!("{name}: {}", facts.told));
             }
         }
+        let known = ("host-at-start".to_owned(), "conhost.exe".to_owned());
+        assert!(!terminal || hosts.contains(&known), "no control: {hosts:?}");
         assert!(
             case.note().contains("names-a-shortcut=no"),
             "{}",
@@ -320,6 +325,11 @@ fn every_console_a_contained_program_asks_for_ends_with_the_run() {
                 println!("MEASURE leave {way} {line}");
             }
             let held = found(&case, &outer, &sid);
+            for host in ["own-host", "new-host"] {
+                if !held.iter().any(|it| it.name == host) {
+                    println!("MEASURE leave {way} void: no {host} was found");
+                }
+            }
             assert!(held.iter().any(|it| it.facts.program == PROGRAM), "{way}");
             let tree = run.tree.take();
             if whole {
@@ -654,7 +664,7 @@ pub(super) fn asks_more() {
 }
 
 /// Opens one more reference to this program's console, which would keep its host running.
-/// Output: whether Windows allowed it.
+/// Output: whether Windows allowed it, or its status, which need not mean a refusal.
 fn reference() -> String {
     let mut basic = PROCESS_BASIC_INFORMATION::default();
     // SAFETY: the structure has the size passed and outlives the call.
@@ -698,7 +708,7 @@ fn reference() -> String {
         )
     };
     if status < 0 {
-        return format!("refused-status-{status:#x}");
+        return format!("status-{status:#x}");
     }
     // SAFETY: the handle is new and owned here alone.
     drop(unsafe { OwnedHandle::from_raw_handle(handle) });
