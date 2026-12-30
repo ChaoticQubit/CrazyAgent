@@ -341,6 +341,28 @@ fn a_new_environment_leaves_files_and_links_beside_the_old_ones() {
 }
 
 #[test]
+fn a_tool_is_not_removed_or_installed_through_a_linked_folder() {
+    let case = Case::new();
+    case.run(&graphify()).expect("graphify");
+    let uv = case.setup().uv;
+    let elsewhere = case.owner.join("elsewhere");
+    for part in ["tools", ""] {
+        let inside = uv.join(part);
+        let inside = inside.components().as_path();
+        fs::rename(inside, &elsewhere).expect("moved");
+        symlink(&elsewhere, inside).expect("a link");
+        let unsafe_folder = Err("install_setup_unsafe");
+        let removed = remove_on(&case.layout, "graphifyy").map(|ran| ran.code);
+        assert_eq!(removed, unsafe_folder, "{part}");
+        let installed = case.run(&graphify()).map(|(code, _)| code);
+        assert_eq!(installed, unsafe_folder, "{part}");
+        fs::remove_file(inside).expect("the link");
+        fs::rename(&elsewhere, inside).expect("back");
+    }
+    assert_eq!(case.environments("graphifyy").len(), 1);
+}
+
+#[test]
 fn a_removed_tool_is_found_no_more_and_the_others_and_uv_stay() {
     let case = Case::new();
     let headroom = pinned_tool(installers::Installer::Headroom);
