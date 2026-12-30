@@ -26,10 +26,10 @@ const CLAUDE = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"].find((path)
  * Window, after the page loads itself again, after a new start of the server, and with a second
  * project's editor open beside the one that shows an agent's copy. It holds that the page keeps
  * the session sealed, that neither the editor's sandbox nor a terminal reaches where, that a
- * panel gets no key to it, and that a terminal of the window before ends at once. It starts the
- * installed Claude Code against a stand-in on this computer. Inputs: the running app, the
- * project's id and folder, its probe, and the run's own ways to do things. Output: what does all
- * of it and leaves both editors open. */
+ * panel gets no key to it, and that the terminals and tasks of the window before end at once.
+ * It starts the installed Claude Code against a stand-in on this computer. Inputs: the running
+ * app, the project's id and folder, its probe, and the run's own ways to do things. Output:
+ * what does all of it and leaves both editors open. */
 export function editorReload({ app, project, root, probe, reload, openAt, page, editorPage, go, press, holds, picture }) {
   assert.ok(CLAUDE, "Claude Code is not installed here");
   const host = join(home, "Library/Application Support/CrazyAgent/host");
@@ -61,7 +61,11 @@ export function editorReload({ app, project, root, probe, reload, openAt, page, 
     const mark = `${basename(home)}-shell-${(shells += 1)}`;
     const line = `ls '${STORE}' >/dev/null 2>&1 && S=open || S=shut; echo "$$ $S" > "$TMPDIR/${mark}"`;
     await from.ask(`const opened = new Promise((done) => {
-        const heard = vscode.window.onDidOpenTerminal((terminal) => { heard.dispose(); done(terminal); });
+        const heard = vscode.window.onDidOpenTerminal((terminal) => {
+          if (terminal.name !== "Sandboxed") return;
+          heard.dispose();
+          done(terminal);
+        });
       });
       await vscode.commands.executeCommand("crazyagent.terminal.sandboxed");
       (await opened).sendText(${JSON.stringify(line)})`);
@@ -134,6 +138,12 @@ export function editorReload({ app, project, root, probe, reload, openAt, page, 
   const gone = (pid, from) => waitUntil(`process ${pid} to end`, () => !alive(pid), Boolean, LEFT_MS)
     .then(() => Date.now() - from, () => null);
 
+  /** Starts a shell of the editor's own server and a task in it. Output: their process ids. */
+  const plain = () => probe.ask(`const before = new Set(vscode.window.terminals);
+    vscode.window.createTerminal({ name: "plain", shellPath: "/bin/sh" }).sendText("sleep 900");
+    await vscode.tasks.executeTask(new vscode.Task({ type: "shell" }, vscode.TaskScope.Workspace, "held", "live", new vscode.ShellExecution("sleep 900")));
+    return Promise.all(vscode.window.terminals.filter((each) => !before.has(each)).map((each) => each.processId));`);
+
   /** Makes a second project, before an account has its page offer research. Output: its id. */
   const another = async () => {
     await go("#/home");
@@ -174,11 +184,15 @@ export function editorReload({ app, project, root, probe, reload, openAt, page, 
       const old = await answers("before a reload");
       await sealed();
       const window = await probe.ask(`return process.pid`);
+      const shells = await plain();
       const from = Date.now();
       await reload();
       const ends = old === null ? null : await Promise.all([gone(window, from), gone(old, from)]);
       console.log(`the window before was gone ${ends?.[0]} ms and its shell ${ends?.[1]} ms after the reload began`);
       await holds("the window before and its shell end", ends !== null && ends[0] !== null && ends[1] !== null && ends[1] < SHELL_MS);
+      const left = await Promise.all(shells.map((pid) => gone(pid, from)));
+      console.log(`a shell and a task of the editor's own ended [${left.join(", ")}] ms after the reload began`);
+      await holds("a shell and a task of the window before end", left.length === 2 && left.every((ms) => ms !== null && ms < SHELL_MS));
       await answers("after Reload Window");
       await picture("editor-reloaded");
       await probe.fresh(() => editorPage(`setTimeout(() => location.reload(), 200); return null`));
