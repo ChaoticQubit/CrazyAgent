@@ -78,7 +78,30 @@ pub(super) fn may_commit(message: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The refusal of a tree that is not the copy's, and that refusal once it cost the agent its run.
+const MOVED: &str = "agents_changes_moved";
+const MOVED_STOPPED: &str = "agents_changes_moved_after_stop";
+
 impl AgentCaps {
+    /// Stops the agent of a change the owner read at the tree `shown`. A running one whose
+    /// copy holds another tree is refused and goes on running. Output: the code a tree that
+    /// differs after the stop is refused with.
+    fn halt_shown(&self, held: &mut Held, id: &str, shown: &str) -> Result<&'static str, Refusal> {
+        self.reap(held)?;
+        let record = Self::record(held, id)?;
+        let running = held.live.contains_key(id);
+        if running {
+            let git = self.git(&record.root);
+            let tree = Self::staged(&git, &Self::lease(&record)).map_err(failed)?;
+            if tree != shown {
+                return Err(failed(MOVED));
+            }
+            at("stopping");
+        }
+        self.halt_for(held, id, None)?;
+        Ok(if running { MOVED_STOPPED } else { MOVED })
+    }
+
     /// Keeps every agent as it is while the caller holds the answer, so project folders can
     /// move. Output: the hold, or none while an agent's work is neither accepted nor
     /// discarded.
@@ -209,13 +232,14 @@ impl AgentCaps {
         let now = Self::record(held, id)?;
         open(&now)?;
         self.git(&now.root).may_write().map_err(failed)?;
-        self.halt_for(held, id, None)?;
+        let moved = self.halt_shown(held, id, shown)?;
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
         let git = self.git(&root);
         let head = Self::shared_head(&record);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
-        may_land(&git, &record.base, &snapshot, &tree, shown, read).map_err(failed)?;
+        may_land(&git, &record.base, &snapshot, &tree, shown, read)
+            .map_err(|code| failed(if code == MOVED { moved } else { code }))?;
         let landing = Self::landing_of(held, &record.project);
         let to = landing.map(|landing| {
             let chosen = landing.branch.is_some();
@@ -348,13 +372,13 @@ impl AgentCaps {
         let now = Self::record(held, id)?;
         open(&now)?;
         self.git(&now.root).may_write().map_err(failed)?;
-        self.halt_for(held, id, None)?;
+        let moved = self.halt_shown(held, id, shown)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
         let head = Self::shared_head(&record);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
         if tree != shown {
-            return Err(failed("agents_changes_moved"));
+            return Err(failed(moved));
         }
         let ignored = Ignored::open(&record).map_err(failed)?;
         let lost = ignored.set_aside(&git, &record);
@@ -624,3 +648,7 @@ mod update_tests;
 #[cfg(test)]
 #[path = "land/window_tests.rs"]
 mod window_tests;
+
+#[cfg(test)]
+#[path = "land/stop_tests.rs"]
+mod stop_tests;

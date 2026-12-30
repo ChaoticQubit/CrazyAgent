@@ -58,6 +58,8 @@ const SENTENCES: Readonly<Record<string, string>> = {
   ide_change_not_text: "This change has no text to show.",
   ide_change_unread: "This file could not be read whole, most likely because it is too large to show here.",
   agents_changes_moved: CHANGED,
+  agents_changes_moved_after_stop:
+    "The agent's files changed since you read them. The agent was stopped and nothing else was changed. Read the new changes, then try again.",
   agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_too_large: "These changes are too large to show here in full. Look at them on the Changes page.",
   agents_changes_lost: "These changes can no longer be read.",

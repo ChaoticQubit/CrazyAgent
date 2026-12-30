@@ -78,16 +78,16 @@ fn an_accept_starts_no_more_git_runs_than_it_needs() {
         ("Changed", 1),
         ("Commit", 2),
         ("CurrentBranch", 1),
-        ("EffectiveConfig", 2),
+        ("EffectiveConfig", 3),
         ("MaySwitch", 1),
         ("MoveBranch", 1),
         ("OwnerIdentity", 1),
         ("Patch", 1),
         ("Refresh", 2),
-        ("StageAll", 1),
+        ("StageAll", 2),
         ("StagedNames", 2),
         ("SwitchFiles", 1),
-        ("WriteTree", 1),
+        ("WriteTree", 2),
     ]);
     let mut merge = squash.clone();
     merge.extend([("BranchTip", 2), ("Commit", 3)]);
@@ -120,7 +120,7 @@ fn an_accept_of_many_files_starts_as_many_git_runs_as_one_of_two() {
         }
         accepted(&case, &agent).0.len()
     };
-    assert_eq!((runs(200), runs(2)), (18, 18));
+    assert_eq!((runs(200), runs(2)), (21, 21));
 }
 
 #[test]
@@ -130,13 +130,13 @@ fn an_accept_onto_another_branch_starts_no_more_git_runs_than_it_needs() {
         ("BranchTip", 1),
         ("Commit", 2),
         ("CurrentBranch", 1),
-        ("EffectiveConfig", 1),
+        ("EffectiveConfig", 2),
         ("List", 1),
         ("MoveBranch", 1),
         ("OwnerIdentity", 1),
         ("Patch", 1),
-        ("StageAll", 1),
-        ("WriteTree", 1),
+        ("StageAll", 2),
+        ("WriteTree", 2),
     ]);
     assert_eq!(counted(&runs), wanted);
 }
@@ -155,7 +155,7 @@ fn an_accept_that_removes_the_copy_reads_its_branch_once() {
     let runs = counted(&runs);
     assert!(!copy.exists());
     assert_eq!((runs["BranchCommit"], runs["DropBranch"]), (1, 1));
-    assert_eq!((runs["StageAll"], runs["WriteTree"]), (2, 2));
+    assert_eq!((runs["StageAll"], runs["WriteTree"]), (3, 3));
     let branches = git(&case.project, &["branch", "--format=%(refname:short)"]);
     assert_eq!(branches, "main");
 }

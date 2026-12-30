@@ -158,8 +158,7 @@ fn unseen(out: &[u8]) -> Vec<[Option<&'static str>; 3]> {
             continue;
         }
         body |= line.starts_with(b"@@");
-        let (Some((mark, text)), Some(found), true) =
-            (line.split_first(), files.last_mut(), body)
+        let (Some((mark, text)), Some(found), true) = (line.split_first(), files.last_mut(), body)
         else {
             continue;
         };
@@ -315,11 +314,15 @@ impl AgentCaps {
             if file.binary {
                 binary.insert(path);
             }
-            hidden.entry(path).or_default().extend(found.into_iter().flatten());
+            hidden
+                .entry(path)
+                .or_default()
+                .extend(found.into_iter().flatten());
         }
         let files = all.iter().map(|change| {
             let mut file = listed(change, binary.contains(change.path));
-            file.marks.extend(hidden.get(change.path).into_iter().flatten());
+            file.marks
+                .extend(hidden.get(change.path).into_iter().flatten());
             file
         });
         Ok(SetFiles {
