@@ -290,6 +290,7 @@ impl AgentCaps {
         let records = Records::open(&layout.state_root().join(RECORDS_FOLDER))?;
         kept::sweep(layout.state_root(), &records);
         let unended = unended::Unended::read(records.folder(), boot());
+        let leaving = aside::Leaving::new(layout.state_root(), records.folder());
         let caps = Self {
             search: harness_file::over(&layout, places.clone()),
             exec: Arc::new(ExecCaps::new(layout.clone(), places)),
@@ -306,7 +307,7 @@ impl AgentCaps {
             check_within: land::CHECK_WITHIN,
             copy_within: git::COPY_WITHIN,
             reads: Arc::default(),
-            leaving: aside::Leaving::default(),
+            leaving,
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),
@@ -1208,7 +1209,7 @@ impl agents::Provide for AgentCaps {
         let root = self.project_root(&project)?;
         let gone = self.removed_orphan(&self.held(), &root, &name)?;
         gone.iter()
-            .try_for_each(|folder| aside::remove_real_folder(folder))
+            .try_for_each(|folder| self.leaving.remove(folder))
             .map_err(failed)?;
         caches::discard_agent(&self.layout, &root, &name);
         Ok(())

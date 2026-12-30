@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ const DAYS_MAX: u16 = 365;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What every agent's folder name starts with.
-const PREFIX: &str = "ag-";
+pub(super) const PREFIX: &str = "ag-";
 
 /// The most leftovers one call lists.
 const LEFTOVERS_MAX: usize = 256;
@@ -153,30 +153,39 @@ impl AgentCaps {
         removed
     }
 
-    /// The agent folders of a project that no record names, those being deleted left out.
-    pub(super) fn orphans(&self, held: &Held, root: &Path) -> Vec<String> {
-        let folder = root
-            .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
-            .join("worktrees");
-        let in_place = kernel_sandbox::paths::canonical(&folder).is_ok_and(|real| real == folder);
+    /// The folders of agents in a project that no record names, and what was set aside of a
+    /// discarded agent's git folder, those being deleted left out. Output: where each is, by its
+    /// name.
+    fn left_over(&self, held: &Held, root: &Path) -> BTreeMap<String, PathBuf> {
+        let [copies, discarded] = aside::places(root);
+        let real = |folder: &PathBuf| {
+            kernel_sandbox::paths::canonical(folder).is_ok_and(|real| real == *folder)
+        };
         let unrecorded = |entry: fs::DirEntry| {
             entry.file_type().ok().filter(fs::FileType::is_dir)?;
             let name = entry.file_name().into_string().ok()?;
-            let listed = name.starts_with(PREFIX)
-                && held.records.get(&name).is_none()
-                && !self.leaving.holds(&entry.path());
-            listed.then_some(name)
+            let place = entry.path();
+            let of_agent = match place.starts_with(&discarded) {
+                true => aside::is_aside(name.as_ref()),
+                false => name.starts_with(PREFIX) && held.records.get(&name).is_none(),
+            };
+            (of_agent && !self.leaving.holds(&place)).then_some((name, place))
         };
-        let sorted: BTreeSet<String> = in_place
-            .then(|| fs::read_dir(&folder).ok())
-            .flatten()
+        let folders = [&discarded, &copies]
             .into_iter()
+            .filter(|place| real(place));
+        let entries = folders.filter_map(|place| fs::read_dir(place).ok());
+        entries
             .flatten()
             .flatten()
             .filter_map(unrecorded)
             .take(LEFTOVERS_MAX)
-            .collect();
-        sorted.into_iter().collect()
+            .collect()
+    }
+
+    /// The names of what [`Self::left_over`] finds.
+    pub(super) fn orphans(&self, held: &Held, root: &Path) -> Vec<String> {
+        self.left_over(held, root).into_keys().collect()
     }
 
     /// Sets one leftover and its admin folder aside, to be deleted while no agent is held. The
@@ -188,15 +197,16 @@ impl AgentCaps {
         root: &Path,
         name: &str,
     ) -> Result<Vec<PathBuf>, Refusal> {
-        if !self.orphans(held, root).iter().any(|have| have == name) {
-            return Err(rejected("agents_leftover_unknown"));
+        let place = self.left_over(held, root).remove(name);
+        let place = place.ok_or_else(|| rejected("agents_leftover_unknown"))?;
+        let [copies, _] = aside::places(root);
+        if !place.starts_with(&copies) {
+            return Ok(vec![place]);
         }
-        let copies = root
-            .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
-            .join("worktrees");
-        let copy = aside::set_aside(&copies.join(name), &copies);
+        let copy = self.leaving.set_aside(&place, &copies, name);
         let copy = copy.map_err(|_| failed(aside::UNREMOVED))?;
-        let admin = aside::set_admin_aside(root, &root.join(".git/worktrees").join(name));
+        let admin = root.join(".git/worktrees").join(name);
+        let admin = self.leaving.set_admin_aside(root, &admin, name);
         let admin = admin.map_err(failed)?;
         Ok(copy.into_iter().chain(admin).collect())
     }
