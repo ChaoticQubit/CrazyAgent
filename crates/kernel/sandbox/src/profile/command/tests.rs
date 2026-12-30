@@ -1,4 +1,5 @@
 use super::*;
+use crate::poll_support::poll_until;
 
 /// A confined pane command the keeper wraps reads back as the same command, and the
 /// boundary program is the sandbox runner.
@@ -58,14 +59,9 @@ const LEAVES: &str = r#""$@" > /dev/null 2>&1 & echo $!"#;
 /// Whether a keeper is gone within `wait`, leaving one that is not alone. Inputs: its process
 /// number and the wait. Output: the answer.
 fn gone_within(keeper: rustix::process::Pid, wait: std::time::Duration) -> bool {
-    let until = std::time::Instant::now() + wait;
-    while std::time::Instant::now() < until {
-        if rustix::process::test_kill_process(keeper).is_err() {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    false
+    poll_until(std::time::Instant::now() + wait, || {
+        rustix::process::test_kill_process(keeper).is_err()
+    })
 }
 
 /// Whether a left keeper ends within `wait`; one that does not is ended here. Inputs: its
