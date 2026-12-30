@@ -16,6 +16,8 @@ use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{Graph, GraphState};
 
+use super::land::below::{Below, Stood};
+use super::land::steps::at;
 use super::records::{Record, Records};
 use super::{AgentCaps, failed, now_ms, rejected};
 use crate::sdk_install::uv_tool;
@@ -28,6 +30,8 @@ mod agent_tests;
 mod build;
 #[cfg(all(test, target_os = "macos"))]
 mod hidden_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod removal_tests;
 mod store;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
@@ -68,6 +72,16 @@ const NO_COMMIT: &str = "graph_no_commit";
 
 /// Why a project's kept graph is not used: the hidden folders changed since it was built.
 const HIDDEN_CHANGED: &str = "graph_hidden_changed";
+
+/// What an agent's graph note says while its copy is being made; no digest reads so.
+const PLACING: &str = "placing";
+
+/// How long git may take to say which files of an agent's graph folder it tracks. The lock of
+/// all agents is held meanwhile.
+const TRACKED_WITHIN: Duration = Duration::from_secs(10);
+
+/// The point between the look at an agent's graph folder and the removal of what is in it.
+const LOOKED: &str = "graph looked at";
 
 /// What a file is told from its next version by: its number, its size and when it was written.
 type Mark = Option<(u64, u64, i64, i64)>;
@@ -414,8 +428,8 @@ impl AgentCaps {
 
     /// Leaves an agent about to run with a graph copy that lists none of the folders now
     /// hidden from it: a copy made for other folders is removed, and an agent owed one gets
-    /// the kept graph when that was built without these. A folder the host did not make is
-    /// never touched. Inputs: the records, the agent's record and the hidden folders its
+    /// the kept graph when that was built without these, beside whatever else is in its folder.
+    /// Inputs: the records, the agent's record and the hidden folders its
     /// run is kept out of. Output: done, or why the agent must not start.
     pub(super) fn place_graph(
         &self,
@@ -423,7 +437,10 @@ impl AgentCaps {
         record: &Record,
         hidden: &[String],
     ) -> Result<(), &'static str> {
-        let Some(made_for) = records.graph_note(&record.id) else {
+        let note = records
+            .graph_note(&record.id)
+            .map_err(|_| "agents_record_unreadable")?;
+        let Some(made_for) = note else {
             return Ok(());
         };
         let current = store::digest(hidden);
@@ -436,9 +453,10 @@ impl AgentCaps {
                 .map_err(|_| "agents_record_write_failed")
         };
         let worktree = Self::worktree(record);
-        let copy = worktree.join(FOLDER);
         if !made_for.is_empty() {
-            removed(&copy).map_err(|_| "agents_graph_copy_stays")?;
+            self.cleared(record)
+                .inspect_err(|error| eprintln!("graph_not_removed {error}"))
+                .map_err(|_| "agents_graph_copy_stays")?;
             noted("")?;
         }
         let Some(store) = Store::of(self.layout.state_root(), &record.project) else {
@@ -447,31 +465,70 @@ impl AgentCaps {
         let ready = store
             .built()
             .is_some_and(|ended| ended.basis.hidden == current);
-        if self.graph_tool().is_none() || !ready || fs::symlink_metadata(&copy).is_ok() {
+        let room = || Below::open(&worktree).and_then(|copy| store::has_room(&copy));
+        if self.graph_tool().is_none() || !ready || !room().unwrap_or(false) {
             return Ok(());
         }
-        noted(&current)?;
-        if let Err(error) = store.place(&worktree, &current) {
-            eprintln!("graph_not_copied kind={:?}", error.kind());
+        noted(PLACING)?;
+        match store.place(&worktree, &current) {
+            Ok(true) => noted(&current),
+            Ok(false) => noted(""),
+            Err(unplaced) => {
+                eprintln!("graph_not_copied kind={:?}", unplaced.error.kind());
+                if unplaced.stays {
+                    return Err("agents_graph_copy_stays");
+                }
+                noted("")
+            }
         }
-        if fs::symlink_metadata(&copy).is_err() {
-            noted("")?;
+    }
+
+    /// Removes the files the host's graph copy is made of, and what the tool made beside them,
+    /// from an agent's worktree, and their folder once it is empty. Only the names of these go,
+    /// on whichever branch the agent is, and whatever else is in the folder stays. A file that
+    /// the project's git tracks in the worktree stays too. That git knows nothing of commits an agent made in a git folder of its
+    /// own, so there a file by one of the names goes although the agent committed it. Input: the
+    /// record. Output: neither is there but as a tracked file, or an error: something else than a
+    /// folder has the folder's name, a folder has a file's, git gave no answer within
+    /// [`TRACKED_WITHIN`], or the disk's.
+    fn cleared(&self, record: &Record) -> std::io::Result<()> {
+        let worktree = match Below::open(&Self::worktree(record)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            opened => opened?,
+        };
+        if worktree.stood(FOLDER.as_bytes())? == Stood::Nothing {
+            return Ok(());
         }
-        Ok(())
+        let copy = worktree.below(FOLDER.as_bytes())?;
+        let copy = copy.ok_or(ErrorKind::NotADirectory)?;
+        let any_case = in_any_case(&worktree, &copy);
+        let listed = self
+            .git(&record.root)
+            .until(Instant::now() + TRACKED_WITHIN)
+            .output(&Verb::TrackedUnder {
+                lease: Self::lease(record),
+                name: FOLDER.to_owned(),
+                any_case,
+            })
+            .map_err(std::io::Error::other)?;
+        let tracked = |name: &[u8]| {
+            let path = [FOLDER.as_bytes(), b"/", name].concat();
+            listed.split(|byte| *byte == 0).any(|entry| match any_case {
+                true => entry.eq_ignore_ascii_case(&path),
+                false => entry == path,
+            })
+        };
+        at(LOOKED);
+        store::emptied(&worktree, &copy, &tracked)
     }
 }
 
-/// Removes what is at a path, a link as itself and never what it points at. Input: the path.
-/// Output: nothing is there, or the disk error.
-fn removed(path: &Path) -> std::io::Result<()> {
-    let found = fs::symlink_metadata(path).and_then(|found| match found.is_dir() {
-        true => fs::remove_dir_all(path),
-        false => fs::remove_file(path),
-    });
-    match found {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
+/// Whether the disk finds the graph's folder by its name in any letter case. Inputs: the
+/// worktree and that folder in it.
+fn in_any_case(worktree: &Below, copy: &Below) -> bool {
+    let id = |at: &Below| rustix::fs::fstat(at).map(|found| (found.st_dev, found.st_ino));
+    let other = worktree.below(FOLDER.to_ascii_uppercase().as_bytes());
+    matches!(other, Ok(Some(other)) if id(&other).is_ok_and(|other| id(copy) == Ok(other)))
 }
 
 /// Builds the projects' graphs on a thread of its own until the host stops. Inputs: the agents

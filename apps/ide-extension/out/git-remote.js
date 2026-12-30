@@ -8,6 +8,7 @@ const git_run_js_1 = require("./git-run.js");
 const HAVE_MAX = 1000;
 const HARMLESS = "user.useConfigOnly=true";
 const REBASE = "Your branch and the remote one both have new commits, and the editor cannot rebase. Use your own terminal.";
+const NOWHERE = "CrazyAgent did not say where it left what came from the remote, so nothing was taken over. Try again.";
 async function reached(desk, lead, args, stopped) {
     lead.forEach((word, at) => {
         const plain = word === "-C" || lead[at - 1] === "-C" || word === HARMLESS || (word === "-c" && lead[at + 1] === HARMLESS);
@@ -25,13 +26,16 @@ async function reached(desk, lead, args, stopped) {
     const { job } = await desk.ask("git_run", { args: pull?.words ?? words, folder, have });
     stopped.push(() => void desk.ask("git_stop", { job }).catch(() => undefined));
     const left = await (0, git_run_js_1.waited)(desk, job);
+    const { folder: came } = left;
+    if (typeof came !== "string" || !(0, node_path_1.isAbsolute)(came))
+        throw new git_run_js_1.Refused(NOWHERE);
     try {
         if (typeof left.said === "string" && left.said !== "")
             process.stderr.write(`${left.said}\n`);
-        taken(desk, at, String(left.folder), words.includes("--prune") || words.includes("-p"));
+        taken(desk, at, came, words.includes("--prune") || words.includes("-p"));
     }
     finally {
-        (0, node_fs_1.rmSync)(String(left.folder), { recursive: true, force: true });
+        (0, node_fs_1.rmSync)(came, { recursive: true, force: true });
     }
     const code = Number(left.code);
     if (code !== 0 || pull === undefined)

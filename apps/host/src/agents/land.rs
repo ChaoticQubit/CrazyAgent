@@ -131,7 +131,7 @@ impl AgentCaps {
     /// move. Output: the hold, or none while an agent's work is neither accepted nor
     /// discarded.
     pub(crate) fn all_closed(&self) -> Option<impl Sized + '_> {
-        let still = self.reads.changing(None);
+        let still = self.reads.changing(None).ok()?;
         let held = self.held();
         let busy = held.records.all().any(|record| open(record).is_ok());
         (!busy && !self.unsettled()).then_some((still, held))
@@ -173,14 +173,18 @@ impl AgentCaps {
     }
 
     /// The agent's changes as a commit over its last one, or over its base where that is not in
-    /// the project's git folder, and that commit's tree.
+    /// the project's git folder, and that commit's tree. Output: both, or the failure, which is
+    /// [`UNCHECKED`] for a copy git did not read within its `copy_within`.
     pub(super) fn agent_snapshot(
         git: &Git<'_>,
         record: &Record,
     ) -> Result<(String, String), &'static str> {
         let head = Self::shared_head(record);
         let over = head.as_ref().unwrap_or(&record.base);
-        Self::snapshot(git, &Self::lease(record), over, subject(&record.task))
+        let made = git.within(git.copy_within, || {
+            Self::snapshot(git, &Self::lease(record), over, subject(&record.task))
+        });
+        made.map_err(|code| if git.cut() { UNCHECKED } else { code })
     }
 
     /// The commit a branch is on, refused unless the project has that branch checked out.
@@ -402,7 +406,7 @@ impl AgentCaps {
             return Err(failed(moved));
         }
         let ignored = Ignored::open(&record).map_err(failed)?;
-        let lost = ignored.set_aside(&git, &record);
+        let lost = git.within(git.copy_within, || ignored.set_aside(&git, &record));
         let known = held.unkept.get(id).map_or(&[][..], Vec::as_slice);
         let read = without.is_some_and(|files| files == bounded(known.iter().cloned()));
         if !lost.is_empty() && !(read && lost.iter().all(|line| known.contains(line))) {
@@ -617,6 +621,10 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
 }
 
 #[cfg(test)]
+#[path = "land/disk_tests.rs"]
+mod disk_tests;
+
+#[cfg(test)]
 #[path = "land/history_tests.rs"]
 mod history_tests;
 
@@ -673,6 +681,10 @@ mod unread_tests;
 #[cfg(test)]
 #[path = "land/update_tests.rs"]
 mod update_tests;
+
+#[cfg(test)]
+#[path = "land/waits_tests.rs"]
+mod waits_tests;
 
 #[cfg(test)]
 #[path = "land/window_tests.rs"]

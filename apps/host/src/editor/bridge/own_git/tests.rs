@@ -108,7 +108,7 @@ impl Place {
     fn new() -> Self {
         let held = tempfile::Builder::new()
             .prefix("ca-og-")
-            .tempdir_in("/private/tmp")
+            .tempdir_in("/tmp")
             .unwrap();
         let top = fs::canonicalize(held.path()).unwrap();
         let project = top.join("project");
@@ -254,7 +254,7 @@ fn a_hold_nobody_keeps_ends_and_so_does_one_of_a_closed_editor() {
 fn an_editor_the_host_gave_no_git_asks_in_vain() {
     let held = tempfile::Builder::new()
         .prefix("ca-og-")
-        .tempdir_in("/private/tmp")
+        .tempdir_in("/tmp")
         .unwrap();
     let top = fs::canonicalize(held.path()).unwrap();
     let bridge = Bridge::open(&top, &top, "p1", &top, Arc::new(NoAgents)).unwrap();

@@ -903,7 +903,8 @@ impl ProjectSandbox {
 
     /// Lets the run start no program but one git and the programs that ship with it, so a hook, a
     /// filter or any other program a project's settings name does not start, whenever it was
-    /// named. macOS enforces it; the other systems start what they did before. Input: git's own
+    /// named. Nor does such a run open a pipe or a device but `/dev/null` for reading. macOS
+    /// enforces both; the other systems start and open what they did before. Input: git's own
     /// file. Output: the narrowed sandbox, or the failure when nothing is there.
     #[cfg(unix)]
     pub fn starting_only_git(mut self, git: &Path) -> Result<Self, SandboxError> {

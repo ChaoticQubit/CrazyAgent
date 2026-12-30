@@ -130,6 +130,21 @@ fn with_each_field(value: &str) -> Vec<Verb> {
         Verb::Ignored {
             lease: lease_with(at("/w/repo/.git/worktrees/lease"), PathBuf::from(value)),
         },
+        Verb::TrackedUnder {
+            lease: lease_with(PathBuf::from(value), at("/w/lease")),
+            name: "out".to_owned(),
+            any_case: true,
+        },
+        Verb::TrackedUnder {
+            lease: lease_with(at("/w/repo/.git/worktrees/lease"), PathBuf::from(value)),
+            name: "out".to_owned(),
+            any_case: true,
+        },
+        Verb::TrackedUnder {
+            lease: lease(),
+            name: text.clone(),
+            any_case: true,
+        },
         Verb::ChangedTree {
             from: text.clone(),
             to: NEW.to_owned(),
@@ -156,6 +171,11 @@ fn check_verbs() -> Vec<Verb> {
         },
         Verb::Untracked { lease: lease() },
         Verb::Ignored { lease: lease() },
+        Verb::TrackedUnder {
+            lease: lease(),
+            name: "made-out".to_owned(),
+            any_case: true,
+        },
         Verb::ChangedTree {
             from: OID.to_owned(),
             to: NEW.to_owned(),
@@ -172,7 +192,7 @@ fn an_option_shaped_value_in_any_check_field_is_refused() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 3 * 11);
+    assert_eq!(checked, 3 * 14);
     for verb in check_verbs() {
         assert!(words(&verb).is_ok(), "{verb:?}");
     }
@@ -216,6 +236,15 @@ fn every_check_verb_builds_its_exact_words() {
             "--exclude-standard",
             "--directory",
         ]),
+        leased(&[
+            "-c",
+            "core.ignoreCase=true",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--ignored",
+            "--exclude=/made-out",
+        ]),
         owned(&[
             "diff-tree",
             "-r",
@@ -242,6 +271,18 @@ fn every_check_verb_builds_its_exact_words() {
         &refresh[head.len()..],
         &leased(&["update-index", "-q", "--refresh"])[..]
     );
+}
+
+#[test]
+fn a_name_tracked_files_are_asked_under_is_one_plain_name() {
+    for name in ["", "a/b", "a*", "[a]", "!a", "a\\b", "a b", ".."] {
+        let verb = Verb::TrackedUnder {
+            lease: lease(),
+            name: name.to_owned(),
+            any_case: false,
+        };
+        assert_eq!(words(&verb), Err(PATH_INVALID), "{name:?}");
+    }
 }
 
 #[test]

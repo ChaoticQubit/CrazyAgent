@@ -63,6 +63,7 @@ const SENTENCES: { readonly [code: string]: string } = {
   github_publish_path_invalid: "A file name in the project can't be published. Rename it or leave it out.",
   github_publish_identity_invalid: "The GitHub account's name can't be used for a commit. Sign in again.",
   github_publish_index_locked: "Another git command is running in the project. Try again when it has finished.",
+  github_publish_disk_cannot_lock: "This project is on a disk that has no safe way to lock Git's files, so nothing was changed. Move the project to the disk of this computer, then try again.",
   github_publish_config_locked: "The project's git settings are in use. Try again in a moment.",
   github_publish_sandbox_refused: "This computer refused to run git safely, so nothing was done.",
   github_publish_timed_out: "This took too long and was stopped. Try again.",

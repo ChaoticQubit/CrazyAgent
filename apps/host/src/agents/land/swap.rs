@@ -14,6 +14,7 @@ use super::list::{
     Bytes, Entry, Folder, INDEX_LOCK as LOCK, List, Lock, Now, Stage, Was, holds_next,
 };
 use super::steps::at;
+use crate::own_lock::probe;
 
 /// The refusal when a file changed between the look at it and its turn.
 pub(super) const CHANGED: &str = "agents_your_files_changed";
@@ -600,15 +601,14 @@ impl<'a> Swap<'a> {
     /// the error of a lock that cannot be looked at.
     pub(super) fn lock_ours(&self) -> io::Result<bool> {
         let lock = self.list.lock;
-        lock.map_or(Ok(false), |lock| lock.stands(&self.git))
+        lock.map_or(Ok(false), |lock| lock.stands(&self.git, &self.list.name))
     }
 
     /// Whether the project's index lock is the change's own and can take the place of the
     /// index, as [`Lock::is_whole`] says.
     pub(super) fn lock_whole(&self) -> io::Result<bool> {
-        let next = next_index(&self.list.name);
         let lock = self.list.lock;
-        lock.map_or(Ok(false), |lock| lock.is_whole(&self.git, &next))
+        lock.map_or(Ok(false), |lock| lock.is_whole(&self.git, &self.list.name))
     }
 
     /// Whether the change can have moved its branch, from what it left on the disk. The next
@@ -762,14 +762,16 @@ impl<'a> Swap<'a> {
     }
 
     /// Removes what the change made for itself, the lock an earlier version made under a name of
-    /// its own included, and of the files in its folders only the
+    /// its own and a stopped look at the disk included, and of the files in its folders only the
     /// agent's as they were put in and, once the change is done, the older ones as git has
     /// them. All else is the owner's: it is moved to the kept folder, or stays where it is
     /// when that fails. Inputs: the paths not settled yet and whether the change is done.
     /// Output: what is left.
     pub(super) fn sweep(&self, mut unsettled: BTreeSet<Vec<u8>>, done: bool) -> Left {
         let lease = lease_name(&self.list.name);
-        let _ = self.git.remove_own(format!("{lease}.lock").as_bytes());
+        for own in [format!("{lease}.lock"), probe(&self.list.name)] {
+            let _ = self.git.remove_own(own.as_bytes());
+        }
         for entry in &self.list.entries {
             let path = entry.path.0.as_slice();
             let new = match entry.now {

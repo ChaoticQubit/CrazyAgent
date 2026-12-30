@@ -1,5 +1,6 @@
 //! The editor's git as a whole: the program the editor starts and the built-in extension in the
-//! editor's own sandbox, the bridge, and the host's half with a made-up owner and remote.
+//! editor's own sandbox, the bridge, and the host's half with a made-up owner and remote. On macOS
+//! alone, since no editor starts confined elsewhere.
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -423,6 +424,70 @@ fn a_merge_that_conflicts_stays_open_for_the_owner() {
             .git(&["rev-list", "--count", "--merges", "HEAD"]),
         "1"
     );
+}
+
+#[test]
+fn an_alias_is_the_command_it_stands_for_and_a_remote_one_asks_the_owner() {
+    let case = Case::following();
+    for (name, value) in [
+        ("st", "status --short"),
+        ("keep", "!git status"),
+        ("save", "commit -q -m 'by an alias'"),
+        ("send", "out main"),
+        ("out", "push origin"),
+        ("again", "again"),
+        ("up", "remote update"),
+        ("base", "rebase"),
+    ] {
+        case.git(&["config", &format!("alias.{name}"), value]);
+    }
+    case.write("b.txt", "two\n");
+    case.git(&["add", "b.txt"]);
+    let mut editor = Editor::open(case);
+    editor.goes(&["st"]);
+    editor.goes(&["save"]);
+    let said = editor.case.git(&["log", "--format=%s", "-1"]);
+    assert_eq!(said, "by an alias");
+    let was = editor.case.there("main");
+    let (code, _) = editor.pushes(&["send"], false);
+    assert_ne!(code, 0);
+    assert_eq!(editor.case.there("main"), was);
+    let (code, said) = editor.pushes(&["send"], true);
+    assert_eq!(code, 0, "{said}");
+    let tip = editor.case.git(&["rev-parse", "HEAD"]);
+    assert_eq!(editor.case.there("main"), tip);
+
+    for (words, why) in [
+        (&["keep"][..], "an alias that starts a program"),
+        (&["again"], "so many others"),
+        (&["base"], "rebase files"),
+        (&["-c", "alias.p=push", "p", "origin", "main"], "with `-c`"),
+        (&["--attr-source", "status", "push"], "--attr-source"),
+        (&["up"], "transport 'ssh' not allowed"),
+        (&["remote", "show", "origin"], "transport 'ssh' not allowed"),
+        (
+            &["archive", "--remote=origin", "HEAD"],
+            "transport 'ssh' not allowed",
+        ),
+    ] {
+        let (code, said) = editor.git(words);
+        assert_ne!(code, 0, "{words:?}");
+        assert!(said.contains(why), "{words:?}: {said}");
+    }
+}
+
+#[test]
+fn staging_works_in_a_project_whose_index_is_in_two_files() {
+    let case = Case::following();
+    case.git(&["config", "core.splitIndex", "true"]);
+    case.write("b.txt", "by the owner\n");
+    case.git(&["add", "b.txt"]);
+    let mut editor = Editor::open(case);
+    editor.case.write("c.txt", "in the editor\n");
+    editor.goes(&["add", "c.txt"]);
+    assert_eq!(editor.status(), "A  b.txt\nA  c.txt");
+    editor.goes(&["commit", "-q", "-m", "both"]);
+    assert_eq!(editor.status(), "");
 }
 
 #[test]
