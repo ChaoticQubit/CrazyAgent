@@ -380,6 +380,20 @@ fn an_install_that_cannot_happen_leaves_the_apps_engine_running() {
     assert!(played.did().is_empty(), "{:?}", played.did());
 }
 
+#[cfg(unix)]
+#[test]
+fn install_replace_from_a_folder_others_can_change_refuses_before_it_stops_anything() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_folder, service) = service();
+    let shared = service.executable.parent().unwrap();
+    std::fs::set_permissions(shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let played = Played::beside_the_app(1);
+    let said = act("install", true, &service, &played).unwrap_err();
+    std::fs::set_permissions(shared, std::fs::Permissions::from_mode(0o700)).unwrap();
+    says(&said, &["other users can change"]);
+    assert!(played.did().is_empty(), "{:?}", played.did());
+}
+
 #[test]
 fn install_keeps_the_service_of_another_copy_until_told_to_replace_it() {
     let (folder, service) = service();

@@ -4040,6 +4040,8 @@ const WORDS                                      = {
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_graph_copy_stays:
+    "The agent's copy of the code graph lists a folder that's now hidden and couldn't be removed, so the agent didn't start.",
   agents_copy_end_unknown:
     "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
   agents_copy_nested_repository:
@@ -4125,7 +4127,7 @@ const WORDS                                      = {
   agents_index_locked: "Another git command is using this project. Wait until it ends, then try again.",
   agents_index_lock_taken: "Git's lock on this project was taken away while your files were changing, so the change was stopped and your branch is as it was. Try again.",
   agents_disk_cannot_lock: "This project is on a disk that has no safe way to lock Git's files, so nothing was changed. Move the project to the disk of this computer, then try again.",
-  agents_index_left_old: "The change is on your branch, but Git's list of the project's files could not be updated, so git status shows it as undone. Run git reset in the project's folder before you commit.",
+  agents_index_left_old: "Your branch was moved, but Git's list of the project's files could not be updated, so git status shows the move backwards. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
   agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
@@ -4185,8 +4187,9 @@ const WHY_NOT                                      = {
   graph_sandbox_refused: `The sandbox it's built in couldn't start. ${LATER}`,
 };
 
-let note = "";
-let saved = false;
+const HIDDEN_CHANGED = "The hidden folders changed, so the old graph isn't used. New agents start without one until it's built again.";
+
+let told = { project: "", note: "", saved: false };
 
 const built = (found       )                => found.built_ms === null ? null
   : `${ago(Number(found.built_ms), Date.now()).toLowerCase()}${found.commit === null ? "" : ` from commit ${clean(found.commit.slice(0, 7))}`}`;
@@ -4194,6 +4197,7 @@ const built = (found       )                => found.built_ms === null ? null
 function standing(found       )         {
   const when = built(found);
   const until = when === null ? [] : [text(`Until then new agents get the graph built ${when}.`, "muted")];
+  const changed = found.reason === "graph_hidden_changed" ? [text(HIDDEN_CHANGED, "muted")] : [];
   switch (found.state) {
     case "off": return [text("Agents work without a graph.", "muted")];
     case "unsupported": return [text("CrazyAgent builds graphs on macOS only for now.", "muted")];
@@ -4201,12 +4205,12 @@ function standing(found       )         {
       text("Graphify isn't installed, so no graph is built."),
       row(button("Install it in Settings", "go:settings:harnesses")),
     ];
-    case "waiting": return [text("No graph yet. It's built in the background soon.")];
-    case "building": return [text("Building it now."), ...until];
+    case "waiting": return changed.length === 0 ? [text("No graph yet. It's built in the background soon.")] : changed;
+    case "building": return [text("Building it now."), ...until, ...changed];
     case "ready": return [text(when === null ? "Built." : `Built ${when}.`)];
     default: return [
       el({ kind: "notice", text: `The graph couldn't be built. ${WHY_NOT[found.reason ?? ""] ?? NEXT_COMMIT}`, tone: "warning" }),
-      ...until,
+      ...(when === null ? [text("New agents start without a graph.", "muted")] : until),
     ];
   }
 }
@@ -4220,6 +4224,7 @@ async function graphSection(host      , project        )                {
       button("Try again", "retry:graph"),
     );
   }
+  const { note, saved } = told.project === project ? told : { note: "", saved: false };
   return stack(
     titled("Code graph", saved),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
@@ -4233,12 +4238,10 @@ async function graphSection(host      , project        )                {
 }
 
 async function graphAct(host      , project        , id        , inputs                                    )                {
-  note = "";
-  saved = false;
+  told = { project, note: "", saved: false };
   if (id !== "graph") return;
   const done = await saveGraph(host, project, inputs["graph-on"] === "true");
-  saved = done.ok;
-  note = done.ok ? "" : words(done.refusal);
+  told = { project, note: done.ok ? "" : words(done.refusal), saved: done.ok };
 }
 return { graphSection, graphAct };
 })();
@@ -4381,7 +4384,7 @@ const WORDS                                   = {
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
   projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
   projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",
-  projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it back in one of those places and the move finishes by itself.",
+  projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it in your projects folder to finish the move, or put it back where it was to cancel it.",
   projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   projects_move_finished: DONE,
   projects_move_inside: DONE,

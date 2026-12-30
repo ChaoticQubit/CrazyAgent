@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +12,8 @@ const require = createRequire(import.meta.url);
 const { gitRelay } = require("../out/git-relay.js");
 const FORWARD = fileURLToPath(new URL("../out/git-forward.js", import.meta.url));
 const NONE = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "o", GIT_AUTHOR_EMAIL: "o@example.invalid", GIT_COMMITTER_NAME: "o", GIT_COMMITTER_EMAIL: "o@example.invalid" };
+/** What the program that starts the forwarder tells it of a command. */
+const told = (kind, lead = 0, self = "/usr/bin/false") => ({ CRAZYAGENT_IDE_GIT_KIND: kind, CRAZYAGENT_IDE_GIT_LEAD: String(lead), CRAZYAGENT_IDE_GIT_SELF: self });
 const ok = (data) => ({ kind: "ok", data });
 
 /** A project with one commit, a relay over `answer` and the way to run the forwarder. */
@@ -35,7 +37,7 @@ function place(t, answer) {
     rmSync(top, { recursive: true, force: true });
   });
   const start = (args, more = {}) => spawn(process.execPath, [FORWARD, ...args], {
-    cwd: project, env: { ...process.env, ...NONE, ...env, CRAZYAGENT_IDE_GIT_REAL: "git", ...more }, stdio: ["ignore", "pipe", "pipe"],
+    cwd: project, env: { ...process.env, ...NONE, ...env, CRAZYAGENT_IDE_GIT_REAL: "git", ...told("local"), ...more }, stdio: ["ignore", "pipe", "pipe"],
   });
   const ended = (child) => new Promise((done) => {
     let said = "";
@@ -116,6 +118,16 @@ test("staging goes through the host's hold and a command that stages nothing dro
   assert.deepEqual(app.calls.map(([name]) => name), ["ide.git_begin", "ide.git_drop"]);
 });
 
+test("a hold without a whole path to its index runs nothing and removes nothing", async (t) => {
+  for (const index of [undefined, "index", 7]) {
+    const app = place(t, (name) => ok(name === "ide.git_begin" ? { hold: "h", index } : { done: true, left: null }));
+    writeFileSync(join(app.project, "b.txt"), "two\n");
+    assert.equal((await app.run(["add", "b.txt"])).code, 128);
+    assert.ok(existsSync(join(app.project, "b.txt")), "the project is as it was");
+    assert.deepEqual(app.calls.map(([name]) => name), ["ide.git_begin", "ide.git_drop"]);
+  }
+});
+
 test("a refusal of the host is what git says, and a commit that ran says so", async (t) => {
   let refuse = "ide.git_begin";
   const app = place(t, (name, args, at) => (name === refuse ? ok({ refused: "Not now." }) : holding(name, args, at)));
@@ -130,8 +142,8 @@ test("a refusal of the host is what git says, and a commit that ran says so", as
 test("git and what it starts never see the secret or the way to the host", async (t) => {
   const app = place(t, holding);
   const seen = join(app.top, "seen");
-  app.git("config", "alias.seen", `!env > '${seen}'`);
-  assert.equal((await app.run(["seen"], { GIT_DIR: "/nowhere" })).code, 0);
+  writeFileSync(join(app.project, ".git/hooks/pre-commit"), `#!/bin/sh\nenv > '${seen}'\n`, { mode: 0o755 });
+  assert.equal((await app.run(["commit", "-q", "--allow-empty", "-m", "x"], { GIT_DIR: "/nowhere" })).code, 0);
   const env = execFileSync("cat", [seen], { encoding: "utf8" });
   assert.ok(!env.includes("CRAZYAGENT_IDE_GIT_") && !env.includes("/nowhere"));
   assert.ok(env.includes("GIT_INDEX_FILE="));
@@ -152,7 +164,7 @@ test("a stopped push is given up at the host", async (t) => {
     }
     return ok(null);
   });
-  const child = app.start(["push", "origin", "main"]);
+  const child = app.start(["push", "origin", "main"], told("remote"));
   const end = app.ended(child);
   await begun;
   child.kill("SIGTERM");
@@ -160,4 +172,31 @@ test("a stopped push is given up at the host", async (t) => {
   assert.notEqual((await end).code, 0);
   const [, asked] = app.calls.find(([name]) => name === "ide.git_run");
   assert.deepEqual(asked, { args: ["push", "origin", "main"], folder: app.project, have: [app.git("rev-parse", "HEAD")] });
+});
+
+test("an alias is started anew as the words it stands for, and a program or no alias is not", async (t) => {
+  const app = place(t, holding);
+  const [self, seen] = [join(app.top, "self"), join(app.top, "seen")];
+  writeFileSync(self, `#!/bin/sh\nprintf '%s\\n' "$CRAZYAGENT_IDE_GIT_ALIASES" "$@" > '${seen}'\nexit 3\n`, { mode: 0o755 });
+  app.git("config", "alias.lg", `log  --format='%h "%s"' "a \\"b" c\\ d ''`);
+  app.git("config", "alias.run", "!touch ran");
+  app.git("config", "alias.open", "log 'x");
+  app.git("config", "alias.none", " ");
+  const other = (lead, more) => ({ ...told("other", lead, self), ...more });
+  assert.equal((await app.run(["-C", ".", "lg", "-1"], other(2))).code, 3);
+  assert.deepEqual(readFileSync(seen, "utf8").split("\n").slice(0, -1), ["1", "-C", ".", "log", '--format=%h "%s"', 'a "b', "c d", "", "-1"]);
+  rmSync(seen);
+  assert.equal((await app.run(["-c", "alias.p.command=push", "p", "origin"], other(2))).code, 3);
+  assert.deepEqual(readFileSync(seen, "utf8").split("\n").slice(0, -1), ["1", "-c", "alias.p.command=push", "push", "origin"]);
+  rmSync(seen);
+  for (const [words, more] of [
+    [["run"], {}], [["open"], {}], [["none"], {}], [["submodule", "update"], {}], [["--attr-source", "status", "push"], {}],
+    [["lg"], { CRAZYAGENT_IDE_GIT_ALIASES: "10" }], [["lg"], { CRAZYAGENT_IDE_GIT_ALIASES: "x" }],
+  ]) {
+    const { code, said } = await app.run(words, other(0, more));
+    assert.equal(code, 128, words[0]);
+    assert.match(said, /^fatal: The editor (does not|cannot) /);
+  }
+  assert.ok(!existsSync(seen) && !existsSync(join(app.project, "ran")));
+  assert.deepEqual(app.calls, []);
 });

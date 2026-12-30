@@ -202,7 +202,15 @@ async function acceptChanges(host: Host, id: string, message: string): Promise<v
     return;
   }
   page.note = "";
+  if (!accepted.ok && code === "agents_index_left_old") {
+    page.draft = none(page.draft.turn);
+    page.problem = words(accepted.refusal);
+    forget();
+    pick(id);
+    return;
+  }
   page.problem = !accepted.ok && code === "agents_changes_moved_after_stop" ? words(accepted.refusal) : "";
+  page.draft.why = page.problem;
   if (page.problem === "") {
     unaccepted(code === "agents_commit_message_invalid" ? INVALID : code === "agents_changes_moved" ? MOVED : words(accepted.refusal));
   }

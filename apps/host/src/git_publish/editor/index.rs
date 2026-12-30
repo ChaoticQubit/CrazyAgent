@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read as _;
-use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 
 use super::super::commit::{self, INDEX_BYTES_MAX};
@@ -15,6 +15,12 @@ use super::super::held::{Held, Locked, Refused};
 use super::super::{GitPublish, SCRATCH};
 
 const INDEX: &str = "index";
+/// The start of the name of the file that holds most of an index git keeps in two, and the mark
+/// in the other one of the part that names it.
+const SHARED: &str = "sharedindex";
+const LINK: &[u8] = b"link";
+/// Has git write an index as one file.
+const WHOLE: &str = "core.splitIndex=false";
 /// The private lists of entries that change.
 const CHANGES: &str = "changes";
 const NEW: &str = "new-blobs";
@@ -64,11 +70,41 @@ pub(crate) fn take(publish: &GitPublish<'_>, project: &str) -> Result<Taken, &'s
 /// The entries of an index by path, each as its mode, id and stage.
 type Entries = BTreeMap<Vec<u8>, Vec<Vec<u8>>>;
 
-/// Puts an index in the borrowing folder and lists it in the sandbox.
-fn listed(work: &Work<'_>, index: &[u8]) -> Result<Entries, &'static str> {
+/// Puts an index in the borrowing folder, with the project's file that holds the rest of it when
+/// git keeps it in two, and lists it in the sandbox. Inputs: the work, the project's git folder
+/// and the index. Output: its entries and the names of the files put beside it.
+fn listed(
+    work: &Work<'_>,
+    git: BorrowedFd<'_>,
+    index: &[u8],
+) -> Result<(Entries, Vec<String>), &'static str> {
+    let mut beside = Vec::new();
+    for name in shared(index) {
+        if let Some(rest) = files::read(git, &name, INDEX_BYTES_MAX, TOO_LARGE)? {
+            let name = format!("{THEIRS}/{name}");
+            work.write(&name, &rest).map_err(|_| FAILED)?;
+            beside.push(name);
+        }
+    }
     work.write(&format!("{THEIRS}/{INDEX}"), index)
         .map_err(|_| FAILED)?;
-    entries_of(work)
+    Ok((entries_of(work)?, beside))
+}
+
+/// The names the file with the rest of an index may have, for ids of either length: what follows
+/// each mark whose length fits in the index. Most indexes have none.
+fn shared(index: &[u8]) -> Vec<String> {
+    let marks = index.windows(LINK.len()).enumerate();
+    let ends = marks.filter(|(_, part)| *part == LINK);
+    ends.filter_map(|(at, _)| index[at + LINK.len()..].split_first_chunk::<4>())
+        .filter(|(size, rest)| u32::from_be_bytes(**size) as usize <= rest.len())
+        .flat_map(|(_, rest)| [rest.get(..20), rest.get(..32)])
+        .flatten()
+        .map(|id| {
+            let id: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("{SHARED}.{id}")
+        })
+        .collect()
 }
 
 /// Lists the index in the borrowing folder.
@@ -122,7 +158,8 @@ fn difference(from: &Entries, to: &Entries) -> (Vec<u8>, Vec<u8>) {
 /// in by git, which checks each path, and only when the project holds the file they name. The
 /// copy git changes has the time of the project's own index, by which git knows which files may
 /// have changed in the second they were staged in, and git takes a file for one of them by its
-/// time and size alone, as the least careful settings of a project do.
+/// time and size alone, as the least careful settings of a project do. An index git keeps in two
+/// files becomes one, which git reads as well and splits again when the project's settings say so.
 /// Inputs: the provider, the held index and the private one. Output: nothing, or the sentence
 /// that says why the project's own index is as it was.
 pub(crate) fn carry(
@@ -142,11 +179,13 @@ pub(crate) fn carry(
     }
     let work = Work::new(publish, &taken.path).map_err(|_| FAILED)?;
     commit::borrow(&work, &taken.path).map_err(|_| FAILED)?;
-    let wanted = listed(&work, private)?;
+    let git = taken.git.as_fd();
+    let (wanted, mut beside) = listed(&work, git, private)?;
     let place = work.path(THEIRS).join(INDEX);
     let held = match &own {
         Some(own) => {
-            let entries = listed(&work, own)?;
+            let (entries, more) = listed(&work, git, own)?;
+            beside.extend(more);
             let written = files::open_plain(taken.git.as_fd(), INDEX)?.ok_or(FAILED)?;
             let since = written.metadata().and_then(|found| found.modified());
             File::options()
@@ -183,6 +222,8 @@ pub(crate) fn carry(
         "core.trustctime=false",
         "-c",
         "core.checkStat=minimal",
+        "-c",
+        WHOLE,
     ];
     staging.extend(["update-index", "-z", "--index-info"]);
     let mut staging = Call::new(THEIRS, &staging).reading(CHANGES);
@@ -190,11 +231,21 @@ pub(crate) fn carry(
     work.read(staging).map_err(|_| FAILED)?;
     let mut refresh = Call::new(
         THEIRS,
-        &["update-index", "-q", "--ignore-submodules", "--refresh"],
+        &[
+            "-c",
+            WHOLE,
+            "update-index",
+            "-q",
+            "--ignore-submodules",
+            "--refresh",
+        ],
     );
     refresh.over = true;
     let _only_faster = work.run(&refresh, &mut || None);
 
+    for name in beside {
+        let _put_there_twice = std::fs::remove_file(work.path(&name));
+    }
     if entries_of(&work)? != wanted {
         return Err(FAILED);
     }

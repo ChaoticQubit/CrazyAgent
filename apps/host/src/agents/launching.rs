@@ -125,6 +125,8 @@ impl AgentCaps {
             .map_err(|_| failed("agents_program_path_not_text"))?;
         let paths = self.projects.launch_paths(&record.project)?;
         self.readied(held, record, paths.policy().access)?;
+        self.place_graph(&held.records, record, paths.hidden_folders())
+            .map_err(failed)?;
         held.owners += 1;
         let owner = Owner(held.owners);
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));

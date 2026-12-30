@@ -28,6 +28,7 @@ mod editor_push;
 mod editor_reach;
 #[path = "git_publish_tests/editor_web.rs"]
 mod editor_web;
+#[cfg(target_os = "macos")]
 #[path = "git_publish_tests/editor_whole.rs"]
 mod editor_whole;
 #[path = "git_publish_tests/hostile.rs"]

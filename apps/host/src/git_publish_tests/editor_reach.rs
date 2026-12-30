@@ -560,6 +560,91 @@ fn the_owners_settings_from_a_place_an_agent_writes_are_not_used() {
     assert!(!case.went_out());
 }
 
+/// Whether one of the owner's settings is taken when agents write below `/home/o/projects`.
+fn taken(key: &str, value: &str) -> Result<(), String> {
+    let found = Found {
+        file: "/home/o/.gitconfig".into(),
+        key: key.into(),
+        value: Some(value.into()),
+    };
+    let open = |path: &Path| path.starts_with("/home/o/projects");
+    let theirs = [Path::new("/home/o/projects/p1")];
+    kept(vec![found], &theirs, &open, Path::new("/home/o")).map(|_| ())
+}
+
+#[test]
+fn a_setting_that_a_shell_leads_to_an_agents_file_is_not_used() {
+    for value in [
+        "sh \"$HOME/projects/p1/connect\"",
+        "sh ${HOME}/projects/p1/connect",
+        "$HOME\"/projects\"/p1/connect",
+        "/home/o/pro'jects'/p1/connect",
+        "ssh -i/home/o/projects/p1/key",
+        "ssh -F~/projects/p1/config",
+        "ssh -o \"ProxyCommand=nc -X 5 /home/o/projects/p1/connect\"",
+        "env -C /home/o sh projects/p1/connect",
+        "env -C ~ sh projects/p1/connect",
+    ] {
+        for key in ["core.sshcommand", "credential.https://a.invalid.helper"] {
+            let refused = taken(key, value).expect_err(value);
+            assert!(refused.contains("an agent may change it"), "{refused}");
+        }
+    }
+}
+
+#[test]
+fn a_setting_whose_paths_only_a_shell_can_say_is_not_used() {
+    for value in [
+        "sh $PLACE/connect",
+        "sh $HOMES/connect",
+        "sh ${HOME%/*}/o/projects/p1/connect",
+        "sh $(cat place)/connect",
+        "sh `cat place`/connect",
+        "sh ~o/projects/p1/connect",
+        "sh ~+/connect",
+        "sh /home/o/My\\ Project/connect",
+        "sh /home/o/pro*/p1/connect",
+        "sh /home/o/{projects,x}/p1/connect",
+        "cd /home/o; cd projects; ./connect",
+        "sh ../../projects/p1/connect",
+        "!f() { sh connect; }; f",
+        "sh \"connect",
+    ] {
+        for key in ["core.sshcommand", "credential.helper"] {
+            let refused = taken(key, value).expect_err(value);
+            assert!(refused.contains("one plain command"), "{refused}");
+        }
+    }
+    let refused = taken("http.cookiefile", "~o/projects/p1/cookies").unwrap_err();
+    assert!(refused.contains("one plain command or path"), "{refused}");
+}
+
+#[test]
+fn the_owners_usual_sign_in_settings_are_used() {
+    for (key, value) in [
+        ("core.sshcommand", "ssh -i ~/.ssh/key -o IdentitiesOnly=yes"),
+        (
+            "core.sshcommand",
+            "ssh -F \"$HOME/.ssh/config\" 2>/dev/null",
+        ),
+        ("credential.helper", ""),
+        ("credential.helper", "osxkeychain"),
+        ("credential.helper", "cache --timeout=3600"),
+        ("credential.helper", "store --file ~/.git-credentials"),
+        (
+            "credential.helper",
+            "!/opt/homebrew/bin/gh auth git-credential",
+        ),
+        ("credential.helper", "!aws codecommit credential-helper $@"),
+        ("credential.https://a.invalid/~o/x.username", "o"),
+        ("http.cookiefile", "~/.cookies"),
+        ("http.extraheader", "X: $(a) `b` {c}; ~d"),
+        ("url.git@a.invalid:.insteadof", "https://a.invalid/~o/"),
+    ] {
+        taken(key, value).expect(value);
+    }
+}
+
 #[test]
 fn the_owners_settings_for_a_folder_of_projects_count() {
     let case = Case::following();

@@ -190,7 +190,7 @@ fn a_setting_that_changes_where_a_remote_is_stops_the_command() {
     let wanted = Remote {
         name: "origin".into(),
         from: "https://example.invalid/x".into(),
-        to: "https://example.invalid/x".into(),
+        pushed: None,
         branches: None,
     };
     assert_eq!(remote(&held, "origin"), Ok(wanted));

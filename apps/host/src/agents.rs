@@ -1412,7 +1412,7 @@ impl AgentCaps {
         let launched = Self::checkout(&git, &record, &Self::worktree(&record))
             .map_err(failed)
             .and_then(|()| {
-                self.place_graph(&record, &Self::worktree(&record), paths.hidden_folders());
+                self.owe_graph(&held.records, &record);
                 if record.own_branch {
                     own_branch::give(
                         &record.root,

@@ -241,6 +241,20 @@ fn a_push_goes_where_the_projects_own_settings_and_the_owners_lead() {
 }
 
 #[test]
+fn an_address_the_project_names_for_pushes_is_not_rewritten_even_when_it_is_the_same_one() {
+    let case = Case::following();
+    let tip = case.commits("b.txt");
+    let moved =
+        "[url \"ssh://git@far.invalid/moved/\"]\n\tpushInsteadOf = ssh://git@far.invalid/\n";
+    case.settings(moved);
+    case.git(&["config", "remote.origin.pushurl", ADDRESS]);
+    let ((left, _), seen) = case.pushes("push");
+    assert_eq!(left.unwrap().code, 0);
+    assert_eq!(seen[0].address, ADDRESS);
+    assert_eq!(case.there("main"), tip);
+}
+
+#[test]
 fn a_commit_whose_objects_are_not_whole_is_not_sent() {
     let case = Case::following();
     let before = case.there("main");

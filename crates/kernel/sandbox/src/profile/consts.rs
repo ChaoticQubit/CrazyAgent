@@ -330,6 +330,10 @@ pub const GIT_STATE_FILES: [&str; 6] = [
     "config.worktree",
 ];
 
+/// The start of the name of the `.git` file that holds most of an index git keeps in two
+/// (`core.splitIndex`). What it says is staged as the index says it, so it is kept as the index is.
+pub const SHARED_INDEX: &str = "sharedindex.";
+
 /// The links in a linked worktree's admin folder that tie it to the project and to its worktree: no
 /// confined agent rewrites, removes or relinks one. Seatbelt denies each by name, letting a
 /// worktree-adding profile create one, and the Linux call supervisor holds each.

@@ -306,6 +306,21 @@ fn a_kept_graph_is_replaced_whole_and_a_failure_leaves_the_last_one() {
 }
 
 #[test]
+fn a_graph_replaced_only_in_part_is_not_taken_for_the_last_one() {
+    let root = tempfile::tempdir().expect("a folder");
+    let store = Store::of(root.path(), "p1").expect("a store");
+    let first = made(&root.path().join("first"), "one");
+    assert!(store.keep(&first, &ended("aaa")).expect("kept"));
+    let report = root.path().join("graphs/p1/GRAPH_REPORT.md");
+    let _ = fs::remove_file(&report);
+    fs::create_dir(&report).expect("in the way");
+    let second = made(&root.path().join("second"), "two");
+    fs::write(second.join("graphify-out/GRAPH_REPORT.md"), "report").expect("a report");
+    assert!(store.keep(&second, &ended("bbb")).is_err());
+    assert_eq!(store.built(), None);
+}
+
+#[test]
 fn a_link_in_a_builds_folder_is_not_followed_out_of_it() {
     let root = tempfile::tempdir().expect("a folder");
     let store = Store::of(root.path(), "p1").expect("a store");

@@ -30,6 +30,11 @@ fn conversation(id: &str) -> String {
     format!("{id}.conversation")
 }
 
+/// The name of the file that says which hidden folders an agent's graph copy was made for.
+fn graph_copy(id: &str) -> String {
+    format!("{id}.graph")
+}
+
 /// Where an agent is in its life.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -221,6 +226,19 @@ impl Records {
         self.folder.join(started_by_workflow(id)).exists()
     }
 
+    /// Keeps what an agent's graph copy was made for: the digest of the folders hidden
+    /// from it, or empty while it holds no copy and is owed one. Inputs: the id and that.
+    /// Output: done, or the disk error.
+    pub(crate) fn note_graph(&self, id: &str, made_for: &str) -> io::Result<()> {
+        fs::write(self.folder.join(graph_copy(id)), made_for)
+    }
+
+    /// What was last kept of an agent's graph copy, none for an agent that was never to have
+    /// one. Input: the id of an agent held.
+    pub(crate) fn graph_note(&self, id: &str) -> Option<String> {
+        fs::read_to_string(self.folder.join(graph_copy(id))).ok()
+    }
+
     /// Has an agent's record say why its conversation is not all there, or say nothing.
     /// Inputs: the id of an agent held and a fixed code. A failed write is only logged.
     pub(crate) fn note_conversation(&mut self, id: &str, code: Option<&str>) {
@@ -259,10 +277,12 @@ impl Records {
         if self.held.contains_key(id) {
             self.set_untouched(id, false)?;
             self.note_conversation(id, None);
-            if let Err(error) = fs::remove_file(self.folder.join(started_by_workflow(id)))
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                return Err(error);
+            for name in [started_by_workflow(id), graph_copy(id)] {
+                if let Err(error) = fs::remove_file(self.folder.join(name))
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
             }
             fs::remove_file(self.folder.join(format!("{id}.json")))?;
             self.held.remove(id);

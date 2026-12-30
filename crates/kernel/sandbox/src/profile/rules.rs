@@ -375,7 +375,7 @@ impl ProjectSandbox {
     /// folder out of agent hands: both `context/` folders, the git hooks and the rebase, sequencer,
     /// remotes and branches state, each with everything below it, and the entries `.git`,
     /// `.crazyagent`, the project instructions file `.crazyagent/instructions.md`, the git config
-    /// and its lock, the index and its lock, `commondir`, `config.worktree`, `objects` and
+    /// and its lock, the index with its lock and its second file, `commondir`, `config.worktree`, `objects` and
     /// `objects/info`, none of which an agent may write or hard link under another name it could
     /// write through. Each name below the project folder matches in any letter case, so the rule
     /// does not depend on how Seatbelt folds case on the case-insensitive volume, where git finds a
@@ -398,6 +398,7 @@ impl ProjectSandbox {
             objects,
         ];
         entries.extend(GIT_STATE_FILES.map(|name| format!("{git}/{}", any_case(name))));
+        entries.push(format!("{git}/{}[^/]*", any_case(SHARED_INDEX)));
         let mut text = String::from("(deny file-write* file-link");
         for path in &below {
             text.push_str(&format!(
@@ -409,8 +410,8 @@ impl ProjectSandbox {
             text.push_str(&format!("\n  (regex #\"^{project}/{path}$\")"));
         }
         text.push_str(")\n");
-        assert_eq!(below.len() + entries.len(), 19);
-        assert_eq!(text.matches("(regex #\"^/").count(), 19);
+        assert_eq!(below.len() + entries.len(), 20);
+        assert_eq!(text.matches("(regex #\"^/").count(), 20);
         text
     }
 

@@ -780,6 +780,16 @@ fn the_sheet_for_a_free_reset_says_when_one_was_used_within_the_hour() {
         used(json!({ "settled_ms": "1240000" })).as_deref(),
         Some("CrazyAgent used one on its own 1 minute ago. This would be a second one")
     );
+    for unsure in ["usage_reset_likely_used", "usage_spend_signed_out_unknown"] {
+        assert_eq!(
+            used(json!({ "outcome": unsure })).as_deref(),
+            Some("CrazyAgent's try 5 minutes ago may have used one. This could be a second one")
+        );
+        assert_eq!(
+            used(json!({ "outcome": unsure, "origin": "confirmed" })).as_deref(),
+            Some("Your try 5 minutes ago may have used one. This could be a second one")
+        );
+    }
     for other in [
         json!({ "outcome": "usage_rate_limited" }),
         json!({ "state": "unknown", "outcome": null }),

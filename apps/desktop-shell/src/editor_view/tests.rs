@@ -1,10 +1,11 @@
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
 use tauri::webview::InvokeRequest;
-use tauri::{App, Url, Webview, WebviewUrl, WebviewWindowBuilder};
+use tauri::{App, PhysicalPosition, PhysicalSize, Url, Webview, WebviewUrl, WebviewWindowBuilder};
 
 use super::*;
 use crate::terminal_menu::MenuTarget;
@@ -261,4 +262,32 @@ fn a_view_in_its_own_window_is_the_same_view_with_no_more_rights_and_returns() {
         .expect("the view outlives the window");
     assert_eq!(back.window().label(), PAGE);
     assert_it_may_call_nothing(&As(back));
+}
+
+/// A window of 800 by 600 inside, under a title bar of 28.
+struct Titled;
+
+impl Measured for Titled {
+    fn scale_factor(&self) -> tauri::Result<f64> {
+        Ok(2.0)
+    }
+
+    fn outer_position(&self) -> tauri::Result<PhysicalPosition<i32>> {
+        Ok(PhysicalPosition::new(100, 80))
+    }
+
+    fn inner_size(&self) -> tauri::Result<PhysicalSize<u32>> {
+        Ok(PhysicalSize::new(1600, 1200))
+    }
+
+    fn is_fullscreen(&self) -> tauri::Result<bool> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_window_is_remembered_by_the_size_it_is_opened_with_again() {
+    let last = Mutex::new(None);
+    let frame = note(&Titled, &last).expect("a place");
+    assert_eq!(frame.area(), [50.0, 40.0, 800.0, 600.0]);
 }
