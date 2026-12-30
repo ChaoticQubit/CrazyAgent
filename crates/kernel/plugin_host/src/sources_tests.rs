@@ -239,7 +239,7 @@ fn a_waiting_copy_changed_after_its_review_is_never_approved() {
             std::fs::write(kept.join("page.js"), NEWER).unwrap();
         }),
         ("manifest", |kept| {
-            let asks = MANIFEST.replace("[\"projects.read\"]", "[\"questions.read\"]");
+            let asks = MANIFEST.replace("[\"projects.read\"]", "[\"service.read\"]");
             std::fs::write(kept.join("plugin.toml"), asks).unwrap();
         }),
         ("missing", |kept| {
@@ -312,7 +312,7 @@ fn a_newer_pick_shows_what_changed_first_while_the_old_copy_runs() {
     let first = case.add();
     let asks = MANIFEST.replace("version = 1", "version = 2").replace(
         "[\"projects.read\"]",
-        "[\"projects.read\", \"questions.read\"]",
+        "[\"projects.read\", \"service.read\"]",
     );
     write_plugin(&case.source, &asks, MODULE);
     let review = case.stage().unwrap();
@@ -337,7 +337,7 @@ fn a_newer_pick_shows_what_changed_first_while_the_old_copy_runs() {
         .collect();
     assert_eq!(
         permissions,
-        [("questions.read", true), ("projects.read", false)]
+        [("service.read", true), ("projects.read", false)]
     );
     assert_eq!(case.load().unwrap().sha256, first.sha256);
     assert_eq!(case.names().len(), 2, "loading leaves the waiting copy");

@@ -90,7 +90,7 @@ fn a_subscription_to_a_kind_its_stem_does_not_emit_is_refused() {
 }
 
 /// The capabilities each permission of a plugin from outside the app opens.
-const OUTSIDE: [(&str, &[&str]); 5] = [
+const OUTSIDE: [(&str, &[&str]); 4] = [
     (
         "projects.read",
         &[
@@ -105,7 +105,6 @@ const OUTSIDE: [(&str, &[&str]); 5] = [
             "projects.setup",
         ],
     ),
-    ("questions.read", &["questions.counts", "questions.list"]),
     ("sandbox.settings_read", &["sandbox.settings"]),
     ("service.read", &["service.status"]),
     ("update.read", &["update.progress", "update.settings"]),
