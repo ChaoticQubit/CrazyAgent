@@ -100,18 +100,39 @@ pub(super) fn head(worktree: &Path, branch: &str) -> Result<String, &'static str
     if !fs::symlink_metadata(&git).is_ok_and(|found| found.is_dir()) {
         return Err(FAILED);
     }
+    tip(&git, branch).ok_or(FAILED)
+}
+
+/// The commit a branch is on, read as files with no git run. Inputs: the git folder that holds
+/// the branch and its name. Output: the commit, or none when no file says it plainly.
+pub(super) fn tip(git: &Path, branch: &str) -> Option<String> {
     let name = format!("refs/heads/{branch}");
-    let loose = inside(&git, &name).map(|text| text.trim().to_owned());
+    let loose = inside(git, &name).map(|text| text.trim().to_owned());
     let packed = || {
-        inside(&git, "packed-refs")?.lines().find_map(|line| {
+        inside(git, "packed-refs")?.lines().find_map(|line| {
             let (commit, held) = line.split_once(' ')?;
             (held == name).then(|| commit.to_owned())
         })
     };
-    loose
-        .or_else(packed)
-        .filter(|text| is_commit(text))
-        .ok_or(FAILED)
+    loose.or_else(packed).filter(|text| is_commit(text))
+}
+
+/// What a copy has checked out.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum On {
+    Branch(String),
+    Commit(String),
+}
+
+/// What a copy has checked out, read as a file with no git run. Input: the folder its `HEAD`
+/// is in. Output: it, or none when the file does not say it plainly.
+pub(super) fn checked_out(git: &Path) -> Option<On> {
+    let text = inside(git, "HEAD")?;
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    match text.strip_prefix("ref: refs/heads/") {
+        Some(branch) => Some(On::Branch(branch.to_owned())),
+        None => is_commit(text).then(|| On::Commit(text.to_owned())),
+    }
 }
 
 /// Makes the repository the host packs an agent's commits from: its own files only, which
