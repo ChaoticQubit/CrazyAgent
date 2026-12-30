@@ -30,7 +30,7 @@ const switches = (page) => page.nodes.map((node) => node.component).filter((comp
 const at = (page, found) => page.nodes.findIndex((node) => found(node.component));
 const press = (page, verb) => actions(page).find((id) => id.startsWith(`${verb}:`));
 
-test("the oldest question waiting for an answer is above the list, with its choices and Answer", async () => {
+test("the oldest question waiting for an answer is right under the agents, with its choices and Answer", async () => {
   const held = [question(1, { asker: "terminal:ag-2" }), question(2), question(3), question(4, { status: "answered", answer: "x" })];
   const plugin = await loadPlugin("agents-ui", fixtures(() => held));
   const reply = await draw(plugin);
@@ -39,10 +39,36 @@ test("the oldest question waiting for an answer is above the list, with its choi
   for (const other of ["Which store for 1?", "Which store for 3?", "Which store for 4?"]) assert.ok(!texts(page).includes(other), other);
   assert.equal(switches(page).length, 2);
   assert.equal(press(page, "answer"), "answer:2:3");
-  assert.ok(at(page, (each) => each.text === "Which store for 2?") < at(page, (each) => each.text === "Agents"));
+  assert.ok(at(page, (each) => each.text === "Which store for 2?") > at(page, (each) => each.text === "Agents"));
   for (const kind of ["questions.QuestionAsked", "questions.QuestionSettled"]) assert.ok(JSON.stringify(reply).includes(kind), kind);
   assert.ok(!page.nodes.some((node) => node.component.focus === true), "the terminal keeps the keyboard");
   assert.ok(texts(page).includes("1 more question waits."));
+});
+
+test("a long list of agents says over it that a question waits below", async () => {
+  const agent = (at) => ({ id: `ag-${at}`, project: "p1", harness: "claude-code", task: `Task ${at}`, state: "running", branch: null, base: null, target: null, terminal: true, started_ms: "0" });
+  const shown = async (count, held) => {
+    const items = Array.from({ length: count }, (_, at) => agent(at));
+    const plugin = await loadPlugin("agents-ui", fixtures(() => held, { "agent_desk.list": only(...items) }));
+    return (await draw(plugin)).page;
+  };
+  const line = (each) => each.text === "A question waits for you below.";
+  const long = await shown(6, [question(1)]);
+  assert.ok(at(long, line) !== -1 && at(long, line) < at(long, (each) => each.text === "Agents"));
+  assert.equal(at(await shown(2, [question(1)]), line), -1, "a short list leaves the question in sight");
+  assert.equal(at(await shown(6, []), line), -1);
+});
+
+test("a question that takes one answer is a choice of one here too", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures(() => [question(7, { kind: "single" })]));
+  const { page } = await draw(plugin);
+  const group = page.nodes.map((node) => node.component).find((component) => component.kind === "radio_group");
+  assert.equal(group.selected, null);
+  await plugin.act(press(page, "answer"), { [group.id]: "" });
+  assert.ok(!plugin.calls.some(([verb]) => verb === "questions.answer"));
+  await plugin.act(press(page, "answer"), { [group.id]: group.choices[1].value });
+  assert.deepEqual(plugin.calls.filter(([verb]) => verb === "questions.answer"),
+    [["questions.answer", { id: "7", version: "3", picks: [1], comment: null }]]);
 });
 
 test("an answer goes to the question shown, never to the one that slid into its place", async () => {
