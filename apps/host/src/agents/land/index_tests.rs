@@ -390,7 +390,7 @@ fn a_stopped_change_whose_lock_was_written_to_keeps_the_older_index_and_says_so(
             let told = format!("{what} undoing {undoing}");
             let list = stopped.named();
             let lock = list["lock"].as_object().expect("the lock").keys();
-            assert_eq!(lock.collect::<Vec<_>>(), ["device", "made", "number"]);
+            assert_eq!(lock.collect::<Vec<_>>(), ["made", "number"]);
             let project = stopped.case.project.clone();
             let before = (index(&stopped.case), head(&stopped.case), on_disk(&project));
             touch(&project.join(".git/index.lock"));

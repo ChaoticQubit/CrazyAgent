@@ -617,6 +617,10 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
 }
 
 #[cfg(test)]
+#[path = "land/disk_tests.rs"]
+mod disk_tests;
+
+#[cfg(test)]
 #[path = "land/history_tests.rs"]
 mod history_tests;
 

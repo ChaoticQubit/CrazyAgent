@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, ErrorKind};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
@@ -19,10 +19,11 @@ const FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
 
-/// What tells a file or link as it stood from any other and from itself after a write.
+/// What tells a file or link as it stood from any other of its disk and from itself after a
+/// write. The number of its device is no part of it, since that is another one once the disk is
+/// attached again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct Mark {
-    device: u64,
     number: u64,
     size: u64,
     written: (i64, i64),
@@ -32,7 +33,6 @@ impl Mark {
     #[allow(clippy::unnecessary_cast)]
     fn of(found: &Stat) -> Self {
         Self {
-            device: found.st_dev as u64,
             number: found.st_ino as u64,
             size: found.st_size as u64,
             written: (found.st_mtime as i64, found.st_mtime_nsec as i64),
@@ -45,7 +45,7 @@ impl Mark {
 
     /// Whether both are one file, written to since or not.
     pub(crate) fn one_file(&self, other: &Self) -> bool {
-        (self.device, self.number) == (other.device, other.number)
+        self.number == other.number
     }
 }
 
@@ -61,6 +61,12 @@ pub(crate) enum Stood {
 /// path is opened from the one before, and no link is followed at any level, so nothing
 /// outside the folder is read, written or moved.
 pub(crate) struct Below(OwnedFd);
+
+impl AsFd for Below {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
 
 /// A path as the parts before its last one, and the last one, or an error for a path that
 /// could name anything but an entry below.

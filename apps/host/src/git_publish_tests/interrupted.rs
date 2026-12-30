@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::super::sweep_at_start;
 use super::*;
+use crate::own_lock::disk::plain;
 
 /// A project with one commit, a staged file and a new `.gitignore`.
 fn with_history() -> Case {
@@ -120,6 +121,68 @@ fn a_start_leaves_the_lock_of_another_git_alone() {
     fs::write(&lock, "another git\n").expect("another git takes it");
     sweep_at_start(case.layout.state_root());
     assert_eq!(fs::read(&lock).expect("still there"), b"another git\n");
+}
+
+#[test]
+fn a_start_leaves_the_empty_lock_of_another_git_on_a_disk_that_keeps_no_modes() {
+    let case = with_history();
+    died_at(&case, "noted");
+    let lock = case.project.join(".git/index.lock");
+    fs::write(&lock, "").expect("another git takes it");
+    plain(|| sweep_at_start(case.layout.state_root()));
+    assert!(lock.exists());
+    assert_eq!(records(&case), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_disk_a_lock_cannot_be_known_again_on_is_refused_before_anything_changes() {
+    let refused = |done: Result<String, String>| {
+        assert_eq!(done, Err("github_publish_disk_cannot_lock".into()));
+    };
+    let case = with_history();
+    let before = case.state_of();
+    refused(plain(|| case.commit(&[".gitignore"])));
+    assert_eq!(case.state_of(), before);
+    assert!(!case.project.join(".git/index.lock").exists());
+
+    let commit = case.commit(&[".gitignore"]).expect("committed");
+    let config = case.project.join(".git/config");
+    let had = fs::read(&config).expect("the settings");
+    refused(plain(|| case.attach(&commit)).map(|_| String::new()));
+    assert_eq!(fs::read(&config).expect("the settings"), had);
+    assert!(!case.project.join(".git/config.lock").exists());
+    assert_eq!(records(&case), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_lock_is_known_again_when_its_disk_has_another_device_number() {
+    let case = with_history();
+    died_at(&case, "ready");
+    let place = records(&case).remove(0);
+    let text = fs::read(&place).expect("the record");
+    let mut record: serde_json::Value = serde_json::from_slice(&text).expect("a record");
+    record["lock"]["device"] = 7.into();
+    fs::write(&place, record.to_string()).expect("written");
+    sweep_at_start(case.layout.state_root());
+    assert!(!case.project.join(".git/index.lock").exists());
+    assert_eq!(records(&case), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_record_stays_while_the_disk_of_its_project_is_not_attached() {
+    let mut case = with_history();
+    let root = case.home().parent().expect("a folder").to_path_buf();
+    let (disk, away) = (root.join("disk"), root.join("away"));
+    fs::create_dir(&disk).expect("a disk");
+    fs::rename(&case.project, disk.join("project")).expect("moved");
+    case.project = disk.join("project");
+    let taken = || fs::rename(&disk, &away).expect("detached");
+    let _whatever_came_of_it = case.commit_changing("ready", &[".gitignore"], taken);
+    assert_eq!(records(&case).len(), 1);
+    fs::rename(&away, &disk).expect("attached again");
+    sweep_at_start(case.layout.state_root());
+    assert_eq!(records(&case), Vec::<PathBuf>::new());
+    assert!(!case.project.join(".git/index.lock").exists());
 }
 
 #[test]
