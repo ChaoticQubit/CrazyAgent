@@ -349,8 +349,8 @@ mod macos {
     }
 
     /// Sets caches aside, then deletes all that is set aside on a thread of its own, so the
-    /// caller never waits for a large cache. What fails is logged and tried again by the next
-    /// removal or the next start.
+    /// caller never waits for a large cache. What fails is logged: what could not be set aside
+    /// is tried again by the next removal, what could not be deleted by the next start.
     pub(crate) fn removing(
         layout: &HostLayout,
         aside: impl FnOnce(&Path) -> Result<(), &'static str>,

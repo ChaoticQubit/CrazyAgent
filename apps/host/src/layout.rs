@@ -31,6 +31,8 @@ use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
 
 mod hooks;
+#[cfg(target_os = "macos")]
+mod removal;
 #[cfg(unix)]
 pub(crate) use hooks::NoHookFolder;
 pub(crate) use hooks::remove_hooks;
@@ -1227,10 +1229,9 @@ fn remove_home_entry_in(
     remove_entry(home, entry, code)
 }
 
-/// Removes one entry of a tool cache folder of the layout with all it holds, however deep,
-/// never following a link; one that holds a folder shut against its owner goes by the bounded
-/// walk that opens it. Inputs: the open folder, the entry and the fallback code. Output:
-/// done, or the refusal code, also for a folder outside the layout's tool caches.
+/// Removes one entry of a tool cache folder of the layout with all it holds, as
+/// [`removal::remove_tree`] does. Inputs: the open folder, the entry and the code for a refusal.
+/// Output: done, or the refusal code, also for a folder outside the layout's tool caches.
 #[cfg(target_os = "macos")]
 pub(crate) fn remove_cache_entry(
     folder: std::os::fd::BorrowedFd<'_>,
@@ -1245,10 +1246,8 @@ pub(crate) fn remove_cache_entry(
     if !at.starts_with(&caches) || !plain_entry(entry) {
         return Err(code);
     }
-    match fs::remove_dir_all(at.join(entry)) {
-        Ok(()) => Ok(()),
-        Err(_) => remove_entry(folder, entry, code),
-    }
+    let name = std::ffi::CString::new(entry).map_err(|_| code)?;
+    removal::remove_tree(folder, &name).map_err(|_| code)
 }
 
 /// Whether a text is one plain name of a folder.
