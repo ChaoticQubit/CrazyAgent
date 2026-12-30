@@ -68,47 +68,102 @@ fn nested(top: &Path, levels: usize, shut: &[usize]) {
     }
 }
 
+/// Allows this process [`OPEN_FILES`] until dropped, and then enough to remove what a failed row
+/// leaves.
+struct Limited;
+
+impl Limited {
+    fn new() -> Self {
+        Self::allow(OPEN_FILES);
+        Self
+    }
+
+    fn allow(files: u64) {
+        let limit = Rlimit {
+            current: Some(files),
+            ..getrlimit(Resource::Nofile)
+        };
+        setrlimit(Resource::Nofile, limit).expect("the limit");
+    }
+}
+
+impl Drop for Limited {
+    fn drop(&mut self) {
+        Self::allow(4096);
+    }
+}
+
+/// Runs a row in a process of its own, where few files may be open. Inputs: the row's name and
+/// its body, given the tool caches.
+fn with_few_open_files(row: &str, body: fn(&Caches)) {
+    if std::env::var_os(CHILD).is_some() {
+        let caches = caches();
+        let _limited = Limited::new();
+        return body(&caches);
+    }
+    let row = format!("layout::removal::tests::{row}");
+    let mut child = Command::new(std::env::current_exe().expect("the test binary"));
+    child
+        .args([row.as_str(), "--exact", "--nocapture"])
+        .env(CHILD, "1");
+    let done = spawn_gate::collected(&mut child).expect("the child runs");
+    let said = String::from_utf8_lossy(&done.stdout);
+    let errors = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}{errors}");
+    assert!(said.contains("1 passed"), "{said}");
+}
+
 /// A tree far deeper than the files the host may open, one with a shut folder deep in it, and
 /// one that is both go, and nothing else in the host fails to open a file meanwhile.
 #[test]
 fn a_deep_or_shut_cache_goes_while_the_host_opens_files() {
-    if std::env::var_os(CHILD).is_none() {
-        let row = "layout::removal::tests::a_deep_or_shut_cache_goes_while_the_host_opens_files";
-        let mut child = Command::new(std::env::current_exe().expect("the test binary"));
-        child.args([row, "--exact", "--nocapture"]).env(CHILD, "1");
-        let done = spawn_gate::collected(&mut child).expect("the child runs");
-        let said = String::from_utf8_lossy(&done.stdout);
-        let errors = String::from_utf8_lossy(&done.stderr);
-        assert!(done.status.success(), "{said}{errors}");
-        assert!(said.contains("1 passed"), "{said}");
-        return;
-    }
-    let caches = caches();
-    let limit = Rlimit {
-        current: Some(OPEN_FILES),
-        ..getrlimit(Resource::Nofile)
-    };
-    setrlimit(Resource::Nofile, limit).expect("the limit");
-    let trees: [(usize, &[usize]); 3] = [(3000, &[]), (70, &[70]), (3000, &[70, 2999])];
-    for (levels, shut) in trees {
-        nested(&caches.folder.join("left"), levels, shut);
-        let ended = AtomicBool::new(false);
-        let (removed, refused) = std::thread::scope(|scope| {
-            let host = scope.spawn(|| {
-                let mut refused = 0;
-                while !ended.load(Ordering::Relaxed) {
-                    let held: Vec<_> = (0..HELD).map(|_| fs::File::open("/dev/null")).collect();
-                    refused += held.iter().filter(|file| file.is_err()).count();
-                }
-                refused
+    with_few_open_files(
+        "a_deep_or_shut_cache_goes_while_the_host_opens_files",
+        |caches| {
+            let trees: [(usize, &[usize]); 3] = [(3000, &[]), (70, &[70]), (3000, &[70, 2999])];
+            for (levels, shut) in trees {
+                nested(&caches.folder.join("left"), levels, shut);
+                let ended = AtomicBool::new(false);
+                let (removed, refused) = std::thread::scope(|scope| {
+                    let host = scope.spawn(|| {
+                        let mut refused = 0;
+                        while !ended.load(Ordering::Relaxed) {
+                            let held: Vec<_> =
+                                (0..HELD).map(|_| fs::File::open("/dev/null")).collect();
+                            refused += held.iter().filter(|file| file.is_err()).count();
+                        }
+                        refused
+                    });
+                    let removed = remove_cache_entry(caches.open.as_fd(), "left", "no");
+                    ended.store(true, Ordering::Relaxed);
+                    (removed, host.join().expect("the host's files"))
+                });
+                assert_eq!((removed, refused), (Ok(()), 0), "{levels} {shut:?}");
+                assert!(!caches.folder.join("left").exists(), "{levels} {shut:?}");
+            }
+        },
+    );
+}
+
+/// A host with no file left to open does not make a cache one that cannot be removed.
+#[test]
+fn a_removal_waits_for_a_host_that_is_short_of_files() {
+    with_few_open_files(
+        "a_removal_waits_for_a_host_that_is_short_of_files",
+        |caches| {
+            fs::create_dir_all(caches.folder.join("left/inner")).expect("folders");
+            let held: Vec<_> = std::iter::from_fn(|| fs::File::open("/dev/null").ok()).collect();
+            assert!(held.len() > HELD);
+            let (_open, closed) = std::sync::mpsc::channel::<()>();
+            let host = std::thread::spawn(move || {
+                let _ = closed.recv_timeout(super::PAUSE * 10);
+                drop(held);
             });
             let removed = remove_cache_entry(caches.open.as_fd(), "left", "no");
-            ended.store(true, Ordering::Relaxed);
-            (removed, host.join().expect("the host's files"))
-        });
-        assert_eq!((removed, refused), (Ok(()), 0), "{levels} {shut:?}");
-        assert!(!caches.folder.join("left").exists(), "{levels} {shut:?}");
-    }
+            host.join().expect("the host's files");
+            assert_eq!(removed, Ok(()));
+        },
+    );
 }
 
 /// More names than one slice holds all go, the files of a folder and its folders alike.
