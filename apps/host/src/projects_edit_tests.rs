@@ -799,7 +799,7 @@ fn a_rename_changes_the_listed_name_and_leaves_the_folder() {
     );
     assert_eq!(
         crate::project_policy::project_folder(&case.store, &case.state, &added.id),
-        Ok(case.home.join("alpha"))
+        Ok(kernel_sandbox::paths::canonical(&case.home.join("alpha")).unwrap())
     );
     assert_eq!(case.adopt("alpha").unwrap().name, "Web shop");
     assert!(case.home.join("alpha").is_dir());
