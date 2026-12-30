@@ -20,11 +20,13 @@ const PRIMING_TIME: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(20);
 /// The priming record of the host's uv, in the tool cache folder.
 const RECORD: &str = "uv.primed";
+/// What a cache set aside for removal is named with, in the tool cache folder.
+const REMOVED: &str = ".removed-";
 
 /// Held while uv is primed, so launches starting at once prime it once.
 static PRIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The count of priming records this process has written, which names each staging file.
+/// A count of this process's own, which names each staging file and each cache set aside.
 static STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const OPEN_FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -111,23 +113,6 @@ pub fn project_folder(runtime: &Path, project: &str) -> PathBuf {
     runtime.join(FOLDER).join(digest(project, 32))
 }
 
-/// An agent's tool cache folder the hooks' removal refused: the hooks' code and the folder
-/// that stays, `<project folder>/<name>`, so the engine can name it to the owner. It shows
-/// as the code alone, as the io error [`remove_agent`] fails with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntryRefused {
-    pub code: &'static str,
-    pub folder: PathBuf,
-}
-
-impl std::fmt::Display for EntryRefused {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.code)
-    }
-}
-
-impl std::error::Error for EntryRefused {}
-
 /// The first `length` hex digits of the SHA-256 of `text`, a plain folder name for an id of
 /// any form. Inputs: the text and the length. Output: the digits.
 fn digest(text: &str, length: usize) -> String {
@@ -150,60 +135,118 @@ fn plain_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// Removes the tool caches One per agent gave an agent and its native teammates in one project, at
-/// every level, when Clean up removes the agent's worktree, since a
-/// removed agent never runs again. A shared cache stays, since other agents of its level use it. No
-/// link is followed: a link in a cache's place is unlinked, the `/dev/null` markers are unlinked,
-/// and a folder the agent closed or a file it pinned in its cache is opened and unpinned first. The
-/// folders from the runtime down to the project's are opened one part at a time with no link
-/// followed and accepted only as the engine's own, as [`prepare`] opens them, so a link or another
-/// user's folder above the caches fails with its plain code and removes nothing. Inputs: the hooks,
-/// the engine runtime, the project as [`project_folder`] names it and the agent's id. Output: Ok
-/// once none is left, also when the folders were never made; a folder the hooks' removal refused
-/// fails with an [`EntryRefused`] naming it.
-pub fn remove_agent(
-    hooks: &ToolCacheHooks,
+/// Sets aside the caches One per agent gave some agents of one project, at every level, each in
+/// one rename into the tool cache folder, so it returns at once; [`sweep_removed`] deletes them.
+/// A shared cache stays, since other agents of its level use it. No link is followed: a link in a
+/// cache's place is moved as it is, and a link or another user's folder above the caches fails
+/// with nothing moved. Inputs: the engine runtime folder, the project as [`project_folder`]
+/// names it and the agents' ids, none of which may be running. Output: Ok, also when there was
+/// nothing to move, else the plain code.
+pub fn set_aside_agents(
     runtime: &Path,
     project: &str,
-    agent: &str,
-) -> std::io::Result<()> {
-    let base = match rustix::fs::open(runtime, OPEN_FOLDER, Mode::empty()) {
-        Ok(base) => base,
-        Err(Errno::NOENT) => return Ok(()),
-        Err(_) => return Err(std::io::Error::other("tool_cache_link")),
-    };
-    let Some(tools) = existing_engine_folder(&base, FOLDER).map_err(std::io::Error::other)? else {
+    agents: &[&str],
+) -> Result<(), &'static str> {
+    let Some(tools) = existing_tools(runtime)? else {
         return Ok(());
     };
-    let Some(owned) =
-        existing_engine_folder(&tools, &digest(project, 32)).map_err(std::io::Error::other)?
-    else {
+    let Some(owned) = existing_engine_folder(&tools, &digest(project, 32))? else {
         return Ok(());
     };
-    for own in [agent.to_owned(), format!("{agent}-teammates")] {
+    for agent in agents {
         for access in AgentAccess::ALL {
-            let Some(key) = key(ToolCacheScope::PerAgent, access, CacheShape::Worktree, &own)
-            else {
-                continue;
-            };
-            match rustix::fs::statat(&owned, key.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
-                Err(Errno::NOENT) => {}
-                Err(problem) => return Err(problem.into()),
-                Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::Directory => {
-                    (hooks.remove_agent_entry)(owned.as_fd(), key.as_str(), "cleanup_folder_failed")
-                        .map_err(|code| {
-                            std::io::Error::other(EntryRefused {
-                                code,
-                                folder: project_folder(runtime, project).join(&key),
-                            })
-                        })?
-                }
-                Ok(_) => rustix::fs::unlinkat(&owned, key.as_str(), AtFlags::empty())?,
+            let shape = CacheShape::Worktree;
+            if let Some(key) = key(ToolCacheScope::PerAgent, access, shape, agent) {
+                set_aside(&tools, &owned, &key)?;
             }
-            assert!(rustix::fs::statat(&owned, key.as_str(), AtFlags::SYMLINK_NOFOLLOW).is_err());
         }
     }
     Ok(())
+}
+
+/// Sets aside the caches of every project that is not one of those kept, so a removed project's
+/// caches go, and a moved one's at its old path. Inputs: the engine runtime folder and every
+/// project to keep, as [`project_folder`] names it. Output: Ok, or the plain code.
+pub fn set_aside_projects(runtime: &Path, kept: &[String]) -> Result<(), &'static str> {
+    let Some(tools) = existing_tools(runtime)? else {
+        return Ok(());
+    };
+    let kept: Vec<String> = kept.iter().map(|project| digest(project, 32)).collect();
+    let project =
+        |name: &str| name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+    for name in names(&tools)? {
+        if project(&name) && !kept.contains(&name) {
+            set_aside(&tools, &tools, &name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes everything set aside, through the hooks' removal, which opens what an agent shut and
+/// follows no link. What an earlier run did not finish goes too. One sweep runs at a time.
+/// Inputs: the hooks and the engine runtime folder. Output: Ok once nothing is left, else the
+/// last refusal's code, the other folders still deleted.
+pub fn sweep_removed(hooks: &ToolCacheHooks, runtime: &Path) -> Result<(), &'static str> {
+    static SWEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = SWEEPING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(tools) = existing_tools(runtime)? else {
+        return Ok(());
+    };
+    let mut ended = Ok(());
+    for name in names(&tools)? {
+        if !name.starts_with(REMOVED) {
+            continue;
+        }
+        let gone = match rustix::fs::statat(&tools, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::Directory => {
+                (hooks.remove_agent_entry)(tools.as_fd(), &name, "tool_cache_removal_failed")
+            }
+            _ => rustix::fs::unlinkat(&tools, name.as_str(), AtFlags::empty())
+                .map_err(|_| "tool_cache_removal_failed"),
+        };
+        ended = gone.and(ended);
+    }
+    ended
+}
+
+/// The engine's open tool cache folder, or none when nothing was ever cached.
+fn existing_tools(runtime: &Path) -> Result<Option<OwnedFd>, &'static str> {
+    match rustix::fs::open(runtime, OPEN_FOLDER, Mode::empty()) {
+        Ok(base) => existing_engine_folder(&base, FOLDER),
+        Err(Errno::NOENT) => Ok(None),
+        Err(_) => Err("tool_cache_link"),
+    }
+}
+
+/// The names in an open folder that are text.
+fn names(folder: &OwnedFd) -> Result<Vec<String>, &'static str> {
+    let listed = rustix::fs::Dir::read_from(folder).map_err(|_| "tool_cache_removal_failed")?;
+    Ok(listed
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str().ok().map(str::to_owned))
+        .collect())
+}
+
+/// Renames one entry of `parent` to a name of its own in the tool cache folder. A folder shut
+/// against its owner is opened first, since macOS refuses to move it shut.
+fn set_aside(tools: &OwnedFd, parent: &OwnedFd, name: &str) -> Result<(), &'static str> {
+    let found = match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(found) => found,
+        Err(Errno::NOENT) => return Ok(()),
+        Err(_) => return Err("tool_cache_removal_failed"),
+    };
+    if FileType::from_raw_mode(found.st_mode) == FileType::Directory {
+        let _ = rustix::fs::chmodat(parent, name, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW);
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let count = STAGING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let aside = format!("{REMOVED}{}-{nanos}-{count}", std::process::id());
+    rustix::fs::renameat(parent, name, tools, aside.as_str())
+        .map_err(|_| "tool_cache_removal_failed")
 }
 
 /// Finds the cache buckets of this uv before any launch asks for them, running it once

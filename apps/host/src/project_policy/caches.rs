@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -136,6 +136,26 @@ impl Drop for Waiting<'_> {
         let mut places = self.all.places();
         places.retain(|(_, given_up)| !Arc::ptr_eq(given_up, &self.given_up));
     }
+}
+
+/// Removes an agent's own caches, those of its read-only and of its read-write runs, once its
+/// copy is gone. It returns once they are out of reach and deletes them on a thread of their
+/// own. Inputs: the layout, the project's folder and the agent, which must not be running.
+pub(crate) fn discard_agent(layout: &HostLayout, project: &Path, agent: &str) {
+    #[cfg(target_os = "macos")]
+    macos::discard_agent(layout, project, agent);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (layout, project, agent);
+}
+
+/// Removes the caches of every project but those kept, and finishes any removal cut short,
+/// deleting on a thread of their own. Inputs: the layout and the folders of the projects to
+/// keep, or none when they are not known, which removes no project's caches.
+pub(crate) fn discard_unlisted(layout: &HostLayout, kept: Option<&[PathBuf]>) {
+    #[cfg(target_os = "macos")]
+    macos::discard_unlisted(layout, kept);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (layout, kept);
 }
 
 /// The uv a row runs in place of the host's, on the thread that sets it.
@@ -282,6 +302,59 @@ mod macos {
             });
         if let Err(code) = warmed {
             eprintln!("agents_tool_cache_unprimed code={code}");
+        }
+    }
+
+    /// The canonical spelling of a project's folder that its caches are named by, else the one
+    /// given, for a folder no longer there.
+    fn named(project: &Path) -> Option<String> {
+        let canonical = kernel_sandbox::paths::canonical(project);
+        let project = canonical.as_deref().unwrap_or(project);
+        project.to_str().map(str::to_owned)
+    }
+
+    pub(super) fn discard_agent(layout: &HostLayout, project: &Path, agent: &str) {
+        let writing = format!("{agent}+writes");
+        removing(layout, |runtime| {
+            let project = named(project).ok_or("tool_cache_project_name")?;
+            tool_cache::set_aside_agents(runtime, &project, &[agent, &writing])
+        });
+    }
+
+    pub(super) fn discard_unlisted(layout: &HostLayout, kept: Option<&[PathBuf]>) {
+        removing(layout, |runtime| {
+            let Some(kept) = kept else {
+                return Ok(());
+            };
+            let kept: Vec<String> = kept.iter().filter_map(|folder| named(folder)).collect();
+            tool_cache::set_aside_projects(runtime, &kept)
+        });
+    }
+
+    /// Sets caches aside, then deletes all that is set aside on a thread of its own, so the
+    /// caller never waits for a large cache. What fails is logged and tried again by the next
+    /// removal or the next start.
+    fn removing(layout: &HostLayout, aside: impl FnOnce(&Path) -> Result<(), &'static str>) {
+        let Ok(runtime) = kernel_sandbox::paths::canonical(layout.state_root()) else {
+            return;
+        };
+        let logged = |code| eprintln!("agents_tool_cache_left code={code}");
+        if let Err(code) = aside(&runtime) {
+            logged(code);
+        }
+        #[cfg(test)]
+        let layout = layout.clone();
+        let started = std::thread::Builder::new()
+            .name("tool-cache-removal".into())
+            .spawn(move || {
+                #[cfg(test)]
+                let _scope = crate::layout::LayoutScope::enter(&layout);
+                if let Err(code) = tool_cache::sweep_removed(&HOOKS, &runtime) {
+                    logged(code);
+                }
+            });
+        if started.is_err() {
+            logged("tool_cache_removal_unstarted");
         }
     }
 

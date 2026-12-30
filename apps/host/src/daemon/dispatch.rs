@@ -331,6 +331,7 @@ impl Dispatch {
             agents.enforce_access();
             if capability == PROJECT_REMOVE {
                 agents.forget_activity(input);
+                agents.discard_removed_caches();
             }
         }
         #[cfg(unix)]

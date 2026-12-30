@@ -1,15 +1,21 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use kernel_sandbox::policy::{AgentPolicy, ToolCacheScope};
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy, ToolCacheScope};
+use kernel_sandbox::tool_cache::{self, CacheShape};
+use sdk::Refusal;
 use sdk::generated::agents::Provide;
 
 use super::policy::under;
 use super::{Case, PLUGIN, layout_of};
+use crate::agents::Projects;
 use crate::layout::LayoutScope;
 use crate::poll_support::poll_until;
+use crate::project_policy::LaunchPaths;
 use crate::project_policy::caches::stand_in;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -136,4 +142,107 @@ fn a_stop_of_the_agent_that_is_starting_ends_the_preparation() {
     let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
     let state = &listed.items[0].state;
     assert_eq!(state, "stopped");
+}
+
+/// Waits until the host has deleted what it set aside and the check holds.
+fn settles(tools: &Path, check: impl Fn(&[String]) -> bool) {
+    let aside = || {
+        fs::read_dir(tools)
+            .expect("the tool cache")
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".removed-"))
+    };
+    assert!(
+        poll_until(Instant::now() + WAIT, || !aside() && check(&caches(tools))),
+        "{:?}",
+        caches(tools)
+    );
+}
+
+fn per_agent(agent: &str) -> String {
+    let scope = ToolCacheScope::PerAgent;
+    let shape = CacheShape::Worktree;
+    tool_cache::key(scope, AgentAccess::Sandboxed, shape, agent).expect("a key")
+}
+
+#[test]
+fn a_removed_agents_own_caches_go_and_the_others_stay() {
+    let policy = AgentPolicy {
+        tool_cache: ToolCacheScope::PerAgent,
+        ..AgentPolicy::default()
+    };
+    let (case, _) = under(policy);
+    let agent = case.start().expect("started");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let tools = case.state_root().join("tool-cache");
+    let mine = per_agent(&agent.id);
+    assert_eq!(caches(&tools), std::slice::from_ref(&mine));
+    let project = fs::read_dir(&tools)
+        .expect("the tool cache")
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().join(&mine).is_dir())
+        .expect("its project")
+        .path();
+    let writing = per_agent(&format!("{}+writes", agent.id));
+    let others = [per_agent("another"), "sandboxed-root".to_owned()];
+    for name in others.iter().chain([&writing]) {
+        fs::create_dir(project.join(name)).expect("a cache");
+    }
+    let tree = super::shown(&case, &agent);
+    case.caps
+        .discard(PLUGIN, agent.id, tree)
+        .expect("discarded");
+    settles(&tools, |left| {
+        left.len() == others.len() && others.iter().all(|name| left.contains(name))
+    });
+}
+
+/// One project the owner can remove.
+struct Removable(PathBuf, Arc<AtomicBool>);
+
+impl Projects for Removable {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        (!self.1.load(Ordering::Relaxed)).then(|| self.0.clone())
+    }
+
+    fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        Ok(LaunchPaths::default())
+    }
+
+    fn all(&self) -> Option<Vec<String>> {
+        Some(
+            self.root("p1")
+                .map(|_| "p1".to_owned())
+                .into_iter()
+                .collect(),
+        )
+    }
+}
+
+#[test]
+fn a_removed_projects_caches_go() {
+    let mut case = Case::new();
+    let gone = Arc::new(AtomicBool::new(false));
+    case.caps.projects = Box::new(Removable(case.project.clone(), Arc::clone(&gone)));
+    let agent = case.start().expect("started");
+    case.caps.stop(PLUGIN, agent.id).expect("stopped");
+    let tools = case.state_root().join("tool-cache");
+    case.caps.discard_removed_caches();
+    assert_eq!(caches(&tools).len(), 1, "a listed project keeps its cache");
+    gone.store(true, Ordering::Relaxed);
+    case.caps.discard_removed_caches();
+    settles(&tools, |left| left.is_empty());
+}
+
+#[test]
+fn the_next_start_finishes_a_removal_that_was_cut_short() {
+    let case = Case::new();
+    case.start().expect("started");
+    let tools = case.state_root().join("tool-cache");
+    let left = tools.join(".removed-1-1-1");
+    fs::create_dir_all(left.join("uv")).expect("a cut removal");
+    fs::write(left.join("uv/kept"), "x").expect("a file");
+    let restarted = case.restarted();
+    settles(&tools, |_| !left.exists());
+    drop(restarted);
 }
