@@ -7,7 +7,7 @@ export const KEY_BYTES_MAX = 1024;
 const UNSAFE = /(?![\n ])[\p{Cc}\p{Cf}\p{Z}\u{2065}\u{e0000}-\u{e001f}]/gu;
 /** What else is drawn as nothing; the selector of an emoji stays. */
 const UNDRAWN = /(?![\u{fe0e}\u{fe0f}])[\p{DI}\u{2800}\u{fff9}-\u{fffc}\u{13430}-\u{13442}\u{16fe4}\u{1d159}]|(?<!\p{Extended_Pictographic})[\u{fe0e}\u{fe0f}](?!\u{20e3})/gu;
-/** More marks on one letter than any script writes. */
+/** More marks on one letter than the sdk takes as plain. */
 const MARKS = /\p{M}{9,}/gu;
 
 function code(marks) {

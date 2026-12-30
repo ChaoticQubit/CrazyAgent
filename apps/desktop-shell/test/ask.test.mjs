@@ -139,6 +139,8 @@ test("no column of a sheet grows with what it holds", () => {
   const columns = rules.filter(([names]) => names.includes(".ask-")).flatMap(([, body]) => body.match(/grid-template-columns:[^;]*/gu) ?? []);
   assert.ok(columns.every((each) => /^grid-template-columns: (?:fit-content\(40%\) )?minmax\(0, 1fr\)$/u.test(each)), `${columns}`);
   for (const name of [".ask-value", ".ask-detail", ".ask-words"]) assert.ok(has(name, "white-space: break-spaces"), name);
+  assert.ok(has(".ask-panel > .ask-pinned", "flex-shrink: 9999;"), "the title and the buttons stay before what scrolls");
+  assert.ok(has(".ask-pinned + .ask-body", "flex-shrink: 99999999;"), "the words give way before what must be in view whole");
   for (const name of [".ask-value", ".ask-detail"]) assert.ok(has(name, "font: 12px/17px var(--mono)"), name);
 });
 
