@@ -122,6 +122,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({ route: "clone", slot: "main", plugin: "github-ui", page: "clone", label: "Clone from GitHub", target: null }),
   Object.freeze({ route: "settings/github", slot: "main", plugin: "github-ui", page: "account", label: "GitHub", target: null }),
   Object.freeze({ route: "settings/plugins", slot: "main", plugin: "mcp-ui", page: "servers", label: "MCP servers", target: null }),
+  Object.freeze({ route: "settings/memory", slot: "main", plugin: "memory-ui", page: "notes", label: "Memory", target: null }),
   Object.freeze({ route: "settings/home", slot: "main", plugin: "settings-ui", page: "home", label: "Projects folder", target: null }),
   Object.freeze({ route: "settings/notifications", slot: "main", plugin: "settings-ui", page: "notify", label: "Notifications", target: null }),
   Object.freeze({ route: "settings/app-plugins", slot: "main", plugin: "settings-ui", page: "plugins", label: "App plugins", target: null }),
