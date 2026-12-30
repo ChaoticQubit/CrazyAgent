@@ -316,12 +316,7 @@ impl<'a> Git<'a> {
         enough: impl Fn(&Path) -> bool,
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
-        let program = self
-            .exec
-            .git
-            .clone()
-            .filter(|_| self.exec.agent_git_ready());
-        let program = program.ok_or(crate::sdk_exec::AGENT_GIT_NEEDS_TOOLS)?;
+        let program = self.program()?;
         let owner = Owner(0);
         let key = run_key(
             std::process::id(),
@@ -340,7 +335,7 @@ impl<'a> Git<'a> {
                 Ok((landing::argv(&prefix, &verb)?, verb.writes()))
             })
             .and_then(|(words, writes)| {
-                let installed = self.installed(&leaves, writes)?;
+                let installed = self.installed(&leaves, &program, writes)?;
                 self.confined(&installed, &leaves, program, words, input, &enough)
             })
             .and_then(|ran| then(&leaves.home, ran));
@@ -356,22 +351,38 @@ impl<'a> Git<'a> {
         if !cfg!(target_os = "linux") {
             return Ok(());
         }
+        let program = self.program()?;
         let key = run_key(
             std::process::id(),
             super::SEQ.fetch_add(1, Ordering::Relaxed),
         );
         let leaves = self.exec.reserve(&key, Owner(0))?;
-        let may = self.installed(&leaves, true).map(drop);
+        let may = self.installed(&leaves, &program, true).map(drop);
         torn_down(&leaves.folder, &leaves.profile);
         may
     }
 
-    /// Installs a run's sandbox. Inputs: the run's folders and whether it changes the project's
-    /// git folder. Output: the sandbox, or [`SANDBOX`], or the code of [`unguarded`] for a run
+    /// The git every run starts. Output: its path, or the refusal while an agent's git is not
+    /// ready.
+    fn program(&self) -> Result<PathBuf, &'static str> {
+        let ready = self.exec.git.clone();
+        ready
+            .filter(|_| self.exec.agent_git_ready())
+            .ok_or(crate::sdk_exec::AGENT_GIT_NEEDS_TOOLS)
+    }
+
+    /// Installs a run's sandbox, in which no program but git starts. Inputs: the run's folders,
+    /// git and whether the run changes the project's git folder. Output: the sandbox, or [`SANDBOX`], or the code of [`unguarded`] for a run
     /// that changes what nothing would keep it from.
-    fn installed(&self, leaves: &Leaves, writes: bool) -> Result<InstalledSandbox, &'static str> {
+    fn installed(
+        &self,
+        leaves: &Leaves,
+        program: &Path,
+        writes: bool,
+    ) -> Result<InstalledSandbox, &'static str> {
         let installed = repo_sandbox(
             self.layout,
+            program,
             self.root,
             &leaves.home,
             &leaves.folder.join("tmp"),

@@ -172,3 +172,41 @@ fn a_filter_of_the_project_refuses_a_start_before_anything_is_made() {
     assert!(!case.project.join(".git/worktrees").exists());
     assert!(!case.project.join(".git/logs/refs/heads/agent").exists());
 }
+
+/// The settings are read, a hook is added to them, and only then does git write: it may start no
+/// program but itself, so the hook stops the run and leaves nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_hook_added_after_the_settings_were_read_does_not_run() {
+    let case = Case::new();
+    let root = &case.project;
+    let git_of = case.caps.git(root);
+    let keep = |id: &str| landing::Verb::KeepRef {
+        kind: landing::RefKind::Discarded,
+        id: id.repeat(32),
+        new: head(&case),
+    };
+    git_of.run(&keep("a")).expect("ran").ok().expect("kept");
+    let mark = root.join("ran");
+    let perl = root.join("late.pl");
+    let made = format!("open(my $f, '>>', '{}');\n", mark.display());
+    fs::write(&perl, made).expect("a script");
+    let shell = format!("echo x >> '{}'", mark.display());
+    let shim = format!("/usr/bin/perl {}", perl.display());
+    git(
+        root,
+        &["config", "hook.late.event", "reference-transaction"],
+    );
+    for command in [shell, shim] {
+        git(root, &["config", "hook.late.command", &command]);
+        let late = git_of.run(&keep("b")).expect("ran").ok();
+        assert!(!mark.exists(), "the hook ran: {command}");
+        assert_eq!(late, Err("agents_git_failed"));
+    }
+    git(root, &["update-ref", "refs/x/one", "HEAD"]);
+    assert!(mark.exists(), "the owner's own git runs it");
+    fs::remove_file(&mark).expect("removed");
+    let again = case.caps.git(root).run(&keep("b")).expect("ran").ok();
+    again.expect("kept once its name is read");
+    assert!(!mark.exists());
+}
