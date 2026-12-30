@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::activity::{self, Told};
 use super::records::Record;
 use super::{AgentCaps, discarded_git, now_ms};
-use crate::layout::{move_folder, remove_folder};
+use crate::layout::{move_folder, open_up, remove_folder};
 
 /// The refusal of a folder that is no real folder at its own path.
 const UNSAFE: &str = "agents_project_folder_unsafe";
@@ -31,10 +31,15 @@ pub(super) fn is_aside(name: &OsStr) -> bool {
     })
 }
 
-/// Whether a folder is there, as a real folder at exactly its path. Output: the answer, or why
-/// it must not be touched.
+/// Whether a folder is there, as a real folder at exactly its path. One an agent let nobody look
+/// at is opened up first. Output: the answer, or why it must not be touched.
 fn is_real(folder: &Path) -> Result<bool, &'static str> {
-    let found = match fs::symlink_metadata(folder) {
+    let look = || fs::symlink_metadata(folder);
+    let found = look().or_else(|error| match error.kind() {
+        ErrorKind::PermissionDenied => open_up(folder).and_then(|()| look()),
+        _ => Err(error),
+    });
+    let found = match found {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         found => found.map_err(|_| UNREMOVED)?,
     };
