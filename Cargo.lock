@@ -1283,6 +1283,10 @@ dependencies = [
 [[package]]
 name = "crazyagent-win-setup"
 version = "2.5.0"
+dependencies = [
+ "crazyagent-win-sandbox",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "crc32fast"
