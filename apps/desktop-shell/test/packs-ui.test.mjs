@@ -253,6 +253,7 @@ test("each part that is not taken is named and there is no way to approve", asyn
     ["no_command", "Stop", "A hook on Stop has no command."],
     ["long", "Stop", "A hook on Stop is too long. A command can have 4096 bytes and a matcher 256."],
     ["hidden", "Stop", "A hook on Stop has a line break, a hidden or right-to-left character, or a blank that is not a plain space."],
+    ["matcher", "Stop", "A hook on Stop has a matcher. Claude Code ignores a matcher there, so remove it."],
     ["variable", "CLAUDE_PLUGIN_DATA", "A command uses CLAUDE_PLUGIN_DATA, which would change it after you approve it."],
     ["file", "scripts/x.sh", "scripts/x.sh is named but is not in the app's copy."],
     ["inline", "hooks", "plugin.json holds hooks itself. Move them to hooks/hooks.json."],
@@ -278,7 +279,7 @@ test("a folder without readable hooks is not kept", async () => {
 });
 
 test("a group and each hook are switched for every project or one", async () => {
-  const two = [{ ...hook(), on: true, on_here: true }, { ...hook({ event: "Stop" }), on: true, on_here: false }];
+  const two = [{ ...hook(), on: true, on_here: true }, { ...hook({ event: "Stop", matcher: null }), on: true, on_here: false }];
   for (const [input, scope] of [[settings, null], [project, "p1"]]) {
     const plugin = await served([], { "packs.hooks": ok([group({ hooks: two })]) });
     const { desktop } = await plugin.renderBoth(input);
@@ -293,12 +294,12 @@ test("a group and each hook are switched for every project or one", async () => 
 });
 
 test("where Codex differs is said beside the hooks it is about", async () => {
-  const hooks = ["Notification", "Stop", "SessionEnd"].map((event) => ({ ...hook({ event }), on: true, on_here: true }));
+  const hooks = ["Notification", "Interrupt", "SessionEnd"].map((event) => ({ ...hook({ event }), on: true, on_here: true }));
   const plugin = await served([], { "packs.hooks": ok([group({ hooks, claude_only: ["Notification"] })]) });
   const shown = texts((await plugin.render(settings)).page);
   for (const line of [
-    "Only Claude Code runs hooks on Notification. Codex does not have that event.", "Codex ignores the matcher on Stop.",
-    "Codex stops a hook on SessionEnd after 3 seconds at most, or 1 second when it has no timeout.",
+    "Only Claude Code runs hooks on Notification. Codex does not have that event.", "Codex ignores the matcher on Interrupt.",
+    "Codex stops a hook on Interrupt, SessionEnd after 3 seconds at most, or 1 second when it has no timeout.",
   ]) assert.ok(shown.includes(line), line);
 });
 

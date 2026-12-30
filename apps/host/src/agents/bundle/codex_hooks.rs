@@ -75,6 +75,13 @@ pub(super) fn hook(
     })
 }
 
+/// Whether Codex uses a hook's matcher on an event.
+pub(super) fn takes_matcher(event: &str) -> bool {
+    EVENTS
+        .iter()
+        .any(|known| known.name == event && known.matched)
+}
+
 /// The hash Codex trusts a hook by: SHA-256 of the compact JSON, keys sorted, of its event,
 /// matcher and command handler.
 fn trusted(hook: &CodexHook) -> String {

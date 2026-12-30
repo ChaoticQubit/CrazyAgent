@@ -2,8 +2,8 @@ import { actionable, button, clean, el, heading, icon, row, stack, text } from "
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Hook, HookFolder, HookGroup, HookProblem, ListedHook } from "../../../../crates/sdk/ts/src/generated/packs.ts";
 
-/** The events whose matcher Codex does not use, and those whose hooks it gives a few seconds. */
-const NO_MATCHER = ["Interrupt", "Stop", "UserPromptSubmit"];
+/** The events whose matcher only Claude Code uses, and those whose hooks Codex gives a few seconds. */
+const NO_MATCHER = ["Interrupt"];
 const BRIEF = ["Interrupt", "SessionEnd"];
 
 /** A value cleaned in pieces, so nothing of what the owner approves is cut. */
@@ -18,6 +18,7 @@ const PROBLEMS: Readonly<Record<string, (name: string) => string>> = {
   no_command: (name) => `A hook on ${name} has no command.`,
   long: (name) => `A hook on ${name} is too long. A command can have 4096 bytes and a matcher 256.`,
   hidden: (name) => `A hook on ${name} has a line break, a hidden or right-to-left character, or a blank that is not a plain space.`,
+  matcher: (name) => `A hook on ${name} has a matcher. Claude Code ignores a matcher there, so remove it.`,
   variable: (name) => `A command uses ${name}, which would change it after you approve it.`,
   file: (name) => `${name} is named but is not in the app's copy.`,
   inline: () => "plugin.json holds hooks itself. Move them to hooks/hooks.json.",

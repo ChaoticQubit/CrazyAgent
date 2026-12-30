@@ -813,6 +813,28 @@ fn codex_gets_its_skills_in_its_home_and_its_hooks_as_trusted_words() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_matcher_the_agent_ignores_is_not_named_to_the_owner() {
+    let state = stored();
+    let hooks = [
+        hook("Interrupt", Some("Bash")),
+        hook("Stop", Some("Bash")),
+        hook("PreToolUse", Some("Bash")),
+    ];
+    for (codex, interrupt) in [
+        (false, "- hook on Interrupt (Bash)"),
+        (true, "- hook on Interrupt"),
+    ] {
+        let home = state.home(if codex { "a" } else { "b" });
+        let packs = Packs::place(&[], &hooks, codex, false, &home, &state.layout).expect("placed");
+        assert_eq!(
+            packs.lines,
+            [interrupt, "- hook on Stop", "- hook on PreToolUse (Bash)"]
+        );
+    }
+}
+
 #[test]
 fn a_hook_is_trusted_by_the_hash_codex_0_180_computes() {
     let told = |event, matcher, command: &str, timeout| {

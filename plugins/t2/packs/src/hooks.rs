@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use sdk::Refusal;
 use sdk::json::{self, Json};
-use sdk::launch::{Asked, FolderId, Hook as Given, hook_event, runs_hook};
+use sdk::launch::{Asked, FolderId, Hook as Given, hook_event, runs_hook, takes_matcher};
 use sdk::text::plain;
 
 use crate::skills::{
@@ -303,6 +303,10 @@ fn hooks_file(out: &mut Folder, files: &[(String, u64)], value: &Json) -> Result
                 Some(matcher) => Some(matcher.as_text().ok_or_else(shape)?),
             };
             let matcher = matcher.filter(|matcher| !matcher.is_empty());
+            if matcher.is_some() && !takes_matcher(event) {
+                out.problem("matcher", event);
+            }
+            let matcher = matcher.filter(|_| takes_matcher(event));
             for hook in group
                 .field("hooks")
                 .and_then(Json::items)
@@ -432,9 +436,10 @@ fn number_or_null(value: &Json, field: &str) -> Option<Option<u32>> {
 fn parsed(name: &str, bytes: &[u8]) -> Option<Record> {
     let value = json::read(bytes).ok()?;
     let hook = |hook: &Json| {
+        let event = hook.field("event")?.as_text()?;
         Some(Hook {
-            event: hook.field("event")?.as_text()?.into(),
-            matcher: text_or_null(hook, "matcher")?,
+            event: event.into(),
+            matcher: text_or_null(hook, "matcher")?.filter(|_| takes_matcher(event)),
             command: hook.field("command")?.as_text()?.into(),
             timeout: number_or_null(hook, "timeout")?,
         })

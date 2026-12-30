@@ -54,7 +54,7 @@ fn a_launch_file_is_new_private_and_never_written_through_a_link() {
 
 #[test]
 fn both_harnesses_place_every_hook_event_they_are_said_to_have() {
-    for (event, in_codex) in sdk::launch::HOOK_EVENTS {
+    for (event, in_codex, _) in sdk::launch::HOOK_EVENTS {
         let placed = codex_hooks::hook(event, None, "true".to_owned(), None);
         assert_eq!(placed.is_some(), in_codex, "{event}");
         assert_eq!(sdk::launch::runs_hook("codex", event), in_codex, "{event}");

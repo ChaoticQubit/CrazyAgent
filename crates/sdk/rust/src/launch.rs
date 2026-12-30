@@ -72,55 +72,62 @@ pub struct Hook {
     pub folder: FolderId,
 }
 
-/// Each event Claude Code 2.1.358 runs a hook on, and whether Codex 0.180.0 has it too. Both
-/// ignore a hook on any other.
-pub const HOOK_EVENTS: [(&str, bool); 35] = [
-    ("ConfigChange", false),
-    ("CwdChanged", false),
-    ("DirectoryAdded", false),
-    ("Elicitation", false),
-    ("ElicitationResult", false),
-    ("FileChanged", false),
-    ("InstructionsLoaded", false),
-    ("Interrupt", true),
-    ("MessageDisplay", false),
-    ("Notification", false),
-    ("PermissionDenied", false),
-    ("PermissionRequest", true),
-    ("PostCompact", true),
-    ("PostModelSwitch", false),
-    ("PostToolBatch", false),
-    ("PostToolUse", true),
-    ("PostToolUseFailure", false),
-    ("PreCompact", true),
-    ("PreModelSwitch", false),
-    ("PreSkillShellCommand", false),
-    ("PreToolUse", true),
-    ("SessionEnd", true),
-    ("SessionStart", true),
-    ("Setup", false),
-    ("Stop", true),
-    ("StopFailure", false),
-    ("SubagentStart", true),
-    ("SubagentStop", true),
-    ("TaskCompleted", false),
-    ("TaskCreated", false),
-    ("TeammateIdle", false),
-    ("UserPromptExpansion", false),
-    ("UserPromptSubmit", true),
-    ("WorktreeCreate", false),
-    ("WorktreeRemove", false),
+/// Each event Claude Code 2.1.358 runs a hook on, whether Codex 0.180.0 has it too and whether
+/// Claude Code uses a matcher there. Both ignore a hook on any other.
+pub const HOOK_EVENTS: [(&str, bool, bool); 35] = [
+    ("ConfigChange", false, true),
+    ("CwdChanged", false, false),
+    ("DirectoryAdded", false, true),
+    ("Elicitation", false, true),
+    ("ElicitationResult", false, true),
+    ("FileChanged", false, true),
+    ("InstructionsLoaded", false, true),
+    ("Interrupt", true, true),
+    ("MessageDisplay", false, false),
+    ("Notification", false, true),
+    ("PermissionDenied", false, true),
+    ("PermissionRequest", true, true),
+    ("PostCompact", true, true),
+    ("PostModelSwitch", false, true),
+    ("PostToolBatch", false, false),
+    ("PostToolUse", true, true),
+    ("PostToolUseFailure", false, true),
+    ("PreCompact", true, true),
+    ("PreModelSwitch", false, true),
+    ("PreSkillShellCommand", false, true),
+    ("PreToolUse", true, true),
+    ("SessionEnd", true, true),
+    ("SessionStart", true, true),
+    ("Setup", false, true),
+    ("Stop", true, false),
+    ("StopFailure", false, true),
+    ("SubagentStart", true, true),
+    ("SubagentStop", true, true),
+    ("TaskCompleted", false, false),
+    ("TaskCreated", false, false),
+    ("TeammateIdle", false, false),
+    ("UserPromptExpansion", false, true),
+    ("UserPromptSubmit", true, false),
+    ("WorktreeCreate", false, false),
+    ("WorktreeRemove", false, false),
 ];
 
 /// Whether some harness runs a hook on an event.
 pub fn hook_event(event: &str) -> bool {
-    HOOK_EVENTS.iter().any(|(known, _)| *known == event)
+    HOOK_EVENTS.iter().any(|(known, _, _)| *known == event)
+}
+
+/// Whether Claude Code uses a hook's matcher on an event; on the others it ignores one.
+pub fn takes_matcher(event: &str) -> bool {
+    HOOK_EVENTS
+        .iter()
+        .any(|(known, _, matched)| *known == event && *matched)
 }
 
 /// Whether a harness runs a hook on an event. Inputs: the harness's id and the event.
 pub fn runs_hook(harness: &str, event: &str) -> bool {
-    let known = HOOK_EVENTS.iter().find(|(known, _)| *known == event);
-    known.is_some_and(|(_, codex)| match harness {
+    let known = HOOK_EVENTS.iter().find(|(known, _, _)| *known == event);
+    known.is_some_and(|(_, codex, _)| match harness {
         "claude-code" => true,
         "codex" => *codex,
         _ => false,
