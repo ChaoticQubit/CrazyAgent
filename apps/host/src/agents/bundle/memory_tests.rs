@@ -312,7 +312,8 @@ fn a_suggested_note_waits_for_the_owner_and_only_then_reaches_agents() {
 
     let approve = json!({ "id": notes[0]["id"], "shown": "Use short names.", "text": null });
     write(&owner, "memory.approve", &approve);
-    let found = json!({ "notes": ["Use short names."], "left_out": 0 });
+    let found = json!({ "text": "Use short names.", "read_by_owner": true });
+    let found = json!({ "notes": [found], "left_out": 0 });
     assert_eq!(peer.data("recall", json!({ "query": "short" })), found);
     assert_eq!(sections(desk.as_ref(), "p1"), ["- Use short names."]);
 

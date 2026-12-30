@@ -47,7 +47,7 @@ pub(crate) struct Record {
     /// The agent that suggested it, none for a note the owner wrote.
     from: Option<String>,
     /// Saved by an agent, its words never read and saved by the owner.
-    unchecked: bool,
+    pub(crate) unchecked: bool,
     /// The project of the agent that suggested it, none for a note the owner wrote.
     pub(crate) by: Option<String>,
 }

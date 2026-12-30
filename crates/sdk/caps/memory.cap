@@ -4,7 +4,8 @@ type Note { id: text, project: option<text>, text: text, state: NoteState, left_
 type NotePage { notes: list<Note>, next: option<text>, left_out: u32 }
 type MemorySettings { ask_first: bool, this_project_only: bool }
 type Proposed { id: text, text: text, everywhere: bool }
-type Recalled { notes: list<text>, left_out: u32 }
+type RecalledNote { text: text, read_by_owner: bool }
+type Recalled { notes: list<RecalledNote>, left_out: u32 }
 type LeftOut { name: text, why: text }
 type Found { name: text, words: text }
 type Imported { notes: list<Found>, left_out: list<LeftOut> }

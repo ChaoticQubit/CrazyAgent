@@ -7,7 +7,7 @@ use sdk::generated::memory::{MemorySettings, NoteState, Proposed, Recalled};
 
 use super::{propose, recall, save_settings, settings};
 use crate::notes::tests::{Kept, section, seen, shown, texts, told};
-use crate::notes::{Store, add, keep_unchecked, page};
+use crate::notes::{Store, add, approve, keep_unchecked, page};
 
 fn settle(store: &mut Kept, ask_first: bool, this_project_only: bool) {
     save_settings(
@@ -26,7 +26,7 @@ fn suggested(store: &mut Kept, everywhere: bool, text: &str) -> Result<Proposed,
 
 fn found(store: &Kept, project: &str, query: &str) -> Vec<String> {
     let Recalled { notes, .. } = recall(store, project, query).expect("searched");
-    notes
+    notes.into_iter().map(|note| note.text).collect()
 }
 
 fn code<T: core::fmt::Debug>(done: Result<T, Refusal>) -> String {
@@ -110,6 +110,27 @@ fn recall_gives_the_approved_notes_of_the_project_and_of_every_project() {
         code(recall(&store, "p1", &"a".repeat(101))),
         "memory_search_long"
     );
+}
+
+#[test]
+fn recall_says_which_notes_the_owner_has_read() {
+    let mut store = Kept::default();
+    add(&mut store, Some("p1".into()), "the owner's").expect("kept");
+    let saved = propose(&mut store, "p1", "Codex", false, "an agent's").expect("kept");
+    keep_unchecked(&mut store, &saved.id, &saved.text).expect("saved unread");
+    let read = |store: &Kept| {
+        let found = recall(store, "p1", "").expect("searched").notes;
+        let mut found: Vec<_> = found
+            .into_iter()
+            .map(|note| (note.text, note.read_by_owner))
+            .collect();
+        found.sort();
+        found
+    };
+    let (theirs, own) = (String::from("an agent's"), String::from("the owner's"));
+    assert_eq!(read(&store), [(theirs.clone(), false), (own.clone(), true)]);
+    approve(&mut store, &saved.id, "an agent's", None).expect("read and saved");
+    assert_eq!(read(&store), [(theirs, true), (own, true)]);
 }
 
 #[test]

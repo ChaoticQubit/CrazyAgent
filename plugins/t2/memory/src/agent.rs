@@ -2,7 +2,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::memory::{MemorySettings, NoteState, Proposed, Recalled};
+use sdk::generated::memory::{MemorySettings, NoteState, Proposed, Recalled, RecalledNote};
 use sdk::json::{self, Json};
 
 use crate::notes::{self, GIVEN_BYTES_MAX, GIVEN_MAX, Store, hidden, hides, refused};
@@ -103,7 +103,7 @@ pub(crate) fn propose(
 
 /// The approved notes an agent finds. Inputs: the store, the agent's project and the words
 /// it looks for. Output: the approved notes of that project and then of every project that
-/// hold every word, newest first, as many as fit one launch's bounds, and how many did not.
+/// hold every word, each with whether the owner has read it, newest first, as many as fit one launch's bounds, and how many did not.
 pub(crate) fn recall(store: &dyn Store, project: &str, query: &str) -> Result<Recalled, Refusal> {
     notes::searched(query)?;
     if hides(query) {
@@ -130,7 +130,10 @@ pub(crate) fn recall(store: &dyn Store, project: &str, query: &str) -> Result<Re
             continue;
         }
         bytes += record.text.len();
-        found.push(record.text.clone());
+        found.push(RecalledNote {
+            text: record.text.clone(),
+            read_by_owner: !record.unchecked,
+        });
     }
     Ok(Recalled {
         notes: found,

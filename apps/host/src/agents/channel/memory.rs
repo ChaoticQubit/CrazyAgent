@@ -175,7 +175,12 @@ pub(super) fn run(
                     "memory_search_long" | "memory_note_hidden" => SEARCH_INVALID,
                     _ => UNAVAILABLE,
                 })?;
-            Ok(json!({ "notes": found.notes, "left_out": found.left_out }))
+            let notes: Vec<_> = found
+                .notes
+                .into_iter()
+                .map(|note| json!({ "text": note.text, "read_by_owner": note.read_by_owner }))
+                .collect();
+            Ok(json!({ "notes": notes, "left_out": found.left_out }))
         }
     }
 }
