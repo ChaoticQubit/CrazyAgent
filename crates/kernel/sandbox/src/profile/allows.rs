@@ -1205,6 +1205,14 @@ impl ProjectSandbox {
                 if remotes.iter().any(|remote| matches!(remote, SandboxRemote::AnyHost(_))))
     }
 
+    /// Whether the project root is a scratch folder the engine made for this one run
+    /// ([`Self::in_engine_scratch`]), which the run may write whole, its top included. Output: the
+    /// answer.
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    pub(crate) fn writes_whole_root(&self) -> bool {
+        self.scratch_engine.is_some()
+    }
+
     /// Whether the Linux sockets setting starts nothing in this sandbox: `Refuse` with a limited
     /// network, but for the git of [`Self::adding_worktrees`] with no network at all, which is no
     /// agent. Output: the answer.

@@ -735,7 +735,8 @@ impl Grants {
 
     /// The grants of a launch. Under the call supervisor the app's own git gets the project's git
     /// folder as one git folder grant, with what [`own_git::opened`] names held, in place of its
-    /// existing entries; every other launch gets the same grants with a supervisor and without.
+    /// existing entries; every other launch gets the same grants with a supervisor and without. A
+    /// run in an engine scratch writes that one folder whole, with nothing in it kept from it.
     /// Inputs: the policy and whether a supervisor holds the launch. Output: the grants, or the
     /// refusal.
     pub(crate) fn for_launch(
@@ -751,7 +752,11 @@ impl Grants {
         let project = sandbox.project_root();
         let git = project.join(".git");
         let state = project.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
-        let protected = sandbox.protected_paths();
+        let protected = if sandbox.writes_whole_root() {
+            Vec::new()
+        } else {
+            sandbox.protected_paths()
+        };
         let objects = git.join("objects");
         let objects_info = objects.join("info");
         let followed: Vec<PathBuf> = GIT_FOLLOWED
@@ -773,7 +778,7 @@ impl Grants {
                 git_write.push(root.clone());
                 continue;
             }
-            if root != project {
+            if root != project || sandbox.writes_whole_root() {
                 write.push(root.clone());
                 continue;
             }
@@ -1319,5 +1324,7 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 mod engine_rows;
 #[cfg(test)]
 mod own_git_rows;
+#[cfg(test)]
+mod scratch_rows;
 #[cfg(test)]
 mod tests;
