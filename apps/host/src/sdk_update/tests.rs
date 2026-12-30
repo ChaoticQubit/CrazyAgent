@@ -138,7 +138,8 @@ fn update_orders_are_answered_for_the_app_to_carry_out() {
 #[test]
 fn the_terminal_command_links_the_app_beside_the_host_and_keeps_the_owners_file() {
     use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
+    let beside = std::env::current_exe().unwrap();
+    let root = tempfile::tempdir_in(beside.parent().unwrap()).unwrap();
     let root = root.path().canonicalize().unwrap();
     let app = root.join("app");
     std::fs::create_dir(&app).unwrap();

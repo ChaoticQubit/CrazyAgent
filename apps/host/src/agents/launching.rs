@@ -589,6 +589,7 @@ impl AgentCaps {
         let handoff = Handoff {
             source: &source,
             agent_home,
+            #[cfg(target_os = "macos")]
             agents: self.layout.agents(),
             codex,
         };

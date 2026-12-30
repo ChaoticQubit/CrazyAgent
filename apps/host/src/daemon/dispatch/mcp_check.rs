@@ -18,9 +18,6 @@ use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
 use crate::switches::HostSwitches;
 
-/// The call that has a server started once and asked for its tools.
-pub(super) const CHECK: &str = "mcp.check";
-
 const NO_KEY: &str = "a key it needs is not saved";
 const NO_SANDBOX: &str = "the sandbox for the check could not be set up";
 const NO_POLICY: &str = "the project's settings could not be read";
@@ -151,14 +148,6 @@ impl Dispatch {
             });
         });
         answer
-    }
-
-    /// Ends every check a stopped host left running, before any call is served.
-    pub(crate) fn abandon_checks(&self) {
-        let ended = self.as_mcp(|host, _| crazyagent_plugin_mcp::abandon_checks(host));
-        if ended.is_err() {
-            eprintln!("host_server_checks_left");
-        }
     }
 }
 

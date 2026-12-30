@@ -3,7 +3,6 @@ use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::process::Stdio;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -17,6 +16,7 @@ use serde_json::{Value, json};
 use super::account_home::{self, sign_in_home};
 use super::codex::Lines;
 use super::{AgentCaps, Held, failed, rejected, write_line};
+use crate::browser::{Browser, system_browser};
 
 /// The most sign-ins open at once.
 const FLOWS_MAX: usize = 4;
@@ -215,45 +215,6 @@ impl Drop for Flow {
         *locked(&self.view) = View::of(SignInState::SignedOut);
         let _ = self.runs.stop(self.owner, self.run);
     }
-}
-
-/// Opens an address in the owner's browser. It is only ever given an address this host has
-/// checked against the maker's own sign-in origin, never one a caller named.
-pub(crate) type Browser = Arc<dyn Fn(&str) + Send + Sync>;
-
-/// The system's own opener, with no shell. A failure is not reported, as the page draws the
-/// address as well.
-#[cfg(not(test))]
-pub(crate) fn system_browser() -> Browser {
-    opening(if cfg!(target_os = "macos") {
-        "/usr/bin/open"
-    } else {
-        "/usr/bin/xdg-open"
-    })
-}
-
-/// A browser that gives an address to `program` as its only argument, with no shell and no
-/// terminal, and reaps it on a thread of its own.
-pub(super) fn opening(program: &'static str) -> Browser {
-    Arc::new(move |url| {
-        let mut opener = Command::new(program);
-        opener
-            .arg(url)
-            .stderr(Stdio::null())
-            .stdout(Stdio::null())
-            .stdin(Stdio::null());
-        let Ok(mut opened) = opener.spawn() else {
-            return;
-        };
-        let reaper = std::thread::Builder::new().name("sign-in-browser".into());
-        let _ = reaper.spawn(move || opened.wait());
-    })
-}
-
-/// No test opens a real browser.
-#[cfg(test)]
-pub(crate) fn system_browser() -> Browser {
-    Arc::new(|_| {})
 }
 
 /// The open sign-ins, by harness and account, and how long the owner has to finish one.

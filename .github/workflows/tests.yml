@@ -73,8 +73,13 @@ jobs:
           (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
           sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
           test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
+      - name: Fetch the crates of every system
+        run: cargo fetch --locked
       - name: Build the programs the rows start
         run: cargo build --locked -p crazyagent-kernel-sandbox --bins
+      - name: Prove the call supervisor
+        continue-on-error: true
+        run: cargo nextest run --profile farm --locked --no-capture -p crazyagent-host -p crazyagent-kernel-sandbox -E 'test(the_linux_call_supervisor)'
       - name: Run the rows
         run: >-
           cargo nextest run --profile farm --locked

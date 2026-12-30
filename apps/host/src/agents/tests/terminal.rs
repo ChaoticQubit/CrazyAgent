@@ -4,15 +4,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
 use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
 
 use super::usage::{account, counted, counts};
 use super::{Case, PLUGIN, git, signed_in_as};
+#[cfg(target_os = "macos")]
+use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer, interactive, only_wheel, serve};
-use crate::agents::{Accounts, Picked, Projects};
+use crate::agents::{Accounts, Picked};
 use crate::poll_support::poll_until;
+#[cfg(target_os = "macos")]
 use crate::project_policy::LaunchPaths;
 use crate::store;
 use crazyagent_plugin_harnesses::launch::Account;
@@ -408,6 +412,9 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
         rows: 24,
         cols: 80,
     };
+    if shell_is_off(&case, shell()) {
+        return;
+    }
     let kept = opened(&case, shell());
     let ended = opened(&case, shell());
     typed(&case, &ended, "exit\r");
@@ -428,8 +435,10 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
     assert_eq!(listed(), Answer::Shells(Vec::new()));
 }
 
+#[cfg(target_os = "macos")]
 struct Unbounded(PathBuf);
 
+#[cfg(target_os = "macos")]
 impl Projects for Unbounded {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -493,8 +502,10 @@ fn a_full_access_shell_and_session_start_on_a_terminal_with_no_sandbox() {
     case.caps.terminal(Action::Close { id }).expect("closed");
 }
 
+#[cfg(target_os = "macos")]
 struct Hiding(PathBuf);
 
+#[cfg(target_os = "macos")]
 impl Projects for Hiding {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -552,6 +563,18 @@ fn a_terminal_request_that_is_not_one_is_refused_with_a_code() {
     );
 }
 
+/// Whether this system serves no project shell, as every system but macOS, once asking for
+/// one was refused and left nothing running. Inputs: the case and the request. Output: the
+/// answer; a row that needs a shell ends on true.
+fn shell_is_off(case: &Case, shell: Action) -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    refused(case.caps.terminal(shell), "terminal_shell_refused");
+    assert_eq!(case.caps.running().expect("none"), 0);
+    true
+}
+
 #[test]
 fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
     let case = Case::new();
@@ -560,6 +583,9 @@ fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
         rows: 24,
         cols: 80,
     };
+    if shell_is_off(&case, shell()) {
+        return;
+    }
     let id = opened(&case, shell());
     assert_eq!(case.caps.running().expect("counted"), 1);
     case.caps.close(false).expect_err("a shell runs");

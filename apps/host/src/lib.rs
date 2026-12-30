@@ -29,6 +29,8 @@ mod agent_desk_tests;
 /// the host's agent sandbox, and its changes accepted or discarded by the owner.
 #[cfg(unix)]
 pub mod agents;
+/// Opening an address in the owner's browser.
+mod browser;
 /// The `context_rows` provider over the context plugin's own records.
 pub mod context_rows;
 #[cfg(test)]

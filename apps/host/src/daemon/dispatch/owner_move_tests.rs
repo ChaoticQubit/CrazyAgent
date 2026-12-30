@@ -240,6 +240,22 @@ impl Rig {
         self.pick(Picking::UseProjectFolder, &shown.to_string())
     }
 
+    /// Starts an agent and accepts its work, which leaves its copy. Output: its id.
+    fn accepted(&self) -> String {
+        let agents = &self.agents;
+        let started = agents.start(PLUGIN, "p1".into(), "claude-code".into(), "work".into());
+        let id = started.unwrap().id;
+        let until = Instant::now() + Duration::from_secs(60);
+        assert!(poll_until(until, || {
+            let out = agents.output(PLUGIN, id.clone(), 0).unwrap();
+            String::from_utf8_lossy(&out.data).contains("ready")
+        }));
+        let tree = agents.diff(PLUGIN, id.clone(), 0).unwrap().tree;
+        let done = agents.accept(PLUGIN, id.clone(), tree, "agent: work".into());
+        done.unwrap();
+        id
+    }
+
     fn pending(&self) -> bool {
         home::project_pending(&self.db()).unwrap().is_some()
     }
@@ -455,6 +471,56 @@ fn a_project_with_an_agent_at_work_is_not_moved() {
 }
 
 #[test]
+fn a_move_that_cannot_change_an_agent_copys_git_link_ends_and_says_which_copy() {
+    for way in ["move", "copy", "restart"] {
+        let rig = rig();
+        let id = rig.accepted();
+        let target = rig.home.join("project");
+        let note = |root: &Path| root.join(".git/worktrees").join(&id);
+        let mode = |at: &Path, bits| {
+            fs::set_permissions(note(at), fs::Permissions::from_mode(bits)).unwrap();
+        };
+        mode(&rig.kept, 0o555);
+        match way {
+            "move" => assert_eq!(rig.move_it("move"), json!({ "done": true })),
+            "copy" => drop(rig.copy_unwatched()),
+            _ => {
+                rig.land();
+                rig.restart();
+            }
+        }
+        for root in [&rig.kept, &target].into_iter().filter(|at| at.exists()) {
+            mode(root, 0o755);
+        }
+        assert_eq!(rig.state(), "projects_move_unlinked", "{way}");
+        assert_eq!(rig.folder(), Ok(target), "{way}");
+        assert!(!rig.pending(), "{way}");
+        let rows = rig.agents.activity(PLUGIN, "p1".into(), 0).unwrap().items;
+        let place = format!(".crazyagent/worktrees/{id} in the project's folder");
+        let told: Vec<_> = rows
+            .iter()
+            .filter(|row| row.text.contains(&place))
+            .collect();
+        assert_eq!(told.len(), 1, "{way}");
+        assert!(!told[0].text.contains(rig.home.to_str().unwrap()), "{way}");
+    }
+}
+
+#[test]
+fn what_a_move_could_not_relink_is_said_for_as_long_as_that_it_is_done() {
+    let rig = rig();
+    let ended = |at_ms| landing::MoveEnd {
+        project: "p1".into(),
+        code: Some("projects_move_unlinked".into()),
+        at_ms,
+    };
+    landing::keep_end(&rig.db(), &ended(crate::daemon::dispatch::now_ms())).unwrap();
+    assert_eq!(rig.state(), "projects_move_unlinked");
+    landing::keep_end(&rig.db(), &ended(1)).unwrap();
+    assert_eq!(rig.state(), Value::Null);
+}
+
+#[test]
 fn another_disk_is_told_apart_so_only_a_copy_is_offered() {
     let temp = tempfile::tempdir().unwrap();
     assert!(super::same_disk(temp.path(), temp.path()));
@@ -481,6 +547,33 @@ fn a_linked_checkout_is_not_copied() {
     assert_eq!(files(&rig.kept), before);
     assert_eq!(rig.folder(), Ok(rig.kept.clone()));
     assert!(!rig.home.join("project").exists() && !rig.pending());
+}
+
+#[test]
+fn a_checkout_whose_git_entry_is_a_link_offers_no_copy() {
+    let rig = rig();
+    let outside = rig.home.with_file_name("outside");
+    let git = rig.kept.join(".git");
+    fs::rename(&git, &outside).unwrap();
+    let file = rig.home.with_file_name("file");
+    fs::write(&file, "gitdir: /elsewhere/.git/worktrees/x\n").unwrap();
+    for (to, linked) in [(&outside, false), (&file, true)] {
+        std::os::unix::fs::symlink(to, &git).unwrap();
+        let before = files(&rig.kept);
+        let plan = rig.plan();
+        assert_eq!(
+            (&plan["can_copy"], &plan["linked"]),
+            (&json!(false), &json!(linked)),
+            "{to:?}"
+        );
+        assert_eq!(rig.move_it("copy")["refused"], "home_copy_linked_checkout");
+        assert_eq!(files(&rig.kept), before);
+        assert_eq!(rig.folder(), Ok(rig.kept.clone()));
+        assert!(!rig.home.join("project").exists() && !rig.pending());
+        fs::remove_file(&git).unwrap();
+    }
+    fs::write(&git, vec![b'x'; 65 * 1024]).unwrap();
+    assert_eq!(rig.plan()["can_copy"], false);
 }
 
 #[test]

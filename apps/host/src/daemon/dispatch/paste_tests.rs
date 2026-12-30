@@ -118,6 +118,7 @@ fn a_paste_is_saved_only_for_the_plugin_it_names() {
     assert_eq!(accounts(&dispatch).as_array().map(Vec::len), Some(1));
 }
 
+#[cfg(unix)]
 #[test]
 fn an_agent_runs_on_the_key_the_owner_pasted() {
     use crate::agents::Accounts as _;
@@ -169,6 +170,7 @@ fn an_agent_runs_on_the_key_the_owner_pasted() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_local_model_reaches_codex_as_2_4_4_gave_it_and_never_claude_code() {
     use crate::agents::Accounts as _;
@@ -319,6 +321,14 @@ fn paste_token(pasting: &Pasting) -> std::thread::JoinHandle<Value> {
 fn a_paste_asks_for_a_token_that_may_go_only_to_github() {
     let pasting = hung();
     let asked = github(&pasting.dispatch, "github.save_token");
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            asked["refusal"]["code"], "github_sign_in_unavailable",
+            "{asked}"
+        );
+        assert_eq!(state(&pasting.dispatch), "signed_out");
+        return;
+    }
     assert_eq!(
         asked["ask"],
         json!({"plugin": "github", "hosts": ["api.github.com", "github.com"]}),
@@ -331,6 +341,19 @@ fn a_paste_asks_for_a_token_that_may_go_only_to_github() {
 fn a_secret_store_that_hangs_on_a_paste_stops_no_other_write() {
     let pasting = hung();
     let pasted = paste_token(&pasting);
+    if cfg!(target_os = "linux") {
+        let reply = pasted.join().expect("the paste ends");
+        assert_eq!(
+            reply["refusal"]["code"], "github_sign_in_unavailable",
+            "{reply}"
+        );
+        assert!(
+            pasting.entered.try_recv().is_err(),
+            "no secret store is reached"
+        );
+        assert_eq!(state(&pasting.dispatch), "signed_out");
+        return;
+    }
     pasting
         .entered
         .recv_timeout(WAIT)

@@ -1,6 +1,6 @@
 use super::pane::Input;
+use super::screen::char_cells;
 use kernel_processes::terminal::INPUT_BYTES_MAX;
-use unicode_width::UnicodeWidthChar;
 
 #[cfg(any(windows, test))]
 pub mod compose;
@@ -117,13 +117,6 @@ pub fn text_inputs(text: &str) -> Vec<Input> {
         Input::Text(bytes) if !bytes.is_empty() && bytes.len() <= chunk_max
     )));
     inputs
-}
-
-/// The cells a character takes in the terminal grid: 0 when zero-width, else 1 or 2, since
-/// the grid draws every character wider than one cell (U+17D8 is 3) across two cells.
-/// Input: the character. Output: its cells.
-pub fn char_cells(c: char) -> usize {
-    c.width().unwrap_or(0).min(2)
 }
 
 /// The UTF-16 length of a text, the unit of every AppKit text range. Input: the text.
@@ -275,6 +268,7 @@ impl Ime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_width::UnicodeWidthChar;
 
     fn text(input: &Input) -> &[u8] {
         match input {

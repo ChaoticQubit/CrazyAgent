@@ -44,7 +44,7 @@ struct Shared {
 
 impl Shared {
     /// Rescans the top level of the home and publishes the result. It runs at start and
-    /// after every folder event, dropped or merged events included, so a missed event never
+    /// after every folder event, dropped or merged events included, access reports apart, so a missed event never
     /// leaves a stale list. Output: none; the generation rises when the list or readability
     /// changed.
     fn rescan(&self) {
@@ -63,9 +63,17 @@ impl Shared {
     }
 }
 
+/// Whether a report of the OS watch may mean the folder list changed. Input: the report.
+/// Output: false only for an access (an open or a close), which changes no folder and which
+/// Linux also reports for the rescan's own read of the home; true for every other event and
+/// for an error.
+fn may_change(report: &notify::Result<notify::Event>) -> bool {
+    !matches!(report, Ok(event) if event.kind.is_access())
+}
+
 /// A live watch of the projects home's top-level folders. The OS folder watch (FSEvents on
-/// macOS, inotify on Linux, ReadDirectoryChangesW on Windows) wakes it; every wake rescans
-/// the top level, and a reader of an older list looks again itself, so the list is right even
+/// macOS, inotify on Linux, ReadDirectoryChangesW on Windows) wakes it; every report that
+/// may change the list ([`may_change`]) rescans the top level, and a reader of an older list looks again itself, so the list is right even
 /// when the OS drops, merges or never sends an event.
 pub struct HomeWatch {
     shared: Arc<Shared>,
@@ -88,10 +96,13 @@ impl HomeWatch {
         });
         let events = shared.clone();
         let failed = || StorageError("fs_watch_failed".to_owned());
-        let mut watcher = notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
-            events.rescan();
-        })
-        .map_err(|_| failed())?;
+        let mut watcher =
+            notify::recommended_watcher(move |report: notify::Result<notify::Event>| {
+                if may_change(&report) {
+                    events.rescan();
+                }
+            })
+            .map_err(|_| failed())?;
         watcher
             .watch(home, RecursiveMode::NonRecursive)
             .map_err(|_| failed())?;

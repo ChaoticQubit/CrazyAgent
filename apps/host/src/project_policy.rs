@@ -1,12 +1,14 @@
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kernel_sandbox::access::AccessHooks;
 use kernel_sandbox::error::{SandboxError, invalid};
-use kernel_sandbox::policy::{AgentAccess, AgentFilesRule, AgentNetwork, AgentPolicy};
+#[cfg(unix)]
+use kernel_sandbox::policy::AgentFilesRule;
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use kernel_sandbox::profile::ProjectSandbox;
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
 use kernel_sandbox::python_tool::PythonTool;
@@ -96,6 +98,7 @@ impl LaunchPaths {
     /// editor's own server at that level: no network at Sandboxed, and the project's choice
     /// about agents' files. Input: the terminal's level. Output: the paths, none for a level
     /// above the project's.
+    #[cfg(unix)]
     pub(crate) fn in_editor(mut self, level: AgentAccess) -> Option<Self> {
         if level.wider_than(self.policy.access) {
             return None;
@@ -110,6 +113,7 @@ impl LaunchPaths {
 
     /// What a project's shell may change in agents' folders: the project's choice for the
     /// editor's terminals, everything for the owner's other shells.
+    #[cfg(unix)]
     pub(crate) fn agent_files(&self) -> AgentFilesRule {
         match self.editor {
             true => AgentFilesRule {
@@ -122,6 +126,7 @@ impl LaunchPaths {
 
     /// The paths of the sandbox a server is checked in: a new project's policy with no
     /// folder of the owner's added.
+    #[cfg(unix)]
     pub(crate) fn for_check() -> Self {
         Self {
             editor: false,
@@ -136,6 +141,7 @@ impl LaunchPaths {
 
     /// Opens the launch's sandbox for one socket: the run's own way to ask the owner. Input:
     /// the socket. Output: the paths with it.
+    #[cfg(unix)]
     pub(crate) fn reaching(mut self, socket: PathBuf) -> Self {
         self.asking = Some(socket);
         self
@@ -145,13 +151,16 @@ impl LaunchPaths {
     /// checked the same way, with credential names under it kept closed. A folder reached
     /// by a link or through `..`, or that holds the project or sits in it, is not added.
     /// Inputs: the programs and the project's folders. Output: the paths with them.
+    #[cfg(unix)]
     pub(crate) fn starting<'a>(
         mut self,
         programs: impl Iterator<Item = &'a Path>,
         project: [&Path; 2],
     ) -> Self {
         for folder in programs.filter_map(Path::parent) {
-            let written = folder.components().all(|part| part != Component::ParentDir)
+            let written = folder
+                .components()
+                .all(|part| part != std::path::Component::ParentDir)
                 && !folder.ancestors().any(Path::is_symlink);
             let apart = project
                 .iter()
@@ -168,6 +177,7 @@ impl LaunchPaths {
 
     /// Lets the launch run one Python tool of the app's own. Input: the tool, if there is one.
     /// Output: the paths with it.
+    #[cfg(unix)]
     pub(crate) fn running(mut self, tool: Option<PythonTool>) -> Self {
         self.tool = tool;
         self
@@ -184,17 +194,19 @@ impl LaunchPaths {
     }
 
     /// The folders the launch's agents are kept out of, as saved.
+    #[cfg(unix)]
     pub(crate) fn hidden_folders(&self) -> &[String] {
         &self.hidden
     }
 
     /// The extra folders the launch's agents may read, as saved.
+    #[cfg(unix)]
     pub(crate) fn read_folders(&self) -> &[String] {
         &self.reads
     }
 
     /// Test helper: paths that carry one policy and no folder. Input: the policy.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn under(policy: AgentPolicy) -> Self {
         Self {
             policy,
@@ -204,6 +216,7 @@ impl LaunchPaths {
 
     /// Everything a launch runs under, as bytes a digest covers: the whole policy and the read
     /// and hidden folders. Output: the bytes, the same for the same choices.
+    #[cfg(unix)]
     pub(crate) fn sealed(&self) -> Vec<u8> {
         serde_json::to_vec(&(&self.policy, &self.reads, &self.hidden))
             .expect("saved choices are plain JSON")
@@ -211,7 +224,7 @@ impl LaunchPaths {
 
     /// Test helper: paths that carry one policy, one read folder and one hidden folder, each
     /// left out when empty. Inputs: the policy and the folders.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn under_folders(policy: AgentPolicy, read: &str, hidden: &str) -> Self {
         let listed = |folder: &str| match folder {
             "" => Vec::new(),
@@ -230,7 +243,7 @@ impl LaunchPaths {
 
     /// Test helper: a policy that also keeps the agents out of one folder. Inputs: the
     /// policy and the folder.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn under_hiding(policy: AgentPolicy, folder: &str) -> Self {
         Self {
             policy,
@@ -239,7 +252,7 @@ impl LaunchPaths {
     }
 
     /// Test helper: paths that keep the agents out of one folder. Input: the folder.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn hiding(folder: &str) -> Self {
         Self {
             editor: false,
@@ -580,6 +593,10 @@ pub(crate) fn project_folder(
 /// How long a project's page says that its move is done.
 const MOVED_MS: u64 = 60 * 60 * 1000;
 
+/// How a move ended that is done, but for a git link of an agent's copy that names the old
+/// folder and could not be changed.
+pub(crate) const UNLINKED: &str = "projects_move_unlinked";
+
 /// Why a move that cannot be seen to have ended cannot be settled yet. Input: the move.
 /// Output: `projects_copy_disk_away` for a copy, `projects_move_disk_away` when the folder
 /// around either place of a rename is gone too, else `projects_move_lost`.
@@ -601,8 +618,9 @@ pub(crate) fn unseen_code(pending: &ProjectPending) -> &'static str {
 /// `projects_copy_disk_away` for a copy whose projects folder is not there,
 /// `projects_move_disk_away` or `projects_move_lost` for a folder that cannot be seen,
 /// `projects_move_unfinished` for a folder that landed with steps left,
-/// `projects_move_finished` for an hour after a move that went on by itself, the code of why
-/// the last such move did not happen, or none.
+/// `projects_move_finished` for an hour after a move that went on by itself, [`UNLINKED`] as
+/// long after any move it says so of, the code of why the last one that went on by itself did
+/// not happen, or none.
 fn move_state(
     state: &Connection,
     copying: Option<&str>,
@@ -625,9 +643,9 @@ fn move_state(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
     let lately = now_ms.abs_diff(end.at_ms) <= MOVED_MS;
-    Ok(end
-        .code
-        .or_else(|| lately.then(|| "projects_move_finished".to_owned())))
+    let done = end.code.as_deref().is_none_or(|code| code == UNLINKED);
+    let code = end.code.unwrap_or_else(|| "projects_move_finished".into());
+    Ok((lately || !done).then_some(code))
 }
 
 /// Checks the folders to keep a project's agents out of: each an existing folder inside the

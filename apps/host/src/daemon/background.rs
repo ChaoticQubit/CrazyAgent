@@ -5,6 +5,7 @@ use std::path::Path;
 pub(super) const BACKGROUND: &str = "--background";
 
 /// The background host's log in its state root.
+#[cfg(unix)]
 pub(super) const LOG_NAME: &str = "host.log";
 
 /// Points stderr at the state root's log, so the host never writes to a pipe whose reader is

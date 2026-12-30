@@ -896,6 +896,7 @@ fn the_dispatcher_starts_an_agent_that_cannot_read_a_hidden_folder() {
 pub(super) struct Stored {
     pub(super) agents: AgentCaps,
     pub(super) state_root: PathBuf,
+    #[cfg(target_os = "macos")]
     pub(super) bin: PathBuf,
     writer: Connection,
     project: PathBuf,
@@ -983,6 +984,7 @@ pub(super) fn stored(script: &str, hide: bool) -> Stored {
     Stored {
         agents,
         state_root,
+        #[cfg(target_os = "macos")]
         bin,
         writer,
         project,
