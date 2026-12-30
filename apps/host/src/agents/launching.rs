@@ -490,6 +490,7 @@ impl AgentCaps {
             &Starting {
                 project: &record.root,
                 agent: &record.id,
+                account: picked.id,
                 harness: &record.harness,
                 began: &began,
                 servers: servers.plugged(&added.servers).collect(),

@@ -3699,13 +3699,13 @@ const NETWORKS                   = [
   { value: "none", label: "None", means: "Only the model the agent runs on." },
 ];
 const CACHES                   = [
-  { value: "shared", label: "Shared by agents with the same access", means: "A package downloads once, but one agent can change what another installs." },
+  { value: "shared", label: "Shared by agents with the same access", means: "A package downloads once for agents given the same tool servers, but one agent can change what another installs." },
   { value: "per_agent", label: "One per agent", means: "No agent sees what another downloaded, but each downloads its own packages." },
 ];
 
 const HOME_CACHES                   = [
   { value: "keep", label: "Keep", means: "An agent keeps its .cache and npm cache from start to start, whatever level wrote them, so tools download less." },
-  { value: "clear_when_raised", label: "Clear when access is raised", means: "An agent loses its .cache and npm cache when it starts with more access than a run that filled them, so nothing a narrower run left there reaches a wider one." },
+  { value: "clear_when_raised", label: "Clear when access is raised", means: "An agent loses its .cache and npm cache when it starts with more access than a run that filled them, so nothing a narrower run left there reaches a wider one. What it left on another account waits until it runs on that account again." },
   { value: "clear_every_launch", label: "Clear every launch", means: "An agent loses its .cache and npm cache at every start; tools download what they need again." },
 ];
 

@@ -551,3 +551,46 @@ fn an_agents_own_tool_cache_is_not_the_one_it_had_on_another_account() {
         assert_eq!(again(&case, &agent), BOTH, "{scope:?}: back");
     }
 }
+
+/// Under the default a run on another account finds nothing, and each account's caches wait for its
+/// next run; Keep carries them from account to account.
+#[test]
+fn home_caches_wait_for_the_account_that_filled_them_unless_all_are_kept() {
+    let (mut case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::default());
+    let agent = started(&case);
+    on(&mut case, 8);
+    assert_eq!(again(&case, &agent), NEITHER);
+    for account in [7, 8] {
+        on(&mut case, account);
+        assert_eq!(again(&case, &agent), BOTH, "{account}");
+    }
+    stop(&case, &agent);
+    assert_eq!(shelves(&case).len(), 2);
+    saved.lock().expect("saved").home_caches = HomeCaches::ClearEveryLaunch;
+    assert_eq!(again(&case, &agent), NEITHER);
+    assert!(shelves(&case).is_empty(), "every account's are cleared");
+
+    let (mut case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::Keep);
+    let agent = started(&case);
+    for account in [8, 7] {
+        on(&mut case, account);
+        assert_eq!(again(&case, &agent), BOTH, "{account} under Keep");
+    }
+    saved.lock().expect("saved").home_caches = HomeCaches::ClearWhenRaised;
+    assert_eq!(again(&case, &agent), NEITHER, "filled on both accounts");
+}
+
+#[test]
+fn a_discarded_agent_takes_the_caches_of_every_account_with_it() {
+    let (mut case, _) = choosing(AgentAccess::Sandboxed, HomeCaches::default());
+    let agent = started(&case);
+    on(&mut case, 8);
+    assert_eq!(again(&case, &agent), NEITHER);
+    stop(&case, &agent);
+    assert_eq!(shelves(&case).len(), 2);
+    let tree = shown(&case, &agent);
+    case.caps
+        .discard(PLUGIN, agent.id.clone(), tree)
+        .expect("discarded");
+    assert!(shelves(&case).is_empty());
+}
