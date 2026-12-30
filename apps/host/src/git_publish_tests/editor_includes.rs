@@ -191,7 +191,7 @@ fn the_ssh_settings_a_command_names_are_followed_too() {
     fs::write(case.home().join("work"), "\nInclude away/theirs\n").unwrap();
     for options in [
         "-F ~/work",
-        "-F~/work",
+        "-F  ~/work",
         "-4F $HOME/work",
         "-i ~/key -vF ~/work",
     ] {

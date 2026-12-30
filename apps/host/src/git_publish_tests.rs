@@ -22,6 +22,8 @@ mod editor_includes;
 mod editor_index;
 #[path = "git_publish_tests/editor_links.rs"]
 mod editor_links;
+#[path = "git_publish_tests/editor_named.rs"]
+mod editor_named;
 #[path = "git_publish_tests/editor_places.rs"]
 mod editor_places;
 #[path = "git_publish_tests/editor_plan.rs"]
