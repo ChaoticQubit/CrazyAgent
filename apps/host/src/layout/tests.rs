@@ -615,6 +615,91 @@ fn the_tree_removal_never_follows_a_planted_link() {
     assert!(outside.join("keep").is_file());
 }
 
+/// A folder with a file in it, then shut to the given mode, as Go leaves its module cache.
+#[cfg(unix)]
+fn shut(folder: &Path, mode: u32) {
+    fs::create_dir_all(folder).unwrap();
+    fs::write(folder.join("module"), "").unwrap();
+    set_mode(folder, mode);
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// A run's folder goes also when its home holds folders an agent shut.
+#[cfg(unix)]
+#[test]
+fn a_torn_down_run_leaves_no_folder_the_agent_shut() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let _scope = LayoutScope::enter(&layout);
+    for (name, mode) in [("read-only", 0o555), ("closed", 0o000)] {
+        let run = layout.agents().join(name);
+        let module = run.join("home/go/pkg/mod/example");
+        shut(&module.join("inner"), mode);
+        set_mode(&module, mode);
+        let profile = layout.profiles().join(name);
+        fs::write(&profile, "").unwrap();
+        assert!(crate::sdk_exec::torn_down(&run, &profile), "{name}");
+        assert!(fs::symlink_metadata(&run).is_err(), "{name}");
+    }
+}
+
+/// Opening what an agent shut changes nothing a planted link or hard link names outside its home.
+#[cfg(unix)]
+#[test]
+fn opening_a_shut_folder_changes_no_mode_outside_the_run() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let outside = folders.root.join("outside");
+    shut(&outside, 0o555);
+    let file = folders.root.join("file");
+    fs::write(&file, "").unwrap();
+    set_mode(&file, 0o400);
+    let run = layout.agents().join("run");
+    let home = run.join("home");
+    fs::create_dir_all(home.join("shut")).unwrap();
+    link(&outside, &home.join("shut/linked"));
+    fs::hard_link(&file, home.join("shut/pinned")).unwrap();
+    set_mode(&home.join("shut"), 0o555);
+    assert!(remove_agent_tree_in(&layout, &run).is_ok());
+    assert!(fs::symlink_metadata(&run).is_err());
+    assert_eq!((mode_of(&outside), mode_of(&file)), (0o555, 0o400));
+    assert!(outside.join("module").is_file());
+    set_mode(&outside, 0o700);
+}
+
+/// What is set aside of the tool caches goes also with folders an agent shut.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_set_aside_cache_with_shut_folders_is_removed() {
+    use std::os::fd::AsFd as _;
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let _scope = LayoutScope::enter(&layout);
+    let caches = layout.state_root().join(kernel_sandbox::tool_cache::FOLDER);
+    shut(&caches.join(".removed-1/go/inner"), 0o555);
+    set_mode(&caches.join(".removed-1/go"), 0o000);
+    let opened = fs::File::open(&caches).unwrap();
+    assert_eq!(
+        super::remove_cache_entry(opened.as_fd(), ".removed-1", "test_refused"),
+        Ok(())
+    );
+    assert!(fs::symlink_metadata(caches.join(".removed-1")).is_err());
+}
+
 /// Removing an entry of an agent home never follows a link: a link planted in the entry, or
 /// the entry itself as a link, goes as that link, and what it names stays.
 #[cfg(unix)]

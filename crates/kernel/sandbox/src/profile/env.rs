@@ -72,10 +72,16 @@ impl From<LineageToken> for String {
     }
 }
 
-/// The variables that point an agent's tools at its tool cache: uv's cache, and the pnpm store, the
-/// only store variable pnpm 12 reads. [`agent_process_env`] keeps a harness from replacing either
-/// once the sandbox set it.
-pub const TOOL_CACHE_ENV: [&str; 2] = ["UV_CACHE_DIR", "pnpm_config_store_dir"];
+/// The variables that point an agent's tools at its caches: uv's cache, the pnpm store, the only
+/// store variable pnpm 12 reads, pnpm's metadata, and the folder pnpm locks its store in, which is
+/// the shared `/tmp` when it is not set. [`agent_process_env`] keeps a harness from replacing one
+/// the sandbox set.
+pub const TOOL_CACHE_ENV: [&str; 4] = [
+    "UV_CACHE_DIR",
+    "pnpm_config_store_dir",
+    "pnpm_config_cache_dir",
+    "XDG_RUNTIME_DIR",
+];
 
 /// Tells whether one variable may reach an agent process with this value: a name
 /// [`agent_env_refused`] accepts, a fixed [`AGENT_GIT_ENV`] pair, a model key name holding the

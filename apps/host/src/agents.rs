@@ -26,7 +26,7 @@ use sdk::launch::Role;
 
 use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
-use crate::sdk_exec::{ExecCaps, Leaves, torn_down};
+use crate::sdk_exec::{ExecCaps, Leaves};
 use crate::sdk_install::{STOP_LAPSED, lock_within};
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
@@ -56,6 +56,7 @@ mod finished;
 mod git;
 pub(crate) mod graph;
 mod harness_file;
+mod home_caches;
 pub(crate) mod host;
 mod input_gate;
 mod kept;
@@ -358,6 +359,7 @@ impl AgentCaps {
             Some(kept)
         });
         caches::discard_unlisted(&self.layout, kept.as_deref());
+        home_caches::discard_strays(&self.layout, &held);
     }
 
     /// Prepares a project's tool cache for one start before the start takes what is held, so
@@ -708,7 +710,7 @@ impl AgentCaps {
             }
             drop(live.credential);
             if end != End::Unconfirmed {
-                torn_down(&live.leaves.folder, &live.leaves.profile);
+                home_caches::leave(&self.layout, live.began.caches, end, &live.leaves);
             }
             if let Some(account) = live.account {
                 self.accounts.release(account);
@@ -1449,7 +1451,8 @@ impl Drop for AgentCaps {
                 usage.collect();
             }
             drop(live.channel);
-            let ended = self.end_run(live.leaves.owner, live.run) == End::Whole;
+            let end = self.end_run(live.leaves.owner, live.run);
+            let ended = end == End::Whole;
             if let Ok(mut record) = Self::record(&held, &id)
                 && Self::written_by(&mut held, &mut record, |writer| writer.ended(ended)).is_err()
             {
@@ -1463,7 +1466,7 @@ impl Drop for AgentCaps {
                 self.keep_conversation(&mut held, &id, kind, &live.leaves.home);
             }
             drop(live.credential);
-            torn_down(&live.leaves.folder, &live.leaves.profile);
+            home_caches::leave(&self.layout, live.began.caches, end, &live.leaves);
         }
     }
 }

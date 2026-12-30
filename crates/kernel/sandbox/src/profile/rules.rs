@@ -788,13 +788,36 @@ impl ProjectSandbox {
             ("LC_ALL", OsString::from("C")),
         ];
         env.extend(crate::toolchains::agent_env(&self.agent_home, &homes));
+        env.extend(self.cache_env());
+        env
+    }
+
+    /// The variables of [`TOOL_CACHE_ENV`]. With a tool cache, uv's cache, pnpm's store and the
+    /// locks of that store lie in it, so agents that share the store share its locks. On macOS
+    /// pnpm's metadata, and its store when there is no tool cache, lie in the `.cache` of the
+    /// agent's home, which [`crate::home_cache`] carries; the owner's terminal home keeps pnpm's
+    /// own places. Output: the variables.
+    fn cache_env(&self) -> Vec<(&'static str, OsString)> {
+        let [uv_cache, pnpm_store, pnpm_metadata, runtime] = TOOL_CACHE_ENV;
+        let mut places = Vec::new();
         if let Some((cache, uv)) = &self.tool_cache {
             if *uv {
-                env.push((TOOL_CACHE_ENV[0], cache.join("uv").into_os_string()));
+                places.push((uv_cache, cache.join("uv")));
             }
-            env.push((TOOL_CACHE_ENV[1], cache.join("pnpm-store").into_os_string()));
+            places.push((pnpm_store, cache.join("pnpm-store")));
+            places.push((runtime, cache.join("locks")));
         }
-        env
+        if cfg!(target_os = "macos") && !self.owner_config {
+            let carried = self.agent_home.join(".cache");
+            if self.tool_cache.is_none() {
+                places.push((pnpm_store, carried.join("pnpm-store")));
+            }
+            places.push((pnpm_metadata, carried.join("pnpm")));
+        }
+        places
+            .into_iter()
+            .map(|(name, place)| (name, place.into_os_string()))
+            .collect()
     }
 
     /// Rebuilds a harness launch command (absolute program, arguments,

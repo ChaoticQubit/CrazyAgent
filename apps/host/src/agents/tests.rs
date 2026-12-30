@@ -47,6 +47,8 @@ pub(crate) mod detached;
 mod editor_shell;
 mod harness_file;
 #[cfg(target_os = "macos")]
+mod home_caches;
+#[cfg(target_os = "macos")]
 mod installed;
 mod keyed;
 mod message;
