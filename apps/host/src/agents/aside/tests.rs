@@ -9,7 +9,7 @@ use sdk::generated::agents::{Agent, Provide};
 
 use super::is_aside;
 use crate::agents::land::settle_tests::activity;
-use crate::agents::tests::raise::{at, worked};
+use crate::agents::tests::raise::{at, raise, worked};
 use crate::agents::tests::{Case, PLUGIN};
 
 /// The folders of a project that hold what is set aside.
@@ -204,6 +204,34 @@ fn what_stays_of_a_discarded_git_folder_is_told_listed_and_can_be_removed() {
     fs::create_dir(&left).expect("the owner's folder");
     restart(&mut case);
     assert!(left.exists());
+}
+
+/// The git folder an earlier raise put away leaves the agent's admin folder in one step, whatever
+/// is in it, and is deleted afterwards. What stays of it is told and listed.
+#[test]
+fn an_earlier_git_folder_is_moved_out_and_what_stays_of_it_is_told_and_listed() {
+    let (mut case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "echo work > work.txt");
+    let admin = case.project.join(".git/worktrees").join(&agent.id);
+    let earlier = admin.join("raise-0123456789abcdef");
+    let others = ["raise-1", "raise-0123456789abcdeX"].map(|name| admin.join(name));
+    for other in &others {
+        fs::create_dir(other).expect("a folder");
+    }
+    let locked = Locked::new(&case, &earlier.join(".git/second"));
+    raise(&case, &saved);
+    case.caps
+        .restart(PLUGIN, agent.id.clone())
+        .expect("started again");
+    assert!(!earlier.exists(), "it is out of the admin folder");
+    assert!(others.iter().all(|other| other.exists()));
+    case.caps.leaving.wait();
+    let [left] = asides(&case, &agent).try_into().expect("one folder");
+    assert_eq!(told(&case, &left), 1);
+    assert_eq!(listed(&case), [name(&left)]);
+    drop(locked);
+    restart(&mut case);
+    assert!(!left.exists());
 }
 
 /// Opens an entry, so that what is set on it next does not shut out what is set after it, and
