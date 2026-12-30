@@ -146,7 +146,7 @@ fn only_the_part_that_git_reads_names_the_rest_of_an_index() {
     let mut made_up = b"DIRC\0\0\0\x02\0\0\0\0".to_vec();
     made_up.extend(b"link\0\0\0\0".repeat(1 << 12));
     made_up.extend([0; 20]);
-    assert!(shared(&made_up).into_iter().count() <= 1);
+    assert_eq!(shared(&made_up), None);
 }
 
 #[test]
