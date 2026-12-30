@@ -644,7 +644,11 @@ pub trait Host {
     ) -> Result<folders::FilePart, Refusal>;
 
     /// Calls folders.found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn folders_found(&self) -> Result<alloc::vec::Vec<folders::FoundFolder>, Refusal>;
+    fn folders_found(
+        &self,
+        tool: alloc::string::String,
+        from: u32,
+    ) -> Result<folders::FoundFolders, Refusal>;
 
     /// Calls folders.drop (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_drop(&self, id: alloc::string::String) -> Result<bool, Refusal>;
@@ -658,8 +662,9 @@ pub trait Host {
     /// Calls folders.keep_found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_keep_found(
         &self,
-        names: alloc::vec::Vec<alloc::string::String>,
-    ) -> Result<alloc::vec::Vec<folders::KeptFolder>, Refusal>;
+        tool: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<folders::KeptFolder, Refusal>;
 
     /// Calls fs.watch_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_watch_home(

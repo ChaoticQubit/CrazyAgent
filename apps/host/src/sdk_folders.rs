@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use sdk::Refusal;
-use sdk::generated::folders::{FilePart, FolderFile, FoundFolder, KeptFolder, Provide};
+use sdk::generated::folders::{FilePart, FolderFile, FoundFolders, KeptFolder, Provide};
 use sha2::{Digest as _, Sha256};
 
 #[cfg(test)]
@@ -476,7 +476,7 @@ impl Provide for FolderCaps<'_> {
         })
     }
 
-    fn found(&self, _: &'static str) -> Result<Vec<FoundFolder>, Refusal> {
+    fn found(&self, _: &'static str, _: String, _: u32) -> Result<FoundFolders, Refusal> {
         Err(crate::security_caps::absent())
     }
 
@@ -497,7 +497,7 @@ impl Provide for FolderCaps<'_> {
         Err(crate::security_caps::absent())
     }
 
-    fn keep_found(&self, _: &'static str, _: Vec<String>) -> Result<Vec<KeptFolder>, Refusal> {
+    fn keep_found(&self, _: &'static str, _: String, _: String) -> Result<KeptFolder, Refusal> {
         Err(crate::security_caps::absent())
     }
 }

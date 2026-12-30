@@ -360,7 +360,7 @@ impl folders::Provide for Absent {
         Err(absent())
     }
 
-    fn found(&self, _: &'static str) -> Result<Vec<folders::FoundFolder>, Refusal> {
+    fn found(&self, _: &'static str, _: String, _: u32) -> Result<folders::FoundFolders, Refusal> {
         Err(absent())
     }
 
@@ -375,8 +375,9 @@ impl folders::Provide for Absent {
     fn keep_found(
         &self,
         _: &'static str,
-        _: Vec<String>,
-    ) -> Result<Vec<folders::KeptFolder>, Refusal> {
+        _: String,
+        _: String,
+    ) -> Result<folders::KeptFolder, Refusal> {
         Err(absent())
     }
 }
