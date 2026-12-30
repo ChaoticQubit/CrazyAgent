@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(all(test, target_os = "macos"))]
 mod cache_tests;
-mod caches;
+pub(crate) mod caches;
 mod choices;
 mod files;
 #[cfg(all(test, target_os = "macos"))]

@@ -1,6 +1,10 @@
 use super::*;
 use std::process::Command;
 
+#[path = "../../../../test_support/poll_support/mod.rs"]
+mod poll_support;
+use poll_support::poll_until;
+
 /// An agent's own tool cache goes only through the hooks' tree removal: when that removal
 /// refuses, removing the agent's caches fails with the hooks' code and the cache folder that
 /// stays, and the folder stays.
@@ -473,7 +477,13 @@ fn a_priming_sweeps_the_priming_folders_another_process_left() {
         std::fs::create_dir(folder.path().join(name)).unwrap();
     }
     let hooks = priming_hooks(noted, priming_fails);
-    let primed = prime(&hooks, &tools, folder.path(), Path::new("/usr/bin/true"));
+    let primed = prime(
+        &hooks,
+        &tools,
+        folder.path(),
+        Path::new("/usr/bin/true"),
+        &|| false,
+    );
     assert_eq!(primed, Err("tool_cache_priming_failed"));
     let mut expected: Vec<String> = kept.iter().map(|name| (*name).to_owned()).collect();
     expected.sort_unstable();
@@ -489,7 +499,13 @@ fn a_priming_goes_on_when_a_left_folder_cannot_be_removed() {
     let left = format!(".priming-{}-1", std::process::id().wrapping_add(1));
     std::fs::create_dir(folder.path().join(&left)).unwrap();
     let hooks = priming_hooks(noted_and_kept_unless_own, priming_empty);
-    let primed = prime(&hooks, &tools, folder.path(), Path::new("/usr/bin/true"));
+    let primed = prime(
+        &hooks,
+        &tools,
+        folder.path(),
+        Path::new("/usr/bin/true"),
+        &|| false,
+    );
     assert!(ASKED.with(|asked| asked.borrow().contains(&left)));
     assert_eq!(names_in(folder.path()), [left]);
     assert_eq!(primed, Ok(Vec::new()));
@@ -501,7 +517,13 @@ fn a_priming_goes_on_when_a_left_folder_cannot_be_removed() {
 fn a_priming_removes_its_own_folder_through_the_hooks() {
     let (folder, tools) = record_folder();
     let hooks = priming_hooks(noted, priming_empty);
-    let primed = prime(&hooks, &tools, folder.path(), Path::new("/usr/bin/true"));
+    let primed = prime(
+        &hooks,
+        &tools,
+        folder.path(),
+        Path::new("/usr/bin/true"),
+        &|| false,
+    );
     assert_eq!(primed, Ok(Vec::new()));
     assert_eq!(names_in(folder.path()), Vec::<String>::new());
     let own = format!(".priming-{}-", std::process::id());
@@ -510,7 +532,13 @@ fn a_priming_removes_its_own_folder_through_the_hooks() {
     assert!(asked[0].starts_with(&own));
     let (folder, tools) = record_folder();
     let hooks = priming_hooks(noted_and_kept, priming_empty);
-    let primed = prime(&hooks, &tools, folder.path(), Path::new("/usr/bin/true"));
+    let primed = prime(
+        &hooks,
+        &tools,
+        folder.path(),
+        Path::new("/usr/bin/true"),
+        &|| false,
+    );
     assert_eq!(primed, Err("tool_cache_priming_failed"));
 }
 
@@ -525,4 +553,60 @@ fn a_failed_rename_removes_the_staging_file() {
         Err("tool_cache_record_unwritten")
     );
     assert_eq!(names_in(folder.path()), ["k.primed"]);
+}
+
+/// A priming command that counts its runs beside the tool cache folder and ends once a
+/// `go` file is there. Inputs: the priming folder and uv. Output: the command.
+fn priming_held(folder: &Path, _uv: &Path) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(
+            "echo run >> \"$1/../../runs\"; \
+             while [ ! -e \"$1/../../go\" ]; do /bin/sleep 0.02; done; /bin/mkdir \"$1/cache\"",
+        )
+        .arg("priming")
+        .arg(folder);
+    command
+}
+
+/// Waits, at most a minute, for a file. Input: the file.
+fn appears(file: &Path) {
+    let until = Instant::now() + Duration::from_secs(60);
+    assert!(poll_until(until, || file.exists()), "{file:?}");
+}
+
+/// Two warmings at once run uv once, and a later one finds its record.
+#[test]
+fn warmings_at_once_prime_uv_once() {
+    let runtime = tempfile::tempdir().unwrap();
+    let hooks = priming_hooks(noted, priming_held);
+    let uv = Path::new("/usr/bin/true");
+    std::thread::scope(|scope| {
+        let both = [(); 2].map(|()| scope.spawn(|| warm(&hooks, runtime.path(), uv, &|| false)));
+        appears(&runtime.path().join("runs"));
+        std::fs::write(runtime.path().join("go"), "").unwrap();
+        for one in both {
+            assert_eq!(one.join().unwrap(), Ok(()));
+        }
+    });
+    assert_eq!(warm(&hooks, runtime.path(), uv, &|| false), Ok(()));
+    let runs = std::fs::read_to_string(runtime.path().join("runs")).unwrap();
+    assert_eq!(runs.lines().count(), 1);
+}
+
+/// A caller that gives up ends the priming and leaves no record and no priming folder.
+#[test]
+fn a_caller_that_gives_up_ends_the_priming() {
+    let runtime = tempfile::tempdir().unwrap();
+    let hooks = priming_hooks(noted, priming_held);
+    let uv = Path::new("/usr/bin/true");
+    let runs = runtime.path().join("runs");
+    let asked = Instant::now();
+    assert_eq!(
+        warm(&hooks, runtime.path(), uv, &|| runs.exists()),
+        Err("tool_cache_priming_failed")
+    );
+    assert!(asked.elapsed() < PRIMING_TIME);
+    assert_eq!(names_in(&runtime.path().join(FOLDER)), Vec::<String>::new());
 }

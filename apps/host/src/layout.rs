@@ -682,6 +682,32 @@ pub(crate) fn project_shell(
     )
 }
 
+/// What decides which programs a project's agents may have the host run, before any agent has
+/// files of its own: the project and what its saved choices open. Inputs: the layout, the
+/// project's folder, the choices and what to find there. Output: what was found; the sandbox
+/// itself is never installed or handed out.
+#[cfg(target_os = "macos")]
+pub(crate) fn agent_program(
+    layout: &HostLayout,
+    project_root: &Path,
+    paths: &LaunchPaths,
+    found: fn(&ProjectSandbox) -> Option<PathBuf>,
+) -> Result<Option<PathBuf>, SandboxError> {
+    let own = layout.agents();
+    let network = SandboxNetwork::Open;
+    let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
+    let sandbox =
+        ProjectSandbox::new(&HOST_HOOKS, project_root, own, own, network)?.guard_engine(&engine)?;
+    let sandbox = paths.applied(
+        &HOST_ACCESS,
+        sandbox,
+        project_root,
+        &layout.state_root,
+        Reader::Agent,
+    )?;
+    Ok(found(&sandbox))
+}
+
 /// [`agent_sandbox`] for an agent whose harness is installed outside the project: the
 /// folder of the program's real file, and the `node` beside a Node harness, are also
 /// readable. With `unread`, paths with a part of that name are closed to the launch, save

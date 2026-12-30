@@ -37,6 +37,7 @@ use crate::store;
 use crate::switches::HostSwitches;
 
 mod account_home;
+mod caching;
 mod codex;
 #[cfg(target_os = "macos")]
 pub(crate) mod detached;

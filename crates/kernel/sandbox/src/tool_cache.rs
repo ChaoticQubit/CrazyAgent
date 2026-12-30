@@ -18,6 +18,11 @@ const NAME_BYTES_MAX: usize = 64;
 const RECORD_BYTES_MAX: u64 = 4096;
 const PRIMING_TIME: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(20);
+/// The priming record of the host's uv, in the tool cache folder.
+const RECORD: &str = "uv.primed";
+
+/// Held while uv is primed, so launches starting at once prime it once.
+static PRIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The count of priming records this process has written, which names each staging file.
 static STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -69,13 +74,12 @@ impl CacheShape {
     }
 }
 
-/// A tool cache ready for one launch: its folder, whether uv's markers are in place there,
-/// so the launch sets `UV_CACHE_DIR`, and whether this preparation ran the priming process.
+/// A tool cache ready for one launch: its folder, and whether uv's markers are in place
+/// there, so the launch sets `UV_CACHE_DIR`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
     pub root: PathBuf,
     pub uv: bool,
-    pub primed: bool,
 }
 
 /// The folder name of one launch's tool cache inside its project's folder: none at Full
@@ -147,7 +151,7 @@ fn plain_name(name: &str) -> bool {
 }
 
 /// Removes the tool caches One per agent gave an agent and its native teammates in one project, at
-/// every level, with their priming records, when Clean up removes the agent's worktree, since a
+/// every level, when Clean up removes the agent's worktree, since a
 /// removed agent never runs again. A shared cache stays, since other agents of its level use it. No
 /// link is followed: a link in a cache's place is unlinked, the `/dev/null` markers are unlinked,
 /// and a folder the agent closed or a file it pinned in its cache is opened and unpinned first. The
@@ -182,44 +186,69 @@ pub fn remove_agent(
             else {
                 continue;
             };
-            for name in [format!("{key}.primed"), key] {
-                match rustix::fs::statat(&owned, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
-                    Err(Errno::NOENT) => {}
-                    Err(problem) => return Err(problem.into()),
-                    Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::Directory => {
-                        (hooks.remove_agent_entry)(
-                            owned.as_fd(),
-                            name.as_str(),
-                            "cleanup_folder_failed",
-                        )
+            match rustix::fs::statat(&owned, key.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => {}
+                Err(problem) => return Err(problem.into()),
+                Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::Directory => {
+                    (hooks.remove_agent_entry)(owned.as_fd(), key.as_str(), "cleanup_folder_failed")
                         .map_err(|code| {
                             std::io::Error::other(EntryRefused {
                                 code,
-                                folder: project_folder(runtime, project).join(&name),
+                                folder: project_folder(runtime, project).join(&key),
                             })
                         })?
-                    }
-                    Ok(_) => rustix::fs::unlinkat(&owned, name.as_str(), AtFlags::empty())?,
                 }
-                assert!(
-                    rustix::fs::statat(&owned, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).is_err()
-                );
+                Ok(_) => rustix::fs::unlinkat(&owned, key.as_str(), AtFlags::empty())?,
             }
+            assert!(rustix::fs::statat(&owned, key.as_str(), AtFlags::SYMLINK_NOFOLLOW).is_err());
         }
     }
     Ok(())
 }
 
+/// Finds the cache buckets of this uv before any launch asks for them, running it once
+/// ([`prime`]) when no record matches it, and keeps them in the tool cache folder for
+/// [`prepare`]. It takes up to 30 s the first time and after uv changed, so a caller holds no
+/// lock of its own across it. Calls at once prime once. Inputs: the hooks, the canonical
+/// engine runtime folder, the canonical uv binary and whether the caller gave up, which also
+/// ends a running priming. Output: Ok once the record matches uv, else the plain code.
+pub fn warm(
+    hooks: &ToolCacheHooks,
+    runtime: &Path,
+    uv: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
+    let base =
+        rustix::fs::open(runtime, OPEN_FOLDER, Mode::empty()).map_err(|_| "tool_cache_unmade")?;
+    let tools = engine_folder(&base, FOLDER)?;
+    let _one = loop {
+        if stopped() {
+            return Err("tool_cache_priming_stopped");
+        }
+        match PRIMING.try_lock() {
+            Ok(held) => break held,
+            Err(std::sync::TryLockError::Poisoned(held)) => break held.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(POLL),
+        }
+    };
+    let identity = identity(uv)?;
+    if read_record(&tools, RECORD).is_some_and(|(known, _)| known == identity) {
+        return Ok(());
+    }
+    let buckets = prime(hooks, &tools, &runtime.join(FOLDER), uv, stopped)?;
+    write_record(&tools, RECORD, &identity, &buckets)
+}
+
 /// Makes, or finds, the tool cache `<project folder>/<key>` for one launch, with `uv` and
-/// `pnpm-store` folders inside, and, when a uv binary is given, a `.git` link to exactly
-/// `/dev/null` in each cache bucket uv makes a `.git` file in, so uv runs under the deny of `.git`
-/// in every writable root that is not a working tree, with no exemption. Every folder is made and
-/// opened one part at a time with no link followed, the engine's own as plain 0700 folders of this
-/// user; a link or someone else's folder anywhere fails closed. The buckets come from a record kept
-/// per cache and uv binary; with none, or after uv changed, [`prime`] finds them. A launch with a
-/// record only checks each marker and makes one an agent's move of its bucket took away. Inputs:
-/// the hooks, the engine runtime folder, the project as [`project_folder`] names it, the key and
-/// the canonical uv binary, if any. Output: the prepared cache, or the plain code that refused it.
+/// `pnpm-store` folders inside, and, when [`warm`] has recorded the given uv binary, a `.git`
+/// link to exactly `/dev/null` in each cache bucket uv makes a `.git` file in, so uv runs under
+/// the deny of `.git` in every writable root that is not a working tree, with no exemption. It
+/// starts no program. Every folder is made and opened one part at a time with no link followed,
+/// the engine's own as plain 0700 folders of this user; a link or someone else's folder
+/// anywhere fails closed. A later launch checks each marker and makes one an agent's move of
+/// its bucket took away. Inputs: the hooks, the engine runtime folder, the project as
+/// [`project_folder`] names it, the key and the canonical uv binary, if any. Output: the
+/// prepared cache, without uv when none is recorded, or the plain code that refused it.
 pub fn prepare(
     hooks: &ToolCacheHooks,
     runtime: &Path,
@@ -236,32 +265,21 @@ pub fn prepare(
     agent_folder(hooks, &cache, PNPM)?;
     let store = agent_folder(hooks, &cache, UV)?;
     let root = project_folder(runtime, project).join(key);
-    let Some(uv) = uv else {
-        return Ok(Prepared {
-            root,
-            uv: false,
-            primed: false,
-        });
-    };
-    let identity = identity(uv)?;
-    let record = format!("{key}.primed");
-    let (buckets, primed) = match read_record(&owned, &record) {
-        Some((known, buckets)) if known == identity => (buckets, false),
-        _ => {
-            let buckets = prime(hooks, &tools, &runtime.join(FOLDER), uv)?;
-            write_record(&owned, &record, &identity, &buckets)?;
-            (buckets, true)
+    let recorded = match uv {
+        Some(uv) => {
+            let identity = identity(uv)?;
+            read_record(&tools, RECORD).filter(|(known, _)| *known == identity)
         }
+        None => None,
+    };
+    let Some((_, buckets)) = recorded else {
+        return Ok(Prepared { root, uv: false });
     };
     assert!(buckets.len() <= BUCKETS_MAX);
     for bucket in &buckets {
         marker(&agent_folder(hooks, &store, bucket)?)?;
     }
-    Ok(Prepared {
-        root,
-        uv: true,
-        primed,
-    })
+    Ok(Prepared { root, uv: true })
 }
 
 /// Makes or opens one of the engine's own folders below `parent` with no link followed, and
@@ -531,6 +549,7 @@ fn prime(
     tools: &OwnedFd,
     folder: &Path,
     uv: &Path,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Vec<String>, &'static str> {
     sweep_priming(hooks, tools);
     let nanos = SystemTime::now()
@@ -540,7 +559,8 @@ fn prime(
     rustix::fs::mkdirat(tools, name.as_str(), Mode::from_raw_mode(0o700))
         .map_err(|_| "tool_cache_priming_failed")?;
     let priming = folder.join(&name);
-    let found = run_priming(hooks, &priming, uv).and_then(|()| buckets_in(&priming.join("cache")));
+    let found =
+        run_priming(hooks, &priming, uv, stopped).and_then(|()| buckets_in(&priming.join("cache")));
     let removed = (hooks.remove_agent_entry)(tools.as_fd(), &name, "tool_cache_priming_failed");
     let found = found?;
     removed.map_err(|_| "tool_cache_priming_failed")?;
@@ -567,10 +587,16 @@ fn sweep_priming(hooks: &ToolCacheHooks, tools: &OwnedFd) {
     }
 }
 
-/// Runs the priming process until it ends or [`PRIMING_TIME`] passes, then ends its whole
-/// process group. Inputs: the priming folder and the uv binary. Output: Ok when uv ended
+/// Runs the priming process until it ends, the caller gave up or [`PRIMING_TIME`] passes,
+/// then ends its whole process group. Inputs: the priming folder, the uv binary and whether
+/// the caller gave up. Output: Ok when uv ended
 /// with success, else `tool_cache_priming_failed`.
-fn run_priming(hooks: &ToolCacheHooks, folder: &Path, uv: &Path) -> Result<(), &'static str> {
+fn run_priming(
+    hooks: &ToolCacheHooks,
+    folder: &Path,
+    uv: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
     let failed = |_| "tool_cache_priming_failed";
     std::fs::create_dir(folder.join("home")).map_err(failed)?;
     let mut command = (hooks.priming_command)(folder, uv);
@@ -579,7 +605,7 @@ fn run_priming(hooks: &ToolCacheHooks, folder: &Path, uv: &Path) -> Result<(), &
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
+            Ok(None) if Instant::now() < until && !stopped() => std::thread::sleep(POLL),
             _ => break None,
         }
     };
