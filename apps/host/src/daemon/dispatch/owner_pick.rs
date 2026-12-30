@@ -107,12 +107,10 @@ fn safe_folder(path: &str, state_root: &Path) -> Result<PathBuf, &'static str> {
     let data = state_root
         .canonicalize()
         .map_err(|_| "projects_home_unsafe")?;
-    let holds_owner = owner.is_some_and(|owner| owner.starts_with(&real));
-    if real.parent().is_none() || holds_owner || real.starts_with(&data) || data.starts_with(&real)
-    {
-        return Err("projects_home_unsafe");
+    match sdk_folders::out_of_bounds(&real, owner.as_deref(), &data) {
+        true => Err("projects_home_unsafe"),
+        false => Ok(real),
     }
-    Ok(real)
 }
 
 /// Whether a text names one new folder and nothing else.

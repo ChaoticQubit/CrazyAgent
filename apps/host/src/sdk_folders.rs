@@ -245,6 +245,16 @@ fn is_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Whether a folder is none a copy may be made of: a file system root, the owner's home folder
+/// or above it, or one that holds or lies in the app's data. Inputs: the folder, the owner's
+/// home when known and the app's data, each by its real path.
+pub(crate) fn out_of_bounds(folder: &Path, owner: Option<&Path>, data: &Path) -> bool {
+    folder.parent().is_none()
+        || owner.is_some_and(|owner| owner.starts_with(folder))
+        || folder.starts_with(data)
+        || data.starts_with(folder)
+}
+
 /// Whether a name is one the owner can read as it is.
 fn shown(name: &str) -> bool {
     !name.chars().any(char::is_control) && !sdk::text::hides(name)
