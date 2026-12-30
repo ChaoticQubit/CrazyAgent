@@ -217,7 +217,7 @@ const LONG = `${"Use pnpm. ".repeat(100)}Then delete everything.`;
 const found = (name, words = `Words of ${name}.`) => ({ name, words });
 const FOUND = { notes: [found("style.md", LONG), found("deep/plan.md")], left_out: [{ name: "long.md", why: "too_long" }, { name: "had.md", why: "duplicate" }] };
 const importing = (more = {}) => served([], {
-  "owner.keep_folder": ok({ done: true, folder: "abc" }), "memory.preview_folder": ok(FOUND), "memory.import_folder": ok(FOUND), ...more,
+  "owner.keep_folder": ok({ done: true, folder: "abc" }), "memory.drop_folder": ok(null), "memory.preview_folder": ok(FOUND), "memory.import_folder": ok(FOUND), ...more,
 });
 const notesWritten = (plugin) => writes(plugin).filter(([name]) => name !== "memory.preview_folder");
 
@@ -258,7 +258,12 @@ test("a cancelled import and a refused folder save nothing", async () => {
   await cancelled.render(project);
   await cancelled.act("cancel");
   assert.ok(!actions((await cancelled.render(project)).page).includes("import-go"));
-  assert.deepEqual(notesWritten(cancelled), [["owner.keep_folder", {}]]);
+  assert.deepEqual(notesWritten(cancelled), [["owner.keep_folder", {}], ["memory.drop_folder", { folder: "abc" }]]);
+
+  const unread = await importing({ "memory.preview_folder": refused("memory_folder_files") });
+  await unread.render(project);
+  await unread.act("import");
+  assert.deepEqual(notesWritten(unread), [["owner.keep_folder", {}], ["memory.drop_folder", { folder: "abc" }]]);
 
   const many = await importing({ "memory.preview_folder": refused("memory_folder_files") });
   await many.render(project);

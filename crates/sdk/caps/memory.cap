@@ -70,6 +70,11 @@ capability memory.preview_folder(project: text, folder: text) -> Imported
   needs: memory.read
   access: read
   words: "See which files of a picked folder would become notes"
+capability memory.drop_folder(folder: text) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Throw away the copy of a picked folder"
 capability memory.import_folder(project: text, folder: text) -> Imported
   tier: t2
   needs: memory.write

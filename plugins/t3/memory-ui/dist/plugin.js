@@ -327,6 +327,16 @@ function previewFolder(
   return call(host, PREVIEW_FOLDER, { project, folder }, (value) => value            );
 }
 
+const DROP_FOLDER             = {
+  name: "memory.drop_folder",
+  tier: "t2",
+  needs: "memory.write",
+};
+
+function dropFolder(host      , folder        )                        {
+  return call(host, DROP_FOLDER, { folder }, () => null);
+}
+
 const IMPORT_FOLDER             = {
   name: "memory.import_folder",
   tier: "t2",
@@ -351,7 +361,7 @@ function decodeMemoryEvent(kind        , body      )                     {
       return null;
   }
 }
-return { NOTES, notes, ADD, add, APPROVE, approve, REMOVE, remove, PLACE, place, SETTINGS, settings, SAVE_SETTINGS, saveSettings, PROPOSE, propose, SAVE_UNCHECKED, saveUnchecked, RECALL, recall, PREVIEW_FOLDER, previewFolder, IMPORT_FOLDER, importFolder, MEMORY_EVENT_KINDS, decodeMemoryEvent };
+return { NOTES, notes, ADD, add, APPROVE, approve, REMOVE, remove, PLACE, place, SETTINGS, settings, SAVE_SETTINGS, saveSettings, PROPOSE, propose, SAVE_UNCHECKED, saveUnchecked, RECALL, recall, PREVIEW_FOLDER, previewFolder, DROP_FOLDER, dropFolder, IMPORT_FOLDER, importFolder, MEMORY_EVENT_KINDS, decodeMemoryEvent };
 })();
 
 const __m3 = (() => {
@@ -1103,7 +1113,7 @@ return { chosen, settingsCard };
 })();
 
 const { button, el, heading, reply, row, stack, text } = __m0;
-const { add, approve, importFolder, notes, place, previewFolder, remove, saveSettings, settings } = __m2;
+const { add, approve, dropFolder, importFolder, notes, place, previewFolder, remove, saveSettings, settings } = __m2;
 const { list: projects } = __m3;
 const { bytes } = __m4;
 const { underSections } = __m5;
@@ -1259,8 +1269,10 @@ async function picking(host      , project        )                {
     return;
   }
   const seen = await previewFolder(host, project, folder);
-  if (!seen.ok) problem = sentence(seen.refusal);
-  else form = { kind: "found", project, folder, found: seen.value };
+  if (!seen.ok) {
+    problem = sentence(seen.refusal);
+    await dropFolder(host, folder);
+  } else form = { kind: "found", project, folder, found: seen.value };
 }
 
 async function importing(host      , id        , inputs                                  )                {
@@ -1303,7 +1315,10 @@ async function act(host      , press                                            
   const [verb, id = "", where = ""] = press.id.split(":");
   problem = "";
   if (verb === "add") form = { kind: "add", typed: "", picked: "" };
-  if (verb === "cancel") form = null;
+  if (verb === "cancel") {
+    if (form?.kind === "found") await dropFolder(host, form.folder);
+    form = null;
+  }
   if (verb.startsWith("import")) await importing(host, verb, inputs);
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {

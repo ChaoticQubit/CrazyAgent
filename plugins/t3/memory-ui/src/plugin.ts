@@ -1,6 +1,6 @@
 import { button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { add, approve, importFolder, notes, place, previewFolder, remove, saveSettings, settings } from "../../../../crates/sdk/ts/src/generated/memory.ts";
+import { add, approve, dropFolder, importFolder, notes, place, previewFolder, remove, saveSettings, settings } from "../../../../crates/sdk/ts/src/generated/memory.ts";
 import type { Note, NotePage } from "../../../../crates/sdk/ts/src/generated/memory.ts";
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
@@ -167,8 +167,10 @@ async function picking(host: Host, project: string): Promise<void> {
     return;
   }
   const seen = await previewFolder(host, project, folder);
-  if (!seen.ok) problem = sentence(seen.refusal);
-  else form = { kind: "found", project, folder, found: seen.value };
+  if (!seen.ok) {
+    problem = sentence(seen.refusal);
+    await dropFolder(host, folder);
+  } else form = { kind: "found", project, folder, found: seen.value };
 }
 
 async function importing(host: Host, id: string, inputs: Readonly<Record<string, string>>): Promise<void> {
@@ -213,7 +215,10 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   const [verb, id = "", where = ""] = press.id.split(":");
   problem = "";
   if (verb === "add") form = { kind: "add", typed: "", picked: "" };
-  if (verb === "cancel") form = null;
+  if (verb === "cancel") {
+    if (form?.kind === "found") await dropFolder(host, form.folder);
+    form = null;
+  }
   if (verb.startsWith("import")) await importing(host, verb, inputs);
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {
