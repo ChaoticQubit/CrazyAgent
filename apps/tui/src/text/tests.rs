@@ -180,3 +180,103 @@ fn a_cut_fits_even_where_joined_characters_draw_wider_than_each_alone() {
         assert!(width(&shown) <= limit, "{limit}: {shown:?}");
     }
 }
+
+#[test]
+fn a_character_terminals_give_different_widths_is_written_as_its_code() {
+    for (text, wanted) in [
+        ("a\u{268a}\u{268a}b", "a\\u268a\\u268ab"),
+        ("\u{2630}\u{fe0f}", "\\u2630\\ufe0f"),
+        ("\u{270c} \u{261d}", "\\u270c \\u261d"),
+        ("\u{4dc0}", "\\u4dc0"),
+        ("\u{ff76}\u{ff9e}", "\u{ff76}\\uff9e"),
+        ("\u{1fae9}", "\\u{1fae9}"),
+        ("\u{93e}x", "\\u093ex"),
+    ] {
+        assert_eq!(seen(text), wanted, "{text:?}");
+    }
+}
+
+#[test]
+fn ordinary_languages_emoji_and_the_signs_of_our_own_pages_stay_readable() {
+    let drawn_by_the_app = [
+        UNICODE.active,
+        UNICODE.hline,
+        UNICODE.heavy,
+        UNICODE.top_left,
+        UNICODE.dot,
+        UNICODE.thumb,
+        UNICODE.ellipsis,
+        UNICODE.right,
+        UNICODE.up,
+    ];
+    for text in [
+        "中文，日本語のテスト 한국어 ｶﾀｶﾅ",
+        "é ñ ü Ελληνικά Привет עברית العربية हिन्दी ไทย",
+        "😀 👍🏽 ❤️ ✌️ ☝🏽 ⚠️ 🇩🇪 👨‍👩‍👧‍👦",
+        "→ ← • · … — “x” ✓ ✔ ✗ ☑ ★ ● ■ ░ ± × °",
+    ]
+    .into_iter()
+    .chain(drawn_by_the_app)
+    {
+        assert_eq!(seen(text), text);
+    }
+}
+
+#[test]
+fn joined_letters_have_a_limit_and_every_one_of_them_shows() {
+    let person = "\u{1f468}";
+    for (one, joined) in [
+        (
+            person,
+            format!("{person}{}", format!("\u{200d}{person}").repeat(60)),
+        ),
+        ("\u{1100}", "\u{1100}".repeat(61)),
+        ("\u{915}", "\u{915}\u{94d}".repeat(61)),
+    ] {
+        let shown = seen(&joined);
+        let span = Span::raw(&*shown);
+        for drawn in span.styled_graphemes(Style::default()) {
+            assert!(drawn.symbol.len() <= 32, "{:?}", drawn.symbol);
+            assert!(width(drawn.symbol) <= 8, "{:?}", drawn.symbol);
+        }
+        let code = format!("\\u{:04x}", u32::from(one.chars().next().unwrap()));
+        let written = shown.matches(one).count() + shown.matches(&code).count();
+        assert_eq!(written, 61, "{shown}");
+        let lines = wrap(&shown, 18);
+        assert_eq!(lines.concat(), shown);
+    }
+}
+
+#[test]
+fn marks_past_what_a_terminal_keeps_on_one_letter_are_counted() {
+    let mark = "\u{10a01}";
+    let shown = seen(&format!("a{}b", mark.repeat(8)));
+    assert_eq!(shown, format!("a{}[+1 marks]b", mark.repeat(7)));
+}
+
+#[test]
+fn a_very_long_word_is_broken_in_one_pass() {
+    let word = "é".repeat(50_000);
+    let begun = std::time::Instant::now();
+    let lines = wrap(&word, 18);
+    assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(lines.concat(), word);
+}
+
+#[test]
+fn a_terminal_that_draws_wider_gets_codes_for_all_it_would_draw_over() {
+    let wide = Draws {
+        narrow: false,
+        ..Draws::AS_COUNTED
+    };
+    let shown = seen_as("né α р ─ · ᾳ\u{e0b0} 漢字 😀 ❤\u{fe0f}", |_| true, wide);
+    let wanted = "n\\u00e9 \\u03b1 \\u0440 \\u2500 \\u00b7 \\u1fb3\\ue0b0 漢字 😀 ❤\u{fe0f}";
+    assert_eq!(shown, wanted);
+    let apart = Draws {
+        joined: false,
+        ..Draws::AS_COUNTED
+    };
+    let shown = seen_as("👨\u{200d}👩 👍🏽 🇩🇪 😀 é", |_| true, apart);
+    let wanted = "👨\\u200d👩 👍\\u{1f3fd} \\u{1f1e9}\\u{1f1ea} 😀 é";
+    assert_eq!(shown, wanted);
+}
