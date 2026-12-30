@@ -339,6 +339,56 @@ fn a_running_agent_gets_no_terminal_and_a_stopped_one_does() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_shell_that_prints_faster_than_it_is_read_loses_nothing() {
+    let case = Case::new();
+    let id = opened(
+        &case,
+        Action::Shell {
+            project: "p1".into(),
+            rows: 24,
+            cols: 80,
+        },
+    );
+    typed(
+        &case,
+        &id,
+        "seq -f 'number %08.0f' 200000; echo done-$((1+1))\r",
+    );
+    shown(&case, &id, "number 00000001");
+    std::thread::sleep(Duration::from_secs(1));
+    let (mut all, mut from) = (Vec::new(), 0);
+    let whole = poll_until(Instant::now() + Duration::from_secs(60), || {
+        loop {
+            let read = case.caps.terminal(Action::Read {
+                id: id.clone(),
+                from,
+            });
+            let Ok(Answer::Output {
+                data,
+                next,
+                dropped,
+                ..
+            }) = read
+            else {
+                panic!("the shell is not readable");
+            };
+            assert_eq!(dropped, 0, "output lost after {from}");
+            from = next;
+            if data.is_empty() {
+                return String::from_utf8_lossy(&all).contains("done-2");
+            }
+            all.extend_from_slice(&data);
+        }
+    });
+    assert!(whole, "the shell never finished");
+    let all = String::from_utf8_lossy(&all);
+    let numbers = all.lines().filter(|line| line.starts_with("number 0"));
+    assert_eq!(numbers.count(), 200_000);
+    case.caps.terminal(Action::Close { id }).expect("closed");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_project_shell_writes_the_project_and_not_the_host_state() {
     let case = Case::new();
     let id = opened(
