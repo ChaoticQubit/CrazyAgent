@@ -629,3 +629,66 @@ fn an_editor_is_used_only_where_the_owner_has_the_keys_and_sees_it() {
         "its window was closed"
     );
 }
+
+/// Follows the server of the only view on a thread of its own. Inputs: the rig and what to do
+/// meanwhile. Output: how often the host was looked at.
+fn followed(rig: &Rig, port: u16, meanwhile: impl FnOnce()) -> usize {
+    let address = rig.keeper.rooms().held["a"].address.clone();
+    assert_eq!(address.port(), Some(port));
+    let looks = Mutex::new(0);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            let look = || async { *looks.lock().unwrap() += 1 };
+            tauri::async_runtime::block_on(rig.keeper.follow(&address, look));
+        });
+        meanwhile();
+    });
+    looks.into_inner().unwrap()
+}
+
+#[test]
+fn a_view_goes_as_soon_as_nothing_serves_its_port() {
+    let rig = Rig::new();
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = server.local_addr().unwrap().port();
+    rig.moves_to("a", Some(port));
+    rig.out("a");
+    let looks = followed(&rig, port, || {
+        let (held, _) = server.accept().unwrap();
+        assert_eq!(rig.keeper.loaded(), Some(vec!["a".to_owned()]));
+        drop(server);
+        drop(held);
+    });
+    assert_eq!(rig.keeper.loaded(), Some(Vec::new()));
+    assert_eq!(
+        looks, 0,
+        "a host that is stopping the editor is not waited for"
+    );
+    assert_eq!(
+        rig.did(),
+        [
+            "default menu",
+            "v1 closed",
+            "window a remembered",
+            "window a shut"
+        ]
+    );
+    assert!(rig.keeper.rooms().lost.contains("a"));
+}
+
+#[test]
+fn a_port_that_hangs_up_early_has_the_host_asked_and_a_view_that_is_gone_is_not_followed() {
+    let rig = Rig::new();
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = server.local_addr().unwrap().port();
+    rig.moves_to("a", Some(port));
+    rig.open("a").unwrap();
+    let looks = followed(&rig, port, || {
+        drop(server.accept().unwrap());
+        drop(server.accept().unwrap());
+        drop(server.accept().unwrap());
+        rig.keeper.drop_view("a");
+        drop(server);
+    });
+    assert!(looks >= 1);
+}
