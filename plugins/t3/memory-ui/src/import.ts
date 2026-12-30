@@ -9,6 +9,8 @@ export const PICK_SENTENCES: Readonly<Record<string, string>> = {
   folders_too_large: "That folder is too big: up to 200 files and 8 MB.",
   folders_changed: "That folder changed while it was read. Pick it again.",
   folders_not_folder: "Pick a folder.",
+  folders_empty: "That folder has no files.",
+  folders_unsupported: "Importing a folder doesn't work on this computer yet.",
   folders_unsafe: "That folder can't be picked. Pick one that holds only your notes.",
 };
 
