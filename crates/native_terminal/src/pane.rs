@@ -13,6 +13,7 @@ pub use bound::ZERO_WIDTH_MAX;
 use kernel_processes::terminal::paste_keys;
 use kernel_processes::terminal::{INPUT_BYTES_MAX, PASTE_BYTES_MAX, SIZE_MAX, SIZE_MIN};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The largest pane side accepted, in cells: the engine transport's own bound.
 pub const GRID_MAX: usize = SIZE_MAX as usize;
@@ -157,6 +158,9 @@ pub enum Action {
     Nothing,
 }
 
+/// The longest a synchronized update keeps its unfinished screen from being drawn.
+pub const UPDATE_WAIT: Duration = Duration::from_millis(150);
+
 /// The most bytes of answers to a program's queries held between two sends.
 pub const REPLY_BYTES_MAX: usize = 4096;
 
@@ -259,6 +263,13 @@ impl Pane {
         self.parser.advance(term, bytes);
         self.dirty = true;
         true
+    }
+
+    /// Whether the program is inside a synchronized update that has not lasted longer than
+    /// [`UPDATE_WAIT`], so its screen is not whole yet. Input: the time.
+    pub fn held(&self, now: Instant) -> bool {
+        let since = self.parser.updating();
+        since.is_some_and(|since| now.saturating_duration_since(since) < UPDATE_WAIT)
     }
 
     /// Takes the answers the terminal owes its program since the last call. A view whose

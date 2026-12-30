@@ -16,7 +16,7 @@ native-webdriver = []
 crazyagent-kernel-processes = { path = "../kernel/processes" }
 serde = { version = "=1.0.229", features = ["derive"] }
 tauri = { version = "=2.12.4" }
-tokio = { version = "=1.53.2", features = ["sync"] }
+tokio = { version = "=1.53.2", features = ["sync", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
