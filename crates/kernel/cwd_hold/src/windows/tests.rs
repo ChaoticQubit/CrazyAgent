@@ -60,6 +60,19 @@ fn a_link_on_the_way_a_file_and_a_relative_path_are_refused() {
 }
 
 #[test]
+fn a_name_the_drive_path_reads_as_another_folder_is_refused() {
+    let (_temp, root) = scratch();
+    let real = root.join("real");
+    for name in ["sub.", "sub ", "alone."] {
+        let odd = real.join(name);
+        std::fs::create_dir(&odd).unwrap();
+        assert!(hold(&odd).is_err(), "{name:?}");
+        std::fs::remove_dir(&odd).unwrap();
+    }
+    assert!(hold(&real.join("sub")).is_ok());
+}
+
+#[test]
 fn a_folder_on_no_drive_letter_is_not_a_drive_path() {
     let plain = |text: &str| on_drive(Path::new(text));
     assert_eq!(plain(r"\\?\C:\work"), Some(PathBuf::from(r"C:\work")));
