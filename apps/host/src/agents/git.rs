@@ -13,7 +13,7 @@ use landing::{Identity, IdentityKey, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 use super::land::below::Below;
 use super::land::list::{Noted, Same};
 use super::land::settle::INDEX_LEFT;
-use super::land::steps::at;
+use super::land::steps::{at, git_began, git_ended};
 use super::land::swap::lease_name;
 use crate::layout::{HostLayout, repo_sandbox};
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
@@ -227,10 +227,12 @@ impl Git<'_> {
         );
         let leaves = self.exec.reserve(&key, owner)?;
         let ran = verb(&leaves.home)
+            .inspect(git_began)
             .and_then(|verb| landing::argv(&prefix, &verb))
             .and_then(|words| self.confined(&leaves, program, words, input))
             .and_then(|ran| then(&leaves.home, ran));
         torn_down(&leaves.folder, &leaves.profile);
+        git_ended();
         ran
     }
 

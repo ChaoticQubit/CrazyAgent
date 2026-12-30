@@ -520,6 +520,10 @@ mod only_copy_tests;
 mod putback_tests;
 
 #[cfg(test)]
+#[path = "land/runs_tests.rs"]
+mod runs_tests;
+
+#[cfg(test)]
 #[path = "land/settle_tests.rs"]
 mod settle_tests;
 
