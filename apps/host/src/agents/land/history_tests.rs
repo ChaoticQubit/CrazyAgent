@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sdk::generated::agents::{Agent, Provide};
+use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide};
 
 use super::putback_tests::{accept, finished, on_disk, put, undo};
 use super::update_tests::{
@@ -365,5 +365,30 @@ fn an_undone_accept_leaves_the_line_the_agent_put_back_to_the_next_update() {
         assert_eq!(text(&copy, "both.txt"), OLD, "{what}");
         assert_eq!(text(&copy, "owner2.txt"), "theirs\n", "{what}");
         lands_what_was_shown(case, &agent, &copy, what);
+    });
+}
+
+/// The copy is removed once the work landed, so the undo and the restore make it again.
+#[test]
+fn a_copy_made_again_after_an_undone_accept_keeps_what_the_agent_put_back() {
+    each(|case, _, _, what| {
+        let once = CleanupSettings {
+            mode: CleanupMode::OnceLanded,
+            days: 7,
+        };
+        case.caps.save_cleanup(PLUGIN, once).expect("saved");
+        let (agent, copy) = stopped(case, true);
+        let main = owner_step(case, "both.txt", NEW);
+        run(&copy, &["merge", "-q", "--no-edit", &main]);
+        accept(case, &agent).expect(what);
+        assert!(!copy.exists(), "{what}");
+        undo(case, &agent).expect(what);
+        case.caps.restore(PLUGIN, agent.id.clone()).expect(what);
+        put(&copy, "both.txt", OLD);
+        owner_step(case, "owner.txt", "theirs\n");
+        update(case, &agent).expect(what);
+        assert_eq!(text(&copy, "both.txt"), OLD, "{what}");
+        assert_eq!(text(&copy, "owner.txt"), "theirs\n", "{what}");
+        assert_eq!(text(&copy, "own.txt"), "mine\n", "{what}");
     });
 }
