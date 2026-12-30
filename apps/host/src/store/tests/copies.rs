@@ -73,7 +73,7 @@ fn a_new_store_and_an_up_to_date_one_are_not_copied() {
 }
 
 #[test]
-fn a_failed_change_leaves_no_copy() {
+fn a_failed_step_leaves_no_copy() {
     let root = old_store(&[steps::SHAPE_1]);
     let fails = and_then(|tx| tx.execute_batch("nonsense"));
     for _ in 0..3 {
@@ -260,6 +260,12 @@ fn stops_here() -> ! {
     }
 }
 
+/// Says that this process is where it stops, and stays there until it is told to go on.
+fn waits_here() {
+    println!("stopped here");
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
 /// The second process of the rows below: it changes an old store as [`open`] does, and stops
 /// where it is told. It does nothing when no row started it.
 #[test]
@@ -274,6 +280,28 @@ fn a_second_process_that_changes_a_store() {
         stops_here();
     }
     let steps = match stop.as_str() {
+        "nowhere" => steps::STEPS.to_vec(),
+        "after" => {
+            let _open = open(Path::new(&root)).unwrap();
+            stops_here();
+        }
+        "named" => vec![Step {
+            to: 1,
+            run: |tx| {
+                (steps::STEPS[0].run)(tx)?;
+                tx.commit_hook(Some(|| stops_here()))
+            },
+        }],
+        "named, then on" => vec![Step {
+            to: 1,
+            run: |tx| {
+                (steps::STEPS[0].run)(tx)?;
+                tx.commit_hook(Some(|| {
+                    waits_here();
+                    false
+                }))
+            },
+        }],
         "before" => vec![Step {
             to: 1,
             run: |_| stops_here(),
@@ -291,10 +319,9 @@ fn a_second_process_that_changes_a_store() {
     let _ = open_by(Path::new(&root), &steps);
 }
 
-/// Starts a real second process on a store and waits until it is where it stops. Inputs: the
-/// root and the stop. Output: the process.
-fn stopped_at(root: &Path, stop: &str) -> std::process::Child {
-    use std::io::{BufRead as _, BufReader};
+/// Starts a real second process on a store. Inputs: the root and where it stops. Output: the
+/// process.
+fn second_process(root: &Path, stop: &str) -> std::process::Child {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
         .args([
@@ -304,9 +331,17 @@ fn stopped_at(root: &Path, stop: &str) -> std::process::Child {
         .arg("--nocapture")
         .env(ROOT_ENV, root)
         .env(STOP_ENV, stop)
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped());
-    let mut child = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
-    let said = BufReader::new(child.stdout.take().unwrap());
+    kernel_processes::spawn_gate::spawn(&mut command).unwrap()
+}
+
+/// Starts a real second process on a store and waits until it is where it stops. Inputs: the
+/// root and the stop. Output: the process.
+fn stopped_at(root: &Path, stop: &str) -> std::process::Child {
+    use std::io::{BufRead as _, BufReader};
+    let mut child = second_process(root, stop);
+    let said = BufReader::new(child.stdout.as_mut().unwrap());
     let reached = said
         .lines()
         .map_while(Result::ok)
@@ -387,4 +422,106 @@ fn a_kill_between_the_copy_and_the_change_or_within_it_loses_nothing() {
         let copy = Connection::open(only_copy(root.path())).unwrap();
         assert_eq!(everything(&copy), held, "{stop}");
     }
+}
+
+/// Kills a second process while it copies a store, at a moment its copy is being written.
+/// Input: the root. Output: whether the copy was left part written.
+#[cfg(unix)]
+fn killed_while_copying(root: &Path) -> bool {
+    let copy = folder(root).join("unfinished.db");
+    let journal = folder(root).join("unfinished.db-journal");
+    let mut child = second_process(root, "nowhere");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let writing = || journal.exists() && fs::metadata(&copy).is_ok_and(|copy| copy.len() > 0);
+    while !writing() && child.try_wait().unwrap().is_none() {
+        assert!(std::time::Instant::now() < until, "no copy was started");
+        std::thread::yield_now();
+    }
+    ended(child);
+    journal.exists()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kill_while_the_copy_is_written_leaves_the_store_and_no_part_of_a_copy_behind() {
+    let landed = (0..20).any(|_| {
+        let root = old_store(&[steps::SHAPE_1]);
+        let db = Connection::open(store_of(root.path())).unwrap();
+        for cursor in 100..164 {
+            db.execute(
+                "INSERT INTO events VALUES (?1, zeroblob(1048576))",
+                [cursor],
+            )
+            .unwrap();
+        }
+        let held = everything(&db);
+        drop(db);
+        if !killed_while_copying(root.path()) {
+            return false;
+        }
+        let left = Connection::open(store_of(root.path())).unwrap();
+        assert!(number(&left) == 0 && everything(&left) == held);
+        drop(left);
+        let db = open(root.path()).unwrap();
+        assert_eq!(number(&db), today());
+        keeps(&db, &held);
+        let copy = Connection::open(only_copy(root.path())).unwrap();
+        assert!(everything(&copy) == held);
+        true
+    });
+    assert!(landed, "no kill came while a copy was being written");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kill_between_naming_the_copy_and_the_commit_leaves_the_store_and_one_copy() {
+    let root = old_store(&[steps::SHAPE_1]);
+    let held = everything(&Connection::open(store_of(root.path())).unwrap());
+    for _ in 0..3 {
+        ended(stopped_at(root.path(), "named"));
+        only_copy(root.path());
+    }
+    let left = Connection::open(store_of(root.path())).unwrap();
+    assert_eq!((number(&left), &everything(&left)), (0, &held));
+    drop(left);
+    let db = open(root.path()).unwrap();
+    assert_eq!(number(&db), today());
+    keeps(&db, &held);
+    let copy = Connection::open(only_copy(root.path())).unwrap();
+    assert_eq!(everything(&copy), held);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kill_after_the_change_is_committed_keeps_the_change_and_its_copy() {
+    let root = old_store(&[steps::SHAPE_1]);
+    let held = everything(&Connection::open(store_of(root.path())).unwrap());
+    ended(stopped_at(root.path(), "after"));
+    let db = open(root.path()).unwrap();
+    assert_eq!(number(&db), today());
+    keeps(&db, &held);
+    let copy = Connection::open(only_copy(root.path())).unwrap();
+    assert_eq!(everything(&copy), held);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_process_without_the_instance_lock_waits_out_a_change_and_makes_no_copy() {
+    use std::io::Write as _;
+    let root = old_store(&[steps::SHAPE_1]);
+    let held = everything(&Connection::open(store_of(root.path())).unwrap());
+    let mut first = stopped_at(root.path(), "named, then on");
+    let named = names(root.path());
+    let refusal = open(root.path()).map(drop);
+    let after = names(root.path());
+    first.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let first = first.wait_with_output().unwrap();
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(refusal, Err(refused("host_store_held")));
+    assert_eq!(after, named);
+    let db = open(root.path()).unwrap();
+    assert_eq!(number(&db), today());
+    assert_eq!(names(root.path()), named);
+    let copy = Connection::open(only_copy(root.path())).unwrap();
+    assert_eq!(everything(&copy), held);
 }
