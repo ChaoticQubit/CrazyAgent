@@ -1670,6 +1670,16 @@ function find(host      , id        )                                {
   return call(host, FIND, { id }, (value) => value                );
 }
 
+const REFUSED             = {
+  name: "harness.refused",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function refused(host      , id        )                                 {
+  return call(host, REFUSED, { id }, (value) => value                 );
+}
+
 const CHOOSE_PATH             = {
   name: "harness.choose_path",
   tier: "t3",
@@ -1775,7 +1785,7 @@ function decodeHarnessEvent(kind        , body      )                      {
       return null;
   }
 }
-return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
+return { LIST, list, VERSIONS, versions, FIND, find, REFUSED, refused, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
 const __m14 = (() => {
