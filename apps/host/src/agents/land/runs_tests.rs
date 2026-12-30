@@ -79,7 +79,7 @@ fn an_accept_starts_no_more_git_runs_than_it_needs() {
         ("Commit", 2),
         ("CurrentBranch", 2),
         ("EffectiveConfig", 2),
-        ("IdentityGet", 6),
+        ("IdentityGet", 2),
         ("MaySwitch", 1),
         ("MoveBranch", 1),
         ("Patch", 1),
@@ -95,7 +95,6 @@ fn an_accept_starts_no_more_git_runs_than_it_needs() {
     merge.extend([
         ("BranchCommit", 2),
         ("Commit", 3),
-        ("IdentityGet", 8),
         ("IsAncestor", 2),
         ("TreeOf", 3),
     ]);
@@ -118,7 +117,7 @@ fn an_accept_onto_another_branch_starts_no_more_git_runs_than_it_needs() {
         ("Commit", 2),
         ("CurrentBranch", 1),
         ("EffectiveConfig", 1),
-        ("IdentityGet", 6),
+        ("IdentityGet", 2),
         ("List", 1),
         ("MoveBranch", 1),
         ("Patch", 1),

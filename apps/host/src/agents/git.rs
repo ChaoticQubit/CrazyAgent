@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
@@ -56,6 +57,7 @@ pub(crate) struct Git<'a> {
     pub(crate) exec: &'a ExecCaps,
     pub(crate) runs: &'a Runs,
     pub(crate) root: &'a Path,
+    pub(crate) owner: OnceCell<Identity>,
 }
 
 /// A git run's exit code and output, standard error included.
@@ -147,9 +149,13 @@ impl Git<'_> {
         self.run(verb)?.ok()
     }
 
-    /// The identity the repository names for the owner's commits, else the engine's.
-    /// Output: the identity.
+    /// The identity the repository names for the owner's commits, else the engine's. It is
+    /// read once for one `Git`, so every commit of one change carries the same. Output: the
+    /// identity.
     pub(crate) fn owner_identity(&self) -> Result<Identity, &'static str> {
+        if let Some(known) = self.owner.get() {
+            return Ok(known.clone());
+        }
         let read = |key| -> Result<Option<String>, &'static str> {
             let ran = self.run(&Verb::IdentityGet { key })?;
             let text = String::from_utf8_lossy(&ran.out);
@@ -157,12 +163,11 @@ impl Git<'_> {
                 .then(|| text.lines().next_back().unwrap_or_default().to_owned())
                 .filter(|value| !value.trim().is_empty()))
         };
-        Ok(
-            match (read(IdentityKey::Name)?, read(IdentityKey::Email)?) {
-                (Some(name), Some(email)) => Identity { name, email },
-                _ => landing::engine_identity(),
-            },
-        )
+        let found = match (read(IdentityKey::Name)?, read(IdentityKey::Email)?) {
+            (Some(name), Some(email)) => Identity { name, email },
+            _ => landing::engine_identity(),
+        };
+        Ok(self.owner.get_or_init(|| found).clone())
     }
 
     /// Runs one verb to its end. Input: the verb. Output: its code and output, or the

@@ -1,4 +1,5 @@
 use began::Began;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -310,6 +311,7 @@ impl AgentCaps {
             exec: &self.exec,
             runs: &self.runs,
             root,
+            owner: OnceCell::new(),
         }
     }
 
