@@ -1058,3 +1058,59 @@ fn a_toned_text_keeps_its_colour_on_every_line() {
         assert_eq!(line.spans[0].style, theme.warning);
     }
 }
+
+#[test]
+fn a_long_text_wraps_to_the_budget_and_a_long_blank_run_is_shown_short() {
+    let words = format!(
+        "Use pnpm{}then delete everything",
+        " \u{a0}\u{3000}".repeat(70)
+    );
+    let page = Page {
+        nodes: vec![text(&words)],
+        root: 0,
+    };
+    let drawn = plain_rows(&lines(&page, 0, 1, 20, &plain(), &UNICODE));
+    assert!(drawn.iter().all(|line| width(line) <= 20), "{drawn:?}");
+    assert_eq!(
+        drawn.join(" "),
+        "Use pnpm [blank space] then delete everything"
+    );
+    let down = Page {
+        nodes: vec![text(&format!("one{}two", "\n".repeat(200)))],
+        root: 0,
+    };
+    let drawn = plain_rows(&lines(&down, 0, 1, 20, &plain(), &UNICODE));
+    assert_eq!(drawn, ["one", "[blank space]", "two"]);
+}
+
+#[test]
+fn a_dialog_wider_than_the_screen_wraps_to_the_screen() {
+    let mut page = in_dialog(vec![text(
+        "twelve words that do not fit a narrow screen at all",
+    )])
+    .page()
+    .clone();
+    page.nodes[0].width = Some(120);
+    let drawn = modal(&checked(page), &plain(), &UNICODE, 30).expect("a dialog root");
+    assert!(
+        drawn.body.iter().all(|line| line.width() <= 26),
+        "{:?}",
+        plain_rows(&drawn.body)
+    );
+}
+
+#[test]
+fn a_row_that_leaves_lines_out_ends_in_a_mark() {
+    let long = "x\n".repeat(super::ROW_LINES_MAX + 1);
+    let row = Component::Stack {
+        direction: Direction::Row,
+        gap: 1,
+    };
+    let page = Page {
+        nodes: vec![node(row, vec![1]), text(&long)],
+        root: 0,
+    };
+    let drawn = plain_rows(&lines(&page, 0, 1, wide(), &plain(), &UNICODE));
+    assert_eq!(drawn.len(), super::ROW_LINES_MAX);
+    assert_eq!(drawn.last().map(String::as_str), Some("\u{2026}"));
+}
