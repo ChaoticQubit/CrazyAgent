@@ -127,8 +127,9 @@ pub fn exit_code(process: &Handle) -> Option<i32> {
     (read != 0).then_some(code as i32)
 }
 
-/// The programs at work below a process, seen for `during`: name, share of one core, and whether
-/// the program file still holds the pipe name Node had before its repair.
+/// The programs at work below a process, seen for `during`: name, share of one core, how much of it
+/// was spent inside Windows, and whether the program file still holds the pipe name Node had before
+/// its repair.
 pub fn busy(root: u32, during: Duration) -> Vec<String> {
     let mut below: Vec<(u32, String)> = children(root);
     let mut at = 0;
@@ -140,26 +141,31 @@ pub fn busy(root: u32, during: Duration) -> Vec<String> {
         .into_iter()
         .filter_map(|(pid, name)| Some((open(pid).ok()?, name)))
         .collect();
-    let before: Vec<u64> = opened.iter().map(|(process, _)| worked(process)).collect();
+    let before: Vec<[u64; 2]> = opened.iter().map(|(process, _)| worked(process)).collect();
     std::thread::sleep(during);
     let mut found = Vec::new();
     for ((process, name), before) in opened.iter().zip(before) {
-        let share = (worked(process) - before) / 100 / during.as_millis() as u64;
+        let now = worked(process);
+        let whole = 100 * during.as_millis() as u64;
+        let [inside, own] = [0, 1].map(|at| (now[at] - before[at]) / whole);
+        let share = inside + own;
         let old = share > 50 && holds_old_name(process);
-        found.push(format!("{name} core={share}% old-pipe-name={old}"));
+        found.push(format!(
+            "{name} core={share}% in-windows={inside}% old-pipe-name={old}"
+        ));
     }
     found
 }
 
-/// The time a process has worked, in units of 100 nanoseconds.
-fn worked(process: &Handle) -> u64 {
+/// The time a process has worked inside Windows and in its own code, in units of 100 nanoseconds.
+fn worked(process: &Handle) -> [u64; 2] {
     let mut times = [FILETIME::default(); 4];
     let [made, ended, kernel, user] = &mut times;
     // SAFETY: the process is live and every answer outlives the call.
     unsafe { GetProcessTimes(process.0, made, ended, kernel, user) };
     let whole =
         |time: &FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
-    whole(&times[2]) + whole(&times[3])
+    [whole(&times[2]), whole(&times[3])]
 }
 
 fn holds_old_name(process: &Handle) -> bool {
