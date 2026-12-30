@@ -20,6 +20,7 @@ use super::land::below::{Below, Stood};
 use super::land::steps::at;
 use super::records::{Record, Records};
 use super::{AgentCaps, failed, now_ms, rejected};
+use crate::layout::remove_folder;
 use crate::sdk_install::uv_tool;
 use crate::serving::Serving;
 use build::{Build, Limits};
@@ -539,7 +540,7 @@ pub(crate) fn spawn(agents: Arc<AgentCaps>, serving: &Arc<Serving>) -> Option<Jo
     std::thread::Builder::new()
         .name("project-graphs".to_owned())
         .spawn(move || {
-            let _ = fs::remove_dir_all(left);
+            let _ = remove_folder(&left);
             while serving.wait(EVERY) {
                 agents.refresh_graphs(&|| !serving.is_on());
             }

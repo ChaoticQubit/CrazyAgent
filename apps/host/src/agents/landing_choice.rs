@@ -15,6 +15,7 @@ use super::land::update::holds;
 use super::own_branch;
 use super::records::Record;
 use super::{AgentCaps, Held, failed, rejected};
+use crate::layout::remove_folder;
 
 const LANDING_FILE: &str = "landing";
 const PROJECTS_MAX: usize = 4_096;
@@ -171,14 +172,10 @@ impl AgentCaps {
                     file: file.clone(),
                 })
             });
-        let cleared = (fs::remove_dir_all(&folder), fs::remove_file(&file));
-        let checked = admin.join("check.git");
-        let cleared = (
-            cleared,
-            fs::symlink_metadata(&checked).is_err() || fs::remove_dir_all(&checked).is_ok(),
-        );
+        let cleared = (remove_folder(&folder), fs::remove_file(&file));
+        let checked = remove_folder(&admin.join("check.git"));
         brought?;
-        if cleared.0.0.is_err() || cleared.0.1.is_err() || !cleared.1 {
+        if cleared.0.is_err() || cleared.1.is_err() || checked.is_err() {
             return Err("agents_own_branch_failed");
         }
         Ok((head, None))

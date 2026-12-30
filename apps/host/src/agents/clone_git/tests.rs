@@ -1,5 +1,8 @@
+use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
+
+use kernel_processes::spawn_gate;
 
 use super::*;
 
@@ -243,4 +246,20 @@ fn the_new_git_folder_is_written_out_before_it_is_used_and_the_old_ones_place_be
     for path in [&project.copy, &place, &admin] {
         assert!(settled(path) > exchanged, "{} is early", path.display());
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_earlier_git_folder_goes_with_a_file_that_was_locked_in_it() {
+    let project = Project::new();
+    let admin = project.root.join(".git/worktrees").join(ID);
+    let earlier = admin.join("raise-1/.git");
+    fs::create_dir_all(&earlier).expect("folders");
+    fs::write(earlier.join("config"), "").expect("a file");
+    let mut lock = std::process::Command::new("/usr/bin/chflags");
+    lock.arg("uchg").arg(earlier.join("config"));
+    assert!(spawn_gate::status(&mut lock).expect("chflags").success());
+    project.renewed().expect("made anew");
+    let left = listed(&admin);
+    assert!(left.len() == 1 && left[0] != "raise-1", "{left:?}");
 }
