@@ -24,7 +24,7 @@ pub(crate) fn now_ms() -> u64 {
 /// What a press on an account would do.
 pub(crate) enum Press {
     New,
-    Again(i64),
+    Again(#[cfg_attr(not(unix), expect(dead_code))] i64),
     Waiting,
 }
 

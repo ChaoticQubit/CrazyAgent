@@ -228,7 +228,7 @@ impl Requests {
     }
 
     /// [`Requests::answer_from`] for a client whose process is not known.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn answer(&self, frame: Vec<u8>) -> Vec<u8> {
         self.answer_from(frame, None)
     }
