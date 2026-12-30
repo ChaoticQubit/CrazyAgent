@@ -82,12 +82,12 @@ fn the_owners_skills_are_listed_and_imported_in_the_terminal_app() {
         finish(&mut plugin, &mut made);
         draw(&mut plugin, &mut made)
     };
-    let listed = press("import", &[]);
+    let listed = press("bring", &[]);
     assert!(
         listed.contains("review (Claude Code and Codex)"),
         "{listed}"
     );
-    let after = press("import-go", &[("pick-0", "false"), ("pick-1", "true")]);
+    let after = press("bring-go", &[("pick-0", "false"), ("pick-1", "true")]);
     assert!(after.contains("Imported deploy."), "{after}");
     let sent = made.iter().find(|(name, _)| name == "packs.import_skills");
     assert_eq!(
