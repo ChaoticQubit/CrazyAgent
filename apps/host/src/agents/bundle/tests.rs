@@ -1260,6 +1260,24 @@ fn a_hook_runs_however_it_names_its_folder_when_the_agent_home_has_a_space() {
             })
             .collect();
         assert_eq!(ran, ["ran bare", "ran quoted", "ran inner", "ran variable"]);
+        if codex {
+            let told = std::process::Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    &format!("{}; echo \"$CLAUDE_PROJECT_DIR\"", written[0]),
+                ])
+                .env_remove("CLAUDE_PROJECT_DIR")
+                .current_dir(state.root.path().canonicalize().expect("real"))
+                .output()
+                .expect("run");
+            let told = String::from_utf8_lossy(&told.stdout).into_owned();
+            let here = state.root.path().canonicalize().expect("real");
+            assert_eq!(
+                told.lines().last(),
+                here.to_str(),
+                "Codex sets no such variable"
+            );
+        }
     }
 }
 
