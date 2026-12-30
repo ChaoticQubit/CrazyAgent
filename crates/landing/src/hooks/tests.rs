@@ -350,6 +350,11 @@ impl Project {
             Verb::StagedNames { commit: to() },
             Verb::Untracked { lease: lease() },
             Verb::Ignored { lease: lease() },
+            Verb::TrackedUnder {
+                lease: lease(),
+                name: "out".to_owned(),
+                any_case: true,
+            },
             Verb::ChangedTree {
                 from: from(),
                 to: to(),

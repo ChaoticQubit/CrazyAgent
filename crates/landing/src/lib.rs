@@ -181,6 +181,13 @@ pub enum Verb {
     Ignored {
         lease: Lease,
     },
+    /// The files a worktree's index holds under one name of its top folder, in this letter case
+    /// or in any. No file of the worktree is read.
+    TrackedUnder {
+        lease: Lease,
+        name: String,
+        any_case: bool,
+    },
     ChangedTree {
         from: String,
         to: String,
@@ -385,6 +392,7 @@ impl Verb {
             | Verb::HoldsDiff { .. }
             | Verb::Untracked { .. }
             | Verb::Ignored { .. }
+            | Verb::TrackedUnder { .. }
             | Verb::ChangedTree { .. }
             | Verb::TreeFolder { .. }
             | Verb::StagedSame { .. }
@@ -584,6 +592,21 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
                 "--exclude-standard",
                 "--directory",
             ])
+        }
+        Verb::TrackedUnder {
+            lease,
+            name,
+            any_case,
+        } => {
+            let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+            if name.is_empty() || !name.bytes().all(plain) {
+                return Err(PATH_INVALID);
+            }
+            words.extend(scoped(lease)?);
+            words.extend(["-c".into(), format!("core.ignoreCase={any_case}")]);
+            let mut tail = fixed(&["ls-files", "-z", "--cached", "--ignored"]);
+            tail.push(format!("--exclude=/{name}"));
+            tail
         }
         Verb::TreeFolder { tree, folder } => {
             let tree = object(tree)?;
@@ -884,6 +907,12 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         | Verb::Untracked { lease: held }
         | Verb::Ignored { lease: held } => {
             all.extend(lease(held));
+        }
+        Verb::TrackedUnder {
+            lease: held, name, ..
+        } => {
+            all.extend(lease(held));
+            all.push(name.as_bytes());
         }
         Verb::StagedEntries { paths } => all.extend(paths.iter().map(String::as_bytes)),
         Verb::HoldsDiff {
