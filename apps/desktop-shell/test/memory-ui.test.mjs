@@ -19,7 +19,7 @@ test("a waiting note offers Save, Edit first and Dismiss", async () => {
   const plugin = await served([waiting()]);
   const { desktop, tui } = await plugin.renderBoth(project);
   for (const reply of [desktop, tui]) {
-    for (const word of ["Waiting for you", "Tests need\nthe server.", "Agents get this from their next start."]) {
+    for (const word of ["Waiting for you", "Tests need\nthe server.", "New agents start with as many saved notes as fit, and can search the rest."]) {
       assert.ok(texts(reply.page).includes(word), word);
     }
     for (const id of ["approve:2", "edit:2", "remove:2"]) assert.ok(actions(reply.page).includes(id), id);
@@ -122,7 +122,7 @@ test("a note that does not fit is marked and the page says how many", async () =
   const plugin = await served([note({ left_out: true })]);
   const reply = await plugin.render(settings);
   assert.ok(texts(reply.page).includes("1 note doesn't fit. An agent gets at most 24 notes and 12 KB, project notes first."));
-  assert.ok(texts(reply.page).includes("Doesn't fit. Agents don't get it."));
+  assert.ok(texts(reply.page).includes("Left out of what new agents start with: no room. A search still finds it."));
 });
 
 test("a search is sent and older notes are asked for by the last one shown", async () => {
