@@ -572,6 +572,45 @@ fn a_long_text_comes_in_pages_that_fit_a_reply_and_is_read_from_git_once() {
 }
 
 #[test]
+fn a_long_list_of_files_comes_in_pages_and_names_each_once() {
+    let place = place();
+    let (_, copy) = place.stopped();
+    let name = |at: usize| format!("{at:03}-{}", "\"".repeat(200));
+    for at in 0..400 {
+        fs::write(copy.join(name(at)), "x").unwrap();
+    }
+    let (id, head) = place.only();
+    let (mut paths, mut pages, mut after) = (Vec::new(), 0, json!(0));
+    while !after.is_null() {
+        let args = json!({ "id": id, "head": head, "after": after });
+        let page = place.data("ide.change_files", args);
+        let files = page["files"].as_array().unwrap();
+        paths.extend(files.iter().map(|file| word(&file["path"])));
+        after = page["next"].clone();
+        pages += 1;
+    }
+    let mut wanted: Vec<_> = (0..400).map(name).collect();
+    wanted.extend(["added.txt", "kept.txt", "task.json"].map(str::to_owned));
+    assert_eq!(paths, wanted);
+    assert!(pages >= 3, "{pages}");
+}
+
+#[test]
+fn a_copy_that_cannot_be_told_from_itself_is_read_again_only_after_a_rest() {
+    let place = place();
+    let (_, copy) = place.agent();
+    let deep = copy.join(vec!["d"; 70].join("/"));
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("file"), "x").unwrap();
+    assert_eq!(place.sets()[0]["total"], 4);
+    let (started, _) = runs(|| (place.sets(), place.sets()));
+    assert_eq!(started, 0);
+    fs::write(deep.join("file"), "y").unwrap();
+    let (started, _) = runs(|| place.listed(true));
+    assert!(started > 0, "a refresh reads it now");
+}
+
+#[test]
 fn a_page_ends_between_characters_and_counts_them_as_they_are_written() {
     for text in [
         "",

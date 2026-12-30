@@ -193,16 +193,16 @@ fn stamp(root: &Path, copy: &Path) -> Option<u64> {
 
 impl AgentCaps {
     /// The agents of a project whose changes wait for the owner or are set aside: those at work
-    /// first, then the newest. A session nobody used is not one. Input: the project's id.
+    /// first, then the newest, in the order of the Changes page. Input: the project's id.
     pub(crate) fn change_sets(&self, project: &str) -> Result<Vec<ChangeSet>, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
-        let chosen = Self::landing_of(&held, project)?.branch;
+        let landing = Self::landing_of(&held, project).ok();
+        let chosen = landing.and_then(|landing| landing.branch);
         let mut found: Vec<&Record> = held
             .records
             .all()
             .filter(|record| record.project == project && record.state != State::Accepted)
-            .filter(|record| !held.records.untouched(&record.id))
             .collect();
         found.sort_by(|a, b| at_work(b).cmp(&at_work(a)).then_with(|| b.id.cmp(&a.id)));
         let sets = found.into_iter().map(|record| ChangeSet {

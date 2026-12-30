@@ -21,7 +21,7 @@ const ASIDE_MAX: usize = 10;
 /// How long a list waits for the look at the copies that it starts.
 const LOOK_WAIT: Duration = Duration::from_millis(1_500);
 /// How often the copy of an agent that does not run is looked at, and one that could not be
-/// read is read again.
+/// read or cannot be told from itself after a write is read again.
 const RESTING: Duration = Duration::from_secs(15);
 /// Looks at the copies take at most one part in this many of the time.
 const SHARE: u32 = 20;
@@ -349,8 +349,8 @@ impl Served {
             let known = locked(&self.changes.held).known.get(&set.id).cloned();
             let known = known.filter(|known| known.version == set.version);
             if let Some(known) = &known {
-                let rests =
-                    (!set.running || known.files.is_err()) && known.looked.elapsed() < RESTING;
+                let unsure = known.files.is_err() || (set.open && known.stamp.is_none());
+                let rests = (!set.running || unsure) && known.looked.elapsed() < RESTING;
                 let done = !set.open && known.files.is_ok();
                 if done || !may_look || (rests && !anew) {
                     continue;
