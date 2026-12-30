@@ -1804,7 +1804,7 @@ return { defaultsCard, defaultsAct };
 const __m9 = (() => {
 const { actionable, button, row, stack, text } = __m2;
 const SECTIONS                                         = [
-  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"], ["settings-skills", "Skills and hooks"],
   ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
 ];
 
@@ -1812,7 +1812,7 @@ function underSections(input                                        , tab       
   const { client, target } = input;
   if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
   const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
-  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+  return stack(stack(row(...ways.slice(0, 5)), row(...ways.slice(5))), drawn);
 }
 return { underSections };
 })();

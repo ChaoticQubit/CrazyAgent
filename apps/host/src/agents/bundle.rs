@@ -21,9 +21,14 @@ use super::reach::Reach;
 use super::relay::Guarded;
 
 mod codex_hooks;
+pub(super) mod codex_skills;
+#[cfg(all(test, unix))]
+mod codex_skills_tests;
 mod guarded;
 #[cfg(all(test, unix))]
 mod guarded_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod hooks_tests;
 mod keys;
 #[cfg(all(test, unix))]
 mod keys_tests;
@@ -32,6 +37,8 @@ mod launch_tests;
 #[cfg(all(test, unix))]
 mod mcp_tests;
 mod packs;
+#[cfg(all(test, unix))]
+mod skills_tests;
 #[cfg(test)]
 mod tests;
 
@@ -258,6 +265,9 @@ pub(super) enum Unapplied {
     HooksUnsafe,
     /// An approved hook cannot be copied, or the harness has no event for it.
     HookUnplaced,
+    /// A skill folder of the project cannot be read to its end, so its skills cannot all be
+    /// switched off.
+    ProjectSkills,
 }
 
 /// The servers of one launch.

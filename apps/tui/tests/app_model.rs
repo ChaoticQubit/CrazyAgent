@@ -43,8 +43,20 @@ fn answer(capability: &str) -> Value {
         "agent_desk.landing" => json!({ "ok": { "branch": null, "mode": "squash" } }),
         "agent_desk.graph" => json!({ "ok": { "state": "waiting", "built_ms": null,
             "commit": null, "reason": null } }),
+        "packs.skills" | "packs.hooks" => json!({ "ok": [] }),
+        "owner.keep_folder" => json!({ "ok": { "folder": "a".repeat(64), "copying": false,
+            "left_out": [], "left_out_count": 0 } }),
+        "packs.hooks_in" => json!({ "ok": { "name": "guard", "description": "", "hooks": [
+            { "event": "Stop", "matcher": null, "command": long_command(), "timeout": null }
+        ], "claude_only": [], "refused": [] } }),
         _ => json!({ "refused": { "kind": "failed", "code": "not_played" } }),
     }
+}
+
+/// A command near the longest one a hook can have, of words that are all different.
+fn long_command() -> String {
+    let words: Vec<String> = (0..500).map(|at| format!("w{at:06}")).collect();
+    words.join(" ")
 }
 
 /// Pumps until no page runs, answering every call, and returns the calls made.
@@ -189,6 +201,7 @@ fn a_projects_settings_lead_from_one_section_to_the_next() {
         "Overview",
         "Pool",
         "MCP servers",
+        "Skills and hooks",
         "Agent access",
         "Sandbox",
         "GitHub",
@@ -202,6 +215,31 @@ fn a_projects_settings_lead_from_one_section_to_the_next() {
     assert_eq!(app.route(), &tab("settings-remove"));
     let shown = text(&mut app, 120);
     assert!(shown.contains("Move folder to Trash"), "{shown}");
+}
+
+#[test]
+fn a_hook_waiting_for_approval_is_drawn_whole_at_80_columns() {
+    let mut app = client();
+    app.go(
+        Route::Project {
+            id: "p1".into(),
+            tab: "settings-skills".into(),
+        },
+        Instant::now(),
+    );
+    settle(&mut app);
+    focus_on(&mut app, "Add hooks");
+    app.key(&Key::Enter, Instant::now());
+    settle(&mut app);
+    let area = Rect::new(0, 0, 80, 200);
+    let mut buffer = Buffer::empty(area);
+    let theme = Theme::new(Depth::NoColor, Colors::Dark, Appearance::Dark);
+    screen::draw(&mut app, &mut buffer, area, &theme, &UNICODE);
+    let shown: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(shown.contains("Needs approval"), "{shown}");
+    for word in long_command().split(' ') {
+        assert!(shown.contains(word), "{word}: {shown}");
+    }
 }
 
 #[test]

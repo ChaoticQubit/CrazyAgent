@@ -2405,6 +2405,109 @@ interface net {
   request: func(request: net-request) -> result<reply, refusal>;
 }
 
+interface packs-types {
+  record skill {
+    name: string,
+    description: string,
+    project: option<string>,
+    on: bool,
+    on-here: bool,
+  }
+
+  record skill-file {
+    path: string,
+    bytes: u64,
+  }
+
+  record skill-detail {
+    name: string,
+    description: string,
+    header: list<string>,
+    text: string,
+    next: option<u64>,
+    files: list<skill-file>,
+  }
+
+  record hook {
+    event: string,
+    matcher: option<string>,
+    command: string,
+    timeout: option<u32>,
+  }
+
+  record hook-problem {
+    what: string,
+    name: string,
+  }
+
+  record hook-folder {
+    name: string,
+    description: string,
+    hooks: list<hook>,
+    claude-only: list<string>,
+    refused: list<hook-problem>,
+  }
+
+  record listed-hook {
+    event: string,
+    matcher: option<string>,
+    command: string,
+    timeout: option<u32>,
+    on: bool,
+    on-here: bool,
+  }
+
+  record hook-group {
+    name: string,
+    project: option<string>,
+    on: bool,
+    on-here: bool,
+    claude-only: list<string>,
+    hooks: list<listed-hook>,
+  }
+
+  record packs-changed {
+    changed: bool,
+  }
+}
+
+interface packs {
+  use sdk-types.{refusal};
+  use packs-types.{hook, hook-folder, hook-group, skill as packs-skill, skill-detail};
+
+  skills: func(project: option<string>) -> result<list<packs-skill>, refusal>;
+
+  skill: func(name: string, %from: u64) -> result<skill-detail, refusal>;
+
+  add-skill: func(project: option<string>, folder: string) -> result<string, refusal>;
+
+  switch-skill: func(name: string, project: option<string>, on: bool) -> result<_, refusal>;
+
+  remove-skill: func(name: string) -> result<_, refusal>;
+
+  hooks: func(project: option<string>) -> result<list<hook-group>, refusal>;
+
+  hooks-in: func(folder: string) -> result<hook-folder, refusal>;
+
+  add-hooks: func(
+    project: option<string>,
+    folder: string,
+    name: string,
+    hooks: list<hook>,
+  ) -> result<_, refusal>;
+
+  switch-hook: func(
+    name: string,
+    at: option<u32>,
+    project: option<string>,
+    on: bool,
+  ) -> result<_, refusal>;
+
+  remove-hooks: func(name: string) -> result<_, refusal>;
+
+  leave-folder: func(folder: string) -> result<_, refusal>;
+}
+
 interface process-types {
   enum installer {
     uv-release,
@@ -3498,6 +3601,7 @@ world plugin {
   import model-rows;
   import model-store;
   import net;
+  import packs;
   import process;
   import programs;
   import project-policy;

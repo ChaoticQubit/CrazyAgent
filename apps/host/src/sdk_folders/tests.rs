@@ -43,7 +43,7 @@ impl Case {
     }
 
     fn keep(&self) -> Result<String, &'static str> {
-        keep(&self.state(), &self.picked())
+        keep(&self.state(), &self.picked()).map(|kept| kept.id)
     }
 
     fn store(&self) -> Vec<String> {
@@ -89,6 +89,87 @@ fn a_kept_folder_is_copied_whole_read_only_under_its_digest() {
 }
 
 #[test]
+fn hidden_and_key_like_files_of_a_picked_folder_are_not_kept() {
+    let case = Case::new();
+    for left_out in [
+        ".env",
+        ".git/config",
+        "notes/.DS_Store",
+        "scripts/.claude-plugin/plugin.json",
+        "id_rsa",
+        "id_ed25519.pub",
+        "server.pem",
+        "tls.KEY",
+        "prod.env",
+        "token",
+        "api_key.txt",
+        "secrets/values.yaml",
+        "notes/Credentials.json",
+        "AuthKey_AB12.p8",
+        "login.ppk",
+        "vault.kdbx",
+        "signing.asc",
+        "kubeconfig",
+        "service-account.json",
+        "serviceAccountProd.json",
+        "client_secret_1.json",
+        "clientSecret.json",
+        "apiKey.json",
+        "APIKey.txt",
+        "myToken.txt",
+    ] {
+        case.put(left_out, "private");
+    }
+    for kept in [
+        "keyboard.md",
+        "tokenizer.py",
+        "notes/monkey.md",
+        "notes/accountService.md",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+    ] {
+        case.put(kept, "shared");
+    }
+    let id = case.keep().expect("kept");
+    let tree = stored(&case.state(), &id).expect("sound");
+    let files: Vec<&str> = tree
+        .entries()
+        .iter()
+        .filter(|entry| entry.file.is_some())
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ".claude-plugin/plugin.json",
+            ".codex-plugin/plugin.json",
+            "SKILL.md",
+            "keyboard.md",
+            "notes/accountService.md",
+            "notes/monkey.md",
+            "scripts/run.sh",
+            "tokenizer.py",
+        ]
+    );
+    let kept = keep(&case.state(), &case.picked()).expect("kept");
+    assert_eq!(kept.id, id);
+    for named in [
+        ".git",
+        "secrets",
+        "serviceAccountProd.json",
+        "notes/Credentials.json",
+        "scripts/.claude-plugin",
+    ] {
+        assert!(kept.left_out.iter().any(|path| path == named), "{named}");
+    }
+    assert!(
+        kept.left_out
+            .iter()
+            .all(|path| !files.contains(&path.as_str()))
+    );
+}
+
+#[test]
 fn the_id_changes_with_any_byte_name_folder_or_run_permission() {
     let case = Case::new();
     let mut seen = vec![case.keep().expect("kept")];
@@ -105,8 +186,6 @@ fn the_id_changes_with_any_byte_name_folder_or_run_permission() {
     )
     .expect("renamed");
     changed(&case, "a name");
-    fs::create_dir(case.picked().join("empty")).expect("made");
-    changed(&case, "an empty folder");
     set_mode(&case.picked().join("SKILL.mD"), 0o744);
     changed(&case, "the run permission");
     case.put("ab", "c");
@@ -114,6 +193,17 @@ fn the_id_changes_with_any_byte_name_folder_or_run_permission() {
     fs::remove_file(case.picked().join("ab")).expect("removed");
     case.put("a", "bc");
     changed(&case, "a byte moved from the name to the content");
+}
+
+#[test]
+fn an_empty_folder_is_not_kept() {
+    let case = Case::new();
+    let id = case.keep().expect("kept");
+    fs::create_dir_all(case.picked().join("empty/inner")).expect("made");
+    case.put("private/.env", "left out");
+    assert_eq!(case.keep().expect("kept"), id);
+    let copy = case.state().join(STORE).join(&id);
+    assert!(!copy.join("empty").exists() && !copy.join("private").exists());
 }
 
 #[test]
@@ -133,7 +223,7 @@ fn a_link_a_second_name_and_a_pipe_are_refused() {
     assert_eq!(case.keep(), Err("folders_link"));
 
     let case = Case::new();
-    fs::hard_link(outside(&case), case.picked().join("key")).expect("linked");
+    fs::hard_link(outside(&case), case.picked().join("again")).expect("linked");
     assert_eq!(case.keep(), Err("folders_link"));
 
     let case = Case::new();
@@ -242,7 +332,18 @@ fn a_folder_over_the_bounds_or_with_nothing_in_it_is_refused() {
 
 #[test]
 fn a_name_that_hides_characters_is_refused() {
-    for name in ["a\u{202e}b", "a\nb", "a\u{200b}"] {
+    let names = [
+        "a\u{202e}b",
+        "a\nb",
+        "a\tb",
+        "a\u{200b}",
+        "a\u{2800}",
+        "a\u{3164}",
+        "a\u{115f}",
+        "a\u{34f}",
+        "a\u{fe01}",
+    ];
+    for name in names {
         let case = Case::new();
         case.put(name, "");
         assert_eq!(case.keep(), Err("folders_name"), "{name:?}");

@@ -3,6 +3,7 @@ use std::time::Instant;
 use serde_json::json;
 
 use super::*;
+use crate::app::owner_entry::MORE_BELOW;
 use crate::app::places::Places;
 use crate::glyphs::UNICODE;
 use crate::js_host::HostCall;
@@ -107,4 +108,38 @@ fn a_value_on_a_sheet_never_looks_like_a_row_of_its_own() {
             assert!(rows.contains(&&format!("Link: {first}")), "{rows:?}");
         }
     }
+}
+
+#[test]
+fn a_sheet_longer_than_the_screen_says_so_and_shows_every_part_of_it() {
+    let command: String = (0..512).map(|at| format!("w{at:06} ")).collect();
+    let mut app = home();
+    let page = app.pages[0].serial;
+    let ask = json!({
+        "ticket": 1, "kind": "confirm", "action": "Approve hooks", "words": "Now.",
+        "rows": [["Runs", command.trim_end()], ["Last", "row"]],
+    });
+    assert!(app.ask(page, 1, &ask, Instant::now()));
+    let mut seen = String::new();
+    for _ in 0..20 {
+        let lines = drawn(&mut app, 80).join("\n");
+        seen.push_str(&lines);
+        let ends = lines.contains("Last: row");
+        assert_eq!(lines.contains(MORE_BELOW), !ends, "{lines}");
+        if ends {
+            break;
+        }
+        app.key(&crate::keys::Key::PageDown, Instant::now());
+    }
+    assert!(seen.contains("Last: row"), "{seen}");
+    for word in command.split_whitespace() {
+        assert!(seen.contains(word), "{word}");
+    }
+    let mut short = home();
+    let page = short.pages[0].serial;
+    let ask = json!({
+        "ticket": 1, "kind": "confirm", "action": "Accept", "words": "Now.", "rows": [],
+    });
+    assert!(short.ask(page, 1, &ask, Instant::now()));
+    assert!(!drawn(&mut short, 80).join("\n").contains(MORE_BELOW));
 }

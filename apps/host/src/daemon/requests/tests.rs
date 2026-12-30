@@ -1,4 +1,4 @@
-use super::{HELLO_REFUSED, HostOwner, Requests, STOP_WAIT, WIRE_REFUSED, bundled};
+use super::{HELLO_REFUSED, HostOwner, PICK_REFUSED, Requests, STOP_WAIT, WIRE_REFUSED, bundled};
 use crate::daemon::dispatch::Dispatch;
 use crate::gateway::bundled_grants;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerKeys};
@@ -176,6 +176,32 @@ impl Rig {
         let token = hello["token"].as_str().expect("a token").to_owned();
         let opened = self.ask(&json!({"op":"open","token":token}));
         opened["session"].as_str().expect("a session").to_owned()
+    }
+}
+
+/// A page keeps a copy of a picked folder under its own permission for what the copy is for,
+/// and under nothing else.
+#[test]
+fn a_page_keeps_a_picked_folder_only_for_what_it_may_change() {
+    let rig = rig();
+    let picked = tempfile::tempdir().unwrap();
+    fs::write(picked.path().join("SKILL.md"), "body\n").unwrap();
+    let path = fs::canonicalize(picked.path()).unwrap();
+    let keep = |plugin: &str, value: Value| {
+        let session = rig.session_of(plugin);
+        rig.ask(&json!({
+            "op":"pick","session":session,"picking":"keep_folder","value":value.to_string()
+        }))
+    };
+    for purpose in ["skill", "hooks"] {
+        let kept = keep("packs-ui", json!([purpose, path]));
+        assert_eq!(kept["done"], true, "{purpose}: {kept}");
+        let other = keep("projects-ui", json!([purpose, path]));
+        assert_eq!(other, json!({"refused": PICK_REFUSED}), "{purpose}");
+    }
+    for value in [json!(["other", path]), json!([path]), json!(path)] {
+        let kept = keep("packs-ui", value.clone());
+        assert_eq!(kept, json!({"refused": PICK_REFUSED}), "{value}");
     }
 }
 
