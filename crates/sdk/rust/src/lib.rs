@@ -14,6 +14,7 @@ pub mod fixture_served;
 /// JSON for plugins: bounded reading, typed access, and a writer for request bodies.
 pub mod json;
 pub mod launch;
+mod marks;
 /// Which characters a reader cannot see, or reads in another order.
 pub mod text;
 pub mod wire;
