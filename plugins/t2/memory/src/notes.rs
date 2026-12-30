@@ -154,7 +154,7 @@ pub(crate) fn words(typed: &str) -> Result<String, Refusal> {
     Ok(text.into())
 }
 
-fn place_of(project: Option<&str>) -> Result<(), Refusal> {
+pub(crate) fn place_of(project: Option<&str>) -> Result<(), Refusal> {
     match project {
         Some(id) if id.is_empty() || id.len() > PROJECT_BYTES_MAX => {
             Err(refused("memory_project_invalid"))
@@ -317,6 +317,50 @@ fn room(records: &[Record], note: &Record) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The number of the last note stored.
+fn last(store: &dyn Store) -> Result<u64, Refusal> {
+    Ok(store
+        .get(LAST)?
+        .and_then(|bytes| json::read(&bytes).ok()?.as_unsigned())
+        .unwrap_or(0))
+}
+
+/// Stores one note under its number, which no later note takes.
+fn put(store: &mut dyn Store, note: &Record) -> Result<(), Refusal> {
+    let number = i64::try_from(note.number).map_err(|_| refused("memory_full"))?;
+    store.put(LAST, Json::number(number).write())?;
+    store.put(&key(note.number), written(note))
+}
+
+/// Whether a place with so many notes, among so many in all, takes one more after those
+/// already taken.
+pub(crate) fn fits(all: usize, there: usize, taken: usize) -> bool {
+    all + taken < NOTES_MAX && there + taken < PLACE_MAX
+}
+
+/// Stores the owner's notes for one project. Inputs: the store, the project and the words,
+/// each one already a note's, new there and within the room. Output: nothing, or the store's
+/// refusal.
+pub(crate) fn add_all(
+    store: &mut dyn Store,
+    project: &str,
+    texts: Vec<String>,
+) -> Result<(), Refusal> {
+    let mut number = last(store)?;
+    for text in texts {
+        number = number.saturating_add(1);
+        let note = Record {
+            number,
+            project: Some(project.into()),
+            text,
+            state: NoteState::Approved,
+            from: None,
+        };
+        put(store, &note)?;
+    }
+    Ok(())
+}
+
 /// Stores a new note. Inputs: the store, the project, the words, whether it waits for the
 /// owner and the agent that suggested it. Output: the note's number, or the refusal of the
 /// words, the project or a full place.
@@ -328,12 +372,8 @@ pub(crate) fn keep(
     from: Option<String>,
 ) -> Result<u64, Refusal> {
     place_of(project.as_deref())?;
-    let last = store
-        .get(LAST)?
-        .and_then(|bytes| json::read(&bytes).ok()?.as_unsigned())
-        .unwrap_or(0);
     let note = Record {
-        number: last.saturating_add(1),
+        number: last(store)?.saturating_add(1),
         project,
         text: words(typed)?,
         state,
@@ -344,9 +384,7 @@ pub(crate) fn keep(
         return Err(refused("memory_full"));
     }
     room(&records, &note)?;
-    let number = i64::try_from(note.number).map_err(|_| refused("memory_full"))?;
-    store.put(LAST, Json::number(number).write())?;
-    store.put(&key(note.number), written(&note))?;
+    put(store, &note)?;
     Ok(note.number)
 }
 

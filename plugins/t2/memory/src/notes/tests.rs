@@ -12,7 +12,7 @@ use super::{Store, add, approve, keep, page, place, remove};
 use crate::launch::given;
 
 #[derive(Default)]
-pub(crate) struct Kept(BTreeMap<String, Vec<u8>>);
+pub(crate) struct Kept(pub(crate) BTreeMap<String, Vec<u8>>);
 
 impl Store for Kept {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Refusal> {

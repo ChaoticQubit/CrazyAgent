@@ -5,6 +5,7 @@
 extern crate alloc;
 
 mod agent;
+mod import;
 mod launch;
 mod notes;
 
@@ -13,9 +14,10 @@ use alloc::vec::Vec;
 
 use sdk::Refusal;
 use sdk::generated::memory::{
-    MemoryChanged, MemorySettings, NotePage, Proposed, Recalled, Serve, emit_memory_changed,
+    Imported, MemoryChanged, MemorySettings, NotePage, Proposed, Recalled, Serve,
+    emit_memory_changed,
 };
-use sdk::generated::storage;
+use sdk::generated::{folders, storage};
 use sdk::launch::{Asked, Bundle};
 
 use crate::notes::Store;
@@ -63,6 +65,31 @@ impl Store for Live<'_> {
             after = page.keys.last().cloned();
             all.extend(page.keys);
             if !page.more || after.is_none() {
+                return Ok(all);
+            }
+        }
+    }
+}
+
+/// The app's copy of one picked folder.
+struct Picked<'a>(&'a dyn sdk::Host, String);
+
+impl import::Folder for Picked<'_> {
+    fn files(&self) -> Result<Vec<(String, u64)>, Refusal> {
+        let files = folders::files(self.0, self.1.clone())?;
+        Ok(files
+            .into_iter()
+            .map(|file| (file.path, file.bytes))
+            .collect())
+    }
+
+    fn bytes(&self, path: &str) -> Result<Vec<u8>, Refusal> {
+        let mut all = Vec::new();
+        loop {
+            let from = all.len() as u64;
+            let part = folders::read(self.0, self.1.clone(), path.into(), from)?;
+            all.extend_from_slice(&part.data);
+            if !part.more || part.data.is_empty() {
                 return Ok(all);
             }
         }
@@ -172,5 +199,29 @@ impl Serve for Memory {
         query: String,
     ) -> Result<Recalled, Refusal> {
         agent::recall(&Live(host), &project, &query)
+    }
+
+    /// Serves memory.preview_folder.
+    fn preview_folder(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+        folder: String,
+    ) -> Result<Imported, Refusal> {
+        import::preview(&Live(host), &project, &Picked(host, folder))
+    }
+
+    /// Serves memory.import_folder.
+    fn import_folder(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+        folder: String,
+    ) -> Result<Imported, Refusal> {
+        let done = import::import(&mut Live(host), &project, &Picked(host, folder))?;
+        told(host, Ok(()))?;
+        Ok(done)
     }
 }

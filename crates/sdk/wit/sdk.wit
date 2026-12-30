@@ -1748,6 +1748,16 @@ interface memory-types {
     left-out: u32,
   }
 
+  record left-out {
+    name: string,
+    why: string,
+  }
+
+  record imported {
+    notes: list<string>,
+    left-out: list<left-out>,
+  }
+
   record memory-changed {
     changed: bool,
   }
@@ -1755,7 +1765,7 @@ interface memory-types {
 
 interface memory {
   use sdk-types.{refusal};
-  use memory-types.{memory-settings, note-page, proposed, recalled};
+  use memory-types.{imported, memory-settings, note-page, proposed, recalled};
 
   notes: func(
     project: option<string>,
@@ -1783,6 +1793,10 @@ interface memory {
   ) -> result<proposed, refusal>;
 
   recall: func(project: string, query: string) -> result<recalled, refusal>;
+
+  preview-folder: func(project: string, folder: string) -> result<imported, refusal>;
+
+  import-folder: func(project: string, folder: string) -> result<imported, refusal>;
 }
 
 interface message-rows-types {

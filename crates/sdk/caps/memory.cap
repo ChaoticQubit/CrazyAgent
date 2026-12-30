@@ -5,6 +5,8 @@ type NotePage { notes: list<Note>, next: option<text>, left_out: u32 }
 type MemorySettings { ask_first: bool, this_project_only: bool }
 type Proposed { id: text, text: text, everywhere: bool }
 type Recalled { notes: list<text>, left_out: u32 }
+type LeftOut { name: text, why: text }
+type Imported { notes: list<text>, left_out: list<LeftOut> }
 capability memory.notes(project: option<text>, search: option<text>, after: option<text>) -> NotePage
   tier: t2
   needs: memory.read
@@ -56,3 +58,14 @@ capability memory.recall(project: text, query: text) -> Recalled
   needs: memory.agent
   access: read
   words: "Search your notes as one of your agents"
+capability memory.preview_folder(project: text, folder: text) -> Imported
+  tier: t2
+  needs: memory.read
+  access: read
+  words: "See which files of a picked folder would become notes"
+capability memory.import_folder(project: text, folder: text) -> Imported
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Add the files of a picked folder as notes"
+  emits: MemoryChanged { changed: bool }

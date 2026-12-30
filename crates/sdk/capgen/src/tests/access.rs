@@ -5,7 +5,7 @@ use crate::*;
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 364] = [
+const SHIPPED_ACCESS: [(&str, Access); 366] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.accept_unshown", Access::Write),
     ("agent_desk.activity", Access::Read),
@@ -198,8 +198,10 @@ const SHIPPED_ACCESS: [(&str, Access); 364] = [
     ("mcp.tools", Access::Read),
     ("memory.add", Access::Write),
     ("memory.approve", Access::Write),
+    ("memory.import_folder", Access::Write),
     ("memory.notes", Access::Read),
     ("memory.place", Access::Write),
+    ("memory.preview_folder", Access::Read),
     ("memory.propose", Access::Write),
     ("memory.recall", Access::Read),
     ("memory.remove", Access::Write),

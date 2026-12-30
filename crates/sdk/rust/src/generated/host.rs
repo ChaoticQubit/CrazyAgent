@@ -1173,6 +1173,20 @@ pub trait Host {
         query: alloc::string::String,
     ) -> Result<memory::Recalled, Refusal>;
 
+    /// Calls memory.preview_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_preview_folder(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<memory::Imported, Refusal>;
+
+    /// Calls memory.import_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_import_folder(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<memory::Imported, Refusal>;
+
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(
         &self,
