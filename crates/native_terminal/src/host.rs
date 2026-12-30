@@ -9,20 +9,21 @@ use super::screen;
 use super::screen::Geometry;
 use super::style::Style;
 use super::table::{Entry, Outbox, Table, Told, VIEWS_MAX, changes};
+use super::turn::{Arrived, Asked, VIEW_FEDS_MAX, Waiting};
 use crate::pane::Replies;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Term;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, VecDeque};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 #[cfg(any(target_os = "macos", windows))]
 use tauri::Manager;
 use tauri::ipc::Channel;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 /// The macOS halves of the host: the AppKit view, its place, focus and drawing hand-off.
 #[cfg(target_os = "macos")]
@@ -47,11 +48,8 @@ use platform::View;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub use platform::{Look, look, trial_scale};
 
-/// The most output messages waiting for the main thread; a feeder waits past it.
-const INBOX_MAX: usize = 64;
-
-/// The most messages one drain applies before it lets the main loop run again.
-const DRAIN_MAX: usize = 16;
+/// The most messages on their way to the main thread, enough for all that views may wait for.
+const INBOX_MAX: usize = VIEWS_MAX * VIEW_FEDS_MAX;
 
 /// The most bytes of output one [`Fed::Output`] carries.
 pub const OUTPUT_BYTES_MAX: usize = 64 * 1024;
@@ -90,7 +88,7 @@ thread_local! {
 }
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
-static INBOX: OnceLock<mpsc::Sender<Fed>> = OnceLock::new();
+static INBOX: OnceLock<mpsc::Sender<Arrived>> = OnceLock::new();
 static SCHEDULED: AtomicBool = AtomicBool::new(false);
 static BLINKING: AtomicBool = AtomicBool::new(false);
 static WAKING: AtomicBool = AtomicBool::new(false);
@@ -135,17 +133,37 @@ pub enum Fed {
     Ended { view: u64, ending: Ending },
 }
 
-/// Hands a view something its program did, from any thread. It waits while the main loop is
-/// behind. Input: the message. Output: whether a host takes messages at all.
-pub async fn feed(fed: Fed) -> bool {
-    let Some(inbox) = INBOX.get() else {
-        return false;
-    };
-    if inbox.send(fed).await.is_err() {
-        return false;
+/// Hands one view what its program did, from any thread and in order.
+pub struct Feeder(Arc<Semaphore>);
+
+impl Default for Feeder {
+    fn default() -> Self {
+        Feeder(Arc::new(Semaphore::new(VIEW_FEDS_MAX)))
     }
-    schedule();
-    true
+}
+
+impl Feeder {
+    /// Hands the message over. It waits while the view has [`VIEW_FEDS_MAX`] others to read,
+    /// so a program that prints faster than its view reads is slowed down and no other view
+    /// is. Input: the message. Output: whether a host takes messages at all.
+    pub async fn feed(&self, fed: Fed) -> bool {
+        let Some(inbox) = INBOX.get() else {
+            return false;
+        };
+        if inbox.send(self.roomed(fed).await).await.is_err() {
+            return false;
+        }
+        schedule();
+        true
+    }
+
+    /// The message with the room it takes, once there is some.
+    pub(super) async fn roomed(&self, fed: Fed) -> Arrived {
+        match self.0.clone().acquire_owned().await {
+            Ok(_room) => Arrived { fed, _room },
+            Err(_) => unreachable!("the room of a feeder is never closed"),
+        }
+    }
 }
 
 /// What a native view tells its page.
@@ -222,7 +240,7 @@ enum Held {
 
 /// Everything the native terminals hold on the main thread.
 pub struct Native {
-    inbox: mpsc::Receiver<Fed>,
+    inbox: mpsc::Receiver<Arrived>,
     table: Table<View>,
     shared: HashMap<u32, Shared>,
     style: Option<Style>,
@@ -567,58 +585,39 @@ impl Native {
         assert!(self.table.pages().len() <= VIEWS_MAX);
     }
 
-    /// Takes waiting output, a bounded batch, and asks for another drain when more wait.
+    /// Reads waiting output for one turn, and asks for another when more waits.
     fn drain(&mut self) {
         let mut taken = 0;
-        while taken < DRAIN_MAX {
-            let Ok(fed) = self.inbox.try_recv() else {
-                break;
-            };
+        while taken < INBOX_MAX
+            && let Ok(arrived) = self.inbox.try_recv()
+        {
             taken += 1;
-            self.on_fed(fed);
-        }
-        if taken == DRAIN_MAX {
-            schedule();
+            self.table.arrive(arrived);
         }
         let now = Instant::now();
-        if self.table.entries_mut().any(|(_, e)| e.pane.held(now)) {
-            wake_later();
+        let turn = self.table.turn(now);
+        for (view, asked) in turn.asked {
+            match asked {
+                Asked::Reply(bytes) => self.send(view, Wire::Reply(bytes)),
+                Asked::Ended(code) => {
+                    if let Some(entry) = self.table.get(view) {
+                        let ended = NativeEvent::Ended {
+                            code,
+                            closed: false,
+                        };
+                        let _ = entry.platform.events.send(ended);
+                    }
+                }
+            }
         }
-        assert!(taken <= DRAIN_MAX);
-    }
-
-    fn on_fed(&mut self, fed: Fed) {
-        match fed {
-            Fed::Output {
-                view,
-                bytes,
-                dropped,
-                quiet,
-            } => {
-                assert!(bytes.len() <= OUTPUT_BYTES_MAX);
-                let Some(entry) = self.table.get_mut(view) else {
-                    return;
-                };
-                if dropped > 0 {
-                    entry.pane.on_dropped(dropped);
-                }
-                entry.pane.on_output(&bytes);
-                let replies = entry.pane.take_replies();
-                if !replies.is_empty() && !quiet {
-                    self.send(view, Wire::Reply(replies));
-                }
-                self.tell(view);
-            }
-            Fed::Ended { view, ending } => {
-                let Some(entry) = self.table.get_mut(view) else {
-                    return;
-                };
-                let code = entry.pane.on_ended(&ending);
-                let _ = entry.platform.events.send(NativeEvent::Ended {
-                    code,
-                    closed: false,
-                });
-            }
+        for view in turn.views {
+            self.tell(view);
+        }
+        if taken == INBOX_MAX || self.table.any(|entry| !entry.waiting.is_empty()) {
+            schedule();
+        }
+        if self.table.any(|entry| entry.pane.held(now)) {
+            wake_later();
         }
     }
 
@@ -658,6 +657,7 @@ impl Native {
         let entry = Entry {
             window: open.window,
             pane,
+            waiting: Waiting::default(),
             asked: (cols, rows),
             rect: open.rect,
             viewport: open.viewport,

@@ -130,7 +130,8 @@ impl Timeout for Unheld {
 }
 
 /// How far a call read: the bytes, and the work they took, one for each byte read and each
-/// character drawn and one for each [`CELLS_A_CHARACTER`] cells moved or cleared.
+/// character drawn, two for one that is not ASCII, and one for each [`CELLS_A_CHARACTER`]
+/// cells moved or cleared.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Step {
     pub read: usize,
@@ -401,8 +402,11 @@ impl<L: EventListener> Handler for Kept<'_, L> {
             if !self.drawn(c) {
                 self.term.input(c);
             }
-        } else if c.width() != Some(0) || !self.full() {
-            self.term.input(c);
+        } else {
+            self.work += 1;
+            if c.width() != Some(0) || !self.full() {
+                self.term.input(c);
+            }
         }
     }
 
