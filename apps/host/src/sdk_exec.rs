@@ -2,6 +2,7 @@
 use crate::layout::SANDBOXED_GIT;
 use crate::layout::{HOST_HOOKS, HostLayout, agent_sandbox, remove_hooks};
 use crate::project_policy::LaunchPaths;
+use crate::start_checks::{self, PROGRAM_REPLACEABLE};
 use kernel_exec_cap::{ENV_ALLOWED, ENV_REFUSED, OUTSIDE_GRANT, UNCONFINED_REFUSED, WRAP_REFUSED};
 use kernel_processes::exec::{
     CLEANUP_UNCONFIRMED, INPUT_CLOSED, INPUT_FULL, NOT_CONFINED, NOT_TERMINAL, Owner,
@@ -71,10 +72,11 @@ const REJECTED: [&str; 11] = [
 ];
 
 /// The codes the host met while serving a well-formed call.
-const FAILED: [&str; 17] = [
+const FAILED: [&str; 18] = [
     CLEANUP_UNCONFIRMED,
     RUN_UNBOUND,
     PROGRAM_MISSING,
+    PROGRAM_REPLACEABLE,
     RUNS_FULL,
     LAUNCH_TAKEN,
     UNCONFINED_REFUSED,
@@ -190,6 +192,7 @@ impl ExecCaps {
         } else {
             resolve_program("git", &places)
                 .ok()
+                .filter(|found| start_checks::only_ours(found).is_ok())
                 .and_then(|found| plain_program(found.program.into_os_string(), cfg!(windows)))
                 .map(PathBuf::from)
         };
@@ -267,9 +270,10 @@ impl ExecCaps {
     }
 
     /// The program and first words that start a pipe launch, as the finder resolves its
-    /// name. Input: the name. Output: the program and its words, or `PROGRAM_MISSING`.
+    /// name. Input: the name. Output: the program and its words, or the code of
+    /// [`program_words`].
     pub(crate) fn found(&self, name: &str) -> Result<(OsString, Vec<OsString>), &'static str> {
-        start_words(resolve_program(name, &self.places).map_err(|_| PROGRAM_MISSING)?)
+        program_words(name, &self.places)
     }
 
     /// Makes a run's files: the profile file with no follow and no reuse, then the run folder
@@ -536,13 +540,36 @@ fn refusal(code: &'static str) -> Refusal {
     }
 }
 
-/// The program and first words that start a found file. Input: the found file. Output: the
-/// program and its words, or `PROGRAM_MISSING`.
+/// The program and first words that start a program by its name. Inputs: the name and the
+/// places. Output: the program and its words, [`PROGRAM_REPLACEABLE`] for a file someone
+/// else could replace, or `PROGRAM_MISSING`.
+pub(crate) fn program_words(
+    name: &str,
+    places: &Places,
+) -> Result<(OsString, Vec<OsString>), &'static str> {
+    let found = resolve_program(name, places).map_err(|missing| {
+        if start_checks::replaceable(&missing) {
+            PROGRAM_REPLACEABLE
+        } else {
+            PROGRAM_MISSING
+        }
+    })?;
+    start_words(found)
+}
+
+/// The program and first words that start a found file, whose files are checked here, at each
+/// start. Input: the found file. Output: the program and its words, [`PROGRAM_REPLACEABLE`]
+/// or `PROGRAM_MISSING`.
 pub(crate) fn start_words(
     found: finding::Resolved,
 ) -> Result<(OsString, Vec<OsString>), &'static str> {
+    start_checks::only_ours(&found)?;
     let mut words = found.argv().into_iter();
     let first = words.next().ok_or(PROGRAM_MISSING)?;
+    assert!(
+        found.grants().iter().any(|file| *file == *first),
+        "the program that starts is one that was checked"
+    );
     let program = plain_program(first, cfg!(windows)).ok_or(PROGRAM_MISSING)?;
     Ok((program, words.collect()))
 }

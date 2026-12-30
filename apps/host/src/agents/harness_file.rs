@@ -11,6 +11,7 @@ use super::host::chosen_file;
 use crate::layout::HostLayout;
 use crate::sdk_exec::{PROGRAM_MISSING, start_words};
 use crate::sdk_install::programs::Programs;
+use crate::start_checks::PROGRAM_REPLACEABLE;
 
 /// How the search for a harness program is made, by its name.
 pub(super) type Search = Box<dyn Fn(&str) -> Programs + Send + Sync>;
@@ -32,20 +33,25 @@ impl AgentCaps {
     /// The program and first words that start a harness now: the owner's chosen file while
     /// it is still found and passes the checks of any program the host starts, else the
     /// first found. A link is followed here, at each start. Input: the harness. Output: the
-    /// words, `PROGRAM_MISSING`, or `agents_choice_unreadable`.
+    /// words, `PROGRAM_MISSING`, [`PROGRAM_REPLACEABLE`] when the only files found are ones
+    /// someone else could replace, or `agents_choice_unreadable`.
     pub(super) fn harness_file(
         &self,
         harness: &Harness,
     ) -> Result<(OsString, Vec<OsString>), &'static str> {
         let name = harness.programs.first().expect("a harness names a program");
-        let mut found = (self.search)(name).resolved(name);
+        let search = (self.search)(name);
+        let mut found = search.resolved(name);
         let saved = chosen_file(self.layout.state_root(), harness)?;
         let paths: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
         let running = spec::running(harness, &paths, saved.as_deref())?;
         let runs = running
             .path
             .and_then(|path| paths.iter().position(|one| *one == path))
-            .ok_or(PROGRAM_MISSING)?;
+            .ok_or_else(|| match search.replaceable(name) {
+                true => PROGRAM_REPLACEABLE,
+                false => PROGRAM_MISSING,
+            })?;
         start_words(found.swap_remove(runs).1)
     }
 }

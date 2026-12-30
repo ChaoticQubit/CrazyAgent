@@ -5,6 +5,7 @@ use sdk::Refusal;
 use sdk::generated::programs::{Pin, Program, Provide};
 
 use crate::layout::{self, HostLayout};
+use crate::start_checks;
 
 #[cfg(all(test, unix))]
 mod tests;
@@ -155,6 +156,15 @@ impl Programs {
         }
         assert!(found.len() <= FOUND_MAX);
         found
+    }
+
+    /// Whether a folder holds a file of the name that is passed over because someone else
+    /// could replace it. Input: the name. Output: the answer.
+    pub(crate) fn replaceable(&self, program: &str) -> bool {
+        self.folders.iter().any(|folder| {
+            finding::resolve_entry(&folder.join(program), &self.places)
+                .is_err_and(|missing| start_checks::replaceable(&missing))
+        })
     }
 
     fn search(&self, program: &str) -> Vec<Program> {

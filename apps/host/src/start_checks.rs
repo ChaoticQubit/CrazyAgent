@@ -1,9 +1,17 @@
-//! What the host checks before it starts: which account runs it.
+//! What the host checks before it starts: which account runs it, and that nobody else who
+//! uses the computer could replace a program it is about to run.
+
+use std::path::Path;
+
+use kernel_processes::finding::{Missing, Refusal, Resolved};
 
 use crate::search_places::NARROWED;
 
 #[cfg(test)]
 mod tests;
+
+/// A start refused because someone else who uses this computer could replace the program.
+pub(crate) const PROGRAM_REPLACEABLE: &str = "exec_program_replaceable";
 
 /// The variable in which a test names the account a debug build with `test-support` is to
 /// believe runs it. No release build reads it.
@@ -87,4 +95,51 @@ fn reported() -> RunBy {
 #[cfg(not(windows))]
 const fn reported() -> RunBy {
     RunBy::Owner
+}
+
+/// Whether the finder passed over a program because someone else could replace it. Input:
+/// what the finder answered. Output: the answer.
+pub(crate) fn replaceable(missing: &Missing) -> bool {
+    missing
+        .refused
+        .as_ref()
+        .is_some_and(|refused| matches!(refused.why, Refusal::OthersCanChange(_)))
+}
+
+/// Refuses a found program unless every file that starts it, the program and what runs it,
+/// passes the system's check. Input: the found program. Output: nothing, or
+/// [`PROGRAM_REPLACEABLE`].
+pub(crate) fn only_ours(found: &Resolved) -> Result<(), &'static str> {
+    each_passes(&found.grants(), checked)
+}
+
+/// Refuses the files unless each passes; one the check cannot read does not. Inputs: the
+/// files and the check. Output: nothing, or [`PROGRAM_REPLACEABLE`].
+fn each_passes<P: AsRef<Path>>(
+    files: &[P],
+    check: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), &'static str> {
+    assert!(!files.is_empty(), "a program is a file");
+    for file in files {
+        if let Err(reason) = check(file.as_ref()) {
+            eprintln!("host_program_refused {reason}");
+            return Err(PROGRAM_REPLACEABLE);
+        }
+    }
+    Ok(())
+}
+
+/// The kernel's check of a program on Windows: its real file, its folder and every folder
+/// above belong to the owner, Windows or an administrator, and nobody else may change them.
+/// Input: the file. Output: nothing, or why it does not pass.
+#[cfg(windows)]
+fn checked(file: &Path) -> Result<(), String> {
+    crazyagent_win_sandbox::program_trusted(file).map_err(|error| error.to_string())
+}
+
+/// The check on a system whose finder already judged the owner and mode of the file and of
+/// every folder above it. Output: nothing.
+#[cfg(not(windows))]
+fn checked(_: &Path) -> Result<(), String> {
+    Ok(())
 }

@@ -922,6 +922,7 @@ fn each_exec_code_has_one_class() {
         super::AGENT_GIT_NEEDS_TOOLS,
         super::LAUNCH_TAKEN,
         super::PROGRAM_MISSING,
+        super::PROGRAM_REPLACEABLE,
         super::PROGRAM_REFUSED,
         super::RUN_UNBOUND,
         super::SANDBOX_REFUSED,

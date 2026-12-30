@@ -1,4 +1,6 @@
-use super::{RunBy, may_start, refused};
+use std::path::Path;
+
+use super::{PROGRAM_REPLACEABLE, RunBy, each_passes, may_start, refused};
 
 #[test]
 fn only_the_owners_own_account_starts_the_host() {
@@ -29,4 +31,17 @@ fn windows_reports_an_administrator_exactly_at_the_high_level() {
         RunBy::Owner
     };
     assert_eq!(super::reported(), want);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_refused_whichever_it_is() {
+    let files = [Path::new("tool"), Path::new("node")];
+    assert_eq!(each_passes(&files, |_| Ok(())), Ok(()));
+    for unread in files {
+        let check = |file: &Path| match file == unread {
+            true => Err("could not read it".to_owned()),
+            false => Ok(()),
+        };
+        assert_eq!(each_passes(&files, check), Err(PROGRAM_REPLACEABLE));
+    }
 }
