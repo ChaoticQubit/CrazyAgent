@@ -380,13 +380,12 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes in it. Input: the record, still
-    /// discarded, and the commit of the changes.
-    fn copy_again(&self, record: &Record, kept: &str) -> Result<(), &'static str> {
-        let git = self.git(&record.root);
-        self.checkout(record, &Self::worktree(record))?;
+    /// Makes a discarded agent's copy again with its changes in it. Inputs: the git, the record,
+    /// still discarded, and the commit of the changes.
+    fn copy_again(&self, git: &Git<'_>, record: &Record, kept: &str) -> Result<(), &'static str> {
+        Self::checkout(git, record, &Self::worktree(record))?;
         let lease = Self::lease(record);
-        in_the_way::clear(&git, &lease.path, &record.base, kept, Tracked::FromTree)?;
+        in_the_way::clear(git, &lease.path, &record.base, kept, Tracked::FromTree)?;
         git.output(&Verb::SwitchFiles {
             lease: Some(lease),
             from: record.base.clone(),
@@ -417,7 +416,7 @@ impl AgentCaps {
             discarded_git::keep_left(&record, &Self::worktree(&record)).map_err(failed)?;
         }
         self.remove_copy(&record).map_err(failed)?;
-        let made = self.copy_again(&record, &kept).map_err(failed);
+        let made = self.copy_again(&git, &record, &kept).map_err(failed);
         let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
         record.state = State::Stopped;
         record.kept = None;

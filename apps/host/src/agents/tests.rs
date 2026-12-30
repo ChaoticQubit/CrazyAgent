@@ -40,6 +40,7 @@ mod account_home;
 #[cfg(target_os = "macos")]
 mod caching;
 mod codex;
+mod config_hooks;
 #[cfg(target_os = "macos")]
 pub(crate) mod detached;
 #[cfg(target_os = "macos")]
