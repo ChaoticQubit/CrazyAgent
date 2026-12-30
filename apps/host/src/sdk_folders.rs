@@ -7,11 +7,14 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use sdk::Refusal;
 use sdk::generated::folders::{FilePart, FolderFile, FoundFolders, KeptFolder, Provide};
 use sha2::{Digest as _, Sha256};
 
+#[cfg(unix)]
+mod found;
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;
@@ -65,6 +68,13 @@ const KEY_WORDS: [&str; 13] = [
 
 /// Two words that mark a key side by side, as in a service account's file.
 const KEY_PAIR: [&str; 2] = ["service", "account"];
+
+/// The most paths an answer names that are not in a copy.
+pub(crate) const LEFT_OUT_NAMED: usize = 32;
+
+/// How long one call goes on starting copies of the owner's skills, well inside the time its
+/// caller waits for the answer.
+pub(crate) const COPYING: Duration = Duration::from_secs(5);
 
 /// The start of the name of a copy that is not yet, or no longer, a kept folder.
 const PARTIAL: &str = ".partial-";
@@ -434,6 +444,10 @@ fn refused(code: &'static str) -> Refusal {
 /// each agent has copies of its own.
 pub(crate) struct FolderCaps<'a> {
     pub(crate) state_root: &'a Path,
+    /// The owner's home folder, whose skills are looked for only while this is set.
+    pub(crate) owner_home: Option<&'a Path>,
+    /// When this call stops starting copies.
+    pub(crate) until: Instant,
 }
 
 impl Provide for FolderCaps<'_> {
@@ -476,8 +490,16 @@ impl Provide for FolderCaps<'_> {
         })
     }
 
-    fn found(&self, _: &'static str, _: String, _: u32) -> Result<FoundFolders, Refusal> {
-        Err(crate::security_caps::absent())
+    fn found(&self, _: &'static str, tool: String, from: u32) -> Result<FoundFolders, Refusal> {
+        #[cfg(unix)]
+        return found::Tool::of(self.owner_home, self.state_root, &tool)
+            .and_then(|tool| tool.list(from))
+            .map_err(refused);
+        #[cfg(not(unix))]
+        {
+            let _ = (self.owner_home, tool, from);
+            Err(refused("folders_unsupported"))
+        }
     }
 
     fn drop(&self, _: &'static str, id: String) -> Result<bool, Refusal> {
@@ -497,8 +519,31 @@ impl Provide for FolderCaps<'_> {
         Err(crate::security_caps::absent())
     }
 
-    fn keep_found(&self, _: &'static str, _: String, _: String) -> Result<KeptFolder, Refusal> {
-        Err(crate::security_caps::absent())
+    fn keep_found(
+        &self,
+        _: &'static str,
+        tool: String,
+        folder: String,
+    ) -> Result<KeptFolder, Refusal> {
+        if Instant::now() >= self.until {
+            return Err(refused("folders_later"));
+        }
+        #[cfg(unix)]
+        {
+            let kept = found::Tool::of(self.owner_home, self.state_root, &tool)
+                .and_then(|tool| tool.keep(&folder))
+                .map_err(refused)?;
+            Ok(KeptFolder {
+                id: kept.id,
+                left_out_count: u32::try_from(kept.left_out.len()).unwrap_or(u32::MAX),
+                left_out: kept.left_out.into_iter().take(LEFT_OUT_NAMED).collect(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (tool, folder);
+            Err(refused("folders_unsupported"))
+        }
     }
 }
 
@@ -514,12 +559,12 @@ mod walk {
     use super::{DEPTH_MAX, Entry, File, Left, Step, Watch, shown};
 
     /// Open without following a link and without waiting for the far end of a pipe.
-    const HELD: OFlags = OFlags::RDONLY
+    pub(super) const HELD: OFlags = OFlags::RDONLY
         .union(OFlags::NOFOLLOW)
         .union(OFlags::NONBLOCK)
         .union(OFlags::CLOEXEC);
 
-    fn refusal(error: Errno) -> &'static str {
+    pub(super) fn refusal(error: Errno) -> &'static str {
         match error {
             Errno::LOOP | Errno::NOTDIR => "folders_link",
             _ => "folders_failed",
@@ -537,7 +582,7 @@ mod walk {
     }
 
     /// Opens a real path one name at a time, so no part of it can be a link.
-    fn held(root: &Path) -> Result<OwnedFd, &'static str> {
+    pub(super) fn held(root: &Path) -> Result<OwnedFd, &'static str> {
         let flags = OFlags::DIRECTORY | HELD;
         let top = open("/", flags, Mode::empty()).map_err(refusal)?;
         root.components()
@@ -577,7 +622,7 @@ mod walk {
         }
     }
 
-    fn kind(stat: &Stat) -> FileType {
+    pub(super) fn kind(stat: &Stat) -> FileType {
         FileType::from_raw_mode(stat.st_mode)
     }
 

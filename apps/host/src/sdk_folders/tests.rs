@@ -415,6 +415,8 @@ fn files_are_listed_read_in_parts_and_dropped() {
     let id = case.keep().expect("kept");
     let caps = FolderCaps {
         state_root: &case.state(),
+        owner_home: None,
+        until: std::time::Instant::now(),
     };
     let listed: Vec<(String, u64, bool)> = caps
         .files("packs", id.clone())

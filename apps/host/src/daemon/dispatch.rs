@@ -4,7 +4,7 @@ pub use owner_pick::Picking;
 use paste::{Asking, Turn};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use bus_gateway::{Confirmed, Gateway, Grants, Switches};
@@ -35,7 +35,7 @@ use crate::model_rows::{ModelRows, first_pool};
 use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
-use crate::sdk_folders::FolderCaps;
+use crate::sdk_folders::{COPYING, FolderCaps};
 use crate::sdk_fs::FsCaps;
 use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_install::{Counted, HOST_STOPPING, InstallCaps, Installs};
@@ -172,6 +172,7 @@ pub struct Dispatch {
     moving: Mutex<Option<Moving>>,
     copying: Arc<Mutex<Option<String>>>,
     installs: Arc<Installs>,
+    owner_home: Option<PathBuf>,
 }
 
 impl Dispatch {
@@ -200,6 +201,7 @@ impl Dispatch {
             moving: Mutex::new(None),
             copying: Arc::default(),
             installs: Arc::default(),
+            owner_home: None,
             security,
             state_root,
             grants,
@@ -217,6 +219,12 @@ impl Dispatch {
             exec: Some(exec),
             ..self
         }
+    }
+
+    /// The dispatcher that may look for the owner's own skills in their home folder. Without
+    /// one it finds none and reads nothing. Input: the home, none when it is not known.
+    pub(crate) fn with_owner_home(self, owner_home: Option<PathBuf>) -> Self {
+        Self { owner_home, ..self }
     }
 
     /// The dispatcher serving `agents` from the process's one provider, which holds the
@@ -512,6 +520,8 @@ impl Dispatch {
         let agents = Providers::NONE.agents;
         let folders = FolderCaps {
             state_root: &self.state_root,
+            owner_home: self.owner_home.as_deref(),
+            until: Instant::now() + COPYING,
         };
         let providers = Providers {
             agents,
