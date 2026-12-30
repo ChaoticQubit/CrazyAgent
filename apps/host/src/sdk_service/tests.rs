@@ -84,8 +84,10 @@ fn status_reads_installed_running_and_current() {
             current: true
         }
     );
-    std::fs::write(&service.definition, "another program").unwrap();
-    assert!(!caps.status("screen").unwrap().current);
+    for unread in [&b"another program"[..], &[0xff, 0xfe, 0x41]] {
+        std::fs::write(&service.definition, unread).unwrap();
+        assert!(!caps.status("screen").unwrap().current, "{unread:?}");
+    }
 }
 
 #[test]
