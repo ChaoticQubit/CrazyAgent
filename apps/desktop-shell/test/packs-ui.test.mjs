@@ -26,6 +26,7 @@ test("an empty page says what a skill is and offers to add one", async () => {
   for (const reply of Object.values(await plugin.renderBoth(settings))) {
     assert.ok(texts(reply.page).includes(WHAT));
     assert.ok(texts(reply.page).includes(NEXT));
+    assert.ok(texts(reply.page).includes("Claude Code running on an API key gets no skills."));
     assert.ok(actions(reply.page).includes("add"));
     assert.deepEqual(reply.kinds, ["packs.PacksChanged"]);
   }
