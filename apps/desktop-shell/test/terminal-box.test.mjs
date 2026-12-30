@@ -157,6 +157,7 @@ const REFUSALS = [
   ["agents_project_no_pool", /no account pool/u, "Open Pools", "#/settings/pools"],
   ["exec_program_missing", /Install Claude Code or Codex/u, "Open Harnesses", "#/settings/harnesses"],
   ["exec_program_replaceable", /could replace the program[^]*only you and administrators/u, "Open Harnesses", "#/settings/harnesses"],
+  ["exec_program_second_name", /second name on this disk[^]*Install it again with npm/u, "Open Harnesses", "#/settings/harnesses"],
   ["agents_project_no_commit", /first commit/u, "Try again", null],
   ["agents_running_full", /Too many agents are running\. Stop one/u, "Try again", null],
   ["terminal_limit", /Too many terminals/u, "Try again", null],

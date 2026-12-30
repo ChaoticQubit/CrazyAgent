@@ -121,7 +121,7 @@ test("an account whose sign-out is refused is not deleted", async () => {
 });
 
 test("an account whose program is gone or not safe to start is still deleted", async () => {
-  for (const code of ["exec_program_missing", "exec_program_replaceable"]) {
+  for (const code of ["exec_program_missing", "exec_program_replaceable", "exec_program_second_name"]) {
     const plugin = await open({ "harness.sign_out": refused(code) }, true);
     await plugin.act("open:1");
     await plugin.act("delete");
