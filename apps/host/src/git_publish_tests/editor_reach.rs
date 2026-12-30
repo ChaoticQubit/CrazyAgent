@@ -528,7 +528,10 @@ fn the_owners_settings_from_a_place_an_agent_writes_are_not_used() {
     let other = case.home().join("other-project");
     fs::create_dir_all(other.join(".crazyagent")).unwrap();
     fs::copy(&own, other.join("sign.config")).unwrap();
+    fs::create_dir_all(case.home().join("Other Project/.crazyagent")).unwrap();
     for more in [
+        "[credential]\n\thelper = \"!'~/Other Project/helper' --all\"\n".to_owned(),
+        "[http]\n\tcookieFile = ~/Other Project/cookies\n".to_owned(),
         format!("[include]\n\tpath = {}/sign.config\n", other.display()),
         format!(
             "[credential]\n\thelper = \"!'{}/helper' --all\"\n",
