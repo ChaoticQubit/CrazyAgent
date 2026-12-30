@@ -39,10 +39,10 @@ export const MOVED = "The agent's files changed since you read them, so nothing 
  * the owner last typed there and why it was not accepted. `altered` says the proposed
  * message was changed so it can be read. */
 export type Draft = {
-  id: string; open: boolean; turn: number; seed: string; typed: string; altered: boolean; problem: string;
+  id: string; open: boolean; turn: number; seed: string; typed: string; altered: boolean; problem: string; why: string;
 };
 
-export const none = (turn = 0): Draft => ({ id: "", open: false, turn, seed: "", typed: "", altered: false, problem: "" });
+export const none = (turn = 0): Draft => ({ id: "", open: false, turn, seed: "", typed: "", altered: false, problem: "", why: "" });
 
 export const fieldId = (draft: Draft): string => `message.turn${draft.turn}`;
 
@@ -101,7 +101,7 @@ function held(typed: string): string {
 export function opened(draft: Draft, id: string, task: string): Draft {
   const typed = draft.id === id ? draft.typed : "";
   const first = typed === "" ? proposed(task) : { text: held(typed), altered: false };
-  return { id, open: true, turn: draft.turn + 1, seed: first.text, typed, altered: first.altered, problem: "" };
+  return { id, open: true, turn: draft.turn + 1, seed: first.text, typed, altered: first.altered, problem: "", why: "" };
 }
 
 /** The dialog that edits the commit message. Its field keeps one value while it is open, so
@@ -109,7 +109,7 @@ export function opened(draft: Draft, id: string, task: string): Draft {
  * are waiting. Output: the tree. */
 export function dialog(draft: Draft, newer: boolean): Tree {
   const field = fieldId(draft);
-  const problem = newer ? MOVED : draft.problem;
+  const problem = newer ? draft.why || MOVED : draft.problem;
   return el(
     { kind: "dialog", title: "Accept these changes?", close: `keep:${draft.id}` },
     ...(problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })]),
