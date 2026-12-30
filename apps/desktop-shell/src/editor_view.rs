@@ -1,16 +1,22 @@
-//! The editor view: a second web view of the main window, laid over a box of the page. It
-//! shows the editor server's own pages and may call no command of the shell.
+//! The editor view: a second web view of the main window, laid over a box of the page, or the
+//! only one of a window of its own. It shows the editor server's own pages and may call no
+//! command of the shell.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewBuilder};
+use tauri::window::WindowBuilder;
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Url, Webview, WebviewUrl,
+    Window, WindowEvent,
 };
 
 use crate::terminal_commands::placed;
+use frame::Frame;
+
+pub mod frame;
 
 /// Keeps control characters that a key may type out of the editor's fields.
 const GUARD: &str = include_str!("editor_guard.js");
@@ -21,6 +27,9 @@ const PAGE: &str = "main";
 /// The length of the label of the host name one of the editor's own web views is served on.
 const WEBVIEW_HOST_CHARS: usize = 52;
 
+/// The smallest an editor's own window gets, in points.
+const OWN_MIN: (f64, f64) = (640.0, 420.0);
+
 /// The least time between two links sent to the browser.
 const LINK_GAP: Duration = Duration::from_secs(1);
 
@@ -29,6 +38,79 @@ static LINKS: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// How many views were opened, so that no label is used twice.
 static OPENED: AtomicU64 = AtomicU64::new(0);
+
+/// What an owner does to an editor's own window that the rest of the app follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Heard {
+    /// It has the keys now.
+    Keys,
+    /// They asked to close it. It stays until [`OwnWindow::shut`].
+    Close,
+}
+
+/// A window that holds one editor view and nothing else.
+pub struct OwnWindow<R: Runtime> {
+    window: Window<R>,
+    /// Where it was when it last changed, none before that.
+    last: Arc<Mutex<Option<Frame>>>,
+}
+
+impl<R: Runtime> OwnWindow<R> {
+    /// Brings the window forward, out of the Dock too. Input: its title now.
+    ///
+    /// # Errors
+    ///
+    /// `editor_apart_hidden`.
+    pub fn forward(&self, title: &str) -> Result<(), &'static str> {
+        let window = &self.window;
+        window
+            .set_title(title)
+            .and_then(|()| window.unminimize())
+            .and_then(|()| window.set_focus())
+            .map_err(|_| "editor_apart_hidden")
+    }
+
+    /// Where the window is, or was when that could last be read.
+    pub fn frame(&self) -> Option<Frame> {
+        note(&self.window, &self.last)
+    }
+
+    /// Ends the window.
+    ///
+    /// # Errors
+    ///
+    /// `editor_view_failed`.
+    pub fn shut(self) -> Result<(), &'static str> {
+        self.window.destroy().map_err(|_| "editor_view_failed")
+    }
+}
+
+/// Reads where a window is into `last`, which keeps the size it had before full screen. The
+/// window is read before `last` is held, since the main thread, which answers, takes `last` too.
+/// Output: what `last` then holds.
+fn note<R: Runtime>(window: &Window<R>, last: &Mutex<Option<Frame>>) -> Option<Frame> {
+    let read = || -> tauri::Result<Frame> {
+        let scale = window.scale_factor()?;
+        let at = window.outer_position()?.to_logical::<f64>(scale);
+        let size = window.outer_size()?.to_logical::<f64>(scale);
+        let full = window.is_fullscreen()?;
+        Ok(Frame::new([at.x, at.y, size.width, size.height], full))
+    };
+    let now = read().ok().filter(|now| now.is_sound());
+    let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(now) = now {
+        *last = Some(now.after(*last));
+    }
+    *last
+}
+
+/// Lets a view fill the window it is in.
+fn fill<R: Runtime>(view: &Webview<R>) -> tauri::Result<()> {
+    view.with_webview(|native| {
+        // SAFETY: Tauri runs this on the main thread with the live web view.
+        unsafe { native_terminal::webview::fill_window(native.inner()) };
+    })
+}
 
 /// One open editor view.
 pub struct EditorView<R: Runtime> {
@@ -44,24 +126,38 @@ impl<R: Runtime> EditorView<R> {
     ///
     /// `editor_rect_invalid`, or `editor_view_failed`.
     pub fn place(&self, rect: [f64; 4], viewport: f64, covered: bool) -> Result<(), &'static str> {
-        let failed = |_| "editor_view_failed";
-        if covered {
-            return self.view.hide().map_err(failed);
-        }
-        let page = self
-            .view
-            .app_handle()
-            .get_webview(PAGE)
-            .ok_or("editor_view_failed")?;
-        let scale = page.window().scale_factor().map_err(failed)?;
-        let height = page.size().map_err(failed)?.to_logical::<f64>(scale).height;
-        let [x, y, width, height] = bounds(rect, viewport, height)?;
-        let at = Rect {
-            position: LogicalPosition::new(x, y).into(),
-            size: LogicalSize::new(width, height).into(),
-        };
-        self.view.set_bounds(at).map_err(failed)?;
-        self.view.show().map_err(failed)
+        self.at_once(move |view| {
+            let failed = |_| "editor_view_failed";
+            if covered {
+                return view.hide().map_err(failed);
+            }
+            let page = view.app_handle().get_webview(PAGE);
+            let page = page.ok_or("editor_view_failed")?;
+            let scale = page.window().scale_factor().map_err(failed)?;
+            let height = page.size().map_err(failed)?.to_logical::<f64>(scale).height;
+            let [x, y, width, height] = bounds(rect, viewport, height)?;
+            let at = Rect {
+                position: LogicalPosition::new(x, y).into(),
+                size: LogicalSize::new(width, height).into(),
+            };
+            view.set_bounds(at).map_err(failed)?;
+            view.show().map_err(failed)
+        })
+    }
+
+    /// Does several things to the view in one turn of the main thread, so that a busy computer
+    /// makes it wait once and not for each. Input: what to do. Output: what that gave.
+    fn at_once(
+        &self,
+        run: impl FnOnce(&Webview<R>) -> Result<(), &'static str> + Send + 'static,
+    ) -> Result<(), &'static str> {
+        let (told, done) = mpsc::channel();
+        let view = self.view.clone();
+        let sent = self.view.run_on_main_thread(move || {
+            let _ = told.send(run(&view));
+        });
+        sent.map_err(|_| "editor_view_failed")?;
+        done.recv().map_err(|_| "editor_view_failed")?
     }
 
     /// Gives the view the keyboard.
@@ -89,6 +185,96 @@ impl<R: Runtime> EditorView<R> {
             .map_err(|_| "editor_view_failed")
     }
 
+    /// Moves the view, as it is, into a window of its own and shows it there with the keys.
+    /// Inputs: the window's title, where such a window last was, and what is told of the
+    /// window on the main thread. A window that was nowhere yet fills its screen.
+    ///
+    /// # Errors
+    ///
+    /// `editor_apart_failed`; the window is then gone and [`Self::move_home`] is due.
+    pub fn move_out(
+        &self,
+        title: &str,
+        last: Option<Frame>,
+        heard: impl Fn(Heard) + Send + 'static,
+    ) -> Result<OwnWindow<R>, &'static str> {
+        let app = self.view.app_handle();
+        let screens = app.get_window(PAGE).map(|main| screens(&main));
+        let found = last.and_then(|last| last.within(&screens.unwrap_or_default()));
+        let label = format!(
+            "editor-window-{}",
+            OPENED.fetch_add(1, Ordering::Relaxed) + 1
+        );
+        let builder = WindowBuilder::new(app, label)
+            .title(title)
+            .visible(false)
+            .min_inner_size(OWN_MIN.0, OWN_MIN.1);
+        let builder = match found.map(Frame::area) {
+            Some([x, y, width, height]) => builder.position(x, y).inner_size(width, height),
+            None => builder.maximized(true),
+        };
+        let window = builder.build().map_err(|_| "editor_apart_failed")?;
+        let own = OwnWindow {
+            window: window.clone(),
+            last: Arc::new(Mutex::new(found)),
+        };
+        let shown = self.settle_in(&own, heard).and_then(|()| {
+            window.show()?;
+            window.set_focus()?;
+            self.view.set_focus()?;
+            window.set_fullscreen(found.is_some_and(Frame::full))
+        });
+        if shown.is_err() {
+            let _ = self.move_home();
+            let _ = own.shut();
+            return Err("editor_apart_failed");
+        }
+        Ok(own)
+    }
+
+    /// Moves the view into a window that is not shown yet, where it stays as large as the
+    /// window is.
+    fn settle_in(
+        &self,
+        own: &OwnWindow<R>,
+        heard: impl Fn(Heard) + Send + 'static,
+    ) -> tauri::Result<()> {
+        self.view.reparent(&own.window)?;
+        fill(&self.view)?;
+        self.view.show()?;
+        let (view, window, last) = (self.view.clone(), own.window.clone(), own.last.clone());
+        own.window.on_window_event(move |event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                heard(Heard::Close);
+            }
+            WindowEvent::Destroyed => {}
+            _ => {
+                if let WindowEvent::Focused(true) = event {
+                    heard(Heard::Keys);
+                }
+                let _ = fill(&view);
+                note(&window, &last);
+            }
+        });
+        Ok(())
+    }
+
+    /// Moves the view back into the main window, hidden. One that is there is only hidden.
+    ///
+    /// # Errors
+    ///
+    /// `editor_window_missing` or `editor_view_failed`.
+    pub fn move_home(&self) -> Result<(), &'static str> {
+        let main = self.view.app_handle().get_window(PAGE);
+        let main = main.ok_or("editor_window_missing")?;
+        self.at_once(move |view| {
+            view.hide()
+                .and_then(|()| view.reparent(&main))
+                .map_err(|_| "editor_view_failed")
+        })
+    }
+
     /// Takes the view out of the window.
     ///
     /// # Errors
@@ -97,6 +283,22 @@ impl<R: Runtime> EditorView<R> {
     pub fn close(self) -> Result<(), &'static str> {
         self.view.close().map_err(|_| "editor_view_failed")
     }
+}
+
+/// The parts of the screens a window may cover, the main screen first, each as x, y, width and
+/// height in points. While the screens sleep only the main one is known.
+fn screens<R: Runtime>(window: &Window<R>) -> Vec<[f64; 4]> {
+    let mut found = window.available_monitors().unwrap_or_default();
+    if found.is_empty() {
+        found.extend(window.primary_monitor().ok().flatten());
+    }
+    let area = |screen: &tauri::window::Monitor| {
+        let (scale, area) = (screen.scale_factor(), screen.work_area());
+        let at = area.position.to_logical::<f64>(scale);
+        let size = area.size.to_logical::<f64>(scale);
+        [at.x, at.y, size.width, size.height]
+    };
+    found.iter().map(area).collect()
 }
 
 /// Adds a hidden editor view to the main window. Inputs: the app, the address to load, whose

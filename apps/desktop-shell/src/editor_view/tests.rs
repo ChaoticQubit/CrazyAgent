@@ -26,6 +26,11 @@ fn url(text: &str) -> Url {
 
 /// The shell's app with its page window and one editor view in it.
 fn app_with_an_editor() -> (App<MockRuntime>, As, As) {
+    let (app, page, editor) = app_and_view();
+    (app, page, As(editor.view))
+}
+
+fn app_and_view() -> (App<MockRuntime>, As, EditorView<MockRuntime>) {
     let app = mock_builder()
         .invoke_handler(tauri::generate_handler![
             crate::terminal_menu::terminal_menu,
@@ -38,7 +43,6 @@ fn app_with_an_editor() -> (App<MockRuntime>, As, As) {
         .build()
         .unwrap();
     let editor = open(app.handle(), url(&format!("{EDITOR_ORIGIN}/")), 41001).unwrap();
-    let editor = As(editor.view.clone());
     let page = As(page.as_ref().clone());
     (app, page, editor)
 }
@@ -74,21 +78,30 @@ fn commands() -> Vec<&'static str> {
     names
 }
 
-#[test]
-fn every_command_is_refused_from_the_editor_view() {
-    let (_app, page, editor) = app_with_an_editor();
-    assert!(editor.0.label().starts_with("editor-"));
+fn assert_it_may_call_nothing(editor: &As) {
     let others = ["plugin:app|version", "plugin:event|listen"];
-    for command in commands().into_iter().chain(others) {
+    let windows = [
+        "plugin:window|close",
+        "plugin:window|create",
+        "plugin:webview|reparent",
+    ];
+    for command in commands().into_iter().chain(others).chain(windows) {
         for origin in [PAGE_ORIGIN, EDITOR_ORIGIN] {
             let refused =
-                call(&editor, origin, command, json!({})).expect_err("the editor calls nothing");
+                call(editor, origin, command, json!({})).expect_err("the editor calls nothing");
             assert!(
                 refused.contains("not allowed"),
                 "{command} {origin}: {refused}"
             );
         }
     }
+}
+
+#[test]
+fn every_command_is_refused_from_the_editor_view() {
+    let (_app, page, editor) = app_with_an_editor();
+    assert!(editor.0.label().starts_with("editor-"));
+    assert_it_may_call_nothing(&editor);
     for command in commands() {
         let answer = call(&page, PAGE_ORIGIN, command, json!({}));
         let answer = answer.err().unwrap_or_default();
@@ -221,4 +234,31 @@ fn the_view_sits_on_its_box_below_the_title_bar() {
         assert_eq!(bounds(rect, 600.0, 640.0), Err("editor_rect_invalid"));
     }
     assert_eq!(bounds([0.0; 4], 0.0, 640.0), Err("editor_rect_invalid"));
+}
+
+#[test]
+fn a_view_in_its_own_window_is_the_same_view_with_no_more_rights_and_returns() {
+    let (app, _page, view) = app_and_view();
+    let label = view.label().to_owned();
+    let own = view.move_out("Shop IDE", None, |_| {}).unwrap();
+    let held = app.get_window(own.window.label()).expect("its window");
+    assert_ne!(held.label(), PAGE);
+    let labels = |window: &Window<MockRuntime>| -> Vec<String> {
+        let views = window.webviews();
+        views.iter().map(|view| view.label().to_owned()).collect()
+    };
+    assert_eq!(
+        labels(&held),
+        std::slice::from_ref(&label),
+        "the window holds no page of ours"
+    );
+    assert_it_may_call_nothing(&As(view.view.clone()));
+    assert_eq!(own.forward("Shop IDE"), Ok(()));
+    assert_eq!(view.move_home(), Ok(()));
+    assert_eq!(own.shut(), Ok(()));
+    let back = app
+        .get_webview(&label)
+        .expect("the view outlives the window");
+    assert_eq!(back.window().label(), PAGE);
+    assert_it_may_call_nothing(&As(back));
 }
