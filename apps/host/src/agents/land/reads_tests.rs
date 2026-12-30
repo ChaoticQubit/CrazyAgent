@@ -114,3 +114,44 @@ fn an_accept_says_why_its_branch_cannot_take_the_change() {
         assert_eq!(on_disk(&case.project), before, "{steps:?}");
     }
 }
+
+#[test]
+fn what_the_owner_staged_decides_whether_a_file_is_in_the_way() {
+    const WAY: &str = "agents_your_files_in_the_way";
+    let out: &[&str] = &["rm", "-q", "--cached", "kept.txt"];
+    let meant: &[&str] = &["add", "-N", "kept.txt"];
+    let new: &[&str] = &["add", "-f", "new.txt"];
+    let new_meant: &[&str] = &["add", "-f", "-N", "new.txt"];
+    for (name, mine, steps, wanted) in [
+        ("kept.txt", "first\n", &[][..], Ok("changed\n")),
+        ("kept.txt", "mine\n", &[], Err(WAY)),
+        ("kept.txt", "first\n", &[out], Err(WAY)),
+        ("kept.txt", "changed\n", &[out], Err(WAY)),
+        ("kept.txt", "first\n", &[out, meant], Err(WAY)),
+        ("new.txt", "mine\n", &[], Err(WAY)),
+        ("new.txt", "new\n", &[], Err(WAY)),
+        ("new.txt", "mine\n", &[new], Err(WAY)),
+        ("new.txt", "new\n", &[new], Ok("new\n")),
+        ("new.txt", "new\n", &[new_meant], Err(WAY)),
+    ] {
+        let case = Case::new();
+        let (agent, copy) = finished(&case);
+        put(&copy, "kept.txt", "changed\n");
+        put(&copy, "new.txt", "new\n");
+        put(&case.project, name, mine);
+        for step in steps {
+            git(&case.project, step);
+        }
+        let index = git(&case.project, &["ls-files", "-s"]);
+        let done = accept(&case, &agent).map(|_| ());
+        let now = std::fs::read_to_string(case.project.join(name)).expect("still there");
+        let said = format!("{name} {mine:?} {steps:?} {done:?}");
+        match wanted {
+            Ok(text) => assert_eq!((done, now.as_str()), (Ok(()), text), "{said}"),
+            Err(why) => {
+                assert_eq!((done, now.as_str()), (Err(why.to_owned()), mine), "{said}");
+                assert_eq!(git(&case.project, &["ls-files", "-s"]), index, "{said}");
+            }
+        }
+    }
+}

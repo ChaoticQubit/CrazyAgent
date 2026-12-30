@@ -18,9 +18,10 @@ pub(super) const SUBMODULE: u32 = 0o160_000;
 
 /// Where the paths git tracks before a switch of files are read.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Tracked {
-    /// The index of the project's own checkout, which the owner may have changed.
-    OwnersIndex,
+pub(super) enum Tracked<'a> {
+    /// The index of the project's own checkout, which the owner may have changed from the
+    /// commit the switch starts from, named here.
+    OwnersIndex(&'a str),
     /// The tree the switch starts from, for a copy whose index was just made from it.
     FromTree,
 }
@@ -41,7 +42,7 @@ pub(super) fn clear(
     root: &Path,
     from: &str,
     to: &str,
-    tracked: Tracked,
+    tracked: Tracked<'_>,
 ) -> Result<(), &'static str> {
     let listed = git.changed(from, to, false)?;
     clear_of(git, root, &raw(&listed)?, tracked)
@@ -54,7 +55,7 @@ pub(super) fn clear_of(
     git: &Git<'_>,
     root: &Path,
     changes: &[RawChange<'_>],
-    tracked: Tracked,
+    tracked: Tracked<'_>,
 ) -> Result<(), &'static str> {
     let (removes, writes): (Vec<&RawChange<'_>>, Vec<_>) = changes
         .iter()
@@ -85,14 +86,15 @@ pub(super) fn clear_of(
         asked.insert(path.clone());
         aliases.push((path, alias));
     }
+    let before: BTreeSet<String> = writes
+        .iter()
+        .filter(|change| change.status != Status::Added)
+        .filter_map(|change| text(change.path))
+        .chain(removed.iter().cloned())
+        .collect();
     let held = match tracked {
-        Tracked::OwnersIndex => indexed(git, asked)?,
-        Tracked::FromTree => writes
-            .iter()
-            .filter(|change| change.status != Status::Added)
-            .filter_map(|change| text(change.path))
-            .chain(removed.iter().cloned())
-            .collect(),
+        Tracked::OwnersIndex(from) => indexed(git, from, asked, &before)?,
+        Tracked::FromTree => before,
     };
     for (item, (path, alias)) in found.iter().zip(&aliases) {
         let exact = held.contains(path) && (!item.parent || removed.contains(path));
@@ -163,9 +165,26 @@ fn same_file(root: &Below, one: &str, other: &str) -> bool {
 }
 
 /// Those of `asked` that the index of the folder git runs in holds, by their exact names.
-fn indexed(git: &Git<'_>, asked: BTreeSet<String>) -> Result<BTreeSet<String>, &'static str> {
-    let asked: Vec<String> = asked.into_iter().collect();
-    let mut held = BTreeSet::new();
+/// One run names every path the index holds in another way than the commit `from` does. The
+/// index holds any other path when that commit does, and is asked for the paths named.
+/// Inputs: the git, the commit, the paths and those of the change that `from` holds.
+fn indexed(
+    git: &Git<'_>,
+    from: &str,
+    asked: BTreeSet<String>,
+    before: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, &'static str> {
+    let differs = git.output(&Verb::StagedNames {
+        commit: from.to_owned(),
+    })?;
+    let differs: BTreeSet<&[u8]> = differs.split(|byte| *byte == 0).collect();
+    let (asked, same): (Vec<String>, Vec<String>) = asked
+        .into_iter()
+        .partition(|path| differs.contains(path.as_bytes()));
+    let mut held: BTreeSet<String> = same
+        .into_iter()
+        .filter(|path| before.contains(path))
+        .collect();
     for paths in asked.chunks(STAGED_PATHS_MAX) {
         let out = git.output(&Verb::StagedEntries {
             paths: paths.to_vec(),

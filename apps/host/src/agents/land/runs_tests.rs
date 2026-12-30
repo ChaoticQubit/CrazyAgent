@@ -85,8 +85,7 @@ fn an_accept_starts_no_more_git_runs_than_it_needs() {
         ("Patch", 1),
         ("Refresh", 2),
         ("StageAll", 1),
-        ("StagedEntries", 1),
-        ("StagedNames", 1),
+        ("StagedNames", 2),
         ("SwitchFiles", 1),
         ("WriteTree", 1),
     ]);
@@ -103,6 +102,23 @@ fn an_accept_starts_no_more_git_runs_than_it_needs() {
         let runs = runs_of(None, mode, left);
         assert_eq!(&counted(&runs), wanted, "{mode:?} {left:?}");
     }
+}
+
+#[test]
+fn an_accept_of_many_files_starts_as_many_git_runs_as_one_of_two() {
+    let runs = |files: usize| {
+        let case = Case::new();
+        for file in 0..files {
+            put(&case.project, &format!("many/{file}.txt"), "first\n");
+        }
+        commit(&case);
+        let (agent, copy) = finished(&case);
+        for file in 0..files {
+            put(&copy, &format!("many/{file}.txt"), "second\n");
+        }
+        accepted(&case, &agent).0.len()
+    };
+    assert_eq!((runs(200), runs(2)), (18, 18));
 }
 
 #[test]
