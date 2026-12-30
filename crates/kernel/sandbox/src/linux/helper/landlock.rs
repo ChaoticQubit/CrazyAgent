@@ -280,6 +280,13 @@ pub fn git_folder_rights() -> BitFlags<AccessFs> {
     })
 }
 
+/// The rights a write grant ([`LandlockPolicy::write`]) adds: every one but making a socket file,
+/// which `bind(2)` could leave at a held name for one end of a socket pair, the only Unix-domain
+/// sockets an agent has ([`refuse_sockets`]). No input. Output: the rights.
+pub(super) fn write_rights() -> BitFlags<AccessFs> {
+    AccessFs::from_all(FS_ABI) & !BitFlags::from(AccessFs::MakeSock)
+}
+
 /// The rules for one list of policy paths: a fixed place opens as the crate opens it, a
 /// granted place through [`granted_place`]; a place that does not open gets no rule, and
 /// one that is not a folder gets only the file rights of `access`. Inputs: the paths and
@@ -320,7 +327,7 @@ fn place_rules(
 /// rules. Output: what the kernel enforced, or the refusal or ruleset error as text.
 pub(super) fn enforce(policy: &LandlockPolicy, rules: bool) -> Result<RestrictionStatus, String> {
     let read = place_rules(&policy.read, AccessFs::from_read(FS_ABI))?;
-    let write = place_rules(&policy.write, AccessFs::from_all(FS_ABI))?;
+    let write = place_rules(&policy.write, write_rights())?;
     let git_write = place_rules(&policy.git_write, git_folder_rights())?;
     held_ruleset(policy, rules, [read, write, git_write]).map_err(|error| error.to_string())
 }
@@ -400,13 +407,6 @@ pub(super) fn refuse_sockets(tcp_only: bool, plain_tcp: bool) -> Result<(), Stri
     seccompiler::apply_filter(&program).map_err(|error| format!("seccomp: {error}"))
 }
 
-/// The `socket(2)` calls the filter refuses, any one rule refusing a call: a Unix-domain
-/// socket, and with `tcp_only` a family other than IPv4, IPv6 and netlink, a netlink socket
-/// other than routing (glibc's `getaddrinfo` reads interface addresses through it), an IPv4
-/// or IPv6 socket of a type other than stream, and one naming a protocol other than TCP.
-/// With `plain_tcp` and without `tcp_only`, which covers them already: an SMC socket, and an
-/// IPv4 or IPv6 stream socket naming a protocol other than TCP, such as Multipath TCP or
-/// SMC, whose listeners take plain TCP clients on a port no bind rule checked. Inputs: whether only TCP sockets may open, and whether Landlock keeps TCP ports
 /// Installs the seccomp filter every launch under the helper's Landlock rules keeps
 /// ([`filter::standing`]): no mount and no mount namespace, and no `clone3`, so programs start
 /// processes and threads by `clone`, which cannot name another control group for the child. Input:
@@ -425,6 +425,13 @@ pub(super) fn refuse_standing(alone: bool) -> Result<(), String> {
     seccompiler::apply_filter(&program).map_err(|error| format!("seccomp: {error}"))
 }
 
+/// The `socket(2)` calls the filter refuses, any one rule refusing a call: a Unix-domain
+/// socket, and with `tcp_only` a family other than IPv4, IPv6 and netlink, a netlink socket
+/// other than routing (glibc's `getaddrinfo` reads interface addresses through it), an IPv4
+/// or IPv6 socket of a type other than stream, and one naming a protocol other than TCP.
+/// With `plain_tcp` and without `tcp_only`, which covers them already: an SMC socket, and an
+/// IPv4 or IPv6 stream socket naming a protocol other than TCP, such as Multipath TCP or
+/// SMC, whose listeners take plain TCP clients on a port no bind rule checked. Inputs: whether only TCP sockets may open, and whether Landlock keeps TCP ports
 /// free of this agent. Output: the rules, or the reason seccomp cannot express one.
 pub(super) fn refused_sockets(tcp_only: bool, plain_tcp: bool) -> Result<Vec<SeccompRule>, String> {
     let seccomp = |error: seccompiler::BackendError| format!("seccomp: {error}");

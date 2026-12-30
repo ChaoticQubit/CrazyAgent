@@ -620,13 +620,15 @@ impl LinuxSandbox {
                 "harness must start inside the project folder or its worktree",
             ));
         }
-        let grants = Grants::for_launch(&self.sandbox, self.supervision.is_some())?;
         let confined = self.sandbox.checkout().is_some() || self.sandbox.clone_root().is_some();
         if confined && matches!(self.backend, LinuxBackend::Bubblewrap { .. }) {
             return Err(SandboxError::Unavailable(CONFINED_NEEDS_LANDLOCK.into()));
         }
-        let unheld = !grants.guarded.is_empty() && self.supervision.is_none();
-        if unheld {
+        if confined && self.supervision.is_none() {
+            return Err(SandboxError::Unavailable(CONFINED_UNAVAILABLE.into()));
+        }
+        let grants = Grants::for_launch(&self.sandbox, self.supervision.is_some())?;
+        if !grants.guarded.is_empty() && self.supervision.is_none() {
             return Err(SandboxError::Unavailable(CONFINED_UNAVAILABLE.into()));
         }
         let mut command = match &self.backend {
@@ -1357,6 +1359,8 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 
 #[cfg(test)]
 mod engine_rows;
+#[cfg(test)]
+mod guard_rows;
 #[cfg(test)]
 mod home_rows;
 #[cfg(test)]
