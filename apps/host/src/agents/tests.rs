@@ -50,6 +50,8 @@ mod raise;
 mod repository;
 mod sign_in;
 mod terminal;
+#[cfg(target_os = "macos")]
+mod terminal_git;
 mod usage;
 
 const WAIT: Duration = Duration::from_secs(60);

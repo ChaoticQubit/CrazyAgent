@@ -172,6 +172,7 @@ impl ProjectSandbox {
             ));
         }
         text.push_str(&self.git_link_denies());
+        text.push_str(&self.agent_admin_denies());
         text.push_str(&self.submodule_denies());
         text.push_str(&self.nested_git_denies());
         text.push_str(&self.ancestry_denies());
@@ -463,6 +464,26 @@ impl ProjectSandbox {
         assert!(text.contains("(vnode-type SYMLINK)"));
         assert!(!text.contains("/.crazyagent/worktrees\""));
         text
+    }
+
+    /// The Seatbelt rule that keeps a process with the whole project writable, such as a project
+    /// terminal, out of the git folders of the agents' copies: nothing at or below the project's
+    /// `.git/worktrees` is written, made, removed or hard linked, in any letter case, so no rebase,
+    /// cherry-pick, index or `HEAD` it leaves there is taken up by an agent. A copy's own git
+    /// folder is kept by [`Self::nested_git_denies`]. A confined agent writes only its own of these
+    /// folders and gets no rule, nor does a profile that adds worktrees. Input: the policy.
+    /// Output: the rule text, empty when there is none.
+    fn agent_admin_denies(&self) -> String {
+        if self.confinements() > 0 || self.adds_worktrees {
+            return String::new();
+        }
+        let admins = at_or_below(&format!(
+            "{}/{}/{}",
+            seatbelt_pattern(&self.project_root),
+            any_case(".git"),
+            any_case("worktrees")
+        ));
+        format!("(deny file-write* file-link\n  {admins})\n")
     }
 
     /// The Seatbelt rule that keeps the submodule store out of agent hands. Git keeps a

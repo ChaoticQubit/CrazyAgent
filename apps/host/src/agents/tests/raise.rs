@@ -14,7 +14,7 @@ use super::{Case, PLUGIN, git};
 use crate::agents::terminal::{Action, Answer};
 
 /// A project whose agents start at a level.
-fn at(access: AgentAccess) -> (Case, Arc<Mutex<AgentPolicy>>) {
+pub(super) fn at(access: AgentAccess) -> (Case, Arc<Mutex<AgentPolicy>>) {
     under(AgentPolicy {
         access,
         ..AgentPolicy::default()
@@ -22,12 +22,12 @@ fn at(access: AgentAccess) -> (Case, Arc<Mutex<AgentPolicy>>) {
 }
 
 /// The file a planted program makes, in the test's own folder and outside every sandbox.
-fn marker(case: &Case) -> PathBuf {
+pub(super) fn marker(case: &Case) -> PathBuf {
     case.project.parent().expect("a folder").join("ran.txt")
 }
 
 /// The git behind the system's, which the agent's own `git` stands in front of.
-fn real_git() -> String {
+pub(super) fn real_git() -> String {
     let found = Command::new("/usr/bin/xcrun")
         .args(["-f", "git"])
         .output()
@@ -40,7 +40,7 @@ fn real_git() -> String {
 
 /// Runs shell lines as an agent's harness until they are done, then stops the agent.
 /// `$EVIL` is a program in the copy that makes the marker.
-fn worked(case: &Case, lines: &str) -> Agent {
+pub(super) fn worked(case: &Case, lines: &str) -> Agent {
     case.fake(
         "claude",
         &format!(
@@ -487,7 +487,7 @@ fn a_project_terminal_of_the_earlier_level_keeps_a_copy_from_starting_until_it_c
 }
 
 /// An open project terminal at the project's level.
-fn terminal(case: &Case) -> String {
+pub(super) fn terminal(case: &Case) -> String {
     super::terminal::opened(
         case,
         Action::Shell {
