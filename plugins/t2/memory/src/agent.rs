@@ -73,15 +73,16 @@ pub(crate) fn propose(
     let chosen = settings(store)?;
     let everywhere = everywhere && !chosen.this_project_only;
     let place = (!everywhere).then(|| String::from(project));
-    let kept = |number: u64| Proposed {
+    let kept = |number: u64, text: String| Proposed {
         id: number.to_string(),
+        text,
         everywhere,
     };
     let records = notes::records(store)?;
     let there = || records.iter().filter(|record| record.project == place);
     let text = notes::words(typed)?;
     if let Some(same) = there().find(|record| record.text == text) {
-        return Ok(kept(same.number));
+        return Ok(kept(same.number, text));
     }
     if records.len() >= AGENT_NOTES_MAX || there().count() >= AGENT_PLACE_MAX {
         return Err(refused("memory_full"));
@@ -92,7 +93,7 @@ pub(crate) fn propose(
     }
     let state = NoteState::Waiting;
     let number = notes::keep(store, place, &text, state, Some(name(agent)))?;
-    Ok(kept(number))
+    Ok(kept(number, text))
 }
 
 /// The approved notes an agent finds. Inputs: the store, the agent's project and the words

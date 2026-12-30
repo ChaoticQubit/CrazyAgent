@@ -1739,6 +1739,7 @@ interface memory-types {
 
   record proposed {
     id: string,
+    text: string,
     everywhere: bool,
   }
 
