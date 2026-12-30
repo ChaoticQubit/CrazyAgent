@@ -23,6 +23,10 @@ const MANIFEST_FOLDERS: [&str; 2] = [".codex-plugin", ".claude-plugin"];
 /// The variable a hook's script finds its own folder by, and the word plugins write for it.
 const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
 
+/// Gives a hook under Codex the project's folder by the name Claude Code gives it, from the
+/// folder Codex starts a hook in.
+const CODEX_PROJECT: &str = "export CLAUDE_PROJECT_DIR=\"$PWD\"; ";
+
 /// The bounds of the copies one launch makes.
 const FILES_MAX: usize = 2000;
 const BYTES_MAX: u64 = 32 * 1024 * 1024;
@@ -160,8 +164,9 @@ impl Packs {
         if !target.is_dir() {
             copy(&from, &target, budget, &|_| false).map_err(|_| Unapplied::HookUnplaced)?;
         }
+        let project = if codex { CODEX_PROJECT } else { "" };
         let command = format!(
-            "export CLAUDE_PLUGIN_ROOT={root}; {}",
+            "export CLAUDE_PLUGIN_ROOT={root}; {project}{}",
             hook.command.replace(PLUGIN_ROOT, root)
         );
         if codex {
