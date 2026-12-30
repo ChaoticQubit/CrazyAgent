@@ -945,8 +945,10 @@ name = "crazyagent-kernel-cwd-hold"
 version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-processes",
+ "crazyagent-win-sandbox",
  "rustix 1.1.5",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

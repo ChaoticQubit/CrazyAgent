@@ -180,6 +180,7 @@ fn a_run_starts_in_its_working_folder_and_keeps_it_in_place_until_it_ended() {
     assert_eq!(ending, Ending::Code(0), "{said}");
     assert_eq!(said.trim(), inner.to_str().unwrap());
     assert!(soon(|| std::fs::rename(&inner, &moved).is_ok()));
+    assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
     drop(boundary.cmd(&["/C", "cd"], &moved));
     std::fs::rename(&moved, &inner).unwrap();
 }
