@@ -331,8 +331,11 @@ impl Session {
             | Folder::SetHome
             | Folder::MoveHome
             | Folder::CopyIn
-            | Folder::KeepPlace
-            | Folder::KeepCopy => String::new(),
+            | Folder::KeepPlace => String::new(),
+            Folder::KeepCopy => match (input["for"].as_str(), input.as_object()) {
+                (Some(purpose), Some(fields)) if fields.len() == 1 => purpose.to_owned(),
+                _ => return answered(failed("sdk_input_invalid")),
+            },
             Folder::FindProject => match (input["project"].as_str(), input.as_object()) {
                 (Some(project), Some(fields)) if fields.len() == 1 => project.to_owned(),
                 _ => return answered(failed("sdk_input_invalid")),
@@ -364,7 +367,10 @@ impl Session {
             "action": action.action,
             "words": action.change,
             "rows": shown_rows(rows),
-            "detail": if folder == Folder::FindProject { String::new() } else { ui::visible_text(&detail) },
+            "detail": match folder {
+                Folder::FindProject | Folder::KeepCopy => String::new(),
+                _ => ui::visible_text(&detail),
+            },
             "review": folder == Folder::MoveHome,
         });
         let held = Held {
@@ -734,11 +740,11 @@ impl Session {
                 let value = match folder {
                     Folder::New => Some(held.input),
                     Folder::NewDemo => Some(String::new()),
+                    Folder::KeepCopy => chosen.map(|path| json!([held.input, path]).to_string()),
                     Folder::SetHome
                     | Folder::MoveHome
                     | Folder::CopyIn
                     | Folder::KeepPlace
-                    | Folder::KeepCopy
                     | Folder::Trash
                     | Folder::MoveProject
                     | Folder::CopyProject

@@ -948,7 +948,7 @@ function report(done                 )       {
 }
 
 async function adding(host      )                {
-  const answer = await host.call("owner.keep_folder", {});
+  const answer = await host.call("owner.keep_folder", { for: "skill" });
   if (!("ok" in answer)) {
     report({ ok: false, refusal: answer.refused });
     return;

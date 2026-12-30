@@ -67,7 +67,7 @@ test("Add a skill asks for a folder and adds the copy for the page's place", asy
     await plugin.render(input);
     await plugin.act("add");
     assert.deepEqual(writes(plugin), [
-      ["owner.keep_folder", {}],
+      ["owner.keep_folder", { for: "skill" }],
       ["packs.add_skill", { project: scope, folder: "a".repeat(64) }],
     ]);
   }
@@ -91,7 +91,7 @@ test("a refused pick or skill says why, and a cancelled one says nothing", async
   const before = texts((await plugin.render(settings)).page);
   await plugin.act("add");
   assert.deepEqual(texts((await plugin.render(settings)).page), before);
-  assert.deepEqual(writes(plugin), [["owner.keep_folder", {}]]);
+  assert.deepEqual(writes(plugin), [["owner.keep_folder", { for: "skill" }]]);
 });
 
 test("Read shows the header, the text as written and the files, then closes", async () => {

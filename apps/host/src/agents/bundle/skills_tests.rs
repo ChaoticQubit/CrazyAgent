@@ -79,7 +79,9 @@ fn a_skill_the_owner_adds_reaches_both_harnesses_until_it_is_off_or_removed() {
     let text = |body: &str| format!("---\nname: tidy\ndescription: Tidies.\n---\n{body}\n");
     fs::write(&source, text("As added.")).expect("written");
     let folder = source.parent().expect("a folder").to_str().expect("text");
-    let kept = owner.dispatch.pick(Picking::KeepFolder, folder);
+    let kept = owner
+        .dispatch
+        .pick(Picking::KeepFolder, &json!(["skill", folder]).to_string());
     let kept: Value = serde_json::from_slice(&kept).expect("a reply");
     let added = json!({ "project": null, "folder": kept["folder"] });
     assert_eq!(page(&owner, "packs.add_skill", added), json!("tidy"));

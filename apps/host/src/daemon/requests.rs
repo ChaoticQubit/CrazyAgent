@@ -26,7 +26,7 @@ const LENGTH_BYTES: usize = 4;
 /// wrong capability, a replaced socket and a capability file that changed.
 pub const HELLO_REFUSED: &str = "hello_refused";
 
-/// The refusal of a pick from a session whose plugin may not change projects.
+/// The refusal of a pick from a session whose plugin may not change what it is for.
 pub const PICK_REFUSED: &str = "pick_refused";
 
 /// The refusal of a paste whose plugin or key cannot be taken.
@@ -398,8 +398,10 @@ impl Requests {
                 let Some(plugin) = self.sessions.touch(&id, now) else {
                     return refused(session::SESSION_UNKNOWN);
                 };
+                let needs = picking.needs(&value);
                 let may = BUNDLED_GRANTS.iter().any(|grant| {
-                    grant.plugin == plugin && grant.permissions.contains(&picking.needs())
+                    grant.plugin == plugin
+                        && needs.is_some_and(|needs| grant.permissions.contains(&needs))
                 });
                 if !may {
                     return refused(PICK_REFUSED);

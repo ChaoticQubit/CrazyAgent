@@ -1,5 +1,5 @@
 use super::{Dispatch, Phase};
-use crate::daemon::requests::refused;
+use crate::daemon::requests::{PICK_REFUSED, refused};
 use crate::github_worker;
 use crate::sdk_folders;
 use crate::sdk_fs::FsCaps;
@@ -53,10 +53,21 @@ pub enum Picking {
     UseProjectFolder,
 }
 
+/// What a page keeps a copy of a folder for, and the permission it must hold to.
+const KEPT_FOR: [(&str, &str); 2] = [("skill", "packs.write"), ("hooks", "packs.write")];
+
+/// What a folder is kept for and its path, read from the pick's `[purpose, path]`.
+fn kept_for(value: &str) -> Option<(&'static str, String)> {
+    let [purpose, path] = serde_json::from_str::<[String; 2]>(value).ok()?;
+    let (_, needs) = KEPT_FOR.iter().find(|(known, _)| *known == purpose)?;
+    Some((needs, path))
+}
+
 impl Picking {
-    /// The permission the session's plugin must hold for this pick.
-    pub fn needs(self) -> &'static str {
-        match self {
+    /// The permission the session's plugin must hold for this pick. Input: the pick's value.
+    /// Output: it, none for a folder kept for nothing known.
+    pub fn needs(self, value: &str) -> Option<&'static str> {
+        Some(match self {
             Self::SetHome
             | Self::NewFolder
             | Self::NewDemoFolder
@@ -68,8 +79,8 @@ impl Picking {
             | Self::UseProjectFolder => "projects.write",
             Self::PlanTrash | Self::Trash => "projects.remove",
             Self::MoveHome | Self::DropMove => "projects.move",
-            Self::KeepFolder => "folders.write",
-        }
+            Self::KeepFolder => kept_for(value)?.0,
+        })
     }
 }
 
@@ -307,10 +318,13 @@ impl Dispatch {
         }
     }
 
-    /// Keeps the app's own copy of a picked folder. Input: the picked path. Output:
-    /// `{"done":true,"folder":"<id>"}`, or the refusal.
+    /// Keeps the app's own copy of a picked folder. Input: what it is for and the picked
+    /// path. Output: `{"done":true,"folder":"<id>"}`, or the refusal.
     fn keep_folder(&self, value: &str) -> Vec<u8> {
-        let kept = safe_folder(value, &self.state_root)
+        let Some((_, picked)) = kept_for(value) else {
+            return refused(PICK_REFUSED);
+        };
+        let kept = safe_folder(&picked, &self.state_root)
             .map_err(|code| match code {
                 "projects_home_unsafe" => "folders_unsafe",
                 _ => "folders_not_folder",
