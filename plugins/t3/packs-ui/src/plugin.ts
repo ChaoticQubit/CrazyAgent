@@ -144,7 +144,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     ...(leftOut.length === 0 ? [] : [heading("Left out of the app's copy"), ...leftOut.map((line) => text(line, "muted"))]),
     ...(read.value.length === 0 ? [text(WHAT)] : []),
     row(button("Add a skill", "add", [], { icon: "plus" }), button("Import my skills", "bring", [], { look: "quiet" })),
-    text("The app keeps its own copy and runs nothing in it. Files that look like keys are left out. So are hidden files, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
+    text("The app keeps its own copy and runs nothing in it. Files with names that look like keys are left out, but Markdown files that write about keys, such as api-keys.md, are copied. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
     text("Claude Code running on an API key gets no skills.", "muted"),
     ...read.value.map((each) => card(each, here, names.get(each.project ?? ""))),
     heading("Hooks"),
