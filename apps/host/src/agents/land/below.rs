@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, ErrorKind};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
@@ -61,6 +61,12 @@ pub(crate) enum Stood {
 /// path is opened from the one before, and no link is followed at any level, so nothing
 /// outside the folder is read, written or moved.
 pub(crate) struct Below(OwnedFd);
+
+impl AsFd for Below {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
 
 /// A path as the parts before its last one, and the last one, or an error for a path that
 /// could name anything but an entry below.

@@ -1,9 +1,8 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -11,7 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::super::records::Record;
 use super::below::{Below, Mark, folders_of};
-use super::swap::same_files;
+use super::swap::{next_index, same_files};
+use crate::own_lock::{Same, tells_apart, unnamed};
 
 const FOLDER: &str = "landings";
 const UNWRITTEN: &str = "agents_record_write_failed";
@@ -19,10 +19,6 @@ const UNREADABLE: &str = "agents_landing_list_unreadable";
 
 /// The lock git holds a project's index with, below its git folder.
 pub(crate) const INDEX_LOCK: &[u8] = b"index.lock";
-
-/// The mode of a lock this host has made and its list does not name yet, its owner's alone and
-/// to run, which no git gives a file.
-const UNNAMED: u32 = 0o700;
 
 /// A name or path as its bytes, which need not be text.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,35 +35,6 @@ impl<'de> Deserialize<'de> for Bytes {
         let text = String::deserialize(from)?;
         let bytes = STANDARD.decode(text).map_err(serde::de::Error::custom)?;
         Ok(Self(bytes))
-    }
-}
-
-/// What tells one lock file from a later one of its name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Same {
-    device: u64,
-    number: u64,
-    made: Option<(u64, u32)>,
-}
-
-impl Same {
-    pub(crate) fn of(found: &Metadata) -> Self {
-        let made = found.created().ok();
-        let made = made.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-        Self {
-            device: found.dev(),
-            number: found.ino(),
-            made: made.map(|since| (since.as_secs(), since.subsec_nanos())),
-        }
-    }
-
-    /// Whether the file at a path is this one. Inputs: the folder it is below and the path.
-    /// Output: the answer, or the error of a file that cannot be looked at.
-    pub(crate) fn is(&self, below: &Below, path: &[u8]) -> io::Result<bool> {
-        let Some(file) = below.file(path)? else {
-            return Ok(false);
-        };
-        Ok(Self::of(&file.metadata()?) == *self)
     }
 }
 
@@ -88,34 +55,37 @@ impl Lock {
         git.create_as(INDEX_LOCK, rustix::fs::Mode::RWXU)
     }
 
-    /// Whether the project's index lock is this one. Input: the project's git folder. Output:
-    /// the answer, or the error of a lock that cannot be looked at.
-    pub(crate) fn stands(self, git: &Below) -> io::Result<bool> {
-        let lock = match self {
-            Self::Made(lock) => return lock.is(git, INDEX_LOCK),
-            Self::Next => git.file(INDEX_LOCK)?,
+    /// Whether the project's index lock is this one. One the list does not name yet is known by
+    /// its mode alone, so only on a disk that keeps modes. Inputs: the project's git folder and
+    /// the change's name. Output: the answer, or the error of a lock that cannot be looked at.
+    pub(crate) fn stands(self, git: &Below, name: &str) -> io::Result<bool> {
+        let Some(lock) = git.file(INDEX_LOCK)? else {
+            return Ok(false);
         };
-        let about = lock.map(|lock| lock.metadata()).transpose()?;
-        Ok(about.is_some_and(|about| about.len() == 0 && about.mode() & 0o777 == UNNAMED))
+        match self {
+            Self::Made(made) => Ok(Same::of(&lock)? == made),
+            Self::Next => {
+                Ok(lock.metadata()?.len() == 0 && unnamed(&lock)? && tells_apart(git, name)?)
+            }
+        }
     }
 
-    /// Whether the project's index is the file this lock was. Input and output: as
-    /// [`Lock::stands`] has them.
+    /// Whether the project's index is the file this lock was. Input: the project's git folder.
+    /// Output: as [`Lock::stands`] has it.
     pub(crate) fn is_the_index(self, git: &Below) -> io::Result<bool> {
-        match self {
-            Self::Made(lock) => lock.is(git, b"index"),
-            Self::Next => Ok(false),
-        }
+        let (Self::Made(made), Some(index)) = (self, git.file(b"index")?) else {
+            return Ok(false);
+        };
+        Ok(Same::of(&index)? == made)
     }
 
     /// Whether the lock can take the place of the project's index: it is still this one, has
     /// no other name and holds the whole next index. Inputs: the project's git folder and the
-    /// next index as [`holds_next`] takes it. Output: the answer, or the error of a file that
-    /// cannot be looked at.
-    pub(crate) fn is_whole(self, git: &Below, next: &[u8]) -> io::Result<bool> {
+    /// change's name. Output: the answer, or the error of a file that cannot be looked at.
+    pub(crate) fn is_whole(self, git: &Below, name: &str) -> io::Result<bool> {
         let alone = |lock: File| Ok::<_, io::Error>(lock.metadata()?.nlink() == 1);
         let alone = git.file(INDEX_LOCK)?.map(alone).transpose()?;
-        Ok(alone == Some(true) && self.stands(git)? && holds_next(git, next)?)
+        Ok(alone == Some(true) && self.stands(git, name)? && holds_next(git, &next_index(name))?)
     }
 }
 
@@ -332,7 +302,7 @@ impl Noted {
             Ok(None) => return true,
             Err(error) => return error.kind() == io::ErrorKind::NotFound,
         };
-        matches!(lock.stands(&git), Ok(false))
+        matches!(lock.stands(&git, &self.list.name), Ok(false))
     }
 }
 
