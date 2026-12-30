@@ -1,11 +1,15 @@
 //! What an agent's records and copies hold of its project's folder, rewritten when that
 //! folder moves.
 
-use super::{AgentCaps, discarded_git};
+use super::activity::{self, Told};
+use super::{AgentCaps, discarded_git, now_ms};
 use crate::plain_file;
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// The most bytes of one git link file that is rewritten.
@@ -52,6 +56,38 @@ impl AgentCaps {
         }
         Ok(())
     }
+
+    /// Points a moved project's git links at its new folder as [`relink`] does, and has the
+    /// project's activity name each agent copy whose links could not be changed. Inputs: the
+    /// project and both folders. Output: whether any link could not.
+    ///
+    /// # Errors
+    ///
+    /// `projects_move_links_failed`.
+    pub(crate) fn relinked(
+        &self,
+        project: &str,
+        from: &Path,
+        to: &Path,
+    ) -> Result<bool, &'static str> {
+        let left = relink(from, to)?;
+        let held = self.held();
+        let theirs = held.records.all().filter(|record| {
+            record.project == project && left.contains(OsStr::new(record.id.as_str()))
+        });
+        for record in theirs {
+            activity::tell(self.layout.state_root(), record, Told::Unlinked, now_ms());
+        }
+        Ok(!left.is_empty())
+    }
+}
+
+/// Whether nothing is at a path, by the error of looking at it.
+fn absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 /// What lies directly in `parent` and is a folder itself. A link, to a folder or as
@@ -65,61 +101,69 @@ fn folders(parent: &Path) -> io::Result<Vec<PathBuf>> {
                     .transpose()
             })
             .collect(),
+        Err(error) if !absent(&error) => Err(error),
         _ => Ok(Vec::new()),
     }
 }
 
-/// Whether every folder of `path` below `root` is a real folder, so a write under it stays
-/// under `root`.
-fn real_below(root: &Path, path: &Path) -> bool {
+/// The size of the plain file at a path below `root`, none when there is none or a folder on
+/// the way is a link, so a write there would not stay under `root`.
+fn plain_below(root: &Path, path: &Path) -> io::Result<Option<u64>> {
     let Ok(below) = path.strip_prefix(root) else {
-        return false;
+        return Ok(None);
     };
     let mut at = root.to_path_buf();
-    below.parent().into_iter().flatten().all(|part| {
+    let mut parts = below.iter().peekable();
+    while let Some(part) = parts.next() {
         at.push(part);
-        fs::symlink_metadata(&at).is_ok_and(|found| found.is_dir())
-    })
+        let found = match fs::symlink_metadata(&at) {
+            Err(error) if absent(&error) => return Ok(None),
+            found => found?,
+        };
+        if parts.peek().is_none() {
+            return Ok(found.is_file().then_some(found.len()));
+        }
+        if !found.is_dir() {
+            return Ok(None);
+        }
+    }
+    Ok(None)
 }
 
 /// Rewrites the paths inside `from` that the lines of one git link file name, after `prefix`,
 /// to the same places inside `to`. Only a plain file of the folder is read, and the new text
-/// replaces it by a rename, so nothing is written through a link.
-fn rewrite(root: &Path, file: &Path, prefix: &str, from: &Path, to: &Path) -> io::Result<()> {
-    if !real_below(root, file)
-        || !fs::symlink_metadata(file)
-            .is_ok_and(|found| found.is_file() && found.len() <= LINK_BYTES_MAX)
-    {
-        return Ok(());
+/// replaces it by a rename, so nothing is written through a link. Output: whether the file
+/// names no place inside `from` any more, no for one that is too large to be read.
+fn rewrite(root: &Path, file: &Path, prefix: &[u8], from: &Path, to: &Path) -> io::Result<bool> {
+    let Some(size) = plain_below(root, file)? else {
+        return Ok(true);
+    };
+    if size > LINK_BYTES_MAX {
+        return Ok(false);
     }
-    let mut text = String::new();
-    if plain_file::opened(file)?
+    let mut text = Vec::new();
+    plain_file::opened(file)?
         .take(LINK_BYTES_MAX)
-        .read_to_string(&mut text)
-        .is_err()
-    {
-        return Ok(());
-    }
+        .read_to_end(&mut text)?;
     let mut changed = false;
-    let mut next = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let body = line.trim_end_matches('\n');
-        let moved = body
+    let mut next = Vec::with_capacity(text.len());
+    for line in text.split_inclusive(|byte| *byte == b'\n') {
+        let body = line.strip_suffix(b"\n").unwrap_or(line);
+        let below = body
             .strip_prefix(prefix)
-            .and_then(|path| Path::new(path).strip_prefix(from).ok())
-            .and_then(|below| to.join(below).to_str().map(str::to_owned));
-        match moved {
-            Some(path) => {
+            .and_then(|path| Path::new(OsStr::from_bytes(path)).strip_prefix(from).ok());
+        match below {
+            Some(below) => {
                 changed = true;
-                next.push_str(prefix);
-                next.push_str(&path);
-                next.push_str(&line[body.len()..]);
+                next.extend_from_slice(prefix);
+                next.extend_from_slice(to.join(below).as_os_str().as_bytes());
+                next.extend_from_slice(&line[body.len()..]);
             }
-            None => next.push_str(line),
+            None => next.extend_from_slice(line),
         }
     }
     if !changed {
-        return Ok(());
+        return Ok(true);
     }
     let staged = file.with_extension("crazyagent-moving");
     if fs::symlink_metadata(&staged).is_ok() {
@@ -131,53 +175,68 @@ fn rewrite(root: &Path, file: &Path, prefix: &str, from: &Path, to: &Path) -> io
         .open(&staged)?;
     let done = fs::metadata(file)
         .and_then(|found| made.set_permissions(found.permissions()))
-        .and_then(|()| made.write_all(next.as_bytes()))
+        .and_then(|()| made.write_all(&next))
         .and_then(|()| made.sync_all())
         .and_then(|()| fs::rename(&staged, file));
     if done.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    done
+    done.map(|()| true)
 }
 
 /// Points the git links of a moved project's agent copies and worktrees at its new folder:
 /// the project's note of each worktree inside it, that worktree's note back, and the objects
-/// an agent's own git folder borrows, in its copy or set aside. Worktrees outside the project are left as they are, and
-/// a link that may not be written is passed over. A second run changes nothing. Inputs: the folder the project was in and the one it is in.
+/// an agent's own git folder borrows, in its copy or set aside. Worktrees outside the project
+/// are left as they are, and a link that cannot be changed is passed over. A second run
+/// changes nothing. Inputs: the folder the project was in and the one it is in. Output: the
+/// names of the copies and worktrees with a link that was passed over, and that of a folder
+/// of them that cannot be read.
 ///
 /// # Errors
 ///
-/// `projects_move_links_failed`.
-pub(crate) fn relink(from: &Path, to: &Path) -> Result<(), &'static str> {
-    let mut failed = false;
-    let mut point = |file: PathBuf, prefix: &str| match rewrite(to, &file, prefix, from, to) {
-        Ok(()) => {}
-        Err(error) if unwritable(&error) => {
-            eprintln!("projects_move_link_skipped {}", error.kind());
+/// `projects_move_links_failed` for a failure that another try may not have.
+pub(crate) fn relink(from: &Path, to: &Path) -> Result<BTreeSet<OsString>, &'static str> {
+    const NOTE: &[(&str, &[u8])] = &[("gitdir", b"")];
+    const COPY: &[(&str, &[u8])] = &[(".git", b"gitdir: "), (".git/objects/info/alternates", b"")];
+    const KEPT: &[(&str, &[u8])] = &[("objects/info/alternates", b"")];
+    let (mut left, mut failed) = (BTreeSet::new(), false);
+    let mut done = |place: &Path, done: io::Result<bool>| {
+        match done {
+            Ok(true) => return,
+            Ok(false) => eprintln!("projects_move_link_skipped too large"),
+            Err(error) if unwritable(&error) => {
+                eprintln!("projects_move_link_skipped {}", error.kind());
+            }
+            Err(error) => {
+                eprintln!("projects_move_link_failed {}", error.kind());
+                failed = true;
+                return;
+            }
         }
-        Err(error) => {
-            eprintln!("projects_move_link_failed {}", error.kind());
-            failed = true;
-        }
+        left.extend(place.file_name().map(OsStr::to_os_string));
     };
-    for note in folders(&to.join(".git/worktrees")).map_err(|_| FAILED)? {
-        point(note.join("gitdir"), "");
+    for (parent, links) in [
+        (to.join(".git/worktrees"), NOTE),
+        (to.join(CRAZYAGENT_DIRECTORY).join("worktrees"), COPY),
+        (to.join(discarded_git::FOLDER), KEPT),
+    ] {
+        let found = folders(&parent).map_err(|error| done(&parent, Err(error)));
+        for place in found.unwrap_or_default() {
+            for (link, prefix) in links {
+                done(&place, rewrite(to, &place.join(link), prefix, from, to));
+            }
+        }
     }
-    for copy in folders(&to.join(CRAZYAGENT_DIRECTORY).join("worktrees")).map_err(|_| FAILED)? {
-        point(copy.join(".git"), "gitdir: ");
-        point(copy.join(".git/objects/info/alternates"), "");
-    }
-    for kept in folders(&to.join(discarded_git::FOLDER)).map_err(|_| FAILED)? {
-        point(kept.join("objects/info/alternates"), "");
-    }
-    if failed { Err(FAILED) } else { Ok(()) }
+    if failed { Err(FAILED) } else { Ok(left) }
 }
 
-/// Whether a file could not be changed for a reason that another try does not change.
+/// Whether a file could not be read or changed for a reason that another try does not change.
 fn unwritable(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+        io::ErrorKind::PermissionDenied
+            | io::ErrorKind::ReadOnlyFilesystem
+            | io::ErrorKind::IsADirectory
     )
 }
 
