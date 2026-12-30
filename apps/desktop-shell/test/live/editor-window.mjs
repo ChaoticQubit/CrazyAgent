@@ -6,8 +6,9 @@ import { frontPid, until } from "./harness.mjs";
 
 const ROUNDS = 5;
 /** What a return may take. Other work on the computer makes some rounds longer, so every one is
- * printed with the load and the quickest is held to it. */
+ * printed with the load and the middle one is held to it. */
 const BACK_MS_MAX = 50;
+const middle = (times) => times.toSorted((one, other) => one - other)[Math.floor(times.length / 2)];
 const PLACE = "{{120, 160}, {900, 620}}";
 
 /** The numbers of a rectangle as AppKit writes it. */
@@ -77,6 +78,7 @@ export async function editorWindow({ app, editor, first, second, go, press, aske
 
   const count = (await windows()).length;
   await app.send("ownjs", `${title(first)} | window.close(); self.close(); document.title = "Not yours"; moveTo(0, 0); resizeTo(300, 300); return null`);
+  assert.equal(await app.send("ownjs", `${title(first)} | return window.open("about:blank") === null`), true, "its page opens no window");
   await app.tap("Bring it forward", ".frame-main");
   assert.equal((await windows()).length, count);
   assert.deepEqual(numbers((await own(first)).frame), numbers(PLACE), "its page neither closes, moves nor names the window");
@@ -137,6 +139,6 @@ export async function editorWindow({ app, editor, first, second, go, press, aske
   console.log(`the window of a removed project went after ${Date.now() - removed} ms`);
   await go(tab(first));
   await until("the first editor in its tab", inTab);
-  assert.ok(Math.min(...closes) <= BACK_MS_MAX, "a closed window's editor can be back in time");
-  assert.ok(Math.min(...switches) <= BACK_MS_MAX, "a switch back can be in time");
+  assert.ok(middle(closes) <= BACK_MS_MAX, "a closed window's editor is back in time");
+  assert.ok(middle(switches) <= BACK_MS_MAX, "a switch back is in time");
 }
