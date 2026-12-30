@@ -397,6 +397,7 @@ impl AgentCaps {
             bundle::Unapplied::HooksPath => failed("agents_hooks_home_unusable"),
             bundle::Unapplied::HooksUnsafe => failed("agents_hooks_folder_unsafe"),
             bundle::Unapplied::HookUnplaced => failed("agents_bundle_hook_unplaced"),
+            bundle::Unapplied::ProjectSkills => failed("agents_project_skills_unread"),
         };
         let packs = bundle::Packs::place(
             &added.skills,
@@ -464,6 +465,9 @@ impl AgentCaps {
             .apply(codex, &leaves.home, &mut argv)
             .and_then(|()| servers.apply(codex, &worktree, &leaves.home, &mut argv))
             .map_err(unapplied)?;
+        if codex {
+            bundle::codex_skills::switch_off(&worktree, &mut argv).map_err(unapplied)?;
+        }
         if let Some(given) = &given {
             given
                 .keep(self.layout.state_root(), &record.id)
