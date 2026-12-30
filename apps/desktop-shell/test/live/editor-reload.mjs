@@ -139,10 +139,13 @@ export function editorReload({ app, project, root, probe, reload, openAt, page, 
     .then(() => Date.now() - from, () => null);
 
   /** Starts a shell of the editor's own server and a task in it. Output: their process ids. */
-  const plain = () => probe.ask(`const before = new Set(vscode.window.terminals);
-    vscode.window.createTerminal({ name: "plain", shellPath: "/bin/sh" }).sendText("sleep 900");
-    await vscode.tasks.executeTask(new vscode.Task({ type: "shell" }, vscode.TaskScope.Workspace, "held", "live", new vscode.ShellExecution("sleep 900")));
-    return Promise.all(vscode.window.terminals.filter((each) => !before.has(each)).map((each) => each.processId));`);
+  const plain = async () => {
+    await probe.ask(`vscode.window.createTerminal({ name: "plain", shellPath: "/bin/sh" }).sendText("sleep 900");
+      await vscode.tasks.executeTask(new vscode.Task({ type: "shell" }, vscode.TaskScope.Workspace, "held", "live", new vscode.ShellExecution("sleep 900")))`);
+    const pids = () => probe.ask(`return Promise.all(vscode.window.terminals.filter(({ name }) => name === "plain" || name.includes("held"))
+      .map(({ processId }) => processId))`);
+    return waitUntil("a shell and a task", pids, (all) => all.length === 2 && all.every((pid) => pid > 1), LEFT_MS);
+  };
 
   /** Makes a second project, before an account has its page offer research. Output: its id. */
   const another = async () => {
