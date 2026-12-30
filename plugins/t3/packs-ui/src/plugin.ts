@@ -117,7 +117,7 @@ function report(done: Result<unknown>): void {
 
 /** Has the frame ask the owner for a folder and adds the skill in the copy kept of it. */
 async function adding(host: Host): Promise<void> {
-  const answer = await host.call("owner.keep_folder", {});
+  const answer = await host.call("owner.keep_folder", { for: "skill" });
   if (!("ok" in answer)) {
     report({ ok: false, refusal: answer.refused });
     return;

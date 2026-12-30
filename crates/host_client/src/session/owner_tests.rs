@@ -341,8 +341,11 @@ fn a_kept_folder_is_the_dialogs_pick_and_never_a_path_a_page_names() {
     block_on(async {
         let stub = Stub::start(folders).await;
         let session = picking(&stub);
-        let named = json!({ "path": "/etc", "folder": "/etc" });
-        let answer = ask_of(&session, "owner.keep_folder", named).await;
+        for named in [json!({}), json!({ "for": "skill", "path": "/etc" })] {
+            let answer = ask_of(&session, "owner.keep_folder", named).await;
+            assert_eq!(answer["reply"]["refused"]["code"], "sdk_input_invalid");
+        }
+        let answer = ask_of(&session, "owner.keep_folder", json!({ "for": "skill" })).await;
         assert_eq!(answer["ask"]["kind"], "folder");
         assert!(stub.seen.lock().unwrap().is_empty());
         let ticket = answer["ask"]["ticket"].as_u64().unwrap();
@@ -351,7 +354,7 @@ fn a_kept_folder_is_the_dialogs_pick_and_never_a_path_a_page_names() {
         let seen = stub.seen.lock().unwrap().clone();
         let pick = seen.iter().find(|request| request["op"] == "pick").unwrap();
         assert_eq!(pick["picking"], "keep_folder");
-        assert_eq!(pick["value"], "/picked");
+        assert_eq!(pick["value"], r#"["skill","/picked"]"#);
         assert!(seen.iter().all(|request| request["op"] != "call"));
     });
 }
