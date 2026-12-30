@@ -74,7 +74,7 @@ impl Allowed {
 /// Has the owner say yes to an address before anything is sent to it, once for a project and an
 /// address. Inputs: the git that signs in, the project's folder, the address, the push that
 /// waits, none for a fetch, and what asks. Output: whether the owner was asked now, or the
-/// sentence for a no.
+/// sentence for a no or for a sign-in that is not used there, before the owner is asked.
 pub(super) fn may_reach(
     signed: &Signed<'_>,
     project: &Path,
@@ -82,6 +82,7 @@ pub(super) fn may_reach(
     push: Option<Sending>,
     asked: &Reach<'_>,
 ) -> Result<bool, String> {
+    signed.sign_in.fits(address)?;
     let allowed = Allowed::of(&signed.state, project, address);
     if allowed.holds() {
         return Ok(false);

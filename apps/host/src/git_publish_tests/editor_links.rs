@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
+use super::super::editor::address::address;
 use super::super::editor::remote::Scheme;
 use super::super::editor::sign_in::{Found, Trust, kept};
 use super::Case;
@@ -214,11 +215,15 @@ fn a_program_found_by_name_through_a_link_into_the_project_is_not_used() {
         ("core.sshcommand", "ssh -o LocalCommand='exec own'", "own"),
         ("credential.helper", "!sh -c 'KEY=1 own'", "own"),
     ];
+    let taken = |key: &str, value: &str| {
+        let sign_in = kept(vec![one(key, value)], &trust)?;
+        sign_in.fits(&address("https://a.invalid/x.git")?)
+    };
     for (key, value, name) in settings {
-        kept(vec![one(key, value)], &trust).expect(name);
+        taken(key, value).expect(name);
         trust.unasked(Scheme::Ssh).unwrap();
         led(&looked.join(name), &case.project.join("theirs"));
-        let refused = kept(vec![one(key, value)], &trust).expect_err(name);
+        let refused = taken(key, value).expect_err(name);
         assert!(refused.contains("an agent may change it"), "{refused}");
         assert_eq!(trust.unasked(Scheme::Ssh).is_err(), name == "ssh");
         trust.unasked(Scheme::Https).unwrap();

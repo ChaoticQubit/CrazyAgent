@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kernel_processes::finding::links::{self, Part, Step};
 
+use super::address::Address;
 use super::remote::{Scheme, Settings};
 use super::ssh_settings;
 
@@ -143,6 +144,8 @@ pub(super) fn shown(path: &Path, home: &Path) -> String {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct SignIn {
     kept: Vec<(String, Option<String>)>,
+    /// The sign-in settings git is not given, each with the sentence that says why.
+    left_out: Vec<(String, String)>,
 }
 
 /// One setting of the owner's and the file it is in.
@@ -336,12 +339,41 @@ fn paths_of(key: &str, value: &str, trust: &Trust<'_>) -> Option<Vec<PathBuf>> {
     Some(paths)
 }
 
+/// Judges what one setting names. Inputs: the setting and what decides whether an agent can
+/// change something. Output: nothing, or the sentence for one that names a place an agent can
+/// write or runs shell code whose paths cannot be known.
+fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<(), String> {
+    let named = |folder: &PathBuf| {
+        let whole = folder.to_string_lossy().into_owned();
+        let short = folder.strip_prefix(&trust.home).ok();
+        let short = short.map(|rest| format!("~/{}", rest.to_string_lossy()));
+        let mut spelled = [Some(whole), short].into_iter().flatten();
+        spelled.any(|folder| key.contains(&folder) || value.contains(&folder))
+    };
+    let Some(paths) = paths_of(key, value, trust) else {
+        return Err(format!(
+            "Your git setting `{key}` is more than one plain command or path, so the editor \
+             cannot be sure that no agent may change what it uses. Use your own terminal."
+        ));
+    };
+    if trust.theirs.iter().any(named) || paths.iter().any(|path| trust.changeable(path)) {
+        return Err(theirs(&format!("Your git setting `{key}`")));
+    }
+    if key == "core.sshcommand" {
+        for file in ssh_settings_in(value, &trust.home) {
+            ssh_settings::judged(file, trust)?;
+        }
+    }
+    Ok(())
+}
+
 /// Keeps what decides how a remote is reached. Inputs: the owner's settings in order and what
 /// decides whether an agent can change something. Output: the settings, or the sentence for one
-/// that is in a place an agent can write, names such a place, or runs shell code whose paths
-/// cannot be known. A file an agent can write may not name more files of settings either.
+/// that is in a file an agent can write or that [`judged`] refuses. A sign-in setting it refuses
+/// is left out, for [`SignIn::fits`] to say so. A file an agent can write may not name more
+/// files of settings either.
 pub(crate) fn kept(found: Vec<Found>, trust: &Trust<'_>) -> Result<SignIn, String> {
-    let mut kept = Vec::new();
+    let (mut kept, mut left_out) = (Vec::new(), Vec::new());
     for Found { file, key, value } in found {
         let starts = |all: &[&str]| all.iter().any(|start| key.starts_with(start));
         let taken = starts(&TAKEN) && !key.ends_with(ELSEWHERE);
@@ -356,35 +388,31 @@ pub(crate) fn kept(found: Vec<Found>, trust: &Trust<'_>) -> Result<SignIn, Strin
         if !taken {
             continue;
         }
-        let named = |folder: &PathBuf| {
-            let whole = folder.to_string_lossy().into_owned();
-            let short = folder.strip_prefix(&trust.home).ok();
-            let short = short.map(|rest| format!("~/{}", rest.to_string_lossy()));
-            [Some(whole), short].into_iter().flatten().any(|folder| {
-                key.contains(&folder) || value.as_deref().is_some_and(|text| text.contains(&folder))
-            })
-        };
-        let text = value.as_deref().unwrap_or_default();
-        let Some(paths) = paths_of(&key, text, trust) else {
-            return Err(format!(
-                "Your git setting `{key}` is more than one plain command or path, so the editor \
-                 cannot be sure that no agent may change what it uses. Use your own terminal."
-            ));
-        };
-        if trust.theirs.iter().any(named) || paths.iter().any(|path| trust.changeable(path)) {
-            return Err(theirs(&format!("Your git setting `{key}`")));
-        }
-        if key == "core.sshcommand" {
-            for file in ssh_settings_in(text, &trust.home) {
-                ssh_settings::judged(file, trust)?;
+        match judged(&key, value.as_deref().unwrap_or_default(), trust) {
+            Err(why) if key.starts_with("credential.") => left_out.push((key, why)),
+            judged => {
+                judged?;
+                kept.push((key, value));
             }
         }
-        kept.push((key, value));
     }
-    Ok(SignIn { kept })
+    Ok(SignIn { kept, left_out })
 }
 
 impl SignIn {
+    /// Whether git signs in to an address with nothing left out that it would use there. Input:
+    /// the address. Output: nothing, or the sentence for the first setting it lacks.
+    pub(crate) fn fits(&self, address: &Address) -> Result<(), String> {
+        let missing = self.left_out.iter().find(|(key, _)| {
+            let setting = key.strip_prefix("credential.").unwrap_or(key);
+            match setting.rsplit_once('.') {
+                Some((place, _)) => address.signs_in_by(place),
+                None => address.scheme() == Scheme::Https,
+            }
+        });
+        missing.map_or(Ok(()), |(_, why)| Err(why.clone()))
+    }
+
     /// Where an address leads once the owner's `insteadOf` settings are followed, the longest
     /// match first. Inputs: the address, whether it is pushed to, and whether the project names
     /// it for pushes alone, where git leaves `pushInsteadOf` out.
