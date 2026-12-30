@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod follow;
 mod framed;
 
 /// Names the mode a re-entered test binary runs as the child of an exec row.

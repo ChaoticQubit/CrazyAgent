@@ -41,6 +41,9 @@ const CHUNK_BYTES: usize = 16 * 1024;
 /// left the group and still holds the pipe cannot keep the run from ending.
 const DRAIN_TIME: Duration = Duration::from_secs(2);
 
+/// How long a run that is followed waits for its reader before it goes on without it.
+const FOLLOW_WAIT: Duration = Duration::from_secs(5);
+
 /// How far ahead one wait for the exit looks before it waits again.
 const EXIT_WAIT: Duration = Duration::from_secs(3600);
 
@@ -316,7 +319,8 @@ impl Drop for Live {
 }
 
 /// A run's newest output, what it said on a stderr of its own, how many pipes are still read,
-/// `closed` once nothing of them is kept any more, and the exit once the run has ended.
+/// `closed` once nothing of them is kept any more, the exit once the run has ended, and up to
+/// where the reader that follows it has read, and when.
 #[derive(Default)]
 struct Kept {
     out: Ring,
@@ -324,6 +328,7 @@ struct Kept {
     reading: usize,
     closed: bool,
     exit: Option<Ending>,
+    followed: Option<(u64, Instant)>,
 }
 
 /// The newest bytes of one pipe, of which the first sits at absolute position `start`, and
@@ -391,6 +396,44 @@ impl Pipe {
 }
 
 impl Kept {
+    /// Reads the output from a position as [`Runs::read`] describes. Input: the position.
+    /// Output: the bytes, or `POSITION_INVALID`.
+    fn read(&self, from: u64) -> Result<Output, &'static str> {
+        let ring = &self.out;
+        assert!(ring.bytes.len() <= KEPT_BYTES_MAX);
+        let end = ring.start + ring.bytes.len() as u64;
+        if from > end {
+            return Err(POSITION_INVALID);
+        }
+        let at = from.max(ring.start);
+        let skip = usize::try_from(at - ring.start).expect("a kept offset fits a usize");
+        let take = (ring.bytes.len() - skip).min(READ_BYTES_MAX);
+        let data: Vec<u8> = ring.bytes.range(skip..skip + take).copied().collect();
+        let next = at + take as u64;
+        assert!(next <= end && data.len() <= READ_BYTES_MAX);
+        Ok(Output {
+            data,
+            next,
+            dropped: at - from,
+            ended: self.exit.is_some() && next == end,
+            exit_code: self.exit.and_then(Ending::code),
+            ending: self.exit,
+        })
+    }
+
+    /// How long the output has to wait before it takes more, since its reader has not read what
+    /// would be dropped. Input: how many bytes come. Output: the longest wait, none to go on.
+    fn full_for(&self, count: usize) -> Option<Duration> {
+        let (seen, at) = self.followed.filter(|_| !self.closed)?;
+        let over = (self.out.bytes.len() + count).saturating_sub(KEPT_BYTES_MAX);
+        if over == 0 || self.out.start + over as u64 <= seen {
+            return None;
+        }
+        FOLLOW_WAIT
+            .checked_sub(at.elapsed())
+            .filter(|left| !left.is_zero())
+    }
+
     /// The ring a pipe is read into. Input: the pipe. Output: the ring.
     fn ring(&mut self, pipe: Pipe) -> &mut Ring {
         match pipe {
@@ -722,26 +765,26 @@ impl Runs {
     pub fn read(&self, owner: Owner, id: RunId, from: u64) -> Result<Output, &'static str> {
         let run = self.found(owner, id)?;
         let kept = locked(&run.output);
-        let ring = &kept.out;
-        assert!(ring.bytes.len() <= KEPT_BYTES_MAX);
-        let end = ring.start + ring.bytes.len() as u64;
-        if from > end {
-            return Err(POSITION_INVALID);
+        kept.read(from)
+    }
+
+    /// Reads as [`Self::read`] does, for the one reader that shows a run to the owner: from now
+    /// on nothing past `from` is dropped. A program that prints faster than it is read waits,
+    /// as on any terminal, until its reader reads on or has not for [`FOLLOW_WAIT`], or the run
+    /// is ended; to read the same position again is not to read on. Inputs and output: those of [`Self::read`].
+    pub fn follow(&self, owner: Owner, id: RunId, from: u64) -> Result<Output, &'static str> {
+        let run = self.found(owner, id)?;
+        let mut kept = locked(&run.output);
+        let read = kept.read(from)?;
+        if kept.followed.is_some() || !run.exited.load(Ordering::Acquire) {
+            let seen = from + read.dropped;
+            let stays = |(before, _): &(u64, Instant)| seen <= *before && !read.data.is_empty();
+            let at = kept.followed.filter(stays).map(|(_, at)| at);
+            kept.followed = Some((seen, at.unwrap_or_else(Instant::now)));
         }
-        let at = from.max(ring.start);
-        let skip = usize::try_from(at - ring.start).expect("a kept offset fits a usize");
-        let take = (ring.bytes.len() - skip).min(READ_BYTES_MAX);
-        let data: Vec<u8> = ring.bytes.range(skip..skip + take).copied().collect();
-        let next = at + take as u64;
-        assert!(next <= end && data.len() <= READ_BYTES_MAX);
-        Ok(Output {
-            data,
-            next,
-            dropped: at - from,
-            ended: kept.exit.is_some() && next == end,
-            exit_code: kept.exit.and_then(Ending::code),
-            ending: kept.exit,
-        })
+        drop(kept);
+        run.drained.notify_all();
+        Ok(read)
     }
 
     /// Queues bytes for a run's input; an empty write ends the input once the queue is
@@ -1267,7 +1310,7 @@ fn threads_started(
 }
 
 /// Reads a pipe into one of the run's rings until the end or until the output is closed,
-/// dropping the oldest bytes past the ring's bound. On Unix it waits for the pipe in poll(2)
+/// dropping the oldest bytes past the ring's bound, once [`Runs::follow`] lets them go. On Unix it waits for the pipe in poll(2)
 /// with the run's wake, so a descendant that holds the pipe and never writes cannot keep it.
 /// Inputs: the run, the pipe's read end and which pipe it is. Output: none.
 fn kept(run: &Run, mut reader: PipeReader, pipe: Pipe) {
@@ -1292,6 +1335,14 @@ fn kept(run: &Run, mut reader: PipeReader, pipe: Pipe) {
             Err(_) => break,
         };
         let mut output = locked(&run.output);
+        while let Pipe::Output = pipe
+            && let Some(left) = output.full_for(count)
+        {
+            (output, _) = run
+                .drained
+                .wait_timeout(output, left)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
         if output.closed {
             break;
         }
@@ -1370,7 +1421,8 @@ fn written(run: &Run, stdin: &mut ChildStdin, chunk: &[u8]) -> bool {
 }
 
 /// Waits for the leader's exit, ends what is left of its group or job, reaps it, gives the
-/// output `DRAIN_TIME` to reach its end, then records how it ended. A leader someone else
+/// output `DRAIN_TIME` to reach its end, half of it at the pace of a reader that follows it,
+/// then records how it ended. A leader someone else
 /// reaped has its group left alone, since the number may name another one by now. A run that
 /// ended without an exit code, and was not ended by its table, is named on stderr with its
 /// process number, its age and, on macOS, the program that sent the signal and what the run's
@@ -1420,11 +1472,15 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         queue.bytes.clear();
     }
     run.queued.notify_all();
-    let output = locked(&run.output);
-    let (mut output, _) = run
-        .drained
-        .wait_timeout_while(output, DRAIN_TIME, |output| output.reading > 0)
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut output = locked(&run.output);
+    for _ in 0..2 {
+        (output, _) = run
+            .drained
+            .wait_timeout_while(output, DRAIN_TIME / 2, |output| output.reading > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        output.followed = None;
+        run.drained.notify_all();
+    }
     output.closed = true;
     #[cfg(any(windows, test))]
     let ending = if run.framed {
