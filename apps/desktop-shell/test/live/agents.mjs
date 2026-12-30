@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { dispose, home, keepOffGitHub, offer, passProfile, run, settled, start, until } from "./harness.mjs";
+import { openRoutes, plantFiles, sendMessages } from "./messages.mjs";
 import { addClaudeAccount, addCodexAccount, assertExpected, assertNoAccountOutside, assertSealed, closeNetwork, REFUSAL, standIn, watch } from "./stand-in.mjs";
 import { waitUntil } from "./wait.mjs";
 
@@ -15,8 +16,9 @@ import { waitUntil } from "./wait.mjs";
  * window at every size, with every place taken by agents with long names and more rows than the
  * window holds. Codex, when installed, takes its task with no question in
  * an ordinary project, and once the project carries Codex settings of its own it asks about the
- * folder first and is typed nothing. The accounts are made up and name a stand-in on this
- * computer, which refuses every prompt. The run fails when the network is not saved as None,
+ * folder first and is typed nothing. Each of the two is sent every kind of message from the box
+ * under its terminal and from the editor, as messages.mjs says. The accounts are made up and
+ * name a stand-in on this computer, which refuses every prompt. The run fails when the network is not saved as None,
  * when a sandbox could let an agent past this computer, or when one refused an agent a
  * connection; refused name lookups are printed. macOS only, from a logged-in session, with
  * Claude Code installed: `node apps/desktop-shell/test/live/agents.mjs [folder for pictures]`.
@@ -107,6 +109,8 @@ try {
   await press("Confirm", ".ask-panel", "Quick info");
   const project = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");
+  const folder = join(home, "Projects", readdirSync(join(home, "Projects"))[0]);
+  git(folder, ["add", ...plantFiles(folder)], ["commit", "-qm", "files"]);
 
   const typeTask = async (task) => {
     await app.page(`const field = document.querySelector(".frame-main textarea:not(.terminal-box *)"); field.focus(); field.select(); return null`);
@@ -187,6 +191,10 @@ try {
       (await views()).find((view) => !view.hidden && view.height > 100 && view.text.includes(words)))
       .catch(async (error) => { console.error(JSON.stringify(await views())); console.error(await app.text()); throw error; });
   };
+  const front = async () => (await views()).find((view) => view.class === drawn.class && !view.hidden)?.text ?? "";
+  const call = await openRoutes({ app, go }, home, project);
+  await go(`#/project/${project}/agents`);
+  await claudeScreen();
   const unsent = () => readdirSync(join(state, "agent-records")).filter((name) => name.endsWith(".unsent"));
   if (CODEX !== undefined) {
     addCodexAccount(state, model.url);
@@ -203,7 +211,8 @@ try {
     console.log(`Codex takes the task by itself\n${took.text}`);
     await app.snapshot("agent-codex");
 
-    plantCodexSettings(join(home, "Projects", readdirSync(join(home, "Projects"))[0]));
+    await sendMessages({ app, front, model, call }, "codex", "say hi from codex");
+    plantCodexSettings(folder);
     const already = sent.length;
     await typeTask("say hi from codex again");
     await settled(app);
@@ -215,12 +224,12 @@ try {
     assert.ok(!(await agentScreen("Folder access")).text.includes("say hi"), "nothing is typed into Codex's question");
     assert.equal(sent.length, already, "Codex sent the model nothing");
     console.log(readFileSync(join(state, "agent-records", unsent()[0]), "utf8"));
-    await until("the page saying the task was not typed", () => sees("its task was not typed"));
+    await until("the page saying the task was not typed", () => sees("The task may not have been sent"));
     assert.equal(await app.page(`return document.querySelector(".frame-main textarea:not(.terminal-box *)").value`), "say hi from codex again", "the task to copy");
     await inSight("an untyped task");
     await shot("untyped");
     await app.tap("Done", ".frame-main");
-    await until("the note gone", async () => !(await sees("its task was not typed")));
+    await until("the note gone", async () => !(await sees("The task may not have been sent")));
     await pick("Claude Code");
     await settled(app);
   }
@@ -258,6 +267,7 @@ try {
   console.log(`Claude Code's screen\n${answered.text}`);
   assert.equal(recorded(long).length, 1, "the task is typed once");
   assert.ok(recorded(long)[0].includes("say hi\\n"), "its lines arrive as lines");
+  await sendMessages({ app, front, model, call }, "claude", "say hi");
   await go(`#/project/${project}/overview`);
   await tab();
   await until("the same agent on the next visit", async () => (await app.page(`return document.querySelector("section.terminal-box")?.getAttribute("aria-label") ?? ""`)) === "say hi");

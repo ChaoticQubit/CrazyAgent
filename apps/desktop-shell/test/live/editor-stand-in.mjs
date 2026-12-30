@@ -12,13 +12,14 @@ exec /usr/bin/perl "$here/stand-in.pl" "$@"
 
 /** The extension's side of the bridge: it trades the one-time key for a session, takes what the
  * host asks, shows a terminal by reading it once before saying so, and keeps what was asked in
- * \`asked\` and what the terminals printed in \`ran\`. */
+ * \`asked\` and what the terminals printed in \`ran\`. A call left in \`call\` is made for the run,
+ * its answer kept in \`told\`. */
 const BRIDGE = `
 sub add { open(my $out, ">>", "$data/$_[0]") or die; print $out $_[1]; close $out }
 sub call {
   my ($token, $name, $args) = @_;
   my $socket = IO::Socket::UNIX->new(Peer => $ENV{"CRAZYAGENT_IDE_SOCKET"}) or return;
-  my $body = JSON::PP->new->canonical->encode({ name => $name, args => $args });
+  my $body = JSON::PP->new->canonical->ascii->encode({ name => $name, args => $args });
   print $socket "CAI1\\0", $token, pack("N", length $body), $body;
   my ($head, $reply);
   return unless (read($socket, $head, 4) // 0) == 4;
@@ -40,6 +41,13 @@ if ($ENV{"CRAZYAGENT_IDE_SOCKET"} && fork() == 0) {
   exit 0 unless $traded && $traded->{kind} eq "ok";
   my $session = pack("H64", $traded->{data}{token});
   while (getppid() == $server_pid) {
+    if (open(my $in, "<", "$data/call")) {
+      my $asked = JSON::PP->new->utf8->decode(join "", <$in>);
+      close $in;
+      unlink "$data/call";
+      put("told.next", JSON::PP->new->canonical->ascii->encode(call($session, $asked->{name}, $asked->{args}) || {}));
+      rename "$data/told.next", "$data/told";
+    }
     my $reply = call($session, "ide.next", {});
     my $ask = $reply && $reply->{kind} eq "ok" ? $reply->{data} : undef;
     unless ($ask) { select(undef, undef, undef, 0.3); next }
