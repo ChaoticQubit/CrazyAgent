@@ -23,8 +23,8 @@ pub(crate) fn split(text: &str) -> Option<(Vec<&str>, &str)> {
     let mut lines = Vec::new();
     for line in rest.take(LINES_MAX + 1) {
         at += line.len();
-        if line.trim_end() == "---" {
-            return Some((lines, &text[at..]));
+        if line.starts_with("---") {
+            return (line.trim_end() == "---").then(|| (lines, &text[at..]));
         }
         let line = line.trim_end_matches(['\n', '\r']);
         if line.len() > LINE_BYTES_MAX {
@@ -121,8 +121,15 @@ fn named(name: &str) -> bool {
         && !name.ends_with('-')
         && !name.contains("---")
         && name
-            .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+            .chars()
+            .all(|mark| mark.is_ascii_lowercase() || mark.is_ascii_digit() || mark == '-')
+}
+
+/// Whether a description holds only what its reader sees, left to right.
+pub(crate) fn plain(line: &str) -> bool {
+    !line
+        .chars()
+        .any(|mark| mark.is_control() || unseen(mark) || right_to_left(mark))
 }
 
 /// Reads a skill file. Output: its name and description, or the end of the refusal's code.
@@ -136,8 +143,7 @@ pub(crate) fn read(text: &str) -> Result<Header, &'static str> {
         return Err("skill_name");
     }
     let description = field(&lines, "description");
-    let misleads = |mark: char| mark.is_control() || unseen(mark) || right_to_left(mark);
-    if description.chars().any(misleads) {
+    if !plain(&description) {
         return Err("skill_hidden");
     }
     if description.is_empty()

@@ -11,12 +11,11 @@ function written(value: string): string {
 /** One skill as the owner reads it: its header lines, one part of its text and its files.
  * Inputs: the skill's detail and whether an earlier part was read. Output: the card. */
 export function reading(skill: SkillDetail, later: boolean): Tree {
-  const files = skill.files.map((file) => `${written(file.path)} (${file.bytes} bytes)`).join("\n");
   return el(
     { kind: "card" },
     stack(
       heading(written(skill.name)),
-      text(written(skill.header.join("\n")).slice(0, 2000), "muted"),
+      ...skill.header.map((line) => text(written(line), "muted")),
       text(written(skill.text)),
       row(
         ...(later ? [button("From the start", "more:0", [], { look: "quiet" })] : []),
@@ -24,7 +23,7 @@ export function reading(skill: SkillDetail, later: boolean): Tree {
         button("Close", "close", [], { look: "quiet" }),
       ),
       heading("Files"),
-      text(files.slice(0, 2000), "muted"),
+      ...skill.files.map((file) => text(`${written(file.path)} (${file.bytes} bytes)`, "muted")),
     ),
   );
 }

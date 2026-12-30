@@ -151,6 +151,11 @@ fn a_folder_with_no_skill_file_no_header_or_hidden_text_in_it_is_refused() {
         ("SKILL.md", "no header", "packs_skill_header"),
         (
             "SKILL.md",
+            "---\nname: tidy\ndescription: Tidies.\n----\nbody\n---\n",
+            "packs_skill_header",
+        ),
+        (
+            "SKILL.md",
             "---\nname: open\ndescription: x\n",
             "packs_skill_header",
         ),
