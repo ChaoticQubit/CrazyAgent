@@ -4,7 +4,7 @@ import type { SkillDetail } from "../../../../crates/sdk/ts/src/generated/packs.
 
 /** A skill's text exactly as written, not drawn as Markdown, which would hide a comment. A
  * tab becomes a space and what cannot be drawn is taken out. Input: the text. Output: it. */
-function written(value: string): string {
+export function written(value: string): string {
   return value.replace(/\r/gu, "").replace(/[^\P{Cc}\n]|\p{Cf}/gu, " ");
 }
 
@@ -16,6 +16,7 @@ export function reading(skill: SkillDetail, later: boolean): Tree {
     stack(
       heading(written(skill.name)),
       ...skill.header.map((line) => text(written(line), "muted")),
+      text("Of these lines, agents get the name, the description and disable-model-invocation. The others are not used.", "muted"),
       text(written(skill.text)),
       row(
         ...(later ? [button("From the start", "more:0", [], { look: "quiet" })] : []),

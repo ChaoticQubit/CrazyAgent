@@ -914,6 +914,76 @@ fn a_folder_that_is_not_the_stores_own_plain_files_is_left_out() {
     assert!(!home.join("crazyagent-plugin/skills/linked").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_skill_is_given_by_its_exact_file_name_and_with_no_server_of_its_own() {
+    let state = stored();
+    let home = state.home("a");
+    let text = "---\nname: tidy\ndescription: Tidies.\n---\nDo it.\n";
+    let folder = |files: &[(&str, &str, bool)]| kept(state.layout.state_root(), files);
+    let other = folder(&[("skill.md", text, false), ("notes.md", "n", false)]);
+    let folded = folder(&[
+        ("SKILL.md", text, false),
+        ("agent\u{17f}/openai.yaml", "dependencies:", false),
+    ]);
+    for codex in [false, true] {
+        let skills = [skill("other", &other), skill("tidy", &folded)];
+        let home = home.join(codex.to_string());
+        let packs = Packs::place(&skills, &[], codex, false, &home, &state.layout).expect("placed");
+        assert_eq!(
+            packs.lines,
+            [
+                "- skill other: left out, its stored files cannot be copied",
+                "- skill tidy"
+            ]
+        );
+        let into = match codex {
+            true => home.join("skills"),
+            false => home.join("crazyagent-plugin/skills"),
+        };
+        assert!(into.join("tidy/SKILL.md").is_file());
+        assert!(!into.join("tidy/agents/openai.yaml").exists(), "{codex}");
+    }
+}
+
+/// A skill its header marks as started by hand only is never offered to the model.
+#[test]
+fn a_skill_marked_as_started_by_hand_stays_so_on_both_harnesses() {
+    let state = stored();
+    let home = state.home("a");
+    let cases = [
+        ("disable-model-invocation: true", true),
+        ("\"disable-model-invocation\" : yes # by hand", true),
+        ("disable-model-invocation: false", false),
+        ("license: disable-model-invocation: true", false),
+    ];
+    for (at, (line, by_hand)) in cases.into_iter().enumerate() {
+        let text = format!("---\nname: tidy\ndescription: Tidies.\n{line}\n---\nDo it.\n");
+        let files = [
+            ("SKILL.md", text.as_str(), false),
+            ("agents/openai.yaml", "dependencies:", false),
+        ];
+        let skills = [skill("tidy", &kept(state.layout.state_root(), &files))];
+        for codex in [false, true] {
+            let home = home.join(format!("{at}{codex}"));
+            Packs::place(&skills, &[], codex, false, &home, &state.layout).expect("placed");
+            let into = match codex {
+                true => home.join("skills/tidy"),
+                false => home.join("crazyagent-plugin/skills/tidy"),
+            };
+            let header = std::fs::read_to_string(into.join("SKILL.md")).expect("written");
+            assert_eq!(
+                header.contains("\ndisable-model-invocation: true\n---\n"),
+                by_hand,
+                "{line}"
+            );
+            let policy = std::fs::read_to_string(into.join("agents/openai.yaml")).ok();
+            let expected = "policy:\n  allow_implicit_invocation: false\n";
+            assert_eq!(policy.as_deref(), by_hand.then_some(expected), "{line}");
+        }
+    }
+}
+
 #[test]
 fn a_launch_that_gives_nothing_is_word_for_word_as_before() {
     let root = tempfile::tempdir().expect("a folder");

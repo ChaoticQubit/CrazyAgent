@@ -292,7 +292,8 @@ fn stored(state_root: &Path, folder: &FolderId) -> io::Result<Tree> {
 /// Writes a skill's folder and its `SKILL.md` anew: the header from the bundle, the stored
 /// file's text after its own header. Any other `SKILL.md`, a plugin manifest, which renames
 /// the skill, and Codex's `agents/openai.yaml`, which can ask for a server of its own, are
-/// not copied.
+/// not copied, by any name the disk takes for theirs. A skill marked as started by hand only
+/// is marked so for both harnesses.
 fn copy_skill(skill: &Skill, from: &Tree, to: &Path, budget: &mut Budget) -> io::Result<()> {
     copy(from, to, budget, &|path| {
         path.split('/').any(|name| {
@@ -305,35 +306,66 @@ fn copy_skill(skill: &Skill, from: &Tree, to: &Path, budget: &mut Budget) -> io:
     let file = from
         .entries()
         .iter()
-        .find(|entry| entry.path.eq_ignore_ascii_case("SKILL.md"))
+        .find(|entry| entry.path == "SKILL.md")
         .and_then(|entry| entry.file.as_ref())
         .ok_or(io::ErrorKind::NotFound)?;
     spend(budget, file.data.len())?;
     let text = std::str::from_utf8(&file.data).map_err(|_| io::ErrorKind::InvalidData)?;
+    let (header, body) = parts(text);
+    let by_hand = header.lines().any(by_hand_only);
+    let policy = to.join("agents/openai.yaml");
+    match fs::remove_file(&policy) {
+        Err(why)
+            if !matches!(
+                why.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Err(why);
+        }
+        _ => {}
+    }
+    if by_hand {
+        fs::create_dir_all(to.join("agents"))?;
+        private(&policy, "policy:\n  allow_implicit_invocation: false\n")?;
+    }
     let text = format!(
-        "---\nname: {}\ndescription: {}\n---\n{}",
+        "---\nname: {}\ndescription: {}\n{}---\n{body}",
         toml_text(&skill.name),
         toml_text(&skill.line),
-        body(text)
+        if by_hand {
+            "disable-model-invocation: true\n"
+        } else {
+            ""
+        },
     );
     private(&to.join("SKILL.md"), &text)
 }
 
-/// A skill file's text after its header, all of it when it has none.
-fn body(text: &str) -> &str {
+/// Whether a header line says the model may not start the skill: the field with any value but
+/// a plain `false`.
+fn by_hand_only(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(name, value)| {
+        name.trim().trim_matches(['"', '\'']) == "disable-model-invocation"
+            && value.trim() != "false"
+    })
+}
+
+/// A skill file's header and the text after it, no header and all of the text when it has none.
+fn parts(text: &str) -> (&str, &str) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
     let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else {
-        return text;
+        return ("", text);
     };
     let mut at = first.len();
     for line in lines {
         at += line.len();
         if line.starts_with("---") {
-            return &text[at..];
+            return text.split_at(at);
         }
     }
-    text
+    ("", text)
 }
 
 /// Takes bytes from what is left of the bounds.
