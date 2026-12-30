@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{self, Write as _};
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use rustix::fs::{AtFlags, Mode, OFlags};
@@ -14,10 +15,10 @@ use serde::{Deserialize, Serialize};
 /// which no git gives a file.
 pub(crate) const UNNAMED: u32 = 0o700;
 
-/// What tells one file from a later one of its name.
+/// What tells one file from a later one of its name. The number of its device is no part of it,
+/// since that is another one once the disk is attached again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Same {
-    device: u64,
     number: u64,
     made: Option<(u64, u32)>,
 }
@@ -28,7 +29,6 @@ impl Same {
         let made = found.created().ok();
         let made = made.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
         Ok(Self {
-            device: found.dev(),
             number: disk::number(found.ino(), found.len()),
             made: made.map(|since| (since.as_secs(), since.subsec_nanos())),
         })
@@ -43,6 +43,12 @@ fn mode(file: &File) -> io::Result<u32> {
 /// Whether a file has the mode [`UNNAMED`].
 pub(crate) fn unnamed(file: &File) -> io::Result<bool> {
     Ok(mode(file)? == UNNAMED)
+}
+
+/// Whether the disk of a project looks not to be attached: neither the project's folder nor the
+/// one it is in is there. Input: the project's folder.
+pub(crate) fn detached(project: &Path) -> bool {
+    !project.exists() && project.parent().is_some_and(|above| !above.exists())
 }
 
 /// The name of the file [`tells_apart`] makes. Input: the name of the change or job.

@@ -1,9 +1,11 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sdk::generated::agents::{Agent, Provide};
+use serde_json::Value;
 
+use super::list::{List, Noted};
 use super::moved_tests::stopped;
 use super::putback_tests::{accept, code, finished, on_disk, put, undo};
 use super::settle_tests::{head, leftovers};
@@ -116,13 +118,73 @@ fn a_refused_change_leaves_a_lock_that_looks_like_its_own() {
     }
 }
 
+/// Has every file number of a list be one of another device, as they are once the computer was
+/// started again or the disk attached again.
+fn of_another_device(list: &mut Value) {
+    match list {
+        Value::Object(fields) => {
+            if let Some(device) = fields.get_mut("device") {
+                *device = 7.into();
+            }
+            fields.values_mut().for_each(of_another_device);
+        }
+        Value::Array(items) => items.iter_mut().for_each(of_another_device),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_stopped_change_is_known_again_when_its_disk_has_another_device_number() {
+    for undoing in [false, true] {
+        for point in ["locked", "switched", "indexed", "moved"] {
+            let mut stopped = stopped(undoing, point);
+            let told = format!("{point} undoing {undoing}");
+            let mut list = stopped.named();
+            of_another_device(&mut list);
+            fs::write(&stopped.list, list.to_string()).expect("written");
+            if point != "moved" {
+                stopped.taken_back(&told);
+                continue;
+            }
+            let after = (on_disk(&stopped.case.project), head(&stopped.case));
+            stopped.case.caps = stopped.case.restarted();
+            let now = (on_disk(&stopped.case.project), head(&stopped.case));
+            assert!(now == after, "{told}");
+            assert_eq!(leftovers(&stopped.case), Vec::<PathBuf>::new(), "{told}");
+            let status = git(&stopped.case.project, &["status", "--porcelain"]);
+            assert_eq!(status, "AM mine.txt", "{told}");
+        }
+    }
+}
+
+#[test]
+fn a_list_stays_while_the_disk_of_its_project_is_not_attached() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (state, disk) = (folder.path().join("state"), folder.path().join("disk"));
+    let left = |root: &Path| {
+        let list = List::new(root, "main", None);
+        drop(Noted::new(&state, list).expect("written"));
+        let (lists, whole) = Noted::all(&state);
+        assert!(whole);
+        lists.len()
+    };
+    fs::create_dir(&disk).expect("its place");
+    assert_eq!(left(&disk.join("project")), 0, "the project was removed");
+    fs::remove_dir(&disk).expect("detached");
+    assert_eq!(left(&disk.join("project")), 1);
+}
+
 /// Changes on disk images of the file systems themselves.
 #[cfg(target_os = "macos")]
 mod images {
     use std::ffi::OsStr;
+    use std::os::unix::fs::MetadataExt;
     use std::process::{Command, Output};
+    use std::rc::Rc;
 
     use super::*;
+    use crate::agents::land::settle_tests::stopped_at;
+    use crate::agents::land::steps::acting;
 
     fn hdiutil(args: &[&OsStr]) -> Output {
         let ran = Command::new("/usr/bin/hdiutil").args(args).output();
@@ -206,6 +268,76 @@ mod images {
     #[ignore = "attaches disk images"]
     fn exfat_and_fat32_are_refused_before_anything_moves() {
         on_each(refused_untouched);
+    }
+
+    /// A project on an image of the disk of a Mac, which gives other numbers when it is attached
+    /// again.
+    fn on_apfs() -> (Rc<Disk>, Case, Agent) {
+        let disk = Disk::new("APFS");
+        let case = Case::within(Some(&disk.top()));
+        let agent = ready(&case, Way::Accept);
+        (Rc::new(disk), case, agent)
+    }
+
+    /// Attaches a disk again after another took its place among the devices. Output: that one.
+    fn again(disk: &Disk, was: u64) -> Disk {
+        let other = Disk::new("APFS");
+        disk.attach();
+        assert_ne!(device(disk), was, "it has its old number");
+        other
+    }
+
+    fn device(disk: &Disk) -> u64 {
+        fs::metadata(disk.top()).expect("attached").dev()
+    }
+
+    /// Ignored as the row above is.
+    #[test]
+    #[ignore = "attaches disk images"]
+    fn a_change_stopped_on_a_disk_that_is_attached_again_is_settled() {
+        let (disk, mut case, agent) = on_apfs();
+        let before = on_disk(&case.project);
+        let (points, _) = stopped_at(usize::MAX, || accept(&case, &agent));
+        let after = on_disk(&case.project);
+        undo(&case, &agent).expect("undone");
+        for point in ["locked", "switched", "indexed", "moved"] {
+            let number = points.iter().position(|passed| passed == point);
+            stopped_at(number.expect("a point") + 1, || accept(&case, &agent));
+            let was = device(&disk);
+            done(&disk.detach());
+            let _other = again(&disk, was);
+            case.caps = case.restarted();
+            let wanted = if point == "moved" { &after } else { &before };
+            assert_eq!(&on_disk(&case.project), wanted, "{point}");
+            assert_eq!(leftovers(&case), Vec::<PathBuf>::new(), "{point}");
+            let status = git(&case.project, &["status", "--porcelain"]);
+            assert_eq!(status, "?? mine.txt", "{point}");
+        }
+    }
+
+    /// Ignored as the row above is.
+    #[test]
+    #[ignore = "attaches disk images"]
+    fn a_disk_taken_away_during_a_change_is_settled_once_it_is_attached_again() {
+        for way in [Way::Accept, Way::Commit] {
+            for point in ["locked", "indexed"] {
+                let (disk, mut case, agent) = on_apfs();
+                let (before, was) = (on_disk(&case.project), device(&disk));
+                let taken = Rc::clone(&disk);
+                let act = move |passed: &str| {
+                    if passed == point && taken.top().exists() {
+                        done(&taken.detach());
+                    }
+                };
+                let told = format!("{way:?} {point}");
+                assert!(acting(act, || run(&case, &agent, way)).is_err(), "{told}");
+                let _other = again(&disk, was);
+                case.caps = case.restarted();
+                assert_eq!(on_disk(&case.project), before, "{told}");
+                assert_eq!(leftovers(&case), Vec::<PathBuf>::new(), "{told}");
+                run(&case, &agent, way).expect("done the next time");
+            }
+        }
     }
 
     /// Ignored as the row above is.

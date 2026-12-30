@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::super::records::Record;
 use super::below::{Below, Mark, folders_of};
 use super::swap::{next_index, same_files};
-use crate::own_lock::{Same, tells_apart, unnamed};
+use crate::own_lock::{Same, detached, tells_apart, unnamed};
 
 const FOLDER: &str = "landings";
 const UNWRITTEN: &str = "agents_record_write_failed";
@@ -292,7 +292,8 @@ impl Noted {
         Ok(serde_json::from_slice(&fs::read(file)?)?)
     }
 
-    /// Whether the change's own lock is off the project's index, no when that cannot be told.
+    /// Whether the change's own lock is off the project's index, no when that cannot be told, as
+    /// on a disk that is not attached.
     fn unlocked(&self) -> bool {
         let Some(lock) = self.list.lock else {
             return true;
@@ -300,7 +301,10 @@ impl Noted {
         let git = match Below::open(&self.list.root).and_then(|root| root.below(b".git")) {
             Ok(Some(git)) => git,
             Ok(None) => return true,
-            Err(error) => return error.kind() == io::ErrorKind::NotFound,
+            Err(error) => {
+                let gone = error.kind() == io::ErrorKind::NotFound;
+                return gone && !detached(&self.list.root);
+            }
         };
         matches!(lock.stands(&git, &self.list.name), Ok(false))
     }
