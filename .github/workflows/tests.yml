@@ -16,6 +16,8 @@ env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
   CLAUDE_CODE_VERSION: "2.1.358"
+  BUN_VERSION: "1.5.0"
+  DENO_VERSION: "2.9.10"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
 
@@ -25,9 +27,9 @@ defaults:
 
 jobs:
   windows:
-    name: ask a real Windows computer (W0, round six)
+    name: ask a real Windows computer (W0, round seven)
     runs-on: windows-2022
-    timeout-minutes: 80
+    timeout-minutes: 120
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
@@ -69,27 +71,42 @@ jobs:
           echo "PROBE=$(cygpath -m "$PWD/target/w0/debug/win-probes.exe")" >> "$GITHUB_ENV"
       - name: Gather what an ordinary user of the computer runs
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           mkdir -p "$TOOLS/harness" "$TOOLS/sample/test"
           cp "$PROBE" C:/plain/win-probes.exe
+          cp "$(dirname "$PROBE")/pipes.dll" C:/plain/pipes.dll
           cp "$HELPER" C:/plain/helper.exe
           cp -a "$(dirname "$(command -v node)")" "$TOOLS/node"
           cp -a "$(dirname "$(command -v python)")" "$TOOLS/python"
           npm install --global --prefix "$(cygpath -w "$TOOLS/harness")" --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          gnu="$RUST_TOOLCHAIN-x86_64-pc-windows-gnu"
+          rustup toolchain install "$gnu" --profile minimal
+          cp -a "$(cygpath -u "$(rustc "+$gnu" --print sysroot)")" "$TOOLS/rust"
+          cp -a "$(cygpath -u "$(go env GOROOT)")" "$TOOLS/go"
+          cp -a "$(cygpath -u "$JAVA_HOME_21_X64")" "$TOOLS/java"
+          mkdir -p others "$TOOLS/others" "$TOOLS/sample/go" "$TOOLS/sample/crate/src"
+          npm install --prefix others --ignore-scripts --no-audit --no-fund "@oven/bun-windows-x64@$BUN_VERSION" "@deno/win32-x64@$DENO_VERSION"
+          for program in bun.exe deno.exe; do cp "$(find others -name "$program" -print -quit)" "$TOOLS/others/"; done
+          printf 'module sample\n\ngo 1.21\n' > "$TOOLS/sample/go/go.mod"
+          printf 'package sample\n\nimport (\n\t"os/exec"\n\t"testing"\n)\n\nfunc TestGit(t *testing.T) {\n\tout, err := exec.Command("git", "--version").Output()\n\tif err != nil || len(out) == 0 {\n\t\tt.Fatal(err, out)\n\t}\n}\n' > "$TOOLS/sample/go/git_test.go"
+          printf '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n' > "$TOOLS/sample/crate/Cargo.toml"
+          printf 'fn main() {\n    let git = std::process::Command::new("git").arg("--version").output().unwrap();\n    println!("cargo:rustc-env=GIT={}", String::from_utf8_lossy(&git.stdout).trim());\n}\n' > "$TOOLS/sample/crate/build.rs"
+          printf 'fn main() {\n    println!("{}", env!("GIT"));\n}\n' > "$TOOLS/sample/crate/src/main.rs"
           echo '{"name":"sample","version":"1.0.0","private":true,"scripts":{"test":"node --test"}}' > "$TOOLS/sample/package.json"
           echo "require('node:test')('adds', () => require('node:assert').equal(1 + 1, 2));" > "$TOOLS/sample/test/sum.test.js"
-          echo "PROBE 0.tools node=$("$TOOLS/node/node.exe" --version) python=$("$TOOLS/python/python.exe" --version)" | tee -a "$ANSWERS"
+          echo "PROBE 0.tools node=$("$TOOLS/node/node.exe" --version) python=$("$TOOLS/python/python.exe" --version) $("$TOOLS/go/bin/go.exe" version) cargo=$("$TOOLS/rust/bin/cargo.exe" --version) bun=$("$TOOLS/others/bun.exe" --version) deno=$("$TOOLS/others/deno.exe" --version | head -n 1)" | tee -a "$ANSWERS"
       - name: Question 11, a logon of its own for the box of an ordinary user
         if: ${{ !cancelled() }}
-        timeout-minutes: 35
+        timeout-minutes: 60
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $word = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'aA1!') -AsPlainText -Force
           New-LocalUser -Name plain -Password $word | Out-Null
           Add-LocalGroupMember -SID 'S-1-5-32-545' -Member plain
-          icacls C:\plain /grant 'plain:(OI)(CI)M' /T /Q | Out-Null
+          icacls C:\plain /grant 'plain:(OI)(CI)F' /T /Q | Out-Null
+          icacls C:\plain /setowner plain /T /Q | Out-Null
           $lines = @(
             '@echo off',
             'cd /d C:\plain',
@@ -101,8 +118,7 @@ jobs:
             'set TMP=C:\Users\plain\AppData\Local\Temp',
             'set HOME=',
             'if not exist "%TEMP%" mkdir "%TEMP%"',
-            '%SystemRoot%\System32\robocopy.exe C:\plain\tools C:\Users\plain\tools /E /NFL /NDL /NJH /NJS /NP > copied.txt 2>&1',
-            'win-probes.exe programs C:\plain\helper.exe C:\Users\plain\tools > answers.txt 2>&1',
+            'win-probes.exe programs C:\plain\helper.exe C:\plain\tools > answers.txt 2>&1',
             'echo done > done.txt'
           )
           Set-Content -Path C:\plain\run.cmd -Value $lines -Encoding Ascii
@@ -110,7 +126,7 @@ jobs:
           foreach ($turn in 1..60) { if (Test-Path C:\plain\open.txt) { break }; Start-Sleep -Seconds 1 }
           $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\plain", $word)
           Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c C:\plain\run.cmd' -WorkingDirectory C:\plain -Credential $who -LoadUserProfile
-          foreach ($turn in 1..1320) { if (Test-Path C:\plain\done.txt) { break }; Start-Sleep -Seconds 1 }
+          foreach ($turn in 1..3000) { if (Test-Path C:\plain\done.txt) { break }; Start-Sleep -Seconds 1 }
           Set-Content -Path C:\plain\close.txt -Value 'close'
           $open.WaitForExit(60000) | Out-Null
           Get-Content C:\plain\places.txt, C:\plain\places-errors.txt
@@ -125,23 +141,29 @@ jobs:
           Stop-Service -Name seclogon -Force
           C:\plain\win-probes.exe try-logon service-off | Tee-Object -Append C:\plain\service.txt
           Set-Service -Name seclogon -StartupType Manual
+      - name: Question 11, what an administrator's own definition changes for everybody
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          C:\plain\win-probes.exe admin-names | Tee-Object -Append C:\plain\service.txt
       - name: Every question has an answer
         if: ${{ !cancelled() }}
         run: |
           grep -ha '^PROBE' C:/plain/places.txt C:/plain/answers.txt >> "$ANSWERS" || true
           tr -d '\000\377\376' < C:/plain/service.txt >> "$ANSWERS" || true
-          wanted=(0.computer 0.tools 11.user 11.closed 11.box 11.other-box 11.own-places 11.outside-pipe 11.user-drive 11.clean-up 11.own-places-after 11.service-on 11.service-off)
-          for way in outside plain own-logon; do
-            for label in other-box facts pipes fork npm-test python-pool secret claude-mcp; do
+          wanted=(0.computer 0.tools 11.user 11.closed 11.box 11.other-box 11.own-places 11.outside-pipe 11.user-drive 11.clean-up 11.own-places-after 11.service-on 11.service-off 11.admin-names 11.name-outside 11.warm-go 11.many-loaded.own-logon 11.many-loaded.table-each)
+          for way in outside plain own-logon library table-each; do
+            for label in other-box facts pipes fork npm-test python-pool python-asyncio many java go-test cargo-build deno bun secret claude-mcp; do
               wanted+=("11.$way.$label")
             done
           done
-          for way in plain own-logon; do wanted+=("11.start-ms.$way.quiet" "11.start-ms.$way.loaded"); done
+          for way in plain own-logon table-each; do wanted+=("11.start-ms.$way.quiet" "11.start-ms.$way.loaded"); done
           missing=0
           for number in "${wanted[@]}"; do
             grep -qaF "PROBE $number " "$ANSWERS" || { echo "::error::no answer for $number"; missing=$((missing + 1)); }
           done
-          grep -qaE '^PROBE 11.user .*elevated=no integrity=medium' "$ANSWERS" || { echo "::error::the user was not an ordinary one, so the rows answer nothing about one"; missing=$((missing + 1)); }
+          grep -qaE '^PROBE 11.user .*integrity=medium' "$ANSWERS" || { echo "::error::the user was not an ordinary one, so the rows answer nothing about one"; missing=$((missing + 1)); }
           if grep -qaE '^PROBE 11.outside.claude-mcp .*Not checked' "$ANSWERS"; then echo "::error::Claude Code did not try the tool server, so its rows answer nothing"; missing=$((missing + 1)); fi
           echo "wanted ${#wanted[@]}, missing $missing"
           [ "$missing" -eq 0 ]

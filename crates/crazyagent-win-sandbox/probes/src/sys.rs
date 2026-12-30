@@ -1,13 +1,14 @@
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    CloseHandle, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
     DeriveCapabilitySidsFromName, DuplicateToken, GetLengthSid, GetSidSubAuthority,
     GetSidSubAuthorityCount, GetTokenInformation, ImpersonateLoggedOnUser, PSID, RevertToSelf,
     SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityImpersonation, TOKEN_DUPLICATE,
-    TOKEN_IMPERSONATE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation,
-    TokenIntegrityLevel, TokenIsAppContainer, TokenSessionId, TokenStatistics,
+    TOKEN_IMPERSONATE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TOKEN_STATISTICS, TokenElevation, TokenIntegrityLevel, TokenIsAppContainer, TokenSessionId,
+    TokenStatistics,
 };
 use windows_sys::Win32::System::Console::HPCON;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -21,11 +22,12 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    GetExitCodeProcess, GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess,
+    OpenProcessToken, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -125,6 +127,65 @@ pub fn exit_code(process: &Handle) -> Option<i32> {
     (read != 0).then_some(code as i32)
 }
 
+/// The programs at work below a process, seen for `during`: name, share of one core, how much of it
+/// was spent inside Windows, and whether the program file still holds the pipe name Node had before
+/// its repair.
+pub fn busy(root: u32, during: Duration) -> Vec<String> {
+    let mut below: Vec<(u32, String)> = children(root);
+    let mut at = 0;
+    while at < below.len() && below.len() < 64 {
+        below.extend(children(below[at].0));
+        at += 1;
+    }
+    let opened: Vec<(Handle, String)> = below
+        .into_iter()
+        .filter_map(|(pid, name)| Some((open(pid).ok()?, name)))
+        .collect();
+    let before: Vec<[u64; 2]> = opened.iter().map(|(process, _)| worked(process)).collect();
+    std::thread::sleep(during);
+    let mut found = Vec::new();
+    for ((process, name), before) in opened.iter().zip(before) {
+        let now = worked(process);
+        let whole = 100 * during.as_millis() as u64;
+        let [inside, own] = [0, 1].map(|at| (now[at] - before[at]) / whole);
+        let share = inside + own;
+        let old = share > 50 && holds_old_name(process);
+        found.push(format!(
+            "{name} core={share}% in-windows={inside}% old-pipe-name={old}"
+        ));
+    }
+    found
+}
+
+/// The time a process has worked inside Windows and in its own code, in units of 100 nanoseconds.
+fn worked(process: &Handle) -> [u64; 2] {
+    let mut times = [FILETIME::default(); 4];
+    let [made, ended, kernel, user] = &mut times;
+    // SAFETY: the process is live and every answer outlives the call.
+    unsafe { GetProcessTimes(process.0, made, ended, kernel, user) };
+    let whole =
+        |time: &FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    [whole(&times[2]), whole(&times[3])]
+}
+
+fn holds_old_name(process: &Handle) -> bool {
+    const OLD: &[u8] = br"\\?\pipe\uv\";
+    let mut path = [0u16; 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: the process is live and the buffer holds the length passed.
+    let read = unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) };
+    if read == 0 {
+        return false;
+    }
+    let program = std::fs::read(String::from_utf16_lossy(&path[..length as usize]));
+    program.is_ok_and(|bytes| {
+        bytes
+            .split(|byte| *byte == b'?')
+            .skip(1)
+            .any(|rest| rest.starts_with(&OLD[3..]))
+    })
+}
+
 /// The processes whose parent is `parent`: number and program name each.
 pub fn children(parent: u32) -> Vec<(u32, String)> {
     // SAFETY: the call takes plain values only.
@@ -161,8 +222,14 @@ fn token(process: &Handle, access: u32) -> Result<Handle, u32> {
     Ok(Handle(token))
 }
 
-fn token_value(token: &Handle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u64>, u32> {
-    let mut buffer = vec![0u64; 32];
+/// One value of a token. `room` is the bytes offered: Windows wants the exact size for a value of
+/// one number.
+fn token_value(
+    token: &Handle,
+    class: TOKEN_INFORMATION_CLASS,
+    room: usize,
+) -> Result<Vec<u64>, u32> {
+    let mut buffer = vec![0u64; room.div_ceil(size_of::<u64>())];
     let mut size = 0;
     // SAFETY: the token is live and the buffer holds the size passed, aligned for any answer.
     let read = unsafe {
@@ -170,7 +237,7 @@ fn token_value(token: &Handle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u64
             token.0,
             class,
             buffer.as_mut_ptr().cast(),
-            (buffer.len() * size_of::<u64>()) as u32,
+            room as u32,
             &mut size,
         )
     };
@@ -184,12 +251,12 @@ pub fn token_facts(process: &Handle) -> String {
         Ok(token) => token,
         Err(code) => return format!("token=error-{code}"),
     };
-    let flag = |class| match token_value(&token, class) {
+    let flag = |class| match token_value(&token, class, 4) {
         Ok(value) if value[0] as u32 == 0 => "no".to_owned(),
         Ok(_) => "yes".to_owned(),
         Err(code) => format!("error-{code}"),
     };
-    let level = match token_value(&token, TokenIntegrityLevel) {
+    let level = match token_value(&token, TokenIntegrityLevel, 256) {
         Err(code) => format!("error-{code}"),
         Ok(value) => {
             let label = value.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
@@ -209,8 +276,9 @@ pub fn token_facts(process: &Handle) -> String {
             }
         }
     };
-    let session = token_value(&token, TokenSessionId).map_or(0, |value| value[0] as u32);
-    let logon = token_value(&token, TokenStatistics).map_or(0, |value| value[1]);
+    let session = token_value(&token, TokenSessionId, 4).map_or(0, |value| value[0] as u32);
+    let logon = token_value(&token, TokenStatistics, size_of::<TOKEN_STATISTICS>())
+        .map_or(0, |value| value[1]);
     format!(
         "container={} elevated={} integrity={level} session={session} logon=0x{logon:X}",
         flag(TokenIsAppContainer),
@@ -293,6 +361,8 @@ pub struct Launch<'a> {
     pub capability: Option<&'a [u8]>,
     pub console: HPCON,
     pub empty_handles: bool,
+    /// What is done to the program after it is in the job and before it runs.
+    pub before: Option<&'a dyn Fn(HANDLE) -> Result<(), u32>>,
 }
 
 /// Starts the program suspended with its console and container set in one call, puts it in the
@@ -391,6 +461,10 @@ pub fn launch(start: &Launch<'_>, job: &Handle) -> Result<(Handle, u32), (&'stat
     if let Err(code) = assign(job, process.0) {
         end(&process);
         return Err(("job", code));
+    }
+    if let Some(Err(code)) = start.before.map(|before| before(process.0)) {
+        end(&process);
+        return Err(("before", code));
     }
     // SAFETY: the thread handle is the live one the start returned.
     if unsafe { ResumeThread(thread.0) } == u32::MAX {

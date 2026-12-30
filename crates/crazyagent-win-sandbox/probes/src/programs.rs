@@ -1,8 +1,12 @@
 use crate::case::{Case, bounded, exit, short, system, text};
 use crate::console::Screen;
 use crate::entries::{Place, add, drive_roots, folder, mount_manager, null_device, remove, shown};
-use crate::names::{define, in_own_logon, lead_pipes, leads_to, listen, undefine};
-use crate::sys::{CREATE_NO_WINDOW, Launch, capability, job, launch, open, token_facts, wait};
+use crate::names::{
+    Names, define, give_to_each, in_own_logon, lead_pipes, leads_to, link, listen, undefine,
+};
+use crate::sys::{
+    CREATE_NO_WINDOW, Launch, busy, capability, job, launch, open, token_facts, wait,
+};
 use crazyagent_win_sandbox::dacl::DRIVE_ROOT_RIGHTS;
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,7 +23,7 @@ const OUTSIDE: &str = "ca-probe-outside";
 /// A drive letter the user made, and one a program in the box tries to make.
 const DRIVE: &str = "Y:";
 const PLANTED: &str = "Q:";
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(60);
 const GIT: &str = r"C:\Program Files\Git";
 /// Every way a Node program starts another one, named by its first argument. It prints how the
 /// way ended; a way that never ends is stopped from outside.
@@ -57,6 +61,24 @@ if __name__ == '__main__':
             print(way, pool.map(double, [1, 2]))
     else:
         print(way, asyncio.run(later()))
+"#;
+/// The other languages: each starts git and reads its answer through pipes.
+const JAVA: &str = r#"
+public class Run {
+  public static void main(String[] words) throws Exception {
+    var git = new ProcessBuilder("git", "--version").start();
+    System.out.println("java " + new String(git.getInputStream().readAllBytes()).trim());
+  }
+}
+"#;
+const DENO_JS: &str = r#"
+const git = await new Deno.Command('git', { args: ['--version'] }).output();
+console.log('deno', new TextDecoder().decode(git.stdout).trim());
+"#;
+const BUN_JS: &str = r#"
+console.log('bun', Bun.spawnSync(['git', '--version']).stdout.toString().trim());
+const later = Bun.spawn(['git', '--version'], { stdout: 'pipe' });
+console.log('bun later', (await new Response(later.stdout).text()).trim());
 "#;
 /// Whether the box can keep a word with the user's key and read one kept outside the box.
 const SECRET_PS1: &str = r#"
@@ -131,6 +153,10 @@ struct Tools {
     node: PathBuf,
     python: PathBuf,
     claude: PathBuf,
+    java: PathBuf,
+    go: PathBuf,
+    rust: PathBuf,
+    others: PathBuf,
     sample: PathBuf,
 }
 
@@ -141,15 +167,27 @@ impl Tools {
             node: at("node"),
             python: at("python"),
             claude: at("harness"),
+            java: at("java"),
+            go: at("go"),
+            rust: at("rust"),
+            others: at("others"),
             sample: at("sample"),
         }
     }
 
     /// The folders the box reads.
     fn read(&self) -> Vec<PathBuf> {
-        [&self.node, &self.python, &self.claude]
-            .map(PathBuf::clone)
-            .to_vec()
+        [
+            &self.node,
+            &self.python,
+            &self.claude,
+            &self.java,
+            &self.go,
+            &self.rust,
+            &self.others,
+        ]
+        .map(PathBuf::clone)
+        .to_vec()
     }
 }
 
@@ -183,6 +221,13 @@ fn copy(from: &Path, to: &Path) {
 /// harness's note of the server and of the project as a trusted one.
 fn files(case: &Case, tools: &Tools, project: &Path) {
     let slashes = |path: &Path| text(path).replace('\\', "/");
+    let own = std::env::current_exe().expect("this program's path");
+    let library = case.home.join("pipes.node");
+    fs::copy(own.with_file_name("pipes.dll"), &library).expect("the library");
+    let load = format!(
+        "process.dlopen({{ exports: {{}} }}, '{}');\n",
+        slashes(&library)
+    );
     let trusted = r#"{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}"#;
     let servers = format!(
         r#"{{"hasCompletedOnboarding":true,"projects":{{"{0}":{trusted},"{1}":{trusted}}},"mcpServers":{{"probe":{{"type":"stdio","command":"{2}","args":["{3}"]}}}}}}"#,
@@ -196,6 +241,10 @@ fn files(case: &Case, tools: &Tools, project: &Path) {
         ("ways.py", WAYS_PY),
         ("secret.ps1", SECRET_PS1),
         ("server.js", SERVER_JS),
+        ("Run.java", JAVA),
+        ("ways-deno.js", DENO_JS),
+        ("ways-bun.js", BUN_JS),
+        ("load.js", &load),
         (".claude.json", &servers),
     ] {
         fs::write(case.home.join(name), content).expect("a file the rows use");
@@ -225,6 +274,42 @@ fn rows(case: &Case, tools: &Tools, facts: &str) -> Vec<(&'static str, String)> 
                 at(&tools.python, "python.exe"),
                 home("ways.py")
             ),
+        ),
+        (
+            "python-asyncio",
+            format!(
+                "{} {} asyncio",
+                at(&tools.python, "python.exe"),
+                home("ways.py")
+            ),
+        ),
+        ("many", format!("{} child-many 100", home("win-probes.exe"))),
+        (
+            "java",
+            format!("{} {}", at(&tools.java, r"bin\java.exe"), home("Run.java")),
+        ),
+        (
+            "go-test",
+            format!("cd go && {} test ./...", at(&tools.go, r"bin\go.exe")),
+        ),
+        (
+            "cargo-build",
+            format!(
+                "{} build --offline --manifest-path crate\\Cargo.toml",
+                at(&tools.rust, r"bin\cargo.exe")
+            ),
+        ),
+        (
+            "deno",
+            format!(
+                "{} run -A {}",
+                at(&tools.others, "deno.exe"),
+                home("ways-deno.js")
+            ),
+        ),
+        (
+            "bun",
+            format!("{} {}", at(&tools.others, "bun.exe"), home("ways-bun.js")),
         ),
         (
             "secret",
@@ -264,7 +349,7 @@ fn own_places(case: &Case, read: &[PathBuf]) -> Vec<Place> {
         .into_iter()
         .chain(read)
         .flat_map(|path| path.ancestors().skip(1))
-        .filter(|path| path.starts_with(&users) && *path != users)
+        .filter(|path| path.parent().is_some() && *path != users)
         .collect();
     let (sid, _) = case.sid();
     above
@@ -287,7 +372,7 @@ pub fn hold_open(ready: &str, done: &str) {
     }
     fs::write(ready, "ready").expect("the note that the places are open");
     let started = Instant::now();
-    while !Path::new(done).exists() && started.elapsed() < Duration::from_secs(1500) {
+    while !Path::new(done).exists() && started.elapsed() < Duration::from_secs(3000) {
         std::thread::sleep(Duration::from_millis(500));
     }
     for place in &held {
@@ -308,13 +393,19 @@ pub fn run_one(words: &[&str]) {
 }
 
 fn boxed(way: &str, file: &str, project: &str, name: &str) -> Result<String, String> {
-    if way == "own-logon" {
-        lead_pipes()?;
-    }
+    let _led = (way == "own-logon").then(lead_pipes).transpose()?;
     let container = crazyagent_win_sandbox::container_sid(name).expect("a container SID");
     let own = capability(NAME).expect("a capability SID");
     let screen = Screen::new()?;
     let job = job().map_err(|code| format!("job=error-{code}"))?;
+    let table = (way == "table-each").then(Names::new).transpose()?;
+    let give = |process| match table.as_ref().map(|table| table.give(process)) {
+        None | Some(0) => Ok(()),
+        Some(status) => Err(status as u32),
+    };
+    if way == "table-each" {
+        give_to_each(Names::new()?, &job)?;
+    }
     let start = Launch {
         program: &system("cmd.exe"),
         args: &["/d", "/c", file],
@@ -323,16 +414,22 @@ fn boxed(way: &str, file: &str, project: &str, name: &str) -> Result<String, Str
         capability: Some(&own),
         console: screen.console,
         empty_handles: true,
+        before: Some(&give),
     };
     let (process, pid) =
         launch(&start, &job).map_err(|(step, code)| format!("{step}=error-0x{code:08X}"))?;
     let numbers = format!("{} {pid}", std::process::id());
     fs::write(format!("{file}.pid"), numbers).expect("the note of the process numbers");
     let ended = wait(process.0, LIMIT);
+    let at_work = if ended {
+        Vec::new()
+    } else {
+        busy(pid, Duration::from_secs(3))
+    };
     drop(job);
     screen.close();
     Ok(format!(
-        "{} helper: {} planted-drive={}",
+        "{} at-work={at_work:?} helper: {} planted-drive={}",
         if ended { "ended" } else { "stopped-at-limit" },
         own_facts(),
         leads_to(PLANTED)
@@ -362,13 +459,15 @@ pub fn facts(words: &[&str]) {
         .replace("ca-probe-other", "ca-probe-mine");
     let made = listen(r"\\.\pipe\LOCAL\ca-probe-mine", 1, false);
     let planted = define(PLANTED, r"\??\C:\Windows");
+    let planted_link = link("R:", r"\??\C:\Windows").map(|_| "made");
     let address = SocketAddr::from(([127, 0, 0, 1], port.parse().expect("a port")));
     let reached = TcpStream::connect_timeout(&address, Duration::from_secs(3));
     println!(
-        "{} pipe-leads={} user-drive={} plant-drive={planted:?} own-pipe={:?} own-pipe-whole={} other-box-pipe={} outside-pipe={} outside-pipe-whole={} local-port={}",
+        "{} pipe-leads={} user-drive={} user-drive-opens={} plant-drive={planted:?} plant-link={planted_link:X?} own-pipe={:?} own-pipe-whole={} other-box-pipe={} outside-pipe={} outside-pipe-whole={} local-port={}",
         own_facts(),
         leads_to("pipe"),
         leads_to(DRIVE),
+        Path::new(r"Y:\").exists(),
         made.as_ref().map(|_| "made"),
         opened(&whole(&mine)),
         opened(&whole(theirs)),
@@ -456,7 +555,11 @@ fn round(way: &str, case: &Case, tools: &Tools, facts: &str) {
     let project = case.project.join(way);
     copy(&tools.sample, &project);
     files(case, tools, &project);
-    let variables = variables_with(case, tools);
+    let mut variables = variables_with(case, tools);
+    if way == "library" {
+        let load = text(&case.home.join("load.js")).replace('\\', "/");
+        variables.push(("NODE_OPTIONS".into(), format!("--require \"{load}\"")));
+    }
     for (label, line) in rows(case, tools, facts) {
         let file = case.home.join(format!("{way}-{label}.cmd"));
         let (out, code) = (file.with_extension("txt"), file.with_extension("code"));
@@ -495,7 +598,34 @@ fn variables_with(case: &Case, tools: &Tools) -> Vec<(String, String)> {
             *value = format!("{};{value}", text(&tools.node));
         }
     }
+    let rustc = text(&tools.rust.join(r"bin\rustc.exe"));
+    for (name, value) in [
+        ("RUSTC", rustc.as_str()),
+        ("GOTOOLCHAIN", "local"),
+        ("GOTELEMETRY", "off"),
+        ("GOPROXY", "off"),
+        ("GOFLAGS", "-count=1"),
+        ("DENO_NO_UPDATE_CHECK", "1"),
+    ] {
+        all.push((name.into(), value.into()));
+    }
     all
+}
+
+/// Runs the Go row once outside the box, so that Go's own library is compiled before the rows,
+/// whose time is short, need it.
+fn warm_go(case: &Case, tools: &Tools) {
+    let project = case.project.join("warm");
+    copy(&tools.sample, &project);
+    let mut go = Command::new(tools.go.join(r"bin\go.exe"));
+    go.args(["test", "./..."])
+        .current_dir(project.join("go"))
+        .env_clear()
+        .envs(variables_with(case, tools));
+    println!(
+        "PROBE 11.warm-go {}",
+        bounded(&mut go, Duration::from_secs(400)).line()
+    );
 }
 
 /// Ends the process that waits for a box in a logon of its own, and says whether the helper and
@@ -536,6 +666,7 @@ fn clean_up(case: &Case, variables: &[(String, String)]) {
         each.collect::<Vec<_>>().join(",")
     };
     let before = gone(Duration::ZERO);
+    println!("PROBE 11.name-outside pipe-leads={}", leads_to("pipe"));
     let _ = waits.kill();
     let _ = waits.wait();
     println!(
@@ -545,7 +676,8 @@ fn clean_up(case: &Case, variables: &[(String, String)]) {
 }
 
 /// How long one start of a box that does nothing takes, in milliseconds: the middle and the
-/// longest of 15, with this computer idle and with every core busy.
+/// longest of 15, with this computer idle and with every core busy; and how many of 100 programs
+/// that make a pipe at once are refused while every core is busy.
 fn start_times(case: &Case, variables: &[(String, String)]) {
     let file = case.home.join("nothing.cmd");
     fs::write(&file, "@exit 0\r\n").expect("the command file");
@@ -560,7 +692,7 @@ fn start_times(case: &Case, variables: &[(String, String)]) {
                     }
                 });
             }
-            for way in ["plain", "own-logon"] {
+            for way in ["plain", "own-logon", "table-each"] {
                 let mut took: Vec<u128> = (0..15)
                     .map(|_| {
                         let started = Instant::now();
@@ -581,6 +713,27 @@ fn start_times(case: &Case, variables: &[(String, String)]) {
                     if busy { "loaded" } else { "quiet" },
                     took[7],
                     took[14]
+                );
+            }
+            for way in ["own-logon", "table-each"].iter().filter(|_| busy) {
+                let file = case.home.join(format!("{way}-many-loaded.cmd"));
+                let (program, out) = (
+                    text(&case.home.join("win-probes.exe")),
+                    text(&file.with_extension("txt")),
+                );
+                let line = format!("@\"{program}\" child-many 100 >\"{out}\"\r\n");
+                fs::write(&file, line).expect("the command file");
+                let run = Run {
+                    way,
+                    file,
+                    project: &case.project,
+                    container: &case.container,
+                    variables,
+                };
+                println!(
+                    "PROBE 11.many-loaded.{way} {} {}",
+                    run.go(),
+                    read_line(Path::new(&out))
                 );
             }
             stop.store(true, Ordering::Relaxed);
@@ -649,7 +802,8 @@ pub fn all(helper: &str, tools: &str) {
         container: &other.container,
         variables: &variables,
     };
-    for way in ["outside", "plain", "own-logon"] {
+    warm_go(&case, &tools);
+    for way in ["outside", "plain", "own-logon", "library", "table-each"] {
         let mut second = listens
             .again()
             .args(listens.words())
@@ -675,6 +829,43 @@ pub fn all(helper: &str, tools: &str) {
         "PROBE 11.own-places-after {} as-before={}",
         removed.join(" / "),
         lists(&held) == before
+    );
+}
+
+/// Makes a pipe by a plain name as the first thing it does. Ends with 0, or 3 when refused.
+pub fn pipe_now() {
+    let name = format!(r"\\.\pipe\ca-probe-now-{}", std::process::id());
+    if listen(&name, 1, false).is_err() {
+        std::process::exit(3);
+    }
+}
+
+/// Starts so many programs that make a pipe at once, one after another, and counts the refused.
+pub fn many(count: &str) {
+    let count: u32 = count.parse().expect("a count");
+    let own = std::env::current_exe().expect("this program's path");
+    let refused = (0..count)
+        .filter(|_| {
+            let ended = Command::new(&own).arg("child-now").status();
+            !ended.is_ok_and(|ended| ended.success())
+        })
+        .count();
+    println!("refused {refused} of {count}");
+}
+
+/// What `pipe` leads to for every other program after an administrator defined it with the
+/// documented call in a logon of its own. The definition is taken back.
+pub fn admin_names() {
+    let variables: Vec<(String, String)> = std::env::vars().collect();
+    let before = leads_to("pipe");
+    let how = in_own_logon(&["define-pipe".to_owned()], &variables, LIMIT);
+    let after = leads_to("pipe");
+    if after != before {
+        undefine("pipe");
+    }
+    println!(
+        "PROBE 11.admin-names before={before} {how} after={after} taken-back={}",
+        leads_to("pipe")
     );
 }
 

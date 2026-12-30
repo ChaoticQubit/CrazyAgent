@@ -34,6 +34,10 @@ fn main() {
         ["child-facts", rest @ ..] => programs::facts(rest),
         ["child-listen"] => programs::listen_on(),
         ["child-nothing"] => {}
+        ["child-now"] => programs::pipe_now(),
+        ["child-many", count] => programs::many(count),
+        ["define-pipe"] => println!("{:?}", names::define("pipe", names::OWN_PIPES)),
+        ["admin-names"] => programs::admin_names(),
         _ => {
             eprintln!("usage: win-probes console|programs <helper> [folder of the tools]");
             std::process::exit(2);
