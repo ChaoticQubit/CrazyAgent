@@ -19,6 +19,9 @@ use crate::store;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 
+/// The refusal while the project has no running editor.
+const NOT_OPEN: &str = "editor_not_open";
+
 /// One thing the owner does with a project's editor. The shell sends it over the owner's
 /// own request; no capability and no plugin reaches it.
 #[derive(Debug, Deserialize)]
@@ -45,6 +48,11 @@ enum Action {
         policy: Option<String>,
     },
     Seats {},
+    Reveal {
+        project: String,
+        agent: Option<String>,
+        path: String,
+    },
 }
 
 /// The editor of one host: its build and its servers.
@@ -158,6 +166,15 @@ impl EditorHost {
                         self.servers.would_keep(&project, policy, &root)
                     });
                 Ok(json!({ "keeps": keeps }))
+            }
+            Action::Reveal {
+                project,
+                agent,
+                path,
+            } => {
+                let bridge = self.servers.bridge(&project).ok_or(NOT_OPEN)?;
+                bridge.reveal(agent.as_deref(), &path)?;
+                Ok(json!({ "shown": true }))
             }
             Action::Stop { project } => {
                 self.servers.stop(&project)?;

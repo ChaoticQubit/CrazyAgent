@@ -7,12 +7,14 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod files;
 mod real;
 
 /// The agents of two projects, and what was sent to any of them.
 #[derive(Default)]
 struct StandIn {
     sent: Mutex<Vec<(String, String)>>,
+    closed: AtomicBool,
 }
 
 fn agent(id: &str, project: &str, task: &str, started_ms: u64) -> Agent {
@@ -42,6 +44,10 @@ impl Agents for StandIn {
             .into_iter()
             .filter(|one| one.project == project)
             .collect())
+    }
+
+    fn editable(&self, _: &str) -> Result<bool, String> {
+        Ok(!self.closed.load(Ordering::SeqCst))
     }
 
     fn sent(&self, id: &str, text: String) -> Result<(), String> {
@@ -108,7 +114,7 @@ fn raw(bridge: &Bridge, token: &[u8], frame: &[u8]) -> Value {
         .map_or(Value::Null, |body| serde_json::from_slice(body).unwrap())
 }
 
-fn ask(bridge: &Bridge, token: &[u8], name: &str, args: Value) -> Value {
+pub(crate) fn ask(bridge: &Bridge, token: &[u8], name: &str, args: Value) -> Value {
     let body = serde_json::to_vec(&json!({"name": name, "args": args})).unwrap();
     let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
     frame.extend(body);
@@ -116,7 +122,7 @@ fn ask(bridge: &Bridge, token: &[u8], name: &str, args: Value) -> Value {
 }
 
 /// Trades a bridge's capability for its session. Output: the session's token.
-fn session(bridge: &Bridge) -> Vec<u8> {
+pub(crate) fn session(bridge: &Bridge) -> Vec<u8> {
     let capability = hex(&std::fs::read_to_string(bridge.capability()).unwrap());
     let reply = ask(bridge, &capability, "ide.session", json!({}));
     hex(reply["data"]["token"].as_str().expect("a session token"))

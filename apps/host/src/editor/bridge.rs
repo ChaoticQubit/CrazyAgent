@@ -17,9 +17,15 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::agents::{AgentCaps, TASK_BYTES_MAX};
+use asks::{Asks, HOLD};
+use kernel_sandbox::policy::{AgentAccess, IdeAgentFiles};
 
+/// What the host asks of an editor.
+mod asks;
+/// The files an editor is asked to show or let the owner change.
+mod files;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The file in a project's editor folder that holds the launch's one-time capability.
 pub const CAPABILITY: &str = "capability";
@@ -109,6 +115,10 @@ pub trait Agents: Send + Sync {
     /// Gives a running agent a message, on a terminal or not, and waits until it is in.
     /// Output: nothing or a fixed code.
     fn sent(&self, id: &str, text: String) -> Result<(), String>;
+    /// Whether a project's editor may write in its agents' folders at all.
+    fn editable(&self, _project: &str) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 fn code(refusal: Refusal) -> String {
@@ -136,6 +146,13 @@ impl Agents for AgentCaps {
     fn sent(&self, id: &str, text: String) -> Result<(), String> {
         self.message_from_editor(id, text).map_err(code)
     }
+
+    fn editable(&self, project: &str) -> Result<bool, String> {
+        let (_, paths) = self.shell_place(project).map_err(code)?;
+        let policy = paths.policy();
+        let closed = policy.ide_agent_files == IdeAgentFiles::ReadOnly;
+        Ok(policy.access == AgentAccess::Full || !closed)
+    }
 }
 
 /// Who holds one launch's access: the capability until its first use, then the one session
@@ -146,7 +163,7 @@ struct Grant {
     ended: bool,
 }
 
-struct Served {
+pub(crate) struct Served {
     project: String,
     root: PathBuf,
     capability: PathBuf,
@@ -154,6 +171,7 @@ struct Served {
     grant: Mutex<Grant>,
     messages: Mutex<Allowance>,
     lists: Mutex<Allowance>,
+    asks: Asks,
     /// Held while a message goes in, so two never mix in one terminal.
     sending: Mutex<()>,
     /// Whether the editor holds unsaved files, as its own side last said. It decides only
@@ -227,6 +245,7 @@ impl Bridge {
             }),
             messages: Mutex::new(Allowance::full(MESSAGES, Instant::now())),
             lists: Mutex::new(Allowance::full(LISTS, Instant::now())),
+            asks: Asks::default(),
             sending: Mutex::default(),
             unsaved: Mutex::default(),
         });
@@ -262,6 +281,11 @@ impl Bridge {
         (now.saturating_duration_since(said) < UNSAVED_KEPT).then_some(unsaved)
     }
 
+    /// What serves this launch, for the host's own asks of its editor.
+    pub(crate) fn served(&self) -> Arc<Served> {
+        Arc::clone(&self.served)
+    }
+
     /// The file the capability is read from, gone after its first use.
     pub fn capability(&self) -> &Path {
         &self.served.capability
@@ -271,6 +295,7 @@ impl Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.served.grant().ended = true;
+        self.served.asks.end();
         self.closed.store(true, Ordering::SeqCst);
         let _ = self.thread.take().map(JoinHandle::join);
         for left in [&self.socket, &self.served.capability] {
@@ -335,6 +360,13 @@ struct Nothing {}
 struct Message {
     agent: String,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answered {
+    ask: u64,
+    done: bool,
 }
 
 #[derive(Deserialize)]
@@ -427,6 +459,16 @@ impl Served {
                 *locked(&self.unsaved) = Some((unsaved, Instant::now()));
                 Ok(Value::Null)
             }
+            "ide.edit" => self.edit(read(call.args)?),
+            "ide.next" => {
+                let Nothing {} = read(call.args)?;
+                Ok(self.asks.take(HOLD))
+            }
+            "ide.answered" => {
+                let Answered { ask, done } = read(call.args)?;
+                self.asks.answer(ask, done)?;
+                Ok(Value::Null)
+            }
             _ => Err(INVALID.to_owned()),
         }
     }
@@ -481,18 +523,9 @@ impl Served {
             .join("worktrees");
         let rows = agents.into_iter().map(|agent| {
             let worktree = worktrees.join(&agent.id);
-            let name: String = agent
-                .task
-                .lines()
-                .next()
-                .filter(|line| !line.trim().is_empty())
-                .unwrap_or(&agent.id)
-                .chars()
-                .take(NAME_CHARS_MAX)
-                .collect();
             json!({
                 "id": agent.id,
-                "name": name,
+                "name": titled(&agent),
                 "harness": agent.harness,
                 "state": agent.state,
                 "terminal": agent.terminal,
@@ -517,6 +550,17 @@ impl Served {
         self.agents.sent(&agent, framed)?;
         Ok(json!({"agent": agent}))
     }
+}
+
+/// An agent's name as the editor shows it: the first line of its task, or its id.
+fn titled(agent: &Agent) -> String {
+    let first = agent.task.lines().next();
+    first
+        .filter(|line| !line.trim().is_empty())
+        .unwrap_or(&agent.id)
+        .chars()
+        .take(NAME_CHARS_MAX)
+        .collect()
 }
 
 /// Whether two tokens are equal, in the same time wherever they differ.

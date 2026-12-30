@@ -325,6 +325,26 @@ fn removing_a_project_stops_its_editor() {
 }
 
 #[test]
+fn a_reveal_is_checked_here_and_asked_only_of_an_open_editor_that_listens() {
+    let case = Case::new();
+    let mut rig = rig();
+    rig.install();
+    rig.save("sandboxed", "1");
+    rig.dispatch = rig.dispatch.with_agents(Arc::new(case.restarted()));
+    let reveal = |rig: &Rig, path: &str| {
+        let action = json!({"do": "reveal", "project": rig.project, "path": path});
+        serde_json::from_slice::<Value>(&rig.dispatch.editor(action)).unwrap()["refused"].clone()
+    };
+    assert_eq!(reveal(&rig, ""), "editor_not_open");
+    assert_eq!(rig.opened()["refused"], Value::Null);
+    assert_eq!(reveal(&rig, "../x"), "editor_path_invalid");
+    assert_eq!(reveal(&rig, "gone"), "editor_path_missing");
+    assert_eq!(reveal(&rig, ""), "editor_not_listening");
+    assert_eq!(rig.ask("stop")["running"], false);
+    assert_eq!(reveal(&rig, ""), "editor_not_open");
+}
+
+#[test]
 fn only_a_host_with_agents_hands_its_editor_the_bridges_capability() {
     let case = Case::new();
     let mut rig = rig();
