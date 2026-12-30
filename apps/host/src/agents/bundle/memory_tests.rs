@@ -228,6 +228,17 @@ fn sections(desk: &dyn Desk, project: &str) -> Vec<String> {
     bundle.sections.into_iter().map(|part| part.text).collect()
 }
 
+#[cfg(target_os = "macos")]
+fn titles(desk: &dyn Desk, project: &str) -> Vec<String> {
+    let asked = Asked {
+        project,
+        harness: "codex",
+        role: Role::Agent,
+    };
+    let bundle = desk.bundle(&asked).expect("a bundle");
+    bundle.sections.into_iter().map(|part| part.title).collect()
+}
+
 /// A desk and the owner's pages over one host's state.
 #[cfg(target_os = "macos")]
 fn desk_and_owner() -> (Owner, Arc<dyn Desk>) {
@@ -301,6 +312,10 @@ fn an_agent_saves_directly_only_while_the_owner_chose_that() {
     );
     assert_eq!(kept, json!({ "status": "saved", "for": "every project" }));
     assert_eq!(sections(desk.as_ref(), "p2"), ["- Saved."]);
+    assert_eq!(
+        titles(desk.as_ref(), "p2"),
+        ["Notes saved by agents, not checked by the owner"]
+    );
 
     let chosen = json!({ "settings": { "ask_first": true, "this_project_only": true } });
     write(&owner, "memory.save_settings", &chosen);

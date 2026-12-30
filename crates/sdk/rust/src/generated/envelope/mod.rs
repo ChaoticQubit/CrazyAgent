@@ -1291,6 +1291,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(memory::ProposeOutput::from),
             )
         }
+        "memory.save_unchecked" => {
+            let (p0, p1) =
+                crate::wire::call_input::<memory::SaveUncheckedInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.memory_save_unchecked(p0, p1)
+                    .map(memory::SaveUncheckedOutput::from),
+            )
+        }
         "memory.recall" => {
             let (p0, p1) = crate::wire::call_input::<memory::RecallInput>(input)?.into_parts();
             crate::wire::call_output(host.memory_recall(p0, p1).map(memory::RecallOutput::from))
@@ -2514,6 +2522,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "memory.settings" => Some(&super::memory::SETTINGS),
         "memory.save_settings" => Some(&super::memory::SAVE_SETTINGS),
         "memory.propose" => Some(&super::memory::PROPOSE),
+        "memory.save_unchecked" => Some(&super::memory::SAVE_UNCHECKED),
         "memory.recall" => Some(&super::memory::RECALL),
         "memory.preview_folder" => Some(&super::memory::PREVIEW_FOLDER),
         "memory.import_folder" => Some(&super::memory::IMPORT_FOLDER),

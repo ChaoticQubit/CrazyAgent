@@ -53,6 +53,12 @@ capability memory.propose(project: text, agent: text, everywhere: bool, text: te
   access: write
   words: "Suggest a note as one of your agents"
   emits: MemoryChanged { changed: bool }
+capability memory.save_unchecked(id: text, shown: text) -> unit
+  tier: t2
+  needs: memory.agent
+  access: write
+  words: "Save your agents' notes without your check"
+  emits: MemoryChanged { changed: bool }
 capability memory.recall(project: text, query: text) -> Recalled
   tier: t2
   needs: memory.agent

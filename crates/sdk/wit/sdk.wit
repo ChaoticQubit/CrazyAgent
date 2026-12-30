@@ -1792,6 +1792,8 @@ interface memory {
     text: string,
   ) -> result<proposed, refusal>;
 
+  save-unchecked: func(id: string, shown: string) -> result<_, refusal>;
+
   recall: func(project: string, query: string) -> result<recalled, refusal>;
 
   preview-folder: func(project: string, folder: string) -> result<imported, refusal>;

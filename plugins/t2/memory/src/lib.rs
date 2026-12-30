@@ -149,6 +149,17 @@ impl Serve for Memory {
         told(host, done)
     }
 
+    /// Serves memory.save_unchecked.
+    fn save_unchecked(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        shown: String,
+    ) -> Result<(), Refusal> {
+        told(host, notes::keep_unchecked(&mut Live(host), &id, &shown))
+    }
+
     /// Serves memory.remove.
     fn remove(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
         told(host, notes::remove(&mut Live(host), &id))

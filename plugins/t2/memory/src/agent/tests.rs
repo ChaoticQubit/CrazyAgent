@@ -6,8 +6,8 @@ use sdk::Refusal;
 use sdk::generated::memory::{MemorySettings, NoteState, Proposed, Recalled};
 
 use super::{propose, recall, save_settings, settings};
-use crate::notes::tests::{Kept, seen, shown, texts, told};
-use crate::notes::{Store, add, page};
+use crate::notes::tests::{Kept, section, seen, shown, texts, told};
+use crate::notes::{Store, add, keep_unchecked, page};
 
 fn settle(store: &mut Kept, ask_first: bool, this_project_only: bool) {
     save_settings(
@@ -185,4 +185,41 @@ fn a_note_stored_before_agents_had_names_still_reads() {
     let read = page(&store, None, None, None).expect("read");
     assert_eq!(texts(&read.notes), ["kept before"]);
     assert_eq!(read.notes[0].from, None);
+}
+
+#[test]
+fn the_owners_notes_fill_a_launch_first_and_unchecked_ones_stand_apart() {
+    const UNCHECKED: &str = "Notes saved by agents, not checked by the owner";
+    let mut store = Kept::default();
+    add(&mut store, Some("p1".into()), "The owner's oldest note.").expect("added");
+    let checked = suggested(&mut store, false, "Suggested, then read.").expect("kept");
+    seen(&mut store, &checked.id, None).expect("approved");
+    for at in 0..24 {
+        let kept = suggested(&mut store, false, &format!("agent {at}")).expect("kept");
+        keep_unchecked(&mut store, &kept.id, &kept.text).expect("saved");
+    }
+    let owners = told(&store, "p1").expect("the owner's notes");
+    assert_eq!(
+        owners,
+        "- Suggested, then read.\n- The owner's oldest note."
+    );
+    let theirs = section(&store, "p1", UNCHECKED).expect("the agents' notes");
+    assert_eq!(theirs.lines().count(), 22);
+    assert!(theirs.starts_with("- agent 23\n"), "{theirs}");
+    let mut drawn = shown(&store, Some("p1"));
+    let next = drawn.next.take().expect("a second page");
+    let rest = page(&store, Some("p1"), None, Some(&next)).expect("read");
+    drawn.notes.extend(rest.notes);
+    let left: Vec<_> = drawn
+        .notes
+        .into_iter()
+        .filter(|note| note.left_out)
+        .collect();
+    assert_eq!(texts(&left), ["agent 1", "agent 0"]);
+
+    let newest = suggested(&mut store, false, "One more.").expect("kept");
+    keep_unchecked(&mut store, &newest.id, &newest.text).expect("saved");
+    seen(&mut store, &newest.id, Some("One more, read.")).expect("edited");
+    let owners = told(&store, "p1").expect("the owner's notes");
+    assert!(owners.starts_with("- One more, read.\n"), "{owners}");
 }

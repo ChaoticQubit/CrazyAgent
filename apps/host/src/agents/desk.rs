@@ -281,9 +281,9 @@ impl Desk for HostDesk {
                 )
             })?;
             if !chosen.ask_first {
-                gateway.bind_for(MEMORY, &memory::APPROVE, |caller| {
+                gateway.bind_for(MEMORY, &memory::SAVE_UNCHECKED, |caller| {
                     let host = Bound::new(caller, &providers);
-                    notes.approve(&host, HOST_CALLER, kept.id.clone(), kept.text.clone(), None)
+                    notes.save_unchecked(&host, HOST_CALLER, kept.id.clone(), kept.text.clone())
                 })?;
             }
             Ok(Remembered {

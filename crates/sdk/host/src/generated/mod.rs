@@ -1508,6 +1508,18 @@ impl memory::Serve for Unserved {
         })
     }
 
+    fn save_unchecked(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _shown: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn recall(
         &self,
         _host: &dyn sdk::Host,
@@ -6988,6 +7000,31 @@ impl sdk::Host for Bound<'_, '_> {
                 )
             },
             memory::check_propose_output,
+        )
+    }
+
+    /// Calls memory.save_unchecked (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_save_unchecked(
+        &self,
+        id: alloc::string::String,
+        shown: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &memory::SAVE_UNCHECKED,
+            (id, shown),
+            |(id, shown)| memory::check_save_unchecked_input(id, shown),
+            |provider, (id, shown)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .save_unchecked(&host, self.caller.plugin(), id, shown)
+            },
+            memory::check_save_unchecked_output,
         )
     }
 

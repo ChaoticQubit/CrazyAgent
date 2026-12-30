@@ -280,6 +280,7 @@ export const CAPABILITIES: readonly Capability[] = [
   memory.SETTINGS,
   memory.SAVE_SETTINGS,
   memory.PROPOSE,
+  memory.SAVE_UNCHECKED,
   memory.RECALL,
   memory.PREVIEW_FOLDER,
   memory.IMPORT_FOLDER,
