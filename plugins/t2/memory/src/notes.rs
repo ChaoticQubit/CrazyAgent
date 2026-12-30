@@ -146,7 +146,7 @@ fn words(typed: &str) -> Result<String, Refusal> {
     if text.len() > NOTE_BYTES_MAX {
         return Err(refused("memory_note_too_long"));
     }
-    if hides(&text) {
+    if hides(text) {
         return Err(refused("memory_note_hidden"));
     }
     Ok(text.into())
