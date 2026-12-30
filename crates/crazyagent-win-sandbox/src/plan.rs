@@ -1,4 +1,4 @@
-use crate::profile::{BoundaryProfile, Guard};
+use crate::profile::{BoundaryProfile, Capability, Guard};
 use crate::ways::WAY_RIGHTS;
 
 /// File rights for reading and running: `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`.
@@ -314,10 +314,15 @@ pub fn nested_read_roots(profile: &BoundaryProfile) -> Vec<&str> {
 }
 
 /// The folders the agent passes on its way to the folders it is granted: every one above a granted
-/// root, but no drive's top folder, none of `left` and none a grant reaches. Inputs: the profile
-/// and the places left alone. Output: one role per folder, a folder before those inside it.
+/// root, but no drive's top folder, none of `left` and none a grant reaches. A profile without the
+/// agents' capability has none: its container cannot pass the places an administrator opens to
+/// agents only, which lie above these folders. Inputs: the profile and the places left alone.
+/// Output: one role per folder, a folder before those inside it.
 pub fn ways(profile: &BoundaryProfile, left: &[String]) -> Vec<Ace> {
     const FIRST_FOLDER: usize = 2;
+    if !profile.capabilities.contains(&Capability::AgentPlaces) {
+        return Vec::new();
+    }
     let mut roots = outermost(profile.write_roots.iter().map(String::as_str), &[]);
     roots.extend(granted_read_roots(profile));
     let mut found: Vec<Ace> = Vec::new();
@@ -353,7 +358,7 @@ fn outermost<'a>(roots: impl Iterator<Item = &'a str>, covered: &[&'a str]) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::{Capability, Guarded};
+    use crate::profile::Guarded;
 
     const PROJECT: &str = r"C:\Users\mira\Projects\shop";
     const HOME: &str = r"C:\Users\mira\AppData\Local\CrazyAgent\agents\a1\home";
@@ -402,6 +407,9 @@ mod tests {
     }
 
     fn passes(profile: &BoundaryProfile) -> Vec<String> {
+        let mut profile = profile.clone();
+        profile.capabilities.push(Capability::AgentPlaces);
+        let profile = &profile;
         let left = [r"C:\Users", r"C:\Windows", r"C:\Program Files"].map(str::to_owned);
         let found = ways(profile, &left);
         assert!(found.iter().all(|way| way.access == Access::Pass));
@@ -431,6 +439,13 @@ mod tests {
                 r"C:\Users\mira\.cargo",
             ]
         );
+    }
+
+    #[test]
+    fn a_box_that_is_no_agents_has_no_ways() {
+        let owners = profile(&[r"D:\tools\git"], &[PROJECT, HOME, TMP], &[]);
+        assert!(!passes(&owners).is_empty());
+        assert_eq!(ways(&owners, &[]), []);
     }
 
     #[test]

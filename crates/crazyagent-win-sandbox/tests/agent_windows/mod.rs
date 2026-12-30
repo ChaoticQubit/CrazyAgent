@@ -8,7 +8,7 @@ use std::process::{Command, Output, Stdio};
 use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, GetKernelObjectSecurity};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_crazyagent-win-boundary");
-const GIT: &str = r"C:\Program Files\Git\cmd\git.exe";
+pub const GIT: &str = r"C:\Program Files\Git\cmd\git.exe";
 const ASK: &str = "CRAZYAGENT_TEST_ASK_PLACES";
 const BACKUP: u32 = 0x0200_0000;
 const READ_CONTROL: u32 = 0x0002_0000;
