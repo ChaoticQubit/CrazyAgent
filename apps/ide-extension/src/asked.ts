@@ -22,10 +22,9 @@ function isAsked(data: unknown): data is Asked {
 /**
  * Waits for what the host asks of this editor, does it and says whether it was done. The host
  * holds each wait, and one that comes back early is followed by a pause. Inputs: the way to the
- * host, if there is one, and what does each kind. Output: what to dispose.
+ * host and what does each kind. Output: what to dispose.
  */
-export function doAsked(call: Call | undefined, doers: ReadonlyMap<string, Doer>): vscode.Disposable[] {
-  if (!call) return [];
+export function doAsked(call: Call, doers: ReadonlyMap<string, Doer>): vscode.Disposable[] {
   let ended = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const does = async (asked: Asked): Promise<void> => {

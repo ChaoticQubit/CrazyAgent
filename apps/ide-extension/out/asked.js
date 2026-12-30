@@ -8,8 +8,6 @@ function isAsked(data) {
     return typeof asked?.ask === "number" && typeof asked.kind === "string";
 }
 function doAsked(call, doers) {
-    if (!call)
-        return [];
     let ended = false;
     let timer;
     const does = async (asked) => {

@@ -27,7 +27,10 @@ async function begun(t, stand, asks, answer = () => undefined) {
   let done;
   const all = new Promise((resolve) => (done = resolve));
   const peer = await host(t, (call) => {
-    if (call.name === "ide.next") return { kind: "ok", data: left.shift() ?? null };
+    if (call.name === "ide.next") {
+      answer(call);
+      return { kind: "ok", data: left.shift() ?? null };
+    }
     if (call.name === "ide.answered") {
       answers.push(call.args);
       if (answers.length === asks.length) done();
@@ -57,7 +60,7 @@ test("a reveal shows a file, selects a folder and is answered", async (t) => {
   const { answers } = await begun(t, stand, asks);
   assert.deepEqual(answers, [{ ask: 1, done: true }, { ask: 2, done: true }]);
   const shown = stand.ran.map(([name, uri]) => [name, uri?.fsPath]).sort();
-  assert.deepEqual(shown.filter(([name]) => name !== "setContext"), [
+  assert.deepEqual(shown, [
     ["revealInExplorer", join(root, "src")],
     ["vscode.open", join(root, "src/a.ts")],
   ]);
@@ -74,14 +77,20 @@ test("a path outside the workspace, a gone one and an unknown ask are shown nowh
   ];
   const { answers } = await begun(t, stand, asks);
   assert.deepEqual(answers.map(({ done }) => done), [false, false, false, false]);
-  assert.deepEqual(stand.ran.filter(([name]) => name !== "setContext"), []);
+  assert.deepEqual(stand.ran, []);
 });
 
-test("an idle or refusing host is not asked in a rush", async (t) => {
-  const { peer } = await begun(t, editor(), [], (call) => (call.name === "ide.next" ? null : undefined));
-  await new Promise((later) => setTimeout(later, 600));
-  const asked = peer.calls.filter(({ name }) => name === "ide.next").length;
-  assert.ok(asked >= 1 && asked <= 4, `${asked} asks in 600 ms`);
+test("a host with nothing to ask is asked again only after a pause", async (t) => {
+  const began = Date.now();
+  let heard = 0;
+  let third;
+  const reached = new Promise((resolve) => (third = resolve));
+  await begun(t, editor(), [], (call) => {
+    if (call.name === "ide.next" && (heard += 1) === 3) third();
+    return undefined;
+  });
+  await reached;
+  assert.ok(Date.now() - began >= 400, `three asks in ${Date.now() - began} ms`);
 });
 
 const asked = (reply) => (call) => (call.name === "ide.edit" ? reply : undefined);
