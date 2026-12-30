@@ -175,6 +175,24 @@ fn a_folder_with_no_skill_file_no_header_or_hidden_text_in_it_is_refused() {
 }
 
 #[test]
+fn a_second_spelling_of_the_skill_file_is_refused() {
+    let text = "---\nname: tidy\ndescription: Tidies.\n---\n";
+    for other in ["skill.md", "Skill.MD", "\u{17f}KILL.md", "S\u{212a}ILL.md"] {
+        let mut store = Kept::default();
+        store.folder("f", &[("SKILL.md", text), (other, text)]);
+        assert_eq!(
+            code(add(&mut store, None, "f")),
+            "packs_skill_two_files",
+            "{other}"
+        );
+        assert_eq!(store.dropped, ["f"]);
+    }
+    let mut store = Kept::default();
+    store.folder("f", &[("SKILL.md", text), ("more/skill.md", text)]);
+    add(&mut store, None, "f").expect("one of its own");
+}
+
+#[test]
 fn a_header_is_read_quoted_folded_and_with_windows_line_ends() {
     let cases = [
         "---\r\nname: tidy\r\ndescription: Tidies the tree.\r\n---\r\nbody\r\n",

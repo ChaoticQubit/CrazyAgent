@@ -198,7 +198,8 @@ fn skill_text(store: &dyn Store, folder: &str) -> Result<String, Refusal> {
 }
 
 /// What a folder must be to be added: its header's name and description with what a launch
-/// copies of it, or why it is refused.
+/// copies of it, or why it is refused. A second file whose name some disks take for
+/// `SKILL.md` is refused.
 fn checked(
     store: &dyn Store,
     taken: &[Record],
@@ -209,6 +210,10 @@ fn checked(
         Refusal::Failed { code } if code == "cap_output_too_large" => refused("skill_files"),
         other => other,
     })?;
+    let spelled = |path: &str| path.to_uppercase().to_lowercase() == "skill.md";
+    if files.iter().filter(|(path, _)| spelled(path)).count() > 1 {
+        return Err(refused("skill_two_files"));
+    }
     let size = files
         .iter()
         .find(|(path, _)| path == SKILL_FILE)

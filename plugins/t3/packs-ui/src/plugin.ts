@@ -6,7 +6,7 @@ import { list as projects } from "../../../../crates/sdk/ts/src/generated/projec
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { underSections } from "../../project-ui/src/sections.ts";
-import { reading } from "./detail.ts";
+import { reading, written } from "./detail.ts";
 import { card } from "./skills.ts";
 
 const KINDS = ["packs.PacksChanged"];
@@ -34,6 +34,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   packs_skill_name: "The name in SKILL.md must be 1 to 64 lowercase letters, digits or -, with no - at either end and no ---.",
   packs_skill_no_file: "That folder has no SKILL.md file.",
   packs_skill_off_limit: "This skill is turned off in too many projects.",
+  packs_skill_two_files: "That folder has two files named like SKILL.md. Keep one and add it again.",
   packs_skill_taken: "A skill with this name is already added. Remove it first.",
   plugin_off: "Skills are turned off under App plugins.",
   packs_skills_too_large: "All your skills together can be up to 32 MB and 1800 files and folders. Remove one first.",
@@ -43,6 +44,7 @@ let here: string | null = null;
 let open: { readonly name: string; readonly from: string } | null = null;
 let removing: string | null = null;
 let problem = "";
+let leftOut: readonly string[] = [];
 
 function sentence(refusal: Refusal): string {
   const code = "code" in refusal ? refusal.code : refusal.kind;
@@ -102,6 +104,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   return paged(stack(
     ...top,
     ...(problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })]),
+    ...(leftOut.length === 0 ? [] : [heading("Left out of the app's copy"), ...leftOut.map((line) => text(line, "muted"))]),
     ...(read.value.length === 0 ? [text(WHAT)] : []),
     row(button("Add a skill", "add", [], { icon: "plus" })),
     text("The app keeps its own copy and runs nothing in it. Hidden files and files that look like keys are left out.", "muted"),
@@ -115,16 +118,31 @@ function report(done: Result<unknown>): void {
   if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
 }
 
-/** Has the frame ask the owner for a folder and adds the skill in the copy kept of it. */
-async function adding(host: Host): Promise<void> {
-  const answer = await host.call("owner.keep_folder", { for: "skill" });
+/** Has the frame ask the owner for a folder. Input: what the app's copy of it is for. Output:
+ * the copy's id and one line for each path that is not in it, or none after saying why. */
+async function kept(host: Host, purpose: "skill"): Promise<{ readonly folder: string; readonly out: readonly string[] } | null> {
+  const answer = await host.call("owner.keep_folder", { for: purpose });
   if (!("ok" in answer)) {
     report({ ok: false, refusal: answer.refused });
-    return;
+    return null;
   }
-  const { folder } = (answer.ok ?? {}) as { readonly folder?: unknown };
-  if (typeof folder !== "string") problem = sentence({ kind: "failed", code: "sdk_reply_invalid" });
-  else report(await addSkill(host, here, folder));
+  const { folder, left_out: named, left_out_count: count } = (answer.ok ?? {}) as Readonly<Record<string, unknown>>;
+  if (typeof folder !== "string") {
+    problem = sentence({ kind: "failed", code: "sdk_reply_invalid" });
+    return null;
+  }
+  const paths = Array.isArray(named) ? named.map((path) => written(String(path))) : [];
+  const more = Number(count ?? 0) - paths.length;
+  return { folder, out: more > 0 ? [...paths, `and ${more} more`] : paths };
+}
+
+/** Adds the skill in a folder the owner picks. */
+async function adding(host: Host): Promise<void> {
+  const copy = await kept(host, "skill");
+  if (copy === null) return;
+  const done = await addSkill(host, here, copy.folder);
+  report(done);
+  if (done.ok) leftOut = copy.out;
 }
 
 /** Carries out one action of the page. Inputs: the bound host, the action id and the page's
@@ -132,6 +150,7 @@ async function adding(host: Host): Promise<void> {
 export async function act(host: Host, press: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
   const [verb, first = ""] = press.id.split(":");
   problem = "";
+  leftOut = [];
   if (verb === "add") await adding(host);
   if (verb === "toggle") report(await switchSkill(host, first, here, press.inputs?.[`on.${first}`] === "true"));
   if (verb === "read") open = { name: first, from: "0" };

@@ -73,6 +73,22 @@ test("Add a skill asks for a folder and adds the copy for the page's place", asy
   }
 });
 
+test("after a skill is added the page lists what was left out of the copy", async () => {
+  const left = Array.from({ length: 32 }, (_, at) => `.hidden${at}`);
+  const plugin = await served([], {
+    "owner.keep_folder": ok({ folder: "a".repeat(64), left_out: left, left_out_count: 40 }),
+  });
+  await plugin.render(settings);
+  await plugin.act("add");
+  for (const reply of Object.values(await plugin.renderBoth(settings))) {
+    const shown = texts(reply.page);
+    for (const line of ["Left out of the app's copy", left[0], left[31], "and 8 more"]) assert.ok(shown.includes(line), line);
+  }
+  await plugin.act("read:tidy");
+  await plugin.act("close");
+  assert.ok(!texts((await plugin.render(settings)).page).includes("Left out of the app's copy"));
+});
+
 test("a refused pick or skill says why, and a cancelled one says nothing", async () => {
   const cases = [
     [{ "owner.keep_folder": refused("folders_link") }, "That folder holds a link or a second name of a file, so nothing was added."],
@@ -108,6 +124,7 @@ test("Read shows the header, the text as written and the files, then closes", as
     const shown = texts(reply.page);
     assert.ok(shown.includes("name: tidy") && shown.includes("license: MIT"));
     assert.ok(shown.includes("# Tidy\n\n First.\n<!-- a note -->"));
+    assert.ok(shown.includes("Of these lines, agents get the name, the description and disable-model-invocation. The others are not used."));
     assert.ok(shown.some((line) => line.includes("SKILL.md")));
     assert.ok(actions(reply.page).includes("more:8000") && actions(reply.page).includes("close"));
   }

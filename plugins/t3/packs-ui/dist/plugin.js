@@ -786,6 +786,7 @@ function reading(skill             , later         )       {
     stack(
       heading(written(skill.name)),
       ...skill.header.map((line) => text(written(line), "muted")),
+      text("Of these lines, agents get the name, the description and disable-model-invocation. The others are not used.", "muted"),
       text(written(skill.text)),
       row(
         ...(later ? [button("From the start", "more:0", [], { look: "quiet" })] : []),
@@ -797,7 +798,7 @@ function reading(skill             , later         )       {
     ),
   );
 }
-return { reading };
+return { written, reading };
 })();
 
 const __m6 = (() => {
@@ -843,7 +844,7 @@ const { button, el, heading, reply, row, stack, text } = __m0;
 const { addSkill, removeSkill, skill, skills, switchSkill } = __m2;
 const { list: projects } = __m3;
 const { underSections } = __m4;
-const { reading } = __m5;
+const { reading, written } = __m5;
 const { card } = __m6;
 
 const KINDS = ["packs.PacksChanged"];
@@ -871,6 +872,7 @@ const SENTENCES                                   = {
   packs_skill_name: "The name in SKILL.md must be 1 to 64 lowercase letters, digits or -, with no - at either end and no ---.",
   packs_skill_no_file: "That folder has no SKILL.md file.",
   packs_skill_off_limit: "This skill is turned off in too many projects.",
+  packs_skill_two_files: "That folder has two files named like SKILL.md. Keep one and add it again.",
   packs_skill_taken: "A skill with this name is already added. Remove it first.",
   plugin_off: "Skills are turned off under App plugins.",
   packs_skills_too_large: "All your skills together can be up to 32 MB and 1800 files and folders. Remove one first.",
@@ -880,6 +882,7 @@ let here                = null;
 let open                                                          = null;
 let removing                = null;
 let problem = "";
+let leftOut                    = [];
 
 function sentence(refusal         )         {
   const code = "code" in refusal ? refusal.code : refusal.kind;
@@ -934,6 +937,7 @@ async function render(host      , input             )                       {
   return paged(stack(
     ...top,
     ...(problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })]),
+    ...(leftOut.length === 0 ? [] : [heading("Left out of the app's copy"), ...leftOut.map((line) => text(line, "muted"))]),
     ...(read.value.length === 0 ? [text(WHAT)] : []),
     row(button("Add a skill", "add", [], { icon: "plus" })),
     text("The app keeps its own copy and runs nothing in it. Hidden files and files that look like keys are left out.", "muted"),
@@ -947,20 +951,34 @@ function report(done                 )       {
   if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
 }
 
-async function adding(host      )                {
-  const answer = await host.call("owner.keep_folder", { for: "skill" });
+async function kept(host      , purpose         )                                                                               {
+  const answer = await host.call("owner.keep_folder", { for: purpose });
   if (!("ok" in answer)) {
     report({ ok: false, refusal: answer.refused });
-    return;
+    return null;
   }
-  const { folder } = (answer.ok ?? {})                                 ;
-  if (typeof folder !== "string") problem = sentence({ kind: "failed", code: "sdk_reply_invalid" });
-  else report(await addSkill(host, here, folder));
+  const { folder, left_out: named, left_out_count: count } = (answer.ok ?? {})                                     ;
+  if (typeof folder !== "string") {
+    problem = sentence({ kind: "failed", code: "sdk_reply_invalid" });
+    return null;
+  }
+  const paths = Array.isArray(named) ? named.map((path) => written(String(path))) : [];
+  const more = Number(count ?? 0) - paths.length;
+  return { folder, out: more > 0 ? [...paths, `and ${more} more`] : paths };
+}
+
+async function adding(host      )                {
+  const copy = await kept(host, "skill");
+  if (copy === null) return;
+  const done = await addSkill(host, here, copy.folder);
+  report(done);
+  if (done.ok) leftOut = copy.out;
 }
 
 async function act(host      , press                                                                             )                {
   const [verb, first = ""] = press.id.split(":");
   problem = "";
+  leftOut = [];
   if (verb === "add") await adding(host);
   if (verb === "toggle") report(await switchSkill(host, first, here, press.inputs?.[`on.${first}`] === "true"));
   if (verb === "read") open = { name: first, from: "0" };
