@@ -1,7 +1,13 @@
+import { failure } from "./editor-words.js";
 import { commandForAction, unrun } from "./terminals.js";
 
 const RUN_PAGE = "project-ui";
 const RUN = /^editor:run:(.+)$/u;
+/** The pages whose presses may show a file: each draws the file's path just before the button. */
+const SHOW_PAGES = Object.freeze(["changes-ui", "github-ui"]);
+const SHOW = /^editor:show:([A-Za-z0-9_.-]{1,128}):(0|[1-9][0-9]{0,8})$/u;
+/** A path that can be read on screen: no control, format or line character. */
+const PATH = /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]{1,1024}$/u;
 /** How often an editor that is not listening yet is asked, and the pause between. */
 const TRIES_MAX = 12;
 const PAUSE_MS = 1000;
@@ -11,6 +17,7 @@ const NOT_RUN = "The command was not run in the editor.";
 const ELSEWHERE = "Run it in the Terminals tab";
 const TYPED = "Typed into a new terminal in the editor.";
 const YOURS = " Press Enter there.";
+const UNSHOWN = "The file was not shown.";
 const UNSURE = "The command may not have run. Look at the editor's terminals before you try again.";
 const NOTHING = "The command could not be run in the editor, so nothing ran.";
 const EDITOR_REFUSED = Object.freeze({
@@ -86,8 +93,31 @@ export function createEditorAsks({ invoke, box, timers }) {
     }
   }
 
+  async function show(project, asked, page) {
+    const mine = ++round;
+    const at = await opened(project, "The file shows once the editor is open.", page, mine);
+    if (at === null || at.left) return;
+    if (at.code !== undefined) return box.tell(project, UNSHOWN);
+    try {
+      await listened(project, { reveal: asked }, () => mine === round);
+      box.tell(project, "");
+    } catch (code) {
+      box.tell(project, failure(String(code)).line);
+    }
+  }
+
   return {
-    press(plugin, id, _button, page) {
+    press(plugin, id, button, page) {
+      const file = SHOW_PAGES.includes(plugin) ? SHOW.exec(id) : null;
+      if (file !== null) {
+        const [, agent, line] = file;
+        const path = button?.previousElementSibling?.textContent ?? "";
+        const { route } = page;
+        if (route.name === "project" && PATH.test(path)) {
+          show(route.id, { agent: agent === "-" ? null : agent, path, line: Number(line) || null }, page);
+        }
+        return true;
+      }
       const found = plugin === RUN_PAGE ? RUN.exec(id) : null;
       const command = found === null ? null : commandForAction(`term:run:${found[1]}`);
       if (command === null) return false;

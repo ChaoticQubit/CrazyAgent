@@ -21,6 +21,7 @@ const SENTENCES = Object.freeze({
   editor_not_shown: "The editor could not show this.",
   editor_asks_full: "The editor is still busy with what it was asked before. Try again in a moment.",
   editor_path_invalid: "The editor cannot show a path like this.",
+  ide_agent_unknown: "The agent's copy is no longer there.",
   editor_path_outside: "A link leads out of the project's folder, so the editor does not show it.",
   editor_path_missing: "There is no file or folder there any more.",
   editor_project_invalid: "CrazyAgent did not recognise this project.",

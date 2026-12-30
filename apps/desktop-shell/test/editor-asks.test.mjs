@@ -37,7 +37,7 @@ function rig({ opened = { open: true }, answers = [PLAN, { ran: true }], approve
     await settle();
     return taken;
   };
-  return { seen, press, last: () => seen.told.at(-1) };
+  return { seen, press, asks, page, last: () => seen.told.at(-1) };
 }
 
 test("a run opens the editor, asks with the plan and sends the line's place and digest", async () => {
@@ -119,4 +119,37 @@ test("a press on a placed page reaches the editor and not the page's plugin", as
   const entry = { plugin: {}, place: { plugin: "project-ui" }, note: { textContent: "" } };
   assert.equal(act(entry, "editor:run:p1:3:1"), true);
   assert.deepEqual(seen, [["project-ui", "editor:run:p1:3:1", ["ask", "go", "route", "terminals"]]]);
+});
+
+const BUTTON = (path) => ({ previousElementSibling: { textContent: path } });
+const show = async (app, id, path, plugin = "changes-ui", route = { name: "project", id: "p1" }) => {
+  const taken = app.asks.press(plugin, id, BUTTON(path), { ...app.page, route });
+  await settle();
+  return taken;
+};
+
+test("a shown file is named by the text beside the press, in the agent's copy at its line", async () => {
+  const app = rig({ answers: [{ shown: true }] });
+  assert.equal(await show(app, "editor:show:a1:12", "src/a b.ts"), true);
+  assert.equal(await show(app, "editor:show:-:0", "secrets.env", "github-ui"), true);
+  assert.deepEqual(app.seen.went, ["#/project/p1/ide", "#/project/p1/ide"]);
+  assert.deepEqual(app.seen.actions.map(([, args]) => args.action), [
+    { reveal: { agent: "a1", path: "src/a b.ts", line: 12 } },
+    { reveal: { agent: null, path: "secrets.env", line: null } },
+  ]);
+  assert.equal(app.last().words, "");
+});
+
+test("a file that cannot be shown says why, and a hidden name is never sent", async () => {
+  const gone = rig({ answers: ["ide_agent_unknown"] });
+  await show(gone, "editor:show:a1:0", "a.ts");
+  assert.match(gone.last().words, /copy is no longer there/u);
+  const shut = rig({ opened: { code: "editor_server_start_failed" } });
+  await show(shut, "editor:show:-:0", "a.ts");
+  assert.equal(shut.last().words, "The file was not shown.");
+  const app = rig();
+  for (const name of ["", "a\u202eb", "a\nb", "x".repeat(1025)]) await show(app, "editor:show:-:0", name);
+  assert.equal(await show(app, "editor:show:-:0", "a.ts", "evil-ui"), false);
+  assert.equal(await show(app, "editor:show:-:0", "a.ts", "changes-ui", { name: "home" }), true);
+  assert.deepEqual(app.seen.actions, []);
 });

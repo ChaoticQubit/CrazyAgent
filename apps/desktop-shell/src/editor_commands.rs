@@ -155,10 +155,16 @@ pub enum Action {
         line: u32,
         digest: String,
     },
+    /// Shows a file of the project, or of one agent's copy, in the open editor.
+    Reveal {
+        agent: Option<String>,
+        path: String,
+        line: Option<u32>,
+    },
 }
 
 /// Where the build stands, a fetch of it, the open editors, the end of the project's editor,
-/// or a saved command's plan and its run there. Output: the host's reply without any address or
+/// a saved command's plan and its run there, or a file shown there. Output: the host's reply without any address or
 /// path but the folder a plan names; `running` stays true when the owner keeps it.
 ///
 /// # Errors
@@ -189,7 +195,7 @@ pub async fn editor_ask(
         Action::Close => return public(editor.close(project).await?),
         #[cfg(not(target_os = "macos"))]
         Action::Close => return Err("editor_platform_unqualified".to_owned()),
-        Action::Plan { .. } | Action::Run { .. } => {
+        Action::Plan { .. } | Action::Run { .. } | Action::Reveal { .. } => {
             return Err("editor_command_invalid".to_owned());
         }
     };

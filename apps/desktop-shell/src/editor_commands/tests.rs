@@ -363,3 +363,30 @@ fn a_plan_of_any_level_reaches_the_owner_and_a_run_answers_without_the_terminal(
         Err("editor_reply_malformed".to_owned())
     );
 }
+
+#[test]
+fn a_file_is_shown_by_its_plain_path_and_an_agent_by_its_name() {
+    let shown = action(json!({ "reveal": { "path": "src/a.ts", "agent": "a1", "line": 4 } }));
+    let (phase, body) = request(&shown, "p1").unwrap().unwrap();
+    assert_eq!(phase, Phase::Act);
+    assert_eq!(
+        body,
+        json!({ "do": "reveal", "project": "p1", "agent": "a1", "path": "src/a.ts", "line": 4 })
+    );
+    assert_eq!(
+        answer(&shown, &json!({ "shown": true })),
+        Ok(json!({ "shown": true }))
+    );
+    for forged in [
+        json!({ "reveal": { "path": "a\nb" } }),
+        json!({ "reveal": { "path": "" } }),
+        json!({ "reveal": { "path": "a".repeat(4097) } }),
+        json!({ "reveal": { "path": "a", "agent": "../x" } }),
+    ] {
+        assert_eq!(
+            request(&action(forged.clone()), "p1").err().as_deref(),
+            Some("editor_path_invalid"),
+            "{forged}"
+        );
+    }
+}
