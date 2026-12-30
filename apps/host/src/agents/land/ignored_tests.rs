@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use kernel_processes::exec::Said;
 use sdk::generated::agents::{Agent, Provide};
 
-use super::below::Below;
 use super::ignored::{ignored_since, unopened};
 use super::putback_tests::{Thing, commit, file, finished, on_disk, put};
 use super::settle_tests::{activity, leftovers, stopped_at};
 use super::steps::acting;
 use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN, git};
+use kernel_storage::folder::Below;
 
 const IGNORES: &str = ".env\nlogs/\nnode_modules/\ntarget/\nlink\n*.bin\nwarning*\n";
 
