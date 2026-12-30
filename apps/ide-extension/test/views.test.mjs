@@ -125,7 +125,8 @@ test("every refusal the host can give has its own sentence and shows no code", (
     agents_nothing_to_commit agents_nothing_to_undo agents_project_no_commit agents_running agents_still_open
     agents_still_running agents_task_invalid agents_terminal_only agents_update_conflict
     agents_update_unfinished`.split(/\s+/u));
-  const codes = new Set([...calls, ...changes].filter((code) => !elsewhere.has(code)));
+  const reading = named(["../../../crates/landing/src/diff.rs"], /"(diff_[a-z_]+)"/gu);
+  const codes = new Set([...calls, ...changes, ...reading].filter((code) => !elsewhere.has(code)));
   assert.ok(codes.size >= 80, `${codes.size} codes found`);
   const other = refusal("no_such_code");
   const silent = [...codes, "host_reply_unreadable"].filter((code) => refusal(code) === other);

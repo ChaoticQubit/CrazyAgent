@@ -106,7 +106,7 @@ function withoutText(set, file) {
             return "This is a submodule that the change removes, so there is no text to show.";
         return "This is a submodule. The change points it at another commit, so there is no text to show.";
     }
-    if (file.same && file.marks.includes("mode")) {
+    if (file.same && file.old_path === null && file.marks.includes("mode")) {
         const now = file.marks.includes("program") ? "can now" : "can no longer";
         return `Only the file mode changed: ${(0, panel_js_1.plain)((0, panel_js_1.shownPath)(file.path))} ${now} run as a program.`;
     }
@@ -161,8 +161,12 @@ function sourceControl(call, sets) {
     });
     const draw = () => {
         const { sets: all, more, trouble } = sets.listing();
-        old.follow(all);
-        const label = (set) => read.newer(set) ? `${set.name} (newer changes are waiting)` : labelOf(set);
+        old.follow(all, trouble === undefined && !more);
+        const label = (set) => {
+            if (stateOf(set) !== "open" || !read.newer(set))
+                return labelOf(set);
+            return `${set.name} (${set.running ? "still working, " : ""}newer changes are waiting)`;
+        };
         const lines = all.map((set) => ({ id: `set:${set.id}`, label: label(set), set }));
         const notes = [
             ...(trouble === undefined ? [] : [{ id: "trouble", label: trouble, set: undefined }]),

@@ -72,20 +72,31 @@ export function readState() {
 
 /**
  * Says in every diff the owner opened that it is old, for as long as its set is listed at
- * another head. Inputs: none. Output: the side taken note of, the follower of the list and
- * what to dispose.
+ * another head. A diff whose document is closed or whose set is gone is no longer followed.
+ * Inputs: none. Output: the side taken note of, the follower of the list, which is told
+ * whether it is the whole list, and what to dispose.
  */
 export function oldDiffs() {
   let control: vscode.CommentController | undefined;
   const sides = new Map<string, { uri: vscode.Uri; thread?: vscode.CommentThread }>();
+  const drop = (key: string): void => {
+    sides.get(key)?.thread?.dispose();
+    sides.delete(key);
+  };
+  const closing = vscode.workspace.onDidCloseTextDocument((document) => drop(document.uri.toString()));
   return {
     add(uri: vscode.Uri): void {
       if (!sides.has(uri.toString())) sides.set(uri.toString(), { uri });
     },
-    follow(sets: ChangeSet[]): void {
-      for (const side of sides.values()) {
+    follow(sets: ChangeSet[], whole: boolean): void {
+      for (const [key, side] of sides) {
         const of = sideAt(side.uri);
-        const old = sets.some((set) => set.id === of?.id && set.head !== of.head);
+        const set = sets.find((one) => one.id === of?.id);
+        if (set === undefined) {
+          if (whole) drop(key);
+          continue;
+        }
+        const old = set.head !== of?.head;
         if (old && side.thread === undefined) {
           const note = { body: OLD, mode: vscode.CommentMode.Preview, author: { name: "CrazyAgent" } };
           control ??= vscode.comments.createCommentController("crazyagent.old", "CrazyAgent changes");
@@ -98,6 +109,9 @@ export function oldDiffs() {
         }
       }
     },
-    dispose: (): void => control?.dispose(),
+    dispose: (): void => {
+      closing.dispose();
+      control?.dispose();
+    },
   };
 }

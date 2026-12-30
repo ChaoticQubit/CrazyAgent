@@ -86,15 +86,26 @@ function readState() {
 function oldDiffs() {
     let control;
     const sides = new Map();
+    const drop = (key) => {
+        sides.get(key)?.thread?.dispose();
+        sides.delete(key);
+    };
+    const closing = vscode.workspace.onDidCloseTextDocument((document) => drop(document.uri.toString()));
     return {
         add(uri) {
             if (!sides.has(uri.toString()))
                 sides.set(uri.toString(), { uri });
         },
-        follow(sets) {
-            for (const side of sides.values()) {
+        follow(sets, whole) {
+            for (const [key, side] of sides) {
                 const of = (0, sides_js_1.sideAt)(side.uri);
-                const old = sets.some((set) => set.id === of?.id && set.head !== of.head);
+                const set = sets.find((one) => one.id === of?.id);
+                if (set === undefined) {
+                    if (whole)
+                        drop(key);
+                    continue;
+                }
+                const old = set.head !== of?.head;
                 if (old && side.thread === undefined) {
                     const note = { body: OLD, mode: vscode.CommentMode.Preview, author: { name: "CrazyAgent" } };
                     control ??= vscode.comments.createCommentController("crazyagent.old", "CrazyAgent changes");
@@ -108,6 +119,9 @@ function oldDiffs() {
                 }
             }
         },
-        dispose: () => control?.dispose(),
+        dispose: () => {
+            closing.dispose();
+            control?.dispose();
+        },
     };
 }

@@ -236,6 +236,14 @@ test("a change of the file mode alone says so and opens no two equal sides", asy
   ]);
 });
 
+test("a renamed file whose mode changed still opens as a diff", async (t) => {
+  const files = [file({ path: "b.sh", old_path: "a.sh", status: "renamed", same: true, marks: ["program", "mode"] })];
+  const { control, stand, press } = await project(t, { files });
+  await press(control.groups[0].resourceStates[0]);
+  assert.equal(stand.ran[0][0], "vscode.diff");
+  assert.deepEqual(stand.said, []);
+});
+
 test("the Accept prompt says what the files are, not only their tooltips", async (t) => {
   const programs = ["a", "b", "c", "d"].map((path) => file({ path, marks: ["program"] }));
   const files = [

@@ -102,3 +102,34 @@ test("a set whose files were never opened is accepted at the head in the list", 
   await page.act("accept");
   assert.deepEqual(page.sent("ide.accept"), [{ id: "ag-1-1", head: NEXT, message: "feat: x" }]);
 });
+
+test("a set that is no longer open says what it is, not that newer changes wait", async (t) => {
+  const page = await read(t);
+  page.at.sets = [set({ head: NEXT, open: false })];
+  await page.refresh();
+  assert.equal(page.control.groups[0].label, "Fix the parser (discarded, can be restored)");
+});
+
+test("a set that is read and still runs says both", async (t) => {
+  const page = await read(t);
+  page.at.sets = [set({ head: NEXT, running: true })];
+  await page.refresh();
+  assert.equal(page.control.groups[0].label, "Fix the parser (still working, newer changes are waiting)");
+});
+
+test("a diff whose document was closed gets no note at a later head", async (t) => {
+  const page = await read(t);
+  const [, , after] = page.stand.ran[0];
+  page.stand.closed.fire({ uri: after });
+  await wrote(page);
+  assert.deepEqual(page.stand.threads(), []);
+});
+
+test("the note of an old diff goes when its set leaves the list", async (t) => {
+  const page = await read(t);
+  await wrote(page);
+  assert.equal(page.stand.threads().length, 1);
+  page.at.sets = [];
+  await page.refresh();
+  assert.deepEqual(page.stand.threads(), []);
+});
