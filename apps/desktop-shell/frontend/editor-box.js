@@ -118,8 +118,9 @@ function draw(document, parts, said) {
 
 /** Shows a project's editor in the box of its IDE tab: it downloads and starts it with no
  * press, keeps the native view over the box, hides it under anything else and when the tab is
- * left, moves it to a window of its own and back or closes it when the owner asks, and says why
- * when it cannot be shown. Inputs: the window, its document and the shell's `invoke`. Output: `until(project)`, which resolves to `{open: true}` once that
+ * left, moves it to a window of its own and back or closes it when the owner asks, goes to the
+ * project's Changes page when the owner asks for that in the editor, and says why when it cannot
+ * be shown. Inputs: the window, its document and the shell's `invoke`. Output: `until(project)`, which resolves to `{open: true}` once that
  * project's editor shows, `{code}` when it cannot, or `{left: true}` when the owner left or
  * another was waited for; and `tell(project, words, offer)`, which says words on that
  * project's tab, with `offer` as `{label, run}` for a button, until the tab is left. */
@@ -319,6 +320,15 @@ export function createEditorBox({ window, document, invoke }) {
     soon();
   }
 
+  /** Goes to the project's Changes page when the owner pressed the editor's button for it. */
+  async function follows(at) {
+    if (!at.open || at.busy || at.asking) return;
+    at.asking = true;
+    const told = await ask(at, "page").catch(() => null);
+    at.asking = false;
+    if (told?.changes === true && current(at)) window.location.hash = `#/project/${at.project}/changes`;
+  }
+
   function fit() {
     const scrolled = document.querySelector(".frame-main")?.scrollTop ?? 0;
     const top = parts.screen.getBoundingClientRect().top + scrolled;
@@ -351,7 +361,7 @@ export function createEditorBox({ window, document, invoke }) {
       });
     }
     if (visit === null) {
-      visit = { project, parts, open: false, busy: false, sending: false, placed: "" };
+      visit = { project, parts, open: false, busy: false, sending: false, asking: false, placed: "" };
       draw(document, parts, said?.project === project ? said : null);
       open(visit);
     }
@@ -374,7 +384,10 @@ export function createEditorBox({ window, document, invoke }) {
   }
 
   function recheck() {
-    if (visit !== null) visit.placed = "";
+    if (visit !== null) {
+      visit.placed = "";
+      follows(visit);
+    }
     soon();
   }
 

@@ -381,6 +381,7 @@ impl Drop for Bridge {
     fn drop(&mut self) {
         self.served.grant().ended = true;
         self.served.asks.end();
+        self.served.changes.page.end();
         self.served.shut_every();
         self.closed.store(true, Ordering::SeqCst);
         let _ = self.thread.take().map(JoinHandle::join);
@@ -553,6 +554,10 @@ impl Served {
             "ide.accept" => self.change_accept(read(call.args)?),
             "ide.discard" => self.change_discard(&read(call.args)?),
             "ide.restore" => self.change_restore(&read(call.args)?),
+            "ide.open_changes" => {
+                let Nothing {} = read(call.args)?;
+                self.open_changes()
+            }
             "ide.next" => {
                 let Nothing {} = read(call.args)?;
                 Ok(self.asks.take(HOLD))

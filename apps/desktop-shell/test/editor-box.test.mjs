@@ -81,6 +81,7 @@ function rig(host) {
     editor,
     calls,
     frame,
+    hash: () => window.location.hash,
     names: () => calls.map(([command, args]) => args?.action ?? command.replace("editor_", "")),
     async show(project = "p1", plugin = "ide-ui") {
       const node = element("section");
@@ -561,4 +562,37 @@ test("words about a waiting run stand on the tab while it starts and after it op
   await app.leave();
   await app.show();
   assert.doesNotMatch(app.text(), /was not run/u);
+});
+
+test("the editor's button for the Changes page opens that project's page, once", async () => {
+  let wanted = false;
+  const app = rig(states([READY], {
+    editor_ask: ({ action }) => {
+      if (action !== "page") return READY;
+      const told = { changes: wanted, project: "p2" };
+      wanted = false;
+      return told;
+    },
+  }));
+  await app.show();
+  await app.second();
+  assert.equal(app.hash(), "#/project/p1/ide");
+  wanted = true;
+  await app.second();
+  assert.equal(app.hash(), "#/project/p1/changes");
+});
+
+test("a host that cannot say whether the page is asked for changes nothing", async () => {
+  const app = rig(states([READY], {
+    editor_ask: ({ action }) => {
+      if (action === "page") throw "editor_not_open";
+      return READY;
+    },
+  }));
+  await app.show();
+  await app.second();
+  await app.second();
+  assert.equal(app.hash(), "#/project/p1/ide");
+  assert.ok(app.names().filter((name) => name === "page").length >= 2);
+  assert.ok(app.named("Close editor"), "the editor still shows");
 });

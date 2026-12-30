@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use sdk::generated::agents::Provide;
 
+use super::asks::{self, Asks};
 use super::{Allowance, CALLER, Limit, Served, code, locked, titled};
 use crate::agents::AgentCaps;
 use crate::agents::reads::sets::{ChangeSet, FileKind, SetFile, SetFiles};
@@ -33,6 +34,13 @@ const ASKS: Limit = Limit {
     most: 400,
     back: Duration::from_millis(25),
 };
+
+/// How often one launch may ask for the Changes page, and how long it waits for the app.
+const PAGES: Limit = Limit {
+    most: 3,
+    back: Duration::from_secs(5),
+};
+const PAGE_WAIT: Duration = Duration::from_secs(3);
 
 /// The refusal of a change set that is not one of this project's.
 const UNKNOWN: &str = "ide_changes_unknown";
@@ -184,6 +192,9 @@ pub(super) struct Changes {
     looked: Condvar,
     texts: Mutex<VecDeque<Arc<Paged>>>,
     asks: Mutex<Allowance>,
+    pages: Mutex<Allowance>,
+    /// The asks for the project's Changes page, which the app takes.
+    pub(super) page: Asks,
 }
 
 impl Changes {
@@ -193,6 +204,8 @@ impl Changes {
             looked: Condvar::new(),
             texts: Mutex::default(),
             asks: Mutex::new(Allowance::full(ASKS, now)),
+            pages: Mutex::new(Allowance::full(PAGES, now)),
+            page: Asks::default(),
         }
     }
 }
@@ -261,6 +274,27 @@ fn row(file: &SetFile) -> Value {
 }
 
 impl Served {
+    /// Whether the owner pressed the editor's button for the project's Changes page since the
+    /// app last asked. It names no more than the page, so nothing the editor says reaches it.
+    pub(crate) fn page_wanted(&self) -> bool {
+        let page = &self.changes.page;
+        let ask = page.take(Duration::ZERO)["ask"].as_u64();
+        ask.is_some_and(|ask| page.answer(ask, true).is_ok())
+    }
+
+    /// Asks the app for the project's Changes page and waits until the app takes that.
+    pub(super) fn open_changes(&self) -> Result<Value, String> {
+        if !locked(&self.changes.pages).take(Instant::now()) {
+            return Err("ide_changes_too_many".to_owned());
+        }
+        let put = self.changes.page.put(json!({}), PAGE_WAIT);
+        put.map_err(|code| match code {
+            asks::FULL => "ide_changes_too_many",
+            _ => "ide_changes_page_closed",
+        })?;
+        Ok(json!({}))
+    }
+
     fn sets(&self) -> Result<&dyn Sets, String> {
         self.agents
             .sets()

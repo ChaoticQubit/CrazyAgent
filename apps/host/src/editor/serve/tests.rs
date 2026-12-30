@@ -345,6 +345,18 @@ fn a_reveal_is_checked_here_and_asked_only_of_an_open_editor_that_listens() {
 }
 
 #[test]
+fn only_an_open_editor_can_ask_for_the_changes_page() {
+    let case = Case::new();
+    let mut rig = rig();
+    rig.install();
+    rig.save("sandboxed", "1");
+    rig.dispatch = rig.dispatch.with_agents(Arc::new(case.restarted()));
+    assert_eq!(rig.ask("page")["refused"], "editor_not_open");
+    assert_eq!(rig.opened()["refused"], Value::Null);
+    assert_eq!(rig.ask("page"), json!({"changes": false}));
+}
+
+#[test]
 fn only_a_host_with_agents_hands_its_editor_the_bridges_capability() {
     let case = Case::new();
     let mut rig = rig();

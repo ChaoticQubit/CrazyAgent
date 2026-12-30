@@ -436,6 +436,30 @@ fn a_decision_needs_a_set_of_this_project_a_whole_head_and_a_fit_message() {
 }
 
 #[test]
+fn the_changes_page_is_asked_for_once_and_only_while_the_app_takes_it() {
+    let place = place();
+    assert!(!place.bridge.served().page_wanted());
+    std::thread::scope(|scope| {
+        let asks = scope.spawn(|| place.ask("ide.open_changes", json!({})));
+        let deadline = Instant::now() + super::PAGE_WAIT;
+        assert!(poll_until(deadline, || place.bridge.served().page_wanted()));
+        assert_eq!(asks.join().unwrap()["kind"], "ok");
+    });
+    assert!(
+        !place.bridge.served().page_wanted(),
+        "one press opens it once"
+    );
+    let alone = place.ask("ide.open_changes", json!({}));
+    assert_eq!(alone, refused("ide_changes_page_closed"));
+    assert!(
+        !place.bridge.served().page_wanted(),
+        "a press given up opens nothing"
+    );
+    let named = place.ask("ide.open_changes", json!({ "project": "p2" }));
+    assert_eq!(named, refused("ide_request_invalid"));
+}
+
+#[test]
 fn a_set_of_another_project_is_unknown() {
     let place = place();
     let (agent, _) = place.stopped();
