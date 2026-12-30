@@ -9,11 +9,12 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::color::COUNT;
 use alacritty_terminal::term::{Config, Osc52, Term};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use bound::{Bounded, STRING_BYTES_MAX, ZERO_WIDTH_MAX};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -57,6 +58,23 @@ impl Dimensions for Size {
 
     fn columns(&self) -> usize {
         COLUMNS
+    }
+}
+
+/// Six lines of so many columns.
+struct Wide(usize);
+
+impl Dimensions for Wide {
+    fn total_lines(&self) -> usize {
+        6
+    }
+
+    fn screen_lines(&self) -> usize {
+        6
+    }
+
+    fn columns(&self) -> usize {
+        self.0
     }
 }
 
@@ -286,6 +304,152 @@ fn saved_keyboard_modes_cursors_tabs_and_colours_do_not_add_up() {
     assert!(screen.grew() < SMALL, "{}", screen.grew());
 }
 
+/// The time the terminal takes for one sequence, the best of a few.
+fn cost(before: &str, sequence: &str) -> Duration {
+    let columns = 1_000;
+    let mut term = Term::new(Config::default(), &Wide(columns), Told::default());
+    let mut parser = Bounded::default();
+    parser.advance(&mut term, "x".repeat(columns * 6).as_bytes());
+    let mut best = Duration::MAX;
+    for _ in 0..5 {
+        parser.advance(&mut term, before.as_bytes());
+        let start = Instant::now();
+        parser.advance(&mut term, sequence.as_bytes());
+        best = best.min(start.elapsed());
+    }
+    best
+}
+
+#[test]
+fn a_short_sequence_costs_no_more_than_the_characters_it_draws() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let drawn = cost("a", "\x1b[65535b");
+    for (before, sequence) in [
+        ("\x1b[4ha", "\x1b[65535b"),
+        ("\x1b[4h\u{6a21}", "\x1b[65535b"),
+        ("\x1b[3g\x1b[999C", "\x1b[65535Z"),
+        ("\x1b[3g\r", "\x1b[65535I"),
+    ] {
+        let cost = cost(before, sequence);
+        assert!(
+            cost < 4 * drawn,
+            "{before:?} {sequence:?} {cost:?} {drawn:?}"
+        );
+    }
+}
+
+#[test]
+fn an_update_lasts_from_its_first_start_to_its_end_or_a_reset() {
+    let mut screen = screen();
+    for end in ["\x1b[?2026l", "\x1bc"] {
+        assert_eq!(screen.parser.updating(), None);
+        screen.feed(b"\x1b[?2026hab");
+        let since = screen.parser.updating();
+        assert!(since.is_some());
+        screen.feed(b"\x1b[?2026hcd");
+        assert_eq!(screen.parser.updating(), since);
+        assert!(screen.text().ends_with("abcd"), "{}", screen.text());
+        screen.feed(end.as_bytes());
+    }
+    assert_eq!(screen.parser.updating(), None);
+}
+
+/// Numbers that look random and are the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) as usize % sides
+    }
+}
+
+#[test]
+fn random_output_read_in_random_shares_does_what_it_does_read_whole() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let config = Config {
+        scrolling_history: 30,
+        ..Config::default()
+    };
+    let narrow = [
+        "a",
+        "b",
+        "~",
+        " ",
+        "hello",
+        "\r",
+        "\n",
+        "\t",
+        "\x08",
+        "\x1b[4h",
+        "\x1b[4l",
+        "\x1b[?7l",
+        "\x1b[?7h",
+        "\x1b[31m",
+        "\x1b[1;4m",
+        "\x1b[m",
+        "\x1b(0",
+        "\x1b(B",
+        "\x0e",
+        "\x0f",
+        "\x1b)0",
+        "\x1b[2;4r",
+        "\x1b[r",
+        "\x1bM",
+        "\x1b7",
+        "\x1b8",
+        "\x1bH",
+        "\x1b[3g",
+        "\x1b[J",
+        "\x1b[1J",
+        "\x1b[2J",
+        "\x1b[K",
+        "\x1b[?1049h",
+        "\x1b[?1049l",
+        "\x1b#8",
+        "\x1b[?6h",
+        "\x1b[?6l",
+        "\x1b[58;5;9m",
+        "\x1bc",
+    ];
+    let wide = ["\u{6a21}", "\u{1f600}", "\u{6a21}\x1b[9b"];
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    for round in 0..3_000 {
+        let mut text = String::new();
+        let pick_wide = round % 2 == 0;
+        for _ in 0..1 + dice.roll(60) {
+            let last = [
+                'A', 'B', 'C', 'D', 'G', 'L', 'M', 'P', 'S', 'T', 'X', 'Z', '@', 'b',
+            ];
+            match dice.roll(4) {
+                0 => {
+                    let count = [0, 1, 2, 3, 7, 39, 40, 41, 77, 300][dice.roll(10)];
+                    text += &format!("\x1b[{count}{}", last[dice.roll(last.len())]);
+                }
+                1 if pick_wide => text += wide[dice.roll(wide.len())],
+                _ => text += narrow[dice.roll(narrow.len())],
+            }
+        }
+        if pick_wide {
+            text = text.replace("\x1b[4h", "");
+        }
+        let mut shares = Term::new(config.clone(), &Size, Told::default());
+        let mut whole = Term::new(config.clone(), &Size, Told::default());
+        Processor::<StdSyncHandler>::new().advance(&mut whole, text.as_bytes());
+        let mut parser = Bounded::default();
+        let mut rest = text.as_bytes();
+        while !rest.is_empty() {
+            let cut = 1 + dice.roll(rest.len());
+            let step = parser.advance_some(&mut shares, &rest[..cut], 1 + dice.roll(50), 0);
+            assert!(step.read > 0 && step.work > 0);
+            rest = &rest[step.read..];
+        }
+        same(&format!("{round} {text:?}"), &shares, &whole);
+    }
+}
+
 /// Gives both terminals the same output and holds them equal.
 fn both(name: &str, parts: [&str; 3], new: &mut Term<Told>, plain: &mut Term<Told>) {
     let mut parser = Bounded::default();
@@ -294,6 +458,11 @@ fn both(name: &str, parts: [&str; 3], new: &mut Term<Told>, plain: &mut Term<Tol
         parser.advance(new, part.as_bytes());
         bare.advance(plain, part.as_bytes());
     }
+    same(name, new, plain);
+}
+
+/// Holds two terminals equal: every line, the cursor, the modes and the colours.
+fn same(name: &str, new: &Term<Told>, plain: &Term<Told>) {
     let history = plain.grid().history_size();
     assert_eq!(new.grid().history_size(), history, "{name}");
     let point = |term: &Term<Told>| (term.grid().cursor.point, term.grid().display_offset());

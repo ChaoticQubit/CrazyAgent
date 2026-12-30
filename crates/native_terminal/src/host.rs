@@ -3,7 +3,7 @@ use super::a11y;
 use super::codec;
 use super::event::{MouseKind, ViewEvent};
 use super::pane::Pane;
-use super::pane::{Action, GRID_MAX, Input};
+use super::pane::{Action, GRID_MAX, Input, UPDATE_WAIT};
 use super::render::{GPU_FAULT, Shared};
 use super::screen;
 use super::screen::Geometry;
@@ -17,7 +17,7 @@ use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 #[cfg(any(target_os = "macos", windows))]
 use tauri::Manager;
@@ -93,6 +93,7 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 static INBOX: OnceLock<mpsc::Sender<Fed>> = OnceLock::new();
 static SCHEDULED: AtomicBool = AtomicBool::new(false);
 static BLINKING: AtomicBool = AtomicBool::new(false);
+static WAKING: AtomicBool = AtomicBool::new(false);
 
 /// What a native view asks of the program behind it. The view's sender drops when the view
 /// is gone.
@@ -467,6 +468,19 @@ pub fn style(style: Style) -> Result<(), &'static str> {
     }
 }
 
+/// Asks for a drain after [`UPDATE_WAIT`], which draws a view whose program never ended its
+/// synchronized update. One such wake is on its way at a time.
+fn wake_later() {
+    if WAKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn(async {
+        tokio::time::sleep(UPDATE_WAIT).await;
+        WAKING.store(false, Ordering::Release);
+        schedule();
+    });
+}
+
 fn blink() {
     let more = with_native(|native| {
         native.shown = !native.shown;
@@ -565,6 +579,10 @@ impl Native {
         }
         if taken == DRAIN_MAX {
             schedule();
+        }
+        let now = Instant::now();
+        if self.table.entries_mut().any(|(_, e)| e.pane.held(now)) {
+            wake_later();
         }
         assert!(taken <= DRAIN_MAX);
     }
@@ -1138,7 +1156,7 @@ impl Native {
         );
     }
 
-    /// Draws every shown view whose screen changed, refits one whose backing scale changed,
+    /// Draws every shown view whose screen changed and is whole, refits one whose backing scale changed,
     /// and hands VoiceOver and the input method what the frame showed.
     fn draw_dirty(&mut self) {
         let moved: Vec<u64> = self
@@ -1165,10 +1183,12 @@ impl Native {
         let Some(style) = style.as_ref() else {
             return;
         };
+        let now = Instant::now();
         let mut drawn = 0;
         let mut refused = Vec::new();
         for (page, entry) in table.entries_mut() {
             if !entry.pane.dirty
+                || entry.pane.held(now)
                 || !platform::shown(&entry.platform)
                 || !platform::ready(&mut entry.platform)
             {
