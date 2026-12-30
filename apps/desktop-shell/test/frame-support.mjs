@@ -9,6 +9,7 @@ export const { keyHints, keyTable } = await import(new URL("keys.js", FRONTEND).
 export class Node {
   constructor(doc, tag) {
     Object.assign(this, { doc, tag, childNodes: [], parentNode: null, className: "", own: "", held: "" });
+    Object.assign(this, { scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
     this.attrs = new Map();
     this.listeners = new Map();
     this.style = { setProperty() {}, removeProperty() {} };
