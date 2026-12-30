@@ -1360,7 +1360,7 @@ mod engine_rows;
 #[cfg(test)]
 mod home_rows;
 #[cfg(test)]
-mod own_git_rows;
+pub(in crate::linux) mod own_git_rows;
 #[cfg(test)]
 mod scratch_rows;
 #[cfg(test)]

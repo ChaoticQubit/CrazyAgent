@@ -102,7 +102,7 @@ pub mod windows;
 
 #[cfg(test)]
 mod low_ports_tests;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "../../../test_support/poll_support/mod.rs"]
 mod poll_support;
 /// The test agents rows start under the real project profile: a private project, home,

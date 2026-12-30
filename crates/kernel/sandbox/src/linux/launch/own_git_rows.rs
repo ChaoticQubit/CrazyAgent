@@ -12,14 +12,14 @@ use std::process::{Command, Stdio};
 
 /// A project with one commit on `main`, two linked worktrees, a hook and a folder beside it that
 /// nothing may write.
-pub(super) struct Site {
-    pub(super) root: PathBuf,
-    pub(super) project: PathBuf,
+pub(in crate::linux) struct Site {
+    pub(in crate::linux) root: PathBuf,
+    pub(in crate::linux) project: PathBuf,
     outside: PathBuf,
     _temp: tempfile::TempDir,
 }
 
-pub(super) fn git(folder: &Path, args: &[&str]) -> String {
+pub(in crate::linux) fn git(folder: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -40,7 +40,7 @@ pub(super) fn git(folder: &Path, args: &[&str]) -> String {
 }
 
 impl Site {
-    pub(super) fn new() -> Self {
+    pub(in crate::linux) fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let [project, outside, data] = ["project", "outside", "data"].map(|name| root.join(name));
@@ -74,7 +74,7 @@ impl Site {
         }
     }
 
-    pub(super) fn agent(&self) -> ProjectSandbox {
+    pub(in crate::linux) fn agent(&self) -> ProjectSandbox {
         let [home, tmp] = ["home", "tmp"].map(|name| self.root.join(name));
         let network = SandboxNetwork::Only(Vec::new());
         ProjectSandbox::new(&STAND_IN, &self.project, &home, &tmp, network).unwrap()
@@ -90,7 +90,7 @@ impl Site {
             .supervise(calls, Some(&data))
     }
 
-    pub(super) fn supervised(&self, sandbox: ProjectSandbox) -> LinuxSandbox {
+    pub(in crate::linux) fn supervised(&self, sandbox: ProjectSandbox) -> LinuxSandbox {
         let launch = self.launch(sandbox, LinuxSupervisor::On);
         assert!(launch.supervision().is_some(), "no call supervisor here");
         launch
@@ -99,7 +99,7 @@ impl Site {
     /// Runs a script in a launch. Inputs: the launch, the folder it starts in and the script,
     /// which finds the project in `P` and the folder beside it in `O`. Output: whether it ended
     /// well, what it printed and what it said.
-    pub(super) fn run(
+    pub(in crate::linux) fn run(
         &self,
         launch: &LinuxSandbox,
         folder: &Path,
@@ -122,7 +122,7 @@ impl Site {
 
     /// The launch of an agent in a linked worktree of its own under the backend and supervision of
     /// another launch. Input: that launch. Output: the launch and its worktree.
-    pub(super) fn confined(&self, as_in: &LinuxSandbox) -> (LinuxSandbox, PathBuf) {
+    pub(in crate::linux) fn confined(&self, as_in: &LinuxSandbox) -> (LinuxSandbox, PathBuf) {
         let copy = (STAND_IN.access.state_folder)(&self.project).join("worktrees/own");
         let path = copy.to_str().unwrap();
         git(&self.project, &["worktree", "add", "-q", "-b", "own", path]);
