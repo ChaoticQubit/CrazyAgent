@@ -357,6 +357,22 @@ fn a_copy_left_without_a_record_goes_a_day_later_and_no_other_does() {
 }
 
 #[test]
+fn a_refused_import_leaves_the_same_copy_the_owner_picked() {
+    let (owner, home) = having(&["review"]);
+    let older = "---\nname: review\ndescription: Does review.\n---\nDid it.\n";
+    let file = home.path().join(".claude/skills/review/SKILL.md");
+    fs::write(file, older).expect("written");
+    import(&owner, None, &picked(&owner, &["review"]));
+    skill(home.path(), "review");
+    let open_pick = pick(&owner, "review");
+    let skills = picked(&owner, &["review"]);
+    assert_eq!(skills[0]["digest"], json!(open_pick), "one copy for both");
+    let done = import(&owner, None, &skills);
+    assert_eq!(problems(&done), [&json!("packs_skill_taken")], "{done}");
+    assert!(stands(&owner, &open_pick), "its sheet is still open");
+}
+
+#[test]
 fn no_copy_goes_while_a_record_cannot_be_read() {
     let (owner, _home) = having(&[]);
     let left = orphan(&owner, "a");
