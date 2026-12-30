@@ -31,6 +31,8 @@ mod keys_tests;
 mod launch_tests;
 #[cfg(all(test, unix))]
 mod mcp_tests;
+#[cfg(all(test, unix))]
+mod memory_tests;
 mod packs;
 #[cfg(test)]
 mod tests;
