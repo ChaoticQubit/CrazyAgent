@@ -71,7 +71,12 @@ impl<'a> Project<'a> {
 
     /// The remote and branch the current branch follows.
     pub(super) fn followed(&self) -> Option<(String, String)> {
-        remote::followed(&self.settings, self.branch.as_deref()?)
+        self.followed_by(self.branch.as_deref()?)
+    }
+
+    /// The remote and branch a branch follows.
+    pub(super) fn followed_by(&self, branch: &str) -> Option<(String, String)> {
+        remote::followed(&self.settings, branch)
     }
 
     /// The remote of a command that names none: the one the branch follows, else the only one,
@@ -154,7 +159,7 @@ pub(super) fn new_in(folder: &OwnedFd, name: &str) -> Result<File, String> {
 
 /// Fetches one remote into its copy and packs what the project does not have. Inputs: the git
 /// that signs in, the project, the remote, the one branch when it is not all that the remote's
-/// settings name and whether every tag comes, what the editor has, and the pack's number.
+/// settings name and whether every tag comes, what asks, and the pack's number.
 /// Output: how it went, and a line for each ref: its id and its name in the project. A first
 /// line `all` with the start of the names says that no other of them is there any more.
 fn one_remote(
@@ -169,7 +174,7 @@ fn one_remote(
     let mirror = Mirror::open(signed, &project.path, &address)?;
     let only = only.clone().map(|branch| vec![branch]);
     let branches = only.as_deref().or(remote.branches.as_deref());
-    let ran = mirror.fetch(branches, tags)?;
+    let ran = mirror.fetch(tags)?;
     if ran.code != 0 {
         let said = ran.said;
         return Ok((
@@ -186,12 +191,21 @@ fn one_remote(
         lines.push_str(&format!("all {start}\n"));
     }
     let mut wants = Vec::new();
-    let far = mirror.refs(FAR)?;
+    let mut far = mirror.refs(FAR, None)?;
+    if let Some(named) = branches {
+        let there = |branch: &&String| far.iter().any(|(_, name)| name == *branch);
+        if let Some(missing) = named.iter().find(|branch| !there(branch)) {
+            let said = format!("fatal: couldn't find remote ref {missing}");
+            return Ok((Reached { code: 128, said }, String::new()));
+        }
+        far.retain(|(_, name)| named.contains(name));
+    }
+    let tips: Vec<String> = far.iter().map(|(id, _)| id.clone()).collect();
+    let to = (branches.is_some() && !tags).then_some(&tips[..]);
+    let tags = mirror.refs("refs/tags/", to)?;
     let far = far
         .into_iter()
-        .filter(|(_, name)| branches.is_none_or(|named| named.iter().any(|branch| branch == name)));
-    let far = far.map(|(id, name)| (id, format!("{start}{name}")));
-    let tags = mirror.refs("refs/tags/")?;
+        .map(|(id, name)| (id, format!("{start}{name}")));
     let tags = tags
         .into_iter()
         .map(|(id, name)| (id, format!("refs/tags/{name}")));

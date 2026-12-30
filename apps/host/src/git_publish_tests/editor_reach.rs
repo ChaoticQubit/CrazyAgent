@@ -30,7 +30,8 @@ if [ -p "$(dirname "$0")/stalls" ]; then
   }
   exit
 fi
-exec /usr/bin/git "${1#git-}" "$(dirname "$0")/far$2"
+[ -d "$(dirname "$0")/far$2" ] || exec /usr/bin/git "${1#git-}" "$(dirname "$0")/far$2"
+tee -a "$(dirname "$0")/ssh.sent" | /usr/bin/git "${1#git-}" "$(dirname "$0")/far$2"
 "#;
 
 /// What one command left: how it went and the folder of what was fetched.
@@ -246,6 +247,45 @@ fn nothing_of_the_project_runs_or_steers_the_git_that_signs_in() {
         env.contains(&format!("/{COPIES}/")) && !env.contains(ADDRESS),
         "{env}"
     );
+}
+
+#[test]
+fn a_remote_hears_no_name_the_editor_asked_for() {
+    let case = Case::following();
+    case.elsewhere("side", "x.txt");
+    case.git(&[
+        "-C",
+        case.home().join("other").to_str().unwrap(),
+        "tag",
+        "far-tag",
+    ]);
+    let other = case.home().join("other");
+    case.git(&[
+        "-C",
+        other.to_str().unwrap(),
+        "push",
+        "-q",
+        "origin",
+        "far-tag",
+    ]);
+    let (left, place) = case.reaches("fetch origin main");
+    assert_eq!(left.unwrap().code, 0);
+    let main = case.git(&["rev-parse", "main"]);
+    assert_eq!(
+        fs::read_to_string(place.join("refs")).unwrap(),
+        format!("{main} refs/remotes/origin/main\n"),
+        "no other branch, and no tag that leads to one"
+    );
+    let left = case.reaches("fetch origin told-secret").0.unwrap();
+    assert_eq!(left.code, 128);
+    assert_eq!(left.said, "fatal: couldn't find remote ref told-secret");
+    let one = "+refs/heads/kept-secret:refs/remotes/origin/kept-secret";
+    case.git(&["config", "remote.origin.fetch", one]);
+    assert_eq!(case.reaches("fetch").0.unwrap().code, 128);
+    let sent = fs::read(case.home().join("ssh.sent")).unwrap();
+    let sent = String::from_utf8_lossy(&sent);
+    assert!(sent.contains("ls-refs"), "{sent}");
+    assert!(!sent.contains("secret") && !sent.contains("main"), "{sent}");
 }
 
 /// What is changed in a project, and the change.

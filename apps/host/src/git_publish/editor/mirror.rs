@@ -30,8 +30,8 @@ const CHANGING: &str = "changing";
 const WORK_TIME: Duration = Duration::from_secs(600);
 const SAID_BYTES_MAX: u64 = 64 << 10;
 const OUT_BYTES_MAX: u64 = 32 << 20;
-/// The most a copy of a remote and what is made from it may hold, and the pause between two
-/// looks at that while a command runs.
+/// The most a copy of a remote may hold, which is also the most that is handed over from it, and
+/// the pause between two looks at that while a command runs.
 const COPY_BYTES_MAX: u64 = if cfg!(test) { 8 << 20 } else { 4 << 30 };
 const LOOK: Duration = Duration::from_millis(100);
 const LINES_MAX: usize = 200;
@@ -212,8 +212,9 @@ impl<'a> Signed<'a> {
         let too_big = || {
             let sent = sent.as_ref().and_then(|file| file.metadata().ok());
             let folders = packs.into_iter().chain([self.folder.folder.as_path()]);
-            let all = sent.map_or(0, |about| about.len()) + folders.map(size).sum::<u64>();
-            (all > COPY_BYTES_MAX).then_some(TOO_BIG)
+            let most = folders.map(size).chain(sent.map(|about| about.len())).max();
+            most.is_some_and(|most| most > COPY_BYTES_MAX)
+                .then_some(TOO_BIG)
         };
         command
             .process_group(0)
@@ -413,22 +414,15 @@ impl<'s, 'a> Mirror<'s, 'a> {
         }
     }
 
-    /// Brings the copy's branches up to what the remote has. Inputs: the branches, every one
-    /// when none are named, and whether every tag comes too. Output: what git left.
-    pub(crate) fn fetch(&self, branches: Option<&[String]>, tags: bool) -> Result<Ran, String> {
-        let rules: Vec<String> = match branches {
-            None => vec![format!("+refs/heads/*:{FAR}*")],
-            Some(named) => named
-                .iter()
-                .map(|branch| format!("+refs/heads/{branch}:{FAR}{branch}"))
-                .collect(),
-        };
-        let mut args = vec!["fetch", "--quiet", "--no-write-fetch-head"];
+    /// Brings the copy's branches up to what the remote has. It is always every branch, so that
+    /// the remote hears no name the project or its editor asked for. Input: whether every tag
+    /// comes too. Output: what git left.
+    pub(crate) fn fetch(&self, tags: bool) -> Result<Ran, String> {
+        let rule = format!("+refs/heads/*:{FAR}*");
+        let mut args = vec!["fetch", "--quiet", "--no-write-fetch-head", "--prune"];
         args.push("--no-recurse-submodules");
-        args.extend(branches.is_none().then_some("--prune"));
         args.extend(tags.then_some("--tags"));
-        args.extend(["--", &self.address]);
-        args.extend(rules.iter().map(String::as_str));
+        args.extend(["--", &self.address, &rule]);
         let mut ran = self.git(&args, "", None)?;
         if ran.code != 0 && ran.said.contains(REDIRECTED) {
             ran.said = format!("{}\n{MOVED}", ran.said);
@@ -436,12 +430,19 @@ impl<'s, 'a> Mirror<'s, 'a> {
         Ok(ran)
     }
 
-    /// The copy's refs below a start, each as its id and the rest of its name.
-    pub(crate) fn refs(&self, below: &str) -> Result<Vec<(String, String)>, String> {
-        let told = self.told(
-            &["for-each-ref", "--format=%(objectname) %(refname)", below],
-            "",
-        )?;
+    /// The copy's refs below a start, each as its id and the rest of its name. Inputs: the start
+    /// and commits, when only refs on the way to one of them count.
+    pub(crate) fn refs(
+        &self,
+        below: &str,
+        to: Option<&[String]>,
+    ) -> Result<Vec<(String, String)>, String> {
+        let to = to.into_iter().flatten();
+        let only: Vec<String> = to.map(|id| format!("--merged={id}")).collect();
+        let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
+        args.extend(only.iter().map(String::as_str));
+        args.push(below);
+        let told = self.told(&args, "")?;
         let row = |line: &str| {
             let (id, name) = line.split_once(' ')?;
             Some((id.to_owned(), name.strip_prefix(below)?.to_owned()))

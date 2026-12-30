@@ -63,12 +63,12 @@ pub(super) fn push(
     let address = address(&signed.sign_in.leads(&far.to, true, far.to != far.from))?;
     let place = address.shown();
     let mirror = Mirror::open(&signed, &project.path, &address)?;
-    let ran = mirror.fetch(None, false)?;
+    let ran = mirror.fetch(false)?;
     if ran.code != 0 {
         let (code, said) = (ran.code, ran.said);
         return Ok(Reached { code, said });
     }
-    let known = mirror.refs(FAR)?;
+    let known = mirror.refs(FAR, None)?;
     let was = known.iter().find(|(_, branch)| *branch == to);
     let was = was.map(|(id, _)| id.clone());
     let rejected = |why: &str| {
