@@ -1,9 +1,10 @@
 use super::control::{answering, end_process};
 #[cfg(unix)]
 use super::refuse_other_link;
-use super::{Control, Engine, act, program_for};
+use super::{Control, Engine, act, may_run, program_for};
 use crate::layout::HostLayout;
 use crate::sdk_service::{HOOKS, Manager, OsManager, host_service};
+use crate::start_checks::RunBy;
 use kernel_common::Platform;
 use kernel_processes::service::{Service, ServiceError, Status, write_definition};
 use sha2::{Digest, Sha256};
@@ -523,4 +524,24 @@ fn only_an_install_copies_the_program_out_of_an_appimage() {
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
     let kept = program_for(true, program, &root, Some(&mount)).unwrap();
     assert!(kept.starts_with(&root) && kept.is_file(), "{kept:?}");
+}
+
+/// The words that write files or start the login service are refused for an administrator, and
+/// the words that only read, stop or remove still run. Asks for the decision alone.
+#[test]
+fn a_service_word_that_writes_is_refused_as_an_administrator() {
+    for word in ["install", "start", "link-cli"] {
+        assert_eq!(may_run(word, RunBy::Owner), Ok(()), "{word}");
+        for by in [
+            RunBy::Administrator,
+            RunBy::AlwaysAdministrator,
+            RunBy::Unknown,
+        ] {
+            let words = may_run(word, by).expect_err("refused");
+            assert!(words.contains("changed nothing"), "{word} {by:?}");
+        }
+    }
+    for word in ["status", "stop", "uninstall", "other", ""] {
+        assert_eq!(may_run(word, RunBy::Administrator), Ok(()), "{word}");
+    }
 }

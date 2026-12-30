@@ -11,12 +11,20 @@ use crate::sdk_exec::{PROGRAM_MISSING, program_words};
 #[test]
 fn only_the_owners_own_account_starts_the_host() {
     assert_eq!(may_start(RunBy::Owner), Ok(()));
-    for by in [RunBy::Administrator, RunBy::Unknown] {
+    for by in [
+        RunBy::Administrator,
+        RunBy::AlwaysAdministrator,
+        RunBy::Unknown,
+    ] {
         let refusal = may_start(by).expect_err("refused");
         assert!(refused(refusal.code), "{by:?}");
         assert!(refusal.words.contains("administrator"), "{by:?}");
-        assert!(refusal.words.contains("Start CrazyAgent as your own user"));
+        let own_user = refusal.words.contains("Start CrazyAgent as your own user");
+        assert_eq!(own_user, by != RunBy::AlwaysAdministrator, "{by:?}");
     }
+    let always = may_start(RunBy::AlwaysAdministrator).expect_err("refused");
+    assert!(always.words.contains("Use a standard Windows account."));
+    assert!(always.words.contains("User Account Control"));
     assert!(!refused("host_already_running"));
 }
 
@@ -31,12 +39,10 @@ fn windows_reports_an_administrator_exactly_at_the_high_level() {
         .expect("whoami runs");
     assert!(groups.status.success());
     let high = String::from_utf8_lossy(&groups.stdout).contains("S-1-16-12288");
-    let want = if high {
-        RunBy::Administrator
-    } else {
-        RunBy::Owner
-    };
-    assert_eq!(super::reported(), want);
+    let by = super::reported();
+    println!("reported {by:?}");
+    assert_ne!(by, RunBy::Unknown);
+    assert_eq!(by != RunBy::Owner, high, "{by:?}");
 }
 
 /// A folder of this user's with a program in it, and what a host needs to find it there.

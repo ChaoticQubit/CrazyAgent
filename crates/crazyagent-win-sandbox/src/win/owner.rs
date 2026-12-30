@@ -18,8 +18,9 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetLengthSid, GetTokenInformation, IsValidSid,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION, TOKEN_QUERY,
-    TOKEN_USER, TokenElevation, TokenUser,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE,
+    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenElevationType,
+    TokenElevationTypeFull, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
@@ -346,28 +347,51 @@ pub(super) fn user_sid() -> Result<Vec<u8>, u32> {
 /// the elevation prompt does, so a harness install or update can be refused as the Windows
 /// twin of running as root. Output: the answer, or the failed step with its Windows error.
 pub fn elevated() -> Result<bool, BoundaryError> {
-    const ELEVATION_BYTES: u32 = size_of::<TOKEN_ELEVATION>() as u32;
-    let mut token: HANDLE = std::ptr::null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return Err(windows("open the engine's token")(last_error()));
-    }
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
     let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    own_token(TokenElevation, &mut elevation)
+        .map_err(windows("read the engine's token elevation"))?;
+    Ok(elevation.TokenIsElevated != 0)
+}
+
+/// Tells whether an elevated engine has a twin without an administrator's rights, as one the
+/// user started with "Run as administrator" does. An elevated engine without one belongs to
+/// an account whose every program is elevated: the built-in Administrator, or any
+/// administrator while User Account Control is off. Output: the answer, or the failed step.
+pub fn elevated_on_request() -> Result<bool, BoundaryError> {
+    let mut kind: TOKEN_ELEVATION_TYPE = 0;
+    own_token(TokenElevationType, &mut kind)
+        .map_err(windows("read the engine's token elevation type"))?;
+    Ok(kind == TokenElevationTypeFull)
+}
+
+/// Reads one plain value of the engine's own token. Relies on `T` being the type Windows
+/// writes for `class`, which every caller here pairs. Inputs: the class and the value's
+/// place. Output: nothing, or the Windows error.
+fn own_token<T>(class: TOKEN_INFORMATION_CLASS, value: &mut T) -> Result<(), u32> {
+    let bytes = size_of::<T>() as u32;
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `token` outlives the call, which writes one handle to it.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(last_error());
+    }
+    // SAFETY: the call above gave this handle, and nothing else owns it.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
     let mut written = 0_u32;
+    // SAFETY: `value` is writable for the `bytes` told, and both outlive the call.
     let read = unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
-            TokenElevation,
-            (&raw mut elevation).cast(),
-            ELEVATION_BYTES,
+            class,
+            std::ptr::from_mut(value).cast(),
+            bytes,
             &mut written,
         )
     };
     if read == 0 {
-        return Err(windows("read the engine's token elevation")(last_error()));
+        return Err(last_error());
     }
-    assert_eq!(written, ELEVATION_BYTES);
-    Ok(elevation.TokenIsElevated != 0)
+    assert_eq!(written, bytes);
+    Ok(())
 }
 
 /// The user SID a token names. Relies on the buffer, aligned for `TOKEN_USER` and as long
