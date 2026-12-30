@@ -28,7 +28,7 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
     if (state.kind === "stopped") {
       picks.clear(plugin);
       presses.drop(plugin);
-      ask.drop(plugin);
+      answers.drop(plugin);
       session?.close(plugin.name, false);
     }
     if (state.kind === "drawn") freshness.drawn(plugin, state.reply.kinds);
@@ -109,7 +109,7 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
     if (plugins.get(plugin.key) !== plugin) return;
     plugin.handle?.close();
     plugins.delete(plugin.key);
-    ask.drop(plugin);
+    answers.drop(plugin);
     if (!sibling(plugin)) session?.close(plugin.name, true);
   }
 
@@ -136,17 +136,19 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
       notices.show(entry);
     },
 
-    /** Takes a page off its plugin. A plugin no page uses is retired, after its held picks
-     * are sent. Input: the page entry. */
+    /** Takes a page off its plugin. A plugin no page uses has what it asks the owner declined
+     * and is retired, after its held picks are sent. Input: the page entry. */
     release(entry) {
       const { plugin } = entry;
       plugin.users.delete(entry);
       presses.drop(plugin);
-      if (plugin.users.size === 0 && !picks.waiting(plugin)) retire(plugin);
+      if (plugin.users.size > 0) return;
+      answers.drop(plugin);
+      if (!picks.waiting(plugin)) retire(plugin);
     },
 
     reopen(plugin) {
-      ask.drop(plugin);
+      answers.drop(plugin);
       plugin.handle?.close();
       plugin.handle = null;
       start(plugin);

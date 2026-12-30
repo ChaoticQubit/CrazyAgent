@@ -9,9 +9,10 @@ export const PRESS_MS = 5_000;
 
 /** Gets the owner's answers to what a plugin's call asks. Inputs: the ask sheet, the session,
  * the placement table, at, which gives the open address, now, changed, which runs when the
- * folder dialog opens or closes, and claim, which gives the press that just started an act, once. Output: answered and picking. */
+ * folder dialog opens or closes, and claim, which gives the press that just started an act, once.
+ * Output: answered, picking and drop. */
 export function createAnswers({ ask, session, places, at, now, changed, claim }) {
-  let picking = false;
+  let dialog = null;
 
   /** Shows the sheet for one ask, named for the screen that asked. Inputs: the plugin, the
    * ask and what the frame adds to it. Output: the owner's choice. */
@@ -24,19 +25,21 @@ export function createAnswers({ ask, session, places, at, now, changed, claim })
 
   /** Opens the system's folder dialog for a press the owner just made, once per press, and
    * with no press answers no. The pick is the approval, except for an ask that wants a
-   * second look, whose sheet then shows the picked folder. Inputs: the plugin and the ask.
-   * Output: the owner's choice. */
+   * second look, whose sheet then shows the picked folder. A pick whose plugin or page went
+   * while the dialog was open approves nothing. Inputs: the plugin and the ask. Output: the
+   * owner's choice. */
   async function folder(plugin, request) {
     const press = claim(plugin);
     const just = press !== null && press.handle === plugin.handle && press.route === at()
       && now() - press.at <= PRESS_MS;
-    if (!just || picking || ask.active()) return { approve: false };
-    picking = true;
+    if (!just || dialog !== null || ask.active()) return { approve: false };
+    const opened = { plugin, dropped: false };
+    dialog = opened;
     changed();
     const picked = await session.choose(request.ticket);
-    picking = false;
+    dialog = null;
     changed();
-    if (press.handle !== plugin.handle || press.route !== at()) return { approve: false };
+    if (opened.dropped || press.route !== at()) return { approve: false };
     if (picked.failed !== undefined) return owner(plugin, request, { failed: NO_DIALOG });
     if (picked.path === undefined) return { approve: false };
     if (request.review !== false) return owner(plugin, request, { picked: picked.path });
@@ -64,5 +67,12 @@ export function createAnswers({ ask, session, places, at, now, changed, claim })
     return answer;
   }
 
-  return Object.freeze({ answered, picking: () => picking });
+  /** Declines what a plugin still asks the owner: its sheets, and the folder of an open dialog
+   * once it is picked. Input: the plugin. */
+  function drop(plugin) {
+    if (dialog?.plugin === plugin) dialog.dropped = true;
+    ask.drop(plugin);
+  }
+
+  return Object.freeze({ answered, picking: () => dialog !== null, drop });
 }
