@@ -2,6 +2,8 @@ use super::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use kernel_sandbox::net::SandboxRemote;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const WORKSPACE: &str = "/p q/crazyagent.code-workspace";
@@ -45,6 +47,11 @@ async fn heard(stream: &mut TcpStream) -> Option<String> {
 }
 
 async fn stand_in() -> (Stand, tokio::task::JoinSet<()>) {
+    stand_in_on(SandboxNetwork::Open).await
+}
+
+/// [`stand_in`] for a project whose editor reaches this network.
+async fn stand_in_on(network: SandboxNetwork) -> (Stand, tokio::task::JoinSet<()>) {
     let bind = || kernel_processes::spawn_gate::bind_tcp(("127.0.0.1", 0));
     let (front, back) = (bind().await.unwrap(), bind().await.unwrap());
     let folder = tempfile::tempdir().unwrap();
@@ -65,6 +72,7 @@ async fn stand_in() -> (Stand, tokio::task::JoinSet<()>) {
         token: TOKEN.into(),
         workspace: WORKSPACE.into(),
         defaults: serde_json::json!({ "k": "<v>" }),
+        network,
         served: Box::new(move || asked.load(Ordering::SeqCst)),
     };
     let mut tasks = tokio::task::JoinSet::new();
@@ -418,6 +426,44 @@ fn a_webview_host_gets_a_webview_file_with_no_token() {
         assert!(head.ends_with("\r\n\r\n"), "{head}");
         assert!(stand.seen().is_empty());
     });
+}
+
+#[test]
+fn a_panel_reaches_what_its_project_reaches() {
+    const OWN: &str = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval' https://*.vscode-resource.vscode-cdn.net";
+    const REST: &str = "; frame-src 'self'; form-action 'self'";
+    let secure = SandboxNetwork::Only(vec![SandboxRemote::AnyHost(443)]);
+    let model = SandboxNetwork::Only(vec![SandboxRemote::Loopback(8080)]);
+    for (network, wanted) in [
+        (SandboxNetwork::Open, None),
+        (
+            SandboxNetwork::Only(Vec::new()),
+            Some(format!("{OWN}{REST}")),
+        ),
+        (model, Some(format!("{OWN}{REST}"))),
+        (
+            secure,
+            Some(format!("{OWN} https://*:443 wss://*:443{REST}")),
+        ),
+    ] {
+        run(async {
+            let (stand, _tasks) = stand_in_on(network).await;
+            for file in ["index.html", "fake.html", "service-worker.js"] {
+                let path = stand.folder.path().join(file);
+                let _ = std::fs::remove_file(&path);
+                std::fs::write(path, "file").unwrap();
+                let host = format!("Host: {}.localhost:PORT\r\n\r\n", "a1".repeat(26));
+                let reply = stand.ask(&format!("GET /{file} HTTP/1.1\r\n{host}")).await;
+                let field = |name: &str| {
+                    let mut lines = reply.lines().take_while(|line| !line.is_empty());
+                    lines.find_map(|line| Some(line.strip_prefix(name)?.to_owned()))
+                };
+                assert_eq!(field("content-security-policy: "), wanted, "{file}");
+                let lookups = wanted.as_ref().map(|_| "off".to_owned());
+                assert_eq!(field("x-dns-prefetch-control: "), lookups, "{file}");
+            }
+        });
+    }
 }
 
 #[test]

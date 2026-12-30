@@ -1,8 +1,9 @@
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kernel_sandbox::net::SandboxNetwork;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -14,6 +15,7 @@ use reply::{Dress, Reply};
 
 mod gate;
 mod head;
+mod panels;
 mod reply;
 #[cfg(test)]
 mod tests;
@@ -46,6 +48,8 @@ pub struct Site {
     pub workspace: String,
     /// The settings the page starts from.
     pub defaults: Value,
+    /// What the project's editor reaches, which its panels are held to.
+    pub network: SandboxNetwork,
     /// Asked on each new connection to the server, before anything is sent: whether the
     /// launched server still holds the port.
     pub served: Box<dyn Fn() -> bool + Send + Sync>,
@@ -53,7 +57,7 @@ pub struct Site {
 
 /// Serves one project's editor on its proxy port, one request a connection. The runtime it
 /// runs on ends it with every connection. A webview host `<52 characters>.localhost` gets the
-/// [`PRE`] files only. The page's own host needs the launch token; its page opens the
+/// [`PRE`] files only, whose pages reach what the project reaches. The page's own host needs the launch token; its page opens the
 /// workspace only and gets a tighter content policy, and websockets and other requests pass
 /// to the server. Any other host is refused. Inputs: the bound listener and the site.
 pub async fn serve(listener: TcpListener, site: Site) {
@@ -91,7 +95,7 @@ async fn answer(client: TcpStream, door: &Arc<(Site, Gate)>) -> io::Result<()> {
     };
     let bytes = match way {
         Way::SignIn => gate.sign_in().wire(false),
-        Way::Webview(file, kind) => webview_file(&site.pre, file, kind)
+        Way::Webview(file, kind) => webview_file(site, file, kind)
             .unwrap_or_else(|_| Reply::empty(gate::NOT_FOUND))
             .wire(head.method == "HEAD"),
         Way::Page => {
@@ -187,14 +191,15 @@ async fn page(head: &Head, door: &Arc<(Site, Gate)>) -> io::Result<Vec<u8>> {
     dress.on(raw).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-/// One of the webview files as a reply. Inputs: the folder, the file as asked for and its
-/// type.
-fn webview_file(pre: &Path, file: &str, kind: &str) -> io::Result<Reply> {
-    let body = super::plain(&pre.join(file.trim_start_matches('/')), FILE_BYTES_MAX)?;
-    Ok(Reply::of("200 OK", body)
+/// One of the webview files as a reply, held to the project's network. Inputs: the site, the
+/// file as asked for and its type.
+fn webview_file(site: &Site, file: &str, kind: &str) -> io::Result<Reply> {
+    let body = super::plain(&site.pre.join(file.trim_start_matches('/')), FILE_BYTES_MAX)?;
+    let reply = Reply::of("200 OK", body)
         .with("content-type", kind)
         .with("cache-control", "no-cache")
-        .with("x-content-type-options", "nosniff"))
+        .with("x-content-type-options", "nosniff");
+    Ok(panels::held(reply, &site.network))
 }
 
 /// Sends a whole reply and ends the connection.
