@@ -1,15 +1,18 @@
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::policy::AgentAccess;
 
 use super::LOOKED;
-use super::hidden_tests::{again, committed, graphed_at, hidden_since, listed, refusal, started};
+use super::hidden_tests::{
+    again, committed, graphed_at, hidden_since, listed, rebuild, refusal, started, untrack,
+};
 use crate::agents::land::steps::acting;
-use crate::agents::tests::git;
+use crate::agents::tests::{Case, git};
 
 /// The refusal of a start whose old graph could not be removed.
 const STAYS: &str = "agents_graph_copy_stays";
@@ -104,9 +107,8 @@ fn an_agent_on_its_own_branch_keeps_what_else_it_put_in_the_graph_folder() {
         let text = fs::read_to_string(folder.join(own)).expect(own);
         assert_eq!(text, "the agent's", "{own}");
     }
-    for name in super::FILES {
-        assert!(!folder.join(name).exists(), "{name}");
-    }
+    let graph = listed(&case, &agent).expect("the new graph");
+    assert!(!graph.contains("password_reset"), "{graph}");
 }
 
 #[test]
@@ -185,5 +187,86 @@ fn a_git_that_does_not_answer_soon_refuses_the_start_and_leaves_the_graph() {
     let since = Instant::now();
     assert_eq!(refusal(&case, &agent), STAYS);
     assert!(since.elapsed() < SOON, "{:?}", since.elapsed());
+    assert!(listed(&case, &agent).is_some());
+}
+
+/// Puts beside an agent's graph what the tool leaves there when the agent runs it, with a link
+/// in it that leads out of the copy. Output: the folder the link leads to.
+fn tool_ran(case: &Case, copy: &Path) -> PathBuf {
+    let folder = copy.join("graphify-out");
+    fs::create_dir_all(folder.join("cache/ast/v1")).expect("a folder");
+    for name in [
+        "cache/last_query_stamp",
+        "cache/ast/v1/password_reset.json",
+        "graph.html",
+        "manifest.json",
+        ".graphify_root",
+    ] {
+        fs::write(folder.join(name), "password_reset").expect(name);
+    }
+    let outside = case.project.parent().expect("a folder").join("outside");
+    fs::create_dir(&outside).expect("a folder");
+    fs::write(outside.join("own"), "own").expect("a file");
+    symlink(&outside, folder.join("cache/away")).expect("a link");
+    outside
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let found = fs::read_dir(folder).expect("the folder");
+    let name = |entry: std::io::Result<fs::DirEntry>| entry.expect("an entry").file_name();
+    let mut names: Vec<_> = found
+        .map(|entry| name(entry).into_string().expect("a name"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_agent_that_used_its_graph_gets_the_new_one_and_keeps_nothing_of_the_old() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    let outside = tool_ran(&case, &case.worktree(&agent));
+    hidden_since(&case, &plain);
+    again(&case, &agent);
+    let graph = listed(&case, &agent).expect("the new graph");
+    assert!(!graph.contains("password_reset"), "{graph}");
+    let folder = case.worktree(&agent).join("graphify-out");
+    assert_eq!(names(&folder), ["GRAPH_REPORT.md", "graph.json"]);
+    let own = fs::read_to_string(outside.join("own"));
+    assert_eq!(own.expect("what the link leads to"), "own");
+}
+
+#[test]
+fn the_new_graph_goes_beside_what_the_agent_committed_or_made_in_the_folder() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    let copy = case.worktree(&agent);
+    tool_ran(&case, &copy);
+    committed(&case, &agent, "cache/kept.json");
+    fs::write(copy.join("graphify-out/draft.md"), "the agent's").expect("a file");
+    untrack(&case);
+    plain.store(0, Ordering::SeqCst);
+    again(&case, &agent);
+    let folder = copy.join("graphify-out");
+    assert_eq!(names(&folder), ["cache", "draft.md"]);
+    assert_eq!(names(&folder.join("cache")), ["kept.json"]);
+    rebuild(&case);
+    again(&case, &agent);
+    let all = ["GRAPH_REPORT.md", "cache", "draft.md", "graph.json"];
+    assert_eq!(names(&folder), all);
+    let graph = listed(&case, &agent).expect("the new graph");
+    assert!(!graph.contains("password_reset"), "{graph}");
+}
+
+#[test]
+fn leftovers_deeper_than_the_tool_makes_refuse_the_start() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    let cache = case.worktree(&agent).join("graphify-out/cache");
+    fs::create_dir_all(cache.join("a/".repeat(40))).expect("folders");
+    hidden_since(&case, &plain);
+    assert_eq!(refusal(&case, &agent), STAYS);
+    fs::remove_dir_all(cache).expect("removed");
+    again(&case, &agent);
     assert!(listed(&case, &agent).is_some());
 }
