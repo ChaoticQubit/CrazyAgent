@@ -1227,8 +1227,9 @@ fn remove_home_entry_in(
     remove_entry(home, entry, code)
 }
 
-/// Removes one entry of a tool cache folder of the layout with all it holds, never
-/// following a link. Inputs: the open folder, the entry and the fallback code. Output:
+/// Removes one entry of a tool cache folder of the layout with all it holds, however deep,
+/// never following a link; one that holds a folder shut against its owner goes by the bounded
+/// walk that opens it. Inputs: the open folder, the entry and the fallback code. Output:
 /// done, or the refusal code, also for a folder outside the layout's tool caches.
 #[cfg(target_os = "macos")]
 pub(crate) fn remove_cache_entry(
@@ -1241,10 +1242,19 @@ pub(crate) fn remove_cache_entry(
     let caches = kernel_sandbox::paths::canonical(layout.state_root())
         .map_err(|_| code)?
         .join(kernel_sandbox::tool_cache::FOLDER);
-    if !at.starts_with(&caches) {
+    if !at.starts_with(&caches) || !plain_entry(entry) {
         return Err(code);
     }
-    remove_entry(folder, entry, code)
+    match fs::remove_dir_all(at.join(entry)) {
+        Ok(()) => Ok(()),
+        Err(_) => remove_entry(folder, entry, code),
+    }
+}
+
+/// Whether a text is one plain name of a folder.
+#[cfg(unix)]
+fn plain_entry(entry: &str) -> bool {
+    !entry.is_empty() && entry != "." && entry != ".." && !entry.contains('/')
 }
 
 /// Removes one plain name of an open folder with all it holds. Inputs: the folder, the
@@ -1255,7 +1265,7 @@ fn remove_entry(
     entry: &str,
     code: &'static str,
 ) -> Result<(), &'static str> {
-    if entry.is_empty() || entry == "." || entry == ".." || entry.contains('/') {
+    if !plain_entry(entry) {
         return Err(code);
     }
     let name = std::ffi::CString::new(entry).map_err(|_| code)?;

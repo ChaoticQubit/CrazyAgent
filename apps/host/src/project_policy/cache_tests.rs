@@ -10,7 +10,7 @@ use kernel_sandbox::shared_folders::{SharedAccess, SharedScope};
 use kernel_sandbox::toolchains::ToolHomes;
 use std::fs;
 use std::os::fd::AsFd;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 fn launch(
@@ -152,6 +152,33 @@ fn removing_from_a_tool_cache_stays_in_it_and_follows_no_link() {
     assert_eq!(refused, Err("no"));
     remove_cache_entry(open(&caches).as_fd(), "left", "no").unwrap();
     assert!(!caches.join("left").exists());
+    assert_eq!(fs::read(outside.join("kept")).unwrap(), b"value");
+}
+
+/// A cache nested deeper than the bounded walk goes is removed, and so is one that holds a shut
+/// folder; what a link in either names stays.
+#[test]
+fn a_cache_an_agent_nested_or_shut_is_removed_and_no_link_followed() {
+    let folders = prepared();
+    let _scope = LayoutScope::enter(&folders.layout);
+    let outside = folders.project.parent().unwrap().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("kept"), "value").unwrap();
+    let caches = folders.layout.state_root().join("tool-cache");
+    for (inner, mode) in [(["d"; 100].join("/"), 0o700), ("shut".to_owned(), 0o500)] {
+        let inner = caches.join("left").join(inner);
+        fs::create_dir_all(&inner).unwrap();
+        symlink(&outside, inner.join("away")).unwrap();
+        fs::set_permissions(&inner, fs::Permissions::from_mode(mode)).unwrap();
+        let open = fs::File::open(&caches).unwrap();
+        let removed = remove_cache_entry(open.as_fd(), "left", "no");
+        assert_eq!(removed, Ok(()), "{mode:o}");
+        assert!(!caches.join("left").exists(), "{mode:o}");
+    }
+    symlink(&outside, caches.join("link")).unwrap();
+    let open = fs::File::open(&caches).unwrap();
+    remove_cache_entry(open.as_fd(), "link", "no").unwrap();
+    assert!(!caches.join("link").is_symlink());
     assert_eq!(fs::read(outside.join("kept")).unwrap(), b"value");
 }
 
