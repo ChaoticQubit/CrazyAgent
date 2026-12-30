@@ -30,7 +30,7 @@ static PRIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A count of this process's own, which names each staging file and each cache set aside.
 static STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-const OPEN_FOLDER: OFlags = OFlags::RDONLY
+pub(crate) const OPEN_FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
@@ -117,7 +117,7 @@ pub fn project_folder(runtime: &Path, project: &str) -> PathBuf {
 
 /// The first `length` hex digits of the SHA-256 of `text`, a plain folder name for an id of
 /// any form. Inputs: the text and the length. Output: the digits.
-fn digest(text: &str, length: usize) -> String {
+pub(crate) fn digest(text: &str, length: usize) -> String {
     let hex: String = Sha256::digest(text.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -137,7 +137,8 @@ fn plain_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// Sets aside the caches One per agent gave some agents of one project, at every level, each in
+/// Sets aside the caches One per agent gave some agents of one project, at every level, and the
+/// shelves of their home caches, each in
 /// one rename into the tool cache folder, so it returns at once; [`sweep_removed`] deletes them.
 /// A shared cache stays, since other agents of its level use it. No link is followed: a link in a
 /// cache's place is moved as it is, and a link or another user's folder above the caches fails
@@ -156,6 +157,7 @@ pub fn set_aside_agents(
         return Ok(());
     };
     for agent in agents {
+        crate::home_cache::set_aside_shelves(&tools, &owned, agent)?;
         for access in AgentAccess::ALL {
             let shape = CacheShape::Worktree;
             if let Some(key) = key(ToolCacheScope::PerAgent, access, shape, agent) {
@@ -216,7 +218,7 @@ pub fn sweep_removed(hooks: &ToolCacheHooks, runtime: &Path) -> Result<(), &'sta
 }
 
 /// The engine's open tool cache folder, or none when nothing was ever cached.
-fn existing_tools(runtime: &Path) -> Result<Option<OwnedFd>, &'static str> {
+pub(crate) fn existing_tools(runtime: &Path) -> Result<Option<OwnedFd>, &'static str> {
     match rustix::fs::open(runtime, OPEN_FOLDER, Mode::empty()) {
         Ok(base) => existing_engine_folder(&base, FOLDER),
         Err(Errno::NOENT) => Ok(None),
@@ -225,7 +227,7 @@ fn existing_tools(runtime: &Path) -> Result<Option<OwnedFd>, &'static str> {
 }
 
 /// The names in an open folder that are text.
-fn names(folder: &OwnedFd) -> Result<Vec<String>, &'static str> {
+pub(crate) fn names(folder: &OwnedFd) -> Result<Vec<String>, &'static str> {
     let listed = rustix::fs::Dir::read_from(folder).map_err(|_| "tool_cache_removal_failed")?;
     Ok(listed
         .filter_map(Result::ok)
@@ -235,7 +237,7 @@ fn names(folder: &OwnedFd) -> Result<Vec<String>, &'static str> {
 
 /// Renames one entry of `parent` to a name of its own in the tool cache folder. A folder shut
 /// against its owner is opened first, since macOS refuses to move it shut.
-fn set_aside(tools: &OwnedFd, parent: &OwnedFd, name: &str) -> Result<(), &'static str> {
+pub(crate) fn set_aside(tools: &OwnedFd, parent: &OwnedFd, name: &str) -> Result<(), &'static str> {
     let found = match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(found) => found,
         Err(Errno::NOENT) => return Ok(()),
@@ -358,7 +360,7 @@ fn filled(
 /// Makes or opens one of the engine's own folders below `parent` with no link followed, and
 /// accepts it only as a folder of this user that nobody else may enter. Inputs: the open
 /// parent and the name. Output: the open folder, or the plain code that refused it.
-fn engine_folder(parent: &OwnedFd, name: &str) -> Result<OwnedFd, &'static str> {
+pub(crate) fn engine_folder(parent: &OwnedFd, name: &str) -> Result<OwnedFd, &'static str> {
     engine_owned(open_folder(parent, name)?)
 }
 
@@ -366,7 +368,10 @@ fn engine_folder(parent: &OwnedFd, name: &str) -> Result<OwnedFd, &'static str> 
 /// followed, by the rule [`engine_folder`] applies, and makes none. Inputs: the open parent
 /// and a plain name. Output: the open folder, None when nothing has the name, else
 /// `tool_cache_link`, `tool_cache_unmade` or `tool_cache_folder_refused`.
-fn existing_engine_folder(parent: &OwnedFd, name: &str) -> Result<Option<OwnedFd>, &'static str> {
+pub(crate) fn existing_engine_folder(
+    parent: &OwnedFd,
+    name: &str,
+) -> Result<Option<OwnedFd>, &'static str> {
     assert!(plain_name(name), "{name}");
     match rustix::fs::openat(parent, name, OPEN_FOLDER, Mode::empty()) {
         Ok(folder) => engine_owned(folder).map(Some),

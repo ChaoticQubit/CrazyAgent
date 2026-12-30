@@ -35,6 +35,9 @@ pub mod grants;
 /// A project's hidden folders: the bounds, the digest a launch records, the check that git
 /// tracks none of them and the list of engine runs that can still open one.
 pub mod hidden_paths;
+/// The shelf where a macOS agent's `.cache` and npm cache wait between two runs.
+#[cfg(target_os = "macos")]
+pub mod home_cache;
 /// What this Linux holds for an agent beyond its Landlock rules: namespaces, signal scope,
 /// the call supervisor, root, AppArmor and its own network.
 pub mod host;
