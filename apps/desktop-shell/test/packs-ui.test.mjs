@@ -368,6 +368,7 @@ test("each skill that was not imported says why beside what was and what was lef
   const cases = [
     ["packs_skill_differs", "It is not the skill you were shown any more, so it was not added. Look again."],
     ["packs_skill_taken", "A skill with this name is already added. Remove it first."],
+    ["packs_skill_unlooked", "The app had not looked at its files before you confirmed. Import it again."],
     ["folders_gone", "It is no longer there."],
     ["folders_later", "There was no time left for this one. Import it again."],
     ["folders_link", "That folder holds a link or a second name of a file, so nothing was added."],

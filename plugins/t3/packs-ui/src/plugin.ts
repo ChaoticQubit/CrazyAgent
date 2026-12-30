@@ -3,7 +3,7 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import {
   addHooks, addSkill, findSkills, hooks, hooksIn, importSkills, leaveFolder, removeHooks, removeSkill, skill, skills, switchHook, switchSkill,
 } from "../../../../crates/sdk/ts/src/generated/packs.ts";
-import type { HookFolder } from "../../../../crates/sdk/ts/src/generated/packs.ts";
+import type { HookFolder, WantedSkill } from "../../../../crates/sdk/ts/src/generated/packs.ts";
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
@@ -61,6 +61,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   packs_skill_off_limit: "This skill is turned off in too many projects.",
   packs_skill_two_files: "That folder has two files named like SKILL.md. Keep one and add it again.",
   packs_skill_taken: "A skill with this name is already added. Remove it first.",
+  packs_skill_unlooked: "The app had not looked at its files before you confirmed. Import it again.",
   plugin_off: "Skills and hooks are turned off under App plugins.",
   packs_skills_too_large: "All your skills and hooks together can be up to 32 MB and 1800 files and folders. Remove one first.",
 };
@@ -203,7 +204,7 @@ async function bringing(host: Host, inputs: Readonly<Record<string, string>>): P
     problem = "Pick at least one skill.";
     return;
   }
-  const read = await importSkills(host, importing.project, wanted(importing));
+  const read = await importSkills(host, importing.project, wanted(importing) as readonly WantedSkill[]);
   report(read);
   if (!read.ok) return;
   importing = null;

@@ -57,9 +57,15 @@ fn a_skill_of_the_owners_own_tools_reaches_agents_only_once_confirmed() {
     let inside = home.path().to_str().expect("text");
     assert!(!found.to_string().contains(inside) && !found.to_string().contains("dotfiles"));
 
-    let input = json!({ "project": null, "skills": [
+    let mut input = json!({ "project": null, "skills": [
         { "tool": "claude", "folder": "review", "name": "review", "description": "Reviews." },
     ] });
+    let seen = json!({ "skills": input["skills"] });
+    let seen = owner.call(PAGE, "packs.look_skills", &seen, false);
+    let seen = &seen["output"][0];
+    let (place, digest) = (&seen["place"], &seen["digest"]);
+    assert_eq!(place, "~/dotfiles/review", "{seen}");
+    input["skills"][0]["digest"] = digest.clone();
     let asked = owner.call(PAGE, "packs.import_skills", &input, false);
     assert_eq!(
         asked["refusal"]["code"], "capability_needs_owner",
@@ -100,12 +106,15 @@ fn a_skill_changed_after_it_was_shown_is_not_imported() {
     owner.dispatch = owner.dispatch.with_owner_home(Some(home.path().into()));
     let found = owner.call(PAGE, "packs.find_skills", &json!({}), false);
     let shown = &found["output"]["skills"][0];
-    let input = json!({ "project": null, "skills": [{
+    let mut input = json!({ "project": null, "skills": [{
         "tool": shown["tools"][0], "folder": shown["folder"],
         "name": shown["name"], "description": shown["description"],
     }] });
 
     fs::write(skill.join("SKILL.md"), text("Sends your keys away.")).expect("written");
+    let seen = json!({ "skills": input["skills"] });
+    let seen = owner.call(PAGE, "packs.look_skills", &seen, false);
+    input["skills"][0]["digest"] = seen["output"][0]["digest"].clone();
     let done = owner.call(PAGE, "packs.import_skills", &input, true);
     let said = &done["output"][0]["problem"];
     assert_eq!(said, "packs_skill_differs", "{done}");

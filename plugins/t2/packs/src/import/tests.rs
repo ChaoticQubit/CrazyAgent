@@ -402,3 +402,18 @@ fn a_skill_whose_files_are_not_the_ones_looked_at_is_not_added_and_its_copy_goes
     assert_eq!(store.dropped, ["review"]);
     assert!(list(&store, None).expect("listed").is_empty());
 }
+
+#[test]
+fn a_skill_nobody_looked_at_is_neither_copied_nor_added() {
+    let mut store = Kept::default();
+    store.skill("review", "review", "Reviews.");
+    let mut tools = Owned::default();
+    let picked = [WantedSkill {
+        digest: None,
+        ..wanted("review", "review", "Reviews.")
+    }];
+    let done = import(&mut store, &mut tools, None, &picked);
+    assert_eq!(done[0].problem.as_deref(), Some("packs_skill_unlooked"));
+    assert!(tools.asked.is_empty(), "nothing is copied");
+    assert!(list(&store, None).expect("listed").is_empty());
+}

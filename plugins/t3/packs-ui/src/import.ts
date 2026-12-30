@@ -74,8 +74,12 @@ export function picked(found: FoundSkills, inputs: Readonly<Record<string, strin
   return new Set(found.skills.flatMap((_, at) => inputs[pick(at)] === "true" ? [at] : []));
 }
 
+/** A picked skill as the page sends it: the shell adds the digest of its files when it asks the
+ * owner. */
+export type Wanted = Omit<WantedSkill, "digest">;
+
 /** The picked skills exactly as they were shown, for the owner to confirm. */
-export function wanted({ found, picks }: Finding): WantedSkill[] {
+export function wanted({ found, picks }: Finding): Wanted[] {
   return found.skills.flatMap(({ tools, folder, name, description }, at) =>
     picks.has(at) ? [{ tool: tools[0] ?? "", folder, name, description }] : []);
 }
