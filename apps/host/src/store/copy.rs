@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The refusal of an older store that no copy could be made of.
-const COPY: &str = "host_store_copy";
+pub(super) const COPY: &str = "host_store_copy";
 
 /// The name of a copy whose change of the store has not ended. The change it was made for
 /// never came to be when it is found later, so the store still holds all that it does.

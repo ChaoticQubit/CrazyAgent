@@ -102,7 +102,11 @@ struct Host {
 impl Host {
     /// Starts the binary over a fixture base. Input: the base. Output: the started host.
     fn start(base: &Path) -> Host {
-        let mut command = host_command(base, &[]);
+        Host::of(host_command(base, &[]))
+    }
+
+    /// Starts a command that ends as a host. Input: the command. Output: the started host.
+    fn of(mut command: Command) -> Host {
         command.stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn_gate::spawn(&mut command).unwrap();
         let errors = child.stderr.take().expect("the child's stderr is piped");
@@ -841,4 +845,159 @@ fn an_engine_the_app_started_is_found_and_ended_without_the_service_manager() {
     assert_eq!(engine.work, Some(0));
     OsManager.end(&service, &engine).unwrap();
     assert_eq!(OsManager.engine(&service), None);
+}
+
+/// The statements a build of 2026-12-29 made its store with, before a spent reset named its
+/// pool.
+const OLD_STORE: &str = include_str!("../src/store/tests/old/a773b2ab9e.sql");
+
+/// Makes a folder and those above it that only this user can open.
+fn private_folder(folder: &Path) {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder).unwrap();
+}
+
+/// Puts a store an earlier build made, with one open reset, in the state root of a base that
+/// had no host yet. Output: the store's path.
+fn put_old_store(base: &Path) -> PathBuf {
+    let root = state_root(base);
+    private_folder(&root);
+    let path = root.join(ENGINE_DATABASE);
+    let store = rusqlite::Connection::open(&path).unwrap();
+    store
+        .query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
+        .unwrap();
+    store.execute_batch(OLD_STORE).unwrap();
+    store
+        .execute_batch(
+            "INSERT INTO model_reset_spends(account,key,origin,state,requested_ms)
+             VALUES(1,'key-1','one_click','unknown',7);",
+        )
+        .unwrap();
+    path
+}
+
+/// The key and state of the one reset in a store of today.
+fn reset(store: &Path) -> (String, String) {
+    let db = rusqlite::Connection::open(store).unwrap();
+    let sql = "SELECT key, state FROM model_reset_spends WHERE pool IS NULL";
+    db.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+}
+
+/// How many files lie in the folder of the store's copies.
+fn copies(store: &Path) -> usize {
+    fs::read_dir(store.with_file_name("backups"))
+        .unwrap()
+        .count()
+}
+
+#[test]
+fn a_host_serves_on_the_store_an_earlier_build_left() {
+    let (_folder, base) = fixture_base();
+    let store = put_old_store(&base);
+    let mut host = Host::start(&base);
+    host.serving();
+    drop(host);
+    assert_eq!(reset(&store), ("key-1".to_owned(), "unknown".to_owned()));
+    assert_eq!(copies(&store), 1);
+}
+
+#[test]
+fn of_two_hosts_that_start_at_once_one_changes_an_old_store() {
+    let (_folder, base) = fixture_base();
+    let store = put_old_store(&base);
+    let mut hosts = [Host::start(&base), Host::start(&base)];
+    let mut served = 0;
+    for host in &mut hosts {
+        while let Ok(line) = host.lines.recv_timeout(WAIT) {
+            assert!(!line.contains("host_store"), "{line}");
+            if line.starts_with("host_serving ") {
+                served += 1;
+                break;
+            }
+            if line == "host_already_running" {
+                break;
+            }
+        }
+    }
+    assert_eq!(served, 1);
+    drop(hosts);
+    assert_eq!(reset(&store).0, "key-1");
+    assert_eq!(copies(&store), 1);
+}
+
+/// The store and its write-ahead log as they lie on the disk.
+fn store_files(store: &Path) -> [Option<Vec<u8>>; 2] {
+    ["engine.db", "engine.db-wal"].map(|name| fs::read(store.with_file_name(name)).ok())
+}
+
+/// Checks that a host does not start and tells its owner why. Inputs: the host, the code and
+/// what the words start with.
+#[track_caller]
+fn ends_told(mut host: Host, code: &str, words: &str) {
+    let mut said = Vec::new();
+    while let Ok(line) = host.lines.recv_timeout(WAIT) {
+        assert!(
+            !line.starts_with("host_serving "),
+            "the host serves: {said:?}"
+        );
+        said.push(line);
+    }
+    assert_eq!(said.last().map(String::as_str), Some(code), "{said:?}");
+    let line = said.iter().find_map(|line| line.strip_prefix("host_says "));
+    assert!(line.is_some_and(|line| line.starts_with(words)), "{said:?}");
+    assert_eq!(host.child.wait().unwrap().code(), Some(1));
+}
+
+#[test]
+fn a_host_leaves_a_newer_store_as_it_is_and_says_why() {
+    let (_folder, base) = fixture_base();
+    let store = put_old_store(&base);
+    let newer = rusqlite::Connection::open(&store).unwrap();
+    newer.pragma_update(None, "user_version", 9_999).unwrap();
+    drop(newer);
+    let before = store_files(&store);
+    ends_told(
+        Host::start(&base),
+        "host_store_newer",
+        "A newer version of CrazyAgent has used your data",
+    );
+    assert_eq!(store_files(&store), before);
+    assert!(!store.with_file_name("backups").exists());
+}
+
+/// A host whose files may each hold no more than 1 MiB, whose writes past that fail as they
+/// do on a full disk, cannot copy a larger store.
+#[cfg(unix)]
+#[test]
+fn a_host_that_has_no_room_for_a_copy_leaves_the_old_store_and_says_so() {
+    let (_folder, base) = fixture_base();
+    let store = put_old_store(&base);
+    let filled = rusqlite::Connection::open(&store).unwrap();
+    filled
+        .execute_batch("INSERT INTO events VALUES (1, hex(zeroblob(1500000)));")
+        .unwrap();
+    drop(filled);
+    let before = store_files(&store);
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "trap '' XFSZ; ulimit -f 2048; exec \"$0\""])
+        .arg(env!("CARGO_BIN_EXE_crazyagent-host"))
+        .envs(fixture_env(&base))
+        .stdin(Stdio::null());
+    ends_told(
+        Host::of(command),
+        "host_store_copy",
+        "CrazyAgent has to update your data and could not make a safety copy",
+    );
+    assert_eq!(store_files(&store), before);
+    assert_eq!(copies(&store), 0, "a part of a copy stayed");
+    let mut host = Host::start(&base);
+    host.serving();
+    drop(host);
+    assert_eq!(reset(&store).0, "key-1");
 }

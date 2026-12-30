@@ -106,3 +106,30 @@ fn a_store_path_that_will_not_open_is_refused_with_a_fixed_code() {
     let refusal = open(root.path()).unwrap_err();
     assert_eq!(refusal.0, "host_store_open");
 }
+
+/// Every refusal of an open has one line of plain words, and no code is in it.
+#[test]
+fn every_refusal_of_an_open_is_told_in_words() {
+    let folder = std::path::Path::new("/data/with\na break");
+    for code in [
+        "open",
+        "wal_refused",
+        "schema",
+        "linked",
+        "held",
+        "damaged",
+        "newer",
+        "unknown",
+        "copy",
+        "upgrade",
+    ] {
+        let words = super::words(&format!("host_store_{code}"), folder);
+        let words = words.unwrap_or_else(|| panic!("{code} has no words"));
+        assert!(
+            !words.contains("host_") && words.lines().count() == 1,
+            "{words}"
+        );
+        assert!(words.ends_with('.'), "{words}");
+    }
+    assert_eq!(super::words("host_already_running", folder), None);
+}

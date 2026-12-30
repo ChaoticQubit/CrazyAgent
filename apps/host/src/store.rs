@@ -16,6 +16,9 @@ mod shape;
 mod steps;
 #[cfg(test)]
 mod tests;
+mod words;
+
+pub(crate) use words::words;
 
 /// How long a connection waits for another writer before it reports busy.
 const BUSY: Duration = Duration::from_millis(250);
