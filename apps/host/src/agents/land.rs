@@ -637,6 +637,10 @@ mod index_tests;
 mod list_tests;
 
 #[cfg(test)]
+#[path = "land/many_histories_tests.rs"]
+mod many_histories_tests;
+
+#[cfg(test)]
 #[path = "land/moved_tests.rs"]
 mod moved_tests;
 
