@@ -194,6 +194,7 @@ struct Open {
     client: u8,
     process: Option<u32>,
     last_ms: u64,
+    picked: Vec<String>,
 }
 
 /// The host's unused tokens and open sessions, held in memory only, so a restarted host
@@ -203,6 +204,7 @@ pub struct Sessions {
     pending: Vec<Pending>,
     open: Vec<Open>,
     confirms: Confirms,
+    left: Vec<String>,
     fill: Fill,
 }
 
@@ -213,6 +215,7 @@ impl Sessions {
             pending: Vec::new(),
             open: Vec::new(),
             confirms: Confirms::new(),
+            left: Vec::new(),
             fill,
         }
     }
@@ -244,14 +247,35 @@ impl Sessions {
     /// the time.
     fn expire(&mut self, now_ms: u64) {
         self.pending.retain(|pending| pending.expires_ms > now_ms);
-        let confirms = &mut self.confirms;
-        self.open.retain(|open| {
-            let live = now_ms.saturating_sub(open.last_ms) < SESSION_IDLE_MS;
-            if !live {
-                confirms.drop_session(open.id.bytes());
-            }
-            live
-        });
+        self.end(|open| now_ms.saturating_sub(open.last_ms) >= SESSION_IDLE_MS);
+    }
+
+    /// Ends every session that `over` holds for. Output: how many there were.
+    fn end(&mut self, over: impl Fn(&Open) -> bool) -> usize {
+        let ended: Vec<_> = self.open.extract_if(.., |open| over(open)).collect();
+        let count = ended.len();
+        for open in ended {
+            self.confirms.drop_session(open.id.bytes());
+            self.left.extend(open.picked);
+        }
+        count
+    }
+
+    /// Notes a folder copy the owner picked on a session's page. Inputs: the session's id and
+    /// the copy's.
+    pub fn pick(&mut self, id: &Secret, copy: String) {
+        match position(self.open.iter().map(|open| &open.id), id) {
+            Some(at) if self.open[at].picked.contains(&copy) => {}
+            Some(at) => self.open[at].picked.push(copy),
+            None => self.left.push(copy),
+        }
+    }
+
+    /// Takes the picked copies no open session holds any more. Output: their ids.
+    pub fn left(&mut self) -> Vec<String> {
+        let mut left = std::mem::take(&mut self.left);
+        left.retain(|copy| !self.open.iter().any(|open| open.picked.contains(copy)));
+        left
     }
 
     /// Mints one single-use token for a plugin's session. Inputs: the plugin, the kind of the
@@ -336,6 +360,7 @@ impl Sessions {
             client: used.client,
             process,
             last_ms: now_ms,
+            picked: Vec::new(),
         });
         Ok(id)
     }
@@ -343,14 +368,7 @@ impl Sessions {
     /// Drops every session whose client process has ended. A session of a process the host
     /// does not know stays until it is closed or idles out.
     fn drop_ended(&mut self) {
-        let confirms = &mut self.confirms;
-        self.open.retain(|open| {
-            let gone = open.process.is_some_and(ended);
-            if gone {
-                confirms.drop_session(open.id.bytes());
-            }
-            !gone
-        });
+        self.end(|open| open.process.is_some_and(ended));
     }
 
     /// Renews an open session's idle time and names its plugin, after dropping what has idled
@@ -406,14 +424,7 @@ impl Sessions {
 
     /// Closes a session. Input: the id. Output: whether one was open.
     pub fn close(&mut self, id: &Secret) -> bool {
-        match position(self.open.iter().map(|open| &open.id), id) {
-            Some(at) => {
-                let closed = self.open.swap_remove(at);
-                self.confirms.drop_session(closed.id.bytes());
-                true
-            }
-            None => false,
-        }
+        self.end(|open| open.id.same(id)) > 0
     }
 }
 
@@ -540,6 +551,16 @@ impl SessionStore {
     /// Closes a session. Input: the id. Output: whether one was open.
     pub fn close(&self, id: &Secret) -> bool {
         self.table().close(id)
+    }
+
+    /// Notes a folder copy picked on a session's page, as [`Sessions::pick`] does.
+    pub fn pick(&self, id: &Secret, copy: String) {
+        self.table().pick(id, copy);
+    }
+
+    /// Takes the picked copies no open session holds any more. Output: their ids.
+    pub fn left(&self) -> Vec<String> {
+        self.table().left()
     }
 
     /// The `after` poll: the plugin events of one stem's kinds after a cursor, in seq order,

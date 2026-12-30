@@ -4,7 +4,8 @@ use crate::github_worker;
 use crate::sdk_folders;
 use crate::sdk_fs::FsCaps;
 use crate::sdk_install::{HOST_STOPPING, Task};
-use crate::serving::Serving;
+use crate::sdk_storage::StorageCaps;
+use crate::serving::{self, Serving};
 use bus_gateway::{Confirmed, Gateway, Switches};
 use kernel_storage::fs_home::home::{self, PendingHome};
 use kernel_storage::fs_home::pick::{PICKS, PickHeld, PickKind};
@@ -88,6 +89,16 @@ impl Picking {
             Self::MoveHome | Self::DropMove => "projects.move",
             Self::KeepFolder => kept_for(value)?.0,
         })
+    }
+
+    /// The copy a pick made for notes, which only the page it was picked on uses. Inputs: the
+    /// pick's value and its answer. Output: the copy's id, none for any other pick.
+    pub fn notes_copy(self, value: &str, answer: &[u8]) -> Option<String> {
+        if self != Self::KeepFolder || kept_for(value)?.0 != "memory.write" {
+            return None;
+        }
+        let answer: serde_json::Value = serde_json::from_slice(answer).ok()?;
+        answer["folder"].as_str().map(str::to_owned)
     }
 }
 
@@ -350,6 +361,25 @@ impl Dispatch {
             Err(code) => {
                 eprintln!("folders_keep_refused code={code}");
                 refused(code)
+            }
+        }
+    }
+
+    /// Throws away picked copies no page shows any more, except one a skill or hook uses.
+    /// Input: their ids.
+    pub fn drop_copies(&self, copies: &[String]) {
+        if copies.is_empty() {
+            return;
+        }
+        let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(tx) = db.transaction() else {
+            return;
+        };
+        let log = serving::writing(&tx, &self.serving);
+        let storage = StorageCaps::new(&log, super::now_ms());
+        for copy in copies {
+            if sdk_folders::drop_unused(&self.state_root, &storage, copy).is_err() {
+                eprintln!("folders_drop_refused");
             }
         }
     }

@@ -264,6 +264,19 @@ test("on the page for every project an import asks which project first", async (
   assert.deepEqual(notesWritten(plugin).at(-1), ["memory.import_folder", { project: "p2", folder: "abc" }]);
 });
 
+test("a picked copy goes with the first press after the owner went to another project", async () => {
+  const plugin = await importing();
+  await plugin.render(project);
+  await plugin.act("import");
+  const other = { ...project, target: { kind: "project", id: "p2" } };
+  assert.ok(!actions((await plugin.render(other)).page).includes("import-go"));
+  await plugin.act("import");
+  const picks = notesWritten(plugin);
+  assert.deepEqual(picks, [["owner.keep_folder", { for: "notes" }], ["memory.drop_folder", { folder: "abc" }], ["owner.keep_folder", { for: "notes" }]]);
+  await plugin.act("cancel");
+  assert.deepEqual(notesWritten(plugin).slice(3), [["memory.drop_folder", { folder: "abc" }]]);
+});
+
 test("a cancelled import and a refused folder save nothing", async () => {
   const cancelled = await importing();
   await cancelled.render(project);

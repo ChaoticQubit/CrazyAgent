@@ -866,6 +866,42 @@ fn a_folder_of_more_files_than_one_reply_lists_is_refused_by_name() {
     assert_eq!(more["refusal"]["code"], "memory_folder_files", "{more}");
 }
 
+/// Two sessions keep one folder for notes. Its copy goes with the last page that shows it, and
+/// one kept for a skill stays.
+#[test]
+fn a_copy_picked_for_notes_goes_with_the_last_page_that_shows_it() {
+    let rig = rig();
+    let picked = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(picked.path()).unwrap();
+    let keep = |session: &str, purpose: &str, words: &str| {
+        for name in ["style.md", "SKILL.md"] {
+            fs::write(folder.join(name), words).unwrap();
+        }
+        let reply = rig.ask(&json!({
+            "op":"pick","session":session,"picking":"keep_folder",
+            "value":json!([purpose, folder]).to_string()
+        }));
+        let id = reply["folder"].as_str().expect("a copy");
+        rig._state.path().join(crate::sdk_folders::STORE).join(id)
+    };
+    let close = |session: &str| {
+        let closed = rig.ask(&json!({"op":"close","session":session}));
+        assert_eq!(closed["closed"], true);
+    };
+    let (one, other) = (rig.session_of("memory-ui"), rig.session_of("memory-ui"));
+    let (first, second) = (keep(&one, "notes", "A."), keep(&one, "notes", "B."));
+    assert_eq!(keep(&other, "notes", "B."), second);
+    let packs = rig.session_of("packs-ui");
+    let skill = keep(&packs, "skill", "C.");
+    close(&packs);
+    assert!(skill.exists(), "a skill's copy went");
+    close(&one);
+    assert!(!first.exists(), "the copy of a closed page stayed");
+    assert!(second.exists(), "a copy another page shows went");
+    close(&other);
+    assert!(!second.exists(), "the copy of the last page stayed");
+}
+
 #[test]
 fn a_picked_copy_goes_after_its_import_or_cancel_unless_a_pack_names_it() {
     let mut rig = rig();

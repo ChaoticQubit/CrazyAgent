@@ -333,7 +333,9 @@ impl Requests {
                 let Some(id) = secret_from_hex(session.as_bytes()) else {
                     return refused(session::SESSION_UNKNOWN);
                 };
-                format!(r#"{{"closed":{}}}"#, self.sessions.close(&id)).into_bytes()
+                let closed = self.sessions.close(&id);
+                self.dispatch.drop_copies(&self.sessions.left());
+                format!(r#"{{"closed":{closed}}}"#).into_bytes()
             }
             Request::Call {
                 session,
@@ -407,7 +409,12 @@ impl Requests {
                     return refused(PICK_REFUSED);
                 }
                 eprintln!("host_owner_pick plugin={plugin} picking={picking:?}");
-                self.dispatch.pick(picking, &value)
+                let answer = self.dispatch.pick(picking, &value);
+                if let Some(copy) = picking.notes_copy(&value, &answer) {
+                    self.sessions.pick(&id, copy);
+                }
+                self.dispatch.drop_copies(&self.sessions.left());
+                answer
             }
             Request::Terminal { session, action } => {
                 let Some(id) = secret_from_hex(session.as_bytes()) else {
