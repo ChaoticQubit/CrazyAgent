@@ -40,6 +40,18 @@ fn the_status_names_what_is_found_and_what_the_app_can_install() {
 }
 
 #[test]
+fn a_missing_tool_names_the_owners_own_copy() {
+    let mut memory = pinned();
+    memory.owned = Some("uv");
+    let tools = status(&mut memory).unwrap();
+    let other: Vec<(&str, &str)> = tools
+        .iter()
+        .filter_map(|tool| Some((tool.id.as_str(), tool.other.as_deref()?)))
+        .collect();
+    assert_eq!(other, [("uv", "/opt/homebrew/bin/uv")]);
+}
+
+#[test]
 fn a_tool_install_runs_the_pinned_archive_through_the_shared_queue() {
     let mut memory = pinned();
     start(&mut memory, "node").unwrap();

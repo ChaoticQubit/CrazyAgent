@@ -3236,6 +3236,7 @@ interface setup-types {
     path: option<string>,
     version: option<string>,
     installable: bool,
+    other: option<string>,
   }
 
   record setup-queued {

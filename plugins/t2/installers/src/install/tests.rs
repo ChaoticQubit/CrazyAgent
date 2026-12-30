@@ -7,6 +7,7 @@ use sdk::generated::programs::{Pin, Program};
 
 #[derive(Default)]
 pub(crate) struct Memory {
+    pub(crate) owned: Option<&'static str>,
     pub(crate) records: BTreeMap<String, Vec<u8>>,
     pub(crate) writes: usize,
     pub(crate) queued: Vec<String>,
@@ -51,6 +52,10 @@ impl Runs for Memory {
             })
             .into_iter()
             .collect())
+    }
+
+    fn elsewhere(&mut self, program: &str) -> Result<Option<String>, Refusal> {
+        Ok((self.owned == Some(program)).then(|| format!("/opt/homebrew/bin/{program}")))
     }
 
     fn pin(&mut self, program: &str) -> Result<Option<Pin>, Refusal> {
