@@ -154,17 +154,38 @@ fn beside(
     (part, seen)
 }
 
+/// Keeps an agent apart while its copy is read outside the hold on all agents: until this is
+/// dropped nothing starts in the copy, reads it or decides on it.
+struct Apart<'a> {
+    caps: &'a AgentCaps,
+    id: &'a str,
+}
+
+impl Drop for Apart<'_> {
+    fn drop(&mut self) {
+        self.caps.held().apart.remove(self.id);
+    }
+}
+
 impl AgentCaps {
+    /// Refuses an agent whose copy is read for a discard that goes on.
+    pub(in super::super) fn not_apart(held: &Held, id: &str) -> Result<(), Refusal> {
+        match held.apart.contains(id) {
+            true => Err(failed(READING)),
+            false => Ok(()),
+        }
+    }
+
     /// Discards an agent as [`AgentCaps::discarded`] does. Of changes the owner could not be shown,
-    /// which an empty `shown` says, the copy is read without its large files, and once more before
-    /// anything is deleted.
+    /// which an empty `shown` says, the copy is read and its large files are moved while every other
+    /// agent goes on, and before anything is deleted the copy is read once more.
     pub(in super::super) fn discard_of(
         &self,
         id: &str,
         shown: &str,
         without: Option<&[String]>,
     ) -> Result<(), Refusal> {
-        let _still = self.reads.deciding(id, shown)?;
+        let deciding = self.reads.deciding(id, shown)?;
         let mut held = self.held();
         if !shown.is_empty() {
             return self.discarded(&mut held, id, shown, without);
@@ -172,13 +193,22 @@ impl AgentCaps {
         self.may_discard(&mut held, id, shown)?;
         let record = Self::record(&held, id)?;
         let ignored = Ignored::open(&record).map_err(failed)?;
+        held.apart.insert(id.to_owned());
+        drop(held);
+        let _apart = Apart { caps: self, id };
+        drop(deciding);
         let git = self.git(&record.root);
+        let turn = self.reads.turn();
         let rest = self.rest(&git, &record, &ignored).map_err(failed);
+        drop(turn);
         at("copy read");
         let done = rest.and_then(|rest| {
             if rest.lost.is_empty() {
                 return Err(failed(READING));
             }
+            let _still = self.reads.changing(Some(id))?;
+            let mut held = self.held();
+            super::open(&Self::record(&held, id)?)?;
             Self::unmoved(&git, &record, &rest).map_err(failed)?;
             let removed = self.discard_rest(&mut held, id, &ignored, &rest, without)?;
             Ok((rest.part, removed))
@@ -318,6 +348,10 @@ pub(super) fn of_index(git: &Git<'_>, code: &'static str) -> &'static str {
 #[cfg(test)]
 #[path = "large_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "press_tests.rs"]
+mod press_tests;
 
 #[cfg(test)]
 #[path = "lost_tests.rs"]

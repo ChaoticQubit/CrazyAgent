@@ -238,8 +238,10 @@ impl AgentCaps {
         })
     }
 
-    /// Settles what an earlier change left of the project an agent is in.
+    /// Settles what an earlier change left of the project an agent is in, and refuses an agent
+    /// that is being discarded.
     fn settled_for(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+        Self::not_apart(held, id)?;
         let record = Self::record(held, id)?;
         self.unlocked(held, &record);
         self.settled(held, Some(&record.root))

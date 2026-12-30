@@ -287,7 +287,7 @@ impl AgentCaps {
             runs: Arc::clone(&self.runs),
             reads: Arc::clone(&self.reads),
             limits: self.git_limits,
-            record: Self::record(&self.held(), id)?,
+            record: self.readable(id)?,
             last: Last::default(),
         };
         let reading = Arc::new(Reading::default());

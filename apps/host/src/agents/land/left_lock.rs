@@ -20,6 +20,7 @@ impl AgentCaps {
         let id = record.id.as_str();
         let gone = matches!(record.state, State::Stopped | State::Finished)
             && !held.live.contains_key(id)
+            && !held.apart.contains(id)
             && !record.writer.may_remain(boot())
             && self.reads.none_of(id);
         if !gone {

@@ -103,6 +103,7 @@ impl AgentCaps {
         if held.closing {
             return Err(failed("agents_host_stopping"));
         }
+        Self::not_apart(held, &record.id)?;
         let spec = known_harness(&record.harness).map_err(rejected)?;
         self.make_room(held)?;
         if held

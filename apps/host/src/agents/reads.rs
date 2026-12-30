@@ -455,6 +455,13 @@ impl Reader {
 }
 
 impl AgentCaps {
+    /// The record of an agent whose copy may be read, asked with the leave to look at the copies.
+    fn readable(&self, id: &str) -> Result<Record, Refusal> {
+        let held = self.held();
+        Self::not_apart(&held, id)?;
+        Self::record(&held, id)
+    }
+
     /// What an agent changed since its base, uncommitted files included. Inputs: the agent,
     /// what is wanted, and whether of the files as they are now or as they were last read.
     /// Output: the record and what was read, or [`READING`] while the read goes on.
@@ -468,7 +475,7 @@ impl AgentCaps {
         let left = || deadline.saturating_duration_since(Instant::now());
         self.unlocked_for(id)?;
         let open = self.reads.open(left()).ok_or_else(|| failed(READING))?;
-        let record = Self::record(&self.held(), id)?;
+        let record = self.readable(id)?;
         let (reading, new) = self.reads.shared(id, want, anew);
         if let Some(last) = new {
             let reader = Reader {
