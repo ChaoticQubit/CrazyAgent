@@ -258,6 +258,11 @@ test("a cancelled import and a refused folder save nothing", async () => {
   assert.ok(!actions((await cancelled.render(project)).page).includes("import-go"));
   assert.deepEqual(notesWritten(cancelled), [["owner.keep_folder", {}]]);
 
+  const many = await importing({ "memory.preview_folder": refused("memory_folder_files") });
+  await many.render(project);
+  await many.act("import");
+  assert.ok(texts((await many.render(project)).page).includes("That folder has more than 64 files. Put your notes in a smaller one."));
+
   for (const [code, said] of [["folders_link", "That folder holds a link, so none of it was read. Remove the link and pick it again."],
     ["folders_too_large", "That folder is too big: up to 200 files and 8 MB."], ["folders_empty", "That folder has no files."],
     ["folders_unsupported", "Importing a folder doesn't work on this computer yet."], ["owner_declined", null]]) {
@@ -281,10 +286,10 @@ test("a folder with nothing to add says so and offers no import", async () => {
 
 
 test("the preview of the largest folder still draws", async () => {
-  const notes = Array.from({ length: 200 }, (_, at) => `note-${at}.md`);
+  const notes = Array.from({ length: 64 }, (_, at) => `note-${at}.md`);
   const plugin = await importing({ "memory.preview_folder": ok({ notes, left_out: [] }) });
   await plugin.render(project);
   await plugin.act("import");
   const { desktop, tui } = await plugin.renderBoth(project);
-  for (const reply of [desktop, tui]) assert.ok(texts(reply.page).includes("note-199.md"));
+  for (const reply of [desktop, tui]) assert.ok(texts(reply.page).includes("note-63.md"));
 });

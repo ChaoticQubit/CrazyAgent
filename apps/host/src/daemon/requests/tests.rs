@@ -797,3 +797,29 @@ fn a_folder_is_kept_only_for_a_page_that_may_write_what_it_is_for() {
     }));
     assert_eq!(refused["refused"], super::PICK_REFUSED, "{refused}");
 }
+
+#[test]
+fn a_folder_of_more_files_than_one_reply_lists_is_refused_by_name() {
+    let rig = rig();
+    let session = rig.session_of("memory-ui");
+    let preview = |files: usize| {
+        let picked = tempfile::tempdir().unwrap();
+        let folder = fs::canonicalize(picked.path()).unwrap();
+        for n in 0..files {
+            fs::write(folder.join(format!("n{n}.md")), format!("note {n}")).unwrap();
+        }
+        let picked = rig.ask(&json!({
+            "op":"pick","session":session,"picking":"keep_folder","value":folder
+        }));
+        let input = json!({"project": "p1", "folder": picked["folder"]}).to_string();
+        rig.ask(&json!({
+            "op":"call","session":session,"capability":"memory.preview_folder",
+            "phase":"render","input":input
+        }))
+    };
+    let most = preview(sdk::LIST_ITEMS_MAX);
+    let names = most["output"]["notes"].as_array().expect("names");
+    assert_eq!(names.len(), sdk::LIST_ITEMS_MAX, "{most}");
+    let more = preview(sdk::LIST_ITEMS_MAX + 1);
+    assert_eq!(more["refusal"]["code"], "memory_folder_files", "{more}");
+}

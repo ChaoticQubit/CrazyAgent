@@ -76,7 +76,12 @@ struct Picked<'a>(&'a dyn sdk::Host, String);
 
 impl import::Folder for Picked<'_> {
     fn files(&self) -> Result<Vec<(String, u64)>, Refusal> {
-        let files = folders::files(self.0, self.1.clone())?;
+        let files = folders::files(self.0, self.1.clone()).map_err(|refusal| match refusal {
+            Refusal::Failed { code } if code == "cap_output_too_large" => Refusal::Rejected {
+                code: "memory_folder_files".into(),
+            },
+            other => other,
+        })?;
         Ok(files
             .into_iter()
             .map(|file| (file.path, file.bytes))

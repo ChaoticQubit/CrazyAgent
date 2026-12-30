@@ -10,6 +10,7 @@ export const PICK_SENTENCES: Readonly<Record<string, string>> = {
   folders_changed: "That folder changed while it was read. Pick it again.",
   folders_not_folder: "Pick a folder.",
   folders_empty: "That folder has no files.",
+  memory_folder_files: "That folder has more than 64 files. Put your notes in a smaller one.",
   folders_unsupported: "Importing a folder doesn't work on this computer yet.",
   folders_unsafe: "That folder can't be picked. Pick one that holds only your notes.",
 };
