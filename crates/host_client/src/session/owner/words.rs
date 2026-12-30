@@ -259,6 +259,7 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
         ("policy", _) => parts::policy(sheet, value),
         ("landing", _) => parts::landing(sheet, value),
         ("settings", _) => parts::sandbox(sheet, value),
+        ("hooks", _) => parts::hooks(sheet, label, value),
         ("input", _) => sheet.unnamed |= value != NO_START_INPUT,
         ("field" | "value", Value::String(word)) if action.capability == "model.allow_spend" => {
             sheet.say(label, choice_words(word));

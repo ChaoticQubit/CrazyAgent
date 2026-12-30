@@ -978,6 +978,36 @@ fn full_access(policy: &str) -> Value {
 const EVERY_PART: &str = r#"{"access":"full","toolchains":[{"toolchain":"node","allowed":false}],"ide_git_hooks":true,"network":"https","tool_cache":"per_agent","home_caches":"keep","ide_agent_files":"read_only","apply_changes":"next_start","grants":[{"kind":"socket","path":"/tmp/a_b.sock"},{"kind":"port","port":5432},{"kind":"temp_folder"}],"shared_folders":{"scope":"chosen","access":"read_write","chosen":["my_data"],"secrets":["app/.env"]}}"#;
 
 #[test]
+fn the_sheet_for_hooks_shows_every_event_and_command_whole() {
+    block_on(async {
+        let long = format!("{} end", "x".repeat(4000));
+        let mut input = json!({ "project": null, "folder": "f".repeat(64), "name": "guard", "hooks": [
+            { "event": "PreToolUse", "matcher": "Bash|Edit", "command": long, "timeout": 5 },
+            { "event": "Stop", "matcher": null, "command": "true\nrm x", "timeout": null },
+        ] });
+        let ask = asked("packs.add_hooks", input.clone()).await;
+        assert_eq!(ask["action"], "Approve hooks");
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Hooks of", "guard"],
+                ["When", "PreToolUse"],
+                ["Matching", "Bash|Edit"],
+                ["Runs", long],
+                ["Seconds it may take", "5"],
+                ["When", "Stop"],
+                ["Runs", "true\\u000arm x"],
+                ["Fingerprint of the app's copy", "f".repeat(64)],
+            ])
+        );
+        assert_eq!(ask["open"], false);
+        input["hooks"][1]["async"] = json!(true);
+        let odd = asked("packs.add_hooks", input).await;
+        assert_eq!(odd["open"], true, "a field no row names opens what is sent");
+    });
+}
+
+#[test]
 fn a_policy_is_one_row_for_each_part_and_no_part_is_cut() {
     block_on(async {
         let ask = asked("project_policy.save_full_access", full_access(EVERY_PART)).await;
