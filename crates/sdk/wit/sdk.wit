@@ -808,8 +808,6 @@ interface context {
     version: u64,
   ) -> result<u64, refusal>;
 
-  default-process: func() -> result<list<string>, refusal>;
-
   items: func(project: string, after: option<string>) -> result<item-page, refusal>;
 
   add-item: func(project: string, id: string, text: string) -> result<_, refusal>;

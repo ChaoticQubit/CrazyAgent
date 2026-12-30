@@ -694,13 +694,6 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(context::SaveProcessTextOutput::from),
             )
         }
-        "context.default_process" => {
-            crate::wire::call_input::<context::DefaultProcessInput>(input)?.into_parts();
-            crate::wire::call_output(
-                host.context_default_process()
-                    .map(context::DefaultProcessOutput::from),
-            )
-        }
         "context.items" => {
             let (p0, p1) = crate::wire::call_input::<context::ItemsInput>(input)?.into_parts();
             crate::wire::call_output(host.context_items(p0, p1).map(context::ItemsOutput::from))
@@ -2374,7 +2367,6 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "context.search" => Some(&super::context::SEARCH),
         "context.process_text" => Some(&super::context::PROCESS_TEXT),
         "context.save_process_text" => Some(&super::context::SAVE_PROCESS_TEXT),
-        "context.default_process" => Some(&super::context::DEFAULT_PROCESS),
         "context.items" => Some(&super::context::ITEMS),
         "context.add_item" => Some(&super::context::ADD_ITEM),
         "context.delete_item" => Some(&super::context::DELETE_ITEM),

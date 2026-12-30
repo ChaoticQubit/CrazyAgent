@@ -109,15 +109,6 @@ impl Serve for Context {
         crate::write_text(&crate::Own(host), scope, &chunks.concat(), version)
     }
 
-    /// The default process in chunks. Inputs: the host and the caller. Output: the chunks.
-    fn default_process(
-        &self,
-        _host: &dyn sdk::Host,
-        _caller: &'static str,
-    ) -> Result<Vec<String>, Refusal> {
-        Ok(crate::chunks(crate::DEFAULT_PROCESS))
-    }
-
     /// Lists a project's items, as `items` does.
     fn items(
         &self,

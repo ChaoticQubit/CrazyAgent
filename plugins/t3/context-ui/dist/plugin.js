@@ -333,16 +333,6 @@ function saveProcessText(
   );
 }
 
-const DEFAULT_PROCESS             = {
-  name: "context.default_process",
-  tier: "t1",
-  needs: "context.read",
-};
-
-function defaultProcess(host      )                                     {
-  return call(host, DEFAULT_PROCESS, {}, (value) => value                     );
-}
-
 const ITEMS             = {
   name: "context.items",
   tier: "t1",
@@ -401,7 +391,7 @@ function item(
 )                            {
   return call(host, ITEM, { project, from, id }, (value) => value            );
 }
-return { encodeProcessText, decodeProcessText, BUNDLE, bundle, SAVE_SETTINGS, saveSettings, REGISTER_SOURCE, registerSource, SEARCH, search, PROCESS_TEXT, processText, SAVE_PROCESS_TEXT, saveProcessText, DEFAULT_PROCESS, defaultProcess, ITEMS, items, ADD_ITEM, addItem, DELETE_ITEM, deleteItem, ITEM, item };
+return { encodeProcessText, decodeProcessText, BUNDLE, bundle, SAVE_SETTINGS, saveSettings, REGISTER_SOURCE, registerSource, SEARCH, search, PROCESS_TEXT, processText, SAVE_PROCESS_TEXT, saveProcessText, ITEMS, items, ADD_ITEM, addItem, DELETE_ITEM, deleteItem, ITEM, item };
 })();
 
 const __m3 = (() => {
