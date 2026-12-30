@@ -1,13 +1,8 @@
 use super::super::{open, open_by, refused, steps, steps::Step};
-use super::old::{bytes, everything, number, old_store, store_of};
+use super::old::{and_then, bytes, everything, keeps, made_by, number, old_store, store_of, today};
 use rusqlite::{Connection, Transaction};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-const ADOPT: Step = Step {
-    to: 1,
-    run: steps::STEPS[0].run,
-};
 
 fn folder(root: &Path) -> PathBuf {
     root.join("backups")
@@ -50,19 +45,7 @@ fn an_old_store_is_copied_whole_before_it_changes() {
             .is_some_and(|log| !log.is_empty())
     );
     let held = everything(&writer);
-    drop(
-        open_by(
-            root.path(),
-            &[
-                ADOPT,
-                Step {
-                    to: 2,
-                    run: forgets_accounts,
-                },
-            ],
-        )
-        .unwrap(),
-    );
+    drop(open_by(root.path(), &and_then(forgets_accounts)).unwrap());
     let copy = only_copy(root.path());
     #[cfg(unix)]
     {
@@ -90,24 +73,12 @@ fn a_new_store_and_an_up_to_date_one_are_not_copied() {
 #[test]
 fn a_failed_change_leaves_no_copy() {
     let root = old_store(&[steps::SHAPE_1]);
-    let fails = [
-        ADOPT,
-        Step {
-            to: 2,
-            run: |tx| tx.execute_batch("nonsense"),
-        },
-    ];
+    let fails = and_then(|tx| tx.execute_batch("nonsense"));
     for _ in 0..3 {
         let refusal = open_by(root.path(), &fails).map(drop).unwrap_err();
         assert_eq!(refusal, refused("host_store_upgrade"));
         assert_eq!(names(root.path()), Vec::<String>::new());
     }
-}
-
-/// Makes a store look like one no build has numbered.
-fn unnumber(root: &Path) {
-    let db = Connection::open(store_of(root)).unwrap();
-    db.pragma_update(None, "user_version", 0).unwrap();
 }
 
 #[test]
@@ -125,7 +96,8 @@ fn the_three_newest_copies_stay_and_nothing_else_in_the_folder_goes() {
     }
     for _ in 0..3 {
         drop(open(root.path()).unwrap());
-        unnumber(root.path());
+        fs::remove_file(store_of(root.path())).unwrap();
+        drop(made_by(root.path(), &[steps::SHAPE_1]));
     }
     assert_eq!(
         names(root.path()),
@@ -228,13 +200,12 @@ fn a_second_process_that_changes_a_store() {
     let Some(root) = std::env::var_os(ROOT_ENV) else {
         return;
     };
-    let before = Step {
-        to: 1,
-        run: |_| stops_here(),
-    };
-    let within = Step {
-        to: 2,
-        run: |tx| {
+    let steps = match std::env::var(STOP_ENV).as_deref() {
+        Ok("before") => vec![Step {
+            to: 1,
+            run: |_| stops_here(),
+        }],
+        _ => and_then(|tx| {
             tx.execute_batch(
                 "PRAGMA cache_size = 1; DELETE FROM model_accounts; CREATE TABLE half (body BLOB);",
             )?;
@@ -242,11 +213,7 @@ fn a_second_process_that_changes_a_store() {
                 tx.execute("INSERT INTO half VALUES (zeroblob(9000))", [])?;
             }
             stops_here()
-        },
-    };
-    let steps = match std::env::var(STOP_ENV).as_deref() {
-        Ok("before") => vec![before],
-        _ => vec![ADOPT, within],
+        }),
     };
     let _ = open_by(Path::new(&root), &steps);
 }
@@ -290,7 +257,8 @@ fn a_kill_between_the_copy_and_the_change_or_within_it_loses_nothing() {
         assert_eq!((number(&left), &everything(&left)), (0, &held), "{stop}");
         drop(left);
         let db = open(root.path()).unwrap();
-        assert_eq!((number(&db), &everything(&db)), (1, &held), "{stop}");
+        assert_eq!(number(&db), today(), "{stop}");
+        keeps(&db, &held);
         let copy = Connection::open(only_copy(root.path())).unwrap();
         assert_eq!(everything(&copy), held, "{stop}");
     }

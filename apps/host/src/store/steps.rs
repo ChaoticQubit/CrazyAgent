@@ -9,6 +9,7 @@ pub(super) const SHAPE_1: &str = include_str!("shape_1.sql");
 const BEFORE_1: &str = include_str!("before_1.sql");
 
 /// One change of an existing store.
+#[derive(Clone, Copy)]
 pub(super) struct Step {
     /// The version the store is at once the step ran.
     pub(super) to: i64,

@@ -3,6 +3,7 @@ use kernel_common::names::ENGINE_DATABASE;
 use rusqlite::Connection;
 
 mod copies;
+mod guard;
 mod old;
 
 /// The names of every table a store holds, sorted. Input: the connection. Output: the names.

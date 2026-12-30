@@ -210,7 +210,7 @@ pub(super) fn everything(db: &Connection) -> BTreeMap<String, (Vec<String>, Held
 /// Runs builds' statements in a state root's store as their opens did, in a write-ahead log,
 /// and puts one row in every table. Inputs: the root and the statements. Output: the store,
 /// open.
-fn made_by(root: &Path, builds: &[&str]) -> Connection {
+pub(super) fn made_by(root: &Path, builds: &[&str]) -> Connection {
     let db = Connection::open(root.join(ENGINE_DATABASE)).unwrap();
     db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
         .unwrap();
@@ -241,6 +241,21 @@ pub(super) fn bytes(root: &Path) -> [Option<Vec<u8>>; 2] {
     ["", "-wal"].map(|end| std::fs::read(root.join(format!("{ENGINE_DATABASE}{end}"))).ok())
 }
 
+/// This build's version.
+pub(super) fn today() -> i64 {
+    steps::newest(steps::STEPS)
+}
+
+/// The steps of a build one version after this one. Input: what its own step does.
+pub(super) fn and_then(run: fn(&Transaction<'_>) -> rusqlite::Result<()>) -> Vec<Step> {
+    let mut steps = steps::STEPS.to_vec();
+    steps.push(Step {
+        to: today() + 1,
+        run,
+    });
+    steps
+}
+
 /// The version a store says it is at.
 pub(super) fn number(db: &Connection) -> i64 {
     db.query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -254,7 +269,7 @@ pub(super) fn store_of(root: &Path) -> PathBuf {
 /// Checks that a store holds every row another held, column by column, for the tables both
 /// have. Inputs: the store and what the other held.
 #[track_caller]
-fn keeps(db: &Connection, held: &BTreeMap<String, (Vec<String>, Held)>) {
+pub(super) fn keeps(db: &Connection, held: &BTreeMap<String, (Vec<String>, Held)>) {
     let now = tables(db);
     for (name, (columns, before)) in held {
         if now.contains(name) {
@@ -271,15 +286,15 @@ fn a_store_of_today_with_no_number_gets_one_and_keeps_every_row() {
     let root = old_store(&[steps::SHAPE_1]);
     let held = everything(&Connection::open(store_of(root.path())).unwrap());
     let db = open(root.path()).unwrap();
-    assert_eq!(number(&db), 1);
-    assert_eq!(everything(&db), held);
+    assert_eq!(number(&db), today());
+    keeps(&db, &held);
 }
 
 #[test]
 fn a_new_store_has_this_builds_number() {
     let root = tempfile::tempdir().unwrap();
     let db = open(root.path()).unwrap();
-    assert_eq!(number(&db), steps::newest(steps::STEPS));
+    assert_eq!(number(&db), today());
 }
 
 #[test]
@@ -350,7 +365,7 @@ fn upgrades(last: &str, builds: &[&str]) {
     let root = old_store(builds);
     let held = everything(&Connection::open(store_of(root.path())).unwrap());
     let db = open(root.path()).unwrap_or_else(|refusal| panic!("{last}: {refusal}"));
-    assert_eq!(number(&db), 1, "{last}");
+    assert_eq!(number(&db), today(), "{last}");
     keeps(&db, &held);
     carries(&db, &held);
     db.prepare("SELECT pool, window_ms FROM model_reset_spends")
@@ -403,7 +418,7 @@ fn a_reader_reads_an_old_store_that_kept_another_journal_once_it_is_open() {
         .unwrap();
     drop(db);
     let _writer = open(root.path()).unwrap();
-    assert_eq!(number(&reader(root.path()).unwrap()), 1);
+    assert_eq!(number(&reader(root.path()).unwrap()), today());
 }
 
 /// Opens a store that is refused and checks that no byte of it changed. Inputs: the root and
@@ -420,7 +435,7 @@ fn refuses(root: &Path, code: &str) {
 fn a_store_of_a_newer_build_is_refused_before_any_write() {
     let root = old_store(&[steps::SHAPE_1]);
     let db = Connection::open(store_of(root.path())).unwrap();
-    let newer = steps::newest(steps::STEPS) + 1;
+    let newer = today() + 1;
     db.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))
         .unwrap();
     db.pragma_update(None, "user_version", newer).unwrap();
@@ -492,7 +507,7 @@ fn a_store_another_connection_holds_is_refused_and_left_as_it_is() {
     refuses(root.path(), "host_store_held");
     holder.execute_batch("ROLLBACK").unwrap();
     drop(holder);
-    assert_eq!(number(&open(root.path()).unwrap()), 1);
+    assert_eq!(number(&open(root.path()).unwrap()), today());
 }
 
 #[test]
@@ -534,16 +549,7 @@ fn fills_the_disk(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 fn a_step_that_finds_the_disk_full_leaves_the_store_as_it_was() {
     let root = old_store(&[steps::SHAPE_1]);
     let held = everything(&Connection::open(store_of(root.path())).unwrap());
-    let full = [
-        Step {
-            to: 1,
-            run: steps::STEPS[0].run,
-        },
-        Step {
-            to: 2,
-            run: fills_the_disk,
-        },
-    ];
+    let full = and_then(fills_the_disk);
     let refusal = open_by(root.path(), &full).map(drop).unwrap_err();
     assert_eq!(refusal, refused("host_store_upgrade"));
     let db = Connection::open(store_of(root.path())).unwrap();
@@ -564,40 +570,22 @@ fn is_read_half_way(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 #[test]
 fn a_reader_sees_the_store_before_a_change_or_after_it() {
     let root = old_store(&[steps::SHAPE_1]);
-    let steps = [
-        Step {
-            to: 1,
-            run: steps::STEPS[0].run,
-        },
-        Step {
-            to: 2,
-            run: is_read_half_way,
-        },
-    ];
+    let steps = and_then(is_read_half_way);
     drop(open_by(root.path(), &steps).unwrap());
     let seen = reader(root.path()).unwrap();
     let revision: i64 = seen
         .query_row("SELECT revision FROM state", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((number(&seen), revision), (2, 100));
+    assert_eq!((number(&seen), revision), (today() + 1, 100));
 }
 
 #[test]
 fn two_opens_at_once_change_an_old_store_once() {
     let root = old_store(&[steps::SHAPE_1]);
-    let once = [
-        Step {
-            to: 1,
-            run: steps::STEPS[0].run,
-        },
-        Step {
-            to: 2,
-            run: |tx| {
-                tx.execute("UPDATE state SET revision = revision + 1", [])
-                    .map(drop)
-            },
-        },
-    ];
+    let once = and_then(|tx| {
+        tx.execute("UPDATE state SET revision = revision + 1", [])
+            .map(drop)
+    });
     let opened = std::thread::scope(|all| {
         let opens: Vec<_> = (0..4)
             .map(|_| all.spawn(|| open_by(root.path(), &once).map(drop)))
@@ -618,5 +606,5 @@ fn two_opens_at_once_change_an_old_store_once() {
     let revision: i64 = db
         .query_row("SELECT revision FROM state", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((number(&db), revision), (2, 42));
+    assert_eq!((number(&db), revision), (today() + 1, 42));
 }

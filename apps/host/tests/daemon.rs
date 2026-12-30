@@ -792,16 +792,11 @@ fn a_terminated_host_stops_as_it_does_when_asked() {
 #[test]
 fn a_start_makes_the_pool_of_the_one_account_an_earlier_build_left() {
     let (_folder, base) = fixture_base();
-    let root = state_root(&base);
-    let mut first = Host::start(&base);
-    first.serving();
-    drop(first);
-    let store = rusqlite::Connection::open(root.join(ENGINE_DATABASE)).unwrap();
+    let store = rusqlite::Connection::open(put_old_store(&base)).unwrap();
     store.busy_timeout(WAIT).unwrap();
     store
         .execute_batch(
-            "PRAGMA user_version = 0;
-             DROP TABLE model_first_pool; DROP TABLE model_signed_out;
+            "DROP TABLE model_first_pool; DROP TABLE model_signed_out;
              INSERT INTO model_accounts(provider,method,name,url,model,keyed,signed_in)
              VALUES('local','url','Here','http://127.0.0.1:9/v1','m',0,1);
              INSERT INTO plugin_records(plugin,key,value,put_seq)
