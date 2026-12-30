@@ -11,6 +11,7 @@ use std::os::unix::fs::FileTypeExt as _;
 use std::path::{Path, PathBuf};
 
 use super::command::Why;
+use super::hosts::{Hosts, More};
 use super::pattern::{fits, is_pattern};
 use super::sign_in::{Trust, shown, theirs};
 use super::ssh_names;
@@ -20,6 +21,8 @@ const DEEP_MAX: usize = 16;
 /// The most files that are followed, and the most bytes one may have.
 const FILES_MAX: usize = 1024;
 const FILE_BYTES_MAX: u64 = 1 << 20;
+/// What decodes to no character.
+pub(super) const UNREAD: char = '\u{fffd}';
 /// What ssh takes for a space between the words of a line.
 const SPACES: [char; 4] = [' ', '\t', '\r', '\n'];
 
@@ -28,6 +31,9 @@ struct Named {
     file: PathBuf,
     by: Option<Line>,
     deep: usize,
+    /// Whether the block it is included from may apply. When it does not, ssh runs the commands
+    /// of the file's `Match` lines and uses nothing else of it.
+    applies: bool,
 }
 
 /// A line of a file of settings, for the owner to find.
@@ -144,7 +150,7 @@ fn included(text: &str, whole: bool) -> Result<Vec<String>, ()> {
     let names = further_words(rest).ok_or(())?;
     let of_another = |name: &str| name.starts_with('~') && name != "~" && !name.starts_with("~/");
     let unclear = |name: &String| {
-        name.is_empty() || name.contains(['%', '$', '\\', '\u{fffd}']) || of_another(name)
+        name.is_empty() || name.contains(['%', '$', '\\', UNREAD]) || of_another(name)
     };
     (whole && !names.iter().any(unclear))
         .then_some(names)
@@ -241,17 +247,42 @@ fn text_of(file: &Path) -> Option<Vec<u8>> {
     (text.len() as u64 <= FILE_BYTES_MAX).then_some(text)
 }
 
-/// Judges a file of ssh settings and every file it includes, the nearest first, each once.
-/// Inputs: the file and what decides whether an agent can change something. Output: nothing,
-/// or the sentence for the first that an agent can change or that is not certain.
-pub(super) fn judged(first: PathBuf, trust: &Trust<'_>) -> Result<(), String> {
-    let mut seen = HashSet::from([first.clone()]);
-    let mut waiting = VecDeque::from([Named {
-        file: first,
-        by: None,
-        deep: 0,
-    }]);
-    while let Some(Named { file, by, deep }) = waiting.pop_front() {
+/// Judges files of ssh settings and every file they include: the files themselves and what is
+/// named in them by the blocks that may apply to a server. Inputs: the files, the servers and
+/// what decides whether an agent can change something. Output: nothing, or the sentence for the
+/// first that an agent can change or that is not certain.
+pub(super) fn judged(first: &[PathBuf], mut hosts: Hosts, trust: &Trust<'_>) -> Result<(), String> {
+    loop {
+        let before = hosts.clone();
+        judged_once(first, &mut hosts, trust)?;
+        if hosts == before {
+            return Ok(());
+        }
+    }
+}
+
+/// As [`judged`], once through the files. The servers they lead to are counted among the given
+/// ones, for whom a block that was passed over may apply after all.
+fn judged_once(first: &[PathBuf], hosts: &mut Hosts, trust: &Trust<'_>) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    let mut waiting = VecDeque::new();
+    for file in first {
+        if seen.insert((file.clone(), true)) {
+            waiting.push_back(Named {
+                file: file.clone(),
+                by: None,
+                deep: 0,
+                applies: true,
+            });
+        }
+    }
+    while let Some(Named {
+        file,
+        by,
+        deep,
+        applies: included_for,
+    }) = waiting.pop_front()
+    {
         let name = shown(&file, &trust.home);
         let what = match &by {
             Some(line) => format!("Your file `{name}`, which {} includes,", line.words()),
@@ -262,33 +293,71 @@ pub(super) fn judged(first: PathBuf, trust: &Trust<'_>) -> Result<(), String> {
         if let Some(line) = by.filter(|_| deep > DEEP_MAX && file.exists()) {
             return Err(line.too_deep());
         }
+        let mut applies = included_for;
         for (at, text) in text.split(|byte| *byte == b'\n').enumerate() {
             let line = Line {
                 file: name.clone(),
                 number: at + 1,
             };
             let read = read_of(text);
-            let mut named = ssh_names::line(&read, trust).map_err(|why| line.refused(why))?;
-            named.retain(|file| seen.insert(file.clone()));
-            waiting.extend(named.into_iter().map(|file| Named {
-                file,
-                by: Some(line.clone()),
-                deep: 0,
-            }));
+            let more = named_on(&read, &mut applies, included_for, hosts, trust)
+                .map_err(|why| line.refused(why))?;
+            hosts.add(&more);
+            let settings = more.settings.into_iter().map(|file| (file, 0, true));
+            let mut next: Vec<_> = settings.collect();
             let whole = !text.contains(&0);
             for include in included(&read, whole).map_err(|()| line.unclear())? {
-                let mut files = files_of(&include, &line, trust)?;
-                files.retain(|file| seen.insert(file.clone()));
-                if seen.len() > FILES_MAX {
-                    return Err(too_many());
-                }
-                waiting.extend(files.into_iter().map(|file| Named {
-                    file,
-                    by: Some(line.clone()),
-                    deep: deep + 1,
-                }));
+                let files = files_of(&include, &line, trust)?;
+                next.extend(files.into_iter().map(|file| (file, deep + 1, applies)));
             }
+            next.retain(|(file, _, applies)| seen.insert((file.clone(), *applies)));
+            if seen.len() > FILES_MAX {
+                return Err(too_many());
+            }
+            waiting.extend(next.into_iter().map(|(file, deep, applies)| Named {
+                file,
+                by: Some(line.clone()),
+                deep,
+                applies,
+            }));
         }
     }
     Ok(())
+}
+
+/// Judges one line where it stands. Inputs: the line, whether its block may apply, which a line
+/// that starts a block changes, whether any block of the file may, the servers and what decides.
+/// Output: what the line leads ssh to, or why it is not used.
+fn named_on(
+    text: &str,
+    applies: &mut bool,
+    any_may: bool,
+    hosts: &Hosts,
+    trust: &Trust<'_>,
+) -> Result<More, Why> {
+    let Some((keyword, rest)) = keyword_of(text) else {
+        return if *applies {
+            Err(Why::Unclear)
+        } else {
+            Ok(More::default())
+        };
+    };
+    if keyword.eq_ignore_ascii_case("host") {
+        *applies = any_may && hosts.on_host_line(rest);
+        return Ok(More::default());
+    }
+    if keyword.eq_ignore_ascii_case("match") {
+        let words = further_words(rest).ok_or(Why::Unclear)?;
+        let (commands, may) = hosts.on_match_line(&words);
+        *applies = any_may && may;
+        let mut more = More::default();
+        for command in commands {
+            more.add(ssh_names::run(command, trust)?);
+        }
+        return Ok(more);
+    }
+    match *applies {
+        true => ssh_names::line(text, trust),
+        false => Ok(More::default()),
+    }
 }

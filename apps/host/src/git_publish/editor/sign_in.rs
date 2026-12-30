@@ -11,6 +11,7 @@ use kernel_processes::finding::links::{self, Part, Step};
 
 use super::address::Address;
 use super::command::{self, By, Why};
+use super::hosts::{Hosts, More};
 use super::remote::{Scheme, Settings};
 use super::ssh_settings;
 
@@ -120,13 +121,17 @@ impl Trust<'_> {
     }
 
     /// Whether what git and its programs use of the owner without being told to is out of
-    /// every agent's reach. Input: how the remote is reached. Output: nothing, or the sentence
-    /// that says what is not.
-    pub(crate) fn unasked(&self, scheme: Scheme) -> Result<(), String> {
-        if scheme == Scheme::Https {
+    /// every agent's reach. Inputs: the remote's address and the settings git is given. Output:
+    /// nothing, or the sentence that says what is not.
+    pub(crate) fn unasked(&self, address: &Address, sign_in: &SignIn) -> Result<(), String> {
+        if address.scheme() == Scheme::Https {
             return self.settings_file(&self.home.join(".netrc"), "Your file `~/.netrc`");
         }
-        ssh_settings::judged(self.home.join(".ssh/config"), self)?;
+        let mut files = vec![self.home.join(".ssh/config")];
+        files.extend_from_slice(&sign_in.ssh.settings);
+        let mut hosts = Hosts::of(address.server());
+        hosts.add(&sign_in.ssh);
+        ssh_settings::judged(&files, hosts, self)?;
         match self.started("ssh").iter().any(|file| self.changeable(file)) {
             true => Err(theirs("Your program `ssh`")),
             false => Ok(()),
@@ -151,6 +156,8 @@ pub(super) fn shown(path: &Path, home: &Path) -> String {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct SignIn {
     kept: Vec<(String, Option<String>)>,
+    /// What the command that starts ssh leads it to.
+    ssh: More,
     /// The sign-in settings git is not given, each with the sentence that says why.
     left_out: Vec<(String, String)>,
 }
@@ -241,13 +248,13 @@ fn https_file(key: &str, value: &str, trust: &Trust<'_>) -> Result<(), Why> {
     }
 }
 
-/// Judges what a setting names, all but the files ssh takes settings from. Inputs: the setting and
-/// what decides whether an agent can change something. Output: those files, or why the setting is
-/// not used.
-fn named_by(key: &str, value: &str, trust: &Trust<'_>) -> Result<Vec<PathBuf>, Why> {
+/// Judges what a setting names. Inputs: the setting and what decides whether an agent can change
+/// something. Output: what it leads ssh to, which is still to be judged, or why the setting is not
+/// used.
+fn named_by(key: &str, value: &str, trust: &Trust<'_>) -> Result<More, Why> {
     let https = key.starts_with("http.");
     if https && TOLD_THE_SERVER.iter().any(|end| key.ends_with(end)) {
-        return Ok(Vec::new());
+        return Ok(More::default());
     }
     if key == "core.sshcommand" {
         return command::judged(value, By::Ssh, trust);
@@ -266,13 +273,14 @@ fn named_by(key: &str, value: &str, trust: &Trust<'_>) -> Result<Vec<PathBuf>, W
     if https {
         https_file(key, value, trust)?;
     }
-    Ok(Vec::new())
+    Ok(More::default())
 }
 
 /// Judges what one setting names. Inputs: the setting and what decides whether an agent can
-/// change something. Output: nothing, or the sentence for one that names a place an agent can
-/// write, a file by less than its whole path, or shell code whose paths cannot be known.
-fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<(), String> {
+/// change something. Output: what the command that starts ssh leads it to, which only counts for a
+/// remote over ssh, or the sentence for a setting that names a place an agent can write, a file by
+/// less than its whole path, or shell code whose paths cannot be known.
+fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<More, String> {
     let named = |folder: &PathBuf| {
         let whole = folder.to_string_lossy().into_owned();
         let short = folder.strip_prefix(&trust.home).ok();
@@ -281,14 +289,16 @@ fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<(), String> {
         spelled.any(|folder| key.contains(&folder) || value.contains(&folder))
     };
     let what = format!("Your git setting `{key}`");
-    let files = named_by(key, value, trust);
-    if files != Err(Why::Unclear) && trust.theirs.iter().any(named) {
+    let more = named_by(key, value, trust);
+    if more != Err(Why::Unclear) && trust.theirs.iter().any(named) {
         return Err(theirs(&what));
     }
-    for file in files.map_err(|why| why.said(&what))? {
-        ssh_settings::judged(file, trust)?;
+    let more = more.map_err(|why| why.said(&what))?;
+    if key == "core.sshcommand" {
+        return Ok(more);
     }
-    Ok(())
+    ssh_settings::judged(&more.settings, Hosts::any(), trust)?;
+    Ok(More::default())
 }
 
 /// Keeps what decides how a remote is reached. Inputs: the owner's settings in order and what
@@ -297,7 +307,7 @@ fn judged(key: &str, value: &str, trust: &Trust<'_>) -> Result<(), String> {
 /// is left out, for [`SignIn::fits`] to say so. A file an agent can write may not name more
 /// files of settings either.
 pub(crate) fn kept(found: Vec<Found>, trust: &Trust<'_>) -> Result<SignIn, String> {
-    let (mut kept, mut left_out) = (Vec::new(), Vec::new());
+    let (mut kept, mut left_out, mut ssh) = (Vec::new(), Vec::new(), More::default());
     for Found { file, key, value } in found {
         let starts = |all: &[&str]| all.iter().any(|start| key.starts_with(start));
         let taken = starts(&TAKEN) && !key.ends_with(ELSEWHERE);
@@ -315,12 +325,16 @@ pub(crate) fn kept(found: Vec<Found>, trust: &Trust<'_>) -> Result<SignIn, Strin
         match judged(&key, value.as_deref().unwrap_or_default(), trust) {
             Err(why) if key.starts_with("credential.") => left_out.push((key, why)),
             judged => {
-                judged?;
+                ssh.add(judged?);
                 kept.push((key, value));
             }
         }
     }
-    Ok(SignIn { kept, left_out })
+    Ok(SignIn {
+        kept,
+        ssh,
+        left_out,
+    })
 }
 
 impl SignIn {

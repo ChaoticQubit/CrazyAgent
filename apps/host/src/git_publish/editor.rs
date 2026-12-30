@@ -14,6 +14,8 @@ pub(super) mod address;
 pub(super) mod allowed;
 /// The commands the owner's settings name, and why one is not used.
 mod command;
+/// The servers a sign-in goes to, for which some blocks of ssh's settings apply.
+mod hosts;
 /// The project's own index, held and changed for one command.
 pub(super) mod index;
 /// The host's own copy of a remote, where its git signs in.

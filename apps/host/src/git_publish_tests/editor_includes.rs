@@ -6,8 +6,8 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::super::editor::remote::Scheme;
-use super::super::editor::sign_in::Trust;
+use super::super::editor::address::address;
+use super::super::editor::sign_in::{SignIn, Trust};
 use super::Case;
 
 /// The most files one after the other that ssh follows from its first one.
@@ -253,6 +253,7 @@ fn every_file_ssh_reads_is_judged() {
         "\"\"Include\t",
     ];
     let starts = starts.map(|start| format!("Host host.invalid\n{start}"));
+    let there = address("ssh://host.invalid/x").unwrap();
     let mut read = 0;
     for name in [
         "a",
@@ -296,7 +297,7 @@ fn every_file_ssh_reads_is_judged() {
                 looked_in: Vec::new(),
                 known: RefCell::default(),
             };
-            trust.unasked(Scheme::Ssh).expect(name);
+            trust.unasked(&there, &SignIn::default()).expect(name);
             let known = trust.known.borrow();
             for at in read_by_ssh(&case, &settings) {
                 let file = below.join(names[at.parse::<usize>().unwrap()]);
