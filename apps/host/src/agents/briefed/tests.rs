@@ -101,7 +101,7 @@ fn a_claude_launch_and_restart_get_the_set_then_the_owners_text() {
     let given = kept(&case, &agent.id);
     let told = match given.split_once("\n## Given at launch\n") {
         Some((told, listed)) => {
-            assert_eq!(listed, "\n- crazyagent-team: ask\n");
+            assert_eq!(listed, "\n- crazyagent-team: ask, remember, recall\n");
             told
         }
         None => given.as_str(),
@@ -166,7 +166,7 @@ fn a_codex_launch_gets_the_set_as_developer_instructions_and_the_owners_text_as_
     let owner = fs::read_to_string(home.join("AGENTS.md")).expect("owner");
     assert_eq!(owner, "# Owner\n\nSay \"hi\" \u{7f}\\ once.\n");
     let listed = match cfg!(target_os = "macos") {
-        true => "\n## Given at launch\n\n- crazyagent-team: ask\n",
+        true => "\n## Given at launch\n\n- crazyagent-team: ask, remember, recall\n",
         false => "",
     };
     assert_eq!(kept(&case, &agent.id), format!("{set}\n{owner}{listed}"));

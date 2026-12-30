@@ -214,7 +214,7 @@ fn switching_ask_off_drops_its_instruction_and_nothing_else() {
         &json!({ "server": "crazyagent-team", "project": null, "tool": "ask", "state": "off" }),
     );
     let (without, servers) = told();
-    assert!(!servers.contains("crazyagent-team"), "{servers}");
+    assert!(servers.contains("crazyagent-team"), "{servers}");
     let asking = crate::agents::channel::tool::ASK_RULE;
     assert!(with.contains(asking));
     assert_eq!(without, with.replace(asking, ""));
