@@ -113,19 +113,6 @@ pub const UI_PERMISSIONS: [&str; 45] = [
     "workflow.recover",
     "workflow.start",
 ];
-/// Every permission a page plugin from outside the app may hold: reads alone, so it changes
-/// nothing and is handed no agent output, key, account or instruction. A plugin that asks for
-/// any other permission, an events one included, is refused whole.
-pub const OUTSIDE_PERMISSIONS: [&str; 5] = [
-    "projects.read",
-    "questions.read",
-    "sandbox.settings_read",
-    "service.read",
-    "update.read",
-];
-/// The highest `version` a plugin from outside the app may carry, which every reader of a
-/// review holds exactly.
-pub const OUTSIDE_VERSION_MAX: u32 = u32::MAX;
 /// The keys only a code or UI plugin's `plugin.toml` holds: its module and its file list.
 const CODE_KEYS: [&str; 2] = ["module", "files"];
 /// The most files one code plugin may list.
@@ -486,30 +473,6 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
         code,
         ui,
     })
-}
-
-/// Checks a read manifest against what a plugin from outside the app may be: a UI plugin
-/// whose module is the one file it lists, of a version up to [`OUTSIDE_VERSION_MAX`], asking
-/// for nothing past [`OUTSIDE_PERMISSIONS`]. Input: the manifest. Output: Ok, or the
-/// refusal's code and the key it is about.
-pub fn check_outside(manifest: &Manifest) -> Result<(), (&'static str, &'static str)> {
-    let Some(ui) = &manifest.ui else {
-        return Err(("plugin_outside_kind", "kind"));
-    };
-    if manifest.version < 1 || manifest.version > i64::from(OUTSIDE_VERSION_MAX) {
-        return Err(("plugin_manifest_invalid", "version"));
-    }
-    if ui.files != [ui.module.as_str()] {
-        return Err(("plugin_outside_files", "files"));
-    }
-    if !manifest
-        .permissions
-        .iter()
-        .all(|asked| OUTSIDE_PERMISSIONS.contains(&asked.as_str()))
-    {
-        return Err(("plugin_outside_permission", "permissions"));
-    }
-    Ok(())
 }
 
 /// Reads the `subscribes` list: at most [`SUBSCRIBES_MAX`] distinct entries, each

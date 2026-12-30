@@ -491,17 +491,30 @@ impl Pane {
         Ok([pasted, b"\r".to_vec()])
     }
 
-    /// Takes a drafted message as the owner's paste, as the xterm panel's console seed does:
-    /// only with keys on, and with each run of line breaks made one space unless the app reads
-    /// pastes bracketed, since a bare line break would press Enter. Input: the text. Output:
-    /// the paste, nothing for empty text, or a plain code.
-    pub fn seed(&mut self, text: &str) -> Result<Action, &'static str> {
+    /// Whether the program can be given text now.
+    fn takes_text(&self) -> Result<(), &'static str> {
         if !self.ready() {
             return Err("native_terminal_view_unknown");
         }
         if !self.keys {
             return Err("native_terminal_keys_off");
         }
+        Ok(())
+    }
+
+    /// Shows the latest output of a program that can be given text now.
+    pub fn take_text(&mut self) -> Result<(), &'static str> {
+        self.takes_text()?;
+        self.snap_bottom();
+        Ok(())
+    }
+
+    /// Takes a drafted message as the owner's paste, as the xterm panel's console seed does:
+    /// only with keys on, and with each run of line breaks made one space unless the app reads
+    /// pastes bracketed, since a bare line break would press Enter. Input: the text. Output:
+    /// the paste, nothing for empty text, or a plain code.
+    pub fn seed(&mut self, text: &str) -> Result<Action, &'static str> {
+        self.takes_text()?;
         if text.len() > PASTE_BYTES_MAX {
             return Err("native_terminal_paste_too_large");
         }

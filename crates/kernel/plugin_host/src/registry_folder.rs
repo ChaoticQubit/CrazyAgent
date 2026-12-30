@@ -289,6 +289,17 @@ pub(crate) fn remove_tree(directory: &Dir, name: &str) -> Result<(), Refused> {
     remove_level(directory, name.as_ref(), TREE_DEPTH_MAX, TREE_ENTRIES_MAX)
 }
 
+/// [`remove_tree`] for a folder whose levels may each hold up to `entries` entries, at
+/// least `TREE_ENTRIES_MAX`. Inputs: the folder holding it, its name and the entry bound.
+/// Output: as [`remove_tree`].
+pub(crate) fn remove_tree_within(
+    directory: &Dir,
+    name: &str,
+    entries: usize,
+) -> Result<(), Refused> {
+    remove_level(directory, name.as_ref(), TREE_DEPTH_MAX, entries)
+}
+
 /// Deletes one folder level by level, each folder's own handle closed before the folder
 /// itself is deleted. Inputs: the folder holding it, its name, the levels left below it
 /// and the most entries one level may hold. Output: Ok once it is gone, or

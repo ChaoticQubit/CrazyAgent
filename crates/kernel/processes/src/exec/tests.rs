@@ -328,6 +328,20 @@ fn a_write_reaches_the_run_input_and_an_empty_write_ends_it() {
     assert_eq!(last.exit_code, Some(0));
 }
 
+#[test]
+fn a_write_tied_to_what_was_read_queues_nothing_once_more_was_printed() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, "echo");
+    let seen = waited_for(&runs, owner, run, MARK).len() as u64;
+    let early = runs.write_if_unmoved(owner, run, seen - 1, b"early");
+    assert_eq!(early, Err(OUTPUT_MOVED));
+    runs.write_if_unmoved(owner, run, seen, b"ping").unwrap();
+    runs.write(owner, run, b"").unwrap();
+    let (all, _) = drained(&runs, owner, run);
+    assert_eq!(&all[after_mark(&all)..], b"ping");
+}
+
 /// The child starts a grandchild that holds a file lock. Stopping the run ends both, the
 /// lock comes free, on Unix both process numbers are gone, and the id is then unknown.
 #[test]
@@ -588,6 +602,7 @@ fn the_refusal_codes_and_bounds_are_the_published_values() {
     assert_eq!(INPUT_FULL, "exec_input_full");
     assert_eq!(INPUT_CLOSED, "exec_input_closed");
     assert_eq!(WRITE_TOO_LARGE, "exec_write_too_large");
+    assert_eq!(OUTPUT_MOVED, "exec_output_moved");
     assert_eq!(RUN_ENDED, "exec_run_ended");
     assert_eq!(NOT_TERMINAL, "exec_not_terminal");
     assert_eq!(RUN_UNKNOWN, "exec_run_unknown");

@@ -134,7 +134,7 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 9] = [
 
 /// The names of every capability its `.cap` file declares as a write, one access line read
 /// for each row of the permission table. Output: the names.
-pub(crate) fn write_capabilities() -> std::collections::BTreeSet<String> {
+fn write_capabilities() -> std::collections::BTreeSet<String> {
     let caps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/caps");
     let mut writes = std::collections::BTreeSet::new();
     let mut read = 0;

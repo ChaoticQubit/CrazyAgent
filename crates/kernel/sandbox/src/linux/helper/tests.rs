@@ -40,17 +40,6 @@ fn a_git_folder_grant_makes_no_link_and_moves_nothing_across_folders() {
 }
 
 #[test]
-fn a_write_grant_gives_every_right_but_to_make_a_socket_file() {
-    let rights = write_rights();
-    assert!(!rights.contains(AccessFs::MakeSock));
-    assert_eq!(
-        rights | AccessFs::MakeSock,
-        AccessFs::from_all(FS_ABI),
-        "no other right is kept back"
-    );
-}
-
-#[test]
 fn the_ports_linux_hands_out_are_read_as_two_rising_numbers_or_not_at_all() {
     assert_eq!(picked_ports("32768\t60999\n"), Some(32768..=60999));
     assert_eq!(picked_ports("1024 65535"), Some(1024..=65535));
@@ -173,26 +162,6 @@ fn the_scope_question_stands_alone() {
     assert!(parse(&[PROBE, SCOPED]).is_err());
     assert!(parse(&[SCOPED, "--", "/bin/true"]).is_err());
     assert!(parse(&[READ, "/usr", SCOPED, "--", "/bin/true"]).is_err());
-}
-
-#[test]
-fn a_watch_takes_only_the_control_group_of_a_run() {
-    let parse = |words: &[&str]| HelperRequest::parse(words.iter().map(OsString::from).collect());
-    let group = "/sys/fs/cgroup/app.slice/crazyagent-run-12-3";
-    let watch = HelperRequest::Watch {
-        group: PathBuf::from(group),
-    };
-    assert_eq!(parse(&[WATCH_GROUP, group]), Ok(watch));
-    for refused in [
-        &[WATCH_GROUP][..],
-        &[WATCH_GROUP, "/sys/fs/cgroup/app.slice"],
-        &[WATCH_GROUP, "/tmp/crazyagent-run-12-3"],
-        &[WATCH_GROUP, group, "--"],
-        &[PROBE, WATCH_GROUP, group],
-        &[WATCH_GROUP, group, "--", "/bin/true"],
-    ] {
-        assert!(parse(refused).is_err(), "{refused:?}");
-    }
 }
 
 #[test]

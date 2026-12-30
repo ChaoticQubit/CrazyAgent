@@ -12,14 +12,14 @@ use std::process::{Command, Stdio};
 
 /// A project with one commit on `main`, two linked worktrees, a hook and a folder beside it that
 /// nothing may write.
-pub(in crate::linux) struct Site {
-    pub(in crate::linux) root: PathBuf,
-    pub(in crate::linux) project: PathBuf,
+struct Site {
+    root: PathBuf,
+    project: PathBuf,
     outside: PathBuf,
     _temp: tempfile::TempDir,
 }
 
-pub(in crate::linux) fn git(folder: &Path, args: &[&str]) -> String {
+fn git(folder: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -39,16 +39,8 @@ pub(in crate::linux) fn git(folder: &Path, args: &[&str]) -> String {
     String::from_utf8(ran.stdout).unwrap().trim().to_owned()
 }
 
-/// Runs a command to its end. Output: whether it ended well, what it printed and what it said.
-pub(in crate::linux) fn collected(command: &mut Command) -> (bool, String, String) {
-    command.stdin(Stdio::null());
-    let ran = kernel_processes::spawn_gate::collected(command).unwrap();
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
-}
-
 impl Site {
-    pub(in crate::linux) fn new() -> Self {
+    fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let [project, outside, data] = ["project", "outside", "data"].map(|name| root.join(name));
@@ -82,7 +74,7 @@ impl Site {
         }
     }
 
-    pub(in crate::linux) fn agent(&self) -> ProjectSandbox {
+    fn agent(&self) -> ProjectSandbox {
         let [home, tmp] = ["home", "tmp"].map(|name| self.root.join(name));
         let network = SandboxNetwork::Only(Vec::new());
         ProjectSandbox::new(&STAND_IN, &self.project, &home, &tmp, network).unwrap()
@@ -98,7 +90,7 @@ impl Site {
             .supervise(calls, Some(&data))
     }
 
-    pub(in crate::linux) fn supervised(&self, sandbox: ProjectSandbox) -> LinuxSandbox {
+    fn supervised(&self, sandbox: ProjectSandbox) -> LinuxSandbox {
         let launch = self.launch(sandbox, LinuxSupervisor::On);
         assert!(launch.supervision().is_some(), "no call supervisor here");
         launch
@@ -107,22 +99,7 @@ impl Site {
     /// Runs a script in a launch. Inputs: the launch, the folder it starts in and the script,
     /// which finds the project in `P` and the folder beside it in `O`. Output: whether it ended
     /// well, what it printed and what it said.
-    pub(in crate::linux) fn run(
-        &self,
-        launch: &LinuxSandbox,
-        folder: &Path,
-        script: &str,
-    ) -> (bool, String, String) {
-        collected(&mut self.wrapped(launch, folder, script))
-    }
-
-    /// The command [`Site::run`] starts for a script.
-    pub(in crate::linux) fn wrapped(
-        &self,
-        launch: &LinuxSandbox,
-        folder: &Path,
-        script: &str,
-    ) -> Command {
+    fn run(&self, launch: &LinuxSandbox, folder: &Path, script: &str) -> (bool, String, String) {
         let place = |path: &Path| path.display().to_string();
         let script = format!(
             "P='{}'; O='{}'; {script}",
@@ -131,22 +108,11 @@ impl Site {
         );
         let mut harness = Command::new("/bin/bash");
         harness.args(["-c", &script]).current_dir(folder);
-        launch.wrap(&harness).unwrap()
-    }
-
-    /// The launch of an agent in a linked worktree of its own under the backend and supervision of
-    /// another launch. Input: that launch. Output: the launch and its worktree.
-    pub(in crate::linux) fn confined(&self, as_in: &LinuxSandbox) -> (LinuxSandbox, PathBuf) {
-        let copy = (STAND_IN.access.state_folder)(&self.project).join("worktrees/own");
-        let path = copy.to_str().unwrap();
-        git(&self.project, &["worktree", "add", "-q", "-b", "own", path]);
-        let launch = LinuxSandbox::assembled(
-            self.agent().confine_to_worktree(&copy).unwrap(),
-            as_in.backend().clone(),
-            as_in.supervision(),
-            None,
-        );
-        (launch, copy)
+        let mut wrapped = launch.wrap(&harness).unwrap();
+        wrapped.stdin(Stdio::null());
+        let ran = kernel_processes::spawn_gate::collected(&mut wrapped).unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
     }
 
     /// Every file with its bytes at or below the names of the git folder that nothing confined
@@ -340,7 +306,15 @@ fn the_apps_git_is_refused_every_held_name_and_everything_outside_the_project() 
 fn an_agent_is_refused_every_held_name_and_the_rights_of_the_apps_git() {
     let site = Site::new();
     let whole = site.supervised(site.agent());
-    let (confined, copy) = site.confined(&whole);
+    let copy = (STAND_IN.access.state_folder)(&site.project).join("worktrees/own");
+    let path = copy.to_str().unwrap();
+    git(&site.project, &["worktree", "add", "-q", "-b", "own", path]);
+    let confined = LinuxSandbox::assembled(
+        site.agent().confine_to_worktree(&copy).unwrap(),
+        whole.backend().clone(),
+        whole.supervision(),
+        None,
+    );
     let before = site.held();
     let tries = with_tries(&[
         "mkdir \"$g/worktrees/new\"",
@@ -418,7 +392,7 @@ fn without_a_supervisor_the_apps_git_only_reads_and_the_launch_says_why() {
 
 /// The grants of a project agent over a git folder laid out by hand, as they were before the app's
 /// git had any of its own: the entries that exist, less what git follows, runs or keeps for the
-/// owner, with a supervisor and without. A supervisor holds names of the agent's home alone.
+/// owner, with a supervisor and without.
 #[test]
 fn an_agent_policy_opens_exactly_what_it_opened_before() {
     let temp = tempfile::tempdir().unwrap();
@@ -460,11 +434,7 @@ fn an_agent_policy_opens_exactly_what_it_opened_before() {
         let mut grants = Grants::for_launch(&agent, supervised).unwrap();
         grants.write.sort();
         assert_eq!(grants.git_write, Vec::<PathBuf>::new());
-        let held = &grants.guarded;
-        assert_eq!(*held == Held::default(), !supervised);
-        let mut paths = held.entries.iter().chain(&held.trees);
-        assert!(paths.all(|path| path.starts_with(&home)), "{held:?}");
-        assert!(held.stores.is_empty());
+        assert_eq!(grants.guarded, Held::default());
         grants.write
     };
     let mut expected: Vec<PathBuf> = [
@@ -480,7 +450,7 @@ fn an_agent_policy_opens_exactly_what_it_opened_before() {
     expected.extend([
         project.join(".crazyagent/worktrees"),
         project.join("kept.txt"),
-        home.clone(),
+        home,
         tmp,
     ]);
     expected.sort();
