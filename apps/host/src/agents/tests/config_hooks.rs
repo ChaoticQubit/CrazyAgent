@@ -161,19 +161,16 @@ fn a_hook_whose_name_git_cannot_be_told_refuses_a_start_before_anything_is_made(
     assert!(!hooked.case.project.join(".git/worktrees").exists());
 }
 
-/// The hook is named once the agent works. Each refusal comes before the agent is stopped and
-/// before a file of its copy goes.
+/// The hook is named once the agent is discarded. The refusal comes before a file of a copy that
+/// was left goes.
 #[test]
-fn a_hook_whose_name_git_cannot_be_told_stops_no_agent_and_removes_no_copy() {
+fn a_hook_whose_name_git_cannot_be_told_removes_no_copy() {
     let case = Case::new();
     let agent = finished(&case);
     let shown = shown(&case, &agent);
-    let named = || git(&case.project, &["config", "hook.a=b.command", "true"]);
-    named();
-    let code = "agents_repo_runs_programs";
-    case.lands_nothing(&agent, &shown, code);
-    git(&case.project, &["config", "--unset", "hook.a=b.command"]);
-    case.removes_nothing(&agent, shown, code, || drop(named()));
+    case.removes_nothing(&agent, shown, "agents_repo_runs_programs", || {
+        git(&case.project, &["config", "hook.a=b.command", "true"]);
+    });
 }
 
 /// The names of the files left out of the first commit are not written for one that is refused.

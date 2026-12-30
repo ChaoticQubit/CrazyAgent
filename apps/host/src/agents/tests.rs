@@ -640,7 +640,8 @@ fn told<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
 impl Case {
     /// Checks that accept and discard are refused while the agent goes on working. Inputs: the
     /// agent, the tree its diff was read at and the code each refusal gives.
-    pub(crate) fn lands_nothing(&self, agent: &Agent, shown: &str, code: &str) {
+    #[cfg(target_os = "linux")]
+    pub(super) fn lands_nothing(&self, agent: &Agent, shown: &str, code: &str) {
         let (id, tree) = (|| agent.id.clone(), || shown.to_owned());
         let accepted = self.caps.accept(PLUGIN, id(), tree(), "agent: work".into());
         assert_eq!(told(accepted), code);
@@ -651,7 +652,7 @@ impl Case {
 
     /// Checks that the copy of a discarded agent stays when its removal is refused. Inputs: the
     /// agent, the tree its diff was read at, the code the refusal gives and what brings it on.
-    pub(crate) fn removes_nothing(
+    pub(super) fn removes_nothing(
         &self,
         agent: &Agent,
         shown: String,
@@ -669,14 +670,14 @@ impl Case {
     }
 
     /// Makes the project a repository with no commit and a file its first one leaves out.
-    pub(crate) fn without_a_commit(&self) {
+    pub(super) fn without_a_commit(&self) {
         fs::remove_dir_all(self.project.join(".git")).expect("no repository");
         git(&self.project, &["init", "-q", "-b", "main"]);
         fs::write(self.project.join(".env"), "KEY=1\n").expect("a file left out");
     }
 
     /// Checks that a first commit is refused with the exclude file as it was. Input: the code.
-    pub(crate) fn commits_nothing(&self, code: &str) {
+    pub(super) fn commits_nothing(&self, code: &str) {
         let exclude = self.project.join(".git/info/exclude");
         let before = fs::read(&exclude).ok();
         let now = self.caps.repository(PLUGIN, "p1".into()).expect("seen");

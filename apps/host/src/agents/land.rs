@@ -198,7 +198,7 @@ impl AgentCaps {
         self.settled_for(held, id)?;
         let now = Self::record(held, id)?;
         open(&now)?;
-        self.git(&now.root).may_change().map_err(failed)?;
+        self.git(&now.root).may_write().map_err(failed)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
@@ -321,7 +321,7 @@ impl AgentCaps {
         self.settled_for(held, id)?;
         let now = Self::record(held, id)?;
         open(&now)?;
-        self.git(&now.root).may_change().map_err(failed)?;
+        self.git(&now.root).may_write().map_err(failed)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);

@@ -362,8 +362,8 @@ impl<'a> Git<'a> {
         may
     }
 
-    /// Whether a change to the project may begin, asked before anything of it is stopped, moved
-    /// or removed: git may write here ([`Git::may_write`]) and every hook the project's settings
+    /// Whether a change to the project may begin, asked before anything of it is removed:
+    /// git may write here ([`Git::may_write`]) and every hook the project's settings
     /// name can be switched off. Output: Ok, or the refusal's code.
     pub(crate) fn may_change(&self) -> Result<(), &'static str> {
         self.may_write()?;
