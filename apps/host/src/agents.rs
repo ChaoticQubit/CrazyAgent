@@ -72,7 +72,6 @@ pub(crate) mod reads;
 mod records;
 mod refusals;
 mod relay;
-pub(crate) use relay::KEY_CHARS_MIN;
 mod repository;
 pub(crate) mod server_check;
 mod session;
