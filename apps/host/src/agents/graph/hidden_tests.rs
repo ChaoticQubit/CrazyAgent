@@ -90,12 +90,12 @@ pub(super) fn graphed_at(access: AgentAccess) -> (Case, Arc<AtomicUsize>) {
 }
 
 /// Takes the folder out of git, which a folder has to be before agents start with it hidden.
-fn untrack(case: &Case) {
+pub(super) fn untrack(case: &Case) {
     git(&case.project, &["rm", "-qr", "--cached", "private"]);
     git(&case.project, &["commit", "-qm", "untrack"]);
 }
 
-fn rebuild(case: &Case) {
+pub(super) fn rebuild(case: &Case) {
     case.caps.graphs.known().rests.clear();
     case.caps.refresh_graphs(&|| false);
 }
@@ -275,8 +275,9 @@ fn a_graph_folder_git_tracks_keeps_its_tracked_files_and_loses_the_hosts() {
         let folder = case.worktree(&agent).join("graphify-out");
         let own = fs::read_to_string(folder.join(name)).expect("the agent's file");
         assert_eq!(own, "the agent's", "{name}");
-        assert!(!folder.join("GRAPH_REPORT.md").exists(), "{name}");
-        let graph = listed(&case, &agent).unwrap_or_default();
+        let placed = folder.join("GRAPH_REPORT.md").exists();
+        assert_eq!(placed, name != "graph.json", "{name}");
+        let graph = listed(&case, &agent).expect("a graph");
         assert!(!graph.contains("password_reset"), "{name}: {graph}");
         let changes = git(&case.worktree(&agent), &["status", "--porcelain"]);
         assert!(!changes.contains("graphify-out"), "{name}: {changes}");
