@@ -795,7 +795,7 @@ impl Servers {
         let server_data = folder.join("server-data");
         let extensions = folder.join("extensions");
         private(&extensions).map_err(|_| STATE)?;
-        let written = lock::write(folder, &server_data)?;
+        let written = lock::write(folder, &server_data, launch.policy.access)?;
         builtin::install(&extensions)?;
         let workspace = workspace::write(folder, &launch.root, &launch.agents)?;
         let (token_file, token) = token::issue(folder).map_err(|_| STATE)?;

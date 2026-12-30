@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use kernel_sandbox::ide_shell::owner_shell;
+use kernel_sandbox::policy::AgentAccess;
 use serde_json::{Map, Value, json};
 
 use super::{private, replace};
@@ -13,6 +15,9 @@ const BUILT_IN: &str = include_str!("../../../ide-extension/package.json");
 /// The file in a project's editor folder that lists every locked key with its value, for the
 /// built-in extension to assert again in the owner's own settings.
 pub const LOCKED_FILE: &str = "locked-settings.json";
+
+/// The shells the editor finds by itself, each of which would open in its own server.
+const DETECTED: [&str; 6] = ["bash", "zsh", "fish", "tmux", "pwsh", "sh"];
 
 /// The files one launch's lock wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +77,36 @@ pub fn locked() -> Map<String, Value> {
         .collect()
 }
 
+/// The settings of the terminals: only the built-in extension's profiles, which the host opens
+/// and confines, are offered, a new terminal opens at the project's level, and a task runs in
+/// the owner's shell inside the server's own sandbox. Input: the project's level.
+fn terminals(access: AgentAccess) -> Map<String, Value> {
+    let default = match access {
+        AgentAccess::Sandboxed => "Sandboxed",
+        AgentAccess::OwnBranch => "Own branch",
+        AgentAccess::Full => "Full access",
+    };
+    let hidden: Map<String, Value> = DETECTED
+        .iter()
+        .map(|name| ((*name).to_owned(), Value::Null))
+        .collect();
+    let shell = owner_shell().unwrap_or_else(|_| PathBuf::from("/bin/sh"));
+    let os = if cfg!(target_os = "macos") {
+        "osx"
+    } else {
+        "linux"
+    };
+    let key = |name: &str| format!("terminal.integrated.{name}.{os}");
+    Map::from_iter([
+        (key("profiles"), Value::Object(hidden)),
+        (key("defaultProfile"), json!(default)),
+        (
+            key("automationProfile"),
+            json!({ "path": shell, "args": ["-l"] }),
+        ),
+    ])
+}
+
 /// The settings the workbench page starts from before any settings file loads: the locked
 /// keys, then the app's themes and a hidden second side bar, which the owner may change.
 pub fn page_defaults() -> Map<String, Value> {
@@ -116,7 +151,11 @@ fn allowed() -> Option<Value> {
 /// # Errors
 ///
 /// `editor_settings_unwritable`, on which no server starts.
-pub fn write(folder: &Path, server_data: &Path) -> Result<Written, &'static str> {
+pub fn write(
+    folder: &Path,
+    server_data: &Path,
+    access: AgentAccess,
+) -> Result<Written, &'static str> {
     const UNWRITABLE: &str = "editor_settings_unwritable";
     assert!(server_data.starts_with(folder) && server_data != folder);
     let machine = machine_folder(server_data);
@@ -124,6 +163,7 @@ pub fn write(folder: &Path, server_data: &Path) -> Result<Written, &'static str>
         private(path).map_err(|_| UNWRITABLE)?;
     }
     let mut settings = locked();
+    settings.extend(terminals(access));
     settings.insert(
         "extensions.allowed".to_owned(),
         allowed().ok_or(UNWRITABLE)?,
