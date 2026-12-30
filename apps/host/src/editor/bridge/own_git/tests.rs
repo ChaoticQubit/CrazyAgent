@@ -5,6 +5,7 @@ use super::*;
 use crate::editor::bridge::Agents;
 use crate::editor::bridge::Bridge;
 use crate::editor::bridge::tests::{ask, session};
+use crate::editor::git_shim::Sending;
 use crate::poll_support::poll_until;
 
 struct NoAgents;
@@ -72,6 +73,22 @@ impl OwnGit for Noting {
                 }
                 self.held.store(9, Ordering::SeqCst);
                 Err("stopped".into())
+            }
+            "push" => {
+                let sending = Sending {
+                    address: "ssh://git@far.invalid/repo.git".into(),
+                    branch: "main".into(),
+                    commit: "a".repeat(40),
+                    subject: "first".into(),
+                    commits: 1,
+                    new: false,
+                    lost: 0,
+                };
+                let sent = (asked.confirm)(sending);
+                Ok(Reached {
+                    code: i32::from(!sent),
+                    said: String::new(),
+                })
             }
             _ => Ok(Reached {
                 code: 1,
@@ -298,4 +315,56 @@ fn an_editor_reaches_a_remote_only_so_often() {
         begun["refused"] == TOO_OFTEN
     });
     assert!(refused);
+}
+
+#[test]
+fn a_push_waits_for_the_owners_answer_in_the_app() {
+    let place = Place::new();
+    let served = place.bridge.served();
+    let asked = || {
+        let args = json!({ "args": ["push"], "folder": place.project, "have": [] });
+        let job = place.ask("ide.git_run", args)["data"]["job"].clone();
+        assert!(job.is_string());
+        let mut open = Value::Null;
+        assert!(poll_until(Instant::now() + Duration::from_secs(20), || {
+            open = served.push_asked();
+            open.is_object()
+        }));
+        (job, open)
+    };
+    let left = |job: &Value| {
+        let told = place.ask("ide.git_wait", json!({ "job": job }));
+        assert_eq!(told["data"]["done"], true, "{told}");
+        told["data"]["left"]["code"].clone()
+    };
+    for (approve, code) in [(true, 0), (false, 1)] {
+        let (job, open) = asked();
+        assert_eq!(open["fresh"], true);
+        assert_eq!(served.push_asked()["fresh"], false);
+        assert_eq!(open["sending"]["branch"], "main");
+        let id = open["id"].as_str().unwrap();
+        assert_eq!(served.push_answered("other", true), Err("editor_push_gone"));
+        assert_eq!(served.push_answered(id, approve), Ok(()));
+        assert!(served.push_answered(id, true).is_err(), "answered once");
+        assert_eq!(left(&job), code);
+        assert_eq!(served.push_asked(), Value::Null);
+        assert!(served.push_answered(id, true).is_err());
+    }
+    for name in [
+        "ide.git_push",
+        "ide.git_answer",
+        "ide.push",
+        "ide.git_question",
+    ] {
+        assert_eq!(place.ask(name, json!({}))["kind"], "rejected", "{name}");
+    }
+    let (_, open) = asked();
+    served.desk.end();
+    let gone = || served.push_asked().is_null();
+    assert!(poll_until(Instant::now() + Duration::from_secs(20), gone));
+    assert!(
+        served
+            .push_answered(open["id"].as_str().unwrap(), true)
+            .is_err()
+    );
 }

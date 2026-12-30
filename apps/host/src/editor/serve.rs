@@ -52,6 +52,11 @@ enum Action {
     Page {
         project: String,
     },
+    Push {
+        project: String,
+        id: String,
+        approve: bool,
+    },
     Reveal {
         project: String,
         agent: Option<String>,
@@ -175,7 +180,16 @@ impl EditorHost {
             }
             Action::Page { project } => {
                 let bridge = self.servers.bridge(&project).ok_or(NOT_OPEN)?;
-                Ok(json!({ "changes": bridge.page_wanted() }))
+                Ok(json!({ "changes": bridge.page_wanted(), "push": bridge.push_asked() }))
+            }
+            Action::Push {
+                project,
+                id,
+                approve,
+            } => {
+                let bridge = self.servers.bridge(&project).ok_or(NOT_OPEN)?;
+                bridge.push_answered(&id, approve)?;
+                Ok(json!({ "answered": true }))
             }
             Action::Reveal {
                 project,

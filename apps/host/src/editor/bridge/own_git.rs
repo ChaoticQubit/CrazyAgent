@@ -11,6 +11,9 @@ use rustix::fs::{Mode, OFlags};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod question;
+
+use self::question::Question;
 use super::{Allowance, INVALID, Limit, Served, Token, hex, locked, random, read};
 use crate::editor::git_shim::{Hold, OwnGit, Reach, Reached};
 
@@ -81,6 +84,7 @@ pub(super) struct Desk {
     runs: Mutex<Allowance>,
     /// Whether a command reaches a remote now.
     running: Arc<AtomicBool>,
+    question: Arc<Question>,
 }
 
 /// The one command of an editor that reaches a remote. Dropping it lets the next one run.
@@ -107,6 +111,7 @@ impl Desk {
             holds: Mutex::new(Allowance::full(HOLDS, now)),
             runs: Mutex::new(Allowance::full(RUNS, now)),
             running: Arc::default(),
+            question: Arc::default(),
         }
     }
 
@@ -303,6 +308,20 @@ impl Served {
         }
     }
 
+    /// The push the owner is asked about, null when there is none.
+    pub(crate) fn push_asked(&self) -> Value {
+        self.desk.question.shown()
+    }
+
+    /// Takes the owner's answer about a push. Inputs: the question's id and the answer.
+    ///
+    /// # Errors
+    ///
+    /// `editor_push_gone` when that question is not open any more.
+    pub(crate) fn push_answered(&self, id: &str, approve: bool) -> Result<(), &'static str> {
+        self.desk.question.answer(id, approve)
+    }
+
     /// Whether a folder is the launch project's own, whatever links lead to it.
     fn own_folder(&self, folder: &Path) -> bool {
         folder.is_absolute() && fs::canonicalize(folder).is_ok_and(|real| real == self.root)
@@ -324,6 +343,7 @@ impl Served {
         let name = format!("git-{}", named()?);
         let (place, folder) = made(&self.tmp, &name).ok_or(FAILED)?;
         let (git, project) = (Arc::clone(git), self.project.clone());
+        let question = Arc::clone(&self.desk.question);
         let job = self.desk.start(move |stop| {
             let _one = one;
             let asked = Reach {
@@ -331,7 +351,7 @@ impl Served {
                 have: &run.have,
                 folder: &folder,
                 stop: &|| stop.load(Ordering::SeqCst),
-                confirm: &|_| false,
+                confirm: &|sending| question.ask(sending, stop),
             };
             let Reached { code, said } = git.reach(&project, &asked)?;
             Ok(json!({ "code": code, "said": said, "folder": place }))
