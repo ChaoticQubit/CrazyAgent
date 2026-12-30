@@ -6,7 +6,7 @@ import type { Places } from "./notes.ts";
 export type Place = readonly [string, string | null];
 
 export type Form =
-  | { readonly kind: "add"; readonly typed: string; readonly picked: number }
+  | { readonly kind: "add"; readonly typed: string; readonly picked: string }
   | { readonly kind: "edit"; readonly id: string; readonly stored: string; readonly typed: string }
   | { readonly kind: "move"; readonly id: string };
 
@@ -22,8 +22,16 @@ export function offered(here: string | null, places: Places): readonly Place[] {
   return [["Every project", null], ...each.slice(0, CHOICES_MAX - 1)];
 }
 
-const select = (choices: readonly Place[], selected: number): Tree =>
-  el({ kind: "select", id: "place", label: "For", choices: choices.map(([name], at) => ({ value: String(at), label: clean(name) })), selected });
+/** What a list's choice sends back: the place itself, never its position. Input: the
+ * project, null for every project. Output: the choice. */
+export function choice(project: string | null): string {
+  return project === null ? "every" : `p:${project}`;
+}
+
+const select = (places: readonly Place[], picked: string): Tree => {
+  const choices = places.map(([name, project]) => ({ value: choice(project), label: clean(name) }));
+  return el({ kind: "select", id: "place", label: "For", choices, selected: Math.max(0, choices.findIndex((each) => each.value === picked)) });
+};
 
 /** The form that is open, in a card. Inputs: the form, the places offered and what to say
  * under its button. Output: its tree. */
@@ -35,7 +43,7 @@ export function formTree(form: Form, places: readonly Place[], said: readonly Tr
       { kind: "card" },
       stack(
         heading("Move to a project"),
-        el({ kind: "form", id: "move", label: "Move", submit: { id: "moved", inputs: ["place"] } }, select(projects, 0)),
+        el({ kind: "form", id: "move", label: "Move", submit: { id: "moved", inputs: ["place"] } }, select(projects, "")),
         ...said,
         cancel,
       ),

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
-const note = (over = {}) => ({ id: "1", project: null, text: "Use pnpm.", state: "approved", left_out: false, ...over });
-const waiting = (over = {}) => note({ id: "2", project: "p1", text: "Tests need\nDocker.", state: "waiting", ...over });
+const note = (over = {}) => ({ id: "1", project: null, text: "Use short names.", state: "approved", left_out: false, ...over });
+const waiting = (over = {}) => note({ id: "2", project: "p1", text: "Tests need\nthe server.", state: "waiting", ...over });
 const settings = { page: "notes", target: { kind: "none" } };
 const project = { page: "notes", target: { kind: "project", id: "p1" } };
 const PROJECTS = ok({ items: [{ id: "p1", name: "Shop" }, { id: "p2", name: "Site" }], more: false });
@@ -18,14 +18,14 @@ test("a waiting note offers Save, Edit first and Dismiss", async () => {
   const plugin = await served([waiting()]);
   const { desktop, tui } = await plugin.renderBoth(project);
   for (const reply of [desktop, tui]) {
-    for (const word of ["Waiting for you", "Tests need\nDocker.", "Agents get this from their next start."]) {
+    for (const word of ["Waiting for you", "Tests need\nthe server.", "Agents get this from their next start."]) {
       assert.ok(texts(reply.page).includes(word), word);
     }
     for (const id of ["approve:2", "edit:2", "remove:2"]) assert.ok(actions(reply.page).includes(id), id);
   }
   await plugin.act("approve:2");
   await plugin.act("remove:2");
-  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", shown: "Tests need\nDocker.", text: null }], ["memory.remove", { id: "2" }]]);
+  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", shown: "Tests need\nthe server.", text: null }], ["memory.remove", { id: "2" }]]);
 });
 
 test("Edit first saves the owner's words, which approves the note", async () => {
@@ -33,8 +33,8 @@ test("Edit first saves the owner's words, which approves the note", async () => 
   await plugin.render(project);
   await plugin.act("edit:2");
   await plugin.render(project);
-  await plugin.act("save", { note: "Tests need OrbStack." });
-  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", shown: "Tests need\nDocker.", text: "Tests need OrbStack." }]]);
+  await plugin.act("save", { note: "Tests need the local server." });
+  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", shown: "Tests need\nthe server.", text: "Tests need the local server." }]]);
 });
 
 test("a note that changed since it was drawn is not saved, and the page says so", async () => {
@@ -55,13 +55,13 @@ test("an empty page says what a note is for and offers to add one", async () => 
 });
 
 test("adding sends the words and the place chosen", async () => {
-  for (const [input, picked, scope] of [[settings, "0", null], [settings, "2", "p2"], [project, "0", "p1"], [project, "1", null]]) {
+  for (const [input, picked, scope] of [[settings, "every", null], [settings, "p:p2", "p2"], [project, "p:p1", "p1"], [project, "every", null]]) {
     const plugin = await served([]);
     await plugin.render(input);
     await plugin.act("add");
     await plugin.render(input);
-    await plugin.act("save", { note: "Use pnpm.", place: picked });
-    assert.deepEqual(writes(plugin), [["memory.add", { project: scope, text: "Use pnpm." }]], `${picked} ${scope}`);
+    await plugin.act("save", { note: "Use short names.", place: picked });
+    assert.deepEqual(writes(plugin), [["memory.add", { project: scope, text: "Use short names." }]], `${picked} ${scope}`);
   }
 });
 
@@ -70,10 +70,25 @@ test("a refused save keeps what was typed and says why", async () => {
   await plugin.render(settings);
   await plugin.act("add");
   await plugin.render(settings);
-  await plugin.act("save", { note: "Twice", place: "0" });
+  await plugin.act("save", { note: "Twice", place: "every" });
   const reply = await plugin.render(settings);
   assert.ok(texts(reply.page).includes("You already have this note there."));
   assert.ok(reply.page.nodes.some((node) => node.component.kind === "field" && node.component.value === "Twice"));
+});
+
+test("a project chosen and then removed gets nothing, and the page says so", async () => {
+  const gone = "That project is gone. Pick another place.";
+  for (const [open, press] of [["add", ["save", { note: "Twice", place: "p:p1" }]], ["move:1", ["moved", { place: "p:p1" }]]]) {
+    let listed = PROJECTS;
+    const plugin = await served([note()], { "projects.list": () => listed, "memory.add": refused("memory_duplicate") });
+    await plugin.render(settings);
+    await plugin.act(open);
+    await plugin.render(settings);
+    listed = ok({ items: [{ id: "p2", name: "Site" }], more: false });
+    await plugin.act(...press);
+    assert.deepEqual(writes(plugin), [], open);
+    assert.ok(texts((await plugin.render(settings)).page).includes(gone), open);
+  }
 });
 
 test("a project note is used everywhere and an app note moves into a project", async () => {
@@ -89,7 +104,7 @@ test("a project note is used everywhere and an app note moves into a project", a
   assert.ok(texts(drawn.page).includes("Site"));
   await app.act("move:1");
   await app.render(settings);
-  await app.act("moved", { place: "1" });
+  await app.act("moved", { place: "p:p2" });
   assert.deepEqual(writes(app), [["memory.place", { id: "1", project: "p2" }]]);
 });
 
@@ -114,12 +129,12 @@ test("a search is sent and older notes are asked for by the last one shown", asy
     "memory.notes": (input) => ok({ notes: [note()], next: input.after === null ? "1" : null, left_out: 0 }),
   });
   await plugin.render(settings);
-  await plugin.act("search", { q: " pnpm " });
+  await plugin.act("search", { q: " short " });
   await plugin.render(settings);
   await plugin.act("older");
   await plugin.render(settings);
   assert.deepEqual(plugin.calls.filter(([name]) => name === "memory.notes").map(([, input]) => [input.search, input.after]),
-    [[null, null], ["pnpm", null], ["pnpm", "1"]]);
+    [[null, null], ["short", null], ["short", "1"]]);
 });
 
 test("a refused read says it could not load and offers to try again", async () => {
@@ -132,7 +147,7 @@ test("a refused read says it could not load and offers to try again", async () =
 test("an open form and a search do not follow to another project", async () => {
   const plugin = await served([note()]);
   await plugin.render(project);
-  await plugin.act("search", { q: "pnpm" });
+  await plugin.act("search", { q: "short" });
   await plugin.act("add");
   const other = await plugin.render({ page: "notes", target: { kind: "project", id: "p2" } });
   assert.ok(!other.page.nodes.some((node) => node.component.kind === "field" && node.component.id === "note"));
