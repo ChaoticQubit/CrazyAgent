@@ -412,6 +412,9 @@ fn the_open_shells_are_listed_with_their_project_until_they_end() {
         rows: 24,
         cols: 80,
     };
+    if shell_is_off(&case, shell()) {
+        return;
+    }
     let kept = opened(&case, shell());
     let ended = opened(&case, shell());
     typed(&case, &ended, "exit\r");
@@ -560,6 +563,18 @@ fn a_terminal_request_that_is_not_one_is_refused_with_a_code() {
     );
 }
 
+/// Whether this system serves no project shell, as every system but macOS, once asking for
+/// one was refused and left nothing running. Inputs: the case and the request. Output: the
+/// answer; a row that needs a shell ends on true.
+fn shell_is_off(case: &Case, shell: Action) -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    refused(case.caps.terminal(shell), "terminal_shell_refused");
+    assert_eq!(case.caps.running().expect("none"), 0);
+    true
+}
+
 #[test]
 fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
     let case = Case::new();
@@ -568,6 +583,9 @@ fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
         rows: 24,
         cols: 80,
     };
+    if shell_is_off(&case, shell()) {
+        return;
+    }
     let id = opened(&case, shell());
     assert_eq!(case.caps.running().expect("counted"), 1);
     case.caps.close(false).expect_err("a shell runs");
