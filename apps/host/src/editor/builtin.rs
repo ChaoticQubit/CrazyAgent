@@ -26,6 +26,7 @@ const FILES: &[(&str, &[u8])] = shipped_files!(
     "package.json",
     "out/agents.js",
     "out/asked.js",
+    "out/comments.js",
     "out/context.js",
     "out/extension.js",
     "out/panel.js",

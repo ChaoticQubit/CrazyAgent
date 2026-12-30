@@ -134,6 +134,10 @@
         "title": "Open Changes in CrazyAgent",
         "category": "CrazyAgent changes",
         "icon": "$(link-external)"
+      },
+      {
+        "command": "crazyagent.comments.send",
+        "title": "Send to the agent"
       }
     ],
     "menus": {
@@ -214,6 +218,10 @@
         {
           "command": "crazyagent.changes.restore",
           "when": "false"
+        },
+        {
+          "command": "crazyagent.comments.send",
+          "when": "false"
         }
       ],
       "editor/title": [
@@ -281,6 +289,13 @@
           "command": "crazyagent.changes.page",
           "when": "scmProvider == crazyagent && scmResourceGroupState =~ /^(large|unread)$/",
           "group": "inline@3"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "crazyagent.comments.send",
+          "when": "commentController == crazyagent.comments",
+          "group": "inline"
         }
       ]
     },

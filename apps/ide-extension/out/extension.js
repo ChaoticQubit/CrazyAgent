@@ -37,6 +37,7 @@ exports.activate = activate;
 const vscode = __importStar(require("vscode"));
 const agents_js_1 = require("./agents.js");
 const asked_js_1 = require("./asked.js");
+const comments_js_1 = require("./comments.js");
 const context_js_1 = require("./context.js");
 const readonly_js_1 = require("./readonly.js");
 const reveal_js_1 = require("./reveal.js");
@@ -50,7 +51,7 @@ const unsaved_js_1 = require("./unsaved.js");
 const LOST = "This editor is not connected to CrazyAgent, so its side panel cannot work. Press Close editor above it in CrazyAgent, then open it again.";
 function changes(call) {
     const sets = (0, sets_js_1.changeSets)(call);
-    return [sets, ...(0, sides_js_1.sideDocuments)(call), ...(0, scm_js_1.sourceControl)(call, sets)];
+    return [sets, ...(0, sides_js_1.sideDocuments)(call), ...(0, scm_js_1.sourceControl)(call, sets), ...(0, comments_js_1.changeComments)(call, sets)];
 }
 function activate(context) {
     const call = (0, session_js_1.connectHost)(process.env, context.secrets, () => void vscode.window.showErrorMessage(LOST));

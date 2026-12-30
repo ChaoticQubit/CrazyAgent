@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { agentsView } from "./agents.js";
 import { doAsked } from "./asked.js";
+import { changeComments } from "./comments.js";
 import { contextView } from "./context.js";
 import { editAnywayCommand } from "./readonly.js";
 import { reveal } from "./reveal.js";
@@ -18,7 +19,7 @@ const LOST =
 /** Everything that shows the agents' change sets, over one read of them. */
 function changes(call: Call): vscode.Disposable[] {
   const sets = changeSets(call);
-  return [sets, ...sideDocuments(call), ...sourceControl(call, sets)];
+  return [sets, ...sideDocuments(call), ...sourceControl(call, sets), ...changeComments(call, sets)];
 }
 
 /**

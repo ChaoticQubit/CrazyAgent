@@ -89,6 +89,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     return { scheme, path, fsPath: path, query, toString: () => text };
   }
   const controls = [];
+  const commenting = [];
   const readers = new Map();
   const say = (level) => async (...told) => {
     said.push([level, ...told]);
@@ -121,7 +122,23 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     Range: class {
       constructor(...at) {
         this.at = at;
+        this.start = { line: at[0], character: at[1] };
       }
+    },
+    CommentMode: { Editing: 0, Preview: 1 },
+    MarkdownString: class {
+      value = "";
+      appendText(text) {
+        this.value += text.replace(/[\\`*_{}[\]()#+\-.!~<>|]/gu, "\\$&");
+        return this;
+      }
+    },
+    comments: {
+      createCommentController(id, label) {
+        const made = { id, label, dispose() {} };
+        commenting.push(made);
+        return made;
+      },
     },
     TerminalProfile: class {
       constructor(options) {
@@ -213,7 +230,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     user.set(key, value);
     configured.fire({ affectsConfiguration: (asked) => asked === key });
   };
-  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, readers };
+  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, readers, commenting };
 }
 
 /** Loads a fresh copy of the built extension over a stand-in. Input: the stand-in. */
