@@ -1,3 +1,4 @@
+#[cfg(any(unix, not(test)))]
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 

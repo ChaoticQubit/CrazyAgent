@@ -1,6 +1,6 @@
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -151,13 +151,16 @@ impl LaunchPaths {
     /// checked the same way, with credential names under it kept closed. A folder reached
     /// by a link or through `..`, or that holds the project or sits in it, is not added.
     /// Inputs: the programs and the project's folders. Output: the paths with them.
+    #[cfg(unix)]
     pub(crate) fn starting<'a>(
         mut self,
         programs: impl Iterator<Item = &'a Path>,
         project: [&Path; 2],
     ) -> Self {
         for folder in programs.filter_map(Path::parent) {
-            let written = folder.components().all(|part| part != Component::ParentDir)
+            let written = folder
+                .components()
+                .all(|part| part != std::path::Component::ParentDir)
                 && !folder.ancestors().any(Path::is_symlink);
             let apart = project
                 .iter()
@@ -174,6 +177,7 @@ impl LaunchPaths {
 
     /// Lets the launch run one Python tool of the app's own. Input: the tool, if there is one.
     /// Output: the paths with it.
+    #[cfg(unix)]
     pub(crate) fn running(mut self, tool: Option<PythonTool>) -> Self {
         self.tool = tool;
         self
@@ -202,7 +206,7 @@ impl LaunchPaths {
     }
 
     /// Test helper: paths that carry one policy and no folder. Input: the policy.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn under(policy: AgentPolicy) -> Self {
         Self {
             policy,
@@ -248,7 +252,7 @@ impl LaunchPaths {
     }
 
     /// Test helper: paths that keep the agents out of one folder. Input: the folder.
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, unix))]
     pub(crate) fn hiding(folder: &str) -> Self {
         Self {
             editor: false,

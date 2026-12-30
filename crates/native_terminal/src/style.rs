@@ -635,16 +635,20 @@ mod tests {
                 bright_white: "#f6f2ea".into(),
             },
         };
-        let style = Style::from_text(&text(13.0, "Menlo")).expect("menlo style");
+        #[cfg(target_os = "macos")]
+        let (family, source) = ("Menlo", MENLO);
+        #[cfg(not(target_os = "macos"))]
+        let (family, source) = ("JetBrains Mono", FontSource::Built(&JETBRAINS_MONO));
+        let style = Style::from_text(&text(13.0, family)).expect("a known family");
         assert_eq!(
             (style.family, style.font_px, style.blink),
-            ("Menlo", 13.0, true)
+            (family, 13.0, true)
         );
-        assert_eq!(style.source, MENLO);
+        assert_eq!(style.source, source);
         assert_eq!(style.theme, theme);
         for size in [5.9, 72.1, f64::NAN, f64::INFINITY] {
             assert_eq!(
-                Style::from_text(&text(size, "Menlo")),
+                Style::from_text(&text(size, family)),
                 Err("native_terminal_style_invalid")
             );
         }

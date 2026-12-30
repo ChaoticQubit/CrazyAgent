@@ -174,7 +174,7 @@ pub struct Dispatch {
 
 impl Dispatch {
     /// Keeps secrets in another store, so no test reaches the owner's.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn use_store(&self, store: Arc<dyn kernel_security::store::Store>) {
         self.security.use_store(store);
     }
