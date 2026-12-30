@@ -69,7 +69,7 @@ fn drawn(app: &mut App, width: u16) -> Vec<String> {
 fn a_value_on_a_sheet_never_looks_like_a_row_of_its_own() {
     let padded = format!("a{}Goes to: safe", " ".repeat(60));
     let values = [
-        (padded.as_str(), "a"),
+        (padded.as_str(), "a [blank space] Goes to: safe"),
         ("a\nGoes to: safe", "a"),
         (
             "a\r\u{1b}[2KGoes to: safe",
@@ -142,4 +142,54 @@ fn a_sheet_longer_than_the_screen_says_so_and_shows_every_part_of_it() {
     });
     assert!(short.ask(page, 1, &ask, Instant::now()));
     assert!(!drawn(&mut short, 80).join("\n").contains(MORE_BELOW));
+}
+
+#[test]
+fn a_page_that_goes_on_past_the_screen_says_so_above_and_below() {
+    let theme = Theme::new(Depth::Ansi16, Colors::Dark, Appearance::Dark);
+    let mut app = home();
+    let at = |app: &mut App| {
+        let area = Rect::new(0, 0, 80, 6);
+        let mut buffer = Buffer::empty(area);
+        draw(app, &mut buffer, area, &theme, &UNICODE);
+        let cells: Vec<&str> = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        cells.chunks(80).last().expect("a key bar").concat()
+    };
+    app.follow = false;
+    let top = at(&mut app);
+    assert!(top.starts_with("More below."), "{top}");
+    app.scroll = 1;
+    let middle = at(&mut app);
+    assert!(middle.starts_with("More above and below."), "{middle}");
+}
+
+#[test]
+fn a_list_or_a_sheet_that_goes_on_past_the_screen_says_so() {
+    let theme = Theme::new(Depth::Ansi16, Colors::Dark, Appearance::Dark);
+    let shown = |app: &mut App, width: u16| {
+        let area = Rect::new(0, 0, width, 9);
+        let mut buffer = Buffer::empty(area);
+        draw(app, &mut buffer, area, &theme, &UNICODE);
+        let cells: Vec<&str> = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        let lines = cells.chunks(usize::from(width));
+        lines
+            .map(|line| line.concat().trim_end().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut app = home();
+    app.open_go_to(Instant::now());
+    let listed = shown(&mut app, 80);
+    assert!(listed.contains(&"\u{2026}".to_owned()), "{listed:?}");
+
+    let mut app = home();
+    let page = app.pages[0].serial;
+    let rows: Vec<[String; 2]> = (0..20)
+        .map(|at| [format!("Row {at}"), "x".into()])
+        .collect();
+    let ask = json!({
+        "ticket": 1, "kind": "confirm", "action": "Accept", "words": "Now.", "rows": rows,
+    });
+    assert!(app.ask(page, 1, &ask, Instant::now()));
+    let sheet = shown(&mut app, 80).join("\n");
+    assert!(sheet.contains(MORE_BELOW), "{sheet}");
 }

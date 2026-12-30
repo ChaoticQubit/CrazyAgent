@@ -10,7 +10,7 @@ pub(super) enum Channel {}
 
 impl Channel {
     /// Refuses. Output: the error.
-    pub(super) fn open(_: Arc<dyn Desk>, _: &str, _: &str) -> io::Result<Self> {
+    pub(super) fn open(_: Arc<dyn Desk>, _: &str, _: &str, _: &str, _: bool) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

@@ -1,0 +1,6 @@
+plugin = "memory"
+tier = "t2"
+kind = "feature"
+version = 1
+permissions = ["folders.read", "storage.read", "storage.write"]
+capabilities = ["memory"]

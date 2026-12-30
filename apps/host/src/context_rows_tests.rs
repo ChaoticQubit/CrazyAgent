@@ -217,12 +217,6 @@ fn a_process_text_saved_through_the_capability_shows_in_the_bundle() {
             .call(OWNER_UI, |host| context::process_text(host, None, None))
             .unwrap();
         assert_eq!((saved.chunks.concat(), saved.version), (app.clone(), 1));
-        let default = held
-            .call(OWNER_UI, context::default_process)
-            .unwrap()
-            .concat();
-        assert_eq!(default, crazyagent_plugin_context::DEFAULT_PROCESS);
-        assert!(default.starts_with("# CrazyAgent default process"));
     });
 }
 

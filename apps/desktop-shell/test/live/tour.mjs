@@ -177,9 +177,15 @@ try {
   await measure("settings-narrow");
   await app.size(900, 640);
   await settled(app);
-  await go("#/settings/process");
+  await go("#/settings/memory");
   await step("a dialog over the page", async () => {
-    await press("Use the CrazyAgent default process", ".frame-main");
+    await press("Add a note", ".frame-main");
+    await app.page(`
+      const box = document.querySelector(".frame-main textarea");
+      box.value = "A note for the tour.";
+      box.dispatchEvent(new Event("input", { bubbles: true }))`);
+    await press("Save", ".frame-main");
+    await press("Delete", ".frame-main");
     const ring = await app.page(`
       const panel = document.querySelector(".page-overlay [role=dialog]");
       panel.focus({ focusVisible: true });

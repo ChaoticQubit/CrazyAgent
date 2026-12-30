@@ -117,7 +117,14 @@ impl Peer {
 }
 
 fn channel(desk: &Arc<Memory>) -> Channel {
-    Channel::open(Arc::clone(desk) as Arc<dyn Desk>, "ag-1", "p1").expect("a channel")
+    Channel::open(
+        Arc::clone(desk) as Arc<dyn Desk>,
+        "ag-1",
+        "p1",
+        "Codex",
+        true,
+    )
+    .expect("a channel")
 }
 
 fn until(what: impl Fn() -> bool) {
@@ -125,7 +132,7 @@ fn until(what: impl Fn() -> bool) {
 }
 
 #[test]
-fn the_server_offers_one_tool_and_nothing_else() {
+fn the_server_offers_three_tools_and_nothing_else() {
     let desk = Arc::new(Memory::default());
     let channel = channel(&desk);
     let mut peer = Peer::proven(&channel);
@@ -135,8 +142,21 @@ fn the_server_offers_one_tool_and_nothing_else() {
     assert_eq!(started["result"]["capabilities"], json!({"tools":{}}));
     peer.send(2, "tools/list", json!({}));
     let tools = peer.read().expect("tools")["result"]["tools"].clone();
-    assert_eq!(tools.as_array().expect("a list").len(), 1);
-    assert_eq!(tools[0]["name"], "ask");
+    let listed: Vec<&str> = tools
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(listed, ["ask", "remember", "recall"]);
+    let described = [&tools[1]["description"], &tools[2]["description"]];
+    assert_eq!(
+        described,
+        [
+            "Suggest a note for later agents working on this project.",
+            "Search the approved notes for this project."
+        ]
+    );
     for (id, method) in [
         (3, "resources/list"),
         (4, "server/discover"),
@@ -284,7 +304,7 @@ fn each_harness_is_given_the_same_one_server() {
     let socket = channel.socket().display().to_string();
     let server = channel.server();
     assert_eq!(server.name, "crazyagent-team");
-    assert_eq!(server.tools, ["ask"]);
+    assert_eq!(server.tools, ["ask", "remember", "recall"]);
     assert_eq!(server.claude["args"], json!(["-c", BRIDGE, "sh", socket]));
     assert!(!server.claude.to_string().contains(channel.token()));
     let codex: toml::Table = toml::from_str(&server.codex).expect("toml");
@@ -687,4 +707,74 @@ fn every_run_gets_a_token_of_32_bytes_in_lower_hex() {
     assert_eq!(one.len(), 64);
     assert!(one.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     assert_ne!(one, two);
+}
+
+fn call(peer: &mut Peer, id: u64, name: &str, arguments: Value) {
+    peer.send(id, "tools/call", json!({"name":name,"arguments":arguments}));
+}
+
+#[test]
+fn a_run_that_may_not_ask_still_keeps_and_searches_notes() {
+    let desk = Arc::new(Memory::default());
+    let held = Arc::clone(&desk) as Arc<dyn Desk>;
+    let channel = Channel::open(held, "ag-1", "p1", "Codex", false).expect("a channel");
+    assert_eq!(channel.server().tools, ["remember", "recall"]);
+    let mut peer = Peer::proven(&channel);
+    peer.send(1, "tools/list", json!({}));
+    let tools = peer.read().expect("tools")["result"]["tools"].clone();
+    assert_eq!(tools.as_array().expect("a list").len(), 2);
+    peer.ask(2, json!({"question":"Which?"}));
+    assert_eq!(peer.read().expect("refused")["error"]["code"], -32602);
+    assert!(locked(&desk.asked).is_empty());
+    call(&mut peer, 3, "recall", json!({}));
+    assert_eq!(peer.text(), memory::UNAVAILABLE);
+}
+
+#[test]
+fn a_note_is_answered_while_a_question_is_held() {
+    let desk = Arc::new(Memory::default());
+    let channel = channel(&desk);
+    let mut peer = Peer::proven(&channel);
+    peer.ask(1, json!({"question":"Which?"}));
+    until(|| locked(&desk.asked).len() == 1);
+    call(&mut peer, 2, "remember", json!({"text":"one"}));
+    let reply = peer.read().expect("a reply");
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"]["content"][0]["text"], memory::UNAVAILABLE);
+}
+
+#[test]
+fn the_memory_calls_of_a_minute_are_counted_over_every_connection() {
+    let desk = Arc::new(Memory::default());
+    let channel = channel(&desk);
+    let mut first = Peer::proven(&channel);
+    let mut second = Peer::proven(&channel);
+    for id in 0..u64::from(memory::CALLS_PER_MINUTE) {
+        let peer = if id % 2 == 0 { &mut first } else { &mut second };
+        call(peer, id, "recall", json!({}));
+        assert_eq!(peer.text(), memory::UNAVAILABLE);
+    }
+    call(&mut first, 100, "recall", json!({}));
+    assert_eq!(first.text(), memory::TOO_OFTEN);
+    call(&mut second, 101, "remember", json!({"text":"one"}));
+    assert_eq!(second.text(), memory::TOO_OFTEN);
+}
+
+#[test]
+fn one_run_suggests_only_so_many_notes() {
+    let start = Instant::now();
+    let mut budget = memory::Budget::new(start);
+    let note = memory::Call::Remember {
+        text: "one".into(),
+        everywhere: false,
+    };
+    let search = memory::Call::Recall {
+        query: String::new(),
+    };
+    let minutes = |n: u32| start + Duration::from_secs(61 * u64::from(n));
+    for n in 0..memory::PROPOSALS_MAX {
+        assert_eq!(budget.take(&note, minutes(n)), Ok(()), "{n}");
+    }
+    assert_eq!(budget.take(&note, minutes(40)), Err(memory::NOTES_LAST));
+    assert_eq!(budget.take(&search, minutes(41)), Ok(()));
 }

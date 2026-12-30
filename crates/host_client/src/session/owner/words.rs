@@ -158,7 +158,8 @@ pub(super) const ACTIONS: &[Action] = actions![
     "projects.overview_refresh" "Write a project's overview again"
         "An agent run replaces the overview." ["project" "Project"];
     "projects.remove" "Remove a project from CrazyAgent"
-        "It leaves the app. Its folder and files stay." ["project" "Project"];
+        "It leaves the app and its notes are deleted. Its folder and files stay."
+        ["project" "Project"];
     "projects.roadmap_status_refresh" "Check a project's roadmap again"
         "An agent run updates where the roadmap stands." ["project" "Project"];
     "questions.answer" "Answer an agent's question" "Your answer is sent and the question closes."

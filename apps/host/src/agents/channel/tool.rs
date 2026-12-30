@@ -2,12 +2,13 @@ use kernel_storage::questions::{Kind, NewQuestion, OPTIONS_MAX};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::memory;
 use crate::agents::desk::Outcome;
 
 /// The MCP server the tool is served by.
 pub(crate) const SERVER_NAME: &str = "crazyagent-team";
 
-/// The one tool of the server.
+/// The tool an agent asks the owner with.
 pub(crate) const ASK_TOOL: &str = "ask";
 
 /// The MCP protocol versions the server speaks.
@@ -33,15 +34,17 @@ pub(super) enum Step {
     Reply(Value),
     /// Log this question and hold the call until it settles.
     Ask(Value, Box<NewQuestion>),
+    /// Carry out this memory call and reply to the call with this id.
+    Memory(Value, memory::Call),
     /// The harness gave the call with this id up.
     Cancel(Value),
     Nothing,
 }
 
-/// Reads one request. Inputs: the line's object, the project the host has for this run and
-/// the key the question is stored under. Output: what to do. No field of the request names
-/// the agent or the project.
-pub(super) fn step(request: &Value, project: &str, key: String) -> Step {
+/// Reads one request. Inputs: the line's object, the project the host has for this run, the
+/// key a question is stored under and whether the run may ask. Output: what to do. No field
+/// of the request names the agent or the project.
+pub(super) fn step(request: &Value, project: &str, key: String, asks: bool) -> Step {
     let method = request.get("method").and_then(Value::as_str);
     let Some(id) = request.get("id") else {
         return match method {
@@ -57,14 +60,24 @@ pub(super) fn step(request: &Value, project: &str, key: String) -> Step {
     let result = match method {
         "initialize" => initialized(params),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": [ask_listing()] }),
-        "tools/call" if params["name"] == ASK_TOOL => {
+        "tools/list" => {
+            let ask = asks.then(ask_listing).into_iter();
+            json!({ "tools": ask.chain(memory::listings()).collect::<Vec<_>>() })
+        }
+        "tools/call" if asks && params["name"] == ASK_TOOL => {
             return match question(&params["arguments"], project, key) {
                 Some(new) => Step::Ask(id.clone(), Box::new(new)),
                 None => Step::Reply(refused(id, ASK_INVALID)),
             };
         }
-        "tools/call" => return Step::Reply(failure(id, -32602, "unknown tool")),
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or_default();
+            return match memory::call(name, &params["arguments"]) {
+                Some(Ok(call)) => Step::Memory(id.clone(), call),
+                Some(Err(words)) => Step::Reply(refused(id, words)),
+                None => Step::Reply(failure(id, -32602, "unknown tool")),
+            };
+        }
         _ => return Step::Reply(failure(id, -32601, "method not found")),
     };
     Step::Reply(answer(id, result))
@@ -82,7 +95,7 @@ fn initialized(params: &Value) -> Value {
     })
 }
 
-/// The `tools/list` entry of the one tool.
+/// The `tools/list` entry of the `ask` tool.
 fn ask_listing() -> Value {
     json!({
         "name": ASK_TOOL,
@@ -168,6 +181,12 @@ pub(super) fn settled(id: &Value, question: u64, outcome: Option<Outcome>) -> Va
         Some(Outcome::Dismissed) => json!({ "question": question, "status": "dismissed" }),
         Some(Outcome::Waiting) | None => json!({ "question": question, "status": "closed" }),
     };
+    said(id, &data)
+}
+
+/// A call's result: the value as a JSON string, never as text of the host's own. Inputs: the
+/// call's id and the value. Output: the reply.
+pub(super) fn said(id: &Value, data: &Value) -> Value {
     answer(
         id,
         json!({ "content": [{ "type": "text", "text": data.to_string() }], "isError": false }),

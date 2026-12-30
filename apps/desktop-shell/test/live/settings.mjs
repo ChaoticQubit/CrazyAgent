@@ -11,7 +11,7 @@ import { close, dispose, home, passProfile, settled, start, until } from "./harn
  * `node apps/desktop-shell/test/live/settings.mjs <folder>`. */
 const shots = resolve(process.argv[2]);
 const SECTIONS = [
-  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"], ["settings-memory", "Memory"],
   ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
 ];
 const SIZES = [[760, 560], [900, 640], [1100, 760], [1600, 900]];

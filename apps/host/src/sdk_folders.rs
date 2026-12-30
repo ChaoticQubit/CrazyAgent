@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 
 use sdk::Refusal;
 use sdk::generated::folders::{FilePart, FolderFile, FoundFolder, KeptFolder, Provide};
+use sdk::generated::storage;
 use sha2::{Digest as _, Sha256};
 
 #[cfg(test)]
@@ -397,6 +398,39 @@ fn remove(store: &Path, id: &str) -> io::Result<()> {
         true => fs::remove_dir_all(&aside),
         false => fs::remove_file(&aside),
     }
+}
+
+/// The plugin whose records name the copies its skills and hooks use.
+const PACKS: &str = "packs";
+
+/// Throws away a copy that no skill or hook uses, once a pick of it is over. Inputs: the
+/// state root, the storage and the copy's id. Output: nothing, or the storage's refusal. A
+/// copy that cannot be removed stays.
+pub(crate) fn drop_unused(
+    state_root: &Path,
+    storage: &dyn storage::Provide,
+    id: &str,
+) -> Result<(), Refusal> {
+    if !is_id(id) {
+        return Ok(());
+    }
+    let mut after = None;
+    loop {
+        let page = storage.keys(PACKS, after)?;
+        for key in &page.keys {
+            let record = storage.get(PACKS, key.clone())?.unwrap_or_default();
+            if record.windows(id.len()).any(|part| part == id.as_bytes()) {
+                return Ok(());
+            }
+        }
+        after = page.keys.last().cloned();
+        if !page.more || after.is_none() {
+            break;
+        }
+    }
+    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = remove(&state_root.join(STORE), id);
+    Ok(())
 }
 
 /// Removes what a copy or a removal that did not end left behind.

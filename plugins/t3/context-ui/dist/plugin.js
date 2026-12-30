@@ -333,16 +333,6 @@ function saveProcessText(
   );
 }
 
-const DEFAULT_PROCESS             = {
-  name: "context.default_process",
-  tier: "t1",
-  needs: "context.read",
-};
-
-function defaultProcess(host      )                                     {
-  return call(host, DEFAULT_PROCESS, {}, (value) => value                     );
-}
-
 const ITEMS             = {
   name: "context.items",
   tier: "t1",
@@ -401,7 +391,7 @@ function item(
 )                            {
   return call(host, ITEM, { project, from, id }, (value) => value            );
 }
-return { encodeProcessText, decodeProcessText, BUNDLE, bundle, SAVE_SETTINGS, saveSettings, REGISTER_SOURCE, registerSource, SEARCH, search, PROCESS_TEXT, processText, SAVE_PROCESS_TEXT, saveProcessText, DEFAULT_PROCESS, defaultProcess, ITEMS, items, ADD_ITEM, addItem, DELETE_ITEM, deleteItem, ITEM, item };
+return { encodeProcessText, decodeProcessText, BUNDLE, bundle, SAVE_SETTINGS, saveSettings, REGISTER_SOURCE, registerSource, SEARCH, search, PROCESS_TEXT, processText, SAVE_PROCESS_TEXT, saveProcessText, ITEMS, items, ADD_ITEM, addItem, DELETE_ITEM, deleteItem, ITEM, item };
 })();
 
 const __m3 = (() => {
@@ -638,7 +628,7 @@ return { context, act };
 })();
 
 const __m5 = (() => {
-const { defaultProcess, processText, saveProcessText } = __m2;
+const { processText, saveProcessText } = __m2;
 const { button, el, row, stack, text } = __m0;
 const { bytes, failure, parts, shown, size, TEXT_BYTES_MAX } = __m3;
 const fresh = (project               )         => ({
@@ -699,16 +689,14 @@ async function editor(host      , project               , extra                 
   tree.push(held.stale ? stack(...fields) : el({ kind: "form", id: "instructions", label: "Save", submit: { id: "save", inputs: ids } }, ...fields));
   if (held.draft !== null) tree.push(text("Not saved yet.", "warning"));
   if (value !== "") tree.push(text(`${size(bytes(value))} of ${size(TEXT_BYTES_MAX)} used`, "muted"));
-  const app = project === null
-    ? button("Use the CrazyAgent default process", "default", ids)
-    : button("Use app default", "clear");
-  tree.push(row(app, ...extra(ids), ...(held.stale ? [] : [button("Discard edits", "discard", [], { look: "quiet" })])));
+  const app = project === null ? [] : [button("Use app default", "clear")];
+  tree.push(row(...app, ...extra(ids), ...(held.stale ? [] : [button("Discard edits", "discard", [], { look: "quiet" })])));
   if (held.preview !== null) {
     tree.push(el(
       { kind: "dialog", title: held.preview.title, close: "cancel" },
       text(held.preview.about, "muted"),
-      ...(held.preview.formatted ? [el({ kind: "markdown", text: shown(held.preview.text) })] : read(held.preview.text)),
-      row(button("Cancel", "cancel"), button(held.preview.append ? "Add to the editor" : "Put in the editor", "use", ids)),
+      ...read(held.preview.text),
+      row(button("Cancel", "cancel"), button("Add to the editor", "use", ids)),
     ));
   }
   return stack(...tree);
@@ -737,7 +725,7 @@ function offer(inputs                                  , preview                
 }
 
 function take(inputs                                  , preview         )       {
-  const before = preview.append ? typed(inputs).replace(/\n+$/u, "") : "";
+  const before = typed(inputs).replace(/\n+$/u, "");
   replace(before === "" ? preview.text : `${before}\n\n${preview.text}`);
   held.preview = null;
 }
@@ -750,19 +738,7 @@ async function edit(host      , id        , inputs                              
     held.stale = false;
     replace(null);
   } else if (id === "clear") replace("");
-  else if (id === "default") {
-    const found = await defaultProcess(host);
-    if (!found.ok) offer(inputs, null, failure("Couldn't read the default process.", found.refusal));
-    else {
-      offer(inputs, {
-        title: "CrazyAgent default process",
-        about: "It replaces the editor's text; nothing is saved until you click Save.",
-        text: found.value.join(""),
-        append: false,
-        formatted: true,
-      }, "");
-    }
-  } else if (id === "use" && held.preview !== null) take(inputs, held.preview);
+  else if (id === "use" && held.preview !== null) take(inputs, held.preview);
   else if (id === "cancel") held.preview = null;
 }
 return { editor, offer, edit };
@@ -981,7 +957,6 @@ async function importFiles(host      , project        , inputs                  
     title: "Instructions from your project's files",
     about: "They go after the editor's text. The files stay where they are and nothing is saved until you click Save.",
     text: found.join("\n\n"),
-    append: true,
   }, left.join(" "));
 }
 return { importFiles };

@@ -533,4 +533,14 @@ fn a_picked_folder_is_kept_as_the_apps_own_copy_and_no_path_is_answered() {
     );
     let copy = rig.state.join("plugin-folders").join(&id);
     assert_eq!(std::fs::read(copy.join("SKILL.md")).unwrap(), b"body\n");
+    let kept_for = [
+        ("skill", Some("packs.write")),
+        ("hooks", Some("packs.write")),
+        ("notes", Some("memory.write")),
+        ("folders", None),
+    ];
+    for (purpose, needs) in kept_for {
+        let value = json!([purpose, "/picked"]).to_string();
+        assert_eq!(Picking::KeepFolder.needs(&value), needs, "{purpose}");
+    }
 }

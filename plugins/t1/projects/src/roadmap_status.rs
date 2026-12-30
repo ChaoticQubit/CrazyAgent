@@ -76,70 +76,6 @@ struct Last {
     checked_ms: Option<u64>,
     problem: String,
 }
-
-/// Whether a character is a control, invisible or reorders the text around it, as 2.4.4
-/// counts them.
-fn hidden_char(c: char) -> bool {
-    (c.is_control() && c != '\n' && c != '\t')
-        || matches!(
-            c,
-            '\u{00ad}'
-                | '\u{034f}'
-                | '\u{061c}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{17b4}'
-                | '\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fffb}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
-}
-
-fn emoji_base(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00a9}'
-            | '\u{00ae}'
-            | '\u{203c}'
-            | '\u{2049}'
-            | '\u{2122}'
-            | '\u{2139}'
-            | '\u{2194}'..='\u{21aa}'
-            | '\u{231a}'..='\u{23ff}'
-            | '\u{24c2}'
-            | '\u{25aa}'..='\u{27bf}'
-            | '\u{2934}'
-            | '\u{2935}'
-            | '\u{2b05}'..='\u{2b55}'
-            | '\u{3030}'
-            | '\u{303d}'
-            | '\u{3297}'
-            | '\u{3299}'
-            | '\u{1f000}'..='\u{1faff}'
-    )
-}
-
-/// Whether a hidden character is the selector right after an emoji, or the joiner between
-/// two. Inputs: the two characters before it, the nearer first, itself and the one after.
-fn joins_emoji([near, far]: [Option<char>; 2], c: char, after: Option<char>) -> bool {
-    let base = |found: Option<char>| found.is_some_and(emoji_base);
-    match c {
-        '\u{fe0e}' | '\u{fe0f}' => base(near) && !matches!(after, Some('\u{fe00}'..='\u{fe0f}')),
-        '\u{200d}' => base(if near == Some('\u{fe0f}') { far } else { near }) && base(after),
-        _ => false,
-    }
-}
-
 /// The length of the longest start of `text` of at most `most` bytes.
 fn boundary(text: &str, most: usize) -> usize {
     let mut end = text.len().min(most);
@@ -153,18 +89,15 @@ fn boundary(text: &str, most: usize) -> usize {
 /// breaks turned into spaces, trimmed and cut to `most` bytes.
 fn line(text: &str, most: usize) -> String {
     let mut shown = String::new();
-    let mut before = [None; 2];
-    let mut rest = text.chars().peekable();
-    while let Some(c) = rest.next() {
+    for (c, hidden) in sdk::hidden::marked(text) {
         let point = u32::from(c);
-        if !hidden_char(c) || joins_emoji(before, c, rest.peek().copied()) {
+        if !hidden {
             shown.push(if c.is_control() { ' ' } else { c });
         } else if point > 0xffff {
             write!(shown, "\\u{{{point:x}}}").expect("a string takes any write");
         } else {
             write!(shown, "\\u{point:04x}").expect("a string takes any write");
         }
-        before = [Some(c), before[0]];
     }
     let shown = shown.trim();
     let cut = shown[..boundary(shown, most)].trim_end().to_owned();

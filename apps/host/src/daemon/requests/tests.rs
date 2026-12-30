@@ -199,6 +199,15 @@ fn a_page_keeps_a_picked_folder_only_for_what_it_may_change() {
         let other = keep("projects-ui", json!([purpose, path]));
         assert_eq!(other, json!({"refused": PICK_REFUSED}), "{purpose}");
     }
+    assert_eq!(keep("memory-ui", json!(["notes", path]))["done"], true);
+    for (page, purpose) in [
+        ("memory-ui", "skill"),
+        ("memory-ui", "hooks"),
+        ("packs-ui", "notes"),
+    ] {
+        let other = keep(page, json!([purpose, path]));
+        assert_eq!(other, json!({"refused": PICK_REFUSED}), "{page} {purpose}");
+    }
     for value in [json!(["other", path]), json!([path]), json!(path)] {
         let kept = keep("packs-ui", value.clone());
         assert_eq!(kept, json!({"refused": PICK_REFUSED}), "{value}");
@@ -775,4 +784,137 @@ fn an_editor_request_needs_a_session_and_is_no_capability() {
             "editor.approve_extension",
         ]
     );
+}
+
+#[test]
+fn the_memory_page_picks_a_folder_and_its_files_become_notes() {
+    let rig = rig();
+    let picked = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(picked.path()).unwrap();
+    fs::write(folder.join("style.md"), "Keep it short.\n").unwrap();
+    fs::write(folder.join(".hidden.md"), "Never this.\n").unwrap();
+    let session = rig.session_of("memory-ui");
+    let call = |capability: &str, phase: &str, input: Value| {
+        let input = input.to_string();
+        rig.ask(&json!({
+            "op":"call","session":session,"capability":capability,"phase":phase,"input":input
+        }))
+    };
+
+    let picked = rig.ask(&json!({
+        "op":"pick","session":session,"picking":"keep_folder","value":json!(["notes", folder]).to_string()
+    }));
+    assert_eq!(picked["done"], true, "{picked}");
+    let project = json!({"project": "p1", "folder": picked["folder"]});
+    let seen = call("memory.preview_folder", "render", project.clone());
+    let found = json!([{"name": "style.md", "words": "Keep it short."}]);
+    assert_eq!(seen["output"]["notes"], found, "{seen}");
+    let read = json!({"project": "p1", "search": null, "after": null});
+    let before = call("memory.notes", "render", read.clone());
+    assert_eq!(before["output"]["notes"], json!([]), "{before}");
+
+    let done = call("memory.import_folder", "act", project);
+    assert_eq!(done["output"]["notes"], found, "{done}");
+    let after = call("memory.notes", "render", read);
+    assert_eq!(
+        after["output"]["notes"][0]["text"], "Keep it short.",
+        "{after}"
+    );
+}
+
+#[test]
+fn a_folder_is_kept_only_for_a_page_that_may_write_what_it_is_for() {
+    let rig = rig();
+    let picked = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(picked.path()).unwrap();
+    let session = rig.session_of("projects-ui");
+    let refused = rig.ask(&json!({
+        "op":"pick","session":session,"picking":"keep_folder","value":json!(["notes", folder]).to_string()
+    }));
+    assert_eq!(refused["refused"], super::PICK_REFUSED, "{refused}");
+}
+
+#[test]
+fn a_folder_of_more_files_than_one_reply_lists_is_refused_by_name() {
+    let rig = rig();
+    let session = rig.session_of("memory-ui");
+    let preview = |files: usize| {
+        let picked = tempfile::tempdir().unwrap();
+        let folder = fs::canonicalize(picked.path()).unwrap();
+        for n in 0..files {
+            let words = format!("{n:0>width$}", width = 2000);
+            fs::write(folder.join(format!("n{n}.md")), words).unwrap();
+        }
+        let picked = rig.ask(&json!({
+            "op":"pick","session":session,"picking":"keep_folder","value":json!(["notes", folder]).to_string()
+        }));
+        let input = json!({"project": "p1", "folder": picked["folder"]}).to_string();
+        rig.ask(&json!({
+            "op":"call","session":session,"capability":"memory.preview_folder",
+            "phase":"render","input":input
+        }))
+    };
+    let most = preview(sdk::LIST_ITEMS_MAX);
+    let names = most["output"]["notes"].as_array().expect("names");
+    assert_eq!(names.len(), sdk::LIST_ITEMS_MAX, "{most}");
+    assert!(
+        names
+            .iter()
+            .all(|note| note["words"].as_str().is_some_and(|w| w.len() == 2000))
+    );
+    let more = preview(sdk::LIST_ITEMS_MAX + 1);
+    assert_eq!(more["refusal"]["code"], "memory_folder_files", "{more}");
+}
+
+#[test]
+fn a_picked_copy_goes_after_its_import_or_cancel_unless_a_pack_names_it() {
+    let mut rig = rig();
+    let session = rig.session_of("memory-ui");
+    let picked = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(picked.path()).unwrap();
+    let kept = |rig: &Rig, words: &str| {
+        fs::write(folder.join("style.md"), words).unwrap();
+        let reply = rig.ask(&json!({
+            "op":"pick","session":session,"picking":"keep_folder","value":json!(["notes", folder]).to_string()
+        }));
+        reply["folder"].as_str().expect("a copy").to_owned()
+    };
+    let call = |rig: &Rig, capability: &str, input: Value| {
+        let input = input.to_string();
+        let reply = rig.ask(&json!({
+            "op":"call","session":session,"capability":capability,"phase":"act","input":input
+        }));
+        assert!(reply.get("output").is_some(), "{capability}: {reply}");
+    };
+    let held = |rig: &Rig, id: &str| {
+        rig._state
+            .path()
+            .join(crate::sdk_folders::STORE)
+            .join(id)
+            .exists()
+    };
+
+    let imported = kept(&rig, "Imported.");
+    assert!(held(&rig, &imported));
+    let done = json!({"project": "p1", "folder": imported});
+    call(&rig, "memory.import_folder", done);
+    assert!(!held(&rig, &imported), "the copy of an import stayed");
+
+    let cancelled = kept(&rig, "Cancelled.");
+    call(&rig, "memory.drop_folder", json!({"folder": cancelled}));
+    assert!(!held(&rig, &cancelled), "the copy of a cancel stayed");
+
+    for (key, words) in [("skill.a", "A skill's."), ("hooks.a", "A hook's.")] {
+        let used = kept(&rig, words);
+        let tx = rig.writer.transaction().unwrap();
+        {
+            let log = crate::serving::writing(&tx, &Arc::new(Serving::new()));
+            let storage = crate::sdk_storage::StorageCaps::new(&log, 1);
+            let record = format!(r#"{{"folder":"{used}"}}"#).into_bytes();
+            sdk::generated::storage::Provide::put(&storage, "packs", key.into(), record).unwrap();
+        }
+        tx.commit().unwrap();
+        call(&rig, "memory.drop_folder", json!({"folder": used}));
+        assert!(held(&rig, &used), "a pack's copy was dropped: {key}");
+    }
 }

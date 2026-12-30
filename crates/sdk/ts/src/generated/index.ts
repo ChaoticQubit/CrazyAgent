@@ -17,6 +17,7 @@ import * as harness from "./harness.ts";
 import * as installer from "./installer.ts";
 import * as landing from "./landing.ts";
 import * as mcp from "./mcp.ts";
+import * as memory from "./memory.ts";
 import * as message_rows from "./message_rows.ts";
 import * as model from "./model.ts";
 import * as model_rows from "./model_rows.ts";
@@ -57,6 +58,7 @@ export {
   installer,
   landing,
   mcp,
+  memory,
   message_rows,
   model,
   model_rows,
@@ -175,7 +177,6 @@ export const CAPABILITIES: readonly Capability[] = [
   context.SEARCH,
   context.PROCESS_TEXT,
   context.SAVE_PROCESS_TEXT,
-  context.DEFAULT_PROCESS,
   context.ITEMS,
   context.ADD_ITEM,
   context.DELETE_ITEM,
@@ -273,6 +274,19 @@ export const CAPABILITIES: readonly Capability[] = [
   mcp.TOOLS,
   mcp.SWITCH_TOOL,
   mcp.RESTORE_TOOLS,
+  memory.NOTES,
+  memory.ADD,
+  memory.APPROVE,
+  memory.REMOVE,
+  memory.PLACE,
+  memory.SETTINGS,
+  memory.SAVE_SETTINGS,
+  memory.PROPOSE,
+  memory.SAVE_UNCHECKED,
+  memory.RECALL,
+  memory.PREVIEW_FOLDER,
+  memory.DROP_FOLDER,
+  memory.IMPORT_FOLDER,
   message_rows.SEND,
   message_rows.REPLY,
   message_rows.WITHDRAW,

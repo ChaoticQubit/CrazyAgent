@@ -1,6 +1,6 @@
 use super::{
     agent_desk, agents, app_settings, context, context_rows, editor, events, exec, folders, fs,
-    git_publish, git_remote, github, harness, installer, landing, mcp, message_rows, model,
+    git_publish, git_remote, github, harness, installer, landing, mcp, memory, message_rows, model,
     model_rows, model_store, net, packs, process, programs, project_policy, project_rows, projects,
     questions, sandbox, secrets, service, settings, setup, storage, update, workflow,
     workflow_graphs,
@@ -534,9 +534,6 @@ pub trait Host {
         chunks: alloc::vec::Vec<alloc::string::String>,
         version: u64,
     ) -> Result<u64, Refusal>;
-
-    /// Calls context.default_process (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn context_default_process(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
 
     /// Calls context.items (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_items(
@@ -1112,6 +1109,93 @@ pub trait Host {
         server: alloc::string::String,
         project: core::option::Option<alloc::string::String>,
     ) -> Result<(), Refusal>;
+
+    /// Calls memory.notes (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_notes(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        search: core::option::Option<alloc::string::String>,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<memory::NotePage, Refusal>;
+
+    /// Emits a batch of memory.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn memory_emit_batch(&self, events: &[memory::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls memory.add (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_add(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Emits MemoryChanged (memory.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn memory_emit_memory_changed(&self, body: &memory::MemoryChanged) -> Result<(), Refusal>;
+
+    /// Calls memory.approve (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_approve(
+        &self,
+        id: alloc::string::String,
+        shown: alloc::string::String,
+        text: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls memory.remove (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls memory.place (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_place(
+        &self,
+        id: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls memory.settings (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_settings(&self) -> Result<memory::MemorySettings, Refusal>;
+
+    /// Calls memory.save_settings (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_save_settings(&self, settings: memory::MemorySettings) -> Result<(), Refusal>;
+
+    /// Calls memory.propose (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_propose(
+        &self,
+        project: alloc::string::String,
+        agent: alloc::string::String,
+        everywhere: bool,
+        text: alloc::string::String,
+    ) -> Result<memory::Proposed, Refusal>;
+
+    /// Calls memory.save_unchecked (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_save_unchecked(
+        &self,
+        id: alloc::string::String,
+        shown: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls memory.recall (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_recall(
+        &self,
+        project: alloc::string::String,
+        query: alloc::string::String,
+    ) -> Result<memory::Recalled, Refusal>;
+
+    /// Calls memory.preview_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_preview_folder(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<memory::Imported, Refusal>;
+
+    /// Calls memory.drop_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_drop_folder(&self, folder: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls memory.import_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_import_folder(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<memory::Imported, Refusal>;
 
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(
