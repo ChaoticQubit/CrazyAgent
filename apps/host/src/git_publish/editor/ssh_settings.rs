@@ -11,7 +11,7 @@ use std::os::unix::fs::FileTypeExt as _;
 use std::path::{Path, PathBuf};
 
 use super::pattern::{fits, is_pattern};
-use super::sign_in::{Trust, theirs};
+use super::sign_in::{Trust, shown, theirs};
 
 /// The most files one after the other that ssh follows from the first one.
 const DEEP_MAX: usize = 16;
@@ -56,14 +56,6 @@ impl Line {
              follows. Include it from an earlier file, or use your own terminal.",
             self.number, self.file
         )
-    }
-}
-
-/// A path as the owner knows it, with `~` for their home.
-fn shown(path: &Path, home: &Path) -> String {
-    match path.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.display().to_string(),
     }
 }
 
@@ -230,9 +222,7 @@ pub(super) fn judged(first: PathBuf, trust: &Trust<'_>) -> Result<(), String> {
             Some(line) => format!("Your file `{name}`, which {} includes,", line.words()),
             None => format!("Your file `{name}`"),
         };
-        if trust.changeable(&file) {
-            return Err(theirs(&what));
-        }
+        trust.settings_file(&file, &what)?;
         let text = text_of(&file).ok_or_else(|| unread(&what))?;
         if let Some(line) = by.filter(|_| deep > DEEP_MAX && file.exists()) {
             return Err(line.too_deep());

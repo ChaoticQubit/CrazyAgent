@@ -231,3 +231,68 @@ fn a_program_found_by_name_through_a_link_into_the_project_is_not_used() {
         "{refused}"
     );
 }
+
+/// Gives a file a second name in the project, then makes it one of its own again.
+fn doubled(case: &Case, file: &Path, refused: &dyn Fn() -> String) {
+    let second = case.project.join("second");
+    fs::hard_link(file, &second).unwrap();
+    let said = refused();
+    let name = file.strip_prefix(case.home()).unwrap().display();
+    assert!(said.contains(&format!("`~/{name}`")), "{said}");
+    assert!(said.contains("a second name"), "{said}");
+    assert!(!case.went_out());
+    fs::copy(file, case.home().join("copy")).unwrap();
+    fs::rename(case.home().join("copy"), file).unwrap();
+    fs::remove_file(second).unwrap();
+}
+
+#[test]
+fn a_settings_file_with_a_second_name_is_not_used() {
+    let case = Case::following();
+    let ssh = case.home().join(".ssh");
+    fs::create_dir(&ssh).unwrap();
+    case.settings("[include]\n\tpath = ~/more\n");
+    fs::write(case.home().join("more"), "[http]\n\tversion = HTTP/1.1\n").unwrap();
+    fs::write(ssh.join("config"), "Include own\n").unwrap();
+    fs::write(ssh.join("own"), "User o\n").unwrap();
+    for name in [".gitconfig", "more", ".ssh/config", ".ssh/own"] {
+        let refused = || case.reaches("fetch").0.expect_err(name);
+        doubled(&case, &case.home().join(name), &refused);
+    }
+    assert_eq!(case.reaches("fetch").0.unwrap().code, 0);
+
+    fs::remove_file(case.home().join("ssh.log")).unwrap();
+    fs::write(case.home().join(".netrc"), "").unwrap();
+    let trust = Trust {
+        theirs: vec![case.project.clone()],
+        open: Box::new(|_| false),
+        home: case.home(),
+        looked_in: Vec::new(),
+        known: RefCell::default(),
+    };
+    let refused = || trust.unasked(Scheme::Https).unwrap_err();
+    doubled(&case, &case.home().join(".netrc"), &refused);
+    trust.unasked(Scheme::Https).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_settings_file_that_only_the_system_can_change_may_have_more_names() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let shared = Path::new("/usr/bin/git");
+    assert!(fs::metadata(shared).unwrap().nlink() > 1);
+    let trust = Trust {
+        theirs: Vec::new(),
+        open: Box::new(|_| false),
+        home: "/home/o".into(),
+        looked_in: Vec::new(),
+        known: RefCell::default(),
+    };
+    let found = Found {
+        file: shared.into(),
+        key: "http.version".into(),
+        value: Some("HTTP/1.1".into()),
+    };
+    kept(vec![found], &trust).unwrap();
+}

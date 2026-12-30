@@ -3,6 +3,8 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use kernel_processes::finding::links::{self, Part, Step};
@@ -65,6 +67,29 @@ impl Trust<'_> {
         *known.entry(step.clone()).or_insert_with(open)
     }
 
+    /// Whether an agent can have a hand in a file of settings: as [`Self::changeable`] says, or
+    /// by a second name of the file, which may be anywhere. A file that the owner cannot change
+    /// may have more names, since an agent runs as the owner. Inputs: the file and what the
+    /// owner knows it as. Output: nothing, or the sentence that says why it is not used.
+    pub(super) fn settings_file(&self, file: &Path, what: &str) -> Result<(), String> {
+        if self.changeable(file) {
+            return Err(theirs(what));
+        }
+        let own = |about: &fs::Metadata| {
+            about.uid() == rustix::process::getuid().as_raw()
+                || rustix::fs::access(file, rustix::fs::Access::WRITE_OK).is_ok()
+        };
+        let doubled = fs::metadata(file)
+            .is_ok_and(|about| about.is_file() && about.nlink() > 1 && own(&about));
+        match doubled {
+            true => Err(format!(
+                "{what} has a second name on this disk, by which an agent may change it. Replace \
+                 it with a copy of itself, or use your own terminal."
+            )),
+            false => Ok(()),
+        }
+    }
+
     /// The files that may be started for a program's name: each of that name in the folders
     /// looked in, up to the first that can be started.
     fn started(&self, name: &str) -> Vec<PathBuf> {
@@ -88,10 +113,7 @@ impl Trust<'_> {
     /// that says what is not.
     pub(crate) fn unasked(&self, scheme: Scheme) -> Result<(), String> {
         if scheme == Scheme::Https {
-            return match self.changeable(&self.home.join(".netrc")) {
-                true => Err(theirs("Your file `~/.netrc`")),
-                false => Ok(()),
-            };
+            return self.settings_file(&self.home.join(".netrc"), "Your file `~/.netrc`");
         }
         ssh_settings::judged(self.home.join(".ssh/config"), self)?;
         match self.started("ssh").iter().any(|file| self.changeable(file)) {
@@ -107,6 +129,14 @@ pub(super) fn theirs(what: &str) -> String {
         "{what} is in a project's folder or a temp folder, or uses something there, where an \
          agent may change it. Use your own terminal."
     )
+}
+
+/// A path as the owner knows it, with `~` for their home.
+pub(super) fn shown(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 /// The owner's settings for reaching a remote.
@@ -321,6 +351,8 @@ pub(crate) fn kept(found: Vec<Found>, trust: &Trust<'_>) -> Result<SignIn, Strin
         if trust.changeable(&file) {
             return Err(theirs(&format!("Your git setting `{key}`")));
         }
+        let name = shown(&file, &trust.home);
+        trust.settings_file(&file, &format!("Your file `{name}`"))?;
         if !taken {
             continue;
         }
