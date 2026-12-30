@@ -362,8 +362,8 @@ fn ended(mut child: std::process::Child) {
 #[test]
 fn a_store_another_process_holds_is_refused_until_that_process_ends() {
     let root = old_store(&[steps::SHAPE_1]);
-    let before = bytes(root.path());
     let holder = stopped_at(root.path(), "holding");
+    let before = bytes(root.path());
     let refusal = open(root.path()).map(drop);
     let after = bytes(root.path());
     ended(holder);
