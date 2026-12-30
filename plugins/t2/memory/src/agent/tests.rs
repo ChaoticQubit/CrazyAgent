@@ -6,8 +6,8 @@ use sdk::Refusal;
 use sdk::generated::memory::{MemorySettings, NoteState, Proposed, Recalled};
 
 use super::{propose, recall, save_settings, settings};
-use crate::notes::tests::{Kept, shown, texts, told};
-use crate::notes::{Store, add, approve, page};
+use crate::notes::tests::{Kept, seen, shown, texts, told};
+use crate::notes::{Store, add, page};
 
 fn settle(store: &mut Kept, ask_first: bool, this_project_only: bool) {
     save_settings(
@@ -40,21 +40,22 @@ fn code<T: core::fmt::Debug>(done: Result<T, Refusal>) -> String {
 fn a_suggestion_waits_and_reaches_no_agent_until_the_owner_saves_it() {
     let mut store = Kept::default();
     let kept = suggested(&mut store, false, "Run make check").expect("kept");
-    assert!(kept.waiting && !kept.everywhere);
+    assert!(!kept.everywhere);
     let note = shown(&store, Some("p1")).notes.remove(0);
+    assert_eq!(note.id, kept.id);
     assert_eq!(note.state, NoteState::Waiting);
     assert_eq!(note.project.as_deref(), Some("p1"));
     assert_eq!(note.from.as_deref(), Some("Codex: fix the build"));
     assert_eq!(told(&store, "p1"), None);
     assert!(found(&store, "p1", "").is_empty());
-    approve(&mut store, &note.id, None).expect("saved");
+    seen(&mut store, &note.id, None).expect("saved");
     assert_eq!(told(&store, "p1").as_deref(), Some("- Run make check"));
     assert_eq!(found(&store, "p1", "MAKE run"), ["Run make check"]);
     assert_eq!(shown(&store, Some("p1")).notes[0].from, note.from);
 }
 
 #[test]
-fn both_settings_decide_whether_it_waits_and_where_it_goes() {
+fn a_suggestion_waits_whatever_is_set_and_the_setting_decides_its_place() {
     for (ask_first, this_project_only, everywhere) in [
         (true, true, true),
         (true, false, true),
@@ -66,14 +67,11 @@ fn both_settings_decide_whether_it_waits_and_where_it_goes() {
         settle(&mut store, ask_first, this_project_only);
         let kept = suggested(&mut store, everywhere, "one").expect("kept");
         let goes_everywhere = everywhere && !this_project_only;
-        assert_eq!(
-            (kept.waiting, kept.everywhere),
-            (ask_first, goes_everywhere)
-        );
+        assert_eq!(kept.everywhere, goes_everywhere);
         let note = shown(&store, None).notes.remove(0);
+        assert_eq!(note.state, NoteState::Waiting);
         assert_eq!(note.project.is_none(), goes_everywhere);
-        assert_eq!(told(&store, "p1").is_some(), !ask_first);
-        assert_eq!(told(&store, "p2").is_some(), !ask_first && goes_everywhere);
+        assert_eq!(told(&store, "p1"), None);
     }
 }
 
@@ -137,8 +135,9 @@ fn a_suggestion_follows_the_rules_of_a_note() {
         "memory_note_hidden"
     );
     suggested(&mut store, false, "same").expect("kept");
+    let first = shown(&store, None).notes.remove(0);
     let again = suggested(&mut store, false, "same").expect("answered as kept");
-    assert!(again.waiting);
+    assert_eq!(again.id, first.id);
     assert_eq!(shown(&store, None).notes.len(), 1);
 }
 

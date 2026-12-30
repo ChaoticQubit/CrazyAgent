@@ -70,6 +70,16 @@ fn code(done: Result<(), Refusal>) -> String {
     }
 }
 
+/// Approves a note as an owner who was shown its stored words.
+pub(crate) fn seen(store: &mut Kept, id: &str, typed: Option<&str>) -> Result<(), Refusal> {
+    let every = page(store, None, None, None).expect("read").notes;
+    let shown = every
+        .iter()
+        .find(|note| note.id == id)
+        .map(|note| note.text.clone());
+    approve(store, id, &shown.unwrap_or_else(|| "gone".into()), typed)
+}
+
 pub(crate) fn texts(notes: &[Note]) -> Vec<&str> {
     notes.iter().map(|note| note.text.as_str()).collect()
 }
@@ -90,7 +100,7 @@ fn a_waiting_note_is_in_no_launch_until_it_is_approved() {
     assert_eq!(shown(&store, Some("p1")).notes[0].state, NoteState::Waiting);
 
     let id = id_of(&store, "Use pnpm.");
-    approve(&mut store, &id, None).expect("approved");
+    seen(&mut store, &id, None).expect("approved");
     assert_eq!(told(&store, "p1").as_deref(), Some("- Use pnpm."));
 }
 
@@ -142,10 +152,10 @@ fn a_launch_holds_12_kb_and_a_smaller_note_still_fits() {
     assert_eq!(shown(&store, Some("p1")).left_out, 1);
 
     let last = id_of(&store, &big(6, 268));
-    approve(&mut store, &last, Some(&big(6, 269))).expect("longer by one");
+    seen(&mut store, &last, Some(&big(6, 269))).expect("longer by one");
     assert!(told(&store, "p1").expect("told").len() < 12_288);
     let longer = id_of(&store, &big(6, 269));
-    approve(&mut store, &longer, Some(&big(6, 261))).expect("shorter");
+    seen(&mut store, &longer, Some(&big(6, 261))).expect("shorter");
     let room = told(&store, "p1").expect("told");
     assert!(room.ends_with("\n- tiny"));
     assert!(room.len() <= 12_288);
@@ -193,7 +203,7 @@ fn a_note_is_changed_moved_and_deleted_without_a_second_copy() {
         "memory_duplicate"
     );
     let id = id_of(&store, "Use pnpm.");
-    approve(&mut store, &id, Some("Use bun.")).expect("changed");
+    seen(&mut store, &id, Some("Use bun.")).expect("changed");
     place(&mut store, &id, None).expect("everywhere");
     assert_eq!(told(&store, "p2").as_deref(), Some("- Use bun."));
     place(&mut store, &id, Some("p2".into())).expect("one project");
@@ -207,7 +217,10 @@ fn a_note_is_changed_moved_and_deleted_without_a_second_copy() {
             .any(|value| String::from_utf8_lossy(value).contains("bun"))
     );
     assert_eq!(code(remove(&mut store, &id)), "memory_note_missing");
-    assert_eq!(code(approve(&mut store, &id, None)), "memory_note_missing");
+    assert_eq!(
+        code(approve(&mut store, &id, "gone", None)),
+        "memory_note_missing"
+    );
     assert_eq!(code(place(&mut store, "next", None)), "memory_note_missing");
 
     add(&mut store, None, "again").expect("added");
@@ -252,4 +265,23 @@ fn the_page_reads_in_pages_waiting_first_and_searches() {
     assert_eq!(texts(&found.notes), vec!["Theirs"]);
     let long = "x".repeat(101);
     assert!(page(&store, None, Some(&long), None).is_err());
+}
+
+#[test]
+fn a_note_that_changed_since_it_was_shown_is_not_approved() {
+    let mut store = Kept::default();
+    keep(&mut store, None, "as shown", NoteState::Waiting, None).expect("kept");
+    let id = id_of(&store, "as shown");
+    seen(&mut store, &id, Some("changed meanwhile")).expect("changed");
+    keep(&mut store, None, "waits", NoteState::Waiting, None).expect("kept");
+    let waiting = id_of(&store, "waits");
+    for typed in [None, Some("mine")] {
+        let stale = approve(&mut store, &waiting, "what was shown", typed);
+        assert_eq!(code(stale), "memory_note_changed");
+    }
+    let note = shown(&store, None).notes.remove(0);
+    assert_eq!(
+        (note.text.as_str(), note.state),
+        ("waits", NoteState::Waiting)
+    );
 }

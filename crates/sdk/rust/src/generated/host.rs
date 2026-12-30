@@ -1137,6 +1137,7 @@ pub trait Host {
     fn memory_approve(
         &self,
         id: alloc::string::String,
+        shown: alloc::string::String,
         text: core::option::Option<alloc::string::String>,
     ) -> Result<(), Refusal>;
 

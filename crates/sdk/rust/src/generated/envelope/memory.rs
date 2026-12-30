@@ -71,6 +71,7 @@ impl core::convert::From<()> for AddOutput {
 #[serde(deny_unknown_fields)]
 pub struct ApproveInput {
     pub id: alloc::string::String,
+    pub shown: alloc::string::String,
     pub text: core::option::Option<alloc::string::String>,
 }
 
@@ -81,9 +82,10 @@ impl ApproveInput {
         self,
     ) -> (
         alloc::string::String,
+        alloc::string::String,
         core::option::Option<alloc::string::String>,
     ) {
-        (self.id, self.text)
+        (self.id, self.shown, self.text)
     }
 }
 

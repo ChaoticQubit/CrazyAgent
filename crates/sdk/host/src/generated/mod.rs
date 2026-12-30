@@ -1442,6 +1442,7 @@ impl memory::Serve for Unserved {
         _host: &dyn sdk::Host,
         _caller: &'static str,
         _id: alloc::string::String,
+        _shown: alloc::string::String,
         _text: core::option::Option<alloc::string::String>,
     ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
@@ -6824,13 +6825,14 @@ impl sdk::Host for Bound<'_, '_> {
     fn memory_approve(
         &self,
         id: alloc::string::String,
+        shown: alloc::string::String,
         text: core::option::Option<alloc::string::String>,
     ) -> Result<(), Refusal> {
         self.caller.serve(
             &memory::APPROVE,
-            (id, text),
-            |(id, text)| memory::check_approve_input(id, text),
-            |provider, (id, text)| {
+            (id, shown, text),
+            |(id, shown, text)| memory::check_approve_input(id, shown, text),
+            |provider, (id, shown, text)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -6838,7 +6840,7 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .memory
-                    .approve(&host, self.caller.plugin(), id, text)
+                    .approve(&host, self.caller.plugin(), id, shown, text)
             },
             memory::check_approve_output,
         )

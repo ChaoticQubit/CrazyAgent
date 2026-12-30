@@ -103,9 +103,11 @@ impl Serve for Memory {
         host: &dyn sdk::Host,
         _: &'static str,
         id: String,
+        shown: String,
         text: Option<String>,
     ) -> Result<(), Refusal> {
-        told(host, notes::approve(&mut Live(host), &id, text.as_deref()))
+        let done = notes::approve(&mut Live(host), &id, &shown, text.as_deref());
+        told(host, done)
     }
 
     /// Serves memory.remove.

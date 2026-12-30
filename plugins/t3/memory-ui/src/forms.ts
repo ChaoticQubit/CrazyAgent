@@ -7,7 +7,7 @@ export type Place = readonly [string, string | null];
 
 export type Form =
   | { readonly kind: "add"; readonly typed: string; readonly picked: number }
-  | { readonly kind: "edit"; readonly id: string; readonly typed: string }
+  | { readonly kind: "edit"; readonly id: string; readonly stored: string; readonly typed: string }
   | { readonly kind: "move"; readonly id: string };
 
 /** The most choices one list of a page holds. */

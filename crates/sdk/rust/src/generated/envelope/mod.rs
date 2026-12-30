@@ -1258,8 +1258,11 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.memory_add(p0, p1).map(memory::AddOutput::from))
         }
         "memory.approve" => {
-            let (p0, p1) = crate::wire::call_input::<memory::ApproveInput>(input)?.into_parts();
-            crate::wire::call_output(host.memory_approve(p0, p1).map(memory::ApproveOutput::from))
+            let (p0, p1, p2) = crate::wire::call_input::<memory::ApproveInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.memory_approve(p0, p1, p2)
+                    .map(memory::ApproveOutput::from),
+            )
         }
         "memory.remove" => {
             let (p0,) = crate::wire::call_input::<memory::RemoveInput>(input)?.into_parts();

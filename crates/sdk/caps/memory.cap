@@ -3,7 +3,7 @@ enum NoteState { waiting, approved }
 type Note { id: text, project: option<text>, text: text, state: NoteState, left_out: bool, from: option<text> }
 type NotePage { notes: list<Note>, next: option<text>, left_out: u32 }
 type MemorySettings { ask_first: bool, this_project_only: bool }
-type Proposed { waiting: bool, everywhere: bool }
+type Proposed { id: text, everywhere: bool }
 type Recalled { notes: list<text>, left_out: u32 }
 capability memory.notes(project: option<text>, search: option<text>, after: option<text>) -> NotePage
   tier: t2
@@ -16,7 +16,7 @@ capability memory.add(project: option<text>, text: text) -> unit
   access: write
   words: "Add a note agents are given"
   emits: MemoryChanged { changed: bool }
-capability memory.approve(id: text, text: option<text>) -> unit
+capability memory.approve(id: text, shown: text, text: option<text>) -> unit
   tier: t2
   needs: memory.write
   access: write
