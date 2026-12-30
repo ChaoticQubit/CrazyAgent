@@ -12,6 +12,7 @@ pub mod address;
 #[cfg(feature = "test-support")]
 pub mod fixture_served;
 /// JSON for plugins: bounded reading, typed access, and a writer for request bodies.
+pub mod hidden;
 pub mod json;
 pub mod launch;
 pub mod wire;
@@ -21,6 +22,7 @@ pub use generated::net;
 pub use generated::process;
 pub use generated::secrets;
 pub use generated::settings;
+pub use hidden::{hidden_char, hidden_text};
 
 /// Why the bus did not complete a call: no grant, a tier above the caller's, the caller
 /// turned off by the owner, the provider's rejection, or its failure. Rejected and Failed

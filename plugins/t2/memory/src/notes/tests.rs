@@ -288,3 +288,13 @@ fn a_note_that_changed_since_it_was_shown_is_not_approved() {
         ("waits", NoteState::Waiting)
     );
 }
+
+#[test]
+fn the_format_controls_of_egyptian_writing_are_hidden_characters() {
+    let mut store = Kept::default();
+    for hidden in ['\u{13430}', '\u{13439}', '\u{1343f}'] {
+        let done = add(&mut store, Some("p1".into()), &format!("a{hidden}b"));
+        assert_eq!(code(done), "memory_note_hidden", "{hidden:?}");
+        assert!(sdk::hidden_text(&hidden.to_string()), "{hidden:?}");
+    }
+}
