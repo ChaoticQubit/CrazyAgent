@@ -388,6 +388,8 @@ fn no_copy_goes_while_a_record_cannot_be_read() {
         tx.commit().expect("stored");
     };
     put("damaged");
+    assert!(owner.dispatch.sweep_folders(), "the log is told");
+    assert!(!owner.dispatch.sweep_folders(), "and only once");
     pick(&owner, "tidy");
     assert!(stands(&owner, &left), "it may be the one the record names");
     put(&json!({ "folder": left }).to_string());

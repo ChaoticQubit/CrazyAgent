@@ -233,6 +233,11 @@ impl Requests {
         self.answer_from(frame, None)
     }
 
+    /// Deletes the copies of folders left without a record.
+    pub(super) fn sweep_folders(&self) {
+        self.dispatch.sweep_folders();
+    }
+
     /// Answers one request frame and wipes it, since it may carry a capability or a token.
     /// Inputs: the frame, its big-endian length first, which the reader already bounded, and
     /// the client's process id as the transport gives it, or none.

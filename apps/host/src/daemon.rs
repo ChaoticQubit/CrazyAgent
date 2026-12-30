@@ -332,6 +332,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         if background && let Err(error) = background::detach(layout.state_root()) {
             eprintln!("host_log_unavailable {error}");
         }
+        let sweeping = Arc::clone(&requests);
+        std::thread::spawn(move || sweeping.sweep_folders());
         let serve = listener::serve_peers(listener, limits, move |frame: Vec<u8>, process| {
             let requests = Arc::clone(&requests);
             async move {

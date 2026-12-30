@@ -3,6 +3,7 @@ use owner_pick::Moving;
 pub use owner_pick::Picking;
 use paste::{Asking, Turn};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -177,6 +178,8 @@ pub struct Dispatch {
     copying: Arc<Mutex<Option<String>>>,
     installs: Arc<Installs>,
     owner_home: Option<PathBuf>,
+    /// Whether the log was told that copies without a record are kept.
+    unswept_said: AtomicBool,
 }
 
 impl Dispatch {
@@ -206,6 +209,7 @@ impl Dispatch {
             copying: Arc::default(),
             installs: Arc::default(),
             owner_home: None,
+            unswept_said: AtomicBool::new(false),
             security,
             state_root,
             grants,
