@@ -48,7 +48,7 @@ fn a_missing_tool_names_the_owners_own_copy() {
         .iter()
         .filter_map(|tool| Some((tool.id.as_str(), tool.other.as_deref()?)))
         .collect();
-    assert_eq!(other, [("uv", "/opt/homebrew/bin/uv")]);
+    assert_eq!(other, [("uv", "/home/me/.local/bin/uv")]);
 }
 
 #[test]

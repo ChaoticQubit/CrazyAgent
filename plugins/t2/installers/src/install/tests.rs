@@ -55,7 +55,7 @@ impl Runs for Memory {
     }
 
     fn elsewhere(&mut self, program: &str) -> Result<Option<String>, Refusal> {
-        Ok((self.owned == Some(program)).then(|| format!("/opt/homebrew/bin/{program}")))
+        Ok((self.owned == Some(program)).then(|| format!("/home/me/.local/bin/{program}")))
     }
 
     fn pin(&mut self, program: &str) -> Result<Option<Pin>, Refusal> {

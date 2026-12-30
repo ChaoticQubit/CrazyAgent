@@ -59,10 +59,10 @@ test("lists each harness and tool without inventing a latest version", async () 
 });
 
 test("a missing tool says the owner's own copy was found and why it is not used", async () => {
-  const theirs = { ...tool("uv"), other: "/opt/homebrew/bin/uv" };
+  const theirs = { ...tool("uv"), other: "/home/me/.local/bin/uv" };
   const { draw } = await open({}, { "setup.status": ok([theirs, tool("node")]) });
   const seen = texts(await draw());
-  assert.ok(seen.includes("Yours was found at /opt/homebrew/bin/uv. CrazyAgent doesn't use it."), seen.join("\n"));
+  assert.ok(seen.includes("Yours was found at /home/me/.local/bin/uv. CrazyAgent doesn't use it."), seen.join("\n"));
   assert.ok(seen.includes("It uses only its own copy, at a version it was tested with. Installing that leaves yours as it is."));
   assert.equal(seen.filter((line) => line.startsWith("Yours was found")).length, 1);
 });
