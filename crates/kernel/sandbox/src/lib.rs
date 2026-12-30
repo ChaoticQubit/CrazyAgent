@@ -41,6 +41,9 @@ pub mod host;
 /// The Sandboxed IDE terminal: its launch, the confined shell command and pane command
 /// built from it, and the owner's login shell.
 pub mod ide_shell;
+/// A good probe answer kept with what it depends on, and the mark of a file it depends on.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod kept_answer;
 /// The plain lines and refusal codes a launch shows when a Linux or Windows sandbox cannot
 /// hold something, and the check that tells the Windows loopback refusal apart.
 pub mod lines;
@@ -52,6 +55,9 @@ pub mod linux;
 pub mod model_proxy;
 /// A sandboxed agent's network reach: open, or only the listed loopback and any-host ports.
 pub mod net;
+/// What the app's own git writes in a project's git folder on Linux, and what is held there.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod own_git;
 /// Path checks and spellings every sandbox root is held to: one spelling per path, the
 /// canonical form, the plain-path tests for Unix and Windows, the owner's home and the
 /// Seatbelt filter for a path and what is below it.

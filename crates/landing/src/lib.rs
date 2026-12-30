@@ -320,6 +320,71 @@ pub enum Verb {
     },
 }
 
+impl Verb {
+    /// Whether the command writes in a repository's git folder: an object, a ref, a setting, an
+    /// index or a worktree's own folder. One that only takes a lock there, or whose objects no
+    /// ref names, writes too. A command that writes a file the caller names elsewhere does not.
+    pub fn writes(&self) -> bool {
+        match self {
+            Verb::ConfigWorktreeOn
+            | Verb::Add { .. }
+            | Verb::ReadTree { .. }
+            | Verb::SkipWorktree { .. }
+            | Verb::Refresh { .. }
+            | Verb::MergeTree { .. }
+            | Verb::CommitTree { .. }
+            | Verb::MoveBranch { .. }
+            | Verb::KeepRef { .. }
+            | Verb::DropRef { .. }
+            | Verb::SwitchFiles { .. }
+            | Verb::MaySwitch { .. }
+            | Verb::PrivateRead { .. }
+            | Verb::PrivateInfo
+            | Verb::PrivateWrite
+            | Verb::OwnerInfo
+            | Verb::StageAll { .. }
+            | Verb::WriteTree { .. }
+            | Verb::DropBranch { .. }
+            | Verb::Commit { .. }
+            | Verb::RootCommit { .. }
+            | Verb::Unbundle { .. } => true,
+            Verb::Toplevel
+            | Verb::ConfigList
+            | Verb::Head
+            | Verb::BranchRefs { .. }
+            | Verb::BranchCommit { .. }
+            | Verb::BranchTip { .. }
+            | Verb::TreeList { .. }
+            | Verb::CatFileBatch
+            | Verb::List
+            | Verb::DiffFiles { .. }
+            | Verb::StagedEntries { .. }
+            | Verb::StagedNames { .. }
+            | Verb::HoldsDiff { .. }
+            | Verb::Untracked { .. }
+            | Verb::Ignored { .. }
+            | Verb::ChangedTree { .. }
+            | Verb::TreeFolder { .. }
+            | Verb::StagedSame { .. }
+            | Verb::IsAncestor { .. }
+            | Verb::Subject { .. }
+            | Verb::Parent { .. }
+            | Verb::IdentityGet { .. }
+            | Verb::IdentityFile { .. }
+            | Verb::OwnerIdentity
+            | Verb::CheckAttr { .. }
+            | Verb::CurrentBranch
+            | Verb::EffectiveConfig { .. }
+            | Verb::Branches
+            | Verb::Patch { .. }
+            | Verb::Changed { .. }
+            | Verb::TreeOf { .. }
+            | Verb::Bundle { .. }
+            | Verb::CheckPack { .. } => false,
+        }
+    }
+}
+
 /// One worktree of a `worktree list --porcelain -z` output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {

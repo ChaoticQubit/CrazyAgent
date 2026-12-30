@@ -1,7 +1,10 @@
 use crate::error::{SandboxError, invalid};
 use crate::hidden_paths::HIDDEN_MAX;
+use crate::host::GitGap;
+use crate::kept_answer::{FileMark, KeptAnswer};
 use crate::linux::places::{Bound, bound_args, bound_roots};
 use crate::net::{SandboxNetwork, SandboxRemote};
+use crate::own_git::{self, OwnGit};
 use crate::paths::clean_absolute;
 use crate::ports::BRIDGE_PORT_MIN;
 use crate::ports::{OWNER_PORTS, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX};
@@ -355,7 +358,7 @@ impl LinuxSandbox {
     }
 
     /// Puts this launch under the call supervisor when the owner's setting is On and the
-    /// probe in the engine's data folder holds ([`supervises`]); bubblewrap alone never runs
+    /// probe in the engine's data folder holds ([`supervision_held`]); bubblewrap alone never runs
     /// it. Off keeps the launch as it was; so does a failed probe, which says so on stderr and
     /// marks the kept host unsupervised ([`forget_supervisor`]). Inputs: the choice and the
     /// data folder, none where no probe may run. Output: the sandbox.
@@ -366,24 +369,17 @@ impl LinuxSandbox {
         }
         let root = rustix::process::geteuid().is_root();
         let holds = |helper: &PathBuf, bwrap: Option<&Path>| {
-            data.is_some_and(|data| supervises(helper, bwrap, data, root))
+            data.and_then(|data| supervision_held(helper, bwrap, data, root))
         };
-        let supervision = match &self.backend {
-            LinuxBackend::Landlock { helper } if holds(helper, None) => {
-                let scoped = passes(Command::new(helper).arg(SCOPED));
-                Some(Supervision { signals: !scoped })
-            }
-            LinuxBackend::Nested { bwrap, helper } if holds(helper, Some(bwrap.as_path())) => {
-                Some(Supervision { signals: false })
-            }
-            LinuxBackend::Landlock { .. } | LinuxBackend::Nested { .. } => {
-                eprintln!("linux_supervisor_not_started: this launch runs unsupervised");
-                forget_supervisor(&HOST_READ);
-                None
-            }
-            LinuxBackend::Bubblewrap { .. } => None,
+        self.supervision = match &self.backend {
+            LinuxBackend::Landlock { helper } => holds(helper, None),
+            LinuxBackend::Nested { bwrap, helper } => holds(helper, Some(bwrap.as_path())),
+            LinuxBackend::Bubblewrap { .. } => return self,
         };
-        self.supervision = supervision;
+        if self.supervision.is_none() {
+            eprintln!("linux_supervisor_not_started: this launch runs unsupervised");
+            forget_supervisor(&HOST_READ);
+        }
         self
     }
 
@@ -513,6 +509,24 @@ impl LinuxSandbox {
         }
     }
 
+    /// What keeps this launch from being the git of [`ProjectSandbox::adding_worktrees`] that
+    /// changes the project's git folder: the call supervisor it does not run under. Input: the
+    /// owner's supervisor setting. Output: the reason, or none when one runs.
+    pub fn git_gap(&self, calls: LinuxSupervisor) -> Option<GitGap> {
+        if self.supervision.is_some() {
+            return None;
+        }
+        Some(if calls == LinuxSupervisor::Off {
+            GitGap::SupervisorOff
+        } else if matches!(self.backend, LinuxBackend::Bubblewrap { .. }) {
+            GitGap::NoLandlock
+        } else if rustix::process::geteuid().is_root() {
+            GitGap::Root
+        } else {
+            GitGap::SupervisorFails
+        })
+    }
+
     /// The backend this sandbox launches through.
     pub fn backend(&self) -> &LinuxBackend {
         &self.backend
@@ -604,7 +618,7 @@ impl LinuxSandbox {
                 "harness must start inside the project folder or its worktree",
             ));
         }
-        let grants = Grants::of(&self.sandbox)?;
+        let grants = Grants::for_launch(&self.sandbox, self.supervision.is_some())?;
         let confined = self.sandbox.checkout().is_some() || self.sandbox.clone_root().is_some();
         if confined && matches!(self.backend, LinuxBackend::Bubblewrap { .. }) {
             return Err(SandboxError::Unavailable(CONFINED_NEEDS_LANDLOCK.into()));
@@ -712,12 +726,37 @@ pub fn written_roots(sandbox: &ProjectSandbox) -> Result<[Vec<PathBuf>; 2], Sand
 }
 
 impl Grants {
+    /// The grants of a launch no call supervisor holds, for rows. Input: the policy. Output: the
+    /// grants, or the refusal.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn of(sandbox: &ProjectSandbox) -> Result<Self, SandboxError> {
+        Self::for_launch(sandbox, false)
+    }
+
+    /// The grants of a launch. Under the call supervisor the app's own git gets the project's git
+    /// folder as one git folder grant, with what [`own_git::opened`] names held, in place of its
+    /// existing entries; every other launch gets the same grants with a supervisor and without. A
+    /// run in an engine scratch writes that one folder whole, with nothing in it kept from it.
+    /// Inputs: the policy and whether a supervisor holds the launch. Output: the grants, or the
+    /// refusal.
+    pub(crate) fn for_launch(
+        sandbox: &ProjectSandbox,
+        supervised: bool,
+    ) -> Result<Self, SandboxError> {
         mounts_hold(sandbox)?;
+        let own = if supervised {
+            own_git::opened(sandbox)?
+        } else {
+            None
+        };
         let project = sandbox.project_root();
         let git = project.join(".git");
         let state = project.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
-        let protected = sandbox.protected_paths();
+        let protected = if sandbox.writes_whole_root() {
+            Vec::new()
+        } else {
+            sandbox.protected_paths()
+        };
         let objects = git.join("objects");
         let objects_info = objects.join("info");
         let followed: Vec<PathBuf> = GIT_FOLLOWED
@@ -739,12 +778,14 @@ impl Grants {
                 git_write.push(root.clone());
                 continue;
             }
-            if root != project {
+            if root != project || sandbox.writes_whole_root() {
                 write.push(root.clone());
                 continue;
             }
             writable_children(project, &[&git, &state], &protected, &mut write)?;
-            if folder(&git) {
+            if let Some(own) = &own {
+                git_write.push(own.folder.clone());
+            } else if folder(&git) {
                 writable_children(&git, &followed, &protected, &mut write)?;
                 if folder(&objects) {
                     writable_children(&objects, &[&objects_info], &protected, &mut write)?;
@@ -811,14 +852,28 @@ impl Grants {
         {
             return Err(invalid("a writable root sits inside a protected path"));
         }
-        let mut guarded = Held {
-            trees: protected
+        let mut guarded = match own {
+            Some(OwnGit { entries, trees, .. }) => Held {
+                entries,
+                trees,
+                stores: Vec::new(),
+            },
+            None => Held {
+                trees: protected
+                    .iter()
+                    .filter(|item| git_write.iter().any(|root| item.starts_with(root)))
+                    .cloned()
+                    .collect(),
+                ..Held::default()
+            },
+        };
+        assert!(
+            protected
                 .iter()
                 .filter(|item| git_write.iter().any(|root| item.starts_with(root)))
-                .cloned()
-                .collect(),
-            ..Held::default()
-        };
+                .all(|item| guarded.holds(item)),
+            "a protected path in a git grant is held"
+        );
         if let Some(checkout) = checkout {
             if git_write.contains(checkout.admin()) {
                 let held = ADMIN_WRITES.iter().chain(&ADMIN_LINKS);
@@ -1267,5 +1322,9 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 
 #[cfg(test)]
 mod engine_rows;
+#[cfg(test)]
+mod own_git_rows;
+#[cfg(test)]
+mod scratch_rows;
 #[cfg(test)]
 mod tests;

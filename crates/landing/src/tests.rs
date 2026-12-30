@@ -906,3 +906,90 @@ fn the_whole_reads_write_to_a_named_file_and_take_no_option_as_a_value() {
         assert_eq!(words(&prefix(), &shaped), Err(OPTION_SHAPED));
     }
 }
+
+/// Which commands write in a git folder: every one whose fixed words git writes for, and none
+/// that only prints or writes a file the caller names elsewhere.
+#[test]
+fn a_verb_that_writes_in_a_git_folder_says_so() {
+    let lease = || Lease {
+        gitdir: at("/r/.git/worktrees/one"),
+        path: at("/r/one"),
+    };
+    let id = || OID.to_owned();
+    let name = || "one".to_owned();
+    let writing = [
+        Verb::ConfigWorktreeOn,
+        Verb::PrivateWrite,
+        Verb::Add {
+            branch: name(),
+            path: at("/r/one"),
+            commit: id(),
+        },
+        Verb::ReadTree {
+            lease: lease(),
+            commit: id(),
+        },
+        Verb::Refresh { lease: lease() },
+        Verb::MergeTree {
+            base: id(),
+            ours: id(),
+            theirs: id(),
+        },
+        Verb::SwitchFiles {
+            lease: None,
+            from: id(),
+            to: id(),
+        },
+        Verb::MaySwitch {
+            lease: lease(),
+            from: id(),
+            to: id(),
+        },
+        Verb::StageAll {
+            lease: lease(),
+            packed: true,
+        },
+        Verb::WriteTree { lease: lease() },
+        Verb::DropBranch {
+            branch: name(),
+            old: id(),
+        },
+        Verb::Unbundle {
+            lease: None,
+            file: at("/h/pack"),
+        },
+    ];
+    for verb in writing {
+        assert!(verb.writes(), "{verb:?}");
+    }
+    let reading = [
+        Verb::Toplevel,
+        Verb::ConfigList,
+        Verb::Head,
+        Verb::List,
+        Verb::CurrentBranch,
+        Verb::OwnerIdentity,
+        Verb::BranchTip { branch: name() },
+        Verb::DiffFiles { lease: lease() },
+        Verb::Untracked { lease: lease() },
+        Verb::Patch {
+            from: id(),
+            to: id(),
+            file: at("/h/patch"),
+        },
+        Verb::Bundle {
+            lease: lease(),
+            file: at("/h/pack"),
+            base: id(),
+            branch: name(),
+        },
+        Verb::CheckPack {
+            lease: lease(),
+            pack: at("/h/pack"),
+            index: at("/h/index"),
+        },
+    ];
+    for verb in reading {
+        assert!(!verb.writes(), "{verb:?}");
+    }
+}

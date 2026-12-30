@@ -1099,7 +1099,7 @@ impl ProjectSandbox {
 
     /// Tells whether [`Self::adding_worktrees`] lets the engine's worktree-add step write the
     /// project's worktree folders. Output: the answer.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(test, unix)))]
     pub(crate) fn adds_worktrees(&self) -> bool {
         self.adds_worktrees
     }
@@ -1205,23 +1205,43 @@ impl ProjectSandbox {
                 if remotes.iter().any(|remote| matches!(remote, SandboxRemote::AnyHost(_))))
     }
 
+    /// Whether the project root is a scratch folder the engine made for this one run
+    /// ([`Self::in_engine_scratch`]), which the run may write whole, its top included. Output: the
+    /// answer.
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    pub(crate) fn writes_whole_root(&self) -> bool {
+        self.scratch_engine.is_some()
+    }
+
+    /// Whether the Linux sockets setting starts nothing in this sandbox: `Refuse` with a limited
+    /// network, but for the git of [`Self::adding_worktrees`] with no network at all, which is no
+    /// agent. Output: the answer.
+    pub(crate) fn sockets_refused(&self) -> bool {
+        let SandboxNetwork::Only(remotes) = &self.network else {
+            return false;
+        };
+        let own_git = self.adds_worktrees && remotes.is_empty();
+        self.linux_sockets == LinuxSockets::Refuse && !own_git
+    }
+
     /// Why the Linux sockets setting refuses to start `program` in this sandbox:
-    /// [`LINUX_LIMITED_NETWORK_OFF`] for any limited network under `Refuse`, and
+    /// [`LINUX_LIMITED_NETWORK_OFF`] when it starts nothing ([`Self::sockets_refused`]), and
     /// [`LINUX_RESOLVER_NEEDS_UDP`] under `TcpOnly` when the agent resolves names and the
     /// program, or the interpreter a script names, is not a glibc one, and
     /// [`LINUX_HARNESS_UNCHECKED`] when that interpreter cannot be checked ([`elf::lookup`]).
     /// The setting never changes silently. Input: the harness program. Output: the refusal
     /// code, or None.
     pub fn linux_refusal(&self, program: &Path) -> Option<&'static str> {
-        match (&self.network, self.linux_sockets) {
-            (SandboxNetwork::Open, _) => None,
-            (SandboxNetwork::Only(_), LinuxSockets::Refuse) => Some(LINUX_LIMITED_NETWORK_OFF),
-            _ if self.resolves_over_tcp() => match elf::lookup(program) {
-                elf::Lookup::OverTcp => None,
-                elf::Lookup::NotOverTcp => Some(LINUX_RESOLVER_NEEDS_UDP),
-                elf::Lookup::Unjudged => Some(LINUX_HARNESS_UNCHECKED),
-            },
-            _ => None,
+        if self.sockets_refused() {
+            return Some(LINUX_LIMITED_NETWORK_OFF);
+        }
+        if !self.resolves_over_tcp() {
+            return None;
+        }
+        match elf::lookup(program) {
+            elf::Lookup::OverTcp => None,
+            elf::Lookup::NotOverTcp => Some(LINUX_RESOLVER_NEEDS_UDP),
+            elf::Lookup::Unjudged => Some(LINUX_HARNESS_UNCHECKED),
         }
     }
 
