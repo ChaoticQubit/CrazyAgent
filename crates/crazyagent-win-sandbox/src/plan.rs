@@ -1,4 +1,5 @@
 use crate::profile::{BoundaryProfile, Guard};
+use crate::ways::WAY_RIGHTS;
 
 /// File rights for reading and running: `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`.
 pub const READ_EXECUTE: u32 = 0x0012_00a9;
@@ -22,7 +23,8 @@ pub const KEEP_ENTRIES: u32 = ANCHOR & !ADD_ENTRIES;
 /// The role the boundary gives the agent's container on one path. Granted roots: read and
 /// run, modify, or modify with the root itself anchored or kept when it holds a guarded path.
 /// Guarded paths: read only, or hidden. Folders between a writable root and a guarded path:
-/// anchored, or kept above a missing one. No role ever denies: what a container is not
+/// anchored, or kept above a missing one. Folders above a granted root: passed through, which
+/// gives nothing below them ([`crate::ways::WAY_RIGHTS`]). No role ever denies: what a container is not
 /// granted, it does not get.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -34,6 +36,7 @@ pub enum Access {
     Hidden,
     Anchor,
     KeepEntries,
+    Pass,
 }
 
 /// The rights one role gives a container: on the path itself, and on the files and folders
@@ -54,6 +57,7 @@ impl Access {
             Self::Hidden => (0, 0),
             Self::Anchor | Self::RootAnchor => (ANCHOR, MODIFY),
             Self::KeepEntries | Self::RootKeep => (KEEP_ENTRIES, MODIFY),
+            Self::Pass => (WAY_RIGHTS, 0),
         };
         assert_eq!(this & !MODIFY, 0);
         assert_eq!(below & !MODIFY, 0);
@@ -75,7 +79,7 @@ impl Access {
     /// as well, so a teammate on the same project gets no more on a guarded or anchored path
     /// than this container does. A plain grant leaves other containers alone.
     pub fn narrows_others(self) -> bool {
-        !matches!(self, Self::ReadExecute | Self::Modify)
+        !matches!(self, Self::ReadExecute | Self::Modify | Self::Pass)
     }
 }
 
@@ -309,6 +313,31 @@ pub fn nested_read_roots(profile: &BoundaryProfile) -> Vec<&str> {
     nested
 }
 
+/// The folders the agent passes on its way to the folders it is granted: every one above a granted
+/// root, but no drive's top folder, none of `left` and none a grant reaches. Inputs: the profile
+/// and the places left alone. Output: one role per folder, a folder before those inside it.
+pub fn ways(profile: &BoundaryProfile, left: &[String]) -> Vec<Ace> {
+    const FIRST_FOLDER: usize = 2;
+    let mut roots = outermost(profile.write_roots.iter().map(String::as_str), &[]);
+    roots.extend(granted_read_roots(profile));
+    let mut found: Vec<Ace> = Vec::new();
+    for root in &roots {
+        let parts: Vec<&str> = root.split('\\').collect();
+        for end in FIRST_FOLDER..parts.len() {
+            let path = parts[..end].join("\\");
+            let known = left.iter().any(|place| same(place, &path))
+                || found.iter().any(|way| same(&way.path, &path))
+                || roots.iter().any(|root| within(&path, root));
+            if !known {
+                let access = Access::Pass;
+                found.push(Ace { path, access });
+            }
+        }
+    }
+    assert!(found.len() <= roots.iter().map(|root| depth(root)).sum::<usize>());
+    found
+}
+
 fn outermost<'a>(roots: impl Iterator<Item = &'a str>, covered: &[&'a str]) -> Vec<&'a str> {
     let mut kept: Vec<&'a str> = Vec::new();
     for root in roots {
@@ -370,6 +399,60 @@ mod tests {
             .filter(|item| item.access == access)
             .map(|item| item.path.as_str())
             .collect()
+    }
+
+    fn passes(profile: &BoundaryProfile) -> Vec<String> {
+        let left = [r"C:\Users", r"C:\Windows", r"C:\Program Files"].map(str::to_owned);
+        let found = ways(profile, &left);
+        assert!(found.iter().all(|way| way.access == Access::Pass));
+        found.into_iter().map(|way| way.path).collect()
+    }
+
+    #[test]
+    fn the_ways_are_the_folders_above_the_granted_ones_the_highest_first_and_each_once() {
+        let profile = profile(
+            &[
+                r"C:\Users\mira\.cargo\bin",
+                r"c:\users\MIRA\.CARGO\registry",
+            ],
+            &[PROJECT, HOME, TMP],
+            &[],
+        );
+        assert_eq!(
+            passes(&profile),
+            [
+                r"C:\Users\mira",
+                r"C:\Users\mira\Projects",
+                r"C:\Users\mira\AppData",
+                r"C:\Users\mira\AppData\Local",
+                r"C:\Users\mira\AppData\Local\CrazyAgent",
+                r"C:\Users\mira\AppData\Local\CrazyAgent\agents",
+                r"C:\Users\mira\AppData\Local\CrazyAgent\agents\a1",
+                r"C:\Users\mira\.cargo",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drives_top_folder_and_the_places_left_alone_are_no_ways() {
+        let profile = profile(
+            &[
+                r"C:\Program Files\nodejs",
+                r"c:\WINDOWS\System32\tools",
+                r"C:\Tools",
+            ],
+            &[r"D:\work\shop"],
+            &[],
+        );
+        assert_eq!(passes(&profile), [r"D:\work", r"c:\WINDOWS\System32"]);
+    }
+
+    #[test]
+    fn a_folder_inside_a_granted_one_is_no_way_as_the_grant_reaches_it() {
+        let shared = r"C:\Users\mira\Projects";
+        let vendor = format!(r"{PROJECT}\vendor\lib");
+        let profile = profile(&[shared, &vendor], &[PROJECT], &[]);
+        assert_eq!(passes(&profile), [r"C:\Users\mira"]);
     }
 
     /// V244-WIN-NPM r2 F1: the helper grants only the outermost read roots outside every
