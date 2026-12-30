@@ -611,11 +611,16 @@ impl Below {
     /// of its own that this host did not give it, which would be lost, [`Stopped`] while another
     /// program has it open, or as [`Self::create_private`].
     pub fn remove_empty(&self, path: &[u8]) -> io::Result<()> {
+        let (above, _) = entry_parts(path)?;
         self.removed(path, |folder, found| {
             if !is_folder(found) {
                 return Err(ErrorKind::NotADirectory.into());
             }
-            if private::has_own_list(folder)? && !private::has_private_list(folder)? {
+            if private::has_private_list(folder)? {
+                return Ok(());
+            }
+            let above = self.folder(&above)?.ok_or(ErrorKind::NotFound)?;
+            if private::has_own_list(folder, &above)? {
                 let why = "a folder with rights of its own stays";
                 return Err(io::Error::new(ErrorKind::PermissionDenied, why));
             }

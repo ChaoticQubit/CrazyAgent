@@ -21,12 +21,12 @@ use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, ERROR_SUCCESS, HANDLE}
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACL, CreatePrivateObjectSecurityEx, DACL_SECURITY_INFORMATION, DestroyPrivateObjectSecurity,
-    GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
-    InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERIT_REQ,
-    SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SEF_DACL_AUTO_INHERIT,
-    SetKernelObjectSecurity, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
-    SetSecurityDescriptorSacl, TOKEN_QUERY,
+    GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetSecurityDescriptorControl,
+    GetSecurityDescriptorDacl, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION,
+    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR,
+    SEF_DACL_AUTO_INHERIT, SetKernelObjectSecurity, SetSecurityDescriptorControl,
+    SetSecurityDescriptorDacl, SetSecurityDescriptorSacl, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
@@ -231,14 +231,25 @@ pub fn has_private_list(object: &File) -> io::Result<bool> {
 }
 
 /// Whether an open folder has access entries of its own, or none at all, so a new folder in its
-/// place would not have the same list. Input: the handle, opened to read its list. Output: the
-/// answer, or the error.
-pub fn has_own_list(object: &File) -> io::Result<bool> {
+/// place would not have the same list. Entries Windows does not mark as inherited count as its
+/// own unless the list is, entry for entry, what a new folder there gets and takes changes from
+/// the folder above. Inputs: the folder and the one it is in, both opened to read their lists.
+/// Output: the answer, or the error.
+pub fn has_own_list(object: &File, above: &File) -> io::Result<bool> {
     let Some(held) = security(object)?.list else {
         return Ok(true);
     };
     let all = uninherited(&held).map_err(refused)?;
-    Ok(all.len() == NO_ENTRIES.len() || explicit(&held).map_err(refused)?.len() > NO_ENTRIES.len())
+    if all.len() == NO_ENTRIES.len() {
+        return Ok(true);
+    }
+    if explicit(&held).map_err(refused)?.len() == NO_ENTRIES.len() {
+        return Ok(false);
+    }
+    if is_protected(object)? {
+        return Ok(true);
+    }
+    Ok(all != uninherited(&passed_on(above, true)?).map_err(refused)?)
 }
 
 /// Deletes what a held handle names, never by a path, a read-only one too and without changing
@@ -288,7 +299,7 @@ pub fn list_again(folder: &File, name: &OsStr, id: (u64, [u8; 16])) -> io::Resul
         None,
     )?;
     let attributes = only_file(&rights, id)?;
-    let wanted = passed_on(folder)?;
+    let wanted = passed_on(folder, false)?;
     set_list(&rights, &list(&user_sid()?, false), SE_DACL_PROTECTED)?;
     let flushed = if attributes & FILE_ATTRIBUTE_READONLY == 0 {
         FILE_APPEND_DATA
@@ -387,28 +398,46 @@ fn only_file(file: &File, id: (u64, [u8; 16])) -> io::Result<u32> {
     Ok(found.attributes)
 }
 
-/// The list Windows gives a new file in a held folder, worked out from the folder's own by the
-/// system and not by a path. Input: the folder, opened to read its list. Output: the list, or
-/// the error.
-fn passed_on(folder: &File) -> io::Result<Vec<u8>> {
-    let mut parent: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+/// The descriptor of an open object with its owner, group and access list. Input: the handle,
+/// opened to read its list. Output: the descriptor, or the error.
+fn descriptor(object: &File) -> io::Result<Local> {
+    let mut found: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     // SAFETY: the handle stays open for the call, which writes one descriptor it allocates.
     let status = unsafe {
         GetSecurityInfo(
-            folder.as_raw_handle(),
+            object.as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut parent,
+            &mut found,
         )
     };
     if status != ERROR_SUCCESS {
         return Err(code(status));
     }
-    let parent = Local(parent);
+    Ok(Local(found))
+}
+
+/// Whether an open object's list takes no changes from the folder it is in. Input: the handle,
+/// opened to read its list. Output: the answer, or the error.
+fn is_protected(object: &File) -> io::Result<bool> {
+    let found = descriptor(object)?;
+    let (mut control, mut revision) = (0, 0);
+    // SAFETY: `found` keeps the whole descriptor for the call, and both out places outlive it.
+    if unsafe { GetSecurityDescriptorControl(found.0, &mut control, &mut revision) } == 0 {
+        return Err(code(last_error()));
+    }
+    Ok(control & SE_DACL_PROTECTED != 0)
+}
+
+/// The list Windows gives a new file or folder in a held folder, worked out from the folder's own
+/// by the system and not by a path. Inputs: the folder, opened to read its list, and whether the
+/// new entry is a folder. Output: the list, or the error.
+fn passed_on(folder: &File, to_folder: bool) -> io::Result<Vec<u8>> {
+    let parent = descriptor(folder)?;
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: `token` outlives the call, which writes one handle to it.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -431,7 +460,7 @@ fn passed_on(folder: &File) -> io::Result<Vec<u8>> {
             std::ptr::null_mut(),
             &mut made,
             std::ptr::null(),
-            0,
+            i32::from(to_folder),
             SEF_DACL_AUTO_INHERIT,
             token.as_raw_handle(),
             &mapping,
