@@ -1,6 +1,6 @@
 import { chart } from "./view-chart.js";
 import {
-  button, field, form, h, invariant, pressable, rowParts, segmented, select, tabs, toggle,
+  button, field, form, h, invariant, pressable, radioGroup, rowParts, segmented, select, tabs, toggle, waiting,
 } from "./view-inputs.js";
 import {
   CONTAINER_HOLD, diff, icon, markdown, message, newBudget, pageNotice,
@@ -10,7 +10,7 @@ export const DRAWN_KINDS = Object.freeze([
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "menu",
   "fold", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
-  "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
+  "desktop_only", "button", "field", "select", "segmented", "radio_group", "switch", "tabs", "form", "markdown",
   "diff", "message", "icon", "chart", "meter",
 ]);
 
@@ -274,10 +274,11 @@ function drawComponent(component, key, kids, scope, budget) {
       });
     case "list_row": return iconRow(key, component, kids);
     case "card": return pressable(component.kind, key, component, kids);
-    case "button": return iconButton(key, component);
+    case "button": return waiting(iconButton(key, component), component, scope);
     case "field": return field(key, component, scope);
     case "select": return select(key, component, scope);
     case "segmented": return segmented(key, component, scope, budget.said);
+    case "radio_group": return radioGroup(key, component, scope, budget.said);
     case "switch": return toggle(key, component, scope);
     case "tabs": return tabs(key, component, kids);
     case "form": return form(key, component, kids);

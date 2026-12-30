@@ -10,7 +10,7 @@ const DRAWN = [
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "menu",
   "fold", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
-  "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
+  "desktop_only", "button", "field", "select", "segmented", "radio_group", "switch", "tabs", "form", "markdown",
   "diff", "message", "icon", "chart", "meter",
 ];
 const ACTION = { id: "act:1", inputs: [] };
@@ -35,13 +35,13 @@ function sdkKinds() {
 
 const text = (tone = "normal") => ({ kind: "text", text: "t", tone });
 
-test("the kind set comes from the SDK and the view draws the 21 layout and display kinds, the 7 input kinds, the 3 rich kinds, icon, chart and meter", () => {
+test("the kind set comes from the SDK and the view draws the 21 layout and display kinds, the 8 input kinds, the 3 rich kinds, icon, chart and meter", () => {
   const sdk = sdkKinds();
   assert.equal(sdk.length, 36);
   assert.deepEqual([...DRAWN_KINDS].sort(), [...DRAWN].sort());
   for (const kind of DRAWN_KINDS) assert.ok(sdk.includes(kind), kind);
   const later = sdk.filter((kind) => !DRAWN_KINDS.includes(kind) && kind !== "owner_confirmation");
-  assert.deepEqual(later, ["radio_group"]);
+  assert.deepEqual(later, []);
 });
 
 test("the reserved kind is refused", () => {
@@ -132,7 +132,7 @@ test("heading and text draw their words as text with the tone class", () => {
 test("markup in a text stays text: the view holds the words and no html field", () => {
   const node = drawn({ kind: "text", text: "<img src=x onerror=1>", tone: "normal" });
   assert.equal(node.text, "<img src=x onerror=1>");
-  assert.deepEqual(Object.keys(node).sort(), ["arg", "attrs", "cls", "input", "key", "kids", "loose", "ns", "on", "style", "tag", "text", "value"]);
+  assert.deepEqual(Object.keys(node).sort(), ["arg", "attrs", "cls", "input", "key", "kids", "loose", "needs", "ns", "on", "style", "tag", "text", "value"]);
 });
 
 test("status_chip draws a badge with its tone and marks a working word", () => {
