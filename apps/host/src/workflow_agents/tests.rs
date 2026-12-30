@@ -810,6 +810,27 @@ fn an_accept_during_an_overview_run_gives_one_more_run_after_it() {
 }
 
 #[test]
+fn a_landing_whose_refresh_could_not_be_asked_for_is_settled_by_a_later_pass() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    let mut runner = rig.runner(fake.clone());
+    accepted(&rig, START);
+    let at = START + 10 * MINUTE;
+    let sql = |text: &str| rig.db.lock().unwrap().execute_batch(text).unwrap();
+    sql(
+        "CREATE TRIGGER no_wish BEFORE INSERT ON plugin_records WHEN NEW.key LIKE 'q/%'
+         BEGIN SELECT RAISE(ABORT, 'no wish'); END;",
+    );
+    assert!(
+        runner.pass_at(&rig.store(), at).is_err(),
+        "the pass says so"
+    );
+    sql("DROP TRIGGER no_wish;");
+    passes(&rig, &mut runner, at + MINUTE);
+    assert_eq!(started(&fake), 1);
+}
+
+#[test]
 fn a_failed_refresh_is_not_tried_again_until_something_else_lands() {
     let rig = Rig::new();
     let fake = Arc::new(Fake::default());

@@ -91,11 +91,13 @@ fn an_accept_starts_no_more_git_runs_than_it_needs() {
     ]);
     let mut merge = squash.clone();
     merge.extend([("BranchTip", 2), ("Commit", 3)]);
+    let mut walked = squash.clone();
+    walked.insert("OwnCommits", 1);
     let mut own = merge.clone();
-    own.insert("IsAncestor", 1);
+    own.extend([("IsAncestor", 1), ("OwnCommits", 1)]);
     for (mode, left, wanted) in [
         (SQUASH, Left::Files, &squash),
-        (SQUASH, Left::CommitAndFile, &squash),
+        (SQUASH, Left::CommitAndFile, &walked),
         (MERGE, Left::Files, &merge),
         (MERGE, Left::CommitAndFile, &own),
     ] {

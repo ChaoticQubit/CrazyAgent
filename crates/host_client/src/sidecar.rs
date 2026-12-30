@@ -19,11 +19,16 @@ const ANSWER_STEP: Duration = Duration::from_millis(50);
 #[cfg(any(test, not(unix)))]
 const STOP_WITH_STDIN: &str = "--stop-with-stdin";
 
+/// What a host that will not start puts before the words its owner is to read.
+const SAYS: &str = "host_says ";
+
 /// Why a sidecar did not come up.
 #[derive(Debug)]
 pub enum LinkError {
     Spawn(io::Error),
     Refused(String),
+    /// The words the host has for its owner.
+    Says(String),
     TimedOut(String),
 }
 
@@ -34,6 +39,7 @@ impl fmt::Display for LinkError {
         match self {
             Self::Spawn(error) => write!(out, "host_spawn_failed {error}"),
             Self::Refused(text) => write!(out, "host_exited {text}"),
+            Self::Says(words) => out.write_str(words),
             Self::TimedOut(text) => write!(out, "host_start_timed_out {text}"),
         }
     }
@@ -164,7 +170,8 @@ enum Served {
 
 /// Reads host stderr lines from `heard` until one names the serving endpoint.
 /// Input: the lines and the one deadline; a line received at or after it is not accepted.
-/// Output: the absolute endpoint, or the refusal, or a timeout.
+/// Output: the absolute endpoint, or the refusal, which is the host's words for its owner where
+/// it had some, or a timeout.
 fn await_serving(heard: &mpsc::Receiver<String>, deadline: Instant) -> Result<Served, LinkError> {
     let mut said = Vec::new();
     loop {
@@ -193,7 +200,11 @@ fn await_serving(heard: &mpsc::Receiver<String>, deadline: Instant) -> Result<Se
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(LinkError::Refused(said.join("\n")));
+                let words = said.iter().find_map(|line| line.strip_prefix(SAYS));
+                return Err(match words {
+                    Some(words) => LinkError::Says(words.to_owned()),
+                    None => LinkError::Refused(said.join("\n")),
+                });
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 return Err(LinkError::TimedOut(said.join("\n")));

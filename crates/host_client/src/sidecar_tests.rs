@@ -423,3 +423,22 @@ fn the_group_rows_program_ends_once_the_test_lets_go_of_its_pipes() {
     }
     assert!(by_itself, "a test cut short would leave pid {pid} running");
 }
+
+#[test]
+fn a_host_that_cannot_use_its_store_tells_its_owner_in_plain_words() {
+    let base = tempfile::tempdir().unwrap();
+    let sidecar = Sidecar::launch(host_over(base.path())).unwrap();
+    let store = sidecar.endpoint().with_file_name("engine.db");
+    drop(sidecar);
+    for file in ["engine.db-wal", "engine.db-shm"] {
+        let _ = std::fs::remove_file(store.with_file_name(file));
+    }
+    std::fs::write(&store, [0x5a; 8192]).unwrap();
+    let Err(refusal) = Sidecar::launch(host_over(base.path())) else {
+        panic!("a host with a damaged store must not serve");
+    };
+    let told = refusal.to_string();
+    assert!(told.starts_with("The data file engine.db in "), "{told}");
+    assert!(told.ends_with("in the folder backups there."), "{told}");
+    assert!(!told.contains("host_"), "a code is left in it: {told}");
+}

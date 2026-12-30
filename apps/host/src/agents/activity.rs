@@ -3,6 +3,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use landing::merges::Outside;
 use sdk::generated::agents::{Activity, ActivityList};
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +17,11 @@ const FILE_BYTES_MAX: u64 = 16 * 1024 * 1024;
 const GOAL_BYTES_MAX: usize = 120;
 const TEXT_BYTES_MAX: usize = 600;
 const AGENT_BYTES_MAX: usize = 64;
+/// The most bytes shown of what a merge says of itself, and the most merges named in a row.
+const MERGE_BYTES_MAX: usize = 72;
+const MERGES_NAMED_MAX: usize = 2;
 const PAGE_ROWS: usize = 64;
-const KINDS: [&str; 17] = [
+const KINDS: [&str; 18] = [
     "started",
     "resumed",
     "finished",
@@ -35,6 +39,7 @@ const KINDS: [&str; 17] = [
     "files_kept",
     "files_left",
     "index_left",
+    "not_accepted",
 ];
 
 /// How far a workflow run of a project is.
@@ -118,8 +123,29 @@ pub(super) enum Told<'a> {
     /// The agent's copy was written to since its accept, or not all of it can be looked at, so
     /// it is not removed.
     CopyStays,
+    /// The agent merged these from outside the project's branch, so nothing was accepted.
+    Merged(&'a [Outside]),
     /// The project moved, and a git link of the agent's copy still names its old folder.
     Unlinked,
+}
+
+/// The first merges of a row, each with the first commits it brought in, and how many more
+/// there are, in words.
+fn merges(all: &[Outside]) -> String {
+    let named = all.iter().take(MERGES_NAMED_MAX).map(|merge| {
+        let mut said = goal(&merge.subject);
+        said.truncate(said.floor_char_boundary(MERGE_BYTES_MAX));
+        let brought = merge.brought.iter().take(MERGES_NAMED_MAX);
+        let brought: Vec<&str> = brought.map(|commit| &commit[..8]).collect();
+        format!("\"{said}\" (brought in {})", brought.join(", "))
+    });
+    let mut names: Vec<String> = named.collect();
+    match all.len().saturating_sub(MERGES_NAMED_MAX) {
+        0 => {}
+        1 => names.push("1 more merge".to_owned()),
+        more => names.push(format!("{more} more merges")),
+    }
+    names.join(" and ")
 }
 
 /// The folders of a row, in words.
@@ -139,6 +165,7 @@ impl Told<'_> {
             Self::Kept(_) | Self::CopyStays => "files_kept",
             Self::Left(_) | Self::Unlinked => "files_left",
             Self::OldIndex => "index_left",
+            Self::Merged(_) => "not_accepted",
         }
     }
 
@@ -164,6 +191,10 @@ impl Told<'_> {
             ),
             Self::OldIndex => format!(
                 "Your branch changed for \"{goal}\", but Git's list of the project's files could not be updated. Run git reset in the project's folder"
+            ),
+            Self::Merged(all) => format!(
+                "The changes for \"{goal}\" were not accepted, because the agent merged work your branch does not have: {}. Nothing in your project was changed",
+                merges(all)
             ),
             Self::CopyStays => format!(
                 "Files in the agent's copy for \"{goal}\" changed after you accepted it, or could not all be checked, so the copy was kept. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
@@ -284,7 +315,7 @@ fn file_of(state_root: &Path, project: &str) -> Option<PathBuf> {
 }
 
 /// Adds a row on a change of the project's files. Inputs: the host's state folder, the
-/// agent's record, what is told and when. A folder is named once. A row that cannot be
+/// agent's record, what is told and when. A folder and a merge are named once. A row that cannot be
 /// written is reported and left out.
 pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u64) {
     let Some(file) = file_of(state_root, &record.project) else {
@@ -298,8 +329,11 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
         text: told.words(&goal, &record.id),
         goal,
     };
-    let names_a_folder = matches!(told, Told::Kept(_) | Told::Left(_) | Told::Unlinked);
-    if names_a_folder && holds(&file, row.agent, row.kind, Some(&row.text)) {
+    let once = matches!(
+        told,
+        Told::Kept(_) | Told::Left(_) | Told::Unlinked | Told::Merged(_)
+    );
+    if once && holds(&file, row.agent, row.kind, Some(&row.text)) {
         return;
     }
     if let Err(error) = append(&file, &row) {

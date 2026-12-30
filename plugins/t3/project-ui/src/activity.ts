@@ -14,6 +14,7 @@ const ICONS: { readonly [kind: string]: string } = {
   accepted: "check", undone: "refresh-cw", discarded: "x", restored: "inbox",
   run_started: "search", run_saved: "file-text", run_failed: "circle-x",
   landing_finished: "check", landing_undone: "refresh-cw", files_kept: "inbox", files_left: "circle-x", index_left: "circle-x",
+  not_accepted: "circle-x",
 };
 
 type Goal = { readonly goal: string; readonly rows: Activity[] };

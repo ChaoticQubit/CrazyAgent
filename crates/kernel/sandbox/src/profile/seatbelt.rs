@@ -1,8 +1,10 @@
 use super::ProfileHooks;
 use crate::error::{SandboxError, invalid};
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use crate::paths::clean_absolute;
 use crate::paths::{SYSTEM_SECRET_PATHS, any_case, at_or_below, owner_secret_paths, regex_escape};
+#[cfg(unix)]
+use crate::profile::command::{SANDBOX_EXEC, SESSION_SHIM};
 use crate::profile::consts::*;
 use crate::profile::consts::{
     ADMIN_LINKS, CREDENTIAL_NAMES, ENGINE_SECRET_FILES, FIXED_WRITES, GIT_FALLBACK,
@@ -103,6 +105,23 @@ pub fn app_exec_denies<'a>(
         rule.push_str(")\n");
     }
     rule
+}
+
+/// The Seatbelt rules that let a run start one git and the programs shipped with it and nothing
+/// else. The shim a run starts through is started by `sandbox-exec` alone, so git cannot start it
+/// for a project's settings. They must follow every other rule on starting programs, since the
+/// last matching one wins. Inputs: git's file and the folder it ships its programs in. Output: the
+/// rule text.
+#[cfg(unix)]
+pub fn only_git_starts(git: &Path, shipped: &Path) -> String {
+    let [git, shipped] = [git, shipped].map(|path| {
+        assert!(clean_absolute(path));
+        seatbelt_string(path.to_str().expect("a clean path is UTF-8"))
+    });
+    format!(
+        "(deny process-exec)\n(allow process-exec\n  (literal {git})\n  (subpath {shipped})\n  (require-all (literal \"{}\") (process-path \"{SANDBOX_EXEC}\")))\n",
+        SESSION_SHIM[0]
+    )
 }
 
 /// The Seatbelt rules that keep an Own branch agent from repointing the object store its clone

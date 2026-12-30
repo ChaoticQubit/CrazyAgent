@@ -9,7 +9,7 @@ use crate::paths::clean_absolute;
 use crate::ports::BRIDGE_PORT_MIN;
 use crate::ports::{OWNER_PORTS, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX};
 use crate::profile::consts::{
-    ADMIN_LINKS, ADMIN_WRITES, GIT_FALLBACK, GIT_STATE_FILES, GIT_STATE_TREES,
+    ADMIN_LINKS, ADMIN_STATE, ADMIN_WRITES, GIT_FALLBACK, GIT_STATE_FILES, GIT_STATE_TREES,
     LINUX_HARNESS_UNCHECKED, LINUX_LIMITED_NETWORK_OFF, LINUX_OPEN_NETWORK_NEEDS_LANDLOCK,
     LINUX_RESOLVER_NEEDS_UDP, MULTI_PACK_INDEX, STORE_ALTERNATES,
 };
@@ -853,11 +853,19 @@ impl Grants {
             return Err(invalid("a writable root sits inside a protected path"));
         }
         let mut guarded = match own {
-            Some(OwnGit { entries, trees, .. }) => Held {
+            Some(OwnGit {
                 entries,
-                trees,
-                stores: Vec::new(),
-            },
+                mut trees,
+                links,
+                ..
+            }) => {
+                trees.extend(links);
+                Held {
+                    entries,
+                    trees,
+                    stores: Vec::new(),
+                }
+            }
             None => Held {
                 trees: protected
                     .iter()
@@ -876,7 +884,7 @@ impl Grants {
         );
         if let Some(checkout) = checkout {
             if git_write.contains(checkout.admin()) {
-                let held = ADMIN_WRITES.iter().chain(&ADMIN_LINKS);
+                let held = ADMIN_WRITES.iter().chain(&ADMIN_LINKS).chain(&ADMIN_STATE);
                 guarded
                     .trees
                     .extend(held.map(|name| checkout.admin().join(name)));

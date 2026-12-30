@@ -38,6 +38,7 @@ fn prefix() -> Prefix {
     Prefix {
         repo: at("/w/repo"),
         none: none(),
+        hooks: Vec::new(),
     }
 }
 
@@ -179,6 +180,7 @@ fn with_each_field(value: &str) -> Vec<(Prefix, Verb)> {
             Prefix {
                 repo: path.clone(),
                 none: none(),
+                hooks: Vec::new(),
             },
             Verb::Head,
         ),
@@ -186,6 +188,7 @@ fn with_each_field(value: &str) -> Vec<(Prefix, Verb)> {
             Prefix {
                 repo: at("/w/repo"),
                 none: text.clone(),
+                hooks: Vec::new(),
             },
             Verb::Head,
         ),
@@ -314,6 +317,7 @@ fn a_path_that_is_relative_or_climbs_is_refused() {
                 Prefix {
                     repo: path.clone(),
                     none: none(),
+                    hooks: Vec::new(),
                 },
                 Verb::Head,
             ),
@@ -428,12 +432,17 @@ fn every_verb_builds_its_fixed_words_then_the_separator() {
         "core.commitGraph=false".to_owned(),
         "-c".to_owned(),
         "advice.graftFileDeprecated=false".to_owned(),
+    ]);
+    for event in hooks::EVENTS {
+        head.extend(["-c".to_owned(), format!("hook.{event}.enabled=false")]);
+    }
+    head.extend([
         "--git-dir".to_owned(),
         git_dir,
         "--work-tree".to_owned(),
         repo,
     ]);
-    assert_eq!(head.len(), 36);
+    assert_eq!(head.len(), 36 + 2 * 28);
     let gitdir = native("/w/repo/.git/worktrees/lease");
     let path = native("/w/lease");
     let scoped: Vec<String> = vec![
