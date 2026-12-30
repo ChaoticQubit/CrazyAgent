@@ -7,8 +7,8 @@ import { codeOf, declined, option, titled, unread } from "./common.ts";
 import { editorAct, editorChoices } from "./editor-access.ts";
 
 type Level = { readonly value: string; readonly label: string; readonly means: string };
-type Group = "access" | "network" | "toolchains" | "tool_cache";
-type Picked = { readonly access: string; readonly network: string; readonly allowed: ReadonlySet<string>; readonly cache: string };
+type Group = "access" | "network" | "toolchains" | "tool_cache" | "home_caches";
+type Picked = { readonly access: string; readonly network: string; readonly allowed: ReadonlySet<string>; readonly cache: string; readonly homeCaches: string };
 type Shown = { readonly held: StoredPolicy; readonly read: PolicyChoices };
 
 const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
@@ -29,6 +29,12 @@ const CACHES: readonly Level[] = [
   { value: "per_agent", label: "One per agent", means: "No agent sees what another downloaded, but each downloads its own packages." },
 ];
 
+const HOME_CACHES: readonly Level[] = [
+  { value: "keep", label: "Keep", means: "An agent keeps its .cache and npm cache from start to start, whatever level wrote them, so tools download less." },
+  { value: "clear_when_raised", label: "Clear when access is raised", means: "An agent loses its .cache and npm cache when it starts with more access than a run that filled them, so nothing a narrower run left there reaches a wider one." },
+  { value: "clear_every_launch", label: "Clear every launch", means: "An agent loses its .cache and npm cache at every start; tools download what they need again." },
+];
+
 let shown: Shown | null = null;
 let draft: { readonly picked: Picked; readonly version: StoredPolicy["version"]; readonly group: Group } | null = null;
 let note = "";
@@ -47,10 +53,11 @@ const stored = (read: PolicyChoices): Picked => ({
   network: read.network,
   allowed: new Set(read.toolchains.filter((each) => each.allowed).map((each) => each.id)),
   cache: read.tool_cache,
+  homeCaches: read.home_caches,
 });
 
 const same = (a: Picked, b: Picked): boolean =>
-  a.access === b.access && a.network === b.network && a.cache === b.cache && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
+  a.access === b.access && a.network === b.network && a.cache === b.cache && a.homeCaches === b.homeCaches && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
 
 const cards = (group: Group, list: readonly Level[], value: string): Tree[] =>
   list.map((each) => option(each.label, each.means, each.value === value, `${group}:${each.value}`));
@@ -85,8 +92,21 @@ function toolCache(read: PolicyChoices, picked: Picked): Tree[] {
   ];
 }
 
-/** The Agent access section: the level, network, toolchains and tool cache every agent and shell of the
- * project runs under, with unsaved picks. Inputs: the host and the project id. Output: the
+function homeCaches(read: PolicyChoices, picked: Picked): Tree[] {
+  const title = titled("Tool caches in agent homes", saved === "home_caches");
+  if (read.home_caches_unavailable !== "") return [title, text(clean(read.home_caches_unavailable), "muted")];
+  return [
+    title,
+    ...HOME_CACHES.map((each) => option(each.label, each.value === picked.homeCaches ? each.means : "", each.value === picked.homeCaches, `home_caches:${each.value}`)),
+    el(
+      { kind: "fold", title: "More about these caches", open: false },
+      text("A new choice counts from an agent's next start. If CrazyAgent stops unexpectedly, running agents lose these caches. Caches kept elsewhere, such as pip, Go and Homebrew, are cleared at every start.", "muted"),
+    ),
+  ];
+}
+
+/** The Agent access section: the level, network, toolchains, tool cache and home caches every agent and
+ * shell of the project runs under, with unsaved picks. Inputs: the host and the project id. Output: the
  * section's tree. */
 export async function accessSection(host: Host, project: string): Promise<Tree> {
   shown = null;
@@ -122,6 +142,8 @@ export async function accessSection(host: Host, project: string): Promise<Tree> 
     ...saving("toolchains"),
     ...toolCache(read.value, picked),
     ...saving("tool_cache"),
+    ...homeCaches(read.value, picked),
+    ...saving("home_caches"),
     el(
       { kind: "fold", title: "What a change does to running agents", open: false },
       text("A change reaches each agent and shell when it next starts.", "muted"),
@@ -136,7 +158,7 @@ export async function accessSection(host: Host, project: string): Promise<Tree> 
 }
 
 type Choice = { readonly toolchain: string; readonly allowed: boolean };
-type Policy = { readonly [key: string]: unknown; readonly toolchains?: readonly Choice[]; readonly tool_cache?: unknown };
+type Policy = { readonly [key: string]: unknown; readonly toolchains?: readonly Choice[]; readonly tool_cache?: unknown; readonly home_caches?: unknown };
 
 function composed({ held, read }: Shown, picked: Picked): string {
   const before = (held.policy === null ? {} : JSON.parse(held.policy)) as Policy;
@@ -145,7 +167,8 @@ function composed({ held, read }: Shown, picked: Picked): string {
     .map((each) => ({ toolchain: each.id, allowed: !each.allowed }));
   const kept = (before.toolchains ?? []).filter((each) => changed.every((next) => next.toolchain !== each.toolchain));
   const cache = before.tool_cache !== undefined || picked.cache !== read.tool_cache ? { tool_cache: picked.cache } : {};
-  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed], ...cache });
+  const home = before.home_caches !== undefined || picked.homeCaches !== read.home_caches ? { home_caches: picked.homeCaches } : {};
+  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed], ...cache, ...home });
 }
 
 function change({ held, read }: Shown, group: Group, next: Partial<Picked>): void {
@@ -159,6 +182,7 @@ function pick(at: Shown, group: string | undefined, value: string, inputs: { rea
   if (group === "access" && offered(at.read).some((each) => each.value === value)) change(at, "access", { access: value });
   if (group === "network" && NETWORKS.some((each) => each.value === value)) change(at, "network", { network: value });
   if (group === "tool_cache" && at.read.tool_cache_unavailable === "" && CACHES.some((each) => each.value === value)) change(at, "tool_cache", { cache: value });
+  if (group === "home_caches" && at.read.home_caches_unavailable === "" && HOME_CACHES.some((each) => each.value === value)) change(at, "home_caches", { homeCaches: value });
   if (group !== "toolchain" || at.read.toolchains.every((each) => each.id !== value)) return;
   const allowed = new Set((draft?.picked ?? stored(at.read)).allowed);
   if (inputs[`toolchain-${value}`] === "true") allowed.add(value);

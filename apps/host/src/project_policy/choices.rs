@@ -12,6 +12,10 @@ use super::{POLICY_INVALID, rejected};
 const NO_TOOL_CACHE: &str =
     "Only macOS gives agents a tool cache here. On this computer their tools use their own.";
 
+/// Why a system keeps nothing of an agent home's caches.
+const NO_HOME_CACHES: &str =
+    "Only macOS keeps these caches here. On this computer an agent starts with empty ones.";
+
 /// The saved access level, network and toolchains of a project as a launch reads them,
 /// with what this computer cannot run. Inputs: the saved policy, none when never saved,
 /// the project's folder and the owner's tool homes. Output: the choices, or the refusal
@@ -57,6 +61,11 @@ pub(super) fn choices(
         tool_cache_unavailable: match cfg!(target_os = "macos") {
             true => String::new(),
             false => NO_TOOL_CACHE.to_owned(),
+        },
+        home_caches: policy.home_caches.id().to_owned(),
+        home_caches_unavailable: match cfg!(target_os = "macos") {
+            true => String::new(),
+            false => NO_HOME_CACHES.to_owned(),
         },
     })
 }

@@ -2861,7 +2861,7 @@ const option = (label        , means        , on         , id        )       =>
   el(
     { kind: "card", action: { id, inputs: [] } },
     row(text(label), ...(on ? [el({ kind: "status_chip", text: "Selected", tone: "normal" })] : [])),
-    text(means, "muted"),
+    ...(means === "" ? [] : [text(means, "muted")]),
   );
 
 const declined = (code        )          => code === "owner_declined" || code === "confirm_refused";

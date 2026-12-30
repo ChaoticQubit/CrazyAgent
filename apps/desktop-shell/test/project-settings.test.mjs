@@ -12,7 +12,7 @@ const overviewOf = (refresh = "after_landing") => ok({
   refresh: { overview: refresh, apply: "always_ask", roadmap: "off" },
 });
 const POLICY = ok({ policy: '{"access":"sandboxed"}', read_paths: ["/srv/docs"], hidden_paths: [], version: "3" });
-const NO_CHOICES = ok({ access: "sandboxed", network: "open", levels: [{ id: "sandboxed", unavailable: "" }], toolchains: [], tool_cache: "shared", tool_cache_unavailable: "" });
+const NO_CHOICES = ok({ access: "sandboxed", network: "open", levels: [{ id: "sandboxed", unavailable: "" }], toolchains: [], tool_cache: "shared", tool_cache_unavailable: "", home_caches: "clear_when_raised", home_caches_unavailable: "" });
 const SETUP = ok({ about: "A shop.", tech_stack: ["Rust", "React"], platforms: ["cli", "website"], research: [], pool: null });
 const graphIs = (state, more = {}) => ok({ state, built_ms: null, commit: null, reason: null, ...more });
 const settings = (fixtures = {}) => loadPlugin("project-ui", {
@@ -281,7 +281,7 @@ const choicesOf = (extra = {}) => ok({
     { id: "rust", label: "Rust", used: true, installed: true, allowed: true },
     { id: "node", label: "Node.js", used: false, installed: true, allowed: false },
   ],
-  tool_cache: "shared", tool_cache_unavailable: "",
+  tool_cache: "shared", tool_cache_unavailable: "", home_caches: "clear_when_raised", home_caches_unavailable: "",
   ...extra,
 });
 
@@ -312,12 +312,12 @@ test("agent access draws the level and the network as cards of one short line, w
   const plugin = await settings({ "project_policy.choices": choicesOf() });
   const { desktop } = await plugin.renderBoth(ACCESS);
   const cards = options(desktop.page);
-  assert.deepEqual(cards.map((each) => each.id), ["access:sandboxed", "access:own_branch", "network:open", "network:https", "network:none", "tool_cache:shared", "tool_cache:per_agent"]);
-  for (const { id, lines } of cards) {
+  assert.deepEqual(cards.map((each) => each.id), ["access:sandboxed", "access:own_branch", "network:open", "network:https", "network:none", "tool_cache:shared", "tool_cache:per_agent", "home_caches:keep", "home_caches:clear_when_raised", "home_caches:clear_every_launch"]);
+  for (const { id, lines } of cards.filter((each) => !each.id.startsWith("home_caches:"))) {
     assert.equal(lines.length, 2, id);
     assert.ok(lines[1].length <= 140, `${id}: ${lines[1].length}`);
   }
-  assert.deepEqual(chosen(desktop.page), ["access:own_branch", "network:open", "tool_cache:shared"]);
+  assert.deepEqual(chosen(desktop.page), ["access:own_branch", "network:open", "tool_cache:shared", "home_caches:clear_when_raised"]);
   assert.ok(texts(desktop.page).includes("Full access isn't available in this version."));
   assert.deepEqual([found(desktop.page, "toolchain-rust").on, found(desktop.page, "toolchain-node").on], [true, false]);
   assert.ok(texts(desktop.page).includes("Installed, not used by this project."));
@@ -329,7 +329,7 @@ test("a pick waits for Save agent access, which shows only while something is un
   await plugin.render(ACCESS);
   await plugin.act("access:sandboxed");
   let { page } = await plugin.render(ACCESS);
-  assert.deepEqual(chosen(page), ["access:sandboxed", "network:open", "tool_cache:shared"]);
+  assert.deepEqual(chosen(page), ["access:sandboxed", "network:open", "tool_cache:shared", "home_caches:clear_when_raised"]);
   assert.ok(saves(page));
   await plugin.act("access:own_branch");
   page = (await plugin.render(ACCESS)).page;
@@ -340,7 +340,7 @@ test("a pick waits for Save agent access, which shows only while something is un
   assert.ok(saves(page) && found(page, "toolchain-node").on);
   await plugin.act("access-undo");
   page = (await plugin.render(ACCESS)).page;
-  assert.deepEqual([chosen(page), found(page, "toolchain-node").on, saves(page)], [["access:own_branch", "network:open", "tool_cache:shared"], false, false]);
+  assert.deepEqual([chosen(page), found(page, "toolchain-node").on, saves(page)], [["access:own_branch", "network:open", "tool_cache:shared", "home_caches:clear_when_raised"], false, false]);
   assert.deepEqual(sent(plugin, "project_policy.save"), []);
 });
 
@@ -390,7 +390,7 @@ test("saving access keeps the folders and records only the toolchains the owner 
 test("one tool cache per agent is picked, saved and keeps every other stored setting", async () => {
   const plugin = await settings({
     "project_policy.get": ok({ policy: '{"access":"sandboxed","ide_git_hooks":true,"home_caches":"keep"}', read_paths: ["/srv/docs"], hidden_paths: [], version: "3" }),
-    "project_policy.choices": choicesOf({ access: "sandboxed" }),
+    "project_policy.choices": choicesOf({ access: "sandboxed", home_caches: "keep" }),
     "project_policy.save": ok("4"),
   });
   await plugin.render(ACCESS);
@@ -432,7 +432,7 @@ test("access changed elsewhere drops the unsaved picks and says so", async () =>
   await plugin.act("access:sandboxed");
   version = "4";
   const { page } = await plugin.render(ACCESS);
-  assert.deepEqual(chosen(page), ["access:own_branch", "network:open", "tool_cache:shared"]);
+  assert.deepEqual(chosen(page), ["access:own_branch", "network:open", "tool_cache:shared", "home_caches:clear_when_raised"]);
   assert.ok(!saves(page) && texts(page).some((line) => line.startsWith("Agent access changed since you opened it.")));
 });
 
@@ -468,7 +468,7 @@ test("full access is offered with its warning and is never preselected", async (
   const plugin = await settings({ "project_policy.choices": choicesOf({ levels: ALL_LEVELS }) });
   const { desktop } = await plugin.renderBoth(ACCESS);
   assert.ok(options(desktop.page).find((each) => each.id === "access:full").lines[1].includes("they can read your keys and change any file"));
-  assert.deepEqual(chosen(desktop.page), ["access:own_branch", "network:open", "tool_cache:shared"]);
+  assert.deepEqual(chosen(desktop.page), ["access:own_branch", "network:open", "tool_cache:shared", "home_caches:clear_when_raised"]);
   assert.ok(texts(desktop.page).some((line) => line.includes("Processes an agent starts outside its terminal can keep running after it stops.")));
 });
 
