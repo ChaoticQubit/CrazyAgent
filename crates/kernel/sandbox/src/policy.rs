@@ -220,11 +220,11 @@ impl AgentNetwork {
 }
 
 /// Who shares one project's tool cache, the uv cache and pnpm store a confined agent's tools write:
-/// Shared, the default, gives one cache to the project's agents at the same access level that write
-/// the same kind of tree (the project folder, a linked worktree, an own clone or a clone teammate),
-/// where agents given plugins' tool servers share only with those given the same ones on the same
-/// account; One per agent gives each agent its own for each account and set of tool servers. A Full
-/// access agent gets none and uses its tools' own defaults.
+/// Shared, the default, gives one cache to the project's agents that run on the same account, are
+/// given the same access, network, toolchains, folders and tool servers and write the same kind of
+/// tree (the project folder, a linked worktree, an own clone or a clone teammate); One per agent
+/// gives each agent its own for each of these. A Full access agent gets none and uses its tools'
+/// own defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCacheScope {

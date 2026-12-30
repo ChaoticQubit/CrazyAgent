@@ -91,26 +91,23 @@ pub struct Prepared {
 
 /// The folder name of one launch's tool cache inside its project's folder: none at Full
 /// access, which gets no cache; under Shared the level and the shape; under One per agent
-/// the level and the agent, so an agent's cache does not follow it to a wider level. Runs
-/// given different things have different names in each. Inputs: the setting, the level, the
-/// shape, the agent's id and what the run is given that other runs of the same name may not
-/// be, if anything, of which the name holds a digest. Output: a plain name, or None.
+/// the level and the agent, so an agent's cache does not follow it to a wider level. Each also
+/// holds a digest of what the run is given, so runs given different things have different names.
+/// Inputs: the setting, the level, the shape, the agent's id and all that decides what the run
+/// can reach, as text. Output: a plain name, or None.
 pub fn key(
     scope: ToolCacheScope,
     access: AgentAccess,
     shape: CacheShape,
     agent: &str,
-    given: Option<&str>,
+    given: &str,
 ) -> Option<String> {
-    let key = match (access, scope) {
+    let start = match (access, scope) {
         (AgentAccess::Full, _) => return None,
         (_, ToolCacheScope::Shared) => format!("{}-{}", level(access), shape.id()),
         (_, ToolCacheScope::PerAgent) => own_name(access, agent),
     };
-    let key = match given {
-        Some(given) => format!("{key}-{}", digest(given, 16)),
-        None => key,
-    };
+    let key = format!("{start}-{}", digest(given, 16));
     assert!(plain_name(&key) && key.len() + "-0".len() <= NAME_BYTES_MAX);
     Some(key)
 }
