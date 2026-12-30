@@ -7,7 +7,7 @@ use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, Lan
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
 use super::diff::{Read, may_land};
-use super::git::{Git, OwnerIndex};
+use super::git::{Git, OwnerIndex, last_id};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, failed, now_ms, rejected};
 use in_the_way::Tracked;
@@ -251,7 +251,7 @@ impl AgentCaps {
         let mut parents = vec![old.clone()];
         let mut kept = snapshot.clone();
         if landing.mode == LandingMode::Merge {
-            kept = Self::own_commits(&git, &record, &old, &snapshot, agent_tree).map_err(failed)?;
+            kept = Self::own_commits(&git, &record, &old, agent_tree).map_err(failed)?;
             parents.push(kept.clone());
         }
         let new = git
@@ -361,9 +361,7 @@ impl AgentCaps {
             branch: record.branch.clone(),
         })?;
         if branch.code == 0 {
-            let old = git.id(&Verb::BranchCommit {
-                branch: record.branch.clone(),
-            })?;
+            let old = last_id(&branch.out)?;
             git.output(&Verb::DropBranch {
                 branch: record.branch.clone(),
                 old,

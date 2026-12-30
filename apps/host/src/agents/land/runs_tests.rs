@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use sdk::generated::agents::{Agent, Landing, LandingMode, Provide};
+use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Landing, LandingMode, Provide};
 
 use super::putback_tests::{commit, finished, put};
 use super::steps::{GitRun, listing_runs};
@@ -75,7 +75,7 @@ fn runs_of(branch: Option<&str>, mode: LandingMode, left: Left) -> Vec<GitRun> {
 fn an_accept_starts_no_more_git_runs_than_it_needs() {
     let squash = BTreeMap::from([
         ("BranchCommit", 1),
-        ("Changed", 2),
+        ("Changed", 1),
         ("Commit", 2),
         ("CurrentBranch", 2),
         ("EffectiveConfig", 2),
@@ -92,17 +92,14 @@ fn an_accept_starts_no_more_git_runs_than_it_needs() {
         ("WriteTree", 1),
     ]);
     let mut merge = squash.clone();
-    merge.extend([
-        ("BranchCommit", 2),
-        ("Commit", 3),
-        ("IsAncestor", 2),
-        ("TreeOf", 3),
-    ]);
+    merge.extend([("BranchCommit", 2), ("Commit", 3), ("TreeOf", 2)]);
+    let mut own = merge.clone();
+    own.insert("IsAncestor", 1);
     for (mode, left, wanted) in [
         (SQUASH, Left::Files, &squash),
         (SQUASH, Left::CommitAndFile, &squash),
         (MERGE, Left::Files, &merge),
-        (MERGE, Left::CommitAndFile, &merge),
+        (MERGE, Left::CommitAndFile, &own),
     ] {
         let runs = runs_of(None, mode, left);
         assert_eq!(&counted(&runs), wanted, "{mode:?} {left:?}");
@@ -126,6 +123,25 @@ fn an_accept_onto_another_branch_starts_no_more_git_runs_than_it_needs() {
         ("WriteTree", 1),
     ]);
     assert_eq!(counted(&runs), wanted);
+}
+
+#[test]
+fn an_accept_that_removes_the_copy_reads_its_branch_once() {
+    let case = Case::new();
+    let (mode, days) = (CleanupMode::OnceLanded, 1);
+    let saved = case
+        .caps
+        .save_cleanup(PLUGIN, CleanupSettings { mode, days });
+    saved.expect("saved");
+    let (agent, copy) = finished(&case);
+    leave(&copy, Left::Files);
+    let runs = accepted(&case, &agent).0;
+    let runs = counted(&runs);
+    assert!(!copy.exists());
+    assert_eq!((runs["BranchCommit"], runs["DropBranch"]), (2, 1));
+    assert_eq!((runs["StageAll"], runs["WriteTree"]), (2, 2));
+    let branches = git(&case.project, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(branches, "main");
 }
 
 fn median(mut all: Vec<Duration>) -> f64 {

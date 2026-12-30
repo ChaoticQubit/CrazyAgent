@@ -309,10 +309,7 @@ impl Git<'_> {
 
     /// The object id a verb prints on its last line. Input: the verb. Output: the id.
     pub(crate) fn id(&self, verb: &Verb) -> Result<String, &'static str> {
-        let out = self.run(verb)?.ok()?;
-        let text = String::from_utf8_lossy(&out);
-        let last = text.lines().next_back().unwrap_or_default();
-        landing::object_id(format!("{last}\n").as_bytes())
+        last_id(&self.run(verb)?.ok()?)
     }
 
     /// The branch the project is on. Output: its short name, or `agents_head_detached`.
@@ -396,6 +393,13 @@ impl Git<'_> {
         text.push(b'\n');
         fs::write(&exclude, text).map_err(|_| UNSAFE)
     }
+}
+
+/// The object id on the last line of a run's output. Input: the output. Output: the id.
+pub(crate) fn last_id(out: &[u8]) -> Result<String, &'static str> {
+    let text = String::from_utf8_lossy(out);
+    let last = text.lines().next_back().unwrap_or_default();
+    landing::object_id(format!("{last}\n").as_bytes())
 }
 
 /// The failure for a link or a file where the host keeps a folder of its own in a project.

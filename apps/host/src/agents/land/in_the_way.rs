@@ -3,7 +3,7 @@ use std::path::Path;
 
 use landing::Verb;
 use landing::check::STAGED_PATHS_MAX;
-use landing::diff::{Status, raw};
+use landing::diff::{RawChange, Status, raw};
 
 use super::super::git::{FAILED, Git};
 use super::below::{Below, Stood, folders_of};
@@ -44,8 +44,20 @@ pub(super) fn clear(
     tracked: Tracked,
 ) -> Result<(), &'static str> {
     let listed = git.changed(from, to, false)?;
-    let (removes, writes): (Vec<_>, Vec<_>) = raw(&listed)?
-        .into_iter()
+    clear_of(git, root, &raw(&listed)?, tracked)
+}
+
+/// [`clear`] for a switch whose raw records, read without renames, are at hand. Inputs:
+/// the git, the folder whose files change, the records and where tracked paths are read.
+/// Output: as [`clear`].
+pub(super) fn clear_of(
+    git: &Git<'_>,
+    root: &Path,
+    changes: &[RawChange<'_>],
+    tracked: Tracked,
+) -> Result<(), &'static str> {
+    let (removes, writes): (Vec<&RawChange<'_>>, Vec<_>) = changes
+        .iter()
         .partition(|change| change.status == Status::Deleted);
     let root = Below::open(root).map_err(|_| IN_THE_WAY)?;
     let mut found = Vec::new();

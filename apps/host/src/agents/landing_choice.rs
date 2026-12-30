@@ -183,12 +183,14 @@ impl AgentCaps {
         git: &Git<'_>,
         record: &Record,
         old: &str,
-        snapshot: &str,
         tree: String,
     ) -> Result<String, &'static str> {
         let started = record.started_from.as_ref().unwrap_or(&record.base);
         let head = Self::agent_head(git, record, started)?;
         for newer in [head.as_str(), old] {
+            if newer == started {
+                continue;
+            }
             let ran = git.run(&Verb::IsAncestor {
                 older: started.clone(),
                 newer: newer.to_owned(),
@@ -197,7 +199,7 @@ impl AgentCaps {
                 return Err("agents_merge_needs_shared_history");
             }
         }
-        if git.tree_of(&head)? == git.tree_of(snapshot)? {
+        if git.tree_of(&head)? == tree {
             return Ok(head);
         }
         git.id(&Verb::Commit {
