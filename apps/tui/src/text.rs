@@ -3,6 +3,9 @@ use super::theme::{Role, Theme};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
+mod uneven;
+pub use uneven::{Draws, draws_as};
+
 /// The app's own mark on the focused control, drawn as the cursor. It is a control character, so
 /// `ui::check` lets no page hold it and [`seen`] writes it out everywhere else.
 pub const FOCUS_MARK: char = '\u{1}';
@@ -96,10 +99,16 @@ pub fn squeeze(text: &str) -> String {
 
 /// The most marks one letter is drawn with; those past them are counted.
 pub const MARKS_MAX: usize = 8;
+/// The most joiners in one drawn emoji, and the most bytes and cells one drawn character has.
+const JOINS_MAX: usize = 3;
+const DRAWN_BYTES_MAX: usize = 31;
+const DRAWN_CELLS_MAX: usize = 8;
+const JOINER: char = '\u{200d}';
 
-/// A text with nothing in it that a terminal would drop or hide. Input: the text. Output:
-/// it, where each hidden character, and each one without a width that no visible letter
-/// carries, is written out as its code; line feeds and tabs stay.
+/// A text with nothing in it that a terminal would drop, hide or draw over. Input: the text.
+/// Output: it, where each hidden character, each one that terminals give different widths and
+/// each one without a width that no visible letter carries is written out as its code; line
+/// feeds and tabs stay.
 pub fn seen(text: &str) -> String {
     seen_on(text, |_| true)
 }
@@ -107,7 +116,13 @@ pub fn seen(text: &str) -> String {
 /// [`seen`] for a text whose own syntax is taken out before it is drawn. Inputs: the text
 /// and whether a visible letter is still there to carry marks. Output: the text.
 pub fn seen_on(text: &str, carries: impl Fn(char) -> bool) -> String {
+    seen_as(text, carries, uneven::draws())
+}
+
+/// [`seen_on`] for a terminal that draws in a known way.
+fn seen_as(text: &str, carries: impl Fn(char) -> bool, draws: Draws) -> String {
     let mut shown = String::with_capacity(text.len());
+    let mut drawn_as_one = Vec::new();
     for (at, line) in text.split('\n').enumerate() {
         if at > 0 {
             shown.push('\n');
@@ -120,44 +135,82 @@ pub fn seen_on(text: &str, carries: impl Fn(char) -> bool) -> String {
         let mut letters = ::ui::marked(line);
         for drawn in span.styled_graphemes(Style::default()) {
             let count = drawn.symbol.chars().count();
-            write_seen(letters.by_ref().take(count), &carries, &mut shown);
+            drawn_as_one.clear();
+            drawn_as_one.extend(letters.by_ref().take(count));
+            write_seen(&drawn_as_one, &carries, draws, &mut shown);
         }
     }
     shown
 }
 
 /// Writes one drawn character so that all of it shows. Inputs: its characters, each with
-/// whether it is hidden, whether a letter carries marks and the text so far. Output: none.
+/// whether it is hidden, whether a letter carries marks, how the terminal draws and the text
+/// so far. Output: none.
 fn write_seen(
-    letters: impl Iterator<Item = (char, bool)>,
+    letters: &[(char, bool)],
     carries: &impl Fn(char) -> bool,
+    draws: Draws,
     shown: &mut String,
 ) {
-    let (mut carried, mut marks) = (false, 0_usize);
-    for (letter, hidden) in letters {
-        if !hidden && char_width(letter) > 0 {
-            write_count(marks, shown);
-            shown.push(letter);
-            (carried, marks) = (!letter.is_whitespace() && carries(letter), 0);
-        } else if hidden || !carried {
+    let (mut open, mut carried) = (shown.len(), false);
+    let (mut marks, mut joins) = (0_usize, 0_usize);
+    for (at, &(letter, hidden)) in letters.iter().enumerate() {
+        let next = letters.get(at + 1).map(|&(next, _)| next);
+        let wide = char_width(letter);
+        let drawn = &shown[open..];
+        let mut bytes = drawn.len() + letter.len_utf8();
+        let whole = if letter == JOINER {
+            joins += 1;
+            bytes += next.map_or(0, char::len_utf8);
+            joins <= JOINS_MAX && bytes <= DRAWN_BYTES_MAX
+        } else if wide == 0 {
+            true
+        } else if drawn.is_empty() {
+            !(letter_drops(letter) && shown.chars().next_back().is_none_or(char::is_whitespace))
+        } else {
+            bytes <= DRAWN_BYTES_MAX
+                && width(&[drawn, letter.encode_utf8(&mut [0; 4])].concat()) <= DRAWN_CELLS_MAX
+        };
+        let bare = wide == 0 && !carried;
+        if hidden || bare || !whole || uneven::uneven(letter, next, draws) {
             write_count(marks, shown);
             shown.push_str(&code(letter));
-            (carried, marks) = (false, 0);
-        } else {
-            marks += 1;
-            if marks <= MARKS_MAX {
-                shown.push(letter);
+            (open, carried, marks, joins) = (shown.len(), false, 0, 0);
+        } else if wide > 0 || letter == JOINER {
+            if marks > 0 {
+                write_count(marks, shown);
+                (open, marks, joins) = (shown.len(), 0, 0);
             }
+            shown.push(letter);
+            carried = letter == JOINER || (!letter.is_whitespace() && carries(letter));
+        } else if marks > 0 || bytes > DRAWN_BYTES_MAX || marks_in(drawn) == MARKS_MAX {
+            marks += 1;
+        } else {
+            shown.push(letter);
         }
     }
     write_count(marks, shown);
 }
 
-/// Says how many marks one letter had past those drawn. Inputs: all its marks and the text so
+/// Whether a character with a width is drawn on the one before it, so that it has no place of
+/// its own. Input: it. Output: the answer.
+fn letter_drops(letter: char) -> bool {
+    let pair = String::from_iter(['a', letter]);
+    !letter.is_ascii() && Span::raw(pair).styled_graphemes(Style::default()).count() == 1
+}
+
+/// How many marks the last letter of a drawn character has. Input: the character so far.
+fn marks_in(drawn: &str) -> usize {
+    let last = drawn.chars().rev();
+    last.take_while(|&one| char_width(one) == 0 && one != JOINER)
+        .count()
+}
+
+/// Says how many marks one letter had past those drawn. Inputs: how many and the text so
 /// far. Output: none.
-fn write_count(marks: usize, shown: &mut String) {
-    if let Some(more) = marks.checked_sub(MARKS_MAX + 1) {
-        shown.push_str(&format!("[+{} marks]", more + 1));
+fn write_count(more: usize, shown: &mut String) {
+    if more > 0 {
+        shown.push_str(&format!("[+{more} marks]"));
     }
 }
 
@@ -206,38 +259,26 @@ fn fill(paragraph: &str, limit: usize, lines: &mut Vec<String>) {
     lines.push(open);
 }
 
-/// Moves full lines off the front of a word until the rest fits.
+/// Moves full lines off the front of a word until the rest fits, measuring it once.
 /// Inputs: the word, the width and the lines so far. Output: the rest.
-fn shed<'word>(mut word: &'word str, limit: usize, lines: &mut Vec<String>) -> &'word str {
-    while width(word) > limit {
-        let (fits, first) = head_bytes(word, limit);
-        let taken = if fits == 0 { first } else { fits };
-        assert!(taken > 0);
-        let (head, rest) = word.split_at(taken);
-        lines.push(if fits == 0 { "?" } else { head }.to_owned());
-        word = rest;
-    }
-    word
-}
-
-/// Measures the longest start of a word that fits a line, in drawn characters.
-/// Inputs: the word and the width. Output: its length in bytes, zero when the
-/// first drawn character is too wide, and that character's length.
-fn head_bytes(word: &str, limit: usize) -> (usize, usize) {
+fn shed<'word>(word: &'word str, limit: usize, lines: &mut Vec<String>) -> &'word str {
     let span = Span::raw(word);
-    let (mut cells, mut fits, mut first) = (0, 0, 0);
+    let (mut start, mut cells) = (0, 0);
     for drawn in span.styled_graphemes(Style::default()) {
-        let end = drawn.symbol.as_ptr() as usize - word.as_ptr() as usize + drawn.symbol.len();
-        if first == 0 {
-            first = end;
+        let at = drawn.symbol.as_ptr() as usize - word.as_ptr() as usize;
+        let wide = width(drawn.symbol);
+        if cells + wide > limit && at > start {
+            lines.push(word[start..at].to_owned());
+            (start, cells) = (at, 0);
         }
-        cells += width(drawn.symbol);
-        if cells > limit {
-            return (fits, first);
+        if wide > limit {
+            lines.push("?".to_owned());
+            start = at + drawn.symbol.len();
+        } else {
+            cells += wide;
         }
-        fits = end;
     }
-    (word.len(), first)
+    &word[start..]
 }
 
 /// Makes a line exactly one width.
