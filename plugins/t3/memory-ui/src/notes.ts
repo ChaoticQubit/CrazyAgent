@@ -35,6 +35,7 @@ function card(note: Note, here: string | null, places: Places): Tree {
     stack(
       text(shown(note.text)),
       ...(waiting ? [text(clean(`For: ${place}`), "muted")] : []),
+      ...(note.from === null ? [] : [text(clean(`From ${note.from}`), "muted")]),
       ...(note.left_out ? [text("Doesn't fit. Agents don't get it.", "warning")] : []),
       row(...ways),
     ),

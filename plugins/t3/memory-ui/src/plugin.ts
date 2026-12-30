@@ -1,6 +1,6 @@
 import { button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { add, approve, notes, place, remove } from "../../../../crates/sdk/ts/src/generated/memory.ts";
+import { add, approve, notes, place, remove, saveSettings, settings } from "../../../../crates/sdk/ts/src/generated/memory.ts";
 import type { Note, NotePage } from "../../../../crates/sdk/ts/src/generated/memory.ts";
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
@@ -10,6 +10,7 @@ import { underSections } from "../../project-ui/src/sections.ts";
 import { choice, formTree, offered } from "./forms.ts";
 import type { Form } from "./forms.ts";
 import { groups, shown } from "./notes.ts";
+import { chosen, settingsCard } from "./settings.ts";
 
 const KINDS = ["memory.MemoryChanged"];
 const NAME_PAGE = 32;
@@ -110,6 +111,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     ...(after === null ? [] : [button("Back to the first", "first", [], { look: "quiet" })]),
     ...(next === null ? [] : [button("Show older", "older")]),
   ];
+  const kept = here === null ? await settings(host) : null;
   return paged(stack(
     ...top,
     ...opening,
@@ -117,6 +119,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     ...overflow(read.value.left_out),
     ...listed(read.value),
     ...(turning.length === 0 ? [] : [row(...turning)]),
+    ...(kept?.ok === true ? [settingsCard(kept.value)] : []),
     ...(deleting === null ? [] : [deletion(deleting)]),
   ));
 }
@@ -189,6 +192,7 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
     const project = await placed(host, inputs["place"] ?? "");
     if (project !== undefined && report(await place(host, form.id, project))) form = null;
   }
+  if (verb === "keep") report(await saveSettings(host, chosen(inputs)));
   if (verb === "delete") deleting = id;
   if (verb === "delete-no") deleting = null;
   if (verb === "remove") {
