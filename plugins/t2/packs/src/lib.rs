@@ -33,7 +33,7 @@ pub fn launch(host: &dyn sdk::Host, asked: &Asked<'_>) -> Result<Bundle, Refusal
 
 /// Whether a skill with this description can be added, as far as its characters go.
 pub fn line_kept(line: &str) -> bool {
-    header::plain(line)
+    sdk::text::plain(line)
 }
 
 struct Live<'a>(&'a dyn sdk::Host);
