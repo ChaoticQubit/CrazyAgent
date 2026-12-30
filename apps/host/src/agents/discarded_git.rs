@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::records::Record;
+use crate::layout::move_folder;
 
 /// The failure for a git folder that could not be set aside, put back or removed.
 const FAILED: &str = "agents_own_branch_failed";
@@ -55,7 +56,7 @@ pub(super) fn keep(record: &Record, copy: &Path) -> Result<(), &'static str> {
     forget(record)?;
     let kept = place(record)?;
     fs::create_dir_all(record.root.join(FOLDER)).map_err(|_| FAILED)?;
-    fs::rename(git, kept).map_err(|_| FAILED)
+    move_folder(&git, &kept).map_err(|_| FAILED)
 }
 
 /// Puts a git folder set aside back into a new copy, over its link into the project's

@@ -11,7 +11,7 @@ use kernel_processes::spawn_gate;
 use rustix::fs::{Mode, fchmod};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
-use crate::layout::{HostLayout, LayoutScope, hook_layout, remove_cache_entry};
+use crate::layout::{HostLayout, LayoutScope, hook_layout, move_folder, remove_cache_entry};
 
 /// Set in the child that runs a row with few open files allowed.
 const CHILD: &str = "CRAZYAGENT_REMOVAL_ROW";
@@ -287,6 +287,8 @@ fn a_disk_mounted_deep_in_a_cache_keeps_its_place_and_can_be_ejected() {
     };
     fs::write(mount.join("kept"), "value").expect("a file");
 
+    let moved = move_folder(&left, &caches.folder.join("aside"));
+    assert!(moved.is_err_and(|error| error.kind() == std::io::ErrorKind::ResourceBusy));
     let removed = remove_cache_entry(caches.open.as_fd(), "left", "no");
 
     assert_eq!(removed, Err("no"));
