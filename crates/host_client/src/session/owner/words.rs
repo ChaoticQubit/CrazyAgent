@@ -114,7 +114,7 @@ pub(super) const ACTIONS: &[Action] = actions![
         ["name" "Hooks of", "project" "Project", "hooks" "Hook",
          "folder" "Fingerprint of the app's copy"];
     "packs.import_skills" "Import skills"
-        "The app keeps its own copy of each skill named below and gives it to the agents you start from now on. Only the name and description of each skill are shown here. The rest of its files come along unread. Files with names that look like keys are left out, but Markdown files that write about keys, such as api-keys.md, are copied. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top."
+        "The app keeps its own copy of each skill named below and gives it to the agents you start from now on. Only the name and description of each skill are shown here. The rest of its files come along unread. Files and folders with names that look like keys are left out, except Markdown files named for keys or tokens, such as api-keys.md. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top."
         ["project" "Project", "skills" "Skill"];
     "github.clone" "Clone a GitHub repository"
         "The repository is copied from GitHub into your projects folder."

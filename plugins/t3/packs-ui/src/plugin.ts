@@ -22,7 +22,7 @@ const HOOKS = "Hooks are commands that agents run on their own at set moments. A
 const SENTENCES: Readonly<Record<string, string>> = {
   folders_changed: "A file changed while it was read. Nothing was added.",
   folders_empty: "That folder has no files to keep.",
-  folders_left_out: "Every file there is hidden or has a name that looks like a key.",
+  folders_left_out: "Every file there is hidden, or it or its folder has a name that looks like a key.",
   folders_failed: "The folder couldn't be copied.",
   folders_gone: "It is no longer there.",
   folders_later: "There was no time left for this one. Import it again.",
@@ -144,7 +144,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     ...(leftOut.length === 0 ? [] : [heading("Left out of the app's copy"), ...leftOut.map((line) => text(line, "muted"))]),
     ...(read.value.length === 0 ? [text(WHAT)] : []),
     row(button("Add a skill", "add", [], { icon: "plus" }), button("Import my skills", "bring", [], { look: "quiet" })),
-    text("The app keeps its own copy and runs nothing in it. Files with names that look like keys are left out, but Markdown files that write about keys, such as api-keys.md, are copied. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
+    text("The app keeps its own copy and runs nothing in it. Files and folders with names that look like keys are left out, except Markdown files named for keys or tokens, such as api-keys.md. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
     text("Claude Code running on an API key gets no skills.", "muted"),
     ...read.value.map((each) => card(each, here, names.get(each.project ?? ""))),
     heading("Hooks"),

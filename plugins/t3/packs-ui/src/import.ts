@@ -61,7 +61,7 @@ export function finding({ project, found, picks }: Finding): readonly Tree[] {
       text(`Pick the skills agents in ${place} should get. The app keeps its own copy, so later changes to yours change nothing here.`),
       list(...skills.map((skill, at) => offer(skill, at, picks.has(at)))),
       ...(more === 0 ? [] : [text(`${more} more are not shown. Import some of these first, then look again.`, "muted")]),
-      text("A skill that is a link is copied from the folder it leads to. Files with names that look like keys are left out, but Markdown files that write about keys, such as api-keys.md, are copied. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
+      text("A skill that is a link is copied from the folder it leads to. Files and folders with names that look like keys are left out, except Markdown files named for keys or tokens, such as api-keys.md. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
     ]),
     row(
       ...(skills.length === 0 ? [] : [button("Import", "bring-go", skills.map((_, at) => pick(at)), { look: "primary" })]),
