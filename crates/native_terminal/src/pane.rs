@@ -9,7 +9,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use bound::Bounded;
-pub use bound::ZERO_WIDTH_MAX;
+pub use bound::{Step, ZERO_WIDTH_MAX};
 use kernel_processes::terminal::paste_keys;
 use kernel_processes::terminal::{INPUT_BYTES_MAX, PASTE_BYTES_MAX, SIZE_MAX, SIZE_MIN};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -263,6 +263,20 @@ impl Pane {
         self.parser.advance(term, bytes);
         self.dirty = true;
         true
+    }
+
+    /// Feeds output into the terminal until the work is done, and leaves it to the caller to
+    /// mark the pane for a redraw. Inputs: the bytes, the work, and the work after which the
+    /// end of a synchronized update ends the call too. Output: how far it read, all of it
+    /// before the attach.
+    pub fn read_some(&mut self, bytes: &[u8], most: usize, frame: usize) -> Step {
+        match self.term.as_mut() {
+            Some(term) => self.parser.advance_some(term, bytes, most, frame),
+            None => Step {
+                read: bytes.len(),
+                work: 0,
+            },
+        }
     }
 
     /// Whether the program is inside a synchronized update that has not lasted longer than
