@@ -3,12 +3,12 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::Barrier;
 
-use super::below::Below;
 use super::putback_tests::{accept, finished, on_disk, put, undo};
 use super::settle_tests::leftovers;
 use super::steps::Step::{Link, RenameNew};
 use super::steps::{Step, lacking};
 use crate::agents::tests::{Case, git};
+use kernel_storage::folder::Below;
 
 const DISKS: [&[Step]; 3] = [&[], &[RenameNew], &[RenameNew, Link]];
 const ROUNDS: usize = 3_000;

@@ -8,13 +8,13 @@ use landing::Verb;
 use landing::diff::{RawChange, Status};
 
 use super::super::git::Git;
-use super::below::{Below, Mark, Names, Stood, beside, folders_of};
 use super::in_the_way::{IN_THE_WAY, SUBMODULE};
 use super::list::{
     Bytes, Entry, Folder, INDEX_LOCK as LOCK, List, Lock, Now, Stage, Was, holds_next,
 };
 use super::steps::at;
 use crate::own_lock::probe;
+use kernel_storage::folder::{Below, Mark, Names, Stood, beside, folders_of};
 
 /// The refusal when a file changed between the look at it and its turn.
 pub(super) const CHANGED: &str = "agents_your_files_changed";

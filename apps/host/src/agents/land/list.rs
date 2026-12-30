@@ -9,9 +9,9 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::super::records::Record;
-use super::below::{Below, Mark, folders_of};
 use super::swap::{next_index, same_files};
 use crate::own_lock::{Same, detached, tells_apart, unnamed};
+use kernel_storage::folder::{Below, Mark, folders_of};
 
 const FOLDER: &str = "landings";
 const UNWRITTEN: &str = "agents_record_write_failed";
