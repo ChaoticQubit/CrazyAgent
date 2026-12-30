@@ -1096,6 +1096,7 @@ dependencies = [
  "alacritty_terminal",
  "bytemuck",
  "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
  "glyphon",
  "objc2",
  "objc2-app-kit",

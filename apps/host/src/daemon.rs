@@ -19,6 +19,7 @@ use crate::agents::AgentCaps;
 use crate::agents::desk::HostDesk;
 #[cfg(unix)]
 use crate::agents::graph;
+#[cfg(unix)]
 use crate::agents::host::{HostAccounts, HostProjects};
 #[cfg(unix)]
 use crate::agents::watch;
@@ -244,7 +245,6 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         editor.at_start();
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
-        #[cfg(unix)]
         dispatch.mcp_at_start();
         #[cfg(unix)]
         let mover = tick::Job::new("project-move", dispatch.project_mover());

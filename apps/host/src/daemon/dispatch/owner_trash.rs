@@ -68,15 +68,29 @@ fn moved(folder: &Path, run: impl FnOnce(&Path) -> bool) -> Result<(), &'static 
 }
 
 impl Dispatch {
-    fn trash_target(&self, project: &str) -> Result<PathBuf, &'static str> {
-        if trasher().is_none() {
-            return Err("projects_trash_unsupported");
-        }
+    /// Whether an agent holds work in the project. Refused with
+    /// `projects_trash_agents_unknown` when the agents cannot be asked.
+    #[cfg(unix)]
+    fn agents_hold(&self, project: &str) -> Result<bool, &'static str> {
         let agents = self
             .agents
             .as_ref()
             .ok_or("projects_trash_agents_unknown")?;
-        let busy = agents.holds(project);
+        Ok(agents.holds(project))
+    }
+
+    /// Refused with `projects_trash_unsupported`: this system runs no agents and has no
+    /// Trash command.
+    #[cfg(not(unix))]
+    fn agents_hold(&self, _: &str) -> Result<bool, &'static str> {
+        Err("projects_trash_unsupported")
+    }
+
+    fn trash_target(&self, project: &str) -> Result<PathBuf, &'static str> {
+        if trasher().is_none() {
+            return Err("projects_trash_unsupported");
+        }
+        let busy = self.agents_hold(project)?;
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let tx = db.transaction().map_err(|_| crate::session::STORE_FAILED)?;
         let log = HostLog::reading(&tx);

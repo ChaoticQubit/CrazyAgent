@@ -9,6 +9,9 @@ use sdk::secrets::Secret;
 use sdk::settings::{NotifySettings, QuitSettings};
 use sdk::{Refusal, net, process, secrets, settings};
 
+/// The fewest characters of a key whose cover in a reply does not give it away to guesses.
+pub(crate) const KEY_CHARS_MIN: usize = 16;
+
 const _: () = assert!(
     kernel_security::net::REPLY_BYTES_MAX == sdk::BYTES_MAX
         && kernel_security::net::REPLY_TEXT_BYTES_MAX == sdk::TEXT_BYTES_MAX

@@ -1,4 +1,6 @@
 use super::ime::{slice_units, units};
+pub use super::screen::Geometry;
+use super::screen::ZERO_WIDTH_MAX;
 use crate::pane::Replies;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Term;
@@ -6,9 +8,6 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 
 #[cfg(any(windows, test))]
 pub mod range;
-
-/// The most zero-width characters one cell gives the accessibility text; more are dropped.
-pub const ZERO_WIDTH_MAX: usize = 4;
 
 /// The start of the FNV-1a fold the text key uses.
 const HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
@@ -41,16 +40,6 @@ pub struct Grid {
 pub struct Marks {
     pub cursor: Option<(usize, usize)>,
     pub selection: Option<((usize, usize), (usize, usize))>,
-}
-
-/// The size of one cell and the padding in physical pixels, the display scale and the
-/// first screen row the view draws, which turn cells into view points.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Geometry {
-    pub cell: (f64, f64),
-    pub pad: f64,
-    pub scale: f64,
-    pub top: usize,
 }
 
 /// The text VoiceOver reads for one view: the visible rows joined by newlines, each row's

@@ -1588,6 +1588,7 @@ enum Client {
 fn read_from_an_agent_container(hwnd: HWND, client: Client) -> Vec<String> {
     use kernel_sandbox::profile::installed::InstalledSandbox;
     use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+    use kernel_sandbox::test_hooks::STAND_IN;
     use kernel_sandbox::{net::SandboxNetwork, profile::ProjectSandbox};
     let temp = tempfile::tempdir().expect("a temporary folder");
     let root = plain_canonical(temp.path());
@@ -1613,14 +1614,8 @@ fn read_from_an_agent_container(hwnd: HWND, client: Client) -> Vec<String> {
             compiled_command(&binary, hwnd, "text")
         }
     };
-    let sandbox = ProjectSandbox::new(
-        &crazyagent::sandbox::PROFILE_HOOKS,
-        &project,
-        &home,
-        &tmp,
-        SandboxNetwork::Open,
-    )
-    .expect("a policy");
+    let sandbox = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, SandboxNetwork::Open)
+        .expect("a policy");
     let profile = profiles.join("agent.sb");
     let installed =
         InstalledSandbox::install(sandbox, &profile, LinuxSupervisor::On, LinuxStrict::Off);

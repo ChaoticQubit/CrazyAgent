@@ -3,9 +3,11 @@ use super::super::home::{self, PendingHome};
 use super::super::walk::{
     AFTER_CLAIM_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE, BEFORE_REMOVE_ENTRY, TestStep,
 };
+#[cfg(unix)]
+use super::BEFORE_PUT_BACK;
 use super::{
-    BEFORE_PUT_BACK, BETWEEN_SETTLE_TXS, FORCE_COPY, Ran, Way, finish_or_undo, move_folders,
-    move_one, recover, settle, unfinished,
+    BETWEEN_SETTLE_TXS, FORCE_COPY, Ran, Way, finish_or_undo, move_folders, move_one, recover,
+    settle, unfinished,
 };
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -264,6 +266,7 @@ fn a_home_that_cannot_be_reached_keeps_the_record_for_a_later_start() {
 }
 
 /// Both homes' files by their path below a home; a path in both must hold the same bytes.
+#[cfg(unix)]
 fn across(case: &Case) -> BTreeMap<String, String> {
     let mut all = files(&case.home);
     for (path, text) in files(&case.next) {

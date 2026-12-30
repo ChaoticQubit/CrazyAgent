@@ -1,8 +1,7 @@
 use super::{NativeEvent, SKIPPED};
-use crate::a11y::Geometry;
 use crate::pane::Replies;
 use crate::render::Shared;
-use crate::screen::Frame;
+use crate::screen::{Frame, Geometry};
 use crate::style::Style;
 use alacritty_terminal::term::Term;
 use tauri::ipc::Channel;
@@ -126,11 +125,6 @@ impl Clip {
     /// The refusing clipboard. Output: the clipboard.
     pub fn new() -> Clip {
         Clip
-    }
-
-    /// Refuses a copy. Input: the text. Output: false.
-    pub fn write(&self, _text: &str) -> bool {
-        false
     }
 
     /// Refuses the page's Copy command. Input: the text. Output: false.
