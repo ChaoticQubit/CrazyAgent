@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::fs;
 use std::os::fd::AsFd as _;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::macos::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +18,21 @@ const CHILD: &str = "CRAZYAGENT_REMOVAL_ROW";
 const OPEN_FILES: u64 = 256;
 /// The files the rest of the host holds at once while a tree is removed.
 const HELD: usize = 200;
+
+/// What a row does at a moment of a removal.
+type Act = Box<dyn FnMut(&str)>;
+
+thread_local! {
+    pub(super) static ACTING: RefCell<Option<Act>> = const { RefCell::new(None) };
+}
+
+/// Runs a removal while `act` is run at each of its moments.
+fn acting<T>(act: impl FnMut(&str) + 'static, run: impl FnOnce() -> T) -> T {
+    ACTING.set(Some(Box::new(act)));
+    let done = run();
+    ACTING.set(None);
+    done
+}
 
 struct Caches {
     folder: PathBuf,
@@ -184,6 +201,18 @@ fn a_cache_wider_than_a_slice_is_removed_whole() {
 /// A disk image mounted for one row, detached when dropped.
 struct Mounted(PathBuf);
 
+impl Mounted {
+    /// Makes an image and mounts it at a folder, none where that cannot be done.
+    fn at(folder: &Path, image: &Path) -> Option<Self> {
+        let made = [
+            "create", "-quiet", "-size", "8m", "-fs", "HFS+", "-volname", "CACHEROW", "-o",
+        ];
+        let attach = ["attach", "-quiet", "-nobrowse", "-noverify", "-mountpoint"];
+        (hdiutil(&made, &[image]) && hdiutil(&attach, &[folder, image]))
+            .then(|| Self(folder.to_owned()))
+    }
+}
+
 impl Drop for Mounted {
     fn drop(&mut self) {
         let done = hdiutil(&["detach", "-quiet", "-force"], &[&self.0]);
@@ -242,4 +271,165 @@ fn what_a_link_or_a_mount_point_in_a_cache_holds_stays() {
     }
     assert!(!left.exists());
     assert_eq!(fs::read(outside.join("kept")).expect("kept"), b"value");
+}
+
+/// A disk mounted deep in a cache keeps the folders that lead to it where they are, so it can
+/// still be ejected, and the rest of the cache goes.
+#[test]
+fn a_disk_mounted_deep_in_a_cache_keeps_its_place_and_can_be_ejected() {
+    let caches = caches();
+    let left = caches.folder.join("left");
+    let mount = left.join("a/b/mount");
+    fs::create_dir_all(&mount).expect("folders");
+    fs::create_dir_all(left.join("other/deep")).expect("folders");
+    let Some(mounted) = Mounted::at(&mount, &caches.folder.with_file_name("disk.dmg")) else {
+        return eprintln!("SKIP: hdiutil could not mount an image");
+    };
+    fs::write(mount.join("kept"), "value").expect("a file");
+
+    let removed = remove_cache_entry(caches.open.as_fd(), "left", "no");
+
+    assert_eq!(removed, Err("no"));
+    assert_eq!(fs::read(mount.join("kept")).expect("kept"), b"value");
+    assert!(!left.join("other").exists());
+    drop(mounted);
+    let removed = remove_cache_entry(caches.open.as_fd(), "left", "no");
+    assert_eq!((removed, left.exists()), (Ok(()), false));
+}
+
+/// A tree that something adds a name to each time it is empty is given up on.
+#[test]
+fn a_cache_something_keeps_writing_to_is_given_up_on() {
+    const ENOUGH: usize = 1000;
+    let caches = caches();
+    let left = caches.folder.join("left");
+    fs::create_dir(&left).expect("a folder");
+    fs::write(left.join("file"), "").expect("a file");
+    let added = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (count, folder) = (added.clone(), left.clone());
+    let adds = move |moment: &str| {
+        if moment == "emptied" && count.get() < ENOUGH {
+            count.set(count.get() + 1);
+            fs::write(folder.join(format!("late-{}", count.get())), "").expect("a file");
+        }
+    };
+    let removed = acting(adds, || {
+        remove_cache_entry(caches.open.as_fd(), "left", "no")
+    });
+    assert_eq!((removed, added.get()), (Err("no"), super::ROUNDS_MAX));
+    let removed = remove_cache_entry(caches.open.as_fd(), "left", "no");
+    assert_eq!((removed, left.exists()), (Ok(()), false));
+}
+
+/// A tree of more names than one removal handles is given up on, and the next one goes on.
+#[test]
+fn a_removal_handles_so_many_names_and_no_more() {
+    let caches = caches();
+    let left = caches.folder.join("left");
+    for name in 0..30 {
+        fs::create_dir_all(left.join(format!("{name}/inner"))).expect("folders");
+    }
+    let remove = |names| super::remove_names(caches.open.as_fd(), c"left", names);
+    assert_eq!(remove(40), Err(rustix::io::Errno::BUSY));
+    assert!(left.exists());
+    assert_eq!(remove(1000), Ok(()));
+    assert!(!left.exists());
+}
+
+/// A folder that gives its name to a second name of a file outside, right after it was looked at,
+/// does not have that file's mode changed.
+#[test]
+fn a_name_swapped_for_a_file_outside_changes_nothing_of_that_file() {
+    for mode in [0o000, 0o500] {
+        let caches = caches();
+        let outside = caches.folder.with_file_name("outside");
+        fs::write(&outside, "value").expect("a file");
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o400)).expect("a mode");
+        let left = caches.folder.join("left");
+        let [shut, away] = ["shut", "away"].map(|name| left.join(name));
+        fs::create_dir_all(&shut).expect("folders");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).expect("a mode");
+        let (file, mut swapped) = (outside.clone(), false);
+        let swap = move |moment: &str| {
+            if moment == "looked" && !std::mem::replace(&mut swapped, true) {
+                fs::rename(&shut, &away).expect("moved away");
+                fs::hard_link(&file, &shut).expect("a second name");
+            }
+        };
+        let remove = || remove_cache_entry(caches.open.as_fd(), "left", "no");
+        let _ = acting(swap, remove);
+        let found = fs::metadata(&outside).expect("the file");
+        assert_eq!(found.mode() & 0o777, 0o400, "{mode:o}");
+        assert_eq!(remove(), Ok(()), "{mode:o}");
+        assert_eq!(fs::read(&outside).expect("the file"), b"value");
+        assert_eq!(
+            fs::metadata(&outside).expect("the file").mode() & 0o777,
+            0o400
+        );
+    }
+}
+
+/// Runs one of the system's programs on a path.
+fn ran(program: &str, words: &[&str], path: &Path) {
+    let done = spawn_gate::status(Command::new(program).args(words).arg(path));
+    assert!(
+        done.is_ok_and(|status| status.success()),
+        "{program} {path:?}"
+    );
+}
+
+/// What an agent locked or listed as not to be removed goes, whatever it is, and a locked file
+/// with a second name outside keeps its lock and its name.
+#[test]
+fn what_an_agent_locked_goes_but_a_file_with_another_name_keeps_its_lock() {
+    const LOCKED: u32 = 0x2;
+    let caches = caches();
+    let left = caches.folder.join("left");
+    let outside = caches.folder.with_file_name("outside");
+    fs::create_dir(&outside).expect("a folder");
+    fs::write(outside.join("kept"), "value").expect("a file");
+    fs::create_dir_all(left.join("in/deep")).expect("folders");
+    fs::write(left.join("in/deep/file"), "").expect("a file");
+    fs::write(left.join("in/listed"), "").expect("a file");
+    symlink(&outside, left.join("in/link")).expect("a link");
+    ran("/usr/bin/mkfifo", &[], &left.join("in/pipe"));
+    ran(
+        "/bin/chmod",
+        &["+a", "everyone deny delete"],
+        &left.join("in/listed"),
+    );
+    ran(
+        "/bin/chmod",
+        &["+a", "everyone deny delete_child"],
+        &left.join("in"),
+    );
+    for name in ["in/deep/file", "in/deep", "in/link", "in/pipe", "in", ""] {
+        ran("/usr/bin/chflags", &["-h", "uchg"], &left.join(name));
+    }
+    assert_eq!(
+        remove_cache_entry(caches.open.as_fd(), "left", "no"),
+        Ok(())
+    );
+    assert!(!left.exists());
+    assert_eq!(
+        fs::metadata(&outside).expect("a folder").st_flags() & LOCKED,
+        0
+    );
+
+    fs::create_dir(&left).expect("a folder");
+    fs::write(left.join("goes"), "").expect("a file");
+    fs::hard_link(outside.join("kept"), left.join("second")).expect("a second name");
+    ran("/usr/bin/chflags", &["uchg"], &outside.join("kept"));
+    let removed = remove_cache_entry(caches.open.as_fd(), "left", "no");
+    let kept = fs::metadata(outside.join("kept")).expect("the file");
+    ran("/usr/bin/chflags", &["nouchg"], &outside.join("kept"));
+    assert_eq!((removed, kept.st_flags() & LOCKED), (Err("no"), LOCKED));
+    assert!(!left.join("goes").exists() && left.join("second").exists());
+}
+
+#[test]
+fn a_place_is_read_as_the_kernel_writes_it() {
+    let read = |written: &str| super::unescaped(written.as_bytes());
+    assert_eq!(read("/plain"), Path::new("/plain"));
+    assert_eq!(read("/a\\040b\\134\\012c"), Path::new("/a b\\\nc"));
 }

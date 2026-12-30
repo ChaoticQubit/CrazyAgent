@@ -1,11 +1,16 @@
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, chmodat, fstat, renameat, statat};
+use rustix::fs::{AtFlags, Dev, Dir, FileType, Mode, OFlags, Stat};
+use rustix::fs::{fchmod, fstat, openat, renameat, statat};
 use rustix::io::{Errno, Result};
 
-use super::opened_to_owner;
+use super::handle_path;
 
 #[cfg(test)]
 mod tests;
@@ -15,42 +20,64 @@ const SLICE_NAMES: u64 = 1024;
 const PAUSE: Duration = Duration::from_millis(5);
 /// The pauses the walk waits for a host that has no file left to open.
 const SHORT_PAUSES: usize = 2000;
+/// The times one folder is gone through while something new is found in it each time.
+const ROUNDS_MAX: usize = 64;
+/// The names one removal handles before it counts as refused.
+const NAMES_MAX: u64 = 1 << 24;
+
+/// A folder as itself, never through a link.
+const FOLDER: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 
 /// Removes one name of an open folder with all it holds, however deep, with three folders open
 /// at most. Every folder found is moved up to the top one and emptied there in its turn, so no
-/// path is walked. No link is followed, this user's shut folders are opened, and what lies on
-/// another disk than the open folder stays, unopened. The walk rests between slices of
-/// [`SLICE_NAMES`]. Inputs: the open folder and a plain name. Output: done once nothing has the
-/// name, or the last refusal, with all that could be removed gone.
+/// path is walked. No link is followed, and what this user shut or locked is opened up. What
+/// lies on another disk than the open folder stays, unopened, and so does every folder on the
+/// way to it, since a disk whose folder moved can no longer be ejected. The walk rests between
+/// slices of [`SLICE_NAMES`] and gives up on a tree that something still writes to. Inputs: the
+/// open folder and a plain name.
+///
+/// # Errors
+///
+/// The last refusal, with all that could be removed gone.
 pub(super) fn remove_tree(parent: BorrowedFd<'_>, name: &CStr) -> Result<()> {
+    remove_names(parent, name, NAMES_MAX)
+}
+
+/// [`remove_tree`] for a tree of at most `names_left` names.
+fn remove_names(parent: BorrowedFd<'_>, name: &CStr, names_left: u64) -> Result<()> {
     let plain = name.to_bytes();
     assert!(
         !matches!(plain, b"" | b"." | b"..") && !plain.contains(&b'/'),
         "one plain entry name"
     );
-    let disk = fstat(parent)?.st_dev;
     let found = match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => return Ok(()),
         found => found?,
     };
-    if FileType::from_raw_mode(found.st_mode) != FileType::Directory {
-        return gone(parent, name, AtFlags::empty());
-    }
-    if found.st_dev != disk {
-        return Err(Errno::XDEV);
+    if !is_folder(&found) {
+        return insisted(parent, name, &found, || {
+            gone(parent, name, AtFlags::empty())
+        });
     }
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let nanos = since.map_or(0, |since| since.as_nanos());
+    let top = opened(parent, name, &found)?;
+    let at = handle_path(top.as_fd()).map_err(|_| Errno::IO)?;
     let mut walk = Walk {
-        top: opened(parent, name, disk)?,
-        disk,
+        disk: found.st_dev,
+        holding: holding_disks(&at)?,
+        top,
         prefix: format!(".emptying-{nanos}-"),
         moved: 0,
         handled: 0,
+        names_left,
         removed: 0,
     };
     let mut emptied = 0;
-    loop {
+    for _ in 0..ROUNDS_MAX {
         let before = walk.removed;
         let mut refused = walk.pass(None)?;
         while emptied < walk.moved {
@@ -58,22 +85,31 @@ pub(super) fn remove_tree(parent: BorrowedFd<'_>, name: &CStr) -> Result<()> {
             emptied += 1;
             refused = walk.clear(&folder).err().or(refused);
         }
-        match gone(parent, name, AtFlags::REMOVEDIR) {
-            Err(Errno::NOTEMPTY | Errno::EXIST) if walk.removed > before => {}
+        at_moment("emptied");
+        let removed = insisted(parent, name, &found, || {
+            gone(parent, name, AtFlags::REMOVEDIR)
+        });
+        match removed {
+            Err(Errno::NOTEMPTY | Errno::EXIST) if walk.removed > before && walk.names_left > 0 => {
+            }
             Err(left) => return Err(refused.unwrap_or(left)),
             Ok(()) => return Ok(()),
         }
     }
+    Err(Errno::BUSY)
 }
 
-/// One removal: its open top folder, the disk it stays on and the folders moved up to the top,
-/// each named by [`Walk::numbered`] and its place in the count.
+/// One removal: its open top folder, the disk it stays on, the folders that lead to another
+/// disk and the folders moved up to the top, each named by [`Walk::numbered`] and its place in
+/// the count.
 struct Walk {
     top: OwnedFd,
-    disk: rustix::fs::Dev,
+    disk: Dev,
+    holding: BTreeSet<Id>,
     prefix: String,
     moved: u64,
     handled: u64,
+    names_left: u64,
     removed: u64,
 }
 
@@ -84,21 +120,26 @@ impl Walk {
 
     /// Empties and removes one folder that was moved up. Input: its name in the top folder.
     fn clear(&mut self, name: &CStr) -> Result<()> {
-        let folder = opened(self.top.as_fd(), name, self.disk)?;
-        loop {
+        let found = statat(&self.top, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let folder = opened(self.top.as_fd(), name, &found)?;
+        for _ in 0..ROUNDS_MAX {
             let before = self.removed;
             let refused = self.pass(Some(&folder))?;
-            match gone(self.top.as_fd(), name, AtFlags::REMOVEDIR) {
+            let top = self.top.as_fd();
+            let removed = insisted(top, name, &found, || gone(top, name, AtFlags::REMOVEDIR));
+            match removed {
                 Err(Errno::NOTEMPTY | Errno::EXIST) if self.removed > before => {}
                 Err(left) => return Err(refused.unwrap_or(left)),
                 Ok(()) => return Ok(()),
             }
         }
+        Err(Errno::BUSY)
     }
 
     /// Goes once through the names of a folder, which may miss some that move while it reads.
     /// Input: the folder, none for the top one, whose moved folders it passes over. Output: the
-    /// last refusal of a name, if any, or why the folder cannot be read.
+    /// last refusal of a name, if any, or why the folder cannot be read or no more names are
+    /// handled.
     fn pass(&mut self, folder: Option<&OwnedFd>) -> Result<Option<Errno>> {
         let mut refused = None;
         let listed = folder.unwrap_or(&self.top);
@@ -109,6 +150,7 @@ impl Walk {
             if own || matches!(name.to_bytes(), b"." | b"..") {
                 continue;
             }
+            self.names_left = self.names_left.checked_sub(1).ok_or(Errno::BUSY)?;
             self.handled += 1;
             if self.handled.is_multiple_of(SLICE_NAMES) {
                 std::thread::sleep(PAUSE);
@@ -122,37 +164,257 @@ impl Walk {
     }
 
     /// Takes one name out of a folder: a folder moves up to the top one, anything else is
-    /// removed. macOS moves no folder that is shut against its owner, so that is opened first.
+    /// removed. No system moves a folder that is shut against its owner, so that is opened first.
     fn taken_out(&mut self, folder: Option<&OwnedFd>, name: &CStr) -> Result<()> {
         let folder = folder.unwrap_or(&self.top).as_fd();
         let found = match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
             Err(Errno::NOENT) => return Ok(()),
             found => found?,
         };
-        if FileType::from_raw_mode(found.st_mode) != FileType::Directory {
-            return gone(folder, name, AtFlags::empty());
-        }
-        if found.st_dev != self.disk {
+        at_moment("looked");
+        let moves = is_folder(&found);
+        if moves && (found.st_dev != self.disk || self.holding.contains(&id(&found))) {
             return Err(Errno::XDEV);
         }
-        let own = found.st_uid == rustix::process::geteuid().as_raw();
-        if own && u32::from(found.st_mode) & 0o700 != 0o700 {
-            chmodat(folder, name, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)?;
+        if moves && is_shut(&found) {
+            opened(folder, name, &found)?;
         }
-        renameat(folder, name, &self.top, self.numbered(self.moved))?;
-        self.moved += 1;
+        let place = self.numbered(self.moved);
+        let out = || match moves {
+            true => renameat(folder, name, &self.top, &place),
+            false => gone(folder, name, AtFlags::empty()),
+        };
+        match out() {
+            Err(Errno::PERM | Errno::ACCESS) => {
+                unlocked(folder, &fstat(folder)?)?;
+                insisted(folder, name, &found, out)?;
+            }
+            done => done?,
+        }
+        self.moved += u64::from(moves);
         Ok(())
     }
 }
 
-/// Opens a folder as itself, never through a link, and refuses one on another disk.
-fn opened(parent: BorrowedFd<'_>, name: &CStr, disk: rustix::fs::Dev) -> Result<OwnedFd> {
-    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
-    let folder = with_a_file_free(|| opened_to_owner(parent, name, flags))?;
-    match fstat(&folder)?.st_dev == disk {
-        true => Ok(folder),
-        false => Err(Errno::XDEV),
+/// What tells one entry of the disks from every other.
+type Id = (Dev, u64);
+
+#[allow(clippy::unnecessary_cast)]
+fn id(found: &Stat) -> Id {
+    (found.st_dev, found.st_ino as u64)
+}
+
+fn is_folder(found: &Stat) -> bool {
+    FileType::from_raw_mode(found.st_mode) == FileType::Directory
+}
+
+fn is_own(found: &Stat) -> bool {
+    found.st_uid == rustix::process::geteuid().as_raw()
+}
+
+/// Whether an entry is this user's and its mode shuts them out of it.
+fn is_shut(found: &Stat) -> bool {
+    is_own(found) && !Mode::from_raw_mode(found.st_mode).contains(Mode::RWXU)
+}
+
+/// Opens a folder of an open parent as itself, never through a link, and gives this user's own
+/// folder its owner's rights back where they were taken away. Nothing but the folder that was
+/// looked at is changed, whatever has its name by then. Inputs: the parent and the name.
+///
+/// # Errors
+///
+/// The system's, or `XDEV` for a folder on another disk than its parent.
+pub(super) fn opened_to_owner(parent: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd> {
+    opened(
+        parent,
+        name,
+        &statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?,
+    )
+}
+
+/// [`opened_to_owner`] for a folder that was looked at. Inputs: the parent, the name and what was
+/// found there. Output: the open folder, or the error, `STALE` for a name that has another entry.
+fn opened(parent: BorrowedFd<'_>, name: &CStr, found: &Stat) -> Result<OwnedFd> {
+    if !is_folder(found) {
+        return Err(Errno::NOTDIR);
     }
+    if found.st_dev != fstat(parent)?.st_dev {
+        return Err(Errno::XDEV);
+    }
+    let open = || with_a_file_free(|| openat(parent, name, FOLDER, Mode::empty()));
+    let folder = match open() {
+        Err(Errno::ACCESS) if is_shut(found) => {
+            open_unopened(parent, name, found)?;
+            open()?
+        }
+        opened => opened?,
+    };
+    let now = fstat(&folder)?;
+    if id(&now) != id(found) {
+        return Err(Errno::STALE);
+    }
+    if is_locked(&now) {
+        unlocked(folder.as_fd(), &now)?;
+    }
+    if is_shut(&now) {
+        fchmod(&folder, Mode::RWXU)?;
+    }
+    Ok(folder)
+}
+
+/// Gives the owner every right to a folder nobody may open, named by its number on its disk and
+/// not by the name it had. Input: what was found, a folder.
+#[cfg(not(target_os = "linux"))]
+fn open_unopened(_parent: BorrowedFd<'_>, _name: &CStr, found: &Stat) -> Result<()> {
+    let (disk, number) = id(found);
+    rustix::fs::chmod(format!("/.vol/{disk}/{number}"), Mode::RWXU)
+}
+
+/// Gives the owner every right to a folder nobody may open, through a handle that is that very
+/// folder. Inputs: its parent, its name and what was found there.
+#[cfg(target_os = "linux")]
+fn open_unopened(parent: BorrowedFd<'_>, name: &CStr, found: &Stat) -> Result<()> {
+    use std::os::fd::AsRawFd as _;
+    let held = with_a_file_free(|| openat(parent, name, FOLDER | OFlags::PATH, Mode::empty()))?;
+    if id(&fstat(&held)?) != id(found) {
+        return Err(Errno::STALE);
+    }
+    rustix::fs::chmod(format!("/proc/self/fd/{}", held.as_raw_fd()), Mode::RWXU)
+}
+
+/// Does something with a name and, where that is refused, once more with the locks off what was
+/// found there. Inputs: the open folder, the name, what was found and what to do.
+fn insisted(
+    folder: BorrowedFd<'_>,
+    name: &CStr,
+    found: &Stat,
+    act: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let refused = match act() {
+        Err(refused @ (Errno::PERM | Errno::ACCESS)) => refused,
+        done => return done,
+    };
+    unlocked_name(folder, name, found).map_err(|_| refused)?;
+    act()
+}
+
+#[cfg(target_os = "macos")]
+const LOCKS: u32 = 0x2 | 0x4;
+
+/// Whether an entry is locked against a change or a removal by its owner.
+#[cfg(target_os = "macos")]
+fn is_locked(found: &Stat) -> bool {
+    found.st_flags & LOCKS != 0
+}
+
+/// Takes the locks and the access list off one open entry. Only this user's own folders and
+/// files of one name are changed, since another name of a file may be the owner's, elsewhere.
+/// Inputs: the entry and what it is.
+#[cfg(target_os = "macos")]
+fn unlocked(entry: BorrowedFd<'_>, now: &Stat) -> Result<()> {
+    if !is_own(now) || !(is_folder(now) || now.st_nlink == 1) {
+        return Err(Errno::PERM);
+    }
+    let error = |error: io::Error| Errno::from_io_error(&error).unwrap_or(Errno::IO);
+    if is_locked(now) {
+        crazyagent_macos_fs::set_flags(entry, now.st_flags & !LOCKS).map_err(error)?;
+    }
+    crazyagent_macos_fs::clear_acl(entry).map_err(error)
+}
+
+/// [`unlocked`] for the entry that was found at a name, a link as itself, and nothing else.
+/// Inputs: the open folder, the name and what was found there.
+#[cfg(target_os = "macos")]
+fn unlocked_name(folder: BorrowedFd<'_>, name: &CStr, found: &Stat) -> Result<()> {
+    let itself = OFlags::RDONLY | OFlags::SYMLINK | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let entry = with_a_file_free(|| openat(folder, name, itself, Mode::empty()))?;
+    let now = fstat(&entry)?;
+    if id(&now) != id(found) {
+        return Err(Errno::STALE);
+    }
+    unlocked(entry.as_fd(), &now)
+}
+
+/// Only an administrator locks a file here.
+#[cfg(not(target_os = "macos"))]
+fn is_locked(_found: &Stat) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+fn unlocked(_entry: BorrowedFd<'_>, _now: &Stat) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn unlocked_name(_folder: BorrowedFd<'_>, _name: &CStr, _found: &Stat) -> Result<()> {
+    Err(Errno::PERM)
+}
+
+/// The folders below a folder that lead to a disk mounted in it, none of them such a disk
+/// itself. Input: the folder's path with no link in it.
+fn holding_disks(folder: &Path) -> Result<BTreeSet<Id>> {
+    let mut holding = BTreeSet::new();
+    for disk in disks_in(folder)? {
+        let above = disk.ancestors().skip(1);
+        for at in above.take_while(|at| at.components().count() > folder.components().count()) {
+            match rustix::fs::lstat(at) {
+                Err(Errno::NOENT) => continue,
+                found => holding.insert(id(&found?)),
+            };
+        }
+    }
+    Ok(holding)
+}
+
+/// Where disks are mounted below a folder, in any letter case. Input: the folder's path with no
+/// link in it.
+fn disks_in(folder: &Path) -> Result<Vec<PathBuf>> {
+    let folder = folder.as_os_str().as_bytes();
+    let mut disks = mount_points().map_err(|_| Errno::IO)?;
+    disks.retain(|disk| {
+        let disk = disk.as_os_str().as_bytes();
+        disk.get(folder.len()) == Some(&b'/') && disk[..folder.len()].eq_ignore_ascii_case(folder)
+    });
+    Ok(disks)
+}
+
+/// Where every disk is mounted, those of the system's own data disk as its paths are written.
+#[cfg(target_os = "macos")]
+fn mount_points() -> io::Result<Vec<PathBuf>> {
+    let shown = |disk: PathBuf| match disk.strip_prefix("/System/Volumes/Data") {
+        Ok(below) if !below.as_os_str().is_empty() => Path::new("/").join(below),
+        _ => disk,
+    };
+    Ok(crazyagent_macos_fs::mount_points()?
+        .into_iter()
+        .map(shown)
+        .collect())
+}
+
+/// Where every disk is mounted, from the kernel's own list, which writes a blank, a line's end
+/// and a backslash of a path as three octal digits.
+#[cfg(not(target_os = "macos"))]
+fn mount_points() -> io::Result<Vec<PathBuf>> {
+    let listed = std::fs::read("/proc/self/mountinfo")?;
+    let lines = listed.split(|byte| *byte == b'\n');
+    let places = lines.filter_map(|line| line.split(|byte| *byte == b' ').nth(4));
+    Ok(places.map(unescaped).collect())
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn unescaped(written: &[u8]) -> PathBuf {
+    let mut parts = written.split(|byte| *byte == b'\\');
+    let mut path = parts.next().unwrap_or_default().to_vec();
+    for part in parts {
+        let (digits, rest) = part.split_at(part.len().min(3));
+        let octal = digits.iter().try_fold(0_u32, |sum, digit| {
+            matches!(digit, b'0'..=b'7').then(|| sum * 8 + u32::from(digit - b'0'))
+        });
+        path.extend(octal.and_then(|byte| u8::try_from(byte).ok()));
+        path.extend(rest);
+    }
+    PathBuf::from(std::ffi::OsStr::from_bytes(&path))
 }
 
 /// Opens something again, up to [`SHORT_PAUSES`] times, while the host has no file left to open.
@@ -173,4 +435,17 @@ fn gone(parent: BorrowedFd<'_>, name: &CStr, how: AtFlags) -> Result<()> {
         Err(Errno::NOENT) => Ok(()),
         removed => removed,
     }
+}
+
+#[cfg(not(test))]
+fn at_moment(_moment: &str) {}
+
+/// Runs what a row wants done at a moment of a removal on its thread.
+#[cfg(test)]
+fn at_moment(moment: &str) {
+    tests::ACTING.with_borrow_mut(|act| {
+        if let Some(act) = act {
+            act(moment);
+        }
+    });
 }
