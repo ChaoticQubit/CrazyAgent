@@ -1083,6 +1083,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<harness::FindInput>(input)?.into_parts();
             crate::wire::call_output(host.harness_find(p0).map(harness::FindOutput::from))
         }
+        "harness.refused" => {
+            let (p0,) = crate::wire::call_input::<harness::RefusedInput>(input)?.into_parts();
+            crate::wire::call_output(host.harness_refused(p0).map(harness::RefusedOutput::from))
+        }
         "harness.choose_path" => {
             let (p0, p1) = crate::wire::call_input::<harness::ChoosePathInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -2425,6 +2429,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "harness.list" => Some(&super::harness::LIST),
         "harness.versions" => Some(&super::harness::VERSIONS),
         "harness.find" => Some(&super::harness::FIND),
+        "harness.refused" => Some(&super::harness::REFUSED),
         "harness.choose_path" => Some(&super::harness::CHOOSE_PATH),
         "harness.sign_in" => Some(&super::harness::SIGN_IN),
         "harness.sign_in_status" => Some(&super::harness::SIGN_IN_STATUS),

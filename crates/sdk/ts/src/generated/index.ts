@@ -242,6 +242,7 @@ export const CAPABILITIES: readonly Capability[] = [
   harness.LIST,
   harness.VERSIONS,
   harness.FIND,
+  harness.REFUSED,
   harness.CHOOSE_PATH,
   harness.SIGN_IN,
   harness.SIGN_IN_STATUS,

@@ -1085,6 +1085,17 @@ impl harness::Serve for Unserved {
         })
     }
 
+    fn refused(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn choose_path(
         &self,
         _host: &dyn sdk::Host,
@@ -5847,6 +5858,28 @@ impl sdk::Host for Bound<'_, '_> {
                 self.served.harness.find(&host, self.caller.plugin(), id)
             },
             harness::check_find_output,
+        )
+    }
+
+    /// Calls harness.refused (harness.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_refused(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        self.caller.serve(
+            &harness::REFUSED,
+            id,
+            |id| harness::check_refused_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.harness.refused(&host, self.caller.plugin(), id)
+            },
+            harness::check_refused_output,
         )
     }
 

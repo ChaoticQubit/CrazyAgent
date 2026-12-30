@@ -5,6 +5,7 @@ use alloc::vec;
 #[derive(Default)]
 struct Memory {
     found: Vec<Program>,
+    open: Option<String>,
     asked: Vec<String>,
     records: BTreeMap<String, Vec<u8>>,
     events: Vec<String>,
@@ -19,6 +20,11 @@ impl Shelf for Memory {
             .filter(|one| one.path.ends_with(program))
             .cloned()
             .collect())
+    }
+
+    fn refused(&mut self, program: &str) -> Result<Option<String>, Refusal> {
+        self.asked.push(String::from(program));
+        Ok(self.open.clone())
     }
 
     fn get(&mut self, key: &str) -> Result<Option<Vec<u8>>, Refusal> {
@@ -122,4 +128,16 @@ fn a_chosen_file_that_is_gone_gives_way_to_the_first_found_and_says_so() {
     let row = &list(&mut memory).unwrap()[1];
     assert!(row.gone && row.path == found.path);
     assert_eq!(row.version.as_deref(), Some("1.0.0"));
+}
+
+#[test]
+fn a_harness_passed_over_names_the_part_others_may_change() {
+    let mut host = Memory {
+        open: Some(String::from("C:\\nvm4w")),
+        ..Memory::default()
+    };
+    let part = refused(&mut host, "claude-code").expect("a harness");
+    assert_eq!(part.as_deref(), Some("C:\\nvm4w"));
+    assert_eq!(host.asked, ["claude"]);
+    assert_eq!(refused(&mut host, "other"), Err(failed("harness_unknown")));
 }
