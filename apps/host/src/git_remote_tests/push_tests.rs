@@ -312,6 +312,15 @@ fn a_start_removes_what_a_push_left_and_keeps_a_commit_ready_to_go() {
         .unwrap()
         .set_modified(then)
         .unwrap();
+    let others = ["notes", "notes.making", "0011.git"].map(|name| pushes.join(name));
+    for other in &others {
+        std::fs::create_dir(other).unwrap();
+        let open = std::fs::File::open(other).unwrap();
+        open.set_modified(then).unwrap();
+    }
     crate::git_remote::push::sweep(&pushes);
+    for other in &others {
+        std::fs::remove_dir(other).expect("it stayed, since the host made no such name");
+    }
     assert_eq!(case.left(), [format!("{}.git", case.commit)]);
 }

@@ -58,7 +58,7 @@ pub(super) fn full(root: &Path) -> bool {
 }
 
 /// Whether a name is one the host gives an agent: `ag-`, a time and a number.
-fn is_agent(name: &str) -> bool {
+pub(super) fn is_agent(name: &str) -> bool {
     let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     let parts = name
         .strip_prefix("ag-")
