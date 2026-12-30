@@ -187,6 +187,14 @@ try {
   await typed("hello again!");
   assert.equal(read("loads"), loads, "the kept editor was not loaded again");
 
+  writeFileSync(join(data, "press-changes"), "");
+  await until("the Changes page", () => page(`return location.hash === "#/project/${project}/changes"`));
+  await until("word that the app took the press", () => read("pressed") === "ok\n");
+  await hides("the editor hidden on the Changes page");
+  await pictures("editor-changes-page");
+  await go(tab);
+  await appears("the editor after the Changes page");
+
   await go("#/home");
   const other = await create("Other");
   const second = join(editor.ide, "project", other, "server-data");

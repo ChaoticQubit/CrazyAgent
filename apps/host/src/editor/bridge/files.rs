@@ -136,6 +136,6 @@ impl Served {
         if !self.agents.editable(&self.project)? {
             return Err("ide_agent_files_closed".to_owned());
         }
-        Ok(json!({ "name": titled(&agent), "running": agent.state == "running" }))
+        Ok(json!({ "name": titled(&agent.task, &agent.id), "running": agent.state == "running" }))
     }
 }

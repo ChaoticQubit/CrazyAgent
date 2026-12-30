@@ -82,8 +82,16 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
   const user = new Map(Object.entries(settings));
   const workspaceFolders = folders.map(([name, path]) => ({ name, uri: uri(path) }));
   function uri(path) {
-    return { scheme: "file", path, fsPath: path, toString: () => `file://${path}` };
+    return from({ scheme: "file", path });
   }
+  function from({ scheme, path, query = "" }) {
+    const text = `${scheme}://${path}${query && `?${encodeURIComponent(query)}`}`;
+    return { scheme, path, fsPath: path, query, toString: () => text };
+  }
+  const controls = [];
+  const commenting = [];
+  const marking = [];
+  const readers = new Map();
   const say = (level) => async (...told) => {
     said.push([level, ...told]);
     return chosen;
@@ -111,11 +119,37 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     EventEmitter: function () {
       return emitter();
     },
-    Uri: { file: uri, joinPath: (from, ...parts) => uri(join(from.fsPath, ...parts)) },
+    Uri: { file: uri, from, joinPath: (from, ...parts) => uri(join(from.fsPath, ...parts)) },
     Range: class {
       constructor(...at) {
         this.at = at;
+        this.start = { line: at[0], character: at[1] };
       }
+    },
+    FileDecoration: class {
+      constructor(badge, tooltip, color) {
+        Object.assign(this, { badge, tooltip, color });
+      }
+    },
+    ThemeColor: class {
+      constructor(id) {
+        this.id = id;
+      }
+    },
+    CommentMode: { Editing: 0, Preview: 1 },
+    MarkdownString: class {
+      value = "";
+      appendText(text) {
+        this.value += text.replace(/[\\`*_{}[\]()#+\-.!~<>|]/gu, "\\$&");
+        return this;
+      }
+    },
+    comments: {
+      createCommentController(id, label) {
+        const made = { id, label, dispose() {} };
+        commenting.push(made);
+        return made;
+      },
     },
     TerminalProfile: class {
       constructor(options) {
@@ -140,6 +174,10 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
         views.set(id, made);
         return made;
       },
+      registerFileDecorationProvider(provider) {
+        marking.push(provider);
+        return { dispose: () => marking.splice(marking.indexOf(provider), 1) };
+      },
       showInputBox: async (options) => {
         asked.push(options);
         return typed;
@@ -147,6 +185,19 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
       showInformationMessage: say("info"),
       showWarningMessage: say("warning"),
       showErrorMessage: say("error"),
+    },
+    scm: {
+      createSourceControl(id, label) {
+        const made = { id, label, inputBox: { visible: true }, count: 0, groups: [], made: 0, dispose() {} };
+        made.createResourceGroup = (group, name) => {
+          const held = { id: group, label: name, resourceStates: [], dispose: () => made.groups.splice(made.groups.indexOf(held), 1) };
+          made.made += 1;
+          made.groups.push(held);
+          return held;
+        };
+        controls.push(made);
+        return made;
+      },
     },
     commands: {
       registerCommand(name, run) {
@@ -165,6 +216,10 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
         workspaceFolders
           .filter(({ uri: { fsPath } }) => of.fsPath === fsPath || of.fsPath.startsWith(`${fsPath}/`))
           .sort((one, other) => other.uri.fsPath.length - one.uri.fsPath.length)[0],
+      registerTextDocumentContentProvider(scheme, provider) {
+        readers.set(scheme, (of) => provider.provideTextDocumentContent(of));
+        return { dispose: () => readers.delete(scheme) };
+      },
       onDidChangeWorkspaceFolders: moved.event,
       onDidChangeConfiguration: configured.event,
       createFileSystemWatcher: () => ({
@@ -190,7 +245,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     user.set(key, value);
     configured.fire({ affectsConfiguration: (asked) => asked === key });
   };
-  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts };
+  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, readers, commenting, marking };
 }
 
 /** Loads a fresh copy of the built extension over a stand-in. Input: the stand-in. */
