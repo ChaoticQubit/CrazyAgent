@@ -12,6 +12,7 @@ use super::super::git::Git;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, now_ms};
 use super::below::{Below, Stood, folders_of};
+use super::large::{large, line};
 use super::list::Bytes;
 use super::steps::at;
 
@@ -354,12 +355,13 @@ impl Ignored {
         format!("{}/{number}.modes", self.place).into_bytes()
     }
 
-    /// Makes the folder and the note of the next part. Output: the folder and the note.
-    fn next_part(&self) -> io::Result<(Vec<u8>, File)> {
+    /// Makes the folder and the note of the next part. Output: its number, the folder and the
+    /// note.
+    fn next_part(&self) -> io::Result<(u32, Vec<u8>, File)> {
         let number = self.parts()?.last().map_or(1, |last| last + 1);
         let part = self.part(number);
         self.git.make(&part, |_| Some(OWNERS))?;
-        Ok((part, self.git.create(&self.note(number))?))
+        Ok((number, part, self.git.create(&self.note(number))?))
     }
 
     /// Moves the files git ignores out of the copy to a folder of the agent's under the
@@ -375,7 +377,7 @@ impl Ignored {
         if paths.is_empty() {
             return Vec::new();
         }
-        let (part, note) = match self.next_part() {
+        let (_, part, note) = match self.next_part() {
             Ok(next) => next,
             Err(error) => {
                 let why = match error.kind() {
@@ -396,6 +398,54 @@ impl Ignored {
         }
         walk.lost.sort();
         walk.lost
+    }
+
+    /// Moves the large files of the copy out of it to a part of their own, tracked or not.
+    /// Output: the part, none when there is no such file or no room for a part, and the line of
+    /// each large file, moved or not.
+    pub(super) fn large_aside(&self) -> (Option<u32>, Vec<String>) {
+        let files = large(&self.copy);
+        let lines = files.iter().map(|path| line(path)).collect();
+        if files.is_empty() {
+            return (None, lines);
+        }
+        let Ok((number, part, note)) = self.next_part() else {
+            return (None, lines);
+        };
+        let mut walk = Walk::new(&self.copy, Some(note));
+        for path in files {
+            let to = [&part[..], b"/", &path].concat();
+            let entered = folders_of(&path)
+                .last()
+                .map_or(Ok(()), |top| walk.enter(top));
+            let out =
+                entered.and_then(|()| moved(&self.copy, &path, &self.git, &to, |_| Some(OWNERS)));
+            match out {
+                Ok(()) => at("large file out"),
+                Err(error) => eprintln!("agents_large_file_stays {}", error.kind()),
+            }
+        }
+        (Some(number), lines)
+    }
+
+    /// Deletes the files of a part for good. Input: the part, none for nothing to delete.
+    pub(super) fn dropped(&self, part: Option<u32>) {
+        let Some(number) = part else {
+            return;
+        };
+        let part = self.part(number);
+        let mut files = Vec::new();
+        let removed = files_in(&self.git, &part, &mut files).and_then(|()| {
+            files
+                .iter()
+                .try_for_each(|path| self.git.remove_own(path))?;
+            self.git.remove_empty_all(&part);
+            self.git.remove_own(&self.note(number))
+        });
+        if let Err(error) = removed {
+            eprintln!("agents_large_file_kept {}", error.kind());
+        }
+        let _ = self.git.remove_empty(self.place.as_bytes());
     }
 
     /// The modes the folders of the parts had, those of the latest part first.

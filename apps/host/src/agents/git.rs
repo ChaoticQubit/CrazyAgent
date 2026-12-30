@@ -134,6 +134,8 @@ pub(crate) struct Git<'a> {
     /// The longest one run is waited for.
     pub(crate) wait_max: Duration,
     pub(crate) limits: Limits,
+    /// Whether the caller wants no more of this git, asked while a run goes on.
+    pub(crate) quit: Option<&'a dyn Fn() -> bool>,
     /// When all of its runs together are over.
     until: Cell<Option<Instant>>,
     cut: Cell<bool>,
@@ -231,6 +233,7 @@ impl<'a> Git<'a> {
             root,
             wait_max,
             limits: Limits::default(),
+            quit: None,
             until: Cell::new(None),
             cut: Cell::new(false),
             left: Cell::new(false),
@@ -621,6 +624,10 @@ impl<'a> Git<'a> {
             }
             if self.runs.holds_over(owner, run.id(), self.limits.memory)? {
                 eprintln!("{FAILED} over_memory={}", self.limits.memory);
+                self.cut.set(true);
+                return Err(FAILED);
+            }
+            if self.quit.is_some_and(|quit| quit()) {
                 self.cut.set(true);
                 return Err(FAILED);
             }

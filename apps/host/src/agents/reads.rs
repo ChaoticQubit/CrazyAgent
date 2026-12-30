@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kernel_processes::exec::Runs;
 use sdk::Refusal;
 
-use super::git::{FAILED, Git, WAIT_MAX};
+use super::git::{FAILED, Git, Limits, WAIT_MAX};
 use super::records::Record;
 use super::{AgentCaps, failed};
 use crate::layout::HostLayout;
@@ -177,6 +177,8 @@ struct Doors {
     of: Vec<String>,
     at_git: usize,
     changing: bool,
+    /// The agents whose copies are to be read no further.
+    quitting: Vec<String>,
 }
 
 impl Doors {
@@ -298,6 +300,25 @@ impl Reads {
         }
     }
 
+    /// [`Reads::changing`] for a decision on an agent's changes, which ends a read of them that
+    /// goes on when the owner was shown none. Inputs: the agent and the tree of what was shown.
+    pub(super) fn deciding(&self, id: &str, shown: &str) -> Result<Changing<'_>, Refusal> {
+        if !shown.is_empty() {
+            return self.changing(Some(id));
+        }
+        lock(&self.doors).quitting.push(id.to_owned());
+        let changing = self.changing(Some(id));
+        let mut doors = lock(&self.doors);
+        if let Some(at) = doors.quitting.iter().position(|quit| quit == id) {
+            doors.quitting.swap_remove(at);
+        }
+        changing
+    }
+
+    fn quits(&self, id: &str) -> bool {
+        lock(&self.doors).quitting.iter().any(|quit| quit == id)
+    }
+
     /// The read an asker shares, or a new one it is to start. Inputs: the agent, what is
     /// wanted and whether anew. Output: the read and, for a new one, what the last one found.
     fn shared(&self, id: &str, want: Want, anew: bool) -> (Arc<Reading>, Option<Last>) {
@@ -368,6 +389,7 @@ struct Reader {
     exec: Arc<ExecCaps>,
     runs: Arc<Runs>,
     reads: Arc<Reads>,
+    limits: Limits,
     record: Record,
     last: Last,
 }
@@ -379,14 +401,18 @@ impl Reader {
         let ending = Ending(reading);
         open.is_of(&self.record.id);
         let turn = self.reads.turn();
-        let git = Git::new(
+        let quit = || self.reads.quits(&self.record.id);
+        let mut git = Git::new(
             &self.layout,
             &self.exec,
             &self.runs,
             &self.record.root,
             RUN_WAIT_MAX,
         );
+        git.limits = self.limits;
+        git.quit = Some(&quit);
         let files = self.files(&git);
+        let files = files.map_err(|code| if quit() { READING } else { code });
         ending.0.listed(files.clone());
         let patch = files.and_then(|files| match &self.last.0 {
             Some((same, patch)) if Arc::ptr_eq(same, &files) => Ok(Arc::clone(patch)),
@@ -444,6 +470,7 @@ impl AgentCaps {
                 exec: Arc::clone(&self.exec),
                 runs: Arc::clone(&self.runs),
                 reads: Arc::clone(&self.reads),
+                limits: self.git_limits,
                 record: record.clone(),
                 last,
             };
@@ -457,7 +484,8 @@ impl AgentCaps {
         } else {
             drop(open);
         }
-        let found = reading.found(want, left()).map_err(failed)?;
+        let found = reading.found(want, left());
+        let found = found.map_err(|code| self.unread_by_read(&record, code))?;
         Ok((record, found))
     }
 }

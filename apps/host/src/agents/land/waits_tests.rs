@@ -202,26 +202,6 @@ fn a_pipe_put_in_as_the_agent_is_stopped_holds_no_decision_up() {
     }
 }
 
-#[test]
-fn a_stopped_agents_file_git_never_ends_reading_refuses_soon_and_leaves_its_index_free() {
-    let mut case = Case::new();
-    case.caps.git_limits.copy_within = Duration::from_secs(3);
-    let agent = finished(&case);
-    let tree = shown(&case, &agent);
-    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
-    let file = case.worktree(&agent).join("endless.bin");
-    endless(&file);
-    let (took, accepted) = timed(|| accept(&case, &agent, tree.clone()));
-    assert_eq!(code(accepted), "agents_changes_unchecked");
-    assert!(took < SOON, "{took:?}");
-    let discard = || case.caps.discard(PLUGIN, agent.id.clone(), tree.clone());
-    let (took, discarded) = timed(discard);
-    assert_eq!(code(discarded), "agents_changes_unchecked");
-    assert!(took < SOON, "{took:?}");
-    fs::remove_file(file).expect("removed");
-    discard().expect("discarded");
-}
-
 #[cfg(target_os = "macos")]
 #[test]
 fn a_repository_whose_branch_is_a_device_is_refused_soon() {
@@ -235,7 +215,7 @@ fn a_repository_whose_branch_is_a_device_is_refused_soon() {
     fs::write(inner.join(".git/HEAD"), "ref: refs/heads/m\n").expect("a file");
     symlink("/dev/zero", inner.join(".git/refs/heads/m")).expect("a link");
     let (took, read) = timed(|| case.caps.diff(PLUGIN, agent.id.clone(), 0));
-    assert_eq!(code(read), "agents_git_failed");
+    assert_eq!(code(read), "agents_copy_unread");
     assert!(took < SOON, "{took:?}");
 }
 

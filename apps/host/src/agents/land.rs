@@ -12,6 +12,7 @@ use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
 use super::activity::{self, Told};
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
+use super::reads::READING;
 use super::records::{Record, State};
 use super::repository::bounded;
 use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
@@ -19,6 +20,7 @@ use crate::project_policy::caches;
 use below::Below;
 use ignored::{Ignored, NOT_KEPT};
 use in_the_way::Tracked;
+use large::Rest;
 use list::{List, Noted};
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
 use steps::at;
@@ -26,6 +28,7 @@ use steps::at;
 pub(super) mod below;
 pub(super) mod ignored;
 mod in_the_way;
+pub(super) mod large;
 pub(super) mod list;
 mod outside_merges;
 pub(super) mod settle;
@@ -155,13 +158,17 @@ impl AgentCaps {
         Ok((commit, tree))
     }
 
-    /// Stages everything in a working copy. Inputs: the git and the copy. Output: the tree.
+    /// Stages everything in a working copy. Inputs: the git and the copy. Output: the tree, or
+    /// the failure, [`large::UNREAD`] when git did not read the copy whole.
     pub(super) fn staged(git: &Git<'_>, lease: &Lease) -> Result<String, &'static str> {
-        git.no_programs(lease)?;
-        git.stage_all(lease)?;
-        git.id(&Verb::WriteTree {
-            lease: lease.clone(),
-        })
+        let staged = || {
+            git.no_programs(lease)?;
+            git.stage_all(lease)?;
+            git.id(&Verb::WriteTree {
+                lease: lease.clone(),
+            })
+        };
+        staged().map_err(large::of_copy)
     }
 
     /// The agent's last commit in a copy that shares the project's git folder, read with no git
@@ -174,7 +181,7 @@ impl AgentCaps {
 
     /// The agent's changes as a commit over its last one, or over its base where that is not in
     /// the project's git folder, and that commit's tree. Output: both, or the failure, which is
-    /// [`UNCHECKED`] for a copy git did not read within its `copy_within`.
+    /// [`large::UNREAD`] for a copy git did not read whole within its `copy_within`.
     pub(super) fn agent_snapshot(
         git: &Git<'_>,
         record: &Record,
@@ -184,7 +191,7 @@ impl AgentCaps {
         let made = git.within(git.limits.copy_within, || {
             Self::snapshot(git, &Self::lease(record), over, subject(&record.task))
         });
-        made.map_err(|code| if git.cut() { UNCHECKED } else { code })
+        made.map_err(|code| if git.cut() { large::UNREAD } else { code })
     }
 
     /// The commit a branch is on, refused unless the project has that branch checked out.
@@ -267,7 +274,8 @@ impl AgentCaps {
         let root = record.root.clone();
         let git = self.git(&root);
         let head = Self::shared_head(&record);
-        let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
+        let made = Self::agent_snapshot(&git, &record);
+        let (snapshot, tree) = made.map_err(|code| Self::unread(held, &record, code))?;
         may_land(&git, &record.base, &snapshot, &tree, shown, read)
             .map_err(|code| failed(if code == MOVED { moved } else { code }))?;
         let landing = Self::landing_of(held, &record.project);
@@ -385,7 +393,8 @@ impl AgentCaps {
     /// the caller's diff was read at. While some of the ignored files cannot be set aside it
     /// is refused with all of them back in the copy, and what cannot is held. With `without`,
     /// the lines the owner read of what is held, it goes on without those files, and is
-    /// refused when they are others now.
+    /// refused when they are others now. An empty `shown` is of changes the owner could not be
+    /// shown: what git cannot read of them counts as such files, and with none it is refused.
     pub(super) fn discarded(
         &self,
         held: &mut Held,
@@ -401,12 +410,23 @@ impl AgentCaps {
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
         let head = Self::shared_head(&record);
-        let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
-        if tree != shown {
-            return Err(failed(moved));
-        }
         let ignored = Ignored::open(&record).map_err(failed)?;
-        let lost = git.within(git.limits.copy_within, || ignored.set_aside(&git, &record));
+        let rest = if shown.is_empty() {
+            self.rest(&git, &record, &ignored).map_err(failed)?
+        } else {
+            let made = Self::agent_snapshot(&git, &record);
+            let (snapshot, tree) = made.map_err(|code| Self::unread(held, &record, code))?;
+            if tree != shown {
+                return Err(failed(moved));
+            }
+            Rest::whole(snapshot)
+        };
+        if shown.is_empty() && rest.lost.is_empty() {
+            self.back(&ignored, &record);
+            return Err(failed(READING));
+        }
+        let mut lost = git.within(git.limits.copy_within, || ignored.set_aside(&git, &record));
+        lost.extend(rest.lost);
         let known = held.unkept.get(id).map_or(&[][..], Vec::as_slice);
         let read = without.is_some_and(|files| files == bounded(known.iter().cloned()));
         if !lost.is_empty() && !(read && lost.iter().all(|line| known.contains(line))) {
@@ -418,10 +438,10 @@ impl AgentCaps {
         let kept = git.output(&Verb::KeepRef {
             kind: RefKind::Discarded,
             id: change_id(id),
-            new: snapshot.clone(),
+            new: rest.snapshot.clone(),
         });
         record.state = State::Discarded;
-        record.kept = Some(snapshot);
+        record.kept = Some(rest.snapshot);
         record.kept_head = head;
         let copy = Self::worktree(&record);
         let aside = match record.own_branch {
@@ -435,6 +455,7 @@ impl AgentCaps {
             discarded_git::back_if_missing(&record, &copy);
             drop(ignored.put_back());
         })?;
+        ignored.dropped(rest.part);
         self.remove_copy(&record).map_err(failed)
     }
 

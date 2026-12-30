@@ -1029,7 +1029,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id))?;
+        let _still = self.reads.deciding(&id, &tree)?;
         self.discarded(&mut self.held(), &id, &tree, None)
     }
 
@@ -1048,7 +1048,7 @@ impl agents::Provide for AgentCaps {
         tree: String,
         files: Vec<String>,
     ) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id))?;
+        let _still = self.reads.deciding(&id, &tree)?;
         self.discarded(&mut self.held(), &id, &tree, Some(&files))
     }
 
