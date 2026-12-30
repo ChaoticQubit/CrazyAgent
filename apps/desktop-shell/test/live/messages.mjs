@@ -15,6 +15,7 @@ const SIZES = [[760, 560], [1440, 900], [900, 640]];
 /** What the host writes above a message from the editor, whose lines it marks as a quote. */
 const FROM_EDITOR = "A comment from the editor.";
 const LONG = "many words ".repeat(400).trim();
+const PARAGRAPH = "more words ".repeat(55).trim();
 
 /** Every kind of message that must reach the model as it was written, from either route. Input:
  * a word found in no other message. */
@@ -22,6 +23,8 @@ const kinds = (word) => [
   ["plain", `${word}plain say one`],
   ["long", `${word}long ${LONG} the end`],
   ["lines", `${word}lines one\nline two\nline three\nline four\nline five`],
+  ["a paragraph", `${word}paragraph ${PARAGRAPH} the end`],
+  ["twelve lines", [`${word}twelve`, ...Array.from({ length: 11 }, (_, at) => `line ${at + 2}`)].join("\n")],
   ["a path first", `/usr/bin ${word}path is a folder`],
   ["a file within", `look at @README.md ${word}within now`],
   ["a file last", `${word}last look at @README.md`],
@@ -155,5 +158,7 @@ export async function sendMessages({ app, front, model, call }, harness, task) {
     await settled(app);
     await arrives("box", `a file at ${width}x${height}`, `msgsize${width} look at @README.md`);
     await arrives("editor", `lines at ${width}x${height}`, `msgsize${width}\ntwo\nthree\nfour\nfive`);
+    await arrives("box", `a paragraph at ${width}x${height}`, `msgtall${width} ${PARAGRAPH}`);
+    await arrives("editor", `a paragraph at ${width}x${height}`, `msgtall${width} ${PARAGRAPH}`);
   }
 }

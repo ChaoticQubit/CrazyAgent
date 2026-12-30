@@ -280,6 +280,7 @@ try {
 
   const rowsNamed = (name) => app.page(`return [...document.querySelectorAll(".frame-main .ui-list-row")].filter((row) => row.innerText.startsWith(${JSON.stringify(name)})).length`);
   const FULL = "8 agents are running, the most at once.";
+  const given = [];
   for (let each = 1; !(await sees(FULL)); each += 1) {
     assert.ok(each <= 8, "the limit is said");
     const name = `Task ${each} with a name`;
@@ -287,9 +288,12 @@ try {
     await settled(app);
     await app.tap("Start agent", ".frame-main");
     await until(`the row of ${name}`, async () => (await rowsNamed(name)) === 1);
+    given.push(name);
   }
   const stops = `[...document.querySelectorAll(".ui-split-rest .ui-row > .btn")].filter((each) => each.innerText === "Stop")`;
   assert.ok(await app.page(`return ${stops}.length`) >= 8, "Stop is on every running row");
+  await waitUntil("every started task at the model", () => given.every((name) => sent.some(({ body }) => body.includes(name))), Boolean, 120_000);
+  assert.deepEqual(unsent(), [], "each task went in");
   await inSight("every place taken");
   await shot("limit");
   await app.page(`const list = document.querySelector(".ui-split-rest"); const row = list.querySelector(".ui-row:has(> .ui-list)"); for (let each = 0; each < 40; each += 1) list.append(row.cloneNode(true)); return null`);
