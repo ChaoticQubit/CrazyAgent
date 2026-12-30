@@ -747,8 +747,8 @@ fn what_pnpm_needs_offline_lies_in_folders_that_are_kept() {
     }
 }
 
-/// Files pnpm installs share no file with the store, with a tool cache or without, whatever a
-/// harness asks for.
+/// Files pnpm installs share no file with the store, with a tool cache or without, in a sandbox
+/// or at Full access, whatever a harness asks for.
 #[cfg(target_os = "macos")]
 #[test]
 fn pnpm_installs_no_hard_link_to_the_store_it_is_given() {
@@ -764,8 +764,9 @@ fn pnpm_installs_no_hard_link_to_the_store_it_is_given() {
         harness.env(method, "hardlink");
         let profile = agent.folder.join("agent.sb");
         agent.sandbox.install(&profile).unwrap();
-        let wrapped = agent.sandbox.wrap(&profile, &harness).unwrap();
-        for command in [agent.command("/usr/bin/true"), wrapped] {
+        let confined = agent.sandbox.wrap(&profile, &harness).unwrap();
+        let full_access = agent.sandbox.wrap_unconfined(&harness).unwrap();
+        for command in [agent.command("/usr/bin/true"), confined, full_access] {
             let held: Vec<_> = command
                 .get_envs()
                 .filter(|(known, _)| *known == method)
