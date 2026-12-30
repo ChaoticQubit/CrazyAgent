@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use sdk::generated::agents::{Agent, Provide};
@@ -288,5 +289,30 @@ fn an_update_to_an_older_commit_takes_what_came_after_it_out_again() {
         assert_eq!(text(&copy, "owner.txt"), "", "{what}");
         assert_eq!(text(&copy, "owner2.txt"), "", "{what}");
         assert_eq!(text(&copy, "own.txt"), "mine\n", "{what}");
+    });
+}
+
+/// The project was fetched without its older commits, which the agent's own git is told where it
+/// has a git folder of its own.
+#[test]
+fn a_line_put_back_in_a_project_whose_history_is_cut_short_stays_so_after_an_update() {
+    each(|case, _, own_git, what| {
+        let head = git(&case.project, &["rev-parse", "HEAD"]);
+        let first = git(&case.project, &["rev-parse", "HEAD~1"]);
+        put(&case.project, ".git/shallow", &format!("{head}\n"));
+        let objects = case.project.join(".git/objects");
+        fs::remove_file(objects.join(&first[..2]).join(&first[2..])).expect("not fetched");
+        let (agent, copy) = stopped(case, true);
+        if own_git {
+            put(&copy, ".git/shallow", &format!("{head}\n"));
+        }
+        let main = owner_step(case, "both.txt", NEW);
+        run(&copy, &["merge", "-q", "--no-edit", &main]);
+        put(&copy, "both.txt", OLD);
+        commit_all(&copy, "put back");
+        owner_step(case, "owner.txt", "theirs\n");
+        update(case, &agent).expect(what);
+        assert_eq!(text(&copy, "both.txt"), OLD, "{what}");
+        lands_what_was_shown(case, &agent, &copy, what);
     });
 }

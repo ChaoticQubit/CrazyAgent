@@ -177,6 +177,16 @@ pub(super) fn staging(
     fs::write(folder.join("HEAD"), format!("ref: refs/heads/{branch}\n")).map_err(failed)
 }
 
+/// Tells a repository made by [`staging`] where the project's history is cut short, so a read of
+/// the commits both hold does not ask for older ones. Inputs: its folder and the project root.
+/// Output: done, or `agents_own_branch_failed`.
+pub(super) fn cut_short(folder: &Path, root: &Path) -> Result<(), &'static str> {
+    match inside(&root.join(".git"), "shallow") {
+        Some(text) => fs::write(folder.join("shallow"), text).map_err(|_| FAILED),
+        None => Ok(()),
+    }
+}
+
 /// Writes an empty repository of the host's own that reads the project's objects and none of
 /// the agent's. Inputs: the new folder and the project folder. Output: none, or the code.
 pub(super) fn quarantine(folder: &Path, root: &Path) -> Result<(), &'static str> {
