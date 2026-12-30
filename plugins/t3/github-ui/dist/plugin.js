@@ -711,7 +711,7 @@ const SENTENCES                                      = {
   github_git_replaceable:
     "Someone else who uses this computer could replace the git that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
   github_git_second_name:
-    "The git that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. Install Git again with its own installer, then try again.",
+    "The git that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. Uninstall this Git. Then install Git for all users: right-click its installer and choose \"Run as administrator\", which needs an administrator once. Then try again.",
   clone_destination_exists: "Your projects folder already has a folder with this repository's name. Rename or move that folder, then clone again.",
   projects_home_unset: "Choose your projects folder first, then clone again.",
   home_move_in_progress: "Your projects folder is being moved. Wait for that to finish, then clone again.",
@@ -1346,7 +1346,7 @@ const SENTENCES                                      = {
   github_git_replaceable:
     "Someone else who uses this computer could replace the git that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
   github_git_second_name:
-    "The git that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. Install Git again with its own installer, then try again.",
+    "The git that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. Uninstall this Git. Then install Git for all users: right-click its installer and choose \"Run as administrator\", which needs an administrator once. Then try again.",
   github_orgs_refused: "GitHub did not list your organizations. Allow this sign-in for them on GitHub, then reopen this form.",
   github_orgs_cut: "Only the first organizations are listed.",
   github_scope_missing_read_org: "This sign-in can't see your organizations. Sign in again to publish under one.",
