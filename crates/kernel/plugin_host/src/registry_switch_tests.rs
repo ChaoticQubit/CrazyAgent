@@ -539,3 +539,18 @@ fn an_approval_under_a_name_now_bundled_goes_with_its_copy_and_switch() {
     assert!(state[0].contains(&code_key(code)), "{state:?}");
     assert!(off_code_plugins(&case.db).unwrap().contains(code));
 }
+
+#[test]
+fn a_copy_store_that_cannot_be_opened_never_stops_the_bundled_plugins() {
+    let case = case();
+    let approved = store_log::Event::CodeApproved {
+        plugin: "openai".into(),
+        sha256: "a".repeat(64),
+        revision: 1,
+        approved_ms: 1,
+    };
+    store_log::apply(&case.db, &approved).unwrap();
+    std::fs::write(case.root.join(sources::CODE_FOLDER), b"not a folder").unwrap();
+    list(&case.db, &case.engine()).unwrap();
+    assert!(cells(&case.db, "app_plugin_trust").is_empty());
+}

@@ -201,8 +201,9 @@ pub(crate) fn found(engine: &Engine<'_>, name: &str) -> Result<Found, Refused> {
 /// too, since a code plugin's own switch sits under `code:<id>`. An approval of a page plugin
 /// from outside the app under that name is one more: it goes with its switch and every copy
 /// the app keeps of it. Each leftover goes as one [`store_log::Event::Forgotten`], then the
-/// keys entered for its bindings go, as `store::drop_binding` does. Inputs: database and
-/// engine facts. Output: Ok, `app_plugins_unavailable`, or `plugin_code_store_unavailable`.
+/// keys entered for its bindings go, as `store::drop_binding` does. A copy that cannot be
+/// deleted now is left for [`sources::sweep`] and stops nothing. Inputs: database and engine
+/// facts. Output: Ok, or `app_plugins_unavailable`.
 pub(crate) fn prepare(db: &Connection, engine: &Engine<'_>) -> Result<(), Refused> {
     let reserved = BUNDLED
         .iter()
@@ -232,7 +233,7 @@ pub(crate) fn prepare(db: &Connection, engine: &Engine<'_>) -> Result<(), Refuse
             forget_key_file(db, engine, source, reference);
         }
         if outside {
-            sources::drop_kept(engine.root, name)?;
+            let _ = sources::drop_kept(engine.root, name);
         }
     }
     Ok(())
