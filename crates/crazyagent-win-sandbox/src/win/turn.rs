@@ -1,4 +1,5 @@
 use super::{BoundaryError, owner, private, windows};
+use crate::private::Store;
 use crate::wait::Wait;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -101,8 +102,9 @@ fn unless_busy<T>(done: io::Result<T>) -> io::Result<Option<T>> {
 }
 
 /// Opens the lock file, making its folder and it when they are missing, private from their first
-/// moment and closed to programs of a lower level. Neither may be a link or junction or lie behind
-/// one below the account's own folder, and neither can be moved or deleted while it is open.
+/// moment. Both are closed to programs of a lower level, which so cannot hold them open either.
+/// Neither may be a link or junction or lie behind one below the account's own folder, and neither
+/// can be moved or deleted while it is open.
 /// Input: the account's own folder. Output: the folder and the file, or why they cannot be used.
 fn opened(home: &Path) -> io::Result<(File, File)> {
     let look = |path: &Path| {
@@ -114,7 +116,7 @@ fn opened(home: &Path) -> io::Result<(File, File)> {
     let path = really(&look(home)?)?.join(FOLDER);
     let above = path.parent().expect("the folder has one above it");
     lies_at(&look(above)?, above)?;
-    let folder = private::dir(&path)?;
+    let folder = private::store_dir(&path, Store::Secret)?;
     lies_at(&folder, &path)?;
     let name = path.join(FILE);
     let file = match private::file(&name, false) {
@@ -152,9 +154,12 @@ fn really(folder: &File) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::process::Command;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_TRAVERSE};
 
     const SHORT: Duration = Duration::from_millis(300);
+    const HOLD: &str = "CRAZYAGENT_TEST_HOLD_FOLDER";
 
     fn account() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -193,6 +198,7 @@ mod tests {
         private::check(&turn.file).unwrap();
         private::check(&turn._folder).unwrap();
         assert!(private::facts(&turn.file).unwrap().label.is_some());
+        assert!(private::facts(&turn._folder).unwrap().label.is_some());
         let granted = Command::new("icacls")
             .arg(home.path())
             .args(["/grant", "*S-1-15-2-1:(OI)(CI)(M)"])
@@ -233,6 +239,69 @@ mod tests {
         println!("{said}");
         assert!(said.contains(&*bare.path().join(FOLDER).display().to_string()));
         assert!(said.ends_with("(Windows error 3)"), "{said}");
+    }
+
+    /// The program the row below starts at a lower level; without its variable it does nothing. It
+    /// opens a folder in every way that would shut others out and keeps it until its input ends.
+    #[test]
+    fn held_by_a_lower_level() {
+        let Some(folder) = std::env::var_os(HOLD) else {
+            return;
+        };
+        let held: Vec<File> = [FILE_LIST_DIRECTORY, FILE_TRAVERSE]
+            .into_iter()
+            .filter_map(|rights| {
+                OpenOptions::new()
+                    .access_mode(rights)
+                    .share_mode(0)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(&folder)
+                    .ok()
+            })
+            .collect();
+        println!("\nHOLDS {}", held.len());
+        let _ = io::stdin().read_line(&mut String::new());
+    }
+
+    /// A program of a lower level holds a private folder without the label, which then opens for
+    /// nobody else, and not the folder of the lock, so the turn is taken beside it.
+    #[test]
+    fn a_program_of_a_lower_level_cannot_keep_the_folder_from_a_start() {
+        let home = account();
+        drop(take(home.path()).unwrap());
+        let bare = home.path().join("bare");
+        drop(private::dir(&bare).unwrap());
+        let low = home.path().join("low.exe");
+        fs::copy(std::env::current_exe().unwrap(), &low).unwrap();
+        let lowered = Command::new("icacls")
+            .arg(&low)
+            .args(["/setintegritylevel", "low"])
+            .output()
+            .unwrap();
+        assert!(lowered.status.success(), "{lowered:?}");
+        for (folder, holds) in [(bare.clone(), "1"), (home.path().join(FOLDER), "0")] {
+            let mut holder = Command::new(&low)
+                .args(["win::turn::tests::held_by_a_lower_level", "--exact"])
+                .arg("--nocapture")
+                .env(HOLD, &folder)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = BufReader::new(holder.stdout.take().unwrap())
+                .lines()
+                .find_map(|line| line.unwrap().strip_prefix("HOLDS ").map(str::to_owned));
+            let shut = private::dir(&bare)
+                .err()
+                .and_then(|error| error.raw_os_error());
+            let turn = take(home.path());
+            drop(holder.stdin.take());
+            assert!(holder.wait().unwrap().success());
+            assert_eq!(said.as_deref(), Some(holds), "{folder:?}");
+            let violation = (folder == bare).then_some(ERROR_SHARING_VIOLATION as i32);
+            assert_eq!(shut, violation);
+            turn.unwrap();
+        }
     }
 
     #[test]
