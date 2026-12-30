@@ -217,6 +217,7 @@ impl std::fmt::Display for Ending {
     }
 }
 
+mod memory;
 #[cfg(unix)]
 mod pty;
 #[cfg(unix)]
