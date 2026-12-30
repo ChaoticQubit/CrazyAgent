@@ -196,7 +196,9 @@ impl AgentCaps {
         read: Read,
     ) -> Result<Accepted, Refusal> {
         self.settled_for(held, id)?;
-        open(&Self::record(held, id)?)?;
+        let now = Self::record(held, id)?;
+        open(&now)?;
+        self.git(&now.root).may_change().map_err(failed)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
@@ -317,7 +319,9 @@ impl AgentCaps {
         without: Option<&[String]>,
     ) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
-        open(&Self::record(held, id)?)?;
+        let now = Self::record(held, id)?;
+        open(&now)?;
+        self.git(&now.root).may_change().map_err(failed)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
@@ -359,13 +363,15 @@ impl AgentCaps {
 
     /// Removes an agent's worktree, its admin folder, its branch and its own tool caches.
     /// Each folder must be
-    /// the real folder at its own path, so a link removes nothing outside the project.
+    /// the real folder at its own path, so a link removes nothing outside the project. Nothing is
+    /// removed where git may not change the project ([`Git::may_change`]).
     pub(super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
+        let git = self.git(&record.root);
+        git.may_change()?;
         let lease = Self::lease(record);
         for folder in [&lease.path, &lease.gitdir] {
             remove_real_folder(folder)?;
         }
-        let git = self.git(&record.root);
         let branch = git.run(&Verb::BranchCommit {
             branch: record.branch.clone(),
         })?;

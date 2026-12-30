@@ -245,8 +245,8 @@ fn exclude(root: &Path, paths: &[String]) -> Result<(), &'static str> {
 /// written.
 fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
     let branch = git.current_branch().map_err(failed)?;
-    exclude(root, &plan.left_out).map_err(failed)?;
     git.worktrees_folder().map_err(failed)?;
+    exclude(root, &plan.left_out).map_err(failed)?;
     let list = List::new(root, &branch, None);
     let mut noted = Noted::new(git.layout.state_root(), list).map_err(failed)?;
     let mut index = OwnerIndex::take(root, &mut noted).map_err(failed)?;

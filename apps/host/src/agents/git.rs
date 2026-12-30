@@ -362,6 +362,14 @@ impl<'a> Git<'a> {
         may
     }
 
+    /// Whether a change to the project may begin, asked before anything of it is stopped, moved
+    /// or removed: git may write here ([`Git::may_write`]) and every hook the project's settings
+    /// name can be switched off. Output: Ok, or the refusal's code.
+    pub(crate) fn may_change(&self) -> Result<(), &'static str> {
+        self.may_write()?;
+        self.settings(&self.whole()).map(drop)
+    }
+
     /// The git every run starts. Output: its path, or the refusal while an agent's git is not
     /// ready.
     fn program(&self) -> Result<PathBuf, &'static str> {

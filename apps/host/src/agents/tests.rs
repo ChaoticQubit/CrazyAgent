@@ -623,14 +623,74 @@ fn head(case: &Case) -> String {
     git(&case.project, &["rev-parse", "HEAD"])
 }
 
-fn finished(case: &Case) -> Agent {
+pub(super) fn finished(case: &Case) -> Agent {
     let agent = case.start().expect("started");
     case.printed(&agent, "ready");
     agent
 }
 
+/// The code of a refusal.
+fn told<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
+    match result.expect_err("refused") {
+        Refusal::Rejected { code } | Refusal::Failed { code } => code,
+        other => panic!("{other:?}"),
+    }
+}
+
+impl Case {
+    /// Checks that accept and discard are refused while the agent goes on working. Inputs: the
+    /// agent, the tree its diff was read at and the code each refusal gives.
+    pub(crate) fn lands_nothing(&self, agent: &Agent, shown: &str, code: &str) {
+        let (id, tree) = (|| agent.id.clone(), || shown.to_owned());
+        let accepted = self.caps.accept(PLUGIN, id(), tree(), "agent: work".into());
+        assert_eq!(told(accepted), code);
+        assert_eq!(told(self.caps.discard(PLUGIN, id(), tree())), code);
+        let listed = self.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+        assert_eq!(listed.items[0].state, "running");
+    }
+
+    /// Checks that the copy of a discarded agent stays when its removal is refused. Inputs: the
+    /// agent, the tree its diff was read at, the code the refusal gives and what brings it on.
+    pub(crate) fn removes_nothing(
+        &self,
+        agent: &Agent,
+        shown: String,
+        code: &str,
+        refusing: impl FnOnce(),
+    ) {
+        let id = || agent.id.clone();
+        self.caps.discard(PLUGIN, id(), shown).expect("discarded");
+        let left = self.project.join(".crazyagent/worktrees").join(id());
+        fs::create_dir_all(&left).expect("a copy that was left");
+        fs::write(left.join("work.txt"), "work\n").expect("work");
+        refusing();
+        assert_eq!(told(self.caps.remove(PLUGIN, id())), code);
+        assert_eq!(read(left.join("work.txt")), "work\n");
+    }
+
+    /// Makes the project a repository with no commit and a file its first one leaves out.
+    pub(crate) fn without_a_commit(&self) {
+        fs::remove_dir_all(self.project.join(".git")).expect("no repository");
+        git(&self.project, &["init", "-q", "-b", "main"]);
+        fs::write(self.project.join(".env"), "KEY=1\n").expect("a file left out");
+    }
+
+    /// Checks that a first commit is refused with the exclude file as it was. Input: the code.
+    pub(crate) fn commits_nothing(&self, code: &str) {
+        let exclude = self.project.join(".git/info/exclude");
+        let before = fs::read(&exclude).ok();
+        let now = self.caps.repository(PLUGIN, "p1".into()).expect("seen");
+        assert!(!now.left_out.is_empty());
+        let made =
+            self.caps
+                .create_repository(PLUGIN, "p1".into(), now.commit, now.left_out, now.digest);
+        assert_eq!(told(made), code);
+        assert_eq!(fs::read(&exclude).ok(), before);
+    }
+}
+
 /// The tree the agent's diff reads at now, as the owner's screen holds it.
-fn shown(case: &Case, agent: &Agent) -> String {
+pub(super) fn shown(case: &Case, agent: &Agent) -> String {
     case.caps
         .diff(PLUGIN, agent.id.clone(), 0)
         .expect("a diff")
