@@ -16,14 +16,20 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::agents::terminal::{Action, Answer};
 use crate::agents::{AgentCaps, TASK_BYTES_MAX};
+use crate::project_policy::LaunchPaths;
 use asks::{Asks, HOLD};
+use kernel_processes::exec::Size;
 use kernel_sandbox::policy::{AgentAccess, IdeAgentFiles};
+use terminal::{Output, Shells, Shown, Use};
 
 /// What the host asks of an editor.
 mod asks;
 /// The files an editor is asked to show or let the owner change.
 mod files;
+/// The project shells an editor shows.
+mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -75,6 +81,10 @@ const LISTS: Limit = Limit {
     most: 30,
     back: Duration::from_secs(1),
 };
+const OPENS: Limit = Limit {
+    most: 10,
+    back: Duration::from_secs(3),
+};
 
 /// What is left of a limit. `since` is when the last one came back, or when it was full.
 struct Allowance {
@@ -119,6 +129,10 @@ pub trait Agents: Send + Sync {
     fn editable(&self, _project: &str) -> Result<bool, String> {
         Ok(true)
     }
+    /// The host's project shells, none where it has none to show in an editor.
+    fn shells(&self) -> Option<&dyn Shells> {
+        None
+    }
 }
 
 fn code(refusal: Refusal) -> String {
@@ -153,6 +167,59 @@ impl Agents for AgentCaps {
         let closed = policy.ide_agent_files == IdeAgentFiles::ReadOnly;
         Ok(policy.access == AgentAccess::Full || !closed)
     }
+
+    fn shells(&self) -> Option<&dyn Shells> {
+        Some(self)
+    }
+}
+
+impl Shells for AgentCaps {
+    fn open(
+        &self,
+        project: &str,
+        level: AgentAccess,
+        confirmed: Option<&LaunchPaths>,
+        (rows, cols): (u16, u16),
+    ) -> Result<String, String> {
+        self.editor_shell(project, level, confirmed, Size { rows, cols })
+            .map_err(code)
+    }
+
+    fn output(&self, id: &str, from: u64) -> Result<Output, String> {
+        let id = id.to_owned();
+        match self.terminal(Action::Read { id, from }).map_err(code)? {
+            Answer::Output {
+                data,
+                next,
+                ended,
+                dropped,
+                ..
+            } => Ok(Output {
+                data,
+                next,
+                dropped,
+                ended,
+            }),
+            _ => unreachable!("a read answers output"),
+        }
+    }
+
+    fn put(&self, id: &str, what: Use<'_>) -> Result<(), String> {
+        let named = id.to_owned();
+        let action = match what {
+            Use::Input(data_hex) => Action::Input {
+                id: named,
+                data_hex: data_hex.to_owned(),
+            },
+            Use::Resize(rows, cols) => Action::Resize {
+                id: named,
+                rows,
+                cols,
+            },
+            Use::Close => Action::Close { id: named },
+        };
+        self.terminal(action).map(|_| ()).map_err(code)
+    }
 }
 
 /// Who holds one launch's access: the capability until its first use, then the one session
@@ -171,7 +238,9 @@ pub(crate) struct Served {
     grant: Mutex<Grant>,
     messages: Mutex<Allowance>,
     lists: Mutex<Allowance>,
+    opens: Mutex<Allowance>,
     asks: Asks,
+    shown: Shown,
     /// Held while a message goes in, so two never mix in one terminal.
     sending: Mutex<()>,
     /// Whether the editor holds unsaved files, as its own side last said. It decides only
@@ -245,7 +314,9 @@ impl Bridge {
             }),
             messages: Mutex::new(Allowance::full(MESSAGES, Instant::now())),
             lists: Mutex::new(Allowance::full(LISTS, Instant::now())),
+            opens: Mutex::new(Allowance::full(OPENS, Instant::now())),
             asks: Asks::default(),
+            shown: Shown::default(),
             sending: Mutex::default(),
             unsaved: Mutex::default(),
         });
@@ -296,6 +367,7 @@ impl Drop for Bridge {
     fn drop(&mut self) {
         self.served.grant().ended = true;
         self.served.asks.end();
+        self.served.shut_every();
         self.closed.store(true, Ordering::SeqCst);
         let _ = self.thread.take().map(JoinHandle::join);
         for left in [&self.socket, &self.served.capability] {
@@ -308,6 +380,7 @@ fn accept(listener: &UnixListener, served: &Arc<Served>, closed: &AtomicBool) {
     let open = Arc::new(AtomicUsize::new(0));
     while !closed.load(Ordering::SeqCst) {
         let Ok(stream) = spawn_gate::accept_unix_std(listener) else {
+            served.sweep(Instant::now());
             std::thread::sleep(POLL);
             continue;
         };
@@ -469,7 +542,10 @@ impl Served {
                 self.asks.answer(ask, done)?;
                 Ok(Value::Null)
             }
-            _ => Err(INVALID.to_owned()),
+            name => match name.strip_prefix("ide.terminal_") {
+                Some(word) => self.terminal(word, call.args),
+                None => Err(INVALID.to_owned()),
+            },
         }
     }
 

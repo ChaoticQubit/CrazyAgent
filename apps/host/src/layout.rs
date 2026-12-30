@@ -671,7 +671,7 @@ pub(crate) fn project_shell(
             level: shell_access(paths.policy().access),
             network: AgentNetwork::None,
             kept_ports: &[],
-            agent_files: Default::default(),
+            agent_files: paths.agent_files(),
         },
         network,
         |sandbox| {
