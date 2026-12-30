@@ -17,7 +17,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     WRITE_DAC,
 };
 
-const TRIES: u32 = 3;
 const OPEN: &str = "open it";
 const CHANGE: &str = "change its access list";
 const UNCHANGEABLE: Blocked = Blocked::Windows {
@@ -250,17 +249,9 @@ fn step(above: &File, name: &str, access: u32) -> Result<File, Blocked> {
     Ok(held)
 }
 
-/// Changes a held folder's list ([`list::change`]), again when something else changed it at the
-/// same time. Inputs: the folder and the edit. Output: Ok, or why it was not changed.
 fn change(
     held: &File,
     edit: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, &'static str>,
 ) -> Result<(), Blocked> {
-    for _ in 0..TRIES {
-        match list::change(held, &edit) {
-            Err(Fault::ChangedMeanwhile) => {}
-            done => return done.map(drop).map_err(Blocked::from),
-        }
-    }
-    Err(Blocked::ChangedMeanwhile)
+    list::change(held, edit).map(drop).map_err(Blocked::from)
 }

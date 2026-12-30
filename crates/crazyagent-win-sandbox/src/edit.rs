@@ -1,0 +1,98 @@
+const TRIES: u32 = 3;
+
+/// Changes something that others change too and that cannot be locked: reads it, works out the new
+/// state, reads it once more directly before the write and starts again when it is no longer the
+/// same, at most three times. Inputs: the read; the edit, which gives the new state or none for no
+/// change; and the write, which says whether the new state is there after it. Output: whether
+/// anything was written, none when it kept changing, or the first error.
+pub fn edited<S: PartialEq, W, E>(
+    read: impl Fn() -> Result<S, E>,
+    edit: impl Fn(&S) -> Result<Option<W>, E>,
+    write: impl Fn(&S, &W) -> Result<bool, E>,
+) -> Result<Option<bool>, E> {
+    let mut written = false;
+    for _ in 0..TRIES {
+        let before = read()?;
+        let Some(wanted) = edit(&before)? else {
+            return Ok(Some(written));
+        };
+        if read()? != before {
+            continue;
+        }
+        written = true;
+        if write(&before, &wanted)? {
+            return Ok(Some(true));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    const OURS: &str = "ours";
+
+    /// Adds [`OURS`] to a list that another program extends while it is edited. Inputs: how often
+    /// that happens before a write and how often right after one. Output: the result, the list at
+    /// the end and the writes made.
+    fn raced(before_write: u32, after_write: u32) -> (Option<bool>, Vec<String>, u32) {
+        let list = RefCell::new(vec!["first".to_owned()]);
+        let (early, late, writes) = (
+            Cell::new(before_write),
+            Cell::new(after_write),
+            Cell::new(0),
+        );
+        let others = |left: &Cell<u32>| {
+            let races = left.get() > 0;
+            if races {
+                left.set(left.get() - 1);
+                let count = list.borrow().len();
+                list.borrow_mut().push(format!("other {count}"));
+            }
+            races
+        };
+        let done = edited(
+            || Ok::<_, ()>(list.borrow().clone()),
+            |found| {
+                others(&early);
+                let there = found.iter().any(|entry| entry == OURS);
+                Ok((!there).then(|| [found.clone(), vec![OURS.to_owned()]].concat()))
+            },
+            |_, wanted| {
+                writes.set(writes.get() + 1);
+                *list.borrow_mut() = wanted.clone();
+                Ok(!others(&late))
+            },
+        );
+        (done.unwrap(), list.into_inner(), writes.get())
+    }
+
+    #[test]
+    fn a_change_made_between_the_read_and_the_write_is_kept() {
+        let (done, list, writes) = raced(1, 0);
+        assert_eq!(list, ["first", "other 1", OURS]);
+        assert_eq!((done, writes), (Some(true), 1));
+    }
+
+    #[test]
+    fn a_change_made_right_after_the_write_is_looked_at_again() {
+        let (done, list, writes) = raced(0, 1);
+        assert_eq!(list, ["first", OURS, "other 2"]);
+        assert_eq!((done, writes), (Some(true), 1));
+    }
+
+    #[test]
+    fn a_list_that_keeps_changing_is_left_as_it_is() {
+        let (done, list, writes) = raced(u32::MAX, 0);
+        assert_eq!((done, writes), (None, 0));
+        assert_eq!(list, ["first", "other 1", "other 2", "other 3"]);
+    }
+
+    #[test]
+    fn a_list_that_needs_nothing_is_not_written() {
+        let done = edited(|| Ok::<_, ()>(1), |_| Ok(None::<u8>), |_, _| unreachable!());
+        assert_eq!(done, Ok(Some(false)));
+    }
+}
