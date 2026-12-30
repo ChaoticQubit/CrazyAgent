@@ -1071,6 +1071,7 @@ name = "crazyagent-landing"
 version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
+ "tempfile",
 ]
 
 [[package]]

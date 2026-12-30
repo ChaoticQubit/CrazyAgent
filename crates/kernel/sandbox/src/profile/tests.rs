@@ -966,3 +966,26 @@ mod unread_tests {
         assert!(case.runs("cat .codex-plugin/config.toml codex/config.toml"));
     }
 }
+
+/// A run narrowed to one git starts that file and the programs shipped beside it and, by the last
+/// rule on starting programs, no other; one that is not narrowed keeps its rules.
+#[cfg(unix)]
+#[test]
+fn a_run_narrowed_to_git_starts_no_other_program() {
+    use crate::profile::seatbelt::only_git_starts;
+    let (scratch, [project, home, tmp]) = folders();
+    let git = canonical(scratch.path()).unwrap().join("bin/git");
+    fs::create_dir(git.parent().unwrap()).unwrap();
+    let sandbox = || {
+        let network = SandboxNetwork::Only(Vec::new());
+        ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network).unwrap()
+    };
+    assert!(sandbox().starting_only_git(&git).is_err());
+    fs::write(&git, "git").unwrap();
+    let text = sandbox().starting_only_git(&git).unwrap().profile();
+    let shipped = canonical(scratch.path()).unwrap().join("libexec/git-core");
+    let rule = only_git_starts(&git, &shipped);
+    let at = text.find(&rule).expect("the rule");
+    assert!(!text[at + rule.len()..].contains("(allow process-exec"));
+    assert!(!sandbox().profile().contains("(deny process-exec)\n"));
+}

@@ -47,6 +47,7 @@ fn prefix() -> Prefix {
     Prefix {
         repo: at("/w/repo"),
         none: none(),
+        hooks: Vec::new(),
     }
 }
 
@@ -352,12 +353,17 @@ fn head() -> Vec<String> {
         "core.commitGraph=false".to_owned(),
         "-c".to_owned(),
         "advice.graftFileDeprecated=false".to_owned(),
+    ]);
+    for event in crate::hooks::EVENTS {
+        head.extend(["-c".to_owned(), format!("hook.{event}.enabled=false")]);
+    }
+    head.extend([
         "--git-dir".to_owned(),
         git_dir,
         "--work-tree".to_owned(),
         repo,
     ]);
-    assert_eq!(head.len(), 36);
+    assert_eq!(head.len(), 36 + 2 * 28);
     head
 }
 
