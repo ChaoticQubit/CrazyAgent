@@ -857,6 +857,59 @@ fn a_hook_is_trusted_by_the_hash_codex_0_180_computes() {
 
 #[cfg(unix)]
 #[test]
+fn a_hook_that_could_not_be_approved_is_left_out_with_why_and_the_others_run() {
+    let state = stored();
+    let good = hook("Stop", None);
+    let command = |command: String| Hook {
+        command,
+        ..good.clone()
+    };
+    let cases = [
+        (
+            hook("Interrupted", None),
+            "- hook: left out, no agent has its event",
+        ),
+        (
+            hook("Stop", Some("a\u{200b}")),
+            "- hook on Stop: left out, it holds characters you could not see as they are",
+        ),
+        (
+            command(format!("true {}", "\u{320}".repeat(500))),
+            "- hook on Stop: left out, it holds characters you could not see as they are",
+        ),
+        (
+            command(" ".to_owned()),
+            "- hook on Stop: left out, it has no command",
+        ),
+        (
+            command("x".repeat(4097)),
+            "- hook on Stop: left out, its command or matcher is too long",
+        ),
+        (
+            command("$CLAUDE_PLUGIN_DATA/x".to_owned()),
+            "- hook on Stop: left out, Claude Code would change its command before it runs",
+        ),
+        (
+            Hook {
+                timeout: Some(601),
+                ..good.clone()
+            },
+            "- hook on Stop: left out, its time is not 1 to 600 seconds",
+        ),
+    ];
+    for (run, (bad, line)) in cases.into_iter().enumerate() {
+        for codex in [false, true] {
+            let home = state.home(&format!("{run}{codex}"));
+            let hooks = [bad.clone(), good.clone()];
+            let packs = Packs::place(&[], &hooks, codex, false, &home, &state.layout);
+            let packs = packs.ok().expect("placed");
+            assert_eq!(packs.lines, [line, "- hook on Stop"], "{codex}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_hook_that_cannot_be_placed_refuses_the_launch() {
     let state = stored();
     let gone = Hook {
@@ -871,7 +924,6 @@ fn a_hook_that_cannot_be_placed_refuses_the_launch() {
         (gone, false),
         (linked, true),
         (hook("Notification", None), true),
-        (hook("Interrupted", None), false),
     ];
     for (run, (hook, codex)) in unplaced.into_iter().enumerate() {
         let home = state.home(&run.to_string());
