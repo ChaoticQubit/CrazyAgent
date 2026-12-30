@@ -62,7 +62,7 @@ async function look(
   return { diff, refusal };
 }
 
-function choices(agent: Agent, shown: Shown, { acceptable, unshown, reading: late }: Section): Tree[] {
+function choices(agent: Agent, shown: Shown, listed: boolean, { acceptable, unshown, reading: late }: Section): Tree[] {
   const id = agent.id;
   const newer: Tree[] = shown.newer
     ? [el({ kind: "status_chip", text: "Newer changes are waiting", tone: "warning" }), button("Show new changes", "show")]
@@ -70,9 +70,10 @@ function choices(agent: Agent, shown: Shown, { acceptable, unshown, reading: lat
   if (!actionable(id)) return newer;
   if (agent.state === "accepted") return [...newer, button("Undo accept", `undo:${id}`)];
   if (agent.state === "discarded") return [...newer, button("Restore", `restore:${id}`)];
-  const update = agent.state === "running" || (late && shown.read === null) ? [] : [button("Update from your branch", `update:${id}`)];
+  const update = agent.state === "running" || (late && shown.read === null) || shown.unread ? [] : [button("Update from your branch", `update:${id}`)];
   const take = acceptable ? [button(unshown ? "Accept without the full diff" : "Accept", `accept:${id}`)] : [];
-  const drop = shown.newer || shown.read === null ? [] : [button("Discard", `discard:${id}`)];
+  const readable = shown.read !== null || (shown.unread && !listed && agent.state !== "running");
+  const drop = shown.newer || !readable ? [] : [button("Discard", `discard:${id}`)];
   return [...newer, ...take, ...update, ...drop];
 }
 
@@ -93,7 +94,7 @@ export async function detail(
     heading(`Changes from ${clean(agent.task)}`),
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
-    row(...choices(agent, shown, diff)),
+    row(...choices(agent, shown, paging.read !== null, diff)),
     ...asked,
     ...table,
     ...(paging.read === null && diff.reading ? [] : [diff.tree]),

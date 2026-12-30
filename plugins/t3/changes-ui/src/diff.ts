@@ -7,6 +7,7 @@ import { lossyUtf8 } from "../../../../crates/sdk/ts/src/utf8.ts";
 import { utf8Bytes } from "../../../../crates/sdk/ts/src/ui_shape.ts";
 import type { DiffKind, DiffLine } from "../../../../crates/sdk/ts/src/ui.ts";
 import { failed } from "../../agents-ui/src/words.ts";
+import { blocked, lost } from "./unkept.ts";
 
 const LINES_PER_BLOCK = 512;
 const BYTES_PER_BLOCK = 98_304;
@@ -22,10 +23,10 @@ const STATUS: { readonly [status: string]: string } = {
 
 /** What the owner is reading of one change set: whose, the part and the page read there,
  * whose tree Accept sends. `newer` says the agent's files have changed since, `turned` that
- * the part was just read. */
-export type Shown = { id: string; part: number; read: Diff | null; newer: boolean; turned: boolean };
+ * the part was just read, and whether the host still reads it or cannot. */
+export type Shown = { id: string; part: number; read: Diff | null; newer: boolean; turned: boolean; unread: boolean };
 
-export const unseen = (id: string): Shown => ({ id, part: 0, read: null, newer: false, turned: false });
+export const unseen = (id: string): Shown => ({ id, part: 0, read: null, newer: false, turned: false, unread: false });
 
 /** A diff section, whether Accept may be offered beside it, whether it names files whose
  * content it cannot show, and whether the host still reads the change. */
@@ -35,6 +36,9 @@ export type Section = {
 
 /** Whether a refusal says that the host still reads the change. Input: the refusal. */
 export const reading = (refusal: Refusal): boolean => "code" in refusal && refusal.code === "agents_changes_reading";
+
+/** Whether a refusal says that Git cannot read the agent's copy. Input: the refusal. */
+export const unreadable = (refusal: Refusal): boolean => "code" in refusal && refusal.code === "agents_copy_unread";
 
 /** What stands where a change that is still read will be. Output: the line. */
 export const wait = (): Tree => el({ kind: "loading", text: "Reading the changes..." });
@@ -205,10 +209,16 @@ export async function review(host: Host, shown: Shown, agent: string | null): Pr
     const first = await diff(host, shown.id, shown.part);
     if (!first.ok) {
       late = reading(first.refusal);
+      shown.unread = late || unreadable(first.refusal);
+      if (unreadable(first.refusal)) {
+        const tree = blocked((await lost(host, shown.id)).files);
+        return { tree, acceptable: false, unshown: true, reading: false };
+      }
       return { tree: late ? wait() : failed("the diff", first.refusal), acceptable: false, unshown: false, reading: late };
     }
     shown.read = first.value;
     shown.newer = false;
+    shown.unread = false;
   } else if (!shown.turned) late = (await unchanged(host, shown)).reading;
   shown.turned = false;
   return {

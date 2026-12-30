@@ -959,6 +959,8 @@ const WORDS                                      = {
     "The agent's files changed since you read them. The agent was stopped and nothing else was changed. Read the new diff, then decide.",
   agents_changes_unchecked:
     "The agent is still writing, or its files take too long to check, so nothing was changed. Stop the agent first, then try again.",
+  agents_copy_unread:
+    "Git can't read every file in the agent's copy, so nothing was changed. The Changes page names the files and can discard the copy.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
   agents_after_invalid: "That part of the diff is no longer there.",
   cap_input_too_large: "That text is too long. Use 8 KB or less.",

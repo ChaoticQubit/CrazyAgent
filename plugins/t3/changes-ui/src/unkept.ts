@@ -1,6 +1,6 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { unkept } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
-import { button, clean, el, heading, row, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
 /** The files of one set that a refused discard could not set aside. */
@@ -13,6 +13,16 @@ export const NOTHING: Unkept = { id: "", files: [] };
 export async function lost(host: Host, id: string): Promise<Unkept> {
   const read = await unkept(host, id);
   return read.ok && read.value.files.length > 0 ? { id, files: read.value.files } : NOTHING;
+}
+
+/** Why a copy that Git cannot read is not shown. Input: the lines of what a discard of it is
+ * known not to keep. Output: the notice. */
+export function blocked(files: readonly string[]): Tree {
+  return stack(
+    el({ kind: "notice", text: "Git can't read every file in the agent's copy, so its changes can't be shown or accepted.", tone: "danger" }),
+    ...(files.length > 0 ? [text("If you discard the copy, this can't be kept:"), ...files.map((file) => text(clean(file), "muted"))] : []),
+    text("Once the agent is stopped, you can discard the copy. You see everything that can't be kept before it is deleted.", "muted"),
+  );
 }
 
 /** The files a discard would lose and the press that goes on without them. Input: the files.

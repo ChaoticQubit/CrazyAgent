@@ -917,6 +917,8 @@ const WORDS                                      = {
     "The agent's files changed since you read them. The agent was stopped and nothing else was changed. Read the new diff, then decide.",
   agents_changes_unchecked:
     "The agent is still writing, or its files take too long to check, so nothing was changed. Stop the agent first, then try again.",
+  agents_copy_unread:
+    "Git can't read every file in the agent's copy, so nothing was changed. The Changes page names the files and can discard the copy.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
   agents_after_invalid: "That part of the diff is no longer there.",
   cap_input_too_large: "That text is too long. Use 8 KB or less.",
@@ -1245,11 +1247,42 @@ return { NODES_MAX, ITEMS_MAX, TABLE_COLUMNS_MAX, DIFF_LINES_MAX, KEEP_BYTES_MAX
 })();
 
 const __m7 = (() => {
+const { unkept } = __m1;
+const { button, clean, el, heading, row, stack, text } = __m3;
+const NOTHING         = { id: "", files: [] };
+
+async function lost(host      , id        )                  {
+  const read = await unkept(host, id);
+  return read.ok && read.value.files.length > 0 ? { id, files: read.value.files } : NOTHING;
+}
+
+function blocked(files                   )       {
+  return stack(
+    el({ kind: "notice", text: "Git can't read every file in the agent's copy, so its changes can't be shown or accepted.", tone: "danger" }),
+    ...(files.length > 0 ? [text("If you discard the copy, this can't be kept:"), ...files.map((file) => text(clean(file), "muted"))] : []),
+    text("Once the agent is stopped, you can discard the copy. You see everything that can't be kept before it is deleted.", "muted"),
+  );
+}
+
+function without({ id, files }        )       {
+  return el(
+    { kind: "card", action: null },
+    heading("Files that cannot be kept"),
+    text("These files could not be set aside. If you go on, they are deleted for good. Everything else can be restored."),
+    ...files.map((file) => text(clean(file), "muted")),
+    row(button("Discard without these files", `without:${id}`)),
+  );
+}
+return { NOTHING, lost, blocked, without };
+})();
+
+const __m8 = (() => {
 const { diff } = __m1;
 const { button, el, heading, row, stack, text } = __m3;
 const { lossyUtf8 } = __m5;
 const { utf8Bytes } = __m6;
 const { failed } = __m4;
+const { blocked, lost } = __m7;
 const LINES_PER_BLOCK = 512;
 const BYTES_PER_BLOCK = 98_304;
 const LINE_BYTES_MAX = 8_192;
@@ -1262,9 +1295,11 @@ const STATUS                                        = {
   added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", copied: "Copied",
 };
 
-const unseen = (id        )        => ({ id, part: 0, read: null, newer: false, turned: false });
+const unseen = (id        )        => ({ id, part: 0, read: null, newer: false, turned: false, unread: false });
 
 const reading = (refusal         )          => "code" in refusal && refusal.code === "agents_changes_reading";
+
+const unreadable = (refusal         )          => "code" in refusal && refusal.code === "agents_copy_unread";
 
 const wait = ()       => el({ kind: "loading", text: "Reading the changes..." });
 
@@ -1411,10 +1446,16 @@ async function review(host      , shown       , agent               )           
     const first = await diff(host, shown.id, shown.part);
     if (!first.ok) {
       late = reading(first.refusal);
+      shown.unread = late || unreadable(first.refusal);
+      if (unreadable(first.refusal)) {
+        const tree = blocked((await lost(host, shown.id)).files);
+        return { tree, acceptable: false, unshown: true, reading: false };
+      }
       return { tree: late ? wait() : failed("the diff", first.refusal), acceptable: false, unshown: false, reading: late };
     }
     shown.read = first.value;
     shown.newer = false;
+    shown.unread = false;
   } else if (!shown.turned) late = (await unchanged(host, shown)).reading;
   shown.turned = false;
   return {
@@ -1424,13 +1465,13 @@ async function review(host      , shown       , agent               )           
     reading: late,
   };
 }
-return { unseen, reading, wait, unchanged, turn, review };
+return { unseen, reading, unreadable, wait, unchanged, turn, review };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { changes } = __m1;
 const { actionable, clean, el, text } = __m3;
-const { reading } = __m7;
+const { reading } = __m8;
 const STATES                                                                               = {
   running: { word: "Agent is working", tone: "accent" },
   stopped: { word: "Ready to review", tone: "warning" },
@@ -1470,7 +1511,7 @@ async function changed(host      , agents                  , picked        )    
     if (!files.ok) {
       if (!reading(files.refusal)) return true;
       late = true;
-      return before?.has ?? false;
+      return before?.has ?? (agent.state === "stopped" || agent.state === "finished");
     }
     read.set(agent.id, files.value);
     known.set(agent.id, { run, has: files.value.total > 0, stopped: agent.state !== "running" });
@@ -1481,12 +1522,12 @@ async function changed(host      , agents                  , picked        )    
 return { chip, sets, forget, changed };
 })();
 
-const __m9 = (() => {
+const __m10 = (() => {
 const { changes } = __m1;
 const { actionable, button, clean, el, heading, row, stack, text } = __m3;
 const { failed } = __m4;
-const { reading, review, wait } = __m7;
-const { chip } = __m8;
+const { reading, review, wait } = __m8;
+const { chip } = __m9;
 const STATUS                                        = {
   added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", copied: "Copied",
 };
@@ -1531,7 +1572,7 @@ async function look(
   return { diff, refusal };
 }
 
-function choices(agent       , shown       , { acceptable, unshown, reading: late }         )         {
+function choices(agent       , shown       , listed         , { acceptable, unshown, reading: late }         )         {
   const id = agent.id;
   const newer         = shown.newer
     ? [el({ kind: "status_chip", text: "Newer changes are waiting", tone: "warning" }), button("Show new changes", "show")]
@@ -1539,9 +1580,10 @@ function choices(agent       , shown       , { acceptable, unshown, reading: lat
   if (!actionable(id)) return newer;
   if (agent.state === "accepted") return [...newer, button("Undo accept", `undo:${id}`)];
   if (agent.state === "discarded") return [...newer, button("Restore", `restore:${id}`)];
-  const update = agent.state === "running" || (late && shown.read === null) ? [] : [button("Update from your branch", `update:${id}`)];
+  const update = agent.state === "running" || (late && shown.read === null) || shown.unread ? [] : [button("Update from your branch", `update:${id}`)];
   const take = acceptable ? [button(unshown ? "Accept without the full diff" : "Accept", `accept:${id}`)] : [];
-  const drop = shown.newer || shown.read === null ? [] : [button("Discard", `discard:${id}`)];
+  const readable = shown.read !== null || (shown.unread && !listed && agent.state !== "running");
+  const drop = shown.newer || !readable ? [] : [button("Discard", `discard:${id}`)];
   return [...newer, ...take, ...update, ...drop];
 }
 
@@ -1558,7 +1600,7 @@ async function detail(
     heading(`Changes from ${clean(agent.task)}`),
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
-    row(...choices(agent, shown, diff)),
+    row(...choices(agent, shown, paging.read !== null, diff)),
     ...asked,
     ...table,
     ...(paging.read === null && diff.reading ? [] : [diff.tree]),
@@ -1568,7 +1610,7 @@ async function detail(
 return { detail };
 })();
 
-const __m10 = (() => {
+const __m11 = (() => {
 const { utf8Bytes } = __m6;
 const { button, el, row, text } = __m3;
 const MESSAGE_BYTES_MAX = 4_096;
@@ -1675,37 +1717,15 @@ function dialog(draft       , newer         )       {
 return { INVALID, MOVED, none, fieldId, mayCommit, opened, dialog };
 })();
 
-const __m11 = (() => {
-const { unkept } = __m1;
-const { button, clean, el, heading, row, text } = __m3;
-const NOTHING         = { id: "", files: [] };
-
-async function lost(host      , id        )                  {
-  const read = await unkept(host, id);
-  return read.ok && read.value.files.length > 0 ? { id, files: read.value.files } : NOTHING;
-}
-
-function without({ id, files }        )       {
-  return el(
-    { kind: "card", action: null },
-    heading("Files that cannot be kept"),
-    text("These files could not be set aside. If you go on, they are deleted for good. Everything else can be restored."),
-    ...files.map((file) => text(clean(file), "muted")),
-    row(button("Discard without these files", `without:${id}`)),
-  );
-}
-return { NOTHING, lost, without };
-})();
-
 const { accept, acceptUnshown, commitOwnerFiles, discard, discardWithout, list, restore, undo, update } = __m1;
 const { TICK } = __m2;
 const { button, el, heading, reply, row, stack, text } = __m3;
 const { failed, words } = __m4;
-const { detail } = __m9;
-const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m10;
-const { turn, unchanged, unseen, wait } = __m7;
-const { changed, forget, sets } = __m8;
-const { NOTHING, lost, without } = __m11;
+const { detail } = __m10;
+const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m11;
+const { turn, unchanged, unseen, wait } = __m8;
+const { changed, forget, sets } = __m9;
+const { NOTHING, lost, without } = __m7;
 
 const KINDS = ["agent_desk.AgentsChanged"];
 
@@ -1823,7 +1843,7 @@ function movedSince(id        , why = "The agent's files changed since you read 
 
 async function discardChanges(host      , id        , read                          )                {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
-  if (tree === "") {
+  if (tree === "" && !(page.shown.id === id && page.shown.unread)) {
     page.problem = "Read the changes, then discard them.";
   } else if (!(await unchanged(host, page.shown)).same && page.shown.newer) {
     movedSince(id);
@@ -1833,7 +1853,7 @@ async function discardChanges(host      , id        , read                      
     page.unkept = code === "agents_ignored_files_not_kept" ? await lost(host, id) : NOTHING;
     if (code === "agents_changes_moved") {
       movedSince(id);
-    } else if (!discarded.ok && code === "agents_changes_moved_after_stop") {
+    } else if (!discarded.ok && (code === "agents_changes_moved_after_stop" || code === "agents_copy_unread")) {
       movedSince(id, words(discarded.refusal));
     } else if (settled(discarded, read === null
       ? "Discarded. You can restore these changes."
@@ -1877,7 +1897,7 @@ async function acceptChanges(host      , id        , message        )           
     return;
   }
   page.note = "";
-  if (!accepted.ok && code === "agents_index_left_old") {
+  if (!accepted.ok && (code === "agents_index_left_old" || code === "agents_copy_unread")) {
     page.draft = none(page.draft.turn);
     page.problem = words(accepted.refusal);
     forget();
