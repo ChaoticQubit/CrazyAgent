@@ -313,7 +313,10 @@ fn a_file_the_owner_may_not_remove_is_refused_at_once() {
     let file = case.write("kept/a.txt", "a");
     let folder = case.at("kept");
     ran("icacls", &[text(&folder), "/deny", "*S-1-1-0:(DC)"]);
-    ran("icacls", &[text(&file), "/deny", "*S-1-1-0:(D)"]);
+    ran("icacls", &[text(&file), "/deny", "*S-1-1-0:(DE)"]);
+    assert_eq!(case.text("kept/a.txt"), "a");
+    let opened = case.below.file(b"kept/a.txt").expect("opened");
+    drop(opened.expect("a file"));
     let began = Instant::now();
     for refused in [
         case.below.remove_own(b"kept/a.txt"),
@@ -326,7 +329,14 @@ fn a_file_the_owner_may_not_remove_is_refused_at_once() {
     let took = began.elapsed();
     assert!(took < Duration::from_secs(1), "{took:?}");
     assert_eq!(case.text("kept/a.txt"), "a");
+    assert!(case.nothing("b.txt"));
     ran("icacls", &[text(&folder), "/reset", "/t"]);
+    let moved = case.below.rename(b"kept/a.txt", &case.below, b"b.txt");
+    moved.expect("moved once allowed");
+    case.below
+        .remove_own(b"b.txt")
+        .expect("removed once allowed");
+    assert!(case.nothing("b.txt"));
 }
 
 #[test]
