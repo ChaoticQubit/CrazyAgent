@@ -86,6 +86,55 @@ fn hidden(c: char) -> bool {
         )
 }
 
+/// The code points an emoji starts from.
+fn emoji_base(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00a9}'
+            | '\u{00ae}'
+            | '\u{203c}'
+            | '\u{2049}'
+            | '\u{2122}'
+            | '\u{2139}'
+            | '\u{2194}'..='\u{21aa}'
+            | '\u{231a}'..='\u{23ff}'
+            | '\u{24c2}'
+            | '\u{25aa}'..='\u{27bf}'
+            | '\u{2934}'
+            | '\u{2935}'
+            | '\u{2b05}'..='\u{2b55}'
+            | '\u{3030}'
+            | '\u{303d}'
+            | '\u{3297}'
+            | '\u{3299}'
+            | '\u{1f000}'..='\u{1faff}'
+    )
+}
+
+/// Whether a text holds a hidden character, the selector right after an emoji and the
+/// joiner between two aside.
+fn hides(text: &str) -> bool {
+    let base = |found: Option<char>| found.is_some_and(emoji_base);
+    let mut before = [None; 2];
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let [near, far] = before;
+        let after = rest.peek().copied();
+        let joins = match c {
+            '\u{fe0e}' | '\u{fe0f}' => {
+                base(near) && !matches!(after, Some('\u{fe00}'..='\u{fe0f}'))
+            }
+            '\u{200d}' => base(if near == Some('\u{fe0f}') { far } else { near }) && base(after),
+            _ => false,
+        };
+        if hidden(c) && !joins {
+            return true;
+        }
+        before = [Some(c), near];
+    }
+    false
+}
+
 /// A note's words as they are stored. Input: what was typed. Output: it with plain line
 /// breaks and no blank ends, or the refusal of a blank, long or hidden text.
 fn words(typed: &str) -> Result<String, Refusal> {
@@ -97,7 +146,7 @@ fn words(typed: &str) -> Result<String, Refusal> {
     if text.len() > NOTE_BYTES_MAX {
         return Err(refused("memory_note_too_long"));
     }
-    if text.chars().any(hidden) {
+    if hides(&text) {
         return Err(refused("memory_note_hidden"));
     }
     Ok(text.into())

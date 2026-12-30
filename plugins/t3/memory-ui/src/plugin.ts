@@ -5,6 +5,7 @@ import type { Note, NotePage } from "../../../../crates/sdk/ts/src/generated/mem
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { bytes } from "../../context-ui/src/text.ts";
 import { underSections } from "../../project-ui/src/sections.ts";
 import { formTree, offered } from "./forms.ts";
 import type { Form } from "./forms.ts";
@@ -13,6 +14,7 @@ import { groups, shown } from "./notes.ts";
 const KINDS = ["memory.MemoryChanged"];
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
+const SEARCH_BYTES_MAX = 100;
 const SENTENCES: Readonly<Record<string, string>> = {
   memory_note_blank: "Write the note first.",
   memory_note_too_long: "A note can be up to 2,000 bytes. Shorten it or split it.",
@@ -20,7 +22,6 @@ const SENTENCES: Readonly<Record<string, string>> = {
   memory_duplicate: "You already have this note there.",
   memory_full: "There is no room for more: 200 notes in one place, 2,000 in all. Delete some first.",
   memory_note_missing: "This note was deleted.",
-  memory_search_long: "Search with fewer words.",
   plugin_off: "Memory is turned off under App plugins.",
 };
 
@@ -143,6 +144,15 @@ async function saving(host: Host, open: Form, inputs: Readonly<Record<string, st
   if (chosen !== undefined && report(await add(host, chosen[1], words))) form = null;
 }
 
+function searchFor(words: string): void {
+  if (bytes(words) > SEARCH_BYTES_MAX) {
+    problem = "Search with fewer words.";
+    return;
+  }
+  search = words;
+  after = null;
+}
+
 /** Carries out one action of the page. Inputs: the bound host, the action id and the form's
  * inputs. Output: none. */
 export async function act(host: Host, press: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
@@ -169,10 +179,7 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
     deleting = null;
     report(await remove(host, id));
   }
-  if (verb === "search") {
-    search = (inputs["q"] ?? "").trim();
-    after = null;
-  }
+  if (verb === "search") searchFor((inputs["q"] ?? "").trim());
   if (verb === "all") {
     search = "";
     after = null;

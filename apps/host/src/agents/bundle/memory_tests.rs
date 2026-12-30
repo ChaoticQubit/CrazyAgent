@@ -128,3 +128,37 @@ fn both_harnesses_are_handed_the_approved_notes_and_nothing_without_one() {
         assert!(kept, "the note is also in {}", name.display());
     }
 }
+
+#[test]
+fn a_note_is_refused_exactly_when_the_bundle_would_refuse_its_text() {
+    let owner = Owner::with([CLAUDE, CODEX], |desk, _| desk);
+    let hidden: Vec<char> = ('\0'..=char::MAX)
+        .filter(|&c| c != '\n' && c != '\t' && ui::hidden_char(c))
+        .collect();
+    let edges = hidden.iter().enumerate().filter(|&(at, &c)| {
+        let code = u32::from(c);
+        let before = at.checked_sub(1).map(|at| u32::from(hidden[at]));
+        let after = hidden.get(at + 1).map(|&c| u32::from(c));
+        before != code.checked_sub(1) || after != Some(code + 1)
+    });
+    let edged = edges.map(|(_, &c)| format!("a{c}b"));
+    let emoji = [
+        "Mind the \u{26a0}\u{fe0f} sign",
+        "\u{1f468}\u{200d}\u{1f4bb} works here",
+        "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+        "\u{26a0}\u{fe0f}\u{fe0f}",
+        "a\u{fe0f}",
+        "\u{1f468}\u{200d}b",
+        "a\u{200d}\u{1f4bb}",
+    ];
+    for text in edged.chain(emoji.map(str::to_owned)) {
+        let add = json!({ "project": null, "text": text });
+        let reply = owner.call("memory-ui", "memory.add", &add, false);
+        assert_eq!(
+            reply.get("output").is_none(),
+            ui::hidden_text(&text),
+            "{}: {reply}",
+            text.escape_unicode()
+        );
+    }
+}
