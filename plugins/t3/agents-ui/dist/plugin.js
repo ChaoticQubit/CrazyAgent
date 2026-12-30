@@ -923,6 +923,7 @@ const WORDS                                      = {
   agents_nothing_to_undo: "There is nothing to undo.",
   agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
   agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
+  agents_update_unfinished: "Your branch's changes are in the agent's copy, but the agent's own Git branch couldn't be moved. Nothing was lost. Check that nothing still works in that copy, then update again.",
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
   agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
