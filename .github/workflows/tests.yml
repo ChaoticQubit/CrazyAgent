@@ -89,7 +89,6 @@ jobs:
             grep -q "MEASURE reach $kind reached-all" "$ANSWERS/measured.txt"
             for stop in job helper; do grep -q "MEASURE leave $kind $stop asked-for-consoles" "$ANSWERS/measured.txt"; done
           done
-          if grep ' void' "$ANSWERS/measured.txt"; then echo "::warning::a row above got no console to look at, so its answer proves nothing there"; fi
       - name: Run the terminal rows again and again
         id: again
         if: ${{ !cancelled() }}
@@ -115,7 +114,9 @@ jobs:
           git checkout -- "$LAUNCH"
           grep -o 'MEASURE .*' "$ANSWERS/before.log" | tr -d '\r' | sort -u | sed 's/^/BEFORE /' | tee "$ANSWERS/before.txt"
           if [ "$code" -eq 0 ]; then echo "::error::the start before reached no console of the user's, so the new start changes nothing"; exit 1; fi
-          grep -q "a console of the user's: " "$ANSWERS/before.log" || { echo "::error::the row failed for another reason"; exit 1; }
+          for host in host-at-start host-of-a-program-below; do
+            grep -q "a console of the user's: $host program=conhost.exe contained=false" "$ANSWERS/before.log" || { echo "::error::with the start before, $host was not the user's console host"; exit 1; }
+          done
           echo "BEFORE row=red" | tee -a "$ANSWERS/before.txt"
       - name: What a detached start would answer
         if: ${{ !cancelled() }}
