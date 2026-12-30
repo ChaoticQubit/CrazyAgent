@@ -363,3 +363,44 @@ fn a_warden_end_closed_while_the_engine_waits_ends_the_wait_without_spinning() {
         "{passes} read passes for an end closed 100 ms in"
     );
 }
+
+/// The log words of a run name its own warden's process and tell a warden that waits from one
+/// that ended its run by itself.
+#[test]
+fn a_warden_says_which_process_it_is_and_whether_it_fired_by_itself() {
+    let run = DetachingRun::new(&STAND_IN);
+    let (mut child, warden) = spawn(&mut run.command(&run.profile)).unwrap();
+    let mut warden = warden.unwrap();
+    let processes = run.processes();
+    let process = warden.process.unwrap();
+    let parent = kernel_processes::spawn_gate::collected(Command::new("/bin/ps").args([
+        "-o",
+        "ppid=",
+        "-p",
+        &process.to_string(),
+    ]))
+    .unwrap();
+    let parent = String::from_utf8(parent.stdout).unwrap();
+    assert_eq!(parent.trim(), child.id().to_string());
+    assert_eq!(warden.told(), format!(" own_warden={process} waiting"));
+    warden.engine.shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(reaped_within(&mut child, Duration::from_secs(10)));
+    assert_eq!(warden.told(), format!(" own_warden={process} line_ended"));
+    assert_eq!(warden.told(), format!(" own_warden={process} line_ended"));
+    assert_eq!(warden.fire(FIRE_TIME), Ok(()));
+    assert_eq!(survivors(processes, Duration::from_secs(10)), []);
+}
+
+/// A warden whose read of its line failed says so with the error's number, and its run's end is
+/// still confirmed.
+#[test]
+fn a_warden_whose_line_failed_is_told_apart_and_still_confirmed() {
+    use std::io::Write;
+    let (engine, mut line) = kernel_processes::spawn_gate::unix_pair_std().unwrap();
+    line.write_all(b"BA").unwrap();
+    let mut warden = Warden::reported(engine, FIRE_TIME);
+    line.write_all(b"R\x04").unwrap();
+    assert!(warden.told().ends_with(" line_failed errno=4"));
+    drop(line);
+    assert_eq!(warden.fire(FIRE_TIME), Ok(()));
+}

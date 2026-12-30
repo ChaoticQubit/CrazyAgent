@@ -43,6 +43,7 @@ thread_local! {
 pub struct Warden {
     engine: std::os::unix::net::UnixStream,
     report: Vec<u8>,
+    process: Option<i32>,
 }
 
 /// No warden exists off macOS: Bubblewrap's PID namespace and the Windows job end a run's processes
@@ -184,9 +185,11 @@ fn hear(
 impl Warden {
     /// Waits up to `wait` for the warden's first report, which it writes only after it has
     /// started its own session. Inputs: the engine's end and the wait. Output: the warden
-    /// holding that report, or none when it did not come in time, which [`Warden::fire`]
-    /// then reports as unconfirmed.
+    /// holding that report and the process number of its last writer, or no report when it did
+    /// not come in time, which [`Warden::fire`] then reports as unconfirmed.
     fn reported(engine: std::os::unix::net::UnixStream, wait: Duration) -> Self {
+        use nix::sys::socket::{getsockopt, sockopt};
+
         let mut report = Vec::new();
         let mut next = [0_u8; 1];
         let deadline = Instant::now() + wait;
@@ -198,7 +201,34 @@ impl Warden {
             }
         }
         assert!(report.len() <= FIRST_REPORT_BYTES);
-        Self { engine, report }
+        let process = getsockopt(&engine, sockopt::LocalPeerPid).ok();
+        Self {
+            engine,
+            report,
+            process,
+        }
+    }
+
+    /// What the warden has done so far with its end still open, without waiting: its process
+    /// number, `unknown` when it could not be read, and `waiting`, `line_ended` or
+    /// `line_failed errno=N` when it killed its sandbox by itself, or its raw report. Output:
+    /// the words, after a space.
+    pub fn told(&mut self) -> String {
+        let mut buffer = [0_u8; REPORT_BYTES_MAX];
+        let room = REPORT_BYTES_MAX.saturating_sub(self.report.len()).max(1);
+        if let Heard::Bytes(count) = hear(&self.engine, &mut buffer[..room], Instant::now()) {
+            self.report.extend_from_slice(&buffer[..count]);
+        }
+        let process = self
+            .process
+            .map_or_else(|| "unknown".to_owned(), |process| process.to_string());
+        let did = match self.report.as_slice() {
+            b"BA" => "waiting".to_owned(),
+            b"BAF" => "line_ended".to_owned(),
+            [b'B', b'A', b'R', errno] => format!("line_failed errno={errno}"),
+            other => format!("report={}", other.escape_ascii()),
+        };
+        format!(" own_warden={process} {did}")
     }
 
     /// Shuts the engine's end so the warden stops every process left in its run's sandbox,
@@ -208,7 +238,9 @@ impl Warden {
     /// not confined at start, or `warden_unconfirmed` otherwise.
     pub fn fire(self, wait: Duration) -> Result<(), &'static str> {
         let deadline = Instant::now() + wait;
-        let Self { engine, mut report } = self;
+        let Self {
+            engine, mut report, ..
+        } = self;
         if engine.set_nonblocking(true).is_err() {
             return Err("warden_unconfirmed");
         }
@@ -228,7 +260,7 @@ impl Warden {
             }
         }
         match report.as_slice() {
-            b"BAF" => Ok(()),
+            b"BAF" | [b'B', b'A', b'R', _] => Ok(()),
             b"BU" => Err("warden_unarmed"),
             _ => Err("warden_unconfirmed"),
         }
@@ -246,6 +278,11 @@ impl Warden {
 impl kernel_processes::exec::Containment for Warden {
     fn end(self: Box<Self>) -> Result<(), &'static str> {
         (*self).fire(FIRE_TIME)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn told(&mut self) -> String {
+        Warden::told(self)
     }
 }
 
