@@ -206,3 +206,22 @@ fn a_stored_cache_choice_nobody_knows_reads_as_the_stricter_one() {
     assert_eq!(launched.tool_cache, ToolCacheScope::PerAgent);
     assert_eq!(launched.home_caches, HomeCaches::ClearEveryLaunch);
 }
+
+#[test]
+fn the_page_reads_the_saved_clearing_choice() {
+    let folder = tempfile::tempdir().unwrap();
+    let homes = ToolHomes::at(folder.path());
+    let shown = |saved: Option<&str>| {
+        let shown = choices(saved, folder.path(), &homes).unwrap();
+        (shown.home_caches, shown.home_caches_unavailable)
+    };
+    let kept = r#"{"access":"sandboxed","toolchains":[],"home_caches":"keep"}"#;
+    let odd = r#"{"access":"sandboxed","toolchains":[],"home_caches":7}"#;
+    for (saved, choice) in [
+        (None, "clear_when_raised"),
+        (Some(kept), "keep"),
+        (Some(odd), "clear_every_launch"),
+    ] {
+        assert_eq!(shown(saved), (choice.into(), String::new()), "{saved:?}");
+    }
+}

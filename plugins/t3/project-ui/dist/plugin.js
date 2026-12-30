@@ -2567,7 +2567,7 @@ const option = (label        , means        , on         , id        )       =>
   el(
     { kind: "card", action: { id, inputs: [] } },
     row(text(label), ...(on ? [el({ kind: "status_chip", text: "Selected", tone: "normal" })] : [])),
-    text(means, "muted"),
+    ...(means === "" ? [] : [text(means, "muted")]),
   );
 
 const declined = (code        )          => code === "owner_declined" || code === "confirm_refused";
@@ -3703,6 +3703,12 @@ const CACHES                   = [
   { value: "per_agent", label: "One per agent", means: "No agent sees what another downloaded, but each downloads its own packages." },
 ];
 
+const HOME_CACHES                   = [
+  { value: "keep", label: "Keep", means: "An agent keeps its .cache and npm cache from start to start, whatever level wrote them, so tools download less." },
+  { value: "clear_when_raised", label: "Clear when access is raised", means: "An agent loses its .cache and npm cache when it starts with more access than a run that filled them, so nothing a narrower run left there reaches a wider one." },
+  { value: "clear_every_launch", label: "Clear every launch", means: "An agent loses its .cache and npm cache at every start; tools download what they need again." },
+];
+
 let shown               = null;
 let draft                                                                                                       = null;
 let note = "";
@@ -3721,10 +3727,11 @@ const stored = (read               )         => ({
   network: read.network,
   allowed: new Set(read.toolchains.filter((each) => each.allowed).map((each) => each.id)),
   cache: read.tool_cache,
+  homeCaches: read.home_caches,
 });
 
 const same = (a        , b        )          =>
-  a.access === b.access && a.network === b.network && a.cache === b.cache && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
+  a.access === b.access && a.network === b.network && a.cache === b.cache && a.homeCaches === b.homeCaches && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
 
 const cards = (group       , list                  , value        )         =>
   list.map((each) => option(each.label, each.means, each.value === value, `${group}:${each.value}`));
@@ -3756,6 +3763,19 @@ function toolCache(read               , picked        )         {
     title,
     ...(picked.access === "full" ? [text("Full access runs agents without a sandbox, so their tools use their own caches.", "muted")] : []),
     ...cards("tool_cache", CACHES, picked.cache),
+  ];
+}
+
+function homeCaches(read               , picked        )         {
+  const title = titled("Tool caches in agent homes", saved === "home_caches");
+  if (read.home_caches_unavailable !== "") return [title, text(clean(read.home_caches_unavailable), "muted")];
+  return [
+    title,
+    ...HOME_CACHES.map((each) => option(each.label, each.value === picked.homeCaches ? each.means : "", each.value === picked.homeCaches, `home_caches:${each.value}`)),
+    el(
+      { kind: "fold", title: "More about these caches", open: false },
+      text("A new choice counts from an agent's next start. If CrazyAgent stops unexpectedly, running agents lose these caches. Caches kept elsewhere, such as pip, Go and Homebrew, are cleared at every start.", "muted"),
+    ),
   ];
 }
 
@@ -3793,6 +3813,8 @@ async function accessSection(host      , project        )                {
     ...saving("toolchains"),
     ...toolCache(read.value, picked),
     ...saving("tool_cache"),
+    ...homeCaches(read.value, picked),
+    ...saving("home_caches"),
     el(
       { kind: "fold", title: "What a change does to running agents", open: false },
       text("A change reaches each agent and shell when it next starts.", "muted"),
@@ -3813,7 +3835,8 @@ function composed({ held, read }       , picked        )         {
     .map((each) => ({ toolchain: each.id, allowed: !each.allowed }));
   const kept = (before.toolchains ?? []).filter((each) => changed.every((next) => next.toolchain !== each.toolchain));
   const cache = before.tool_cache !== undefined || picked.cache !== read.tool_cache ? { tool_cache: picked.cache } : {};
-  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed], ...cache });
+  const home = before.home_caches !== undefined || picked.homeCaches !== read.home_caches ? { home_caches: picked.homeCaches } : {};
+  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed], ...cache, ...home });
 }
 
 function change({ held, read }       , group       , next                 )       {
@@ -3825,6 +3848,7 @@ function pick(at       , group                    , value        , inputs       
   if (group === "access" && offered(at.read).some((each) => each.value === value)) change(at, "access", { access: value });
   if (group === "network" && NETWORKS.some((each) => each.value === value)) change(at, "network", { network: value });
   if (group === "tool_cache" && at.read.tool_cache_unavailable === "" && CACHES.some((each) => each.value === value)) change(at, "tool_cache", { cache: value });
+  if (group === "home_caches" && at.read.home_caches_unavailable === "" && HOME_CACHES.some((each) => each.value === value)) change(at, "home_caches", { homeCaches: value });
   if (group !== "toolchain" || at.read.toolchains.every((each) => each.id !== value)) return;
   const allowed = new Set((draft?.picked ?? stored(at.read)).allowed);
   if (inputs[`toolchain-${value}`] === "true") allowed.add(value);

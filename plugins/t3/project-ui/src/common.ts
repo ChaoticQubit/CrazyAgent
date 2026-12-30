@@ -57,12 +57,12 @@ export const titled = (name: string, saved: boolean): Tree =>
   (saved ? row(heading(name), text("Saved", "success")) : heading(name));
 
 /** One choice drawn as a card: its name, one short line and a mark on the selected one. Inputs:
- * the name, the line, whether it is selected and the action a press runs. Output: the card. */
+ * the name, the line, empty for none, whether it is selected and the action a press runs. Output: the card. */
 export const option = (label: string, means: string, on: boolean, id: string): Tree =>
   el(
     { kind: "card", action: { id, inputs: [] } },
     row(text(label), ...(on ? [el({ kind: "status_chip", text: "Selected", tone: "normal" })] : [])),
-    text(means, "muted"),
+    ...(means === "" ? [] : [text(means, "muted")]),
   );
 
 /** Whether the owner said no to a change, which is an answer and not a failure. Input: the
