@@ -23,9 +23,11 @@ function hiddenChar(point: number): boolean {
     || point === 0x061c || point === 0x115f || point === 0x1160 || point === 0x17b4
     || point === 0x17b5 || (point >= 0x180b && point <= 0x180f)
     || (point >= 0x200b && point <= 0x200f) || (point >= 0x2028 && point <= 0x202e)
-    || (point >= 0x2060 && point <= 0x206f) || point === 0x3164
+    || (point >= 0x2060 && point <= 0x206f) || point === 0x2800 || point === 0x3164
+    || point === 0xe000
     || (point >= 0xfe00 && point <= 0xfe0f) || point === 0xfeff || point === 0xffa0
-    || (point >= 0xfff0 && point <= 0xfffb) || (point >= 0x1bca0 && point <= 0x1bca3)
+    || (point >= 0xfff0 && point <= 0xfffc) || (point >= 0x13430 && point <= 0x13442)
+    || point === 0x16fe4 || (point >= 0x1bca0 && point <= 0x1bca3) || point === 0x1d159
     || (point >= 0x1d173 && point <= 0x1d17a) || (point >= 0xe0000 && point <= 0xe0fff);
 }
 

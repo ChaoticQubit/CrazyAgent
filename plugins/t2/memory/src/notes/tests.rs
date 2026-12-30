@@ -178,6 +178,7 @@ fn hidden_blank_and_long_notes_are_refused_and_a_stored_one_never_stops_a_launch
     for hidden in [
         "a\u{202e}b",
         "a\u{200b}b",
+        "a\u{e000}b",
         "a\u{1b}[31mb",
         "\u{fe0f}",
         "a\rb",

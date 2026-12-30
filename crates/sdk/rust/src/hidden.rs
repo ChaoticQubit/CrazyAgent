@@ -14,8 +14,8 @@ pub fn marked(text: &str) -> impl Iterator<Item = (char, bool)> + '_ {
 
 /// Finds characters a reviewer cannot see or that reorder what they see: controls other
 /// than line breaks and tabs, bidi marks, zero-width, tag, hieroglyph format and other
-/// default-ignorable code points, and line or paragraph separators. One emoji selector or
-/// joiner inside an emoji stays allowed. Input: the text. Output: true when the text holds
+/// default-ignorable code points, line or paragraph separators, and the private use character
+/// U+E000, which no font agrees on. One emoji selector or joiner inside an emoji stays allowed. Input: the text. Output: true when the text holds
 /// any other one.
 pub fn hidden_text(text: &str) -> bool {
     text.chars().any(hidden_char) && marked(text).any(|(_, hidden)| hidden)
@@ -24,6 +24,7 @@ pub fn hidden_text(text: &str) -> bool {
 /// Whether one character is hidden, wherever it stands. Input: it. Output: the answer.
 pub fn hidden_char(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
+        || c == '\u{e000}'
         || matches!(
             c,
             '\u{00ad}'
