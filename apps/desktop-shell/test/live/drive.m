@@ -9,7 +9,7 @@
  * Files in `CA_DRIVE` drive the page: `.js` an async body, `.shot` a snapshot path, `.mouse`
  * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.type` keys on the terminal view, `.picture` a path for the window, `.responder` which view has the keys, `.views` the
  * windows and their native views, `.editortype` keys on the editor view when it has them, `.compose` a path for the page with
- * the editor view drawn on it,
+ * the editor view drawn on it, `.editorjs` a script in the page of the editor the main window shows,
  * `.stroke` one key with a key code, `.menus` the app menu's titles, `.capture` what the editor
  * view says to a page that asks for the camera, `.quit`, `.close`. For the editor's own window,
  * named by its title: `.ownjs` a script in its page, `.owntype` keys, `.ownframe` a new place,
@@ -397,6 +397,9 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
     } else if ([file.pathExtension isEqualToString:@"ownjs"]) {
         [editorIn(ownWindow(part(text, 0))) callAsyncJavaScript:part(text, 1) arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld
             completionHandler:^(id value, NSError *error) { answer(folder, stem, value, error); }];
+    } else if ([file.pathExtension isEqualToString:@"editorjs"]) {
+        [editorIn(web.window) callAsyncJavaScript:text arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld
+            completionHandler:^(id value, NSError *error) { answer(folder, stem, value, error); }];
     } else if ([file.pathExtension isEqualToString:@"ownframe"]) {
         [ownWindow(part(text, 0)) setFrame:NSRectFromString(part(text, 1)) display:YES];
         answer(folder, stem, nil, nil);
@@ -459,7 +462,7 @@ static void poll(NSString *folder) {
             [pids writeToFile:ready atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
-            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close", @"responder", @"editortype", @"stroke", @"menus", @"compose", @"capture", @"quit", @"owntype", @"ownjs", @"ownframe", @"ownpicture", @"back"] containsObject:file.pathExtension]) run(folder, file, web);
+            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close", @"responder", @"editortype", @"stroke", @"menus", @"compose", @"capture", @"quit", @"owntype", @"ownjs", @"editorjs", @"ownframe", @"ownpicture", @"back"] containsObject:file.pathExtension]) run(folder, file, web);
         }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ poll(folder); });
