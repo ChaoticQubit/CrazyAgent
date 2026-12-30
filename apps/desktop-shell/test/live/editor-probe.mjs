@@ -1,18 +1,16 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
 import { waitUntil } from "./wait.mjs";
 
 const START_MS = 90_000;
-const SETTLE_MS = 3000;
 
 /** An extension of the run's own that sits among the ones the editor's build ships, which no
  * allow list holds back. It runs each body left in the project's `.probe` folder with the
  * editor's interface in reach and leaves what that gave beside it. Only the newest one answers. */
 const MANIFEST = {
   name: "live-probe", publisher: "live", version: "1.0.0", main: "./main.js",
-  engines: { vscode: "^1.100.0" }, extensionKind: ["workspace"], activationEvents: ["*"],
+  engines: { vscode: "^1.100.0" }, extensionKind: ["workspace"], activationEvents: ["onStartupFinished"],
   capabilities: { untrustedWorkspaces: { supported: true } },
 };
 
@@ -58,7 +56,7 @@ export function installProbe(build) {
 
 /** Runs bodies in the extension host of the editor open on a project. Input: the project's
  * folder. Output: `fresh`, which does what starts an editor or loads its page again and waits
- * for the new extension host, and `ask`, which runs a body with `vscode`, `require` and `kept`
+ * until every extension that starts with the editor has, and `ask`, which runs a body with `vscode`, `require` and `kept`
  * in reach and gives its answer. */
 export function probeOf(project) {
   const drop = join(project, ".probe");
@@ -69,7 +67,6 @@ export function probeOf(project) {
       const last = read("here");
       await start();
       await waitUntil("the probe in a new extension host", () => read("here"), (pid) => pid !== null && pid !== last, START_MS);
-      await pause(SETTLE_MS);
     },
     async ask(body, ms = 30_000) {
       const name = String((calls += 1));
