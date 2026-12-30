@@ -9,6 +9,7 @@ use kernel_sandbox::policy::AgentAccess;
 use super::LOOKED;
 use super::hidden_tests::{again, committed, graphed_at, hidden_since, listed, refusal, started};
 use crate::agents::land::steps::acting;
+use crate::agents::tests::git;
 
 /// The refusal of a start whose old graph could not be removed.
 const STAYS: &str = "agents_graph_copy_stays";
@@ -139,9 +140,15 @@ fn an_old_graph_goes_whatever_the_letter_case_of_its_folder_or_the_agents_ignore
 fn a_graph_file_the_agent_committed_is_told_in_any_letter_case_of_its_folder() {
     let (case, plain) = graphed_at(AgentAccess::Sandboxed);
     let agent = started(&case);
-    committed(&case, &agent, "graph.json");
     let copy = case.worktree(&agent);
     fs::rename(copy.join("graphify-out"), copy.join("Graphify-Out")).expect("renamed");
+    fs::write(copy.join("Graphify-Out/graph.json"), "the agent's").expect("a file");
+    git(&copy, &["add", "-f", "Graphify-Out/graph.json"]);
+    git(&copy, &["commit", "-qm", "kept"]);
+    assert_eq!(
+        git(&copy, &["ls-files", "Graphify-Out"]),
+        "Graphify-Out/graph.json"
+    );
     hidden_since(&case, &plain);
     again(&case, &agent);
     assert_eq!(listed(&case, &agent).as_deref(), Some("the agent's"));
