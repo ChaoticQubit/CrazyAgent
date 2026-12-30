@@ -71,7 +71,7 @@ pub fn judge_store_before_label(facts: &Facts, user: &[u8]) -> Result<(), &'stat
 /// no link or junction, a local volume, a trusted owner, a list giving no other SID a right
 /// that changes it, and no label letting a lower integrity process write it. It has one name
 /// unless SYSTEM, the administrators or TrustedInstaller own it and only they may change it,
-/// as the system's programs and Git for Windows do: every name shares the one list, so what
+/// as a program installed for all users is: every name shares the one list, so what
 /// the user may change under another name could change here. That refusal, [`SECOND_NAME`],
 /// is given only to a program without another fault. Inputs: the facts and the user's
 /// SID. Output: Ok, or the reason it is refused.

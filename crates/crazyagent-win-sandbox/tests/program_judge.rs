@@ -191,7 +191,7 @@ fn a_label_that_lets_a_lower_integrity_process_write_a_program_is_refused() {
     assert_eq!(judge_program(&inherit_only, &USER), Ok(()));
 }
 
-/// The system's programs and Git for Windows keep files under more than one name, so a
+/// A system or an installer may keep a file under more than one name, so a
 /// program SYSTEM, the administrators or TrustedInstaller own may have several while no one
 /// else, this user included, has a right to change it: all names share one access list, so
 /// a right given through a name elsewhere would hold for the program too.

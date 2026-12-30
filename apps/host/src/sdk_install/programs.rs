@@ -298,7 +298,7 @@ impl Provide for Programs {
 
     fn refused(&self, _: &'static str, program: String) -> Result<Option<String>, Refusal> {
         known(&program)?;
-        let passed_over = finding::resolve(&program, &self.places).err();
+        let passed_over = crate::sdk_exec::resolve_program(&program, &self.places).err();
         Ok(passed_over
             .as_ref()
             .and_then(crate::start_checks::open_part)

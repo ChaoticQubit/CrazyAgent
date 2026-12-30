@@ -237,14 +237,19 @@ fn a_file_that_cannot_be_read_is_refused_whichever_it_is() {
 }
 
 /// A git of Git for Windows is judged with the programs it hands its work to, those that are
-/// there, and no other program is.
+/// there, and no other program is, whatever stands beside the folder Git is installed in.
 #[test]
 fn a_git_is_judged_with_the_programs_it_hands_its_work_to() {
     let case = Case::with("other");
     let git = case.root.join("tools").join("cmd").join("git.exe");
     assert!(handed_to(&git).is_empty());
+    let beside = case.root.join("usr").join("bin").join("sh.exe");
+    std::fs::create_dir_all(beside.parent().expect("a folder")).expect("made");
+    std::fs::write(&beside, "").expect("another shell");
+    assert!(handed_to(&git).is_empty());
     let made: Vec<PathBuf> = [
         "ucrt64/bin/git.exe",
+        "ucrt64/libexec/git-core/git-remote-https.exe",
         "mingw64/bin/git.exe",
         "usr/bin/sh.exe",
     ]
@@ -269,7 +274,11 @@ fn a_windows_git_is_refused_for_the_git_and_the_shell_it_starts() {
     let case = Case::with("git");
     let _scope = LayoutScope::enter(&case.layout);
     let places = case.places(&case.folder);
-    for file in ["ucrt64\\bin\\git.exe", "usr\\bin\\sh.exe"] {
+    for file in [
+        "ucrt64\\bin\\git.exe",
+        "ucrt64\\libexec\\git-core\\git-remote-https.exe",
+        "usr\\bin\\sh.exe",
+    ] {
         let file = case.root.join("tools").join(file);
         std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
         stand_in(&file);
