@@ -11,11 +11,11 @@ use windows_sys::Win32::Security::{
     GetSecurityDescriptorDacl, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION,
     OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SE_DACL_AUTO_INHERIT_REQ,
     SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SetKernelObjectSecurity,
-    SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+    SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorSacl,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
@@ -23,17 +23,28 @@ const DRIVE_FIXED: u32 = 3;
 /// Read and write as a whole for a file: what a boxed git needs on the null device.
 const NULL_DEVICE_RIGHTS: u32 = 0x0012_019F;
 
-/// One place an administrator's entry goes for every app container: on the object itself only,
+/// One place an entry goes, for every app container or for one: on the object itself only,
 /// inherited by nothing.
 #[derive(Clone)]
 pub struct Place {
     pub path: String,
     rights: u32,
     flags: u32,
+    sid: Vec<u8>,
 }
 
-/// The root of every fixed drive: read attributes and synchronize.
-pub fn drive_roots() -> Vec<Place> {
+/// A folder and the rights on the folder itself for the app containers `sid` names.
+pub fn folder(path: &str, rights: u32, sid: &[u8]) -> Place {
+    Place {
+        path: path.to_owned(),
+        rights,
+        flags: FILE_FLAG_BACKUP_SEMANTICS,
+        sid: sid.to_vec(),
+    }
+}
+
+/// The root of every fixed drive.
+pub fn drive_roots(rights: u32) -> Vec<Place> {
     // SAFETY: the call takes nothing.
     let drives = unsafe { GetLogicalDrives() };
     (0..26u8)
@@ -43,11 +54,7 @@ pub fn drive_roots() -> Vec<Place> {
             // SAFETY: the root is zero-terminated and outlives the call.
             unsafe { GetDriveTypeW(wide(root).as_ptr()) == DRIVE_FIXED }
         })
-        .map(|path| Place {
-            path,
-            rights: DRIVE_ROOT_RIGHTS,
-            flags: FILE_FLAG_BACKUP_SEMANTICS,
-        })
+        .map(|path| folder(&path, rights, &ALL_APPLICATION_PACKAGES))
         .collect()
 }
 
@@ -57,6 +64,7 @@ pub fn null_device() -> Place {
         path: r"\\.\NUL".into(),
         rights: NULL_DEVICE_RIGHTS,
         flags: 0,
+        sid: ALL_APPLICATION_PACKAGES.to_vec(),
     }
 }
 
@@ -67,6 +75,7 @@ pub fn mount_manager() -> Place {
         path: r"\\.\MountPointManager".into(),
         rights: DRIVE_ROOT_RIGHTS,
         flags: 0,
+        sid: ALL_APPLICATION_PACKAGES.to_vec(),
     }
 }
 
@@ -210,12 +219,9 @@ fn change(
     }
 }
 
-/// Adds the place's entry for every app container. Output: what was done, or what failed.
+/// Adds the place's entry. Output: what was done, or what failed.
 pub fn add(place: &Place) -> String {
-    change(place, |list| {
-        with_allow(list, &ALL_APPLICATION_PACKAGES, place.rights)
-    })
-    .map_or_else(
+    change(place, |list| with_allow(list, &place.sid, place.rights)).map_or_else(
         |why| why,
         |done| format!("{done} rights=0x{:08X}", place.rights),
     )
@@ -223,8 +229,36 @@ pub fn add(place: &Place) -> String {
 
 /// Takes the place's entry back. Output: what was done, or what failed.
 pub fn remove(place: &Place) -> String {
-    change(place, |list| {
-        without_allow(list, &ALL_APPLICATION_PACKAGES, place.rights)
-    })
-    .map_or_else(|why| why, str::to_owned)
+    change(place, |list| without_allow(list, &place.sid, place.rights))
+        .map_or_else(|why| why, str::to_owned)
+}
+
+/// Takes the integrity label off a file or folder, so Windows counts it as an unlabelled one
+/// again. Output: what was done, or what failed.
+pub fn unlabel(path: &str) -> String {
+    let object = match open(path, READ_CONTROL | WRITE_OWNER, FILE_FLAG_BACKUP_SEMANTICS) {
+        Ok(object) => object,
+        Err(code) => return format!("open=error-{code}"),
+    };
+    let empty = ACL {
+        AclRevision: 2,
+        Sbz1: 0,
+        AclSize: size_of::<ACL>() as u16,
+        AceCount: 0,
+        Sbz2: 0,
+    };
+    let mut fresh = SECURITY_DESCRIPTOR::default();
+    let to = (&raw mut fresh).cast();
+    // SAFETY: the descriptor and the empty list outlive the calls, the object is live and was
+    // opened with the right a label needs.
+    let written = unsafe {
+        InitializeSecurityDescriptor(to, SECURITY_DESCRIPTOR_REVISION) != 0
+            && SetSecurityDescriptorSacl(to, 1, &raw const empty, 0) != 0
+            && SetKernelObjectSecurity(object.0, LABEL_SECURITY_INFORMATION, to) != 0
+    };
+    if written {
+        "done".into()
+    } else {
+        format!("write=error-{}", last())
+    }
 }

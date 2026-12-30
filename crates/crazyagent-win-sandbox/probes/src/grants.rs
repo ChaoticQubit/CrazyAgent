@@ -145,3 +145,34 @@ pub fn all(helper: &str) {
         }
     }
 }
+
+/// The cost when the box is started on an empty project first and the files come after, made
+/// by the unboxed side, and the cost of the end when the project is deleted before the entries
+/// are taken back.
+pub fn filled(helper: &str) {
+    let files = SIZES[2];
+    for at in 0..SAMPLES {
+        let case = Case::new(&format!("filled-{at}"), &[]);
+        let empty = case.warm(helper, LIMIT);
+        let made = fill(&case.project, files);
+        let full = case.warm(helper, LIMIT);
+        let last = case.project.join("part0").join("folder0").join("file0.txt");
+        let (_, sid) = case.sid();
+        let held = crate::entries::shown(&crate::case::text(&last)).contains(&sid);
+        let started = Instant::now();
+        let gone = fs::remove_dir_all(&case.project);
+        let deleted = started.elapsed().as_millis();
+        let started = Instant::now();
+        let released = case.release();
+        println!(
+            "PROBE 5.filled.sample{at} empty-start-ms={} exit={} fill-ms={} full-start-ms={} exit={} \
+             file-has-the-entry={held} delete-ms={deleted} {gone:?} back-ms={} {released}",
+            empty.took.as_millis(),
+            exit(empty.code),
+            made.as_millis(),
+            full.took.as_millis(),
+            exit(full.code),
+            started.elapsed().as_millis()
+        );
+    }
+}

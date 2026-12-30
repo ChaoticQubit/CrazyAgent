@@ -27,13 +27,16 @@ fn main() {
         ["programs", helper, harness] => programs::all(helper, harness),
         ["moved", helper] => moved::all(helper),
         ["grants", helper] => grants::all(helper),
+        ["filled", helper] => grants::filled(helper),
         ["console-run", rest @ ..] => console::run_one(rest),
         ["console-hold", rest @ ..] => console::hold_one(rest),
         ["child-console", report] => console::child(report),
         ["child-idle"] => std::thread::sleep(std::time::Duration::from_secs(90)),
         ["child-files", steps @ ..] => moved::child(steps),
         _ => {
-            eprintln!("usage: win-probes console|programs|moved|grants <helper> [harness folder]");
+            eprintln!(
+                "usage: win-probes console|programs|moved|grants|filled <helper> [harness folder]"
+            );
             std::process::exit(2);
         }
     }
