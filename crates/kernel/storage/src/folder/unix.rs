@@ -1,12 +1,13 @@
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 
-use super::{Mark, Step, Stood, folders_of, lacks, split};
+use super::{Mark, Step, Stood, Told, folders_of, lacks, split};
 
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -17,6 +18,10 @@ const FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
 
+/// The mode of a file only its owner has rights to, theirs to run included, which no git gives
+/// one.
+const PRIVATE: u32 = 0o700;
+
 impl Mark {
     #[allow(clippy::unnecessary_cast)]
     fn of(found: &Stat) -> Self {
@@ -26,6 +31,20 @@ impl Mark {
             written: (found.st_mtime as i64, found.st_mtime_nsec as i64),
         }
     }
+}
+
+/// What tells an open file from another program's of its name. Input: the file.
+///
+/// # Errors
+///
+/// The disk's own.
+pub fn told(file: &File) -> io::Result<Told> {
+    let found = file.metadata()?;
+    Ok(Told {
+        number: found.ino(),
+        names: found.nlink(),
+        private: found.mode() & 0o777 == PRIVATE,
+    })
 }
 
 /// An open folder and everything below it. Every path is relative to it, every part of a
@@ -368,6 +387,17 @@ impl Below {
         let folder = self.folder(folder)?.ok_or(ErrorKind::NotFound)?;
         let into = self.folder(into)?.ok_or(ErrorKind::NotFound)?;
         Ok(rustix::fs::renameat(&folder, old, &into, new)?)
+    }
+
+    /// Gives a file that came from an agent's box the rights a new file in its folder gets, so
+    /// that the box can no longer change it. Here a file has no rights a box gave it, and this
+    /// does nothing. Inputs: the path and the mark the file has.
+    ///
+    /// # Errors
+    ///
+    /// None here.
+    pub fn list_again(&self, _path: &[u8], _ours: Mark) -> io::Result<()> {
+        Ok(())
     }
 
     /// Removes the folder at a path when it is empty.
