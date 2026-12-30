@@ -8,6 +8,9 @@ pub(super) const SHAPE_1: &str = include_str!("shape_1.sql");
 /// The tables of the builds before version 1 that version 1 has no more or writes otherwise.
 const BEFORE_1: &str = include_str!("before_1.sql");
 
+/// The move tables as the builds that first kept one record for each project wrote them.
+const BEFORE_1_EXCHANGE: &str = include_str!("before_1_exchange.sql");
+
 /// One change of an existing store.
 #[derive(Clone, Copy)]
 pub(super) struct Step {
@@ -45,7 +48,11 @@ pub(super) fn newest(steps: &[Step]) -> i64 {
 ///
 /// SQLite's when the known shapes cannot be made.
 pub(super) fn is_unnumbered(found: &Shape) -> rusqlite::Result<bool> {
-    let known = [Shape::made_by(SHAPE_1)?, Shape::made_by(BEFORE_1)?];
+    let known = [
+        Shape::made_by(SHAPE_1)?,
+        Shape::made_by(BEFORE_1)?,
+        Shape::made_by(BEFORE_1_EXCHANGE)?,
+    ];
     Ok(found.has("state") && found.has("events") && found.is_written_as(&known))
 }
 

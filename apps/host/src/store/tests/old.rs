@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 /// The statements earlier builds made their stores with, by the commit each is of.
-const BUILDS: [(&str, &str); 5] = [
+const BUILDS: [(&str, &str); 6] = [
     ("731f169969", include_str!("old/731f169969.sql")),
     ("a773b2ab9e", include_str!("old/a773b2ab9e.sql")),
     ("ffb16aded5", include_str!("old/ffb16aded5.sql")),
+    ("fc7f758363", include_str!("old/fc7f758363.sql")),
     ("d91ab6fa97", include_str!("old/d91ab6fa97.sql")),
     ("8a4a4b8893", steps::SHAPE_1),
 ];
@@ -152,11 +153,11 @@ const ROWS: [(&str, &str); 37] = [
     ),
     (
         "fs_home_project_pending",
-        "INSERT INTO fs_home_project_pending VALUES (1, 'move-70', 70, 'p7', '/o/p7', '/h/p7', 'move')",
+        "INSERT INTO fs_home_project_pending (request, exchange, project, origin, target, mode) VALUES ('move-70', 70, 'p7', '/o/p7', '/h/p7', 'move')",
     ),
     (
         "fs_home_project_landing",
-        "INSERT INTO fs_home_project_landing VALUES (1, 70, -5, 6, 7)",
+        "INSERT INTO fs_home_project_landing (exchange, device, inode, made_ns) VALUES (70, -5, 6, 7)",
     ),
     (
         "fs_home_project_end",
@@ -376,7 +377,7 @@ fn upgrades(last: &str, builds: &[&str]) {
 }
 
 #[test]
-fn a_store_of_each_earlier_build_keeps_every_row() {
+fn a_store_of_each_earlier_table_text_keeps_every_row() {
     for (commit, build) in BUILDS {
         upgrades(commit, &[build]);
     }
