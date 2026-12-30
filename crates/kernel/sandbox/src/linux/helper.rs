@@ -916,6 +916,7 @@ fn supervise(policy: &LandlockPolicy, program: &Path, args: Vec<OsString>) -> Ex
 fn probe_supervisor(folder: &Path) -> ExitCode {
     assert!(folder.is_absolute());
     if nix::sys::prctl::set_no_new_privs().is_err() || !private_empty(folder) {
+        eprintln!("crazyagent-landlock: no new privileges refused, or the folder is not private");
         return ExitCode::from(1);
     }
     let checked =
@@ -936,7 +937,10 @@ fn probe_supervisor(folder: &Path) -> ExitCode {
         });
     match checked {
         Ok(0) => ExitCode::SUCCESS,
-        _ => ExitCode::from(1),
+        ended => {
+            eprintln!("crazyagent-landlock: the supervised check ended {ended:?}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -990,6 +994,7 @@ fn probe_supervised(port: u16, folder: &Path) -> ExitCode {
     if held == [true; 7] {
         return ExitCode::SUCCESS;
     }
+    eprintln!("crazyagent-landlock: the supervisor's guards held {held:?}");
     ExitCode::from(1)
 }
 

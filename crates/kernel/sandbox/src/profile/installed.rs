@@ -40,7 +40,8 @@ impl InstalledSandbox {
     /// [`windows::WindowsSandbox::install`]). `calls` and `strict` are the owner's "Linux call
     /// supervisor" and [`LinuxStrict`] choices, which every launch must pass and only Linux
     /// acts on. Output: the sandbox bound to that profile, the install refusal, or
-    /// `Unavailable` where this system has no boundary.
+    /// `Unavailable` where this system has no boundary. A `test-support` build runs no engine,
+    /// so there the Linux supervisor is probed in this computer's temp folder.
     pub fn install(
         sandbox: ProjectSandbox,
         profile: &Path,
@@ -81,8 +82,11 @@ impl InstalledSandbox {
             #[cfg(target_os = "linux")]
             let linux = {
                 let helper = linux::helper_beside_engine()?;
-                let data = kernel_processes::finding::engine_root();
-                linux::LinuxSandbox::detect(sandbox.clone(), &helper)?.supervise(calls, data)
+                let data = kernel_processes::finding::engine_root().map(Path::to_path_buf);
+                let tested = cfg!(feature = "test-support").then(std::env::temp_dir);
+                let data = data.or(tested);
+                linux::LinuxSandbox::detect(sandbox.clone(), &helper)?
+                    .supervise(calls, data.as_deref())
             };
             #[cfg(target_os = "linux")]
             if strict == LinuxStrict::On && !linux.holds_fully() {
