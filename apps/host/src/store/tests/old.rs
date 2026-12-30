@@ -392,6 +392,15 @@ fn a_store_that_several_earlier_builds_had_open_keeps_every_row() {
 }
 
 #[test]
+fn a_store_first_made_with_moves_keyed_by_exchange_and_opened_by_later_builds_keeps_every_row() {
+    let [exchange, later, last] = ["fc7f758363", "d91ab6fa97", "8a4a4b8893"].map(|commit| {
+        let (_, build) = BUILDS.iter().find(|(name, _)| *name == commit).unwrap();
+        *build
+    });
+    upgrades("fc7f758363 then later builds", &[exchange, later, last]);
+}
+
+#[test]
 fn what_a_later_build_wrote_about_a_project_stands() {
     let root = old_store(&BUILDS.map(|(_, build)| build));
     let db = Connection::open(store_of(root.path())).unwrap();

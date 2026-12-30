@@ -142,6 +142,43 @@ fn a_second_open_move_of_a_project_waits_in_its_old_table_until_the_first_is_ove
 }
 
 #[test]
+fn a_move_that_differs_is_not_dropped_beside_rows_that_are_carried() {
+    let root = written_by_an_older_build(
+        "INSERT INTO fs_home_project_moves VALUES (50, 'move-50', 'p7', '/a', '/b', 'move');",
+        OLDER[0],
+        "INSERT INTO fs_home_project_pending (request, exchange, project, origin, target, mode)
+             VALUES ('move-50', 50, 'p7', '/x', '/b', 'move');
+         INSERT INTO fs_home_project_end VALUES (1, 'p6', 'projects_move_stopped', 60);",
+    );
+    let db = open(root.path()).unwrap();
+    let waiting = "SELECT origin AS said FROM fs_home_project_pending";
+    assert_eq!(said(&db, waiting), "/x");
+}
+
+#[test]
+fn a_waiting_move_that_differs_from_the_one_on_record_in_any_column_stays() {
+    for (origin, target, mode) in [
+        ("/x", "/b", "move"),
+        ("/a", "/x", "move"),
+        ("/a", "/b", "copy"),
+    ] {
+        let root = written_by_an_older_build(
+            "INSERT INTO fs_home_project_moves VALUES (50, 'move-50', 'p7', '/a', '/b', 'move');",
+            OLDER[0],
+            &format!(
+                "INSERT INTO fs_home_project_pending
+                     (request, exchange, project, origin, target, mode)
+                     VALUES ('move-50', 50, 'p7', '{origin}', '{target}', '{mode}');"
+            ),
+        );
+        let db = open(root.path()).unwrap();
+        let waiting = "SELECT origin || ' ' || target || ' ' || mode AS said
+                       FROM fs_home_project_pending";
+        assert_eq!(said(&db, waiting), format!("{origin} {target} {mode}"));
+    }
+}
+
+#[test]
 fn old_tables_an_older_build_left_empty_cost_no_copy() {
     for build in OLDER {
         let root = written_by_an_older_build("", build, "");

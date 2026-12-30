@@ -84,7 +84,8 @@ const MOVES: &str = "INSERT INTO fs_home_project_moves
          WHERE kept.exchange = old.exchange OR kept.project = old.project);
      DELETE FROM fs_home_project_pending AS old WHERE EXISTS (
          SELECT 1 FROM fs_home_project_moves AS kept WHERE kept.exchange = old.exchange
-             AND kept.project = old.project AND kept.request = old.request);
+             AND kept.project = old.project AND kept.request = old.request
+             AND kept.origin = old.origin AND kept.target = old.target AND kept.mode = old.mode);
      INSERT INTO fs_home_project_move_marks (exchange, device, inode, made_ns)
          SELECT exchange, device, inode, made_ns FROM fs_home_project_landing
          WHERE exchange IN (SELECT exchange FROM fs_home_project_moves)
@@ -119,7 +120,8 @@ pub(super) fn is_owed(db: &Connection) -> rusqlite::Result<bool> {
                      WHERE NOT EXISTS (SELECT 1 FROM fs_home_project_moves AS kept
                          WHERE (kept.exchange = old.exchange OR kept.project = old.project)
                              AND NOT (kept.exchange = old.exchange AND kept.project = old.project
-                                 AND kept.request = old.request)))"
+                                 AND kept.request = old.request AND kept.origin = old.origin
+                                 AND kept.target = old.target AND kept.mode = old.mode)))"
                     .to_owned()
             }
             _ => format!("SELECT EXISTS(SELECT 1 FROM {table})"),
