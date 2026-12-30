@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 
-use super::{Modal, Scroll};
+use super::{Modal, Scroll, draw_lines};
 use crate::glyphs::UNICODE;
 use crate::keys::Key;
 use crate::theme::{Appearance, Colors, Depth, Theme};
@@ -370,4 +370,18 @@ fn a_box_over_rows_that_were_not_dimmed_clears_what_was_there() {
     assert_eq!(cell.symbol(), " ");
     assert_eq!(cell.fg, Color::Reset);
     assert!(cell.modifier.is_empty());
+}
+
+#[test]
+fn a_line_wider_than_the_area_is_cut_with_a_mark() {
+    let area = Rect::new(0, 0, 6, 2);
+    let mut buffer = Buffer::empty(area);
+    let lines = [
+        Line::raw("abcdefgh"),
+        Line::from(vec!["abcdef".into(), "gh".into()]),
+    ];
+    draw_lines(&mut buffer, area, &lines, &UNICODE);
+    let row = |y: u16| (0..6).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+    assert_eq!(row(0), "abcde\u{2026}");
+    assert_eq!(row(1), "abcde\u{2026}");
 }

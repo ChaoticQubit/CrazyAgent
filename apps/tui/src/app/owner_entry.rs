@@ -370,8 +370,12 @@ impl App {
         if let Some(note) = self.owner.note {
             lines.extend(said(note, Role::Error));
         }
-        let foot = said(keys, Role::Accent);
-        let room = usize::from(height).saturating_sub(foot.len() + 1).max(1);
+        let mut foot = said(keys, Role::Accent);
+        let mut room = usize::from(height).saturating_sub(foot.len() + 1).max(1);
+        if lines.len() > room {
+            foot = said(&format!("{keys}  PgUp PgDn shows the rest."), Role::Accent);
+            room = usize::from(height).saturating_sub(foot.len() + 1).max(1);
+        }
         self.owner.scroll = self.owner.scroll.min(lines.len().saturating_sub(room));
         let mut shown: Vec<Line<'static>> = lines
             .into_iter()
