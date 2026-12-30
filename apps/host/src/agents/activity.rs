@@ -108,6 +108,13 @@ impl Event {
     }
 }
 
+/// What the owner can do about files that no other try of the host's deletes.
+const PART_LEFT_HELP: &str = if cfg!(target_os = "macos") {
+    "If they stay, eject any disk in that folder and turn off Locked in Finder's Get Info for each locked file there, then use Remove under Left over copies. Command-Shift-Period shows hidden folders in Finder"
+} else {
+    "If they stay, unmount any disk in that folder and make sure you may delete the files there, then use Remove under Left over copies"
+};
+
 /// What the owner is told of a change of the project's files that did not run to its end.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Told<'a> {
@@ -219,7 +226,7 @@ impl Told<'_> {
                 kernel_common::names::CRAZYAGENT_DIRECTORY
             ),
             Self::PartLeft(place) => format!(
-                "Some files of the agent's copy for \"{goal}\" could not be deleted. They are in {} in the project's folder. CrazyAgent tries again when it starts",
+                "Some files of the agent's copy for \"{goal}\" could not be deleted. They are in {} in the project's folder. CrazyAgent tries again when it starts. {PART_LEFT_HELP}",
                 place.display()
             ),
             Self::Unlinked => format!(
