@@ -140,12 +140,14 @@ impl Update<'_> {
     }
 
     /// The commits earlier updates brought in that the target no longer holds, while the agent's
-    /// own commits may. Input: the agent's last commit.
+    /// own commits may. A branch that goes to the target leaves them behind, but not the one an
+    /// agent keeps in a git folder of its own. Input: the agent's last commit.
     fn brought(&self, own: &str) -> Result<Vec<String>, &'static str> {
         let record = self.record;
         let mut brought = record.brought.clone();
         let began = record.started_from.as_ref() == Some(&record.base);
-        if began || own == record.base || holds(self.git, &record.base, self.target)? {
+        let leaves = own == record.base && !record.own_branch;
+        if began || leaves || holds(self.git, &record.base, self.target)? {
             return Ok(brought);
         }
         brought.retain(|commit| *commit != record.base);

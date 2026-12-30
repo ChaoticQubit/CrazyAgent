@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide};
+use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, LandingMode, Provide};
 
 use super::putback_tests::{accept, finished, on_disk, put, undo};
 use super::update_tests::{
-    copy_state, each, lands_what_was_shown, own_step, owner_step, run, text, update,
+    copy_state, each, lands_what_was_shown, own_step, owner_step, run, save, text, update,
 };
 use crate::agents::tests::{Case, PLUGIN, git};
 
@@ -390,5 +390,30 @@ fn a_copy_made_again_after_an_undone_accept_keeps_what_the_agent_put_back() {
         assert_eq!(text(&copy, "both.txt"), OLD, "{what}");
         assert_eq!(text(&copy, "owner.txt"), "theirs\n", "{what}");
         assert_eq!(text(&copy, "own.txt"), "mine\n", "{what}");
+    });
+}
+
+/// The agent's own branch goes to the commit an update brought in, with no commit of its own over
+/// it, and the owner then replaces that commit.
+#[test]
+fn a_commit_the_owner_replaced_does_not_come_back_with_an_agent_that_moved_to_it() {
+    each(|case, mode, own_git, what| {
+        let (agent, copy) = stopped(case, false);
+        let first = owner_step(case, "owner.txt", "first try\n");
+        update(case, &agent).expect(what);
+        run(&copy, &["reset", "-q", &first]);
+        put(&case.project, "owner.txt", "second try\n");
+        git(&case.project, &["commit", "-qa", "--amend", "-m", "again"]);
+        update(case, &agent).expect(what);
+        own_step(&copy, "own.txt");
+        assert_eq!(text(&copy, "owner.txt"), "second try\n", "{what}");
+        if mode == LandingMode::Merge && own_git {
+            let shared = Err("agents_merge_needs_shared_history".to_owned());
+            assert_eq!(accept(case, &agent), shared, "{what}");
+            save(case, None, LandingMode::Squash);
+        }
+        lands_what_was_shown(case, &agent, &copy, what);
+        let history = git(&case.project, &["rev-list", "HEAD"]);
+        assert!(!history.contains(&first), "{what}");
     });
 }
