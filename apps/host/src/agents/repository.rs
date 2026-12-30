@@ -341,6 +341,7 @@ impl AgentCaps {
         if !plan.commit_lines().is_empty() {
             return Ok(());
         }
+        git.may_write().map_err(failed)?;
         init(root).map_err(failed)?;
         let done = commit(&git, root, &plan);
         if done.is_err() {
@@ -384,6 +385,7 @@ impl AgentCaps {
         }
         let made = matches!(found, Found::None);
         if made {
+            git.may_write().map_err(failed)?;
             init(&root).map_err(failed)?;
         }
         let done = commit(&git, &root, &plan);

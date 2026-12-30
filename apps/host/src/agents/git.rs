@@ -9,6 +9,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Ending, Owner, RunId, Runs};
+use kernel_sandbox::host::GitGap;
+use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::diff::DIFF_BYTES_MAX;
 use landing::reads::{self, Tip};
 use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
@@ -27,6 +29,18 @@ pub(crate) const SANDBOX: &str = "agents_git_sandbox_refused";
 
 /// The failure of a git run that ended with an error or printed more than the bound.
 pub(crate) const FAILED: &str = "agents_git_failed";
+
+/// The refusal of a git run that would change the project's git folder on a Linux where no call
+/// supervisor keeps the hooks, the settings and the owner's index from it. Input: why none does.
+/// Output: the code.
+fn unguarded(gap: GitGap) -> &'static str {
+    match gap {
+        GitGap::SupervisorOff => "agents_git_supervisor_off",
+        GitGap::Root => "agents_git_as_root",
+        GitGap::NoLandlock => "agents_git_needs_landlock",
+        GitGap::SupervisorFails => "agents_git_supervisor_unavailable",
+    }
+}
 
 /// The most bytes kept of one git run's output.
 const OUTPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
@@ -258,24 +272,38 @@ impl Git<'_> {
         let leaves = self.exec.reserve(&key, owner)?;
         let ran = verb(&leaves.home)
             .inspect(git_began)
-            .and_then(|verb| landing::argv(&prefix, &verb))
-            .and_then(|words| self.confined(&leaves, program, words, input, &enough))
+            .and_then(|verb| Ok((landing::argv(&prefix, &verb)?, verb.writes())))
+            .and_then(|(words, writes)| {
+                let installed = self.installed(&leaves, writes)?;
+                self.confined(&installed, &leaves, program, words, input, &enough)
+            })
             .and_then(|ran| then(&leaves.home, ran));
         torn_down(&leaves.folder, &leaves.profile);
         git_ended();
         ran
     }
 
-    /// Installs the run's sandbox, starts git in it, gives it its input, collects its output
-    /// and ends it.
-    fn confined(
-        &self,
-        leaves: &Leaves,
-        program: PathBuf,
-        words: Vec<OsString>,
-        input: &[u8],
-        enough: &dyn Fn(&Path) -> bool,
-    ) -> Result<Ran, &'static str> {
+    /// Whether git may change the project's git folder here, asked before the host makes
+    /// anything for it: on Linux the sandbox of such a run is installed and starts nothing, and
+    /// no other system has a reason. Output: Ok, or the code of [`unguarded`] or [`SANDBOX`].
+    pub(crate) fn may_write(&self) -> Result<(), &'static str> {
+        if !cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        let key = run_key(
+            std::process::id(),
+            super::SEQ.fetch_add(1, Ordering::Relaxed),
+        );
+        let leaves = self.exec.reserve(&key, Owner(0))?;
+        let may = self.installed(&leaves, true).map(drop);
+        torn_down(&leaves.folder, &leaves.profile);
+        may
+    }
+
+    /// Installs a run's sandbox. Inputs: the run's folders and whether it changes the project's
+    /// git folder. Output: the sandbox, or [`SANDBOX`], or the code of [`unguarded`] for a run
+    /// that changes what nothing would keep it from.
+    fn installed(&self, leaves: &Leaves, writes: bool) -> Result<InstalledSandbox, &'static str> {
         let installed = repo_sandbox(
             self.layout,
             self.root,
@@ -287,9 +315,25 @@ impl Git<'_> {
             eprintln!("{SANDBOX} {error}");
             SANDBOX
         })?;
+        match installed.git_gap().filter(|_| writes) {
+            Some(gap) => Err(unguarded(gap)),
+            None => Ok(installed),
+        }
+    }
+
+    /// Starts git in an installed sandbox, gives it its input, collects its output and ends it.
+    fn confined(
+        &self,
+        installed: &InstalledSandbox,
+        leaves: &Leaves,
+        program: PathBuf,
+        words: Vec<OsString>,
+        input: &[u8],
+        enough: &dyn Fn(&Path) -> bool,
+    ) -> Result<Ran, &'static str> {
         let mut command = Command::new(program);
         command.args(words).current_dir(self.root);
-        let confined = kernel_exec_cap::confined_git(&installed, self.root, &command)?;
+        let confined = kernel_exec_cap::confined_git(installed, self.root, &command)?;
         let id = kernel_exec_cap::start(self.runs, leaves.owner, confined)?;
         let given = if input.is_empty() {
             Ok(())
@@ -401,12 +445,14 @@ impl Git<'_> {
 
     /// Makes the project's `worktrees` folder under its state folder, refusing a link or a
     /// file anywhere on the way, and keeps the state folder out of the owner's history
-    /// through the repository's exclude file. Output: the worktrees folder.
+    /// through the repository's exclude file. Nothing is made where git may not add a worktree
+    /// ([`Git::may_write`]). Output: the worktrees folder.
     pub(crate) fn worktrees_folder(&self) -> Result<PathBuf, &'static str> {
         let git = self.root.join(".git");
         if !fs::symlink_metadata(&git).is_ok_and(|found| found.is_dir()) {
             return Err("agents_project_not_a_repo");
         }
+        self.may_write()?;
         let state = self.root.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
         real(&state)?;
         let worktrees = state.join("worktrees");
@@ -607,6 +653,10 @@ impl OwnerIndex {
         self.left = true;
     }
 }
+
+#[cfg(test)]
+#[path = "git/unguarded_tests.rs"]
+mod unguarded_tests;
 
 impl Drop for OwnerIndex {
     fn drop(&mut self) {
