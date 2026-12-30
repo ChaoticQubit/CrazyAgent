@@ -902,7 +902,7 @@ fn a_hook_that_could_not_be_approved_is_left_out_with_why_and_the_others_run() {
             let home = state.home(&format!("{run}{codex}"));
             let hooks = [bad.clone(), good.clone()];
             let packs = Packs::place(&[], &hooks, codex, false, &home, &state.layout);
-            let packs = packs.ok().expect("placed");
+            let packs = packs.expect("placed");
             assert_eq!(packs.lines, [line, "- hook on Stop"], "{codex}");
         }
     }
