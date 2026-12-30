@@ -221,6 +221,10 @@ fn each_none_provider_answers_provider_absent() {
     );
     seen(sdk::generated::events::Provide::read(none.events, "plugin", 0, Vec::new()).map(drop));
     seen(sdk::generated::programs::Provide::find(none.programs, "plugin", String::new()).map(drop));
+    seen(
+        sdk::generated::programs::Provide::elsewhere(none.programs, "plugin", String::new())
+            .map(drop),
+    );
     seen(sdk::generated::programs::Provide::pin(none.programs, "plugin", String::new()).map(drop));
     seen(
         sdk::generated::exec::Provide::start(
@@ -666,5 +670,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 166);
+    assert_eq!(kernel, 167);
 }

@@ -11,8 +11,9 @@ use crate::install::{self, Kind, MANUAL_TOOL, Runs, TOOLS};
 /// A tool the app reports and never installs.
 pub const NO_INSTALLER: &str = "setup_no_installer";
 
-/// Each tool with the file the host would start, and whether the app can install it. Input:
-/// the host. Output: each tool the app installs, in [`TOOLS`]'s order, then git.
+/// Each tool with the file the host would start, whether the app can install it and, for a
+/// missing one, the owner's own copy the app does not use. Input: the host. Output: each tool
+/// the app installs, in [`TOOLS`]'s order, then git.
 pub(crate) fn status(keep: &mut dyn Runs) -> Result<Vec<Tool>, Refusal> {
     TOOLS
         .iter()
@@ -24,11 +25,16 @@ pub(crate) fn status(keep: &mut dyn Runs) -> Result<Vec<Tool>, Refusal> {
                 Some(program) => (Some(program.path), program.version),
                 None => (None, None),
             };
+            let other = match path {
+                None => keep.elsewhere(id)?,
+                Some(_) => None,
+            };
             Ok(Tool {
                 id: id.to_string(),
                 path,
                 version,
                 installable,
+                other,
             })
         })
         .collect()

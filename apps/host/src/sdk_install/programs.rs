@@ -21,6 +21,9 @@ pub const PROGRAMS: [&str; 8] = [
     installers::CONTEXT_MODE.id,
 ];
 
+/// The tools the installs start only the app's own copy of.
+const OWN_ONLY: [&str; 2] = ["uv", "node"];
+
 /// A name the host does not search for.
 pub const UNKNOWN: &str = "programs_unknown";
 
@@ -51,7 +54,7 @@ fn probed(program: &Path, seed: FindingSeed) -> Option<String> {
 /// looked for on the whole computer.
 fn own_folders(layout: &HostLayout, program: &str) -> Option<Vec<PathBuf>> {
     let linked = installers::TOOL_PINS.iter().any(|pin| pin.id == program);
-    if !linked && !matches!(program, "uv" | "node") {
+    if !linked && !OWN_ONLY.contains(&program) {
         return None;
     }
     #[cfg(unix)]
@@ -94,6 +97,23 @@ impl Programs {
         let mut folders: Vec<PathBuf> = Vec::new();
         folders.extend(places.folders().iter().cloned());
         Self::over(places, seed, folders, probed)
+    }
+
+    /// The search for the owner's own copy of a tool in [`OWN_ONLY`]: the folders of the
+    /// places outside the app's, reading no version, so the copy is never run.
+    fn of_owner(layout: &HostLayout, places: Places, seed: FindingSeed) -> Self {
+        let own: Vec<PathBuf> = OWN_ONLY
+            .iter()
+            .filter_map(|program| own_folders(layout, program))
+            .flatten()
+            .collect();
+        let folders = places
+            .folders()
+            .iter()
+            .filter(|folder| !own.contains(folder))
+            .cloned()
+            .collect();
+        Self::over(places, seed, folders, |_, _| None)
     }
 
     /// A search over exactly these folders. Inputs: the places that judge each file, the
@@ -233,6 +253,12 @@ fn known(program: &str) -> Result<(), Refusal> {
 }
 
 impl Provide for HostPrograms {
+    fn elsewhere(&self, caller: &'static str, program: String) -> Result<Option<String>, Refusal> {
+        let seed = layout::host_finding_seed(&self.0);
+        let places = crate::search_places::places(&self.0);
+        Programs::of_owner(&self.0, places, seed).elsewhere(caller, program)
+    }
+
     fn pin(&self, _: &'static str, program: String) -> Result<Option<Pin>, Refusal> {
         known(&program)?;
         Ok(pinned(&program))
@@ -248,6 +274,14 @@ impl Provide for HostPrograms {
 }
 
 impl Provide for Programs {
+    fn elsewhere(&self, _: &'static str, program: String) -> Result<Option<String>, Refusal> {
+        known(&program)?;
+        if !OWN_ONLY.contains(&program.as_str()) {
+            return Ok(None);
+        }
+        Ok(self.search(&program).into_iter().next().map(|one| one.path))
+    }
+
     fn pin(&self, _: &'static str, program: String) -> Result<Option<Pin>, Refusal> {
         known(&program)?;
         Ok(pinned(&program))

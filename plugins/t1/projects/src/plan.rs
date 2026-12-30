@@ -68,6 +68,11 @@ pub fn roadmap_propose(host: &dyn sdk::Host, project: &str, text: String) -> Res
 /// research run.
 const BY_RESEARCH: u8 = 1;
 const BY_OWNER: u8 = 2;
+const BY_LANDING: u8 = 3;
+
+/// The key prefix of the time of the last landing a project has settled; the project id
+/// follows.
+const LANDED: &str = "l/";
 
 /// Asks for the project's overview to be written again. Output: nothing, `overview_off`
 /// while the project's overview refresh is off, `projects_unknown` or the bus refusal.
@@ -83,7 +88,46 @@ fn wish(host: &dyn sdk::Host, project: &str, by: u8) -> Result<(), Refusal> {
     storage::put(host, format!("{REFRESH_WANTED}{project}"), Vec::from([by]))
 }
 
-/// Takes back the wish research left, keeping one the owner made.
+/// Settles a project's last landing once: where the project refreshes after landing it leaves
+/// the wish to have the overview written again, over none or the one research left. Inputs:
+/// the plugin's host, the project and when it landed. Output: nothing, also for a project that
+/// is not registered, or the bus refusal.
+pub fn landing_settled(
+    host: &dyn sdk::Host,
+    project: &str,
+    accepted_ms: u64,
+) -> Result<(), Refusal> {
+    if let Err(refusal) = registered(host, project) {
+        return match refusal {
+            Refusal::Rejected { .. } => Ok(()),
+            other => Err(other),
+        };
+    }
+    let mark = format!("{LANDED}{project}");
+    let settled = storage::get(host, mark.clone())?
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u64::from_le_bytes);
+    if settled.is_some_and(|settled| settled >= accepted_ms) {
+        return Ok(());
+    }
+    storage::put(host, mark, Vec::from(accepted_ms.to_le_bytes()))?;
+    if overview::settings(host, project)?.overview != RefreshWhen::AfterLanding {
+        return Ok(());
+    }
+    let held = storage::get(host, format!("{REFRESH_WANTED}{project}"))?;
+    if held.is_none_or(|held| held == [BY_RESEARCH]) {
+        wish(host, project, BY_LANDING)?;
+    }
+    Ok(())
+}
+
+/// Whether the project's waiting overview was asked for by a landing.
+pub fn landing_wished(host: &dyn sdk::Host, project: &str) -> Result<bool, Refusal> {
+    let held = storage::get(host, format!("{REFRESH_WANTED}{project}"))?;
+    Ok(held.is_some_and(|held| held == [BY_LANDING]))
+}
+
+/// Takes back the wish research left, keeping one the owner or a landing made.
 pub fn research_wish_dropped(host: &dyn sdk::Host, project: &str) -> Result<(), Refusal> {
     let held = storage::get(host, format!("{REFRESH_WANTED}{project}"))?;
     if held.is_some_and(|held| held == [BY_RESEARCH]) {
@@ -160,5 +204,6 @@ pub(crate) fn forget(host: &dyn sdk::Host, project: &str) -> Result<(), Refusal>
         storage::remove(host, key.clone())?;
     }
     crate::roadmap_status::forget(host, project)?;
+    storage::remove(host, format!("{LANDED}{project}"))?;
     refresh_started(host, project)
 }

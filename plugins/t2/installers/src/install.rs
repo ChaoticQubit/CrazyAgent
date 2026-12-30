@@ -93,6 +93,9 @@ pub(crate) trait Runs: Keep {
     fn ended_event(&mut self, verb: QueueVerb, ended: &Ended) -> Result<(), Refusal>;
     fn start(&mut self, recipe: InstallRecipe) -> Result<InstallResult, Refusal>;
     fn found(&mut self, program: &str) -> Result<Vec<Program>, Refusal>;
+
+    /// Where the owner's own copy of a tool is, one the app does not use.
+    fn elsewhere(&mut self, program: &str) -> Result<Option<String>, Refusal>;
     fn pin(&mut self, program: &str) -> Result<Option<Pin>, Refusal>;
 }
 

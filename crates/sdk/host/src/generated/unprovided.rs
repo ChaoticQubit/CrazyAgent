@@ -946,6 +946,14 @@ impl programs::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn elsewhere(
+        &self,
+        _caller: &'static str,
+        _program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        Err(unprovided())
+    }
+
     fn pin(
         &self,
         _caller: &'static str,

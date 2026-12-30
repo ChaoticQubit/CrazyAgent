@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::records::{Record, State};
 
 const FOLDER: &str = "activity";
+const ACCEPTED: &str = "accepted";
 const ROWS_MAX: usize = 10_000;
 /// Room for [`ROWS_MAX`] rows of the longest goal and words.
 const FILE_BYTES_MAX: u64 = 16 * 1024 * 1024;
@@ -295,6 +296,9 @@ pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64)
     let Some(file) = file_of(state_root, &record.project) else {
         return;
     };
+    if matches!(event, Event::Accepted) {
+        note_accepted(state_root, &record.project, at_ms);
+    }
     let name = match record.harness.as_str() {
         "claude-code" => "Claude Code",
         "codex" => "Codex",
@@ -311,6 +315,49 @@ pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64)
     if let Err(error) = append(&file, &row) {
         eprintln!("agents_activity_write_failed {}", error.kind());
     }
+}
+
+/// Keeps when a project last had changes accepted. Inputs: the host's state folder, the
+/// project and the time. A time that cannot be written is reported.
+pub(crate) fn note_accepted(state_root: &Path, project: &str, at_ms: u64) {
+    let Some(file) = file_of(state_root, project) else {
+        return;
+    };
+    let file = file.with_extension(ACCEPTED);
+    let written = DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(file.parent().unwrap_or(state_root))
+        .and_then(|()| {
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&file)?
+                .write_all(at_ms.to_string().as_bytes())
+        });
+    if let Err(error) = written {
+        eprintln!("agents_activity_write_failed {}", error.kind());
+    }
+}
+
+/// Each project that had changes accepted, with when it last did.
+pub(crate) fn accepted(state_root: &Path) -> Vec<(String, u64)> {
+    let Ok(entries) = fs::read_dir(state_root.join(FOLDER)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| {
+            let file = entry.ok()?.path();
+            if file.extension()? != ACCEPTED {
+                return None;
+            }
+            let project = file.file_stem()?.to_str()?.to_owned();
+            let at_ms = fs::read_to_string(&file).ok()?.parse().ok()?;
+            Some((project, at_ms))
+        })
+        .collect()
 }
 
 /// The end of a regular file, at most [`FILE_BYTES_MAX`], and its whole length.
@@ -432,7 +479,11 @@ pub(super) fn forget(state_root: &Path, project: &str) {
     let Some(file) = file_of(state_root, project) else {
         return;
     };
-    for path in [file.with_extension("next"), file] {
+    for path in [
+        file.with_extension("next"),
+        file.with_extension(ACCEPTED),
+        file,
+    ] {
         match fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 eprintln!("agents_activity_remove_failed {}", error.kind());

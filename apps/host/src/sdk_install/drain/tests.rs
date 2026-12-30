@@ -18,6 +18,10 @@ const INSTALLS: InstallCaps = InstallCaps::with(record);
 struct Pins;
 
 impl programs::Provide for Pins {
+    fn elsewhere(&self, _: &'static str, _: String) -> Result<Option<String>, Refusal> {
+        Ok(None)
+    }
+
     fn find(&self, _: &'static str, _: String) -> Result<Vec<programs::Program>, Refusal> {
         Ok(Vec::new())
     }

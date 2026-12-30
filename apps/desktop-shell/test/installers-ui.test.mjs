@@ -7,7 +7,7 @@ const RULES = { mode: "check_and_update", when: "on_button", online: "off", inst
 const ended = (id, at, extra = {}) => ({ id, ok: true, code: null, output: "", ended_ms: String(at), ...extra });
 const harness = (id, name, path = null) => ({ id, name, path, version: path === null ? null : "1.2.0", chosen: false, gone: false });
 const found = (page, id) => page.nodes.map((node) => node.component).find((component) => component.id === id);
-const tool = (id, path = null, installable = true) => ({ id, path, version: path === null ? null : "3", installable });
+const tool = (id, path = null, installable = true) => ({ id, path, version: path === null ? null : "3", installable, other: null });
 
 /** A fake host with a fake installer queue: an asked install waits until the test runs it. */
 function world(change = {}) {
@@ -56,6 +56,15 @@ test("lists each harness and tool without inventing a latest version", async () 
   const ids = actions(page);
   for (const id of ["update:claude-code", "install:codex", "tool:all", "check"]) assert.ok(ids.includes(id), id);
   assert.ok(!ids.includes("tool:git") && !ids.includes("install:claude-code") && !ids.includes("install-many"));
+});
+
+test("a missing tool says the owner's own copy was found and why it is not used", async () => {
+  const theirs = { ...tool("uv"), other: "/home/me/.local/bin/uv" };
+  const { draw } = await open({}, { "setup.status": ok([theirs, tool("node")]) });
+  const seen = texts(await draw());
+  assert.ok(seen.includes("Yours was found at /home/me/.local/bin/uv. CrazyAgent doesn't use it."), seen.join("\n"));
+  assert.ok(seen.includes("It uses only its own copy, at a version it was tested with. Installing that leaves yours as it is."));
+  assert.equal(seen.filter((line) => line.startsWith("Yours was found")).length, 1);
 });
 
 test("an install shows waiting, then installing, then how it ended", async () => {

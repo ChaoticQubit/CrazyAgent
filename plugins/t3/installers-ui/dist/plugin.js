@@ -910,6 +910,12 @@ async function card(host      , one      , waiting                          , ea
       ] })]
       : []),
     ...(present && each && found !== null && REMOVABLE.has(one.id) ? removal(one.id, found) : []),
+    ...(!present && one.other !== null
+      ? [
+        text(`Yours was found at ${clean(one.other)}. CrazyAgent doesn't use it.`, "muted"),
+        text("It uses only its own copy, at a version it was tested with. Installing that leaves yours as it is.", "muted"),
+      ]
+      : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
     ...(busy ? jobLines(found) : []),
     ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
