@@ -53,7 +53,7 @@ export function foundCard(found: Imported, unread: readonly string[], said: read
       ...found.notes.flatMap((one) => [text(clean(one.name), "muted"), text(shown(one.words))]),
       ...(left.length === 0 ? [] : [heading("Left out"), ...left]),
       ...said,
-      count === 0 ? row(cancel("Close")) : row(button("Add the notes", "import-go", [], { look: "primary" }), cancel("Cancel")),
+      count === 0 ? row(cancel("Close")) : row(button("Add the notes", "bring-go", [], { look: "primary" }), cancel("Cancel")),
     ),
   );
 }

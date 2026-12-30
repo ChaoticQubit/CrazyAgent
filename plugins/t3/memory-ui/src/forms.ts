@@ -44,7 +44,7 @@ function fromTree(places: readonly Place[], said: readonly Tree[]): Tree {
     { kind: "card" },
     stack(
       heading("Import a folder of notes"),
-      el({ kind: "form", id: "from", label: "Choose folder", submit: { id: "import-pick", inputs: ["place"] } }, select(projects, "")),
+      el({ kind: "form", id: "from", label: "Choose folder", submit: { id: "bring-pick", inputs: ["place"] } }, select(projects, "")),
       ...said,
       text("Each markdown file becomes one note. You see the names before anything is saved.", "muted"),
       row(button("Cancel", "cancel", [], { look: "quiet" })),

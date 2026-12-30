@@ -941,7 +941,7 @@ function fromTree(places                  , said                 )       {
     { kind: "card" },
     stack(
       heading("Import a folder of notes"),
-      el({ kind: "form", id: "from", label: "Choose folder", submit: { id: "import-pick", inputs: ["place"] } }, select(projects, "")),
+      el({ kind: "form", id: "from", label: "Choose folder", submit: { id: "bring-pick", inputs: ["place"] } }, select(projects, "")),
       ...said,
       text("Each markdown file becomes one note. You see the names before anything is saved.", "muted"),
       row(button("Cancel", "cancel", [], { look: "quiet" })),
@@ -1086,7 +1086,7 @@ function foundCard(found          , unread                   , said             
       ...found.notes.flatMap((one) => [text(clean(one.name), "muted"), text(shown(one.words))]),
       ...(left.length === 0 ? [] : [heading("Left out"), ...left]),
       ...said,
-      count === 0 ? row(cancel("Close")) : row(button("Add the notes", "import-go", [], { look: "primary" }), cancel("Cancel")),
+      count === 0 ? row(cancel("Close")) : row(button("Add the notes", "bring-go", [], { look: "primary" }), cancel("Cancel")),
     ),
   );
 }
@@ -1235,7 +1235,7 @@ async function render(host      , input             )                       {
   const opening = form === null
     ? [...said, row(
       button("Add a note", "add", [], { icon: "plus" }),
-      ...(here === null && names.size === 0 ? [] : [button("Import a folder", "import", [], { look: "quiet" })]),
+      ...(here === null && names.size === 0 ? [] : [button("Import a folder", "bring", [], { look: "quiet" })]),
     )]
     : [formTree(form, offered(here, names), said)];
   const turning = [
@@ -1300,15 +1300,15 @@ async function picking(host      , project        )                {
 }
 
 async function importing(host      , id        , inputs                                  )                {
-  if (id === "import") {
+  if (id === "bring") {
     if (here === null) form = { kind: "from" };
     else await picking(host, here);
   }
-  if (id === "import-pick" && form?.kind === "from") {
+  if (id === "bring-pick" && form?.kind === "from") {
     const project = await placed(host, inputs["place"] ?? "");
     if (typeof project === "string") await picking(host, project);
   }
-  if (id === "import-go" && form?.kind === "found" && report(await importFolder(host, form.project, form.folder))) form = null;
+  if (id === "bring-go" && form?.kind === "found" && report(await importFolder(host, form.project, form.folder))) form = null;
 }
 
 async function saving(host      , open      , inputs                                  )                {
@@ -1344,7 +1344,7 @@ async function act(host      , press                                            
     if (form?.kind === "found") await dropFolder(host, form.folder);
     form = null;
   }
-  if (verb.startsWith("import")) await importing(host, verb, inputs);
+  if (verb.startsWith("bring")) await importing(host, verb, inputs);
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {
     const note = drawn.find((each) => each.id === id);
