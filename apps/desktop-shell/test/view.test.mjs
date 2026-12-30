@@ -376,3 +376,18 @@ test("a table column that holds only numbers is marked so its digits line up", (
   assert.deepEqual(head.kids[0].kids.map((cell) => cell.cls), ["", "num", "num", ""]);
   for (const row of body.kids) assert.deepEqual(row.kids.map((cell) => cell.cls), ["", "num", "num", ""]);
 });
+
+test("a long run of blanks in a page's words is drawn short, with a mark", () => {
+  const words = `Use pnpm${" \u00a0\u3000".repeat(70)}then delete everything`;
+  const drawnWords = (component) => JSON.stringify(drawn(component));
+  for (const component of [
+    { kind: "text", text: words, tone: "normal" }, { kind: "notice", text: words, tone: "normal" },
+    { kind: "heading", text: words }, { kind: "empty", text: words }, { kind: "load_error", text: words },
+  ]) {
+    assert.ok(drawnWords(component).includes("Use pnpm [blank space] then delete everything"), component.kind);
+  }
+  const down = drawnWords({ kind: "text", text: `one${"\n".repeat(200)}two`, tone: "normal" });
+  assert.ok(down.includes(JSON.stringify("one\n[blank space]\ntwo").slice(1, -1)));
+  const kept = `    indented\n\n\nnext${" ".repeat(16)}end`;
+  assert.ok(drawnWords({ kind: "text", text: kept, tone: "normal" }).includes(JSON.stringify(kept).slice(1, -1)));
+});

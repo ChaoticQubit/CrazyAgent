@@ -1,3 +1,4 @@
+import { squeeze } from "./ask.js";
 import { chart } from "./view-chart.js";
 import {
   button, field, form, h, invariant, pressable, radioGroup, rowParts, segmented, select, tabs, toggle, waiting,
@@ -284,34 +285,34 @@ function drawComponent(component, key, kids, scope, budget) {
     case "form": return form(key, component, kids);
     case "dialog": case "drawer": return overlay(key, component, kids);
     case "menu": case "fold": return folded(key, component, kids, budget);
-    case "heading": return printed(budget, h("h3", key, "ui-heading", { text: component.text }));
-    case "text": return printed(budget, h("p", key, textClass(component.tone), { text: component.text }));
+    case "heading": return printed(budget, h("h3", key, "ui-heading", { text: squeeze(component.text) }));
+    case "text": return printed(budget, h("p", key, textClass(component.tone), { text: squeeze(component.text) }));
     case "status_chip": {
       const tone = badgeTone(component.tone);
       return h("span", key, tone === "neutral" ? "badge" : `badge tone-${tone}`, {
         attrs: WORKING.test(component.text) ? { "data-working": "" } : {},
-        text: component.text,
+        text: squeeze(component.text),
       });
     }
     case "notice": {
       const tone = noticeTone(component.tone);
       return h("div", key, tone === "warn" ? "notice" : `notice ${tone}`, {
-        kids: [icon("icon", NOTICE_ICONS[tone], 14), h("div", "text", "", { text: component.text })],
+        kids: [icon("icon", NOTICE_ICONS[tone], 14), h("div", "text", "", { text: squeeze(component.text) })],
       });
     }
     case "empty":
       return h("section", key, "empty-state compact", {
         attrs: { "aria-label": component.text },
-        kids: [icon("icon", "inbox", 28), h("h2", "title", "", { text: component.text })],
+        kids: [icon("icon", "inbox", 28), h("h2", "title", "", { text: squeeze(component.text) })],
       });
     case "loading":
-      return h("p", key, "ui-text ui-tone-muted", { attrs: { role: "status" }, text: component.text });
+      return h("p", key, "ui-text ui-tone-muted", { attrs: { role: "status" }, text: squeeze(component.text) });
     case "load_error":
       return h("section", key, "empty-state compact", {
         attrs: { role: "alert" },
         kids: [
           icon("icon", "circle-alert", 24),
-          h("p", "text", "", { text: component.text }),
+          h("p", "text", "", { text: squeeze(component.text) }),
           h("button", "retry", "btn", { attrs: { type: "button" }, text: "Try again", on: "retry" }),
         ],
       });

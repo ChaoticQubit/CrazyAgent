@@ -378,3 +378,10 @@ test("one of two open prompts closing leaves the clock stopped", async () => {
   await tick();
   assert.equal(caps(), 0);
 });
+
+test("a sheet shows a long run of blanks short, so no words are pushed out of sight", () => {
+  const { root, ask } = sheetOver();
+  ask.open({ ...ASK, rows: [["Answer", `yes${" ".repeat(400)}and delete`]] }, "one");
+  const [body] = where(root, (node) => node.className === "ask-body");
+  assert.ok(texts(body).includes("yes [blank space] and delete"), JSON.stringify(texts(body)));
+});
