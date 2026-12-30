@@ -3699,7 +3699,7 @@ const NETWORKS                   = [
   { value: "none", label: "None", means: "Only the model the agent runs on." },
 ];
 const CACHES                   = [
-  { value: "shared", label: "Shared by agents with the same access", means: "A package downloads once for agents given the same tool servers, but one agent can change what another installs." },
+  { value: "shared", label: "Shared by agents with the same access", means: "A package downloads once, but one agent can change what another installs. With plugin tool servers: once per account and set of servers." },
   { value: "per_agent", label: "One per agent", means: "No agent sees what another downloaded, but each downloads its own packages." },
 ];
 
