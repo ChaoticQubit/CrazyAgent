@@ -37,6 +37,7 @@ pub mod context_rows;
 mod context_rows_tests;
 #[cfg(test)]
 mod context_sources_tests;
+mod key_files;
 /// The `landing.diff` provider: a landing diff read through the host's `exec` provider and
 /// parsed into files by the landing crate.
 pub mod landing_diff;

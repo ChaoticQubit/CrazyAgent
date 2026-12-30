@@ -3,8 +3,9 @@ use owner_pick::Moving;
 pub use owner_pick::Picking;
 use paste::{Asking, Turn};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use bus_gateway::{Confirmed, Gateway, Grants, Switches};
@@ -35,7 +36,7 @@ use crate::model_rows::{ModelRows, first_pool};
 use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
-use crate::sdk_folders::{self, FolderCaps};
+use crate::sdk_folders::{self, COPYING, FolderCaps};
 use crate::sdk_fs::FsCaps;
 use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_install::{Counted, HOST_STOPPING, InstallCaps, Installs};
@@ -55,6 +56,7 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 use super::requests::refused;
 
+mod folder_sweep;
 #[cfg(unix)]
 mod mcp_check;
 mod mcp_keys;
@@ -72,6 +74,7 @@ mod running;
 #[cfg(all(test, unix))]
 mod running_tests;
 mod security;
+mod skill_import;
 pub(crate) use model_keys::LeftKeys;
 #[cfg(unix)]
 pub(crate) use security::SavedKeys;
@@ -93,10 +96,10 @@ mod workflow_tests;
 /// The refusal of a write capability called in the render phase, before the gateway.
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
-/// The namespaces and capabilities whose write calls touch programs, the credential store or the
-/// network and never write the host's store through the call, so they run outside its write
-/// lock.
-const OUTSIDE_THE_STORE: [&str; 10] = [
+/// The namespaces and capabilities whose write calls touch programs, the owner's own folders, the
+/// credential store or the network and never write the host's store through the call, so they
+/// run outside its write lock.
+const OUTSIDE_THE_STORE: [&str; 12] = [
     "agent_desk.",
     "app_settings.check_update",
     "agents.",
@@ -106,6 +109,8 @@ const OUTSIDE_THE_STORE: [&str; 10] = [
     "model.check",
     "model.local_models",
     "net.",
+    "packs.find_skills",
+    "packs.look_skills",
     "secrets.",
 ];
 
@@ -185,6 +190,9 @@ pub struct Dispatch {
     moving: Mutex<Option<Moving>>,
     copying: Arc<Mutex<Option<String>>>,
     installs: Arc<Installs>,
+    owner_home: Option<PathBuf>,
+    /// Whether the log was told that copies without a record are kept.
+    unswept_said: AtomicBool,
 }
 
 impl Dispatch {
@@ -213,6 +221,8 @@ impl Dispatch {
             moving: Mutex::new(None),
             copying: Arc::default(),
             installs: Arc::default(),
+            owner_home: None,
+            unswept_said: AtomicBool::new(false),
             security,
             state_root,
             grants,
@@ -230,6 +240,12 @@ impl Dispatch {
             exec: Some(exec),
             ..self
         }
+    }
+
+    /// The dispatcher that may look for the owner's own skills in their home folder. Without
+    /// one it finds none and reads nothing. Input: the home, none when it is not known.
+    pub(crate) fn with_owner_home(self, owner_home: Option<PathBuf>) -> Self {
+        Self { owner_home, ..self }
     }
 
     /// The dispatcher serving `agents` from the process's one provider, which holds the
@@ -334,6 +350,9 @@ impl Dispatch {
             }
             (true, Phase::Act) if mcp_keys::DROPS_KEYS.contains(&capability) => {
                 self.dropping_keys(plugin, capability, input, confirmed, turn)
+            }
+            (true, Phase::Act) if capability == skill_import::IMPORT => {
+                self.import_skills(plugin, input, confirmed, turn)
             }
             (true, Phase::Act) if paste::STORED_AFTER_COMMIT.contains(&capability) => {
                 self.stored_after_commit(plugin, capability, input, confirmed, turn)
@@ -523,9 +542,8 @@ impl Dispatch {
             .map_or(Providers::NONE.agents, |agents| agents.as_ref());
         #[cfg(not(unix))]
         let agents = Providers::NONE.agents;
-        let folders = FolderCaps {
-            state_root: &self.state_root,
-        };
+        let until = Instant::now() + COPYING;
+        let folders = FolderCaps::new(&self.state_root, self.owner_home.as_deref(), until);
         let providers = Providers {
             agents,
             folders: &folders,

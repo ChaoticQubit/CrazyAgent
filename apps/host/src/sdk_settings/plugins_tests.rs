@@ -215,3 +215,11 @@ fn a_read_of_the_list_writes_nothing() {
         .unwrap();
     assert_eq!(written, 0);
 }
+
+#[test]
+fn the_permission_to_add_what_the_owner_confirmed_names_hooks_and_skills() {
+    assert_eq!(
+        words("packs.confirm"),
+        Some("Approve hooks and import skills")
+    );
+}
