@@ -298,6 +298,44 @@ fn a_discard_of_closed_folders_stopped_at_any_point_leaves_them_as_they_were() {
 }
 
 #[test]
+fn a_file_left_aside_comes_back_into_folders_that_are_closed_inside_each_other() {
+    let (mut case, agent, copy, had) = with_ignored_files();
+    let (outer, inner) = (copy.join("logs"), copy.join("logs/deep"));
+    give(&inner, 0o000);
+    give(&outer, 0o000);
+    discard(&case, &agent).expect("discarded");
+    let taken = {
+        let copy = copy.clone();
+        move |point: &str| {
+            if point == "copy made" {
+                put(&copy, "logs/deep/two.log", "in the way\n");
+            }
+        }
+    };
+    acting(taken, || restore(&case, &agent));
+    let modes = || {
+        let outside = mode_of(&outer);
+        give(&outer, 0o755);
+        let inside = mode_of(&inner);
+        give(&outer, outside);
+        (outside, inside)
+    };
+    assert_eq!(modes(), (0o000, 0o000));
+    give(&outer, 0o755);
+    give(&inner, 0o755);
+    fs::remove_file(inner.join("two.log")).expect("out of the way");
+    give(&inner, 0o000);
+    give(&outer, 0o000);
+    case.caps = case.restarted();
+    let after = modes();
+    give(&outer, 0o755);
+    give(&inner, 0o755);
+    assert_eq!(on_disk(&copy), had);
+    assert_eq!(after, (0o000, 0o000));
+    assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
+}
+
+#[test]
 fn an_ignored_file_that_cannot_be_moved_is_named_and_the_copy_stays_whole() {
     let (case, agent, copy, had) = with_shut_folders();
     let place = format!(".git/crazyagent-ignored-{}/1", agent.id);

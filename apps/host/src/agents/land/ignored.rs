@@ -401,10 +401,14 @@ impl Ignored {
         Ok(modes)
     }
 
-    /// Gives each folder of the copy that is not as `wanted` says that mode, the innermost
-    /// first.
-    fn give_modes(&self, modes: &BTreeMap<Vec<u8>, u32>, wanted: impl Fn(u32, u32) -> u32) {
-        for (path, had) in modes.iter().rev() {
+    /// Gives each folder of the copy that is not as `wanted` says that mode, in the order
+    /// given: rights are added from the outermost folder in, and taken from the innermost out.
+    fn give_modes<'m>(
+        &self,
+        folders: impl Iterator<Item = (&'m Vec<u8>, &'m u32)>,
+        wanted: impl Fn(u32, u32) -> u32,
+    ) {
+        for (path, had) in folders {
             let given = match self.copy.stood(path) {
                 Ok(Stood::Folder(now)) if wanted(now, *had) != now => {
                     self.copy.set_mode(path, wanted(now, *had))
@@ -434,7 +438,7 @@ impl Ignored {
     fn parts_back(&self) -> io::Result<()> {
         let parts = self.parts()?;
         let modes = self.modes(&parts)?;
-        self.give_modes(&modes, |now, _| now | OWNERS);
+        self.give_modes(modes.iter(), |now, _| now | OWNERS);
         for number in parts.iter().rev() {
             let part = self.part(*number);
             let mut files = Vec::new();
@@ -449,7 +453,7 @@ impl Ignored {
             }
             self.git.remove_empty_all(&part);
         }
-        self.give_modes(&modes, |_, had| had);
+        self.give_modes(modes.iter().rev(), |_, had| had);
         for number in parts {
             if let Stood::Nothing = self.git.stood(&self.part(number))? {
                 match self.git.remove_own(&self.note(number)) {
