@@ -512,6 +512,10 @@ mod index_tests;
 mod list_tests;
 
 #[cfg(test)]
+#[path = "land/moved_tests.rs"]
+mod moved_tests;
+
+#[cfg(test)]
 #[path = "land/only_copy_tests.rs"]
 mod only_copy_tests;
 
