@@ -1,4 +1,4 @@
-use crate::case::{Case, bounded, short, system, text};
+use crate::case::{Case, bounded, text};
 use crate::entries::{Place, add, drive_roots, folder, mount_manager, null_device, remove, shown};
 use crazyagent_win_sandbox::dacl::{ALL_APPLICATION_PACKAGES, DRIVE_ROOT_RIGHTS};
 use std::collections::BTreeSet;
@@ -7,33 +7,43 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-const LIMIT: Duration = Duration::from_secs(60);
-pub const GIT: &str = r"C:\Program Files\Git";
-const DEPTH: usize = 12;
-pub const PWSH: &str = r"C:\Program Files\PowerShell\7";
-pub const IN_POWERSHELL: &str = "echo shell-ok; git --version; Set-Content note.txt kept; Get-Content note.txt; (Get-ChildItem .).Count -gt 0";
-/// The usual work of an agent in one line: the folder it stands in, a folder and files made,
-/// listed and removed, git, Node, and Node starting git.
-const WORK: &str = "$PWD.Path; New-Item -ItemType Directory made | Out-Null; Set-Content made/a.txt one; Get-ChildItem -Recurse -Name; git init -q .; git add -A; git status --porcelain; node -p 1+1; node -p 'String(require(`child_process`).execFileSync(`git`,[`--version`]))'; Remove-Item -Recurse made; Test-Path made";
-/// Whether Windows PowerShell can load the two modules its everyday commands live in, and why
-/// not. The commands used here are part of its engine.
-const FACTS: &str = "'mode=' + $ExecutionContext.SessionState.LanguageMode; 'path=' + $env:PSModulePath; foreach ($n in 'Utility','Management') { try { Import-Module ($PSHOME + '\\Modules\\Microsoft.PowerShell.' + $n) -ErrorAction Stop; $n + '=loaded' } catch { $n + '=' + $_.FullyQualifiedErrorId + ' ' + $_.Exception.Message } }";
-const LOAD_FIRST: &str = "foreach ($n in 'Utility','Management') { Import-Module ($PSHOME + '\\Modules\\Microsoft.PowerShell.' + $n) }; ";
-/// Variables every Windows session has and the app does not pass on.
-const USUAL: [&str; 12] = [
-    "ProgramFiles",
-    "ProgramFiles(x86)",
-    "ProgramW6432",
-    "CommonProgramFiles",
-    "ProgramData",
-    "ALLUSERSPROFILE",
-    "PUBLIC",
-    "USERNAME",
-    "COMPUTERNAME",
-    "OS",
-    "PROCESSOR_ARCHITECTURE",
-    "NUMBER_OF_PROCESSORS",
-];
+const LIMIT: Duration = Duration::from_secs(20);
+const GIT: &str = r"C:\Program Files\Git";
+/// Every way a Node program starts another one, named by its first argument, and the two names
+/// a pipe may have. It prints how the way ended; a way that never ends is stopped from outside.
+const WAYS: &str = r#"
+const { execFileSync, execFile, spawnSync, fork } = require('child_process');
+const { openSync, readFileSync } = require('fs');
+const way = process.argv[2];
+const git = ['git', ['--version']];
+const say = (error, out) =>
+  console.log(way, error ? 'failed ' + (error.code || error.message) : 'ended', String(out ?? '').trim());
+const listen = (name) =>
+  require('net').createServer().on('error', say).listen(name, function () {
+    say(null, 'listening');
+    this.close();
+  });
+const quiet = (stdio) => {
+  const { error, status } = spawnSync(...git, { stdio });
+  return say(error, 'status ' + status);
+};
+const ways = {
+  'pipes': () => say(null, execFileSync(...git)),
+  'pipes-later': () => execFile(...git, say),
+  'inherit': () => quiet('inherit'),
+  'ignore': () => quiet('ignore'),
+  'files': () => {
+    const file = openSync('said.txt', 'w');
+    quiet(['ignore', file, file]);
+    say(null, readFileSync('said.txt'));
+  },
+  'fork': () => fork(__filename, ['child']).on('message', (word) => say(null, word)),
+  'child': () => process.send('word from the child', () => process.disconnect()),
+  'plain-pipe-name': () => listen('\\\\.\\pipe\\crazyagent-probe'),
+  'local-pipe-name': () => listen('\\\\.\\pipe\\LOCAL\\crazyagent-probe'),
+};
+ways[way]();
+"#;
 
 /// One program and what it is started with.
 struct Start {
@@ -52,22 +62,8 @@ fn start(label: &'static str, program: &str, args: &[&str]) -> Start {
     }
 }
 
-/// The largest file of this name under a folder, since a package may also carry a small
-/// stand-in for the real program.
-fn largest(folder: &Path, name: &str, depth: usize) -> Option<(u64, PathBuf)> {
-    let found = fs::read_dir(folder).ok()?.flatten().filter_map(|entry| {
-        let kind = entry.file_type().ok()?;
-        if kind.is_dir() && depth > 0 {
-            return largest(&entry.path(), name, depth - 1);
-        }
-        let same = entry.file_name().eq_ignore_ascii_case(name);
-        (kind.is_file() && same).then(|| (entry.metadata().map_or(0, |of| of.len()), entry.path()))
-    });
-    found.max()
-}
-
 /// The first program of this name on the search path.
-pub fn on_path(name: &str) -> Option<PathBuf> {
+fn on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|folder| folder.join(name))
@@ -76,7 +72,7 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 
 /// The variables the app gives a Windows agent, with git's and the harness's folders in front
 /// of the system's on the search path, and both harnesses told to make no side traffic.
-pub fn variables(case: &Case, git: &Path) -> Vec<(String, String)> {
+fn variables(case: &Case, git: &Path) -> Vec<(String, String)> {
     let home = text(&case.home);
     let tmp = text(&case.tmp);
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
@@ -120,74 +116,42 @@ pub fn variables(case: &Case, git: &Path) -> Vec<(String, String)> {
     .collect()
 }
 
-/// Gives Claude Code two start hooks that write which shell ran them: one leaves the shell to
-/// Claude Code and is written for bash, one asks for PowerShell and writes without any command
-/// of a module, with its folder and what git answers. Output: the two files they write.
-fn hooks(case: &Case) -> [PathBuf; 2] {
-    let told = ["hook-default.txt", "hook-powershell.txt"].map(|name| case.home.join(name));
-    let [by_default, by_powershell] = told.each_ref().map(|file| text(file).replace('\\', "/"));
-    let settings = format!(
-        r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"echo bash=$BASH_VERSION > {by_default}"}},{{"type":"command","shell":"powershell","command":"[IO.File]::WriteAllText('{by_powershell}', 'version=' + $PSVersionTable.PSVersion + ' folder=' + $PWD.Path + ' git=' + (git --version))"}}]}}]}}}}"#
-    );
-    for folder in [".claude", ".codex", r"AppData\Roaming", r"AppData\Local"] {
-        fs::create_dir_all(case.home.join(folder)).expect("a folder in the box's home");
+/// Writes the files the starts use: the ways, one test and one npm script. Output: the ways.
+fn files(case: &Case) -> String {
+    let ways = case.home.join("ways.js");
+    let test = "import test from 'node:test';\ntest('one', () => {});\n";
+    let package = r#"{"name":"probe","scripts":{"hello":"node -p 1+1"}}"#;
+    for (file, content) in [
+        (ways.clone(), WAYS),
+        (case.project.join("one.test.mjs"), test),
+        (case.project.join("package.json"), package),
+    ] {
+        fs::write(file, content).expect("a file the starts use");
     }
-    fs::write(case.home.join(".claude").join("settings.json"), settings).expect("the hooks");
-    told
+    text(&ways)
 }
 
-fn starts(node: Option<&Path>, claude: Option<&Path>) -> Vec<Start> {
-    let powershell = system(r"WindowsPowerShell\v1.0\powershell.exe");
-    let pwsh = format!(r"{PWSH}\pwsh.exe");
-    let say = |label, program: &str, line: &str, extra: Vec<(&'static str, String)>| Start {
-        extra,
-        ..start(
-            label,
-            program,
-            &["-NoProfile", "-NonInteractive", "-Command", line],
-        )
-    };
-    let modules = || {
-        let folder = system(r"WindowsPowerShell\v1.0\Modules");
-        vec![("PSModulePath", folder)]
-    };
-    let usual = || {
-        let set = USUAL
-            .iter()
-            .filter_map(|name| Some((*name, std::env::var(name).ok()?)));
-        set.collect::<Vec<_>>()
-    };
-    let with_node = node.and_then(Path::parent).map(text).unwrap_or_default();
-    let loaded = format!("{LOAD_FIRST}{IN_POWERSHELL}");
-    let mut all = vec![
-        say("ps51-nothing", &powershell, "exit 0", Vec::new()),
-        say("ps51-facts", &powershell, FACTS, Vec::new()),
-        say("ps51-plain", &powershell, IN_POWERSHELL, Vec::new()),
-        say("ps51-loaded", &powershell, &loaded, Vec::new()),
-        say("ps51-modules", &powershell, IN_POWERSHELL, modules()),
-        say("ps51-usual", &powershell, IN_POWERSHELL, usual()),
-        say(
-            "ps51-both",
-            &powershell,
-            IN_POWERSHELL,
-            [modules(), usual()].concat(),
-        ),
-        say(
-            "ps51-both-facts",
-            &powershell,
-            FACTS,
-            [modules(), usual()].concat(),
-        ),
-        say("pwsh-work", &pwsh, WORK, vec![("PATH", with_node)]),
-    ];
-    if let Some(claude) = claude.map(text) {
-        let claude = |label, extra| Start {
-            extra,
-            ..start(label, &claude, &["--init-only"])
-        };
-        all.push(claude("claude-plain", Vec::new()));
-        all.push(claude("claude-with-pwsh", vec![("PATH", PWSH.into())]));
-        all.push(claude("claude-both", [modules(), usual()].concat()));
+fn starts(node: &Path, ways: &str) -> Vec<Start> {
+    let program = text(node);
+    let folder = node.parent().expect("a folder of node.exe");
+    let npm = text(&folder.join(r"node_modules\npm\bin\npm-cli.js"));
+    let mut all: Vec<Start> = [
+        "pipes",
+        "pipes-later",
+        "inherit",
+        "ignore",
+        "files",
+        "fork",
+        "plain-pipe-name",
+        "local-pipe-name",
+    ]
+    .into_iter()
+    .map(|way| start(way, &program, &[ways, way]))
+    .collect();
+    all.push(start("test-runner", &program, &["--test", "one.test.mjs"]));
+    all.push(start("npm-run", &program, &[&npm, "run", "hello"]));
+    for start in &mut all {
+        start.extra = vec![("PATH", text(folder))];
     }
     all
 }
@@ -244,26 +208,24 @@ pub fn compare(number: &str, before: &[(String, String)]) {
     }
 }
 
-/// Starts every program once and prints a line for each. `helper` is none for the comparison
-/// outside the box.
-fn round(name: &str, helper: Option<&str>, git: &Path, harness: &Path) {
-    let node = on_path("node.exe");
-    let claude = largest(harness, "claude.exe", DEPTH).map(|(_, path)| path);
-    let mut read = vec![text(git), text(harness)];
-    read.extend(node.as_deref().and_then(Path::parent).map(text));
-    let case = Case::new(&format!("start-{name}"), &read);
-    let told = hooks(&case);
+/// Starts every way once with one Node and prints a line for each. `helper` is none for the
+/// comparison outside the box.
+fn round(name: &str, helper: Option<&str>, node: &Path) {
+    let git = Path::new(GIT);
+    let folder = node.parent().expect("a folder of node.exe");
+    let case = Case::new(&format!("node-{name}"), &[text(git), text(folder)]);
+    let ways = files(&case);
     let variables = variables(&case, git);
     let held = helper.map_or_else(Vec::new, |_| {
-        places(&case, harness, &ALL_APPLICATION_PACKAGES)
+        places(&case, folder, &ALL_APPLICATION_PACKAGES)
     });
     for place in &held {
-        println!("PROBE 6.{name}.add.{} {}", place.path, add(place));
+        println!("PROBE 8.{name}.add.{} {}", place.path, add(place));
     }
     if let Some(helper) = helper {
-        println!("PROBE 6.{name}.box {}", case.warm(helper, LIMIT * 5).line());
+        println!("PROBE 8.{name}.box {}", case.warm(helper, LIMIT * 5).line());
     }
-    for start in starts(node.as_deref(), claude.as_deref()) {
+    for start in starts(node, &ways) {
         let args: Vec<&str> = start.args.iter().map(String::as_str).collect();
         let mut command = match helper {
             Some(helper) => case.command(helper, &start.program, &args),
@@ -281,43 +243,26 @@ fn round(name: &str, helper: Option<&str>, git: &Path, harness: &Path) {
                 _ => command.env(variable, value),
             };
         }
-        for file in &told {
-            let _ = fs::remove_file(file);
-        }
         let ran = bounded(command, LIMIT);
-        let number = format!("6.{name}.{}", start.label);
-        if start.label.starts_with("claude") {
-            let said = told.each_ref().map(|file| {
-                fs::read(file).map_or_else(
-                    |_| "wrote-nothing".to_owned(),
-                    |bytes| short(&String::from_utf8_lossy(&bytes), 200),
-                )
-            });
-            println!(
-                "PROBE {number} default-hook=\"{}\" powershell-hook=\"{}\" {}",
-                said[0],
-                said[1],
-                ran.line()
-            );
-        } else {
-            println!("PROBE {number} {}", ran.said(700, 400));
-        }
+        println!("PROBE 8.{name}.{} {}", start.label, ran.said(300, 300));
     }
     if helper.is_some() {
-        println!("PROBE 6.{name}.box-after {}", case.release());
+        println!("PROBE 8.{name}.box-after {}", case.release());
     }
     for place in &held {
-        println!("PROBE 6.{name}.remove.{} {}", place.path, remove(place));
+        println!("PROBE 8.{name}.remove.{} {}", place.path, remove(place));
     }
 }
 
-/// Which PowerShell works in the box and what Windows PowerShell lacks there, outside the box
-/// and in it with every entry. Every entry is taken back.
-pub fn all(helper: &str, harness: &str) {
-    let git = PathBuf::from(GIT);
-    let harness = PathBuf::from(harness);
+/// How a Node program may start another one in the box, with the Node on the search path and
+/// with a newer one, each outside the box too. Every entry is taken back.
+pub fn all(helper: &str, newer: &str) {
+    let node = on_path("node.exe").expect("node.exe is on the search path");
+    let newer = Path::new(newer).join("node.exe");
     let before = watched();
-    round("outside", None, &git, &harness);
-    round("box", Some(helper), &git, &harness);
-    compare("6", &before);
+    for (name, node) in [("path", &node), ("newer", &newer)] {
+        round(&format!("{name}-outside"), None, node);
+        round(&format!("{name}-box"), Some(helper), node);
+    }
+    compare("8", &before);
 }

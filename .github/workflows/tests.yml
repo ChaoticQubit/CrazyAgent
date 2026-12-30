@@ -15,7 +15,8 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
-  CLAUDE_CODE_VERSION: "2.1.358"
+  NEWER_NODE: "v27.0.0-alpha.0.6.0"
+  NEWER_NODE_SHA256: "aca880e4f5672fe7044201e4b769b154f0c4d20923e8977578786980e04e2077"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
 
@@ -25,9 +26,9 @@ defaults:
 
 jobs:
   windows:
-    name: ask a real Windows computer (W0, round three)
+    name: ask a real Windows computer (W0, round four)
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
@@ -65,45 +66,37 @@ jobs:
         run: |
           cargo build --locked --keep-going --manifest-path "$PROBES/Cargo.toml" --target-dir target/w0
           echo "PROBE=$(cygpath -m "$PWD/target/w0/debug/win-probes.exe")" >> "$GITHUB_ENV"
-      - name: Install Claude Code from npm
+      - name: Fetch the first Node that carries the pipe repair
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 10
         run: |
-          harness="$(cygpath -u "$USERPROFILE")/ca-probe/harness"
-          mkdir -p "$harness"
-          echo "HARNESS=$(cygpath -w "$harness")" >> "$GITHUB_ENV"
-          npm install --global --prefix "$(cygpath -w "$harness")" --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
-          find "$harness" -name '*.exe' -printf 'PROBE 6.package %s %P\n' | tee -a "$ANSWERS"
-      - name: Question 6, which PowerShell works in the box
+          curl -sSfL "https://nodejs.org/dist/$NEWER_NODE/node-$NEWER_NODE-win-x64.zip" -o newer.zip
+          echo "$NEWER_NODE_SHA256  newer.zip" | sha256sum -c -
+          place="$(cygpath -u "$USERPROFILE")/ca-probe/newer"
+          mkdir -p "$place"
+          unzip -q newer.zip -d "$place"
+          newer="$place/node-$NEWER_NODE-win-x64"
+          echo "NEWER=$(cygpath -w "$newer")" >> "$GITHUB_ENV"
+          echo "PROBE 0.nodes path=$(node --version) newer=$("$newer/node.exe" --version)" | tee -a "$ANSWERS"
+      - name: Question 8, how a Node program may start another one in the box
         if: ${{ !cancelled() }}
-        timeout-minutes: 30
+        timeout-minutes: 20
         continue-on-error: true
         run: |
-          "$PROBE" programs "$HELPER" "$HARNESS" 2>&1 | tee -a "$ANSWERS"
-      - name: Question 7, entries that name one capability of our own
+          "$PROBE" programs "$HELPER" "$NEWER" 2>&1 | tee -a "$ANSWERS"
+      - name: Question 9, whom an entry for one capability lets in
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 10
         continue-on-error: true
         run: |
           "$PROBE" capable "$HELPER" 2>&1 | tee -a "$ANSWERS"
-      - name: Question 5, entries on an empty project that is filled afterwards, quiet and loaded
-        if: ${{ !cancelled() }}
-        timeout-minutes: 30
-        continue-on-error: true
-        run: |
-          "$PROBE" filled "$HELPER" 2>&1 | tee -a "$ANSWERS"
       - name: Every question has an answer
         if: ${{ !cancelled() }}
         run: |
-          wanted=(0.computer 0.git 5.filled.quiet 5.filled.loaded0 5.filled.loaded1 5.filled.loaded2 7.box 7.box-after)
-          for state in outside box; do
-            for label in ps51-nothing ps51-facts ps51-plain ps51-loaded ps51-modules ps51-usual ps51-both ps51-both-facts pwsh-work claude-plain claude-with-pwsh claude-both; do
-              wanted+=("6.$state.$label")
-            done
-          done
-          for state in without with; do
-            for label in run git-init git-commit git-worktree node-realpath node-native-realpath pwsh; do
-              wanted+=("7.$state.$label")
+          wanted=(0.computer 0.git 0.nodes 9.before 9.with 9.without 9.other 9.box-after)
+          for state in path-outside path-box newer-outside newer-box; do
+            for label in pipes pipes-later inherit ignore files fork plain-pipe-name local-pipe-name test-runner npm-run; do
+              wanted+=("8.$state.$label")
             done
           done
           missing=0
