@@ -109,7 +109,7 @@ pub fn withdrawn<'a>(recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
 /// order. Inputs: the record and the new plan. Output: the paths.
 pub fn passed<'a>(recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
     let mut paths: Vec<&'a str> = Vec::new();
-    for entry in recorded.iter().filter(|entry| entry.access == Access::Pass) {
+    for entry in recorded.iter().filter(passes) {
         let named = planned.iter().any(|plan| same(&plan.path, &entry.path));
         if !named && !paths.iter().any(|path| same(path, &entry.path)) {
             paths.push(&entry.path);
@@ -117,6 +117,22 @@ pub fn passed<'a>(recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
     }
     assert!(paths.len() <= recorded.len());
     paths
+}
+
+/// The ways a second run of the container leaves to the runs beside it: every recorded folder the
+/// container passed that the new plan does not name as one it passes, each once, in record order.
+/// Inputs: the record and the new plan. Output: the entries, which stay open and in the record.
+pub fn left_to_others(recorded: &[Ace], planned: &[Ace]) -> Vec<Ace> {
+    let ways: Vec<Ace> = planned.iter().filter(passes).cloned().collect();
+    let left = passed(recorded, &ways).into_iter().map(|path| Ace {
+        path: path.to_owned(),
+        access: Access::Pass,
+    });
+    left.collect()
+}
+
+fn passes(entry: &&Ace) -> bool {
+    entry.access == Access::Pass
 }
 
 /// The record kept while the boundary changes from one plan to the next: every recorded
@@ -273,6 +289,30 @@ mod tests {
         assert_eq!(withdrawn(&before, &[]), [PROJECT]);
         assert_eq!(passed(&before, &[]), [DOCUMENTS, TOOLS, r"C:\USERS\mira"]);
         assert!(passed(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn a_second_run_leaves_the_first_ones_ways_open_and_in_the_record() {
+        let first = [
+            ace(PROJECT, Access::Modify),
+            ace(DOCUMENTS, Access::Pass),
+            ace(TOOLS, Access::Pass),
+            ace(r"C:\Users\mira", Access::Pass),
+        ];
+        let second = [
+            ace(PROJECT, Access::Modify),
+            ace(TOOLS, Access::ReadExecute),
+            ace(r"C:\USERS\mira", Access::Pass),
+        ];
+        let left = [ace(DOCUMENTS, Access::Pass), ace(TOOLS, Access::Pass)];
+        assert_eq!(left_to_others(&first, &second), left);
+        let kept = [&second[..], &left].concat();
+        assert_eq!(
+            passed(&kept, &[]),
+            [r"C:\USERS\mira", DOCUMENTS, TOOLS],
+            "the end of the last run closes them all"
+        );
+        assert!(left_to_others(&first, &first).is_empty());
     }
 
     #[test]

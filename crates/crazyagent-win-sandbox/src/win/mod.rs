@@ -149,7 +149,7 @@ pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     record::sweep(&profile.grants, &profile.container, &queue);
     let record = record::Record::open(&profile.grants, &profile.container, &queue)?;
     let run = record.begin()?;
-    if let Err(refusal) = record.reconcile(&container, &aces, &ways, &queue) {
+    if let Err(refusal) = record.reconcile(&container, &aces, &ways, &run, &queue) {
         run.end(&container, &queue);
         return Err(refusal);
     }

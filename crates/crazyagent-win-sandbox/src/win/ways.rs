@@ -3,7 +3,7 @@ use super::places::letter_of;
 use super::private::{Kind, facts, open_at};
 use super::{BoundaryError, Words, system_folder};
 use crate::plan::same;
-use crate::ways::{closed, left_to_administrators, opened};
+use crate::ways::{closed, everyones, left_to_administrators, opened};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -110,20 +110,23 @@ impl Walk {
         }
     }
 
-    /// Lets the container pass through one folder ([`opened`]). A folder it passes already, or one
-    /// without a list, stays as it is. Input: the folder. Output: Ok, or the refusal, which names
-    /// the folder that stopped it.
-    pub(super) fn open(&mut self, path: &str) -> Result<(), BoundaryError> {
+    /// Looks whether the container needs an entry of its own to pass through one folder, and changes
+    /// nothing. Input: the folder. Output: the folder, held for [`Self::open`]; none when every
+    /// packaged program passes it or it has no list; or the refusal, which names the folder that
+    /// stopped it.
+    pub(super) fn needs(&mut self, path: &str) -> Result<Option<File>, BoundaryError> {
         let named = |why| blocked(path, why);
         let (held, may_change) = self.held(path)?;
-        let way = |list: &[u8]| opened(list, &self.container);
         let found = list::read(&held).map_err(|fault| named(fault.into()))?;
-        let Some(list) = found.list else {
-            return Ok(());
+        let Some(list) = found.list.filter(|list| !everyones(list)) else {
+            return Ok(None);
         };
         let unreadable = |why| named(Blocked::Unreadable(why));
-        if way(&list).map_err(unreadable)?.is_none() {
-            return Ok(());
+        if opened(&list, &self.container)
+            .map_err(unreadable)?
+            .is_none()
+        {
+            return Ok(Some(held));
         }
         let owner = facts(&held)
             .map_err(|error| named(failed(OPEN, &error)))?
@@ -134,7 +137,14 @@ impl Walk {
         if !may_change {
             return Err(named(UNCHANGEABLE));
         }
-        change(&held, way).map_err(named)
+        Ok(Some(held))
+    }
+
+    /// Lets the container pass through one folder ([`opened`]). A folder it passes already stays as
+    /// it is. Inputs: the folder's path and the folder from [`Self::needs`]. Output: Ok, or the
+    /// refusal, which names the folder.
+    pub(super) fn open(&self, path: &str, held: &File) -> Result<(), BoundaryError> {
+        change(held, |list| opened(list, &self.container)).map_err(|why| blocked(path, why))
     }
 
     /// Takes the container's way through one folder back ([`closed`]). A folder that is gone, or
