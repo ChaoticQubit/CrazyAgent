@@ -1,9 +1,11 @@
-use super::LaunchPaths;
+use super::choices::choices;
 use super::reach_tests::{choice, prepared, writes};
 use super::tests::{Folders, build};
-use kernel_sandbox::policy::{AgentAccess, ToolCacheScope};
+use super::{LaunchPaths, launch_policy};
+use kernel_sandbox::policy::{AgentAccess, HomeCaches, ToolCacheScope};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::shared_folders::{SharedAccess, SharedScope};
+use kernel_sandbox::toolchains::ToolHomes;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -104,4 +106,20 @@ fn a_cache_that_cannot_be_checked_starts_the_agent_without_one() {
     }
     assert!(!writes(&installed, &outside.join("probe")));
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn a_stored_cache_choice_nobody_knows_reads_as_the_stricter_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let homes = ToolHomes::at(folder.path());
+    let shown = |saved: Option<&str>| {
+        let shown = choices(saved, folder.path(), &homes).unwrap();
+        (shown.tool_cache, shown.tool_cache_unavailable)
+    };
+    assert_eq!(shown(None), ("shared".into(), String::new()));
+    let odd = r#"{"access":"sandboxed","toolchains":[],"tool_cache":"ours","home_caches":7}"#;
+    assert_eq!(shown(Some(odd)).0, "per_agent");
+    let launched = launch_policy(Some(odd)).unwrap();
+    assert_eq!(launched.tool_cache, ToolCacheScope::PerAgent);
+    assert_eq!(launched.home_caches, HomeCaches::ClearEveryLaunch);
 }

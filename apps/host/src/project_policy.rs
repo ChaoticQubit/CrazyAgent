@@ -366,8 +366,7 @@ fn launch_policy(saved: Option<&str>) -> Result<AgentPolicy, Refusal> {
     let policy = match saved {
         None => AgentPolicy::default(),
         Some(text) => {
-            let mut policy =
-                serde_json::from_str::<AgentPolicy>(text).map_err(|_| failed(POLICY_INVALID))?;
+            let mut policy = caches::stored(text).map_err(|_| failed(POLICY_INVALID))?;
             if unscoped(text) {
                 policy.shared_folders.scope = SharedScope::None;
             }

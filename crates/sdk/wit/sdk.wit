@@ -2497,6 +2497,8 @@ interface project-policy-types {
     network: string,
     levels: list<level-row>,
     toolchains: list<toolchain-row>,
+    tool-cache: string,
+    tool-cache-unavailable: string,
   }
 
   record instruction-file {

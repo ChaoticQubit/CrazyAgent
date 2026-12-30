@@ -1,9 +1,35 @@
 use std::path::Path;
 
+use kernel_sandbox::policy::{AgentPolicy, HomeCaches, ToolCacheScope};
 use kernel_sandbox::profile::ProjectSandbox;
+use serde::Deserialize;
 
 use super::LaunchPaths;
 use crate::layout::Checkout;
+
+/// Reads a saved policy, taking a cache choice this app does not know as the stricter
+/// one. Input: the saved JSON. Output: the policy, or why it does not read.
+pub(super) fn stored(text: &str) -> serde_json::Result<AgentPolicy> {
+    let mut saved: serde_json::Value = serde_json::from_str(text)?;
+    if let Some(fields) = saved.as_object_mut() {
+        let odd = fields
+            .get("tool_cache")
+            .is_some_and(|value| ToolCacheScope::deserialize(value).is_err());
+        if odd {
+            fields.insert("tool_cache".into(), ToolCacheScope::PerAgent.id().into());
+        }
+        let odd = fields
+            .get("home_caches")
+            .is_some_and(|value| HomeCaches::deserialize(value).is_err());
+        if odd {
+            fields.insert(
+                "home_caches".into(),
+                HomeCaches::ClearEveryLaunch.id().into(),
+            );
+        }
+    }
+    serde_json::from_value(saved)
+}
 
 impl LaunchPaths {
     /// Lets the launch of one agent have a tool cache. Input: the agent's id.
@@ -58,6 +84,7 @@ mod macos {
     use kernel_sandbox::profile::ProjectSandbox;
     use kernel_sandbox::profile::seatbelt::priming_profile;
     use kernel_sandbox::tool_cache::{self, CacheShape, PRIMING_ENV, ToolCacheHooks};
+    use serde::Deserialize;
 
     use super::{Checkout, LaunchPaths};
 
