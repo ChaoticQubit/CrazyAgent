@@ -1,12 +1,13 @@
 //! The skills and hooks of one launch: fresh copies of the app's stored folders, skills in
 //! the agent's home and hooks in a folder the agent only reads, and the words that name
-//! them. Nothing else becomes a hook, and a hook that cannot be placed refuses the launch.
+//! them. Nothing else becomes a hook, a hook that could not be approved as it is does not run
+//! and the owner reads why, and one that cannot be placed refuses the launch.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sdk::launch::{FolderId, Hook, Skill, hook_event, takes_matcher};
+use sdk::launch::{FolderId, Hook, Skill, hook_fault, takes_matcher};
 use serde_json::{Map, Value, json};
 
 use super::{Unapplied, codex_hooks, private};
@@ -53,6 +54,21 @@ fn left_out(codex: bool, bare: bool) -> Option<&'static str> {
         return Some("left out, hooks do not run on Windows yet");
     }
     (bare && !codex).then_some("not run, Claude Code with an account key runs no hooks")
+}
+
+/// The owner's words for a hook that may not run. Input: it. Output: none when it may.
+fn faulty(hook: &Hook) -> Option<String> {
+    let matcher = hook.matcher.as_deref();
+    let (what, _) = hook_fault(&hook.event, matcher, &hook.command, hook.timeout)?;
+    let why = match what {
+        "event" => return Some("- hook: left out, no agent has its event".to_owned()),
+        "timeout" => "its time is not 1 to 600 seconds",
+        "no_command" => "it has no command",
+        "long" => "its command or matcher is too long",
+        "variable" => "Claude Code would change its command before it runs",
+        _ => "it holds characters you could not see as they are",
+    };
+    Some(format!("- hook on {}: left out, {why}", hook.event))
 }
 
 /// What is left of the bounds.
@@ -108,6 +124,10 @@ impl Packs {
             });
         }
         for hook in hooks {
+            if let Some(line) = faulty(hook) {
+                packs.lines.push(line);
+                continue;
+            }
             let matched = match codex {
                 true => codex_hooks::takes_matcher(&hook.event),
                 false => takes_matcher(&hook.event),
@@ -158,9 +178,6 @@ impl Packs {
         layout: &HostLayout,
         budget: &mut Budget,
     ) -> Result<(), Unapplied> {
-        if !codex && !hook_event(&hook.event) {
-            return Err(Unapplied::HookUnplaced);
-        }
         let from =
             stored(layout.state_root(), &hook.folder).map_err(|_| Unapplied::HookUnplaced)?;
         let files = match &self.hook_files {
