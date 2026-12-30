@@ -576,6 +576,50 @@ fn a_checkout_whose_git_entry_is_a_link_offers_no_copy() {
     assert_eq!(rig.plan()["can_copy"], false);
 }
 
+/// Puts a move on record as the builds before folder marks did: with no folder on record.
+fn record_unmarked(rig: &Rig, target: &Path) {
+    let mut db = rig.db();
+    let (origin, to) = (rig.kept.clone(), target.to_path_buf());
+    record(&mut db, "p1", origin, to, MoveMode::Move).unwrap();
+    db.execute("DELETE FROM fs_home_project_move_marks", [])
+        .unwrap();
+}
+
+#[test]
+fn a_move_with_no_folder_on_record_that_was_renamed_is_finished() {
+    let rig = rig();
+    let target = rig.home.join("project");
+    let before = files(&rig.kept);
+    record_unmarked(&rig, &target);
+    fs::rename(&rig.kept, &target).unwrap();
+    rig.restart();
+    assert_eq!(rig.folder(), Ok(target.clone()));
+    assert_eq!(files(&target), before);
+    assert!(rig.places().is_empty() && !rig.pending());
+}
+
+#[test]
+fn a_folder_that_may_not_be_the_project_ends_a_move_with_none_on_record() {
+    for doubt in ["made after the move was recorded", "origin still there"] {
+        let rig = rig();
+        let target = rig.home.join("project");
+        record_unmarked(&rig, &target);
+        if doubt == "origin still there" {
+            fs::create_dir(&target).unwrap();
+        } else {
+            rig.db()
+                .execute("UPDATE fs_home_project_moves SET exchange = 1", [])
+                .unwrap();
+            fs::rename(&rig.kept, rig.home.with_file_name("gone")).unwrap();
+            fs::create_dir(&target).unwrap();
+        }
+        rig.restart();
+        assert!(!rig.pending(), "{doubt}");
+        assert_ne!(rig.folder(), Ok(target.clone()), "{doubt}");
+        assert_eq!(files(&target), Vec::new(), "{doubt}");
+    }
+}
+
 #[test]
 fn a_folder_the_host_did_not_put_there_is_never_taken_for_the_project() {
     let rig = rig();
