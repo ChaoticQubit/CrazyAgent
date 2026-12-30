@@ -194,13 +194,22 @@ fn a_git_that_does_not_answer_soon_refuses_the_start_and_leaves_the_graph() {
 /// in it that leads out of the copy. Output: the folder the link leads to.
 fn tool_ran(case: &Case, copy: &Path) -> PathBuf {
     let folder = copy.join("graphify-out");
-    fs::create_dir_all(folder.join("cache/ast/v1")).expect("a folder");
+    for made in ["cache/ast/v1", "2026-12-30"] {
+        fs::create_dir_all(folder.join(made)).expect("a folder");
+    }
     for name in [
         "cache/last_query_stamp",
         "cache/ast/v1/password_reset.json",
         "graph.html",
         "manifest.json",
+        "cost.json",
+        "needs_update",
+        ".graph.tmp.json",
         ".graphify_root",
+        ".pending_changes",
+        ".rebuild.lock",
+        "2026-12-30/graph.json",
+        "2026-12-30/.graphify_labels.json",
     ] {
         fs::write(folder.join(name), "password_reset").expect(name);
     }
@@ -243,16 +252,25 @@ fn the_new_graph_goes_beside_what_the_agent_committed_or_made_in_the_folder() {
     let copy = case.worktree(&agent);
     tool_ran(&case, &copy);
     committed(&case, &agent, "cache/kept.json");
-    fs::write(copy.join("graphify-out/draft.md"), "the agent's").expect("a file");
+    for own in ["draft.md", "2026-12-30/own.md"] {
+        fs::write(copy.join("graphify-out").join(own), "the agent's").expect("a file");
+    }
     untrack(&case);
     plain.store(0, Ordering::SeqCst);
     again(&case, &agent);
     let folder = copy.join("graphify-out");
-    assert_eq!(names(&folder), ["cache", "draft.md"]);
+    assert_eq!(names(&folder), ["2026-12-30", "cache", "draft.md"]);
+    assert_eq!(names(&folder.join("2026-12-30")), ["own.md"]);
     assert_eq!(names(&folder.join("cache")), ["kept.json"]);
     rebuild(&case);
     again(&case, &agent);
-    let all = ["GRAPH_REPORT.md", "cache", "draft.md", "graph.json"];
+    let all = [
+        "2026-12-30",
+        "GRAPH_REPORT.md",
+        "cache",
+        "draft.md",
+        "graph.json",
+    ];
     assert_eq!(names(&folder), all);
     let graph = listed(&case, &agent).expect("the new graph");
     assert!(!graph.contains("password_reset"), "{graph}");
