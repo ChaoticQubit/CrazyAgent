@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use kernel_processes::finding::Places;
 use kernel_processes::spawn_gate;
 use sha2::{Digest as _, Sha256};
 
@@ -102,10 +103,8 @@ impl<'a> Signed<'a> {
         private(&state.join(COPIES)).map_err(|_| FAILED)?;
         let folder = Making::new(&state.join(COPIES)).ok_or(FAILED)?;
         let places = crate::search_places::places(&layout);
-        let found = places.folders().iter().cloned();
-        let found = found.filter(|place| !place.starts_with(project) && !place.starts_with(state));
-        let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
-        let path = std::env::join_paths(found.chain(system)).map_err(|_| FAILED)?;
+        let path =
+            std::env::join_paths(looked_in(&places, [project, state])).map_err(|_| FAILED)?;
         let mut signed = Self {
             publish,
             owner,
@@ -270,6 +269,20 @@ impl<'a> Signed<'a> {
     pub(crate) fn asked(&self) {
         self.since.set(Instant::now());
     }
+}
+
+/// The folders in which a git that signs in, and what it starts, finds a program. Inputs: the
+/// owner's places and two folders nothing is taken from, the project's and the host's own.
+/// Output: the places that are there and that no agent, no editor and no one but the owner can
+/// change, also through a link on the way to one, and then the system's.
+pub(crate) fn looked_in(places: &Places, closed: [&Path; 2]) -> Vec<PathBuf> {
+    let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
+    let own = places.folders().iter().filter(|place| {
+        !system.contains(place)
+            && !closed.iter().any(|folder| place.starts_with(folder))
+            && places.kept_for_children(place)
+    });
+    own.cloned().chain(system.clone()).collect()
 }
 
 /// The bytes of the files in a folder, none of those further below.
