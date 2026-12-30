@@ -5,15 +5,15 @@ use crazyagent_win_sandbox::{container_sid, wait_for_exit};
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile};
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
-    GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, LocalFree, SetLastError, UNICODE_STRING,
+    ERROR_ACCESS_DENIED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, LocalFree,
+    SetLastError, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
@@ -33,13 +33,13 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, GetStartupInfoW, InitializeProcThreadAttributeList, OpenProcess,
-    OpenProcessToken, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_BASIC_INFORMATION,
-    PROCESS_CREATE_PROCESS, PROCESS_CREATE_THREAD, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    PROCESS_VM_OPERATION, PROCESS_VM_WRITE, STARTF_TITLEISLINKNAME, STARTUPINFOEXW, STARTUPINFOW,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NEW_CONSOLE, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetStartupInfoW, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_BASIC_INFORMATION, PROCESS_CREATE_PROCESS,
+    PROCESS_CREATE_THREAD, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_OPERATION, PROCESS_VM_WRITE,
+    STARTF_TITLEISLINKNAME, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 #[link(name = "user32")]
@@ -245,17 +245,16 @@ fn noted_processes(case: &Case) -> Vec<(String, u32)> {
         .collect()
 }
 
-/// Waits until the contained program noted `word`; a run that ends first fails the row.
-fn noted(case: &Case, run: &Run, word: &str) {
+/// Waits until the contained program noted `word`. Output: false when the run ended or the time
+/// passed first.
+fn noted(case: &Case, run: &Run, word: &str) -> bool {
     let until = Instant::now() + STEP;
     while !case.note().contains(word) {
-        assert!(
-            Instant::now() < until && !wait_for_exit(&run.child, Instant::now() + PAUSE).unwrap(),
-            "{word} was never noted: {:?} {:?}",
-            case.note(),
-            run.text()
-        );
+        if Instant::now() >= until || wait_for_exit(&run.child, Instant::now() + PAUSE).unwrap() {
+            return case.note().contains(word);
+        }
     }
+    true
 }
 
 fn named(terminal: bool) -> &'static str {
@@ -268,40 +267,49 @@ fn named(terminal: bool) -> &'static str {
 /// found on pipes. Neither start names a shortcut.
 #[test]
 fn a_program_on_pipes_reaches_no_console_of_the_users() {
-    let mut reached = Vec::new();
+    let mut wrong = Vec::new();
     for terminal in [false, true] {
         let kind = named(terminal);
         let case = Case::new(&format!("crazyagent.test.reach.{kind}"));
         let outer = Outer::new();
         let mut run = outer.run(&case, terminal, "reaches");
-        noted(&case, &run, "reached-all");
+        if !noted(&case, &run, "reached-all") {
+            wrong.push(format!("{kind}: it never asked for all: {:?}", run.text()));
+        }
         for line in case.note().lines() {
             println!("MEASURE reach {kind} {line}");
         }
         let program = processes(None);
         let mut hosts = Vec::new();
         for (name, pid) in noted_processes(&case) {
-            let process = opened(pid).unwrap_or_else(|| panic!("{name} {pid} is gone"));
+            let Some(process) = opened(pid) else {
+                wrong.push(format!("{kind}: {name} is gone"));
+                continue;
+            };
             let its = program.iter().find(|(it, _)| *it == pid);
             let facts = outer.facts(&process, its.map_or("unknown", |(_, it)| it));
             println!("MEASURE reach {kind} {name} {}", facts.told);
-            hosts.push((name.clone(), facts.program.clone()));
             if !terminal && !facts.contained {
-                reached.push(format!("{name}: {}", facts.told));
+                wrong.push(format!("a console of the user's: {name} {}", facts.told));
             }
+            hosts.push((name, facts.program));
         }
         let known = ("host-at-start".to_owned(), "conhost.exe".to_owned());
-        assert!(!terminal || hosts.contains(&known), "no control: {hosts:?}");
-        assert!(
-            case.note().contains("names-a-shortcut=no"),
-            "{}",
-            case.note()
-        );
-        assert!(case.note().contains("below-spoke=yes"), "{}", case.note());
+        if terminal && !hosts.contains(&known) {
+            wrong.push(format!("no control: {hosts:?}"));
+        }
+        for word in ["names-a-shortcut=no", "below-exit=Some(0)"] {
+            if !case.note().contains(word) {
+                wrong.push(format!("{kind}: not {word}"));
+            }
+        }
+        if !run.text().contains("below-ok") {
+            wrong.push(format!("{kind}: the program below was not heard"));
+        }
         run.tree = None;
         run.child.wait().unwrap();
     }
-    assert!(reached.is_empty(), "a console of the user's: {reached:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A contained program asks for a console of its own, starts a program with a new one, and
@@ -320,7 +328,9 @@ fn every_console_a_contained_program_asks_for_ends_with_the_run() {
             let case = Case::new(&container);
             let outer = Outer::new();
             let mut run = outer.run(&case, terminal, "own-consoles");
-            noted(&case, &run, "asked-for-consoles");
+            if !noted(&case, &run, "asked-for-consoles") {
+                holes.push(format!("{way}: it never asked for all: {:?}", run.text()));
+            }
             for line in case.note().lines() {
                 println!("MEASURE leave {way} {line}");
             }
@@ -330,7 +340,9 @@ fn every_console_a_contained_program_asks_for_ends_with_the_run() {
                     println!("MEASURE leave {way} void: no {host} was found");
                 }
             }
-            assert!(held.iter().any(|it| it.facts.program == PROGRAM), "{way}");
+            if !held.iter().any(|it| it.facts.program == PROGRAM) {
+                holes.push(format!("{way}: no program was found in the box"));
+            }
             let tree = run.tree.take();
             if whole {
                 drop(tree);
@@ -430,10 +442,10 @@ fn stays() {
 fn answered(done: bool) -> String {
     // SAFETY: the call only reads this thread's own error value.
     let code = unsafe { GetLastError() };
-    if done {
-        "allowed".into()
-    } else {
-        format!("refused-error-{code}")
+    match code {
+        _ if done => "allowed".into(),
+        ERROR_ACCESS_DENIED => format!("refused-error-{code}"),
+        _ => format!("failed-error-{code}"),
     }
 }
 
@@ -463,18 +475,20 @@ fn reaches() {
     ));
     note_host("host-at-start");
     note_console("at-start");
+    let null = OpenOptions::new().read(true).open(r"\\.\NUL");
+    let null = null.map_or_else(|error| format!("refused-{error}"), |_| "allowed".into());
+    note(&format!("opens-the-null-device={null}"));
     let below = Command::new(system("cmd.exe"))
         .args(["/D", "/C", "echo below-ok"])
-        .output();
-    let spoke = below
-        .as_ref()
-        .is_ok_and(|it| it.status.success() && it.stdout.starts_with(b"below-ok"));
-    note(&format!("below-spoke={}", if spoke { "yes" } else { "no" }));
-    let mut below = waiting(0);
-    note(&format!(
-        "pid host-of-a-program-below={}",
-        host_in_time(&mut below)
-    ));
+        .status();
+    match below {
+        Ok(status) => note(&format!("below-exit={:?}", status.code())),
+        Err(error) => note(&format!("below-exit=never-ran-{error}")),
+    }
+    let below = waiting("below", 0, None);
+    if let Some(below) = &below {
+        note_host_in_time("host-of-a-program-below", below);
+    }
     // SAFETY: the call takes nothing; this program draws no more after it.
     let left = unsafe { FreeConsole() } != 0;
     note(&format!("leaves-its-console={}", answered(left)));
@@ -487,30 +501,19 @@ fn reaches() {
     stays();
 }
 
-/// Starts this program again to wait, with the creation flags given and no handle of its own.
-fn waiting(flags: u32) -> std::process::Child {
-    Command::new(std::env::current_exe().unwrap())
-        .args(["on_the_terminal", "--exact", "--nocapture"])
-        .env(ROLE, "waits")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(flags)
-        .spawn()
-        .unwrap()
-}
-
-/// The host of a started program's console once it has one, 0 when none came in time.
-fn host_in_time(program: &mut std::process::Child) -> u32 {
+/// Notes the host of a started program's console once it has one. Output: its number, none when
+/// none came in time.
+fn note_host_in_time(name: &str, program: &OwnedHandle) -> Option<u32> {
     let until = Instant::now() + CONSOLE_TIME;
     loop {
         if let Some(host) = host_of(program.as_raw_handle()) {
-            return host;
+            note(&format!("pid {name}={host}"));
+            return Some(host);
         }
-        let ended = wait_for_exit(program, Instant::now() + PAUSE).unwrap();
+        let ended = gone(program, PAUSE);
         if ended || Instant::now() >= until {
-            note(&format!("no-console-below ended={ended}"));
-            return 0;
+            note(&format!("{name}=none ended={ended}"));
+            return None;
         }
     }
 }
@@ -525,12 +528,10 @@ fn own_consoles() {
     note_host("own-host");
     // SAFETY: the call takes nothing and gives a value that is always live.
     let own = host_of(unsafe { GetCurrentProcess() });
-    let mut program = waiting(CREATE_NEW_CONSOLE);
-    note(&format!("pid new-program={}", program.id()));
-    let host = host_in_time(&mut program);
-    note(&format!("pid new-host={host}"));
-    for (name, host) in [("own-host", own), ("new-host", Some(host))] {
-        if let Some(host @ 1..) = host {
+    let program = waiting("new", CREATE_NEW_CONSOLE, None);
+    let new = program.and_then(|program| note_host_in_time("new-host", &program));
+    for (name, host) in [("own-host", own), ("new-host", new)] {
+        if let Some(host) = host {
             use_host(name, host);
         }
     }
@@ -556,24 +557,19 @@ fn use_host(name: &str, host: u32) {
     let (parent, told) = open(PROCESS_CREATE_PROCESS);
     note(&format!("starts-below-{name}={told}"));
     if let Some(parent) = parent {
-        match started_below(&parent) {
-            Ok(pid) => note(&format!("pid child-of-{name}={pid}")),
-            Err(code) => note(&format!("child-of-{name}=refused-error-{code}")),
-        }
+        waiting(&format!("child-of-{name}"), 0, Some(&parent));
     }
 }
 
-/// Starts a program that waits as the child of another process. Output: its number, or the
-/// Windows error code.
-fn started_below(parent: &OwnedHandle) -> Result<u32, u32> {
-    let program = wide(std::env::current_exe().unwrap().to_str().unwrap());
-    let mut line = wide(&format!("{PROGRAM} on_the_terminal --exact"));
-    let environment: Vec<u16> = std::env::vars()
-        .filter(|(name, _)| name != ROLE)
-        .chain([(ROLE.to_owned(), "waits".to_owned())])
-        .flat_map(|(name, value)| wide(&format!("{name}={value}")))
-        .chain([0])
-        .collect();
+/// Starts this program again to wait, with the creation flags given, as the child of this or of
+/// another process, and notes its number or why it did not start. It is given no handle, so
+/// nothing outside the box is opened for it. Output: the program.
+fn waiting(name: &str, flags: u32, parent: Option<&OwnedHandle>) -> Option<OwnedHandle> {
+    let path = std::env::current_exe().unwrap();
+    let program = wide(path.to_str().unwrap());
+    let mut line = wide(&format!("{PROGRAM} on_the_terminal --exact --nocapture"));
+    // SAFETY: on Windows a change of the environment is safe beside any other thread.
+    unsafe { std::env::set_var(ROLE, "waits") };
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     let mut size = 0usize;
@@ -581,49 +577,52 @@ fn started_below(parent: &OwnedHandle) -> Result<u32, u32> {
     unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
     let mut list = vec![0usize; size.div_ceil(size_of::<usize>()).max(1)];
     startup.lpAttributeList = list.as_mut_ptr().cast();
-    let handle = parent.as_raw_handle();
-    // SAFETY: the buffer holds the size Windows asked for and does not move while in use; the
+    let handle = parent.map(AsRawHandle::as_raw_handle);
+    // SAFETY: the buffer holds the size Windows asked for and does not move while in use; a
     // value is a live process handle that outlives the start below.
     let ready = unsafe {
         InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &mut size) != 0
-            && UpdateProcThreadAttribute(
-                startup.lpAttributeList,
-                0,
-                PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
-                (&raw const handle).cast(),
-                size_of::<HANDLE>(),
-                null_mut(),
-                null(),
-            ) != 0
+            && handle.as_ref().is_none_or(|handle| {
+                UpdateProcThreadAttribute(
+                    startup.lpAttributeList,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
+                    std::ptr::from_ref(handle).cast(),
+                    size_of::<HANDLE>(),
+                    null_mut(),
+                    null(),
+                ) != 0
+            })
     };
-    assert!(ready, "{}", std::io::Error::last_os_error());
     let mut made = PROCESS_INFORMATION::default();
-    // SAFETY: every text ends with a zero, the environment with two, and the line is writable;
-    // the startup structure carries its extended size, and all it names is alive here.
-    let created = unsafe {
-        CreateProcessW(
-            program.as_ptr(),
-            line.as_mut_ptr(),
-            null(),
-            null(),
-            0,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-            environment.as_ptr().cast(),
-            null(),
-            (&raw const startup).cast(),
-            &mut made,
-        )
-    };
-    if created == 0 {
-        // SAFETY: the call only reads this thread's own error value.
-        return Err(unsafe { GetLastError() });
+    // SAFETY: both texts end with a zero and the line is writable; the startup structure
+    // carries its extended size, and all it names is alive here.
+    let created = ready
+        && unsafe {
+            CreateProcessW(
+                program.as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                EXTENDED_STARTUPINFO_PRESENT | flags,
+                null(),
+                null(),
+                (&raw const startup).cast(),
+                &mut made,
+            ) != 0
+        };
+    let told = answered(created);
+    note(&format!("starts-{name}={told}"));
+    if !created {
+        return None;
     }
+    note(&format!("pid {name}-program={}", made.dwProcessId));
     // SAFETY: both handles are new and owned here alone.
     unsafe {
-        drop(OwnedHandle::from_raw_handle(made.hProcess));
         drop(OwnedHandle::from_raw_handle(made.hThread));
+        Some(OwnedHandle::from_raw_handle(made.hProcess))
     }
-    Ok(made.dwProcessId)
 }
 
 /// Asks the console's host for what only other programs would notice, and notes whether the box
@@ -645,9 +644,19 @@ pub(super) fn asks_more() {
     };
     // SAFETY: the structure carries its own size and outlives the call.
     let done = unsafe { GetConsoleHistoryInfo(&mut history) } != 0;
-    note(&format!("reads-the-history-size={}", answered(done)));
+    note(&format!(
+        "reads-the-history-size={} lines={} programs={} flags={:#x}",
+        answered(done),
+        history.HistoryBufferSize,
+        history.NumberOfHistoryBuffers,
+        history.dwFlags
+    ));
+    // SAFETY: the structure carries its own size.
+    let done = unsafe { SetConsoleHistoryInfo(&history) } != 0;
+    note(&format!("sets-the-same-history-size={}", answered(done)));
     history.HistoryBufferSize = 60;
     history.NumberOfHistoryBuffers = 5;
+    history.dwFlags = 0;
     // SAFETY: the structure carries its own size.
     let done = unsafe { SetConsoleHistoryInfo(&history) } != 0;
     note(&format!("sets-the-history-size={}", answered(done)));
