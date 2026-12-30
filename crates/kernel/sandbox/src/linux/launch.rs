@@ -14,6 +14,7 @@ use crate::profile::consts::{
     LINUX_RESOLVER_NEEDS_UDP, MULTI_PACK_INDEX, STORE_ALTERNATES,
 };
 use crate::profile::env::{Handed, Routed, agent_process_env, agent_process_env_handing};
+use crate::profile::home_names::SKILLS;
 use crate::profile::{ProjectSandbox, command::Sandbox, linux_holds_fully};
 use crate::settings::{LinuxSockets, LinuxSupervisor};
 use ::landlock::RulesetStatus;
@@ -28,6 +29,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::linux::cgroup::RUN_GROUP;
 use crate::linux::helper::egress::SLIRP_PATHS;
 use crate::linux::helper::landlock::*;
 use crate::linux::helper::*;
@@ -534,8 +536,8 @@ impl LinuxSandbox {
 
     /// Whether stopping a run in this sandbox ends every process it started, those in a session of
     /// their own included: bubblewrap's process namespace ends with its outer process
-    /// ([`NEST_ARGS`]), while under the plain Landlock helper such a process leaves the group a
-    /// stop kills and outlives the run. Output: the answer.
+    /// ([`NEST_ARGS`]), while under the plain Landlock helper only the control group a contained
+    /// start gives the run ([`crate::linux::cgroup::contained`]) does. Output: the answer.
     pub(crate) fn ends_every_session(&self) -> bool {
         !matches!(self.backend, LinuxBackend::Landlock { .. })
     }
@@ -688,6 +690,9 @@ impl LinuxSandbox {
             .envs(env.iter().map(|(name, value)| (name, value)))
             .current_dir(cwd)
             .process_group(0);
+        if confined && matches!(self.backend, LinuxBackend::Landlock { .. }) {
+            command.env(RUN_GROUP, "");
+        }
         assert!(command.get_args().any(|arg| arg == "--"));
         Ok(command)
     }
@@ -702,8 +707,8 @@ impl Sandbox for LinuxSandbox {
 /// What a launch's Landlock rules grant: folders read, folders written whole, git folders written
 /// with [`git_folder_rights`], and `guarded`, what Landlock cannot keep read-only under those
 /// grants, as the call supervisor holds it (protected paths in a git grant, [`ADMIN_WRITES`] and
-/// [`ADMIN_LINKS`] in the admin folder, the worktree's `.git` link and a clone's store names,
-/// [`clone_store`]), which that supervisor must hold before a confined launch starts, the nested
+/// [`ADMIN_LINKS`] in the admin folder, the worktree's `.git` link, a clone's store names,
+/// [`clone_store`], and the names of the agent's home its next launch reads), which that supervisor must hold before a confined launch starts, the nested
 /// binds a second layer.
 pub(crate) struct Grants {
     pub(crate) read: Vec<PathBuf>,
@@ -735,8 +740,10 @@ impl Grants {
 
     /// The grants of a launch. Under the call supervisor the app's own git gets the project's git
     /// folder as one git folder grant, with what [`own_git::opened`] names held, in place of its
-    /// existing entries; every other launch gets the same grants with a supervisor and without. A
-    /// run in an engine scratch writes that one folder whole, with nothing in it kept from it.
+    /// existing entries; every other launch gets the same grants with a supervisor and without, but
+    /// only a supervisor holds the names of the agent's home its next launch reads
+    /// ([`ProjectSandbox::home_holds`]), a confined agent's `skills` folder made first when it is
+    /// not there. A run in an engine scratch writes that one folder whole, with nothing in it kept from it.
     /// Inputs: the policy and whether a supervisor holds the launch. Output: the grants, or the
     /// refusal.
     pub(crate) fn for_launch(
@@ -863,7 +870,7 @@ impl Grants {
                 Held {
                     entries,
                     trees,
-                    stores: Vec::new(),
+                    ..Held::default()
                 }
             }
             None => Held {
@@ -899,6 +906,15 @@ impl Grants {
             guarded.trees.extend(store.trees);
             guarded.stores.extend(store.stores);
         }
+        if supervised {
+            if checkout.is_some() || sandbox.clone_root().is_some() {
+                make_skills(sandbox.agent_home())?;
+            }
+            let home = sandbox.home_holds()?;
+            guarded.entries.extend(home.entries);
+            guarded.trees.extend(home.trees);
+            guarded.openings.extend(home.openings);
+        }
         let secrets = sandbox.secret_paths();
         let carved = sandbox.carved_home();
         assert!(read.iter().chain(&write).chain(&git_write).all(|grant| {
@@ -915,6 +931,16 @@ impl Grants {
             guarded,
             hidden,
         })
+    }
+}
+
+/// Makes the folder of an agent home codex installs its own skills in, which the held home then
+/// keeps the agent from making. Input: the home. Output: done, also when the name is there, or the
+/// error.
+fn make_skills(home: &Path) -> Result<(), SandboxError> {
+    match fs::create_dir(home.join(SKILLS)) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.into()),
+        _ => Ok(()),
     }
 }
 
@@ -1084,6 +1110,7 @@ fn clone_store(clone: &Path) -> Held {
             pack.join(format!("{MULTI_PACK_INDEX}.d")),
         ],
         stores: vec![objects],
+        ..Held::default()
     };
     assert_eq!(held.entries.len(), 264);
     held
@@ -1331,7 +1358,9 @@ fn private_tree(hidden: &[PathBuf]) -> Option<&[PathBuf]> {
 #[cfg(test)]
 mod engine_rows;
 #[cfg(test)]
-mod own_git_rows;
+mod home_rows;
+#[cfg(test)]
+pub(in crate::linux) mod own_git_rows;
 #[cfg(test)]
 mod scratch_rows;
 #[cfg(test)]

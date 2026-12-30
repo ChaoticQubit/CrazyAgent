@@ -105,6 +105,7 @@ impl Guard {
                 (GUARD_HELD, &held.entries),
                 (GUARD_HELD_TREE, &held.trees),
                 (GUARD_HELD_STORE, &held.stores),
+                (GUARD_HELD_OPENING, &held.openings),
             ] {
                 for path in paths {
                     args.push(flag.into());
@@ -205,6 +206,9 @@ pub(super) fn guard_flag(
         Some(GUARD_HELD) => Some(&mut guard.held.get_or_insert_with(Held::default).entries),
         Some(GUARD_HELD_TREE) => Some(&mut guard.held.get_or_insert_with(Held::default).trees),
         Some(GUARD_HELD_STORE) => Some(&mut guard.held.get_or_insert_with(Held::default).stores),
+        Some(GUARD_HELD_OPENING) => {
+            Some(&mut guard.held.get_or_insert_with(Held::default).openings)
+        }
         Some(OWN_TREE) => guard.git.as_mut().map(|git| &mut git.trees),
         Some(OWN_KIDS) => guard.git.as_mut().map(|git| &mut git.kids),
         Some(OWN_GIT) => guard.git.as_mut().map(|git| &mut git.exact),
@@ -217,8 +221,8 @@ pub(super) fn guard_flag(
 
 /// Refuses a guard that does not fit its policy. A guarded port is one the agent may
 /// connect to, under the network limit with TCP sockets alone, where every connect is one
-/// the supervisor can judge; no guard goes with `--die-with`; the own git places are
-/// bounded. Input: the parsed policy. Output: Ok, or the reason.
+/// the supervisor can judge; no guard goes with `--die-with`; the own git places and the held
+/// ones are bounded, and an opening lies directly in a held tree. Input: the parsed policy. Output: Ok, or the reason.
 pub(crate) fn guard_fits(policy: &LandlockPolicy) -> Result<(), String> {
     let guard = &policy.guard;
     if *guard == Guard::default() {
@@ -244,9 +248,23 @@ pub(crate) fn guard_fits(policy: &LandlockPolicy) -> Result<(), String> {
     if guard.git.as_ref().map_or(0, own) > GRANTS_MAX {
         return Err("too many own git places".into());
     }
-    let held = |held: &Held| held.entries.len() + held.trees.len() + held.stores.len();
+    let held = |held: &Held| {
+        held.entries.len() + held.trees.len() + held.stores.len() + held.openings.len()
+    };
     if guard.held.as_ref().map_or(0, held) > HELD_MAX {
         return Err("too many held places".into());
+    }
+    let astray = |held: &Held| {
+        let within = |opening: &PathBuf| {
+            let tree = opening.parent();
+            held.trees.iter().any(|held| Some(held.as_path()) == tree)
+        };
+        !held.openings.iter().all(within)
+    };
+    if guard.held.as_ref().is_some_and(astray) {
+        return Err(format!(
+            "{GUARD_HELD_OPENING} names no entry of a held tree"
+        ));
     }
     Ok(())
 }
@@ -364,13 +382,32 @@ pub(super) fn refuse_sockets(tcp_only: bool, plain_tcp: bool) -> Result<(), Stri
         );
         rules.insert(X32_SYSCALL_BIT | libc::SYS_io_uring_setup, Vec::new());
     }
+    refuse(rules, libc::EACCES)
+}
+
+/// Installs the seccomp filter of a run in a control group of its own: `clone3` answers `ENOSYS`,
+/// as on a kernel without it, so programs start processes and threads by `clone`, which cannot
+/// name another control group for the child. Output: the installed filter, or the reason this
+/// kernel or architecture cannot hold it.
+pub(super) fn refuse_clone3() -> Result<(), String> {
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    rules.insert(libc::SYS_clone3, Vec::new());
+    #[cfg(target_arch = "x86_64")]
+    rules.insert(X32_SYSCALL_BIT | libc::SYS_clone3, Vec::new());
+    refuse(rules, libc::ENOSYS)
+}
+
+/// Installs a seccomp filter on this process and those it starts. Inputs: the calls it refuses by
+/// number, each with the arguments it refuses, none for all, and the error they get. Output: Ok, or
+/// the reason this kernel or architecture cannot hold it.
+fn refuse(rules: BTreeMap<i64, Vec<SeccompRule>>, error: i32) -> Result<(), String> {
     let arch: TargetArch = std::env::consts::ARCH
         .try_into()
         .map_err(|error| format!("seccomp: {error}"))?;
     let filter = SeccompFilter::new(
         rules,
         SeccompAction::Allow,
-        SeccompAction::Errno(libc::EACCES as u32),
+        SeccompAction::Errno(error.unsigned_abs()),
         arch,
     )
     .map_err(|error| format!("seccomp: {error}"))?;

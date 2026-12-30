@@ -199,21 +199,38 @@ fn chain_of(folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
     Err(Errno::LOOP)
 }
 
-/// The chain [`HeldNodes::holds`] and [`HeldNodes::stored`] need for a folder: the whole
-/// walk when a held tree or store sits on the folder's device, else the folder alone, since
-/// an agent under Landlock mounts nothing into either. Inputs: the nodes and the folder.
+/// The chain [`HeldNodes::holds`], [`HeldNodes::late`] and [`HeldNodes::stored`] need for a
+/// folder: the whole walk when a held tree or store, or the folder one is made in, sits on the
+/// folder's device, else the folder alone, since an agent under Landlock mounts nothing into any. Inputs: the nodes and the folder.
 /// Output: the chain.
 fn chain_for(nodes: &HeldNodes, folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
     let own = node_of(&rustix::fs::fstat(folder)?);
-    if nodes
-        .trees
-        .iter()
-        .chain(&nodes.stores)
-        .any(|held| held.0 == own.0)
-    {
+    if reaches(nodes, own) {
         return chain_of(folder);
     }
     Ok(vec![own])
+}
+
+/// Tells whether a held tree or store, or the folder a held tree is made in, sits on a node's
+/// device. Inputs: the nodes and the node.
+fn reaches(nodes: &HeldNodes, own: Node) -> bool {
+    let made = nodes.grown.iter().map(|(folder, _)| folder);
+    let mut held = nodes.trees.iter().chain(&nodes.stores).chain(made);
+    held.any(|held| held.0 == own.0)
+}
+
+/// What a name in a folder above another is now, for [`HeldNodes::late`], reached through `..`
+/// from a descriptor this process holds. Inputs: the folder, how many steps up the name lies and
+/// the name. Output: its node, none when it is not there, or the stat's error.
+fn seen_above(folder: BorrowedFd<'_>, up: usize, name: &OsStr) -> Result<Option<Node>, Errno> {
+    assert!(up <= rules::TREE_DEPTH_MAX);
+    let path = [b"../".repeat(up).as_slice(), name.as_bytes()].concat();
+    let path = OsStr::from_bytes(&path);
+    match rustix::fs::statat(folder, path, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(node_of(&stat))),
+        Err(Errno::NOENT) => Ok(None),
+        Err(errno) => Err(errno),
+    }
 }
 
 /// Tells whether open flags may change a file: write, read and write, cut or create.
@@ -778,9 +795,9 @@ impl Job<'_> {
     }
 
     /// Refuses a target the held guard keeps (DEC-185 S2a): by its name first, then by
-    /// what the kernel knows of it and of its folders, so no spelling reaches a held entry.
-    /// A held entry never gains or changes a name, so the target judged is the one acted
-    /// on. Inputs: the place and whether the target is moved away or removed. Output: Ok,
+    /// what the kernel knows of it and of its folders, those a held name has come to be since
+    /// the start included, so no spelling reaches a held entry. A held entry never gains or
+    /// changes a name, so the target judged is the one acted on. Inputs: the place and whether the target is moved away or removed. Output: Ok,
     /// or `EACCES`.
     fn kept(&self, place: &Place, moves: bool) -> Result<(), Errno> {
         let (Some(held), Some(nodes)) = (&self.server.config.held, &self.server.nodes) else {
@@ -799,12 +816,16 @@ impl Job<'_> {
                 Err(errno) => return Err(errno),
             };
         let chain = chain_for(nodes, place.folder.as_fd())?;
+        let entered = nodes.entered(&chain, &entry);
         let known = if moves {
-            nodes.pins(target, &chain)
+            nodes.pins(target, &entered)
         } else {
-            nodes.holds(target, &chain)
+            nodes.holds(target, &entered)
         };
-        (!named && !known).then_some(()).ok_or(Errno::ACCESS)
+        let now = |up: usize, name: &OsStr| seen_above(place.folder.as_fd(), up, name);
+        (!named && !known && !nodes.late(target, &chain, now))
+            .then_some(())
+            .ok_or(Errno::ACCESS)
     }
 
     /// Refuses a file reached through a link the kernel follows itself, a procfs magic
@@ -826,7 +847,8 @@ impl Job<'_> {
         if held.holds(&real) || nodes.holds(Some(node), &[]) {
             return Err(Errno::ACCESS);
         }
-        if !nodes.trees.iter().any(|tree| tree.0 == node.0) {
+        let named = nodes.names.iter().any(|(folder, _)| folder.0 == node.0);
+        if !named && !reaches(nodes, node) {
             return Ok(());
         }
         let (Some(folder), Some(name)) = (real.parent(), real.file_name()) else {
@@ -839,7 +861,9 @@ impl Job<'_> {
             return Err(Errno::ACCESS);
         }
         let chain = chain_of(folder.as_fd())?;
-        (!nodes.holds(Some(node), &chain))
+        let entered = nodes.entered(&chain, &real);
+        let now = |up: usize, name: &OsStr| seen_above(folder.as_fd(), up, name);
+        (!nodes.holds(Some(node), &entered) && !nodes.late(Some(node), &chain, now))
             .then_some(())
             .ok_or(Errno::ACCESS)
     }
@@ -1159,11 +1183,18 @@ impl Job<'_> {
 
     /// Makes a folder, a node or a link for the caller in the resolved folder, with the
     /// caller's file mode mask, sharing the names lock; a symlink in a held store is
-    /// refused (DEC-185 S2b). Inputs: the folder register, the path and what to make.
+    /// refused (DEC-185 S2b), and a held name that is there already answers `EEXIST`, as
+    /// every name that is there does. Inputs: the folder register, the path and what to make.
     fn make(&self, base: u64, path: Vec<u8>, make: Make) -> Result<Answer, Errno> {
         let place = self.place(&Base::of(base), &path)?;
         self.judged(&place)?;
-        self.kept(&place, false)?;
+        if let Err(refused) = self.kept(&place, false) {
+            return Err(if exists(&place) {
+                Errno::EXIST
+            } else {
+                refused
+            });
+        }
         let _names = self
             .server
             .names

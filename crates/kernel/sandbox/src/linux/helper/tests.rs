@@ -165,6 +165,26 @@ fn the_scope_question_stands_alone() {
 }
 
 #[test]
+fn a_watch_takes_only_the_control_group_of_a_run() {
+    let parse = |words: &[&str]| HelperRequest::parse(words.iter().map(OsString::from).collect());
+    let group = "/sys/fs/cgroup/app.slice/crazyagent-run-12-3";
+    let watch = HelperRequest::Watch {
+        group: PathBuf::from(group),
+    };
+    assert_eq!(parse(&[WATCH_GROUP, group]), Ok(watch));
+    for refused in [
+        &[WATCH_GROUP][..],
+        &[WATCH_GROUP, "/sys/fs/cgroup/app.slice"],
+        &[WATCH_GROUP, "/tmp/crazyagent-run-12-3"],
+        &[WATCH_GROUP, group, "--"],
+        &[PROBE, WATCH_GROUP, group],
+        &[WATCH_GROUP, group, "--", "/bin/true"],
+    ] {
+        assert!(parse(refused).is_err(), "{refused:?}");
+    }
+}
+
+#[test]
 fn the_slirp_request_takes_a_process_above_one_and_a_descriptor_above_two() {
     let parse = |words: &[&str]| HelperRequest::parse(words.iter().map(OsString::from).collect());
     let slirp = egress::SLIRP;

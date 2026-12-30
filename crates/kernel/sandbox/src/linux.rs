@@ -1,3 +1,6 @@
+/// The control group that ends every process of a run under the Landlock helper alone, and only
+/// those: how it is made, joined, ended and watched over.
+pub(crate) mod cgroup;
 /// The Linux sandbox helper that runs inside each sandboxed launch: its request parse,
 /// its Landlock and seccomp rules, its bridge and its egress.
 pub mod helper;

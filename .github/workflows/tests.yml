@@ -82,6 +82,10 @@ jobs:
         run: cargo nextest run --profile farm --locked --no-capture -p crazyagent-host -p crazyagent-kernel-sandbox -E 'test(the_linux_call_supervisor)'
       - name: Run the rows
         run: >-
+          group=/sys/fs/cgroup/crazyagent-rows &&
+          sudo mkdir -p "$group" &&
+          sudo chown "$(id -u)" "$group" "$group/cgroup.procs" &&
+          echo "$$" | sudo tee "$group/cgroup.procs" &&
           cargo nextest run --profile farm --locked
           -p crazyagent-host
           -p crazyagent-host-client

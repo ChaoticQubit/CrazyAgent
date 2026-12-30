@@ -1,19 +1,21 @@
 use crate::hidden_paths::HIDDEN_MAX;
 use crate::lines::HELD_NOT_PUT_BACK_EXIT;
+use crate::linux::cgroup::{Group, LAST_TIME, RUN_GROUP, WATCHING};
 use crate::linux::places::{BOUND, Bound, bound_entry};
 use crate::paths::clean_absolute;
 use crate::ports::{
     KEPT_PORTS_MAX, OWNER_PORTS, PICKED_PORTS_START, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX,
 };
+use crate::run_group::is_run_group;
 use ::landlock::RulesetStatus;
 use crazyagent_linux_supervisor::rules::GitOwn;
 use crazyagent_linux_supervisor::serve;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::ops::RangeInclusive;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -87,6 +89,11 @@ pub(crate) const GUARD_HELD: &str = "--guard-held";
 pub(crate) const GUARD_HELD_TREE: &str = "--guard-held-tree";
 
 pub(crate) const GUARD_HELD_STORE: &str = "--guard-held-store";
+/// Names one entry directly in a held tree that the tree leaves free ([`Held`]).
+pub(crate) const GUARD_HELD_OPENING: &str = "--guard-held-opening";
+
+/// Keeps the helper outside a run to end the run's control group once the engine is gone.
+pub(crate) const WATCH_GROUP: &str = "--watch-group";
 
 pub(crate) const PROBE_SUPERVISOR: &str = "--probe-supervisor";
 
@@ -172,7 +179,8 @@ pub const HIDDEN_MOUNTS_NOT_PRIVATE: &str = "hidden folders on Linux need an age
 /// [`NEST_ARGS`], which then starts the helper again inside its namespaces, tell whether
 /// the kernel scopes signals, carry a nested agent's bridged ports as its broker, build a
 /// routed agent's network as its setup child, start that network's slirp4netns confined,
-/// tell whether this machine runs the call supervisor, or be the check that question starts.
+/// tell whether this machine runs the call supervisor, be the check that question starts, or
+/// watch over the control group of a run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HelperRequest {
     Probe {
@@ -216,6 +224,9 @@ pub enum HelperRequest {
         port: u16,
         folder: PathBuf,
     },
+    Watch {
+        group: PathBuf,
+    },
 }
 
 impl HelperRequest {
@@ -242,6 +253,9 @@ impl HelperRequest {
         }
         if args.first().is_some_and(|flag| flag == egress::SLIRP) {
             return egress::slirp_request(args);
+        }
+        if args.first().is_some_and(|flag| flag == WATCH_GROUP) {
+            return watch_request(&args);
         }
         if let Some(probe) = supervisor_probe(&args) {
             return probe;
@@ -391,6 +405,18 @@ fn run_request(
         program,
         args: rest.collect(),
     })
+}
+
+/// Reads the request to watch over a run's control group, which stands alone. Input: the helper
+/// arguments. Output: the request, or the reason: the group is one a run was given
+/// ([`is_run_group`]).
+fn watch_request(args: &[OsString]) -> Result<HelperRequest, String> {
+    match args {
+        [_, group] if is_run_group(Path::new(group)) => Ok(HelperRequest::Watch {
+            group: PathBuf::from(group),
+        }),
+        _ => Err(format!("{WATCH_GROUP} takes the control group of a run")),
+    }
 }
 
 /// Reads the call supervisor's two probe requests, which stand alone: the question, with
@@ -656,7 +682,8 @@ fn die_with_parent(parent: u32) -> Result<(), String> {
 /// exits 0 when this kernel holds them; a run applies the policy, the scope layer and the
 /// filter to itself, moves into a session of its own and then replaces itself with the
 /// harness, or with a guard stays as its parent and ends with its exit code ([`supervise`]);
-/// a nest becomes bubblewrap, which starts a run inside its namespaces ([`nest`]).
+/// a nest becomes bubblewrap, which starts a run inside its namespaces ([`nest`]). A helper given
+/// a control group joins it before all of that ([`joined`]).
 /// Route and bridge flags may lead a nest, and bridge flags the run or probe inside it
 /// ([`read_request`]). No mode runs while the environment holds a variable that loads code
 /// ([`LOADER_REFUSED`]), or before it closed the descriptors it inherited unnamed
@@ -694,6 +721,13 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
+    let grouped = match joined() {
+        Ok(grouped) => grouped,
+        Err(reason) => {
+            eprintln!("crazyagent-landlock: control group: {reason}");
+            return ExitCode::from(3);
+        }
+    };
     let (policy, launch) = match request {
         HelperRequest::Filter {
             program,
@@ -712,6 +746,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         HelperRequest::Slirp { child, ready } => return egress::slirp(child, ready),
         HelperRequest::Supervisor { folder } => return probe_supervisor(&folder),
         HelperRequest::Supervised { port, folder } => return probe_supervised(port, &folder),
+        HelperRequest::Watch { group } => return watch(&group),
         HelperRequest::Probe {
             limit_network,
             open_sockets,
@@ -733,7 +768,57 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             args,
         } => (*policy, Some((program, args))),
     };
-    hold(&policy, launch, bridge.as_ref(), started)
+    hold(&policy, launch, bridge.as_ref(), started, grouped)
+}
+
+/// Moves the helper into the control group the engine made for its run ([`RUN_GROUP`]), before it
+/// starts any process. Output: whether it was given one, or why it cannot join it, as after the
+/// run's stop removed it.
+fn joined() -> std::io::Result<bool> {
+    match std::env::var_os(RUN_GROUP).filter(|group| !group.is_empty()) {
+        Some(group) => Group::opened(Path::new(&group))?.join().map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// Watches over the control group of one run from outside it: holds the group, says so on its
+/// input, a socket whose other end only the engine holds, and once that end is gone ends every
+/// process left in the group. It leads a session of its own and blocks every signal it can, so what
+/// ends the engine's session does not end it first. Input: the group's folder. Output: 0 once the
+/// group is empty and removed, 1 when it stayed, 3 when the watch did not start.
+fn watch(path: &Path) -> ExitCode {
+    let ready = || -> Result<(Group, std::os::unix::net::UnixStream), String> {
+        let group = Group::opened(path).map_err(|error| error.to_string())?;
+        own_session()?;
+        nix::sys::signal::SigSet::all()
+            .thread_block()
+            .map_err(|error| format!("signal mask: {error}"))?;
+        let engine = std::io::stdin()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|error| error.to_string())?;
+        let mut engine = std::os::unix::net::UnixStream::from(engine);
+        engine
+            .write_all(WATCHING)
+            .map_err(|error| error.to_string())?;
+        Ok((group, engine))
+    };
+    let (group, mut engine) = match ready() {
+        Ok(ready) => ready,
+        Err(reason) => {
+            eprintln!("crazyagent-landlock: control group watch: {reason}");
+            return ExitCode::from(3);
+        }
+    };
+    let mut word = [0_u8; 1];
+    while matches!(engine.read(&mut word), Ok(1)) {}
+    match group.end(LAST_TIME) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(cause) => {
+            eprintln!("crazyagent-landlock: control group watch: {cause}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// Reads what the helper was asked: the route flags first ([`egress::leading`]), then the
@@ -775,7 +860,8 @@ fn named_descriptor(request: &HelperRequest) -> Option<RawFd> {
         | HelperRequest::Broker { .. }
         | HelperRequest::Egress { .. }
         | HelperRequest::Supervisor { .. }
-        | HelperRequest::Supervised { .. } => None,
+        | HelperRequest::Supervised { .. }
+        | HelperRequest::Watch { .. } => None,
     }
 }
 
@@ -811,12 +897,15 @@ fn close_inherited(named: &[RawFd]) -> Result<(), String> {
 /// ([`supervise`]); a probe only tells whether this kernel held it. In order: in a routed nest the
 /// go byte ([`egress::started`]), under a bridge the bridged listeners to the broker (so kept ports
 /// are a private network's), the private mount tree when it hides folders ([`cut`]), the rules.
-/// Inputs: the policy, the harness if any, the bridge and the go descriptor. Output: the exit code.
+/// Inputs: the policy, the harness if any, the bridge, the go descriptor and whether the run has a
+/// control group of its own, which its processes then cannot leave ([`refuse_clone3`]). Output: the
+/// exit code.
 fn hold(
     policy: &LandlockPolicy,
     launch: Option<(PathBuf, Vec<OsString>)>,
     bridge: Option<&Bridge>,
     started: Option<RawFd>,
+    grouped: bool,
 ) -> ExitCode {
     if let Some(fd) = started
         && let Err(reason) = egress::started(fd)
@@ -865,6 +954,10 @@ fn hold(
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
+    if grouped && let Err(reason) = refuse_clone3() {
+        eprintln!("crazyagent-landlock: {reason}");
+        return ExitCode::from(3);
+    }
     let Some((program, args)) = launch else {
         return ExitCode::SUCCESS;
     };
@@ -875,7 +968,10 @@ fn hold(
     if policy.guard != Guard::default() {
         return supervise(policy, &program, args);
     }
-    let error = Command::new(&program).args(args).exec();
+    let error = Command::new(&program)
+        .args(args)
+        .env_remove(RUN_GROUP)
+        .exec();
     eprintln!(
         "crazyagent-landlock: cannot start {}: {error}",
         program.display()
@@ -898,7 +994,7 @@ const _: () = assert!(
 fn supervise(policy: &LandlockPolicy, program: &Path, args: Vec<OsString>) -> ExitCode {
     assert!(policy.guard != Guard::default());
     let mut harness = Command::new(program);
-    harness.args(args);
+    harness.args(args).env_remove(RUN_GROUP);
     match serve::run(policy.guard.supervised(&policy.connect), &mut harness) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(error) => {
