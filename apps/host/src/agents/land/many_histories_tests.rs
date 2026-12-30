@@ -11,7 +11,10 @@ use crate::agents::tests::{Case, PLUGIN, git, policy};
 use crate::project_policy::new_project_policy;
 
 const FILES: [&str; 3] = ["a.txt", "b.txt", "c.txt"];
-const HISTORIES: u64 = 6;
+/// The text of each file where a history begins.
+const FIRST: &str = "0\n";
+/// Histories whose lines one side put back are among these.
+const SEEDS: [u64; 6] = [0, 14, 17, 24, 25, 29];
 const STEPS: u64 = 14;
 
 /// Numbers that are the same for the same seed.
@@ -27,9 +30,13 @@ impl Dice {
         (mixed ^ (mixed >> 31)) % sides
     }
 
+    fn file(&self) -> &'static str {
+        FILES[usize::try_from(self.roll(3)).expect("a file")]
+    }
+
     /// Writes one of a few texts to one of a few files, so the two sides often meet.
     fn edit(&self, folder: &Path) -> String {
-        let file = FILES[usize::try_from(self.roll(3)).expect("a file")];
+        let file = self.file();
         let text = format!("{}\n", self.roll(4));
         put(folder, file, &text);
         format!("{file}={}", text.trim())
@@ -224,9 +231,14 @@ impl History<'_> {
             0 | 1 => self.owner_edits("main"),
             2 => self.owner_edits("side"),
             3 => self.owner_merges_side(),
-            4 | 5 => {
+            4 => {
                 let edit = self.dice.edit(&self.copy);
                 self.told.push(format!("agent {edit}"));
+            }
+            5 => {
+                let file = self.dice.file();
+                put(&self.copy, file, FIRST);
+                self.told.push(format!("agent puts {file} back"));
             }
             6 => self.agent_commits(),
             7 => self.agent_merges("main"),
@@ -247,12 +259,11 @@ fn many(own: bool) {
         true => policy::under(new_project_policy()).0,
         false => Case::new(),
     };
-    for file in FILES {
-        put(&case.project, file, "0\n");
-    }
-    git(&case.project, &["add", "-A"]);
-    git(&case.project, &["commit", "-qm", "files"]);
-    for seed in 0..HISTORIES {
+    for seed in SEEDS {
+        for file in FILES {
+            put(&case.project, file, FIRST);
+        }
+        git(&case.project, &["add", "-A"]);
         git(
             &case.project,
             &["commit", "-q", "--allow-empty", "-m", "next"],
