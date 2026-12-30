@@ -86,7 +86,7 @@ impl Record {
     fn names(&self, found: &Metadata) -> bool {
         match &self.lock {
             Some(lock) => Same::of(found) == *lock,
-            None => found.is_file() && found.len() == 0 && found.mode() & 0o777 == UNRECORDED,
+            None => found.is_file() && found.mode() & 0o777 == UNRECORDED,
         }
     }
 }

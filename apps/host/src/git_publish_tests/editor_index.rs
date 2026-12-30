@@ -294,11 +294,19 @@ fn wants_it_too(case: &Case) {
     }
 }
 
+/// Another program that writes into the lock and gives it a second name.
+fn writes_into_it(case: &Case) {
+    if let Ok(mut lock) = fs::File::options().append(true).open(case.lock()) {
+        lock.write_all(b"more").unwrap();
+        fs::hard_link(case.lock(), case.folder.path().join("second-name")).unwrap();
+    }
+}
+
 #[test]
 fn a_stop_at_any_step_leaves_the_index_whole_and_unlocked() {
     let alone = |_: &Case| ();
     for point in STEPS {
-        for meanwhile in [&alone as &dyn Fn(&Case), &wants_it_too] {
+        for meanwhile in [&alone as &dyn Fn(&Case), &wants_it_too, &writes_into_it] {
             let case = stopped_at(point, meanwhile);
             let git = fs::read_dir(case.project.join(".git")).unwrap().flatten();
             let locks = git.filter(|entry| entry.file_name().to_string_lossy().contains("lock"));
