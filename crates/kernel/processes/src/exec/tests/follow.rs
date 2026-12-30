@@ -19,15 +19,18 @@ fn followed_to_the_end(runs: &Runs, owner: Owner, run: RunId, mut from: u64) -> 
     (all, dropped)
 }
 
-/// Waits until a run's kept output is full, then for as long as a run that nothing holds would
-/// take to lose some of it.
+/// Waits until a run's kept output is full, and sees that none of it is dropped in the time a
+/// run that waits for nobody drops all of it.
 fn filled(runs: &Runs, owner: Owner, run: RunId) {
     let run = runs.found(owner, run).unwrap();
     let full = poll_until(Instant::now() + WAIT, || {
         locked(&run.output).out.bytes.len() + CHUNK_BYTES > KEPT_BYTES_MAX
     });
     assert!(full, "the run never filled its output");
-    std::thread::sleep(Duration::from_millis(200));
+    let lost = poll_until(Instant::now() + Duration::from_millis(200), || {
+        locked(&run.output).out.start > 0
+    });
+    assert!(!lost, "output its reader has not seen is dropped");
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::time::Instant;
 use tokio::sync::OwnedSemaphorePermit;
 
 /// The work one turn does before the main loop runs again, in the units of
-/// [`Step::work`](super::pane::Step): 2 to 4 ms on an idle M-series Mac. The last sequences
+/// [`Step::work`](super::pane::Step): 1 to 5 ms on an idle M-series Mac. The last sequences
 /// read may pass it by the 4 ms the costliest eight take.
 pub const TURN_WORK: usize = 1 << 19;
 

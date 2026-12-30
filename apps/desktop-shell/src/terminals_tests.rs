@@ -733,9 +733,15 @@ fn a_view_tells_whether_a_shell_or_an_agent_is_behind_it() {
 
 #[tokio::test]
 async fn typing_and_a_new_size_reach_the_program_while_the_view_is_still_reading() {
-    let stub = Stub::start(|request| match did(request) {
+    let resized = Arc::new(tokio::sync::Notify::new());
+    let heard = Arc::clone(&resized);
+    let stub = Stub::start(move |request| match did(request) {
         "read" if request["action"]["from"] == 0 => Reply::Text(output("6c73", 2, false, "null")),
         "read" => Reply::Text(output("", 2, true, "0")),
+        "resize" => {
+            heard.notify_one();
+            Reply::Say(DONE)
+        }
         _ => Reply::Say(DONE),
     })
     .await;
@@ -759,12 +765,7 @@ async fn typing_and_a_new_size_reach_the_program_while_the_view_is_still_reading
     wire.send(Wire::Resize { cols: 90, rows: 30 })
         .await
         .unwrap();
-    let sent = async {
-        while actions(&stub, "resize").is_empty() {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), sent)
+    tokio::time::timeout(Duration::from_secs(5), resized.notified())
         .await
         .expect("sent while the view reads");
     assert_eq!(actions(&stub, "input")[0]["data_hex"], "03");
