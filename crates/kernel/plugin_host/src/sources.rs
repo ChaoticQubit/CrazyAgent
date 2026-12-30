@@ -9,7 +9,7 @@ use crate::Refused;
 use crate::embedding::valid_name;
 use crate::generated::permissions::PERMISSIONS;
 use crate::grants::tier_word;
-use crate::manifest::{self, MANIFEST_BYTES_MAX, Manifest, Ui};
+use crate::manifest::{self, MANIFEST_BYTES_MAX, Manifest, OUTSIDE_REVISION, Ui};
 use crate::problem::Problem;
 use crate::registry::folder::os::{self, Dir, Kind};
 use crate::registry::folder::remove_tree;
@@ -75,7 +75,8 @@ pub struct ReviewFile {
 }
 
 /// One permission a reviewed plugin asks for: its name, the highest tier among the
-/// capabilities it opens, and whether the approved copy did not hold it.
+/// capabilities it opens, and whether it has grown: the approved copy did not hold it, or was
+/// approved under an older revision of the outside list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewPermission {
     pub name: String,
@@ -321,6 +322,21 @@ pub fn approvals(db: &Connection) -> Result<Vec<Approved>, Refused> {
         .collect())
 }
 
+/// Whether an approval was made under an older revision of the outside list than the app
+/// holds. Inputs: the store connection and the plugin. Output: the answer, true where the row
+/// names no revision, or `app_plugins_unavailable`.
+fn outgrown(db: &Connection, plugin: &str) -> Result<bool, Refused> {
+    let kept: Option<String> = db
+        .query_row(
+            "SELECT hosts FROM app_plugin_trust WHERE name=?1",
+            [code_key(plugin)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite)?;
+    Ok(kept.is_some_and(|text| text.parse().unwrap_or(0) < OUTSIDE_REVISION))
+}
+
 /// Reads one file of a held folder without following a link, at most `max` bytes. A file with
 /// another name, which may sit anywhere on the volume, is refused. Inputs: the folder, the
 /// name, the path a refusal names, whether it must be owned and the bound. Output: the bytes,
@@ -490,8 +506,15 @@ fn tier_of(permission: &str) -> String {
 }
 
 /// Says what an approval of one copy would approve. Inputs: the copy, the folder it came from,
-/// whether it replaces an approved one, and that one when it still reads. Output: the review.
-fn review(copy: &Copy, source: String, replaces: bool, earlier: Option<&Copy>) -> Review {
+/// whether it replaces an approved one, that one when it still reads, and whether that approval
+/// is [`outgrown`]. Output: the review.
+fn review(
+    copy: &Copy,
+    source: String,
+    replaces: bool,
+    earlier: Option<&Copy>,
+    regrown: bool,
+) -> Review {
     let manifest = &copy.manifest;
     let files_of = |copy: &Copy| {
         [
@@ -543,7 +566,7 @@ fn review(copy: &Copy, source: String, replaces: bool, earlier: Option<&Copy>) -
         .map(|asked| ReviewPermission {
             name: asked.clone(),
             tier: tier_of(asked),
-            added: !held.contains(asked),
+            added: regrown || !held.contains(asked),
         })
         .collect();
     files.sort_by_key(|file| file.change);
@@ -574,6 +597,7 @@ pub fn stage(db: &Connection, root: &Path, source: &Path) -> Result<Review, Prob
     let copy = read_plugin(db, root, source)?;
     let plugin = copy.manifest.plugin.as_str();
     let approved = approval(db, plugin).map_err(restated)?;
+    let regrown = outgrown(db, plugin).map_err(restated)?;
     let _held = hold();
     let store = open_store(root, true)?.ok_or_else(unavailable)?;
     let earlier = approved.as_deref().and_then(|sha256| {
@@ -581,7 +605,8 @@ pub fn stage(db: &Connection, root: &Path, source: &Path) -> Result<Review, Prob
             .ok()
             .filter(|kept| kept.sha256 == sha256)
     });
-    let review = review(&copy, from, approved.is_some(), earlier.as_ref());
+    let replaces = approved.is_some();
+    let review = review(&copy, from, replaces, earlier.as_ref(), regrown);
     if let Err(refused) = write_staged(&store, &copy) {
         let _ = clear(&store, STAGING);
         return Err(refused);
@@ -623,6 +648,7 @@ pub fn approve(
     let approval = Event::CodeApproved {
         plugin: plugin.to_owned(),
         sha256: sha256.to_owned(),
+        revision: OUTSIDE_REVISION,
         approved_ms,
     };
     if record(db, approval).is_err() {
@@ -709,9 +735,11 @@ pub(crate) fn drop_kept(root: &Path, plugin: &str) -> Result<(), Refused> {
 
 /// Reads a plugin's approved copy and only that copy, never the folder it came from: every
 /// file without following a link, the whole copy hashed again and matched against the
-/// approval, then held to what a plugin from outside may be today. Inputs: the store
+/// approval, then held to what a plugin from outside may be today and to the revision of the
+/// outside list it was approved under. Inputs: the store
 /// connection, the engine root and the plugin. Output: the copy,
-/// `plugin_code_needs_approval` with no approval, `plugin_code_changed` when the copy is gone,
+/// `plugin_code_needs_approval` with no approval or one under an older revision,
+/// `plugin_code_changed` when the copy is gone,
 /// linked, past its bounds or differs, the refusal of a plugin the app no longer takes, or
 /// `plugin_code_store_unavailable`.
 pub fn load(db: &Connection, root: &Path, plugin: &str) -> Result<Copy, Problem> {
@@ -725,5 +753,8 @@ pub fn load(db: &Connection, root: &Path, plugin: &str) -> Result<Copy, Problem>
         return Err(changed());
     }
     allowed(&copy.manifest)?;
+    if outgrown(db, plugin).map_err(restated)? {
+        return Err(problem("plugin_code_needs_approval"));
+    }
     Ok(copy)
 }

@@ -120,7 +120,7 @@ pub const UI_PERMISSIONS: [&str; 45] = [
 ///   folder and whether that folder is set up, never its path; each project's setup (about,
 ///   tech stack, platforms, research topics, account pool name), saved commands and how they
 ///   run, overview pages and roadmap with their waiting proposals, refresh settings, and each
-///   roadmap item's status with its evidence.
+///   roadmap item's status with its evidence, and the last status check's time and problem.
 /// - `sandbox.settings_read`: the Linux sandbox settings and their version.
 /// - `service.read`: whether the login service is installed, running and current.
 /// - `update.read`: the app's version, its update channel, and an update's stage, version,
@@ -134,6 +134,10 @@ pub const OUTSIDE_PERMISSIONS: [&str; 4] = [
     "service.read",
     "update.read",
 ];
+/// The revision of [`OUTSIDE_PERMISSIONS`] and of what its reads hand back, which an approval
+/// keeps: a plugin approved under a lower one does not load until it is approved again. It goes
+/// up whenever such a plugin is handed more, a new field of a reply included.
+pub const OUTSIDE_REVISION: u32 = 1;
 /// The highest `version` a plugin from outside the app may carry, which every reader of a
 /// review holds exactly.
 pub const OUTSIDE_VERSION_MAX: u32 = u32::MAX;

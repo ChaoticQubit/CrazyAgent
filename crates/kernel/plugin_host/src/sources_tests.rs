@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+use crate::manifest::OUTSIDE_REVISION;
 use crate::problem::Problem;
 use crate::sources::{
     self, APPROVED_MAX, Approved, CODE_FOLDER, FileChange, MODULE_BYTES_MAX, Review, bundle_sha,
@@ -197,6 +198,7 @@ fn approving_what_was_shown_keeps_it_and_records_that_hash() {
         [Event::CodeApproved {
             plugin: "tally".into(),
             sha256: review.sha256.clone(),
+            revision: OUTSIDE_REVISION,
             approved_ms: 5,
         }]
     );
@@ -825,6 +827,7 @@ fn one_more_plugin_than_the_app_keeps_is_refused() {
     let approved = |at: usize| Event::CodeApproved {
         plugin: format!("held-{at}"),
         sha256: "a".repeat(64),
+        revision: 1,
         approved_ms: 1,
     };
     let review = case.stage().unwrap();
@@ -1017,6 +1020,7 @@ fn an_approved_copy_the_app_no_longer_takes_stops() {
     let approved = Event::CodeApproved {
         plugin: "tally".into(),
         sha256,
+        revision: 1,
         approved_ms: 1,
     };
     apply(&case.db, &approved).unwrap();
@@ -1039,4 +1043,30 @@ fn a_forgotten_plugin_needs_approval_again() {
         Some("plugin_code_needs_approval".into()),
         "the same bytes added again ask again"
     );
+}
+
+#[test]
+fn an_approval_under_an_older_list_asks_again_and_shows_its_permissions_as_grown() {
+    let case = case();
+    let first = case.add();
+    case.db
+        .execute(
+            "UPDATE app_plugin_trust SET hosts='0' WHERE name='code:tally'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(code(case.load()), Some("plugin_code_needs_approval".into()));
+    let review = case.stage().unwrap();
+    assert!(review.replaces);
+    assert_eq!(review.sha256, first.sha256);
+    let grown: Vec<(&str, bool)> = review
+        .permissions
+        .iter()
+        .map(|asked| (asked.name.as_str(), asked.added))
+        .collect();
+    assert_eq!(grown, [("projects.read", true)]);
+    case.approve("tally", &review.sha256).unwrap();
+    assert_eq!(case.load().unwrap().sha256, first.sha256);
+    let again = case.stage().unwrap();
+    assert!(!again.permissions[0].added);
 }

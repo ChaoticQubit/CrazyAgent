@@ -505,6 +505,7 @@ fn an_approval_under_a_name_now_bundled_goes_with_its_copy_and_switch() {
         let approved = store_log::Event::CodeApproved {
             plugin: name.into(),
             sha256: review.sha256.clone(),
+            revision: 1,
             approved_ms: 1,
         };
         store_log::apply(&case.db, &approved).unwrap();

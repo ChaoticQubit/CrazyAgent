@@ -48,6 +48,7 @@ fn every() -> Vec<Event> {
         Event::CodeApproved {
             plugin: "counter".into(),
             sha256: SHA.into(),
+            revision: 1,
             approved_ms: 9,
         },
     ]
@@ -298,7 +299,7 @@ fn a_write_outside_a_capture_is_refused_and_leaves_no_row() {
     assert_eq!(rows(&db, "app_plugin_state").len(), 1);
 }
 
-/// A code approval is written as the trust row of `code:<id>`, with no hosts, so no
+/// A code approval is written as the trust row of `code:<id>`, with the revision in place of hosts, so no
 /// embedding plugin's trust lookup by name ever reads it; it is refused for a bundled
 /// code plugin, a bad id, a short hash or a time past i64.
 #[test]
@@ -308,6 +309,7 @@ fn code_approved_writes_the_code_key_trust_row_and_refuses_bad_fields() {
     let approved = Event::CodeApproved {
         plugin: "counter".into(),
         sha256: SHA.into(),
+        revision: 1,
         approved_ms: 9,
     };
     assert_eq!(approved.kind(), "AppPluginCodeApproved");
@@ -318,7 +320,7 @@ fn code_approved_writes_the_code_key_trust_row_and_refuses_bad_fields() {
         vec![vec![
             text("code:counter"),
             text(SHA),
-            text(""),
+            text("1"),
             Value::Integer(9)
         ]]
     );
@@ -326,21 +328,25 @@ fn code_approved_writes_the_code_key_trust_row_and_refuses_bad_fields() {
         Event::CodeApproved {
             plugin: QUIT.into(),
             sha256: SHA.into(),
+            revision: 1,
             approved_ms: 9,
         },
         Event::CodeApproved {
             plugin: "Counter".into(),
             sha256: SHA.into(),
+            revision: 1,
             approved_ms: 9,
         },
         Event::CodeApproved {
             plugin: "counter".into(),
             sha256: SHA[1..].into(),
+            revision: 1,
             approved_ms: 9,
         },
         Event::CodeApproved {
             plugin: "counter".into(),
             sha256: SHA.into(),
+            revision: 1,
             approved_ms: u64::MAX,
         },
     ] {
