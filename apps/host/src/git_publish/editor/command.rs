@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use super::hosts::More;
 use super::sign_in::Trust;
 use super::ssh_names::{self, CONTROL, IDENTITY, LIBRARY};
 
@@ -218,9 +219,9 @@ fn plain(word: &str, next: Option<&str>, by: By) -> Result<(), Why> {
 }
 
 /// Judges what a command names. Inputs: the command, who runs it and what decides whether an agent
-/// can change something. Output: the files it has ssh take settings from, which are still to be
-/// judged, or why the command is not used.
-pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<Vec<PathBuf>, Why> {
+/// can change something. Output: what it leads ssh to, which is still to be judged, or why the
+/// command is not used.
+pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<More, Why> {
     let program = text.strip_prefix('!').filter(|_| by == By::Helper);
     let by_name = by == By::Helper && program.is_none() && !text.starts_with('/');
     let home = trust.home.to_str().ok_or(Why::Unclear)?;
@@ -239,7 +240,8 @@ pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<Vec<PathBu
         By::Ssh => Some(0),
         By::Helper | By::Another => words.iter().position(is_ssh),
     };
-    let mut files = Vec::new();
+    let mut more = More::default();
+    let mut jumps = by != By::Ssh;
     let mut at = 0;
     while let Some(word) = words.get(at) {
         let next = words.get(at + 1).map(String::as_str);
@@ -263,12 +265,13 @@ pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<Vec<PathBu
             };
             match option {
                 'F' if value.eq_ignore_ascii_case("none") => {}
-                'F' => files.push(whole(value)?.to_owned()),
+                'F' => more.settings.push(whole(value)?.to_owned()),
                 'E' => _ = whole(value)?,
                 'i' => ssh_names::file(&IDENTITY, value, trust)?,
                 'S' => ssh_names::file(&CONTROL, value, trust)?,
                 'I' => ssh_names::file(&LIBRARY, value, trust)?,
-                'o' => files.extend(ssh_names::line(value, trust)?),
+                'o' => more.add(ssh_names::line(value, trust)?),
+                'J' => more.hear("proxyjump", &[value.to_owned()]),
                 _ => plain(value, None, by)?,
             }
             continue;
@@ -276,9 +279,13 @@ pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<Vec<PathBu
         let script = before.is_some_and(|word| word.starts_with('-') && word.ends_with('c'));
         let several = word.contains([' ', '\t']) && !word.starts_with(['/', '-']);
         match script || several {
-            true => files.extend(judged(word, By::Another, trust)?),
+            true => more.add(judged(word, By::Another, trust)?),
             false => plain(word, next, by)?,
         }
+        if jumps && ssh.is_some_and(|ssh| ssh + 1 < at) && !word.starts_with('-') {
+            jumps = false;
+            more.jumps.push(word.clone());
+        }
     }
-    Ok(files)
+    Ok(more)
 }

@@ -365,8 +365,8 @@ impl<'s, 'a> Mirror<'s, 'a> {
         project: &Path,
         address: &Address,
     ) -> Result<Self, String> {
+        signed.trust.unasked(address, &signed.sign_in)?;
         let (address, scheme) = (address.given(), address.scheme());
-        signed.trust.unasked(scheme)?;
         let mut hash = Sha256::new();
         hash.update(project.as_os_str().as_encoded_bytes());
         hash.update([0]);
