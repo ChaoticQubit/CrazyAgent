@@ -520,6 +520,7 @@ fn the_cost_of_the_ways_of_a_start_is_measured() {
             );
         }
     };
+    println!();
     print("quiet");
     let busy = AtomicBool::new(true);
     std::thread::scope(|scope| {
