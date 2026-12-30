@@ -277,7 +277,7 @@ impl AgentCaps {
                 base: &record.base,
             };
             match record.own_branch {
-                true => copy.renewed(),
+                true => copy.renewed(&|folder| self.put_away(record, folder)),
                 false => copy.judged(),
             }
             .map_err(failed)?;

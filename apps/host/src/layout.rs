@@ -1089,15 +1089,6 @@ pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes a folder as [`remove_folder`] does. Inputs: the open folder it is in and its name.
-#[cfg(unix)]
-pub(crate) fn remove_in(
-    parent: std::os::fd::BorrowedFd<'_>,
-    name: &std::ffi::CStr,
-) -> io::Result<()> {
-    Ok(removal::remove_tree(parent, name)?)
-}
-
 /// Removes a folder something else than the host could write to. Input: its path with no link in
 /// it. Output: done, or the error.
 #[cfg(not(unix))]

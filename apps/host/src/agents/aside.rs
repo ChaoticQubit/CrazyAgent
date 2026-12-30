@@ -260,6 +260,17 @@ impl AgentCaps {
         }
     }
 
+    /// Has a git folder an agent no longer works with deleted, out of its admin folder first.
+    /// Inputs: the record and the folder, which stays where it is when it cannot be moved.
+    pub(super) fn put_away(&self, record: &Record, folder: &Path) {
+        let [copies, _] = places(&record.root);
+        match self.leaving.set_aside(folder, &copies, &record.id) {
+            Ok(None) => {}
+            Ok(Some(aside)) => self.leaving.add(aside, Some(record)),
+            Err(code) => eprintln!("agents_git_folder_left code={code} id={}", record.id),
+        }
+    }
+
     /// Sets an agent's worktree and its admin folder aside, each whole, to be deleted meanwhile.
     /// Input: the record. Output: done, or why the worktree or the admin folder is where it was.
     pub(super) fn set_copy_aside(&self, record: &Record) -> Result<(), &'static str> {

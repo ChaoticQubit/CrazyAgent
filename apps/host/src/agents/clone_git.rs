@@ -1,11 +1,9 @@
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use files::Kind;
 use rustix::fs::RenameFlags;
-
-use crate::layout::remove_in;
 
 /// Folders and files of a copy an agent could write, reached from the unconfined host one
 /// open folder at a time, so no step follows a link.
@@ -92,19 +90,21 @@ impl Copy<'_> {
     /// every copy and the agent's work: its refs with their logs and stashes, objects, index
     /// and what is under way. The old folder stays in the agent's admin folder, where git
     /// reads none of it, until the next time or until the copy goes. No confined process may
-    /// run in the copy meanwhile.
+    /// run in the copy meanwhile. Input: what takes a folder of an earlier time, or one made here
+    /// in vain, out of the admin folder.
     ///
     /// # Errors
     ///
     /// A fixed code, with the copy as it was, when some of the work cannot be kept safely.
-    pub(super) fn renewed(&self) -> Result<(), &'static str> {
+    pub(super) fn renewed(&self, put_away: &dyn Fn(&Path)) -> Result<(), &'static str> {
         let copy = self.folder()?;
         let old = files::inside(copy.as_fd(), GIT)?.ok_or(UNSAFE)?;
         alone(copy.as_fd(), FOLDERS_MAX, Some(old.as_fd()))?;
         let admin = self.admin()?;
+        let at = self.root.join(GIT).join("worktrees").join(self.id);
         for (name, _) in files::entries(admin.as_fd())? {
-            if name.to_bytes().starts_with(PLACE.as_bytes()) {
-                let _ = remove_in(admin.as_fd(), &name);
+            if let Some(earlier) = name.to_str().ok().filter(|name| is_place(name)) {
+                put_away(&at.join(earlier));
             }
         }
         let name = format!("{PLACE}{}", random()?);
@@ -122,10 +122,17 @@ impl Copy<'_> {
                 )
             });
         if done.is_err() && holds(place.as_fd(), new.as_fd()) {
-            let _ = CString::new(name).map(|name| remove_in(admin.as_fd(), &name));
+            put_away(&at.join(name));
         }
         done
     }
+}
+
+/// Whether a name is one a new git folder is made in: [`PLACE`] and what [`random`] gives.
+fn is_place(name: &str) -> bool {
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    name.strip_prefix(PLACE)
+        .is_some_and(|rest| rest.len() == 16 && rest.bytes().all(digit))
 }
 
 fn random() -> Result<String, &'static str> {
