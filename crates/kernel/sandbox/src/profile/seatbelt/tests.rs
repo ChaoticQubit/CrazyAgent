@@ -3,6 +3,8 @@ use super::{hfs_ignored_deny, priming_profile, unread_name_deny};
 use super::{regex_bodies, root_pin, sbpl_overlong};
 use crate::profile::consts::SBPL_STRING_MAX;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::process::{Command, Stdio};
 
 /// Alternatives too many for one regex string pack into several bodies, each within the
 /// Seatbelt string bound and each alternative in exactly one, and a profile of those bodies
@@ -72,22 +74,24 @@ impl Under {
     }
 
     fn reads(&self, file: &Path) -> bool {
-        let out = std::process::Command::new(crate::profile::command::SANDBOX_EXEC)
-            .arg("-f")
+        let mut cat = Command::new(crate::profile::command::SANDBOX_EXEC);
+        cat.arg("-f")
             .args([&self.profile, Path::new("/bin/cat"), file])
-            .output()
-            .expect("cat runs");
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let out = kernel_processes::spawn_gate::output(&mut cat).expect("cat runs");
         out.status.success() && out.stdout == b"text"
     }
 
     /// The processor seconds one program spends reading some files.
     fn spent(&self, files: &[std::path::PathBuf]) -> f64 {
-        let out = std::process::Command::new("/usr/bin/time")
-            .args(["-p", crate::profile::command::SANDBOX_EXEC, "-f"])
+        let mut cat = Command::new("/usr/bin/time");
+        cat.args(["-p", crate::profile::command::SANDBOX_EXEC, "-f"])
             .args([&self.profile, Path::new("/bin/cat")])
             .args(files)
-            .output()
-            .expect("cat runs");
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let out = kernel_processes::spawn_gate::output(&mut cat).expect("cat runs");
         assert!(
             out.status.success(),
             "{}",
