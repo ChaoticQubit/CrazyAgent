@@ -996,6 +996,8 @@ fn the_sheet_for_hooks_shows_every_event_and_command_whole() {
         let mut input = json!({ "project": null, "folder": "f".repeat(64), "name": "guard", "hooks": [
             { "event": "PreToolUse", "matcher": "Bash|Edit", "command": long, "timeout": 5 },
             { "event": "Stop", "matcher": null, "command": "true\nrm x", "timeout": null },
+            { "event": "Interrupt", "matcher": "user", "command": "say no", "timeout": null },
+            { "event": "Interrupt", "matcher": null, "command": "say all", "timeout": null },
         ] });
         let ask = asked("packs.add_hooks", input.clone()).await;
         assert_eq!(ask["action"], "Approve hooks");
@@ -1009,6 +1011,19 @@ fn the_sheet_for_hooks_shows_every_event_and_command_whole() {
                 ["Seconds it may take", "5"],
                 ["When", "Stop"],
                 ["Runs", "true\\u000arm x"],
+                ["When", "Interrupt"],
+                ["Matching", "user"],
+                [
+                    "In Codex",
+                    "Runs on every Interrupt. Codex ignores what it matches."
+                ],
+                ["Runs", "say no"],
+                ["When", "Interrupt"],
+                ["Runs", "say all"],
+                [
+                    "Set before each command",
+                    "CLAUDE_PLUGIN_ROOT, to the app's copy of the plugin's folder. In Codex also CLAUDE_PROJECT_DIR, to the folder the command starts in."
+                ],
                 ["Fingerprint of the app's copy", "f".repeat(64)],
             ])
         );

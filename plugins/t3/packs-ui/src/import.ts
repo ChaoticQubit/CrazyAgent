@@ -19,7 +19,7 @@ const WHY: Readonly<Record<string, string>> = {
   folders_unsafe: "it leads to your home folder, the app's data or a place with your keys or sign-ins",
   packs_skill_description: "SKILL.md has no description, or one that can't be used",
   packs_skill_header: "SKILL.md has no header between two --- lines at its top",
-  packs_skill_hidden: "SKILL.md has hidden or right-to-left characters",
+  packs_skill_hidden: "SKILL.md has hidden or right-to-left characters, or too many marks on one letter",
   packs_skill_name: "the name in SKILL.md can't be used",
   packs_skill_taken: "already added",
   packs_skill_twice: "another skill above has the same name",
