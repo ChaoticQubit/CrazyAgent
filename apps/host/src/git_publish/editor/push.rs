@@ -4,25 +4,29 @@
 use std::fs::File;
 use std::io::{Read as _, Seek as _};
 use std::os::fd::AsFd as _;
+use std::path::Path;
 
 use super::super::commit;
 use super::super::confined::{Call, STORE, THEIRS, Work};
 use super::super::files;
 use super::super::{GitPublish, kept};
-use super::address::address;
+use super::address::{Address, address};
 use super::mirror::{FAILED, FAR, Mirror, Signed, shown};
 use super::plan::Push;
 use super::reach::{Project, REFS, new_in};
 use super::remote;
-use crate::editor::git_shim::{Reach, Reached, Sending};
+use crate::editor::git_shim::{Change, Question, Reach, Reached, Sending};
 use crate::git_remote::push::commit_plain;
 
-const DECLINED: &str = "The push was not confirmed in CrazyAgent, so nothing was sent.";
 const NO_BRANCH: &str = "You are not currently on a branch.";
 const UNPACKED: &str = "CrazyAgent could not read the commits of this push, or they are too \
      large for the editor. Use your own terminal.";
 const UNFOLLOWED: &str = "The branch was pushed, but the project's git settings were busy, so it \
      does not follow the remote one yet.";
+const DECLINED: &str = "The push was not confirmed in CrazyAgent, so nothing was sent.";
+const UP_TO_DATE: &str = "Everything up-to-date";
+const SETTINGS_KEPT: &str = "The project's git settings are as they were, so the branch does not \
+     follow the remote one.";
 
 /// The files of one push in the private folder.
 const ASKED: &str = "asked";
@@ -62,7 +66,14 @@ pub(super) fn push(
     let signed = Signed::new(publish, &project.path)?;
     let address = address(&signed.sign_in.leads(&far.to, true, far.to != far.from))?;
     let place = address.shown();
-    let mirror = Mirror::open(&signed, &project.path, &address)?;
+    let mut sending = Sending {
+        branch: to.clone(),
+        commit: tip.clone(),
+        subject: subject(&project, &tip)?,
+        change: None,
+    };
+    let path = project.path.clone();
+    let mirror = Mirror::open(&signed, &path, &address)?;
     let ran = mirror.fetch(false)?;
     if ran.code != 0 {
         let (code, said) = (ran.code, ran.said);
@@ -77,17 +88,31 @@ pub(super) fn push(
         );
         Ok(Reached { code: 1, said })
     };
+    let follows = project.followed_by(&from) == Some((name.clone(), to.clone()));
+    let mut left = Leaves {
+        publish,
+        project: id,
+        asked,
+        remote: &name,
+        branches: (&from, &to),
+        commit: &tip,
+        follow: wanted.follow && !follows,
+    };
     if was.as_ref() == Some(&tip) {
-        return done(
-            publish,
-            id,
-            wanted,
-            asked,
-            &name,
-            (&from, &to),
-            &tip,
-            "Everything up-to-date",
-        );
+        if !left.follow {
+            return left.done(UP_TO_DATE);
+        }
+        sending.change = Some(Change {
+            commits: 0,
+            new: false,
+            lost: 0,
+        });
+        drop(project);
+        left.follow = (asked.confirm)(question(&path, &address, Some(sending)));
+        return match left.follow {
+            true => left.done(UP_TO_DATE),
+            false => left.done(&format!("{UP_TO_DATE}\n{SETTINGS_KEPT}")),
+        };
     }
     if wanted.force && was != seen {
         return rejected("stale info");
@@ -110,34 +135,20 @@ pub(super) fn push(
     if lost > 0 && !wanted.force {
         return rejected("non-fast-forward");
     }
-    let subject = mirror.told(&["log", "-1", "--format=%s", &tip, "--"], "")?;
-    let sending = Sending {
-        address: place,
-        branch: to.clone(),
-        commit: tip.clone(),
-        subject: shown(&subject).chars().take(SUBJECT_CHARS_MAX).collect(),
+    drop(project);
+    sending.change = Some(Change {
         commits,
         new: was.is_none(),
         lost,
-    };
-    drop(project);
-    if !(asked.confirm)(sending) {
+    });
+    if !(asked.confirm)(question(&path, &address, Some(sending))) {
         return Err(DECLINED.to_owned());
     }
     signed.asked();
     signed.goes_on()?;
     let ran = mirror.push(&tip, &to, was.as_deref())?;
     match ran.code {
-        0 => done(
-            publish,
-            id,
-            wanted,
-            asked,
-            &name,
-            (&from, &to),
-            &tip,
-            &ran.said,
-        ),
+        0 => left.done(&ran.said),
         code => Ok(Reached {
             code,
             said: ran.said,
@@ -145,35 +156,71 @@ pub(super) fn push(
     }
 }
 
-/// Leaves what a push changed for the project: the remote branch as the project knows it, and
-/// that the local one follows it when that was asked for. Inputs: the provider, the project, the
-/// plan, what was asked with, the remote, the two branches, the commit and what git said.
-#[expect(clippy::too_many_arguments)]
-fn done(
-    publish: &GitPublish<'_>,
-    project: &str,
-    wanted: &Push,
-    asked: &Reach<'_>,
-    remote: &str,
-    (from, to): (&str, &str),
-    commit: &str,
-    said: &str,
-) -> Result<Reached, String> {
-    let line = format!("{commit} refs/remotes/{remote}/{to}\n");
-    new_in(asked.folder, REFS).and_then(|mut file| {
-        std::io::Write::write_all(&mut file, line.as_bytes()).map_err(|_| FAILED.to_owned())
-    })?;
-    let mut said = said.to_owned();
-    if wanted.follow {
-        let settings = [
-            (format!("branch.{from}.remote"), remote.to_owned()),
-            (format!("branch.{from}.merge"), format!("refs/heads/{to}")),
-        ];
-        if follow(publish, project, from, &settings).is_err() {
-            said = format!("{said}\n{UNFOLLOWED}");
-        }
+/// What the owner is asked. Inputs: the project's folder, the address and the push that waits.
+fn question(project: &Path, address: &Address, push: Option<Sending>) -> Question {
+    let name = project.file_name().unwrap_or(project.as_os_str());
+    Question {
+        project: name.to_string_lossy().into_owned(),
+        server: address.server().to_owned(),
+        address: address.shown(),
+        push,
     }
-    Ok(Reached { code: 0, said })
+}
+
+/// What a push that went well leaves for the project.
+struct Leaves<'l> {
+    publish: &'l GitPublish<'l>,
+    project: &'l str,
+    asked: &'l Reach<'l>,
+    remote: &'l str,
+    /// The local branch and the remote one.
+    branches: (&'l str, &'l str),
+    commit: &'l str,
+    /// Whether the local branch is to follow the remote one from now on.
+    follow: bool,
+}
+
+impl Leaves<'_> {
+    /// Leaves the remote branch as the project knows it from now on, and that the local one
+    /// follows it. Input: what git said. Output: what the editor's git prints.
+    fn done(&self, said: &str) -> Result<Reached, String> {
+        let (from, to) = self.branches;
+        let line = format!("{} refs/remotes/{}/{to}\n", self.commit, self.remote);
+        new_in(self.asked.folder, REFS).and_then(|mut file| {
+            std::io::Write::write_all(&mut file, line.as_bytes()).map_err(|_| FAILED.to_owned())
+        })?;
+        let mut said = said.to_owned();
+        if self.follow {
+            let settings = [
+                (format!("branch.{from}.remote"), self.remote.to_owned()),
+                (format!("branch.{from}.merge"), format!("refs/heads/{to}")),
+            ];
+            if follow(self.publish, self.project, from, &settings).is_err() {
+                said = format!("{said}\n{UNFOLLOWED}");
+            }
+        }
+        Ok(Reached { code: 0, said })
+    }
+}
+
+/// The first line of a commit's message, read from bytes that are the commit of this id.
+fn subject(project: &Project<'_>, commit: &str) -> Result<String, String> {
+    let work = &project.work;
+    commit::borrow(work, &project.path).map_err(|_| UNPACKED)?;
+    let bytes = work
+        .read(Call::new(THEIRS, &["cat-file", "commit", commit]))
+        .map_err(|_| UNPACKED)?;
+    work.write(ASKED, &bytes).map_err(|_| UNPACKED)?;
+    let hashing = ["hash-object", "-t", "commit", "--stdin"];
+    let id = work.read(Call::new(THEIRS, &hashing).reading(ASKED));
+    if String::from_utf8_lossy(&id.map_err(|_| UNPACKED)?).trim() != commit {
+        return Err(UNPACKED.to_owned());
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let message = text.split_once("\n\n").map_or("", |(_, message)| message);
+    let first = message.trim_start_matches('\n').split("\n\n").next();
+    let first = shown(&first.unwrap_or_default().trim_end().replace('\n', " "));
+    Ok(first.chars().take(SUBJECT_CHARS_MAX).collect())
 }
 
 /// Puts a commit of the project and what the remote does not have of it into the copy. The

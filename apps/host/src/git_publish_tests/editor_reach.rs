@@ -8,7 +8,7 @@ use super::super::editor::mirror::{COPIES, shown};
 use super::super::editor::reach::reach;
 use super::super::editor::sign_in::{Found, added_for, kept};
 use super::{Case, PROJECT};
-use crate::editor::git_shim::{Reach, Reached, Sending};
+use crate::editor::git_shim::{Question, Reach, Reached};
 
 pub(super) const ADDRESS: &str = "ssh://git@far.invalid/repo.git";
 
@@ -108,12 +108,12 @@ impl Case {
         self.asks(line, stop, &|_| panic!("asked"))
     }
 
-    /// Runs one command. Inputs: its words, what says to stop and the owner's answer to a push.
+    /// Runs one command. Inputs: its words, what says to stop and the owner's answer.
     pub(super) fn asks(
         &self,
         line: &str,
         stop: &dyn Fn() -> bool,
-        confirm: &dyn Fn(Sending) -> bool,
+        confirm: &dyn Fn(Question) -> bool,
     ) -> Left {
         let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
         let place = tempfile::tempdir_in(self.folder.path()).unwrap().keep();

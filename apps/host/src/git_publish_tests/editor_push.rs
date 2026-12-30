@@ -6,7 +6,7 @@ use std::process::Command;
 
 use super::Case;
 use super::editor_reach::{ADDRESS, Left};
-use crate::editor::git_shim::Sending;
+use crate::editor::git_shim::{Change, Question, Sending};
 
 impl Case {
     /// Commits one file. Output: the commit.
@@ -18,10 +18,10 @@ impl Case {
     }
 
     /// Runs a push whose owner says yes. Output: how it went and what the owner was shown.
-    fn pushes(&self, line: &str) -> (Left, Option<Sending>) {
-        let seen = RefCell::new(None);
-        let left = self.asks(line, &|| false, &|sending| {
-            *seen.borrow_mut() = Some(sending);
+    fn pushes(&self, line: &str) -> (Left, Vec<Question>) {
+        let seen = RefCell::new(Vec::new());
+        let left = self.asks(line, &|| false, &|question| {
+            seen.borrow_mut().push(question);
             true
         });
         (left, seen.into_inner())
@@ -39,6 +39,23 @@ impl Case {
     }
 }
 
+fn changes(commits: u64, new: bool, lost: u64) -> Option<Change> {
+    Some(Change { commits, new, lost })
+}
+
+/// What the one question of a push said it changes.
+fn change(seen: &[Question]) -> Option<Change> {
+    let [
+        Question {
+            push: Some(push), ..
+        },
+    ] = seen
+    else {
+        panic!("one question about a push: {seen:?}");
+    };
+    push.change.clone()
+}
+
 #[test]
 fn a_push_sends_what_the_owner_saw_and_then_there_is_nothing_to_send() {
     let case = Case::following();
@@ -46,17 +63,18 @@ fn a_push_sends_what_the_owner_saw_and_then_there_is_nothing_to_send() {
     let tip = case.commits("c.txt");
     let ((left, place), seen) = case.pushes("push origin main:main");
     assert_eq!(left.unwrap().code, 0);
-    let seen = seen.expect("asked");
-    let wanted = Sending {
+    let wanted = Question {
+        project: "project".into(),
+        server: "far.invalid".into(),
         address: ADDRESS.into(),
-        branch: "main".into(),
-        commit: tip.clone(),
-        subject: "c.txt".into(),
-        commits: 2,
-        new: false,
-        lost: 0,
+        push: Some(Sending {
+            branch: "main".into(),
+            commit: tip.clone(),
+            subject: "c.txt".into(),
+            change: changes(2, false, 0),
+        }),
     };
-    assert_eq!(seen, wanted);
+    assert_eq!(seen, [wanted]);
     assert_eq!(case.there("main"), tip);
     case.takes(&place);
     assert_eq!(case.git(&["rev-parse", "origin/main"]), tip);
@@ -142,7 +160,7 @@ fn a_push_that_would_drop_commits_of_others_is_rejected_before_the_question() {
     let tip = case.git(&["rev-parse", "HEAD"]);
     let ((left, _), seen) = case.pushes("push --force-with-lease --force-if-includes");
     assert_eq!(left.unwrap().code, 0);
-    assert_eq!(seen.unwrap().lost, 1);
+    assert_eq!(change(&seen), changes(1, false, 1));
     assert_eq!(case.there("main"), tip);
 }
 
@@ -171,8 +189,7 @@ fn a_new_branch_is_published_and_followed_from_then_on() {
     assert!(refused.starts_with("The current branch feat/x has no upstream branch"));
     let ((left, _), seen) = case.pushes("push -u origin feat/x");
     assert_eq!(left.unwrap().code, 0);
-    let seen = seen.unwrap();
-    assert!(seen.new && seen.commits == 1 && seen.branch == "feat/x");
+    assert_eq!(change(&seen), changes(1, true, 0));
     assert_eq!(case.there("feat/x"), tip);
     assert_eq!(case.git(&["config", "branch.feat/x.remote"]), "origin");
     assert_eq!(
@@ -202,7 +219,7 @@ fn a_push_goes_where_the_projects_own_settings_and_the_owners_lead() {
     ]);
     let ((left, _), seen) = case.pushes("push");
     assert_eq!(left.unwrap().code, 0);
-    assert_eq!(seen.unwrap().address, "ssh://git@far.invalid/other.git");
+    assert_eq!(seen[0].address, "ssh://git@far.invalid/other.git");
     assert_eq!(case.there("main"), main, "the other address was pushed to");
 
     for (key, value) in [
@@ -237,4 +254,33 @@ fn a_commit_whose_objects_are_not_whole_is_not_sent() {
     let (left, _) = case.reaches("push");
     assert!(left.unwrap_err().contains("could not read the commits"));
     assert_eq!(case.there("main"), before);
+}
+
+#[test]
+fn a_branch_the_remote_has_already_is_followed_only_after_a_yes() {
+    let case = Case::following();
+    case.git(&["checkout", "-q", "-b", "feat/x"]);
+    let tip = case.commits("b.txt");
+    let far = case.far();
+    case.git(&["push", "-q", far.to_str().unwrap(), "feat/x"]);
+    let config = || fs::read_to_string(case.project.join(".git/config")).unwrap();
+    let before = config();
+
+    let (left, place) = case.asks("push -u origin feat/x", &|| false, &|_| false);
+    let left = left.unwrap();
+    assert_eq!(left.code, 0);
+    assert!(left.said.contains("does not follow"), "{}", left.said);
+    assert_eq!(config(), before);
+    case.takes(&place);
+    assert_eq!(case.git(&["rev-parse", "origin/feat/x"]), tip);
+
+    let ((left, _), seen) = case.pushes("push -u origin feat/x");
+    assert_eq!(left.unwrap().said, "Everything up-to-date");
+    assert_eq!(change(&seen), changes(0, false, 0));
+    assert_eq!(case.git(&["config", "branch.feat/x.remote"]), "origin");
+
+    let after = config();
+    let left = case.reaches("push -u origin feat/x").0.unwrap();
+    assert_eq!(left.said, "Everything up-to-date");
+    assert_eq!(config(), after);
 }

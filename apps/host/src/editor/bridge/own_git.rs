@@ -324,12 +324,12 @@ impl Served {
         }
     }
 
-    /// The push the owner is asked about, null when there is none.
+    /// What the owner is asked about a remote, null when there is none.
     pub(crate) fn push_asked(&self) -> Value {
         self.desk.question.shown()
     }
 
-    /// Takes the owner's answer about a push. Inputs: the question's id and the answer.
+    /// Takes the owner's answer about a remote. Inputs: the question's id and the answer.
     ///
     /// # Errors
     ///
@@ -367,7 +367,7 @@ impl Served {
                 have: &run.have,
                 folder: &folder,
                 stop: &|| stop.load(Ordering::SeqCst),
-                confirm: &|sending| question.ask(sending, stop),
+                confirm: &|asked| question.ask(asked, stop),
             };
             let Reached { code, said } = git.reach(&project, &asked)?;
             Ok(json!({ "code": code, "said": said, "folder": place }))

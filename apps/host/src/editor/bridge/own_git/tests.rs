@@ -5,7 +5,7 @@ use super::*;
 use crate::editor::bridge::Agents;
 use crate::editor::bridge::Bridge;
 use crate::editor::bridge::tests::{ask, session};
-use crate::editor::git_shim::Sending;
+use crate::editor::git_shim::Question;
 use crate::poll_support::poll_until;
 
 struct NoAgents;
@@ -75,16 +75,12 @@ impl OwnGit for Noting {
                 Err("stopped".into())
             }
             "push" => {
-                let sending = Sending {
+                let sent = (asked.confirm)(Question {
+                    project: "project".into(),
+                    server: "far.invalid".into(),
                     address: "ssh://git@far.invalid/repo.git".into(),
-                    branch: "main".into(),
-                    commit: "a".repeat(40),
-                    subject: "first".into(),
-                    commits: 1,
-                    new: false,
-                    lost: 0,
-                };
-                let sent = (asked.confirm)(sending);
+                    push: None,
+                });
                 Ok(Reached {
                     code: i32::from(!sent),
                     said: String::new(),
@@ -345,7 +341,7 @@ fn a_push_waits_for_the_owners_answer_in_the_app() {
         let (job, open) = asked();
         assert_eq!(open["fresh"], true);
         assert_eq!(served.push_asked()["fresh"], false);
-        assert_eq!(open["sending"]["branch"], "main");
+        assert_eq!(open["asked"]["server"], "far.invalid");
         let id = open["id"].as_str().unwrap();
         assert_eq!(served.push_answered("other", true), Err("editor_push_gone"));
         assert_eq!(served.push_answered(id, approve), Ok(()));

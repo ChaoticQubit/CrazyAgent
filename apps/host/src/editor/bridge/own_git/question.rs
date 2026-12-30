@@ -1,4 +1,4 @@
-//! The question about a push, which the owner answers in the app. The editor can neither read
+//! The question about a remote, which the owner answers in the app. The editor can neither read
 //! nor answer it: it goes only to the app's own window.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{locked, named};
-use crate::editor::git_shim::Sending;
+use crate::editor::git_shim;
 
 /// How long the owner has to answer, and the pause between two looks at a stop.
 const ANSWER_TIME: Duration = Duration::from_secs(300);
@@ -19,13 +19,13 @@ const GONE: &str = "editor_push_gone";
 
 struct Open {
     id: String,
-    sending: Sending,
+    asked: git_shim::Question,
     /// Whether the app was told of it.
     told: bool,
     answer: Option<bool>,
 }
 
-/// The question that is open, one at most, since one push of a project runs at a time.
+/// The question that is open, one at most, since one command of a project reaches a remote at a time.
 #[derive(Default)]
 pub(super) struct Question {
     open: Mutex<Option<Open>>,
@@ -33,9 +33,9 @@ pub(super) struct Question {
 }
 
 impl Question {
-    /// Asks and waits. Inputs: what would be sent, and what says to stop. Output: whether the
+    /// Asks and waits. Inputs: what the owner is shown, and what says to stop. Output: whether the
     /// owner said yes; no answer in time and a stop are a no.
-    pub(super) fn ask(&self, sending: Sending, stop: &AtomicBool) -> bool {
+    pub(super) fn ask(&self, asked: git_shim::Question, stop: &AtomicBool) -> bool {
         let Ok(id) = named() else {
             return false;
         };
@@ -43,7 +43,7 @@ impl Question {
         let mut open = locked(&self.open);
         *open = Some(Open {
             id,
-            sending,
+            asked,
             told: false,
             answer: None,
         });
@@ -66,7 +66,7 @@ impl Question {
             return Value::Null;
         };
         let fresh = !std::mem::replace(&mut open.told, true);
-        json!({ "id": open.id, "fresh": fresh, "sending": open.sending })
+        json!({ "id": open.id, "fresh": fresh, "asked": open.asked })
     }
 
     /// Takes the owner's answer to the question of an id, once.

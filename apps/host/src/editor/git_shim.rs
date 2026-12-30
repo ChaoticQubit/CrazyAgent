@@ -33,19 +33,38 @@ pub(crate) struct Reach<'r> {
     pub folder: &'r OwnedFd,
     /// Whether the command was given up.
     pub stop: &'r dyn Fn() -> bool,
-    /// Asks the owner whether a push may go, in the app and nowhere else.
-    pub confirm: &'r dyn Fn(Sending) -> bool,
+    /// Asks the owner whether this may go on, in the app and nowhere else.
+    pub confirm: &'r dyn Fn(Question) -> bool,
+}
+
+/// What the owner is asked before a project reaches a remote or changes what is there.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Question {
+    /// The name of the project's folder.
+    pub project: String,
+    /// The server that is reached.
+    pub server: String,
+    /// The whole address, with every rewriting followed.
+    pub address: String,
+    /// The push that waits, none when the project only wants to reach the address.
+    pub push: Option<Sending>,
 }
 
 /// What the owner is shown of a push before it goes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Sending {
-    /// Where it goes, with every rewriting followed.
-    pub address: String,
     pub branch: String,
     pub commit: String,
     /// The first line of the commit's message.
     pub subject: String,
+    /// What it changes on the remote, none while the remote was never reached.
+    pub change: Option<Change>,
+}
+
+/// What a push changes on the remote. One of no commits only has the local branch follow the
+/// remote one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Change {
     /// How many commits the remote gets.
     pub commits: u64,
     /// Whether the remote has no such branch yet.

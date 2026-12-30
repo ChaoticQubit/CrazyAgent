@@ -2,6 +2,8 @@ use super::remote::Scheme;
 
 /// The longest address.
 const ADDRESS_BYTES_MAX: usize = 2048;
+/// The longest name of a server.
+const SERVER_BYTES_MAX: usize = 253;
 /// What the name before a server may hold beside letters and digits: for ssh, and for https,
 /// where a password may follow it.
 const SSH_USER: &[u8] = b"._-";
@@ -47,7 +49,7 @@ fn plain(text: &str, more: &[u8]) -> bool {
 /// Whether a text is one server's name: words of letters, digits, `-` and `_` with dots between.
 fn is_server(text: &str) -> bool {
     let word = |word: &str| !word.is_empty() && !word.starts_with('-') && plain(word, b"-_");
-    text.split('.').all(word)
+    text.len() <= SERVER_BYTES_MAX && text.split('.').all(word)
 }
 
 /// Whether a path is a plain one that no part of leads back up.
@@ -130,6 +132,11 @@ impl Address {
         }
         let port = self.port.map(|port| format!(":{port}")).unwrap_or_default();
         format!("{}://{user}{server}{port}{path}", self.scheme.word())
+    }
+
+    /// The server's name alone.
+    pub(crate) fn server(&self) -> &str {
+        &self.server
     }
 
     /// The address git is given.
