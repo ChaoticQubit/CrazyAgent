@@ -14,7 +14,7 @@ import { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } from "./list
 import type { Drawn } from "./list.ts";
 import { instructions } from "./output.ts";
 import type { Transcript } from "./output.ts";
-import { messageTo, placeOf, untyped } from "./place.ts";
+import { messageTo, placeOf, told } from "./place.ts";
 import { blocker, forget, installedNow, lostNow } from "./ready.ts";
 import { pressQuestion, QUESTION_KINDS, waitingQuestion } from "./question.ts";
 import { busy, elsewhere, isFull, limitNote, limitPlace, startForm } from "./start.ts";
@@ -148,7 +148,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   ];
   const ready = form?.component.kind === "form";
   const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
-  const note = shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown);
+  const note = await told(host, shown, shown !== undefined && page.typed.includes(shown.id));
   const question = await waitingQuestion(host, project);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),

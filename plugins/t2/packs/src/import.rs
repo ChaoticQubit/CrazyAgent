@@ -9,6 +9,7 @@ use sdk::generated::folders::{FoundFolder, FoundFolders, KeptFolder, LookedFolde
 use sdk::generated::packs::{
     FoundSkill, FoundSkills, ImportedSkill, LeftSkill, LookedSkill, WantedSkill,
 };
+use sdk::text::coded;
 
 use crate::header::{self, Header};
 use crate::skills::{self, Added, Record, Store};
@@ -62,8 +63,8 @@ fn leave_out(found: &mut FoundSkills, tool: &str, folder: String, why: String) {
     }
 }
 
-/// What a found folder's skill is, or why it is not offered. Inputs: the names already added,
-/// the skills offered so far and the folder.
+/// What a found folder's skill is, its description as the owner is shown it, or why it is not
+/// offered. Inputs: the names already added, the skills offered so far and the folder.
 fn offered(
     taken: &BTreeSet<String>,
     found: &FoundSkills,
@@ -73,6 +74,10 @@ fn offered(
         return Err(problem.clone());
     }
     let read = header::read(&folder.head).map_err(|code| format!("packs_{code}"))?;
+    let read = Header {
+        description: coded(&read.description),
+        ..read
+    };
     if taken.contains(&read.name) {
         return Err("packs_skill_taken".into());
     }

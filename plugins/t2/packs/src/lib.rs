@@ -62,7 +62,7 @@ pub fn held(host: &dyn sdk::Host) -> Result<BTreeSet<String>, Refusal> {
 
 /// Whether a skill with this description can be added, as far as its characters go.
 pub fn line_kept(line: &str) -> bool {
-    sdk::text::plain(line)
+    sdk::text::plain(&sdk::text::coded(line))
 }
 
 struct Live<'a>(&'a dyn sdk::Host);
@@ -130,6 +130,13 @@ fn told<T>(host: &dyn sdk::Host, done: Result<T, Refusal>) -> Result<T, Refusal>
     let done = done?;
     emit_packs_changed(host, &PacksChanged { changed: true })?;
     Ok(done)
+}
+
+fn told_as(problem: hooks::Problem) -> HookProblem {
+    HookProblem {
+        what: problem.what.into(),
+        name: problem.name,
+    }
 }
 
 impl Serve for Packs {
@@ -257,6 +264,7 @@ impl Serve for Packs {
                     .hooks
                     .into_iter()
                     .map(|(hook, on, on_here)| ListedHook {
+                        problem: hook.fault().map(told_as),
                         event: hook.event,
                         matcher: hook.matcher,
                         command: hook.command,
@@ -291,14 +299,7 @@ impl Serve for Packs {
                     timeout: hook.timeout,
                 })
                 .collect(),
-            refused: found
-                .problems
-                .into_iter()
-                .map(|problem| HookProblem {
-                    what: problem.what.into(),
-                    name: problem.name,
-                })
-                .collect(),
+            refused: found.problems.into_iter().map(told_as).collect(),
         })
     }
 

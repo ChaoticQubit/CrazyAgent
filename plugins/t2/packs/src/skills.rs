@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::json::{self, Json};
 use sdk::launch::{Asked, Bundle, FolderId, Skill};
+use sdk::text::coded;
 
 use crate::{header, hooks};
 
@@ -190,7 +191,7 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Liste
         .map(|record| Listed {
             on_here: project.is_none_or(|here| !record.off_in.iter().any(|off| off == here)),
             name: record.name,
-            description: record.description,
+            description: coded(&record.description),
             project: record.project,
             on: record.on,
         })
@@ -282,7 +283,7 @@ pub(crate) fn content(
         return Err(refused("skill_file_too_large"));
     }
     let read = header::read(&skill_text(store, folder)?).map_err(refused)?;
-    if shown.is_some_and(|shown| shown != (read.name.as_str(), read.description.as_str())) {
+    if shown.is_some_and(|shown| shown != (read.name.as_str(), coded(&read.description).as_str())) {
         return Err(refused("skill_differs"));
     }
     let (entries, bytes) = size_of(&files);
@@ -431,6 +432,23 @@ pub(crate) fn remove(store: &mut dyn Store, name: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// A header line as the owner is shown it, one too long for a page cut, saying so.
+fn header_line(line: &str) -> String {
+    let whole = coded(line);
+    if whole.len() <= sdk::TEXT_BYTES_MAX {
+        return whole;
+    }
+    let mut shown = String::new();
+    for mark in line.chars() {
+        let next = coded(mark.encode_utf8(&mut [0; 4]));
+        if shown.len() + next.len() + hooks::CUT_HERE.len() > sdk::TEXT_BYTES_MAX {
+            break;
+        }
+        shown.push_str(&next);
+    }
+    shown + hooks::CUT_HERE
+}
+
 /// The part of a skill's text that starts at a byte of it, ending between characters.
 pub(crate) fn detail(store: &dyn Store, name: &str, from: u64) -> Result<Detail, Refusal> {
     let record = record(store, name)?;
@@ -447,8 +465,8 @@ pub(crate) fn detail(store: &dyn Store, name: &str, from: u64) -> Result<Detail,
     Ok(Detail {
         files: store.files(&record.folder)?,
         name: record.name,
-        description: record.description,
-        header: header.into_iter().map(String::from).collect(),
+        description: coded(&record.description),
+        header: header.into_iter().map(header_line).collect(),
         text: body[start..end].into(),
         next: (end < body.len()).then_some(end as u64),
     })

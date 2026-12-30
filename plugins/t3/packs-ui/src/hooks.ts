@@ -2,8 +2,8 @@ import { actionable, button, clean, el, heading, icon, row, stack, text } from "
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Hook, HookFolder, HookGroup, HookProblem, ListedHook } from "../../../../crates/sdk/ts/src/generated/packs.ts";
 
-/** The events whose matcher Codex does not use, and those whose hooks it gives a few seconds. */
-const NO_MATCHER = ["Interrupt", "Stop", "UserPromptSubmit"];
+/** The events whose matcher only Claude Code uses, and those whose hooks Codex gives a few seconds. */
+const NO_MATCHER = ["Interrupt"];
 const BRIEF = ["Interrupt", "SessionEnd"];
 
 /** A value cleaned in pieces, so nothing of what the owner approves is cut. */
@@ -17,7 +17,8 @@ const PROBLEMS: Readonly<Record<string, (name: string) => string>> = {
   timeout: (name) => `A hook on ${name} needs a timeout of 1 to 600 whole seconds.`,
   no_command: (name) => `A hook on ${name} has no command.`,
   long: (name) => `A hook on ${name} is too long. A command can have 4096 bytes and a matcher 256.`,
-  hidden: (name) => `A hook on ${name} has a line break, or hidden or right-to-left characters.`,
+  hidden: (name) => `A hook on ${name} has a line break, a hidden or right-to-left character, a blank that is not a plain space, or too many marks on one letter.`,
+  matcher: (name) => `A hook on ${name} has a matcher. Claude Code ignores a matcher there, so remove it.`,
   variable: (name) => `A command uses ${name}, which would change it after you approve it.`,
   file: (name) => `${name} is named but is not in the app's copy.`,
   inline: () => "plugin.json holds hooks itself. Move them to hooks/hooks.json.",
@@ -90,13 +91,22 @@ function toggle(group: HookGroup, at: string, said: string, state: { readonly on
   });
 }
 
-/** One group's card: every hook whole, its switch and the group's own. A group for every
- * project is removed in Settings only. Inputs: the group, the project looked at, none in
+/** One group's card: every hook whole, its switch, or why it does not run any more, and the
+ * group's own switch. A group for every project, or one whose record cannot be read, is removed
+ * in Settings only. Inputs: the group, the project looked at, none in
  * Settings, and the name of the group's project when known. Output: the card. */
 export function groupCard(group: HookGroup, here: string | null, name?: string): Tree {
   if (!actionable(group.name)) return text("Hooks with an unreadable name are stored.", "warning");
+  const remove = row(button("Remove", `hooks-remove:${group.name}`, [], { look: "quiet" }));
+  if (group.hooks.length === 0) {
+    return el({ kind: "card" }, stack(
+      row(icon("plug"), heading(group.name), el({ kind: "status_chip", text: "Can't be read", tone: "danger" })),
+      text(`What was saved of these hooks can't be read, so none of them runs. Remove them${here === null ? "" : " in Settings"} and add them again.`, "warning"),
+      ...(here === null ? [remove] : []),
+    ));
+  }
   const runs = (state: { readonly on: boolean; readonly on_here: boolean }): boolean => state.on && state.on_here;
-  const running = runs(group) ? group.hooks.filter(runs).length : 0;
+  const running = runs(group) ? group.hooks.filter((hook) => runs(hook) && hook.problem === null).length : 0;
   const [word, tone] = running === 0 ? ["Turned off", "muted"] as const
     : running < group.hooks.length ? ["Partly on", "warning"] as const : ["On", "success"] as const;
   const place = group.project === null ? "Every project" : here === null ? name ?? "One project" : "This project";
@@ -106,10 +116,12 @@ export function groupCard(group: HookGroup, here: string | null, name?: string):
       row(icon("plug"), heading(group.name), el({ kind: "status_chip", text: word, tone })),
       el({ kind: "kv", rows: [{ key: "For", value: clean(place), tone: "normal" }] }),
       toggle(group, "all", "All on", group, here),
-      ...group.hooks.map((hook, at) => stack(...facts(hook), toggle(group, String(at), "On", hook, here))),
+      ...group.hooks.map((hook, at) => stack(...facts(hook), hook.problem === null
+        ? toggle(group, String(at), "On", hook, here)
+        : text(`This hook does not run. ${refusedLine(hook.problem)} Remove these hooks and add them again.`, "warning"))),
       ...codexLines(group.hooks, group.claude_only),
       ...(here === null || group.project === here
-        ? [row(button("Remove", `hooks-remove:${group.name}`, [], { look: "quiet" }))] : []),
+        ? [remove] : []),
     ),
   );
 }

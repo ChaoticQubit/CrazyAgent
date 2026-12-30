@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import assert from "node:assert/strict"; import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
@@ -14,7 +14,7 @@ const detail = (over = {}) => ({
 const hook = (over = {}) => ({ event: "PreToolUse", matcher: "Bash", command: "${CLAUDE_PLUGIN_ROOT}/check.sh", timeout: 5, ...over });
 const found = (over = {}) => ({ name: "guard", description: "Checks.", hooks: [hook()], claude_only: [], refused: [], ...over });
 const group = (over = {}) => ({
-  name: "guard", project: null, on: true, on_here: true, claude_only: [], hooks: [{ ...hook(), on: true, on_here: true }], ...over,
+  name: "guard", project: null, on: true, on_here: true, claude_only: [], hooks: [{ ...hook(), on: true, on_here: true, problem: null }], ...over,
 });
 const COPY = "a".repeat(64);
 const own = (name, over = {}) => ({ tools: ["claude"], folder: `${name}-folder`, name, description: `Does ${name}.`, ...over });
@@ -193,6 +193,8 @@ test("with no hooks the page says what they are, that none run on an API key and
     for (const line of [
       "Hooks are commands that agents run on their own at set moments. Add them from a Claude Code plugin folder.",
       "Claude Code running on an API key runs no hooks.",
+      "If Codex does not take a hook, the agent's page says so. In a terminal, Codex asks you there.",
+      "An agent can start another Claude Code or Codex of its own, and that one runs without these hooks. The app can't prevent that.",
       "Agents run hooks inside their sandbox. In a project with Full access there is no sandbox, so hooks run with your own permissions. Hooks never run in your own terminal.",
     ]) assert.ok(shown.includes(line), line);
     assert.ok(actions(reply.page).includes("add-hooks"));
@@ -253,7 +255,8 @@ test("each part that is not taken is named and there is no way to approve", asyn
     ["timeout", "Stop", "A hook on Stop needs a timeout of 1 to 600 whole seconds."],
     ["no_command", "Stop", "A hook on Stop has no command."],
     ["long", "Stop", "A hook on Stop is too long. A command can have 4096 bytes and a matcher 256."],
-    ["hidden", "Stop", "A hook on Stop has a line break, or hidden or right-to-left characters."],
+    ["hidden", "Stop", "A hook on Stop has a line break, a hidden or right-to-left character, a blank that is not a plain space, or too many marks on one letter."],
+    ["matcher", "Stop", "A hook on Stop has a matcher. Claude Code ignores a matcher there, so remove it."],
     ["variable", "CLAUDE_PLUGIN_DATA", "A command uses CLAUDE_PLUGIN_DATA, which would change it after you approve it."],
     ["file", "scripts/x.sh", "scripts/x.sh is named but is not in the app's copy."],
     ["inline", "hooks", "plugin.json holds hooks itself. Move them to hooks/hooks.json."],
@@ -279,7 +282,7 @@ test("a folder without readable hooks is not kept", async () => {
 });
 
 test("a group and each hook are switched for every project or one", async () => {
-  const two = [{ ...hook(), on: true, on_here: true }, { ...hook({ event: "Stop" }), on: true, on_here: false }];
+  const two = [{ ...hook(), on: true, on_here: true, problem: null }, { ...hook({ event: "Stop", matcher: null }), on: true, on_here: false, problem: null }];
   for (const [input, scope] of [[settings, null], [project, "p1"]]) {
     const plugin = await served([], { "packs.hooks": ok([group({ hooks: two })]) });
     const { desktop } = await plugin.renderBoth(input);
@@ -294,13 +297,51 @@ test("a group and each hook are switched for every project or one", async () => 
 });
 
 test("where Codex differs is said beside the hooks it is about", async () => {
-  const hooks = ["Notification", "Stop", "SessionEnd"].map((event) => ({ ...hook({ event }), on: true, on_here: true }));
+  const hooks = ["Notification", "Interrupt", "SessionEnd"].map((event) => ({ ...hook({ event }), on: true, on_here: true, problem: null }));
   const plugin = await served([], { "packs.hooks": ok([group({ hooks, claude_only: ["Notification"] })]) });
   const shown = texts((await plugin.render(settings)).page);
   for (const line of [
-    "Only Claude Code runs hooks on Notification. Codex does not have that event.", "Codex ignores the matcher on Stop.",
-    "Codex stops a hook on SessionEnd after 3 seconds at most, or 1 second when it has no timeout.",
+    "Only Claude Code runs hooks on Notification. Codex does not have that event.", "Codex ignores the matcher on Interrupt.",
+    "Codex stops a hook on Interrupt, SessionEnd after 3 seconds at most, or 1 second when it has no timeout.",
   ]) assert.ok(shown.includes(line), line);
+});
+
+test("each place that names the events whose matcher Codex ignores names the same ones", () => {
+  const source = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+  const claude = [...source("crates/sdk/rust/src/launch.rs").matchAll(/\("(\w+)", true, true\)/gu)].map(([, event]) => event);
+  const codex = new Map([...source("apps/host/src/agents/bundle/codex_hooks.rs")
+    .matchAll(/Event::new\("(\w+)", "\w+", (true|false), (?:true|false)\)/gu)].map(([, event, matched]) => [event, matched]));
+  const ignored = claude.filter((event) => codex.get(event) === "false");
+  assert.ok(claude.length > 5 && codex.size === 12 && ignored.length > 0, `${claude}`);
+  const written = `= [${ignored.map((event) => `"${event}"`).join(", ")}];`;
+  assert.ok(source("crates/host_client/src/session/owner/parts.rs").includes(`const CODEX_UNMATCHED: [&str; ${ignored.length}] ${written}`));
+  assert.ok(source("plugins/t3/packs-ui/src/hooks.ts").includes(`const NO_MATCHER ${written}`));
+});
+
+test("a saved hook that may not run says why in place of its switch, and is not counted as on", async () => {
+  const hooks = [{ ...hook(), on: true, on_here: true, problem: { what: "hidden", name: "PreToolUse" } },
+    { ...hook({ event: "Stop", matcher: null }), on: true, on_here: true, problem: null }];
+  const plugin = await served([], { "packs.hooks": ok([group({ hooks })]) });
+  for (const { page } of Object.values(await plugin.renderBoth(settings))) {
+    const shown = texts(page);
+    assert.ok(shown.includes("Partly on"));
+    assert.ok(shown.includes("This hook does not run. A hook on PreToolUse has a line break, a hidden or right-to-left character, a blank that is not a plain space, or too many marks on one letter. Remove these hooks and add them again."), JSON.stringify(shown));
+    const drawn = JSON.stringify(page);
+    assert.ok(!drawn.includes('"hook.0.guard"') && drawn.includes('"hook.1.guard"'));
+  }
+});
+
+test("hooks whose record cannot be read say so and are removed in Settings", async () => {
+  for (const [input, said, removes] of [
+    [settings, "What was saved of these hooks can't be read, so none of them runs. Remove them and add them again.", true],
+    [project, "What was saved of these hooks can't be read, so none of them runs. Remove them in Settings and add them again.", false],
+  ]) {
+    const plugin = await served([], { "packs.hooks": ok([group({ hooks: [], on: false, on_here: false })]) });
+    for (const { page } of Object.values(await plugin.renderBoth(input))) {
+      assert.ok(texts(page).includes(said), JSON.stringify(texts(page)));
+      assert.equal(actions(page).includes("hooks-remove:guard"), removes);
+    }
+  }
 });
 
 test("hooks are removed after asking, and those for every project only in Settings", async () => {
@@ -315,7 +356,7 @@ test("hooks are removed after asking, and those for every project only in Settin
 });
 
 test("the most skills and hooks there can be are all drawn", async () => {
-  const each = { ...hook({ command: "y".repeat(180) }), on: true, on_here: true };
+  const each = { ...hook({ command: "y".repeat(180) }), on: true, on_here: true, problem: null };
   const groups = [group({ hooks: Array(64).fill(each) }), group({ name: "two", hooks: Array(36).fill(each) })];
   const many = Array.from({ length: 64 }, (_, at) => skill({ name: `s${at}` }));
   const plugin = await served(many, { "packs.hooks": ok(groups), "packs.hooks_in": ok(found({ hooks: Array(64).fill(hook()) })) });
@@ -408,7 +449,7 @@ test("what can't be imported is listed with why and no box, and an empty find sa
     ["packs_skill_header", "one (Claude Code): SKILL.md has no header between two --- lines at its top"],
     ["packs_skill_name", "one (Claude Code): the name in SKILL.md can't be used"],
     ["packs_skill_description", "one (Claude Code): SKILL.md has no description, or one that can't be used"],
-    ["packs_skill_hidden", "one (Claude Code): SKILL.md has hidden or right-to-left characters"],
+    ["packs_skill_hidden", "one (Claude Code): SKILL.md has hidden or right-to-left characters, or too many marks on one letter"],
     ["folders_hidden", "one (Claude Code): SKILL.md has hidden or right-to-left characters"],
     ["folders_link", "one (Claude Code): SKILL.md is a link"],
     ["folders_special", "one (Claude Code): SKILL.md is not a file"],

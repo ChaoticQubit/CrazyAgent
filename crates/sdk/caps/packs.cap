@@ -11,7 +11,7 @@ type ImportedSkill { name: text, problem: option<text>, left_out: list<text>, le
 type Hook { event: text, matcher: option<text>, command: text, timeout: option<u32> }
 type HookProblem { what: text, name: text }
 type HookFolder { name: text, description: text, hooks: list<Hook>, claude_only: list<text>, refused: list<HookProblem> }
-type ListedHook { event: text, matcher: option<text>, command: text, timeout: option<u32>, on: bool, on_here: bool }
+type ListedHook { event: text, matcher: option<text>, command: text, timeout: option<u32>, on: bool, on_here: bool, problem: option<HookProblem> }
 type HookGroup { name: text, project: option<text>, on: bool, on_here: bool, claude_only: list<text>, hooks: list<ListedHook> }
 capability packs.skills(project: option<text>) -> list<Skill>
   tier: t2

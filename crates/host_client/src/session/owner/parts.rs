@@ -285,8 +285,15 @@ pub(super) fn sandbox(sheet: &mut Sheet, value: &Value) {
     }
 }
 
-/// Every hook of a list, one row each for its event, what it matches, its command as written
-/// and its time. Inputs: the sheet, the label of a hook that cannot be read and the list.
+/// What the app adds in front of every hook's command.
+const HOOK_VARIABLES: &str = "CLAUDE_PLUGIN_ROOT, to the app's copy of the plugin's folder. In Codex also CLAUDE_PROJECT_DIR, to the folder the command starts in.";
+
+/// The events whose matcher Claude Code uses and Codex does not.
+const CODEX_UNMATCHED: [&str; 1] = ["Interrupt"];
+
+/// Every hook of a list, one row each for its event, what it matches and whether Codex heeds
+/// that, its command as written and its time, then the variables the app sets for them.
+/// Inputs: the sheet, the label of a hook that cannot be read and the list.
 pub(super) fn hooks(sheet: &mut Sheet, label: &'static str, value: &Value) {
     let Some(entries) = value.as_array() else {
         return sheet.unread(label, value);
@@ -304,11 +311,20 @@ pub(super) fn hooks(sheet: &mut Sheet, label: &'static str, value: &Value) {
         sheet.say("When", event);
         if !entry["matcher"].is_null() {
             sheet.say("Matching", raw(&entry["matcher"]));
+            if CODEX_UNMATCHED.contains(&event) {
+                sheet.say(
+                    "In Codex",
+                    format!("Runs on every {event}. Codex ignores what it matches."),
+                );
+            }
         }
         sheet.say("Runs", command);
         if !entry["timeout"].is_null() {
             sheet.say("Seconds it may take", raw(&entry["timeout"]));
         }
+    }
+    if !entries.is_empty() {
+        sheet.say("Set before each command", HOOK_VARIABLES);
     }
 }
 

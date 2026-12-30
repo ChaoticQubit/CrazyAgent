@@ -122,7 +122,7 @@ fn what_is_not_taken_is_named_and_nothing_of_it_can_be_added() {
     let entry =
         |fields: &str| format!("{{\"hooks\":{{\"PreToolUse\":[{{\"hooks\":[{{{fields}}}]}}]}}}}");
     let command = |command: &str| one("PreToolUse", command);
-    let long = "x".repeat(COMMAND_BYTES_MAX + 1);
+    let long = "x".repeat(4097);
     let cases = [
         (one("OnFire", "true"), "event", "OnFire"),
         (one("On\u{202e}Fire", "true"), "event", "On\\u{202e}Fire"),
@@ -158,6 +158,16 @@ fn what_is_not_taken_is_named_and_nothing_of_it_can_be_added() {
         (command("echo \u{e000}"), "hidden", "PreToolUse"),
         (command("echo \u{202e}"), "hidden", "PreToolUse"),
         (command("true\nrm x"), "hidden", "PreToolUse"),
+        (command("echo\u{a0}x"), "hidden", "PreToolUse"),
+        (command("echo \u{3000}x"), "hidden", "PreToolUse"),
+        (
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash\u2003","hooks":[
+                {"type":"command","command":"true"}]}]}}"#
+                .to_string(),
+            "hidden",
+            "PreToolUse",
+        ),
+        (one("Stop\u{a0}", "true"), "event", "Stop\\u{a0}"),
         (command("echo \u{5d0}"), "hidden", "PreToolUse"),
         (command(&long), "long", "PreToolUse"),
         (
@@ -191,6 +201,127 @@ fn what_is_not_taken_is_named_and_nothing_of_it_can_be_added() {
             "{file}"
         );
         assert!(store.rows.is_empty());
+    }
+}
+
+/// The events whose matcher Claude Code ignores.
+const UNMATCHED: [&str; 10] = [
+    "CwdChanged",
+    "MessageDisplay",
+    "PostToolBatch",
+    "Stop",
+    "TaskCompleted",
+    "TaskCreated",
+    "TeammateIdle",
+    "UserPromptSubmit",
+    "WorktreeCreate",
+    "WorktreeRemove",
+];
+
+#[test]
+fn a_matcher_on_an_event_that_takes_none_is_refused_once_and_an_empty_one_is_none() {
+    let file = |event: &str, matcher: &str| {
+        format!(
+            r#"{{"hooks":{{"{event}":[{{"matcher":"{matcher}","hooks":[
+                {{"type":"command","command":"a"}},{{"type":"command","command":"b"}}]}}]}}}}"#
+        )
+    };
+    for (event, _, _) in sdk::launch::HOOK_EVENTS {
+        for matcher in ["Bash", "*"] {
+            let mut store = Kept::default();
+            plugin(&mut store, "f", "guard", &file(event, matcher));
+            let hooks = look(&store, "f").expect("read").hooks;
+            if UNMATCHED.contains(&event) {
+                assert_eq!(problems(&store, "f"), [("matcher", event.to_string())]);
+                assert!(hooks.iter().all(|hook| hook.matcher.is_none()), "{event}");
+                let refused = code(approved(&mut store, None, "f"));
+                assert_eq!(refused, "packs_hooks_refused", "{event}");
+            } else {
+                assert_eq!(problems(&store, "f"), [], "{event}");
+                assert_eq!(hooks[1].matcher.as_deref(), Some(matcher), "{event}");
+            }
+        }
+        let mut store = Kept::default();
+        plugin(&mut store, "f", "guard", &file(event, ""));
+        approved(&mut store, None, "f").expect("no matcher");
+    }
+}
+
+#[test]
+fn a_stored_matcher_its_event_does_not_take_is_left_out() {
+    let mut store = Kept::default();
+    plugin(&mut store, "f", "guard", &one("Stop", "a"));
+    approved(&mut store, None, "f").expect("added");
+    let row = store.rows.get_mut("hooks.guard").expect("stored");
+    let text = String::from_utf8(row.clone()).expect("text");
+    let with = text.replace("\"matcher\":null", "\"matcher\":\"Bash\"");
+    assert_ne!(with, text);
+    *row = with.into_bytes();
+    let listed = list(&store, None).expect("listed");
+    assert_eq!(listed[0].hooks[0].0, hook("Stop", None, "a", None));
+}
+
+#[test]
+fn a_stored_hook_that_could_not_be_added_does_not_run_and_is_listed_with_why() {
+    let marks = "\u{320}".repeat(9);
+    let long = "x".repeat(4097);
+    for (was, is, what, name) in [
+        ("\"Stop\"", "\"Sotp\"", "event", "Sotp"),
+        ("\"first\"", "\"first\\nsecond\"", "hidden", "Stop"),
+        ("\"first\"", &*format!("\"first{marks}\""), "hidden", "Stop"),
+        ("\"first\"", &*format!("\"{long}\""), "long", "Stop"),
+        ("\"first\"", "\" \"", "no_command", "Stop"),
+        (
+            "\"first\"",
+            "\"$CLAUDE_PLUGIN_DATA/x\"",
+            "variable",
+            "CLAUDE_PLUGIN_DATA",
+        ),
+        ("\"timeout\":7", "\"timeout\":601", "timeout", "Stop"),
+    ] {
+        let mut store = Kept::default();
+        let both = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"first","timeout":7},{"type":"command","command":"second"}]}]}}"#;
+        plugin(&mut store, "f", "guard", both);
+        approved(&mut store, None, "f").expect("added");
+        assert_eq!(run(&store, "p", "codex"), ["first", "second"]);
+        let row = store.rows.get_mut("hooks.guard").expect("stored");
+        let text = String::from_utf8(row.clone()).expect("text");
+        assert!(text.contains(was), "{text}");
+        *row = text.replacen(was, is, 1).into_bytes();
+        assert_eq!(run(&store, "p", "codex"), ["second"], "{is}");
+        let listed = list(&store, None).expect("listed");
+        let faults: Vec<_> = listed[0]
+            .hooks
+            .iter()
+            .map(|(hook, ..)| hook.fault())
+            .collect();
+        let fault = Problem {
+            what,
+            name: name.into(),
+        };
+        assert_eq!(faults, [Some(fault), None], "{is}");
+    }
+}
+
+#[test]
+fn a_group_whose_record_cannot_be_read_is_listed_and_can_be_removed() {
+    let mut store = Kept::default();
+    plugin(&mut store, "f", "guard", &one("Stop", "a"));
+    approved(&mut store, None, "f").expect("added");
+    let good = String::from_utf8(store.rows["hooks.guard"].clone()).expect("text");
+    let none = good.split_once("\"hooks\":[").expect("hooks").0;
+    let none = format!("{none}\"hooks\":[],\"entries\":1,\"bytes\":1}}");
+    for damaged in ["{", "{}", &*none] {
+        store.rows.insert("hooks.guard".into(), damaged.into());
+        for project in [None, Some("p")] {
+            let listed = list(&store, project).expect("listed");
+            assert_eq!(listed.len(), 1, "{damaged}");
+            assert_eq!((&*listed[0].name, listed[0].on), ("guard", false));
+            assert_eq!(listed[0].hooks, []);
+        }
+        remove(&mut store, "guard").expect("removed");
+        assert_eq!(list(&store, None), Ok(Vec::new()));
+        assert_eq!(code(remove(&mut store, "guard")), "packs_hooks_missing");
     }
 }
 

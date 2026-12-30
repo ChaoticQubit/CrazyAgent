@@ -870,12 +870,8 @@ impl agents::Provide for AgentCaps {
     fn given(&self, _: &'static str, id: String) -> Result<GivenText, Refusal> {
         let held = self.held();
         Self::record(&held, &id)?;
-        let kept = match std::fs::read_to_string(briefed::kept_file(self.layout.state_root(), &id))
-        {
-            Ok(kept) => kept,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(_) => return Err(failed("agents_given_unreadable")),
-        };
+        let kept = briefed::kept_text(self.layout.state_root(), &id)
+            .map_err(|_| failed("agents_given_unreadable"))?;
         let mut chunks = crazyagent_plugin_context::chunks(&kept);
         let more = chunks.len() > sdk::LIST_ITEMS_MAX;
         chunks.truncate(sdk::LIST_ITEMS_MAX);
@@ -1121,7 +1117,7 @@ impl agents::Provide for AgentCaps {
         self.remove_copy(&record).map_err(failed)?;
         discarded_git::forget(&record).map_err(failed)?;
         kept::forget(self.layout.state_root(), &record.id);
-        let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
+        briefed::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));
         Ok(())
     }

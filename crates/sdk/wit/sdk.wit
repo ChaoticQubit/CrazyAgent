@@ -2612,6 +2612,7 @@ interface packs-types {
     timeout: option<u32>,
     on: bool,
     on-here: bool,
+    problem: option<hook-problem>,
   }
 
   record hook-group {
