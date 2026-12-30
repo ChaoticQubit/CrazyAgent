@@ -399,7 +399,7 @@ test("what can't be imported is listed with why and no box, and an empty find sa
     ["folders_link", "one (Claude Code): SKILL.md is a link"],
     ["folders_special", "one (Claude Code): SKILL.md is not a file"],
     ["folders_name", "one (Claude Code): the folder's name has hidden characters"],
-    ["folders_unsafe", "one (Claude Code): it leads to your home folder or the app's data"],
+    ["folders_unsafe", "one (Claude Code): it leads to your home folder, the app's data or a place with your keys or sign-ins"],
     ["folders_gone", "one (Claude Code): it leads to a folder that is not there"],
     ["folders_failed", "one (Claude Code): it can't be read"],
     ["something_else", "one (Claude Code): it can't be read"],
@@ -407,7 +407,7 @@ test("what can't be imported is listed with why and no box, and an empty find sa
   const left = cases.map(([why]) => ({ tool: "claude", folder: "one", why }));
   const whole = [["folders_failed", "Your Codex skills folder can't be read."],
     ["folders_too_many", "Your Codex skills folder holds more than 1024 things, so it was not read."],
-    ["folders_unsafe", "Your Codex skills folder leads to your home folder or the app's data, so it was not read."]];
+    ["folders_unsafe", "Your Codex skills folder leads to your home folder, the app's data or a place with your keys or sign-ins, so it was not read."]];
   left.push(...whole.map(([why]) => ({ tool: "codex", folder: "", why })));
   const plugin = await served([], { "packs.find_skills": ok(mine({ skills: [], left, left_more: 5 })) });
   await plugin.render(settings);

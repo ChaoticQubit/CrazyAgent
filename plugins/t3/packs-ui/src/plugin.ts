@@ -30,7 +30,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   folders_not_folder: "That is not a folder.",
   folders_special: "That folder holds something that is not a plain file, so nothing was added.",
   folders_too_large: "A folder can be up to 200 files, 8 MB and 8 folders deep.",
-  folders_unsafe: "Pick the skill's or plugin's own folder, not your home folder or the app's data.",
+  folders_unsafe: "Pick the skill's or plugin's own folder, not your home folder, the app's data or a place with your keys or sign-ins.",
   folders_unsupported: "Skills and hooks can't be added on Windows yet.",
   packs_hooks_differ: "These are not the hooks you were shown, so nothing was added. Add the folder again.",
   packs_hooks_file_too_large: "hooks.json and plugin.json can be up to 128 KB each.",

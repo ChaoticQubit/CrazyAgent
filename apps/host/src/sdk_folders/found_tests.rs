@@ -297,3 +297,93 @@ fn no_copy_starts_once_the_calls_time_is_over() {
     assert_eq!(failed(kept), "folders_later");
     assert!(!home.at("state").join(STORE).exists());
 }
+
+#[test]
+fn a_folder_name_with_a_joiner_is_named_as_one_that_hides_characters() {
+    let home = Home::new();
+    for folder in ["re\u{200d}view", "re\u{fe0f}view"] {
+        home.skill(&format!(".claude/skills/{folder}"), "review");
+    }
+    let found = home.found("claude");
+    let said: Vec<(&str, Option<&str>)> = found
+        .iter()
+        .map(|one| (one.folder.as_str(), one.problem.as_deref()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("re\\u200dview", Some("folders_name")),
+            ("re\\ufe0fview", Some("folders_name")),
+        ]
+    );
+}
+
+#[test]
+fn a_skill_that_is_holds_or_lies_in_a_place_of_keys_is_refused_whatever_leads_there() {
+    let home = Home::new();
+    home.skill(".ssh/tools", "inside");
+    home.skill(".aws", "is");
+    home.skill(".config", "holds");
+    home.skill("dotfiles/gh", "moved");
+    home.link(home.at("dotfiles/gh"), ".config/gh");
+    home.skill(".claude/plugins/one", "plugin");
+    home.skill(".claude", "tool");
+    home.skill(".codex/prompts", "prompts");
+    home.link(home.at(".ssh/tools"), "hops/second");
+    home.link(home.at("hops/second"), "hops/first");
+    let mut refused = vec![
+        ("chain", home.at("hops/first")),
+        ("holds", home.at(".config")),
+        ("inside", home.at(".ssh/tools")),
+        ("is", home.at(".aws")),
+        ("moved", home.at("dotfiles/gh")),
+        ("plugin", home.at(".claude/plugins/one")),
+        ("prompts", home.at(".codex/prompts")),
+        ("tool", home.at(".claude")),
+        ("tool-of-links", home.at("dotfiles")),
+    ];
+    if cfg!(target_os = "macos") {
+        let real = home.at(".ssh/tools").canonicalize().expect("real");
+        let long = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").expect("full"));
+        refused.push(("volume", long));
+    }
+    for (name, to) in &refused {
+        home.link(to, &format!(".claude/skills/{name}"));
+    }
+    home.skill(".codex/skills/shared", "shared");
+    home.link(home.at(".codex/skills/shared"), ".claude/skills/shared");
+    home.skill(".claude/skills/own", "own");
+
+    let found = home.found("claude");
+    let allowed: Vec<&str> = found
+        .iter()
+        .filter(|one| one.problem.is_none())
+        .map(|one| one.folder.as_str())
+        .collect();
+    assert_eq!(allowed, ["own", "shared"]);
+    for (name, _) in &refused {
+        let one = found.iter().find(|one| one.folder == *name).expect(name);
+        assert_eq!(one.problem.as_deref(), Some("folders_unsafe"), "{name}");
+        assert_eq!(failed(home.keep("claude", name)), "folders_unsafe");
+    }
+    for name in allowed {
+        home.keep("claude", name).expect(name);
+    }
+}
+
+#[test]
+fn a_skills_folder_in_a_place_of_keys_is_refused_and_a_moved_tool_folder_is_not() {
+    let home = Home::new();
+    home.skill(".ssh/skills/one", "one");
+    home.link(home.at(".ssh/skills"), ".claude/skills");
+    home.link(home.at(".ssh"), ".codex");
+    for tool in ["claude", "codex"] {
+        assert_eq!(failed(home.list(tool, 0)), "folders_unsafe", "{tool}");
+    }
+
+    let home = Home::new();
+    home.skill("dotfiles/claude/skills/one", "one");
+    home.link(home.at("dotfiles/claude"), ".claude");
+    assert_eq!(home.found("claude")[0].problem, None);
+    home.keep("claude", "one").expect("kept");
+}
