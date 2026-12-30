@@ -2,7 +2,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -15,11 +15,11 @@ use landing::diff::DIFF_BYTES_MAX;
 use landing::reads::{self, Tip};
 use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
-use super::land::below::Below;
-use super::land::list::{INDEX_LOCK, Noted, Same};
+use super::land::below::{Below, folders_of};
+use super::land::list::{INDEX_LOCK, Lock, Noted, Same};
 use super::land::settle::{INDEX_LEFT, UNSETTLED};
 use super::land::steps::{at, git_began, git_ended};
-use super::land::swap::lease_name;
+use super::land::swap::{lease_name, next_index};
 use crate::layout::{HostLayout, repo_sandbox};
 use crate::plain_file;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
@@ -625,8 +625,8 @@ impl<'a> Git<'a> {
         Ok(worktrees)
     }
 
-    /// Adds a line to the repository's exclude file once, which keeps what it names out of
-    /// every worktree's changes. Input: the line. Output: done, or
+    /// Adds a line at the end of the repository's exclude file once, which keeps what it names
+    /// out of every worktree's changes. Input: the line. Output: done, or
     /// `agents_project_folder_unsafe` for a link or anything else that is no file there.
     pub(crate) fn exclude(&self, line: &str) -> Result<(), &'static str> {
         let info = self.root.join(".git/info");
@@ -646,17 +646,14 @@ impl<'a> Git<'a> {
         {
             return Ok(());
         }
-        if !text.is_empty() && !text.ends_with(b"\n") {
-            text.push(b'\n');
-        }
-        text.extend_from_slice(line.as_bytes());
-        text.push(b'\n');
-        let mut options = fs::File::options();
-        options.write(true).create(true).truncate(true);
-        options
+        let ended = text.is_empty() || text.ends_with(b"\n");
+        let added = format!("{}{line}\n", if ended { "" } else { "\n" });
+        fs::File::options()
+            .append(true)
+            .create(true)
             .custom_flags(plain_file::unfollowed())
             .open(&exclude)
-            .and_then(|mut file| file.write_all(&text))
+            .and_then(|mut file| file.write_all(added.as_bytes()))
             .map_err(|_| UNSAFE)
     }
 }
@@ -708,6 +705,7 @@ fn real(path: &Path) -> Result<(), &'static str> {
 pub(crate) struct OwnerIndex {
     root: PathBuf,
     git: Below,
+    name: String,
     folder: String,
     lock: fs::File,
     held: bool,
@@ -715,44 +713,39 @@ pub(crate) struct OwnerIndex {
 }
 
 impl OwnerIndex {
-    /// Locks the project's index and copies it with its time, by which git knows which files may
-    /// have changed in the second they were staged in. The change's list names the lock before
-    /// it is in place. Inputs: the project folder and the change's list, on disk. Output: the held
-    /// index, `agents_index_locked` while another git holds it, `agents_disk_cannot_lock` for
-    /// a disk that has no safe way to take the lock, or `agents_project_folder_unsafe`.
+    /// Locks the project's index the way git does and copies it with its time, by which git
+    /// knows which files may have changed in the second they were staged in. The change's list
+    /// says that the lock is next before it is made, and names it before anything else is done.
+    /// Inputs: the project folder and the change's list, on disk. Output: the held index,
+    /// `agents_index_locked` while another git holds it, or `agents_project_folder_unsafe`.
     pub(crate) fn take(root: &Path, noted: &mut Noted) -> Result<Self, &'static str> {
-        const LOCKED: &str = "agents_index_locked";
+        assert_eq!(noted.list.lock, Some(Lock::Next), "the list is first");
         let project = Below::open(root).map_err(|_| UNSAFE)?;
         let git = project.below(b".git").ok().flatten().ok_or(UNSAFE)?;
-        let name = lease_name(&noted.list.name);
-        let folder = format!("worktrees/{name}");
-        git.make(folder.as_bytes(), |_| None).map_err(|_| UNSAFE)?;
-        let own = format!("{name}.lock").into_bytes();
-        let lock = git.create(&own).map_err(|_| UNSAFE)?;
-        noted.list.lock = Some(Same::of(&lock.metadata().map_err(|_| UNSAFE)?));
-        let mut held = Self {
+        at("noted");
+        let lock = Lock::make(&git).map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => "agents_index_locked",
+            _ => UNSAFE,
+        })?;
+        let held = Self {
             root: root.to_path_buf(),
             git,
-            folder,
+            name: noted.list.name.clone(),
+            folder: format!("worktrees/{}", lease_name(&noted.list.name)),
             lock,
-            held: false,
+            held: true,
             left: false,
         };
-        let placed = noted.write().and_then(|()| {
-            at("noted");
-            held.git
-                .rename_new(&own, &held.git, INDEX_LOCK)
-                .map_err(|error| match error.kind() {
-                    ErrorKind::Unsupported => "agents_disk_cannot_lock",
-                    _ => LOCKED,
-                })
-        });
-        if placed.is_err() {
-            let _ = held.git.remove_own(&own);
-        }
-        placed?;
-        held.held = true;
+        let about = held.lock.metadata().map_err(|_| UNSAFE)?;
+        at("made");
+        noted.list.lock = Some(Lock::Made(Same::of(&about)));
+        noted.write()?;
+        held.lock
+            .set_permissions(fs::Permissions::from_mode(held.mode()))
+            .map_err(|_| UNSAFE)?;
         at("locked");
+        let folder = held.folder.as_bytes();
+        held.git.make(folder, |_| None).map_err(|_| UNSAFE)?;
         let head = format!("ref: refs/heads/{}\n", noted.list.branch);
         held.write("HEAD", head.as_bytes()).map_err(|_| UNSAFE)?;
         held.write("commondir", b"../..\n").map_err(|_| UNSAFE)?;
@@ -765,6 +758,20 @@ impl OwnerIndex {
                 .map_err(|_| UNSAFE)?;
         }
         Ok(held)
+    }
+
+    /// The mode the next index gets: the one of the project's index, or, for a project that has
+    /// none yet, the one git gave `HEAD`.
+    fn mode(&self) -> u32 {
+        let mode = |name: &[u8]| {
+            let found = self.git.file(name).ok().flatten()?;
+            Some(found.metadata().ok()?.mode())
+        };
+        let mode = match mode(b"index") {
+            Some(mode) => mode & 0o777,
+            None => mode(b"HEAD").unwrap_or(0o600) & 0o666,
+        };
+        mode | 0o400
     }
 
     fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<fs::File> {
@@ -798,6 +805,19 @@ impl OwnerIndex {
         }
     }
 
+    /// Puts a branch that has no commit yet on its first one, in one step. Inputs: the branch
+    /// and the commit. Output: done, or the error, with the branch as it was.
+    pub(crate) fn begin(&self, branch: &str, commit: &str) -> std::io::Result<()> {
+        let head = format!("refs/heads/{branch}").into_bytes();
+        for folder in folders_of(&head) {
+            self.git.make(folder, |_| None)?;
+        }
+        self.write("first", format!("{commit}\n").as_bytes())?
+            .sync_all()?;
+        let staged = format!("{}/first", self.folder);
+        self.git.replace(staged.as_bytes(), &head)
+    }
+
     /// Writes the private index into the lock beside the owner's, which stays as it was.
     /// Output: done, or `agents_index_write_failed`.
     pub(crate) fn stage(&mut self) -> Result<(), &'static str> {
@@ -814,15 +834,19 @@ impl OwnerIndex {
     }
 
     /// Puts the staged index in place of the owner's, once the branch has moved. Output:
-    /// done, `agents_index_left_old`, which leaves a lock of another git where it is, or
+    /// done, `agents_index_left_old` for a lock that is not whole ([`Lock::is_whole`]), which
+    /// leaves one of another git where it is, or
     /// `agents_landing_unsettled`, which leaves a lock that cannot be looked at or put in
     /// place for the change's list.
     pub(crate) fn install(mut self) -> Result<(), &'static str> {
-        let placed = self.lock_ours().and_then(|ours| {
-            if ours {
+        let whole = self.lock.metadata().and_then(|about| {
+            Lock::Made(Same::of(&about)).is_whole(&self.git, &next_index(&self.name))
+        });
+        let placed = whole.and_then(|whole| {
+            if whole {
                 self.git.replace(INDEX_LOCK, b"index")?;
             }
-            Ok(ours)
+            Ok(whole)
         });
         match placed {
             Ok(true) => {

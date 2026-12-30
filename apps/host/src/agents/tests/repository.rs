@@ -240,3 +240,91 @@ fn a_warning_before_the_first_setting_does_not_hide_the_program_it_names() {
         Err("agents_git_failed")
     );
 }
+
+#[test]
+fn a_repository_whose_making_was_stopped_is_made_whole() {
+    let config = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n";
+    let stops: [&[(&str, &str)]; 4] = [
+        &[],
+        &[("config", "")],
+        &[("config", config)],
+        &[("config", config), ("HEAD", "ref: refs/")],
+    ];
+    for files in stops {
+        let case = bare_folder();
+        let git_folder = case.project.join(".git");
+        fs::create_dir_all(git_folder.join("objects/info")).expect("folders");
+        for (name, text) in files {
+            fs::write(git_folder.join(name), text).expect("a file");
+        }
+        let seen = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+        assert_eq!(seen.state, "no_repository", "{files:?}");
+        case.caps
+            .create_repository(PLUGIN, "p1".into(), seen.commit, seen.left_out, seen.digest)
+            .expect("made");
+        assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+        assert_eq!(git(&case.project, &["branch", "--show-current"]), "main");
+        case.start().expect("an agent starts");
+    }
+}
+
+#[test]
+fn a_git_folder_with_anything_of_the_owners_in_it_is_left_as_it_is() {
+    for (name, text) in [("objects/kept", "x"), ("config", "[user]\n"), ("mine", "")] {
+        let case = bare_folder();
+        let path = case.project.join(".git").join(name);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
+        fs::write(&path, text).expect("a file");
+        let state = case.caps.repository(PLUGIN, "p1".into());
+        let state = state.map(|seen| seen.state);
+        assert_ne!(state, Ok("no_repository".to_owned()), "{name}");
+        assert_eq!(fs::read_to_string(&path).expect("kept"), text);
+    }
+}
+
+#[test]
+fn the_first_commit_puts_its_branch_in_place_in_one_step() {
+    let case = bare_folder();
+    let head = case.project.join(".git/refs/heads/main");
+    let other = case.project.join(".git/refs/other");
+    let (at, named) = (head.clone(), other.clone());
+    let act = move |point: &str| {
+        if point == "locked" {
+            fs::write(&at, "").expect("a file");
+            fs::hard_link(&at, &named).expect("its second name");
+        }
+    };
+    let seen = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+    let made = acting(act, || {
+        case.caps
+            .create_repository(PLUGIN, "p1".into(), seen.commit, seen.left_out, seen.digest)
+    });
+    let commit = made.expect("made").commit;
+    assert_eq!(fs::read_to_string(&other).expect("the other name"), "");
+    assert_eq!(
+        fs::read_to_string(&head).expect("the branch"),
+        format!("{commit}\n")
+    );
+    fs::remove_file(other).expect("removed");
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+}
+
+/// A file that can only be added to is never emptied first, so no line is lost to a stop.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_line_is_added_to_the_exclude_file_without_writing_the_others_again() {
+    let case = Case::new();
+    let exclude = case.project.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().expect("a folder")).expect("folders");
+    fs::write(&exclude, "/mine").expect("the owner's line");
+    let flagged = |flag: &str| {
+        let mut run = std::process::Command::new("/usr/bin/chflags");
+        assert!(run.arg(flag).arg(&exclude).status().expect("ran").success());
+    };
+    flagged("uappend");
+    let started = case.start();
+    flagged("nouappend");
+    started.expect("an agent starts");
+    let text = fs::read_to_string(&exclude).expect("the lines");
+    assert_eq!(text, "/mine\n/.crazyagent/\n");
+}

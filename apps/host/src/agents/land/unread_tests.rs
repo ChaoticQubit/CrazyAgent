@@ -119,7 +119,7 @@ fn the_owners_stopped_commit_waits_while_its_lock_cannot_be_read() {
     let mut case = Case::new();
     put(&case.project, "mine.txt", "mine\n");
     let old = head(&case);
-    let (passed, _) = stopped_at(4, || commits(&case));
+    let (passed, _) = stopped_at(5, || commits(&case));
     assert_eq!(passed.last().expect("points"), "moved");
     let open = shut(&case.project.join(".git/index.lock"));
     case.caps = case.restarted();

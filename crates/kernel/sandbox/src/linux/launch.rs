@@ -768,14 +768,17 @@ impl Grants {
         };
         let objects = git.join("objects");
         let objects_info = objects.join("info");
-        let followed: Vec<PathBuf> = GIT_FOLLOWED
+        let folder = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+        let mut followed: Vec<PathBuf> = GIT_FOLLOWED
             .iter()
             .chain(&GIT_STATE_TREES)
             .chain(&GIT_STATE_FILES)
             .map(|name| git.join(name))
             .collect();
+        if folder(&git) {
+            followed.extend(set_aside(&git)?);
+        }
         let followed: Vec<&PathBuf> = followed.iter().collect();
-        let folder = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
         let checkout = sandbox.checkout();
         let mut write = Vec::new();
         let mut git_write = Vec::new();
@@ -1021,6 +1024,23 @@ fn split_above(
     }
     assert!(write.iter().all(|grant| !folder.starts_with(grant)));
     Ok(())
+}
+
+/// What the host sets aside in a project's git folder to read back: each entry whose name begins
+/// with `crazyagent-`. Input: the git folder. Output: their paths, or the error of the read.
+fn set_aside(git: &Path) -> Result<Vec<PathBuf>, SandboxError> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(git)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b"crazyagent-")
+        {
+            paths.push(entry.path());
+        }
+    }
+    Ok(paths)
 }
 
 fn writable_children(
