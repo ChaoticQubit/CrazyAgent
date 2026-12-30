@@ -13,7 +13,7 @@ use crate::sdk_install::uv_tool;
 
 /// A stand-in for graphify: it lists the files it was given, by name, as its graph.
 pub(super) const LISTS: &str = "[ \"$1 $2\" = 'update .' ] || exit 2\n\
-    mkdir graphify-out && find . -type f -o -type l | sort > names && mv names graphify-out/graph.json\n\
+    mkdir graphify-out && : > names && find . -type f -o -type l | sort > names && mv names graphify-out/graph.json\n\
     printf 'report' > graphify-out/GRAPH_REPORT.md\n";
 
 /// Installs a stand-in for graphify the way the app installs the real one. Inputs: the host's
