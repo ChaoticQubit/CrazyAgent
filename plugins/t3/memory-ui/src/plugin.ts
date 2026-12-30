@@ -1,6 +1,6 @@
 import { button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { add, approve, notes, place, remove, saveSettings, settings } from "../../../../crates/sdk/ts/src/generated/memory.ts";
+import { add, approve, importFolder, notes, place, previewFolder, remove, saveSettings, settings } from "../../../../crates/sdk/ts/src/generated/memory.ts";
 import type { Note, NotePage } from "../../../../crates/sdk/ts/src/generated/memory.ts";
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
@@ -8,6 +8,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { bytes } from "../../context-ui/src/text.ts";
 import { underSections } from "../../project-ui/src/sections.ts";
 import { choice, formTree, offered } from "./forms.ts";
+import { foundCard, PICK_SENTENCES } from "./import.ts";
 import type { Form } from "./forms.ts";
 import { groups, shown } from "./notes.ts";
 import { chosen, settingsCard } from "./settings.ts";
@@ -25,6 +26,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   memory_note_missing: "This note was deleted.",
   memory_note_changed: "This note changed since you saw it. Read it again.",
   plugin_off: "Memory is turned off under App plugins.",
+  ...PICK_SENTENCES,
 };
 
 let here: string | null = null;
@@ -104,8 +106,12 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   drawn = read.value.notes;
   next = read.value.next;
   const said = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
+  if (form?.kind === "found") return paged(stack(...top, foundCard(form.found, said)));
   const opening = form === null
-    ? [...said, row(button("Add a note", "add", [], { icon: "plus" }))]
+    ? [...said, row(
+      button("Add a note", "add", [], { icon: "plus" }),
+      ...(here === null && names.size === 0 ? [] : [button("Import a folder", "import", [], { look: "quiet" })]),
+    )]
     : [formTree(form, offered(here, names), said)];
   const turning = [
     ...(after === null ? [] : [button("Back to the first", "first", [], { look: "quiet" })]),
@@ -146,8 +152,39 @@ async function placed(host: Host, sent: string): Promise<string | null | undefin
   return found[1];
 }
 
+/** Has the owner pick a folder and shows what it would add to a project. Inputs: the bound
+ * host and the project. Output: none. */
+async function picking(host: Host, project: string): Promise<void> {
+  const answer = await host.call("owner.keep_folder", {});
+  if (!("ok" in answer)) {
+    const refusal = answer.refused;
+    if (!("code" in refusal) || refusal.code !== "owner_declined") problem = sentence(refusal);
+    return;
+  }
+  const { folder } = (answer.ok ?? {}) as { readonly folder?: unknown };
+  if (typeof folder !== "string") {
+    problem = "That did not work. Try again.";
+    return;
+  }
+  const seen = await previewFolder(host, project, folder);
+  if (!seen.ok) problem = sentence(seen.refusal);
+  else form = { kind: "found", project, folder, found: seen.value };
+}
+
+async function importing(host: Host, id: string, inputs: Readonly<Record<string, string>>): Promise<void> {
+  if (id === "import") {
+    if (here === null) form = { kind: "from" };
+    else await picking(host, here);
+  }
+  if (id === "import-pick" && form?.kind === "from") {
+    const project = await placed(host, inputs["place"] ?? "");
+    if (typeof project === "string") await picking(host, project);
+  }
+  if (id === "import-go" && form?.kind === "found" && report(await importFolder(host, form.project, form.folder))) form = null;
+}
+
 async function saving(host: Host, open: Form, inputs: Readonly<Record<string, string>>): Promise<void> {
-  if (open.kind === "move") return;
+  if (open.kind !== "add" && open.kind !== "edit") return;
   const words = inputs["note"] ?? "";
   if (open.kind === "edit") {
     form = { ...open, typed: words };
@@ -177,6 +214,7 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   problem = "";
   if (verb === "add") form = { kind: "add", typed: "", picked: "" };
   if (verb === "cancel") form = null;
+  if (verb.startsWith("import")) await importing(host, verb, inputs);
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {
     const note = drawn.find((each) => each.id === id);
