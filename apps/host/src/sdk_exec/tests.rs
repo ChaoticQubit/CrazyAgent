@@ -1003,18 +1003,32 @@ fn a_found_program_takes_the_plain_spelling_the_boundary_starts() {
     assert_eq!(plain_program(unnamed, true), None);
 }
 
+/// A case whose places hold one git, a program of this user's own that is no real git, so a
+/// row about git needs none installed. Output: the case.
+#[cfg(windows)]
+fn case_with_git() -> Case {
+    let mut case = Case::new();
+    let tools = case.project.with_file_name("tools");
+    fs::create_dir(&tools).expect("the tools folder");
+    let system = crazyagent_win_sandbox::system_folder().expect("the system folder");
+    fs::copy(system.join("where.exe"), tools.join("git.exe")).expect("a stand-in git");
+    let layout = case.caps.layout.clone();
+    let places = Places::new(vec![tools], None, host_finding_seed(&layout));
+    case.caps = ExecCaps::new(layout, places);
+    case
+}
+
 /// On Windows a git launch is refused `exec_git_unavailable_windows` before any run key,
 /// leaf or build, since git cannot start inside the Windows boundary; the row fails when the
-/// case's places hold no git, naming the folders and the finder's miss.
+/// case's places hold no git, naming the finder's miss.
 #[cfg(windows)]
 #[test]
 fn a_windows_git_launch_is_refused_before_any_spawn() {
-    let case = Case::new();
+    let case = case_with_git();
     case.bind(A);
     assert!(
         case.caps.git.is_some(),
-        "the case's places hold no git, so this row cannot reach the gate: folders {:?}, miss {:?}",
-        system_folders(),
+        "the case's places hold no git, so this row cannot reach the gate: miss {:?}",
         super::resolve_program("git", &case.caps.places).err()
     );
     let mut launch = pipe("", &["--version"], &case.worktree);
@@ -1032,13 +1046,9 @@ fn a_windows_git_launch_is_refused_before_any_spawn() {
 #[cfg(windows)]
 #[test]
 fn a_windows_pipe_of_git_is_refused_before_any_spawn() {
-    let case = Case::new();
+    let case = case_with_git();
     case.bind(A);
-    assert!(
-        case.caps.git.is_some(),
-        "the case's places hold no git: folders {:?}",
-        system_folders()
-    );
+    assert!(case.caps.git.is_some(), "the case's places hold no git");
     for name in ["git", "git.exe", "GIT.EXE", "Git"] {
         let launch = pipe(name, &["--version"], &case.worktree);
         assert_eq!(
