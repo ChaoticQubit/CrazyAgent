@@ -951,6 +951,7 @@ function card(note      , here               , places        )       {
     stack(
       text(shown(note.text)),
       ...(waiting ? [text(clean(`For: ${place}`), "muted")] : []),
+      ...(note.from === null ? [] : [text(clean(`From ${note.from}`), "muted")]),
       ...(note.left_out ? [text("Doesn't fit. Agents don't get it.", "warning")] : []),
       row(...ways),
     ),
@@ -973,13 +974,44 @@ function groups(notes                 , here               , places        )    
 return { shown, groups };
 })();
 
+const __m8 = (() => {
+const { el, heading, stack, text } = __m0;
+const INPUTS = ["ask_first", "this_project_only"];
+
+function chooser(id        , label        , on         , words                           )       {
+  const choices = [{ value: "on", label: words[0] }, { value: "off", label: words[1] }];
+  return el({ kind: "segmented", id, label, choices, selected: on ? 0 : 1, change: { id: `keep:${id}`, inputs: INPUTS } });
+}
+
+function chosen(inputs                                  )                 {
+  return { ask_first: inputs["ask_first"] !== "off", this_project_only: inputs["this_project_only"] !== "off" };
+}
+
+function settingsCard(kept                )       {
+  const unseen = kept.this_project_only
+    ? "A note an agent saves reaches later agents of its project before you read it."
+    : "A note an agent saves can reach later agents of every project before you read it.";
+  return el(
+    { kind: "card" },
+    stack(
+      heading("Notes from your agents"),
+      chooser("ask_first", "When an agent suggests a note", kept.ask_first, ["Ask me first", "Save directly"]),
+      chooser("this_project_only", "Where its note can go", kept.this_project_only, ["This project only", "Agent chooses"]),
+      ...(kept.ask_first ? [] : [text(unseen, "warning")]),
+    ),
+  );
+}
+return { chosen, settingsCard };
+})();
+
 const { button, el, heading, reply, row, stack, text } = __m0;
-const { add, approve, notes, place, remove } = __m2;
+const { add, approve, notes, place, remove, saveSettings, settings } = __m2;
 const { list: projects } = __m3;
 const { bytes } = __m4;
 const { underSections } = __m5;
 const { choice, formTree, offered } = __m6;
 const { groups, shown } = __m7;
+const { chosen, settingsCard } = __m8;
 
 const KINDS = ["memory.MemoryChanged"];
 const NAME_PAGE = 32;
@@ -1077,6 +1109,7 @@ async function render(host      , input             )                       {
     ...(after === null ? [] : [button("Back to the first", "first", [], { look: "quiet" })]),
     ...(next === null ? [] : [button("Show older", "older")]),
   ];
+  const kept = here === null ? await settings(host) : null;
   return paged(stack(
     ...top,
     ...opening,
@@ -1084,6 +1117,7 @@ async function render(host      , input             )                       {
     ...overflow(read.value.left_out),
     ...listed(read.value),
     ...(turning.length === 0 ? [] : [row(...turning)]),
+    ...(kept?.ok === true ? [settingsCard(kept.value)] : []),
     ...(deleting === null ? [] : [deletion(deleting)]),
   ));
 }
@@ -1152,6 +1186,7 @@ async function act(host      , press                                            
     const project = await placed(host, inputs["place"] ?? "");
     if (project !== undefined && report(await place(host, form.id, project))) form = null;
   }
+  if (verb === "keep") report(await saveSettings(host, chosen(inputs)));
   if (verb === "delete") deleting = id;
   if (verb === "delete-no") deleting = null;
   if (verb === "remove") {

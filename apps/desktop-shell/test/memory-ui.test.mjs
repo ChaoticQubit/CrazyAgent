@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
-const note = (over = {}) => ({ id: "1", project: null, text: "Use short names.", state: "approved", left_out: false, ...over });
+const note = (over = {}) => ({ id: "1", project: null, text: "Use short names.", state: "approved", left_out: false, from: null, ...over });
 const waiting = (over = {}) => note({ id: "2", project: "p1", text: "Tests need\nthe server.", state: "waiting", ...over });
 const settings = { page: "notes", target: { kind: "none" } };
 const project = { page: "notes", target: { kind: "project", id: "p1" } };
@@ -10,9 +10,10 @@ const PROJECTS = ok({ items: [{ id: "p1", name: "Shop" }, { id: "p2", name: "Sit
 const served = (notes, more = {}) => loadPlugin("memory-ui", {
   "memory.notes": () => ok({ notes, next: null, left_out: notes.filter((each) => each.left_out).length }),
   "memory.add": ok(null), "memory.approve": ok(null), "memory.remove": ok(null), "memory.place": ok(null),
+  "memory.settings": ok({ ask_first: true, this_project_only: true }), "memory.save_settings": ok(null),
   "projects.list": PROJECTS, ...more,
 });
-const writes = (plugin) => plugin.calls.filter(([name]) => !["memory.notes", "projects.list"].includes(name));
+const writes = (plugin) => plugin.calls.filter(([name]) => !["memory.notes", "memory.settings", "projects.list"].includes(name));
 
 test("a waiting note offers Save, Edit first and Dismiss", async () => {
   const plugin = await served([waiting()]);
@@ -174,3 +175,41 @@ test("the add form draws with more projects than one list holds", async () => {
   const reply = await plugin.render(settings);
   assert.equal(reply.page.nodes.find((node) => node.component.kind === "select").component.choices.length, 64);
 });
+
+const chooser = (page, id) => page.nodes.map((node) => node.component).find((each) => each.kind === "segmented" && each.id === id);
+const DIRECT = "A note an agent saves reaches later agents of its project before you read it.";
+const DIRECT_EVERYWHERE = "A note an agent saves can reach later agents of every project before you read it.";
+
+test("how agents' notes are kept is chosen on the page for every project", async () => {
+  const plugin = await served([]);
+  const { desktop, tui } = await plugin.renderBoth(settings);
+  for (const reply of [desktop, tui]) {
+    assert.equal(chooser(reply.page, "ask_first").selected, 0);
+    assert.equal(chooser(reply.page, "this_project_only").selected, 0);
+    for (const word of ["Notes from your agents", "Ask me first", "Save directly", "This project only", "Agent chooses"]) {
+      assert.ok(texts(reply.page).includes(word), word);
+    }
+    assert.ok(![DIRECT, DIRECT_EVERYWHERE].some((said) => texts(reply.page).includes(said)));
+  }
+  await plugin.act("keep:ask_first", { ask_first: "off", this_project_only: "on" });
+  assert.deepEqual(writes(plugin), [["memory.save_settings", { settings: { ask_first: false, this_project_only: true } }]]);
+  assert.equal(chooser((await plugin.render(project)).page, "ask_first"), undefined);
+});
+
+test("saving directly says in one sentence who reads the note unseen", async () => {
+  for (const [only, said] of [[true, DIRECT], [false, DIRECT_EVERYWHERE]]) {
+    const plugin = await served([], { "memory.settings": ok({ ask_first: false, this_project_only: only }) });
+    const { page } = await plugin.render(settings);
+    assert.equal(chooser(page, "ask_first").selected, 1);
+    assert.ok(texts(page).includes(said), said);
+  }
+});
+
+test("a note an agent suggested says which agent", async () => {
+  const plugin = await served([waiting({ from: "Codex: fix the build" }), note()]);
+  const { desktop, tui } = await plugin.renderBoth(project);
+  for (const reply of [desktop, tui]) {
+    assert.deepEqual(texts(reply.page).filter((each) => each.startsWith("From ")), ["From Codex: fix the build"]);
+  }
+});
+
