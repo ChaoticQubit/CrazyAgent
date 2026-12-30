@@ -38,8 +38,11 @@ test("lines of an open set's changed files can be commented on, and no others", 
 test("a comment goes with its file and line and is shown as sent, as plain text", async (t) => {
   const { stand, sent } = await project(t, {}, answered(() => ok({})));
   const at = thread(stand.vscode.Uri.file(FILE));
+  const written = `${"\u{1F600}".repeat(199)}ab`;
+  stand.documents.push({ uri: at.uri, lineCount: 9, lineAt: (line) => ({ text: line === 4 ? written : "other" }) });
   await stand.commands.get("crazyagent.comments.send")({ thread: at, text: "[why](command:x)?" });
-  assert.deepEqual(sent("ide.change_comment"), [{ id: "ag-1-1", path: "src/a.ts", line: 5, text: "[why](command:x)?" }]);
+  const quoted = `${"\u{1F600}".repeat(199)}a`;
+  assert.deepEqual(sent("ide.change_comment"), [{ id: "ag-1-1", head: HEAD, path: "src/a.ts", line: 5, quoted, text: "[why](command:x)?" }]);
   assert.deepEqual(stand.said, [["info", "Sent to Fix the parser with its file and line."]]);
   const [shown] = at.comments;
   assert.deepEqual([shown.author.name, shown.label, shown.body.isTrusted, at.canReply], ["You", "Sent", undefined, false]);

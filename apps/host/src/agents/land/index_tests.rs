@@ -78,7 +78,10 @@ fn an_index_that_could_not_be_written_is_said_and_told() {
     fs::remove_file(lock).expect("released");
     let rows: BTreeMap<_, _> = activity(&case).into_iter().collect();
     assert!(rows.contains_key("accepted"), "{rows:?}");
-    assert!(rows["index_left"].contains("git reset"), "{rows:?}");
+    assert!(
+        rows["index_left"].contains("git reset -- followed by"),
+        "{rows:?}"
+    );
     git(&case.project, &["reset", "-q"]);
     assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
 }

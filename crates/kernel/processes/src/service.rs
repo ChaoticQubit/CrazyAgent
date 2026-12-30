@@ -857,7 +857,8 @@ WantedBy=default.target\n",
     ///
     /// # Errors
     ///
-    /// What is wrong with the engine's place, its file or this service's paths.
+    /// What is wrong with the engine's place, its file or this service's paths, or who else
+    /// can change the folder it runs from.
     pub fn installable(&self) -> Result<(), ServiceError> {
         if transient(&self.executable) {
             return Err(transient_refused(&self.executable));
@@ -868,6 +869,7 @@ WantedBy=default.target\n",
                 self.executable.display()
             )));
         }
+        persisted(&self.executable)?;
         self.checked()
     }
 
@@ -877,7 +879,6 @@ WantedBy=default.target\n",
     /// Output: an error naming the failing step.
     pub fn install(&self, hooks: &Hooks) -> Result<(), ServiceError> {
         self.installable()?;
-        persisted(&self.executable)?;
         (hooks.prepare_root)(&self.root)?;
         let text = self.definition_text()?;
         if self.platform == Platform::MacOs && self.loaded()? {

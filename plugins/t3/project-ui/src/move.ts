@@ -11,7 +11,7 @@ const WORDS: Readonly<Record<string, string>> = {
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
   projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
   projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",
-  projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it back in one of those places and the move finishes by itself.",
+  projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it in your projects folder to finish the move, or put it back where it was to cancel it.",
   projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   projects_move_finished: DONE,
   projects_move_inside: DONE,

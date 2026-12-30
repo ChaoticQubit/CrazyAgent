@@ -275,13 +275,11 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
     }
 }
 
-/// The answers after which a free reset was used or may have been.
-const RESET_USED: [&str; 4] = [
-    "reset",
-    "already_redeemed",
-    "usage_reset_likely_used",
-    "usage_spend_signed_out_unknown",
-];
+/// The answers after which a free reset was used.
+const RESET_USED: [&str; 2] = ["reset", "already_redeemed"];
+
+/// The answers after which a free reset may have been used.
+const RESET_MAYBE_USED: [&str; 2] = ["usage_reset_likely_used", "usage_spend_signed_out_unknown"];
 
 /// What the sheet for a free reset says when the account's last one is under an hour old.
 /// Inputs: the account's row of `model.resets` and the time. Output: it, none for an older,
@@ -289,20 +287,30 @@ const RESET_USED: [&str; 4] = [
 pub(super) fn used_lately(item: &Value, now_ms: u64) -> Option<String> {
     let ended: u64 = item["settled_ms"].as_str()?.parse().ok()?;
     let minutes = now_ms.saturating_sub(ended) / 60_000;
-    let used = item["state"] == "settled" && RESET_USED.contains(&item["outcome"].as_str()?);
-    if !used || minutes >= 60 {
+    let outcome = item["outcome"].as_str()?;
+    let unsure = RESET_MAYBE_USED.contains(&outcome);
+    let spent = unsure || RESET_USED.contains(&outcome);
+    if item["state"] != "settled" || !spent || minutes >= 60 {
         return None;
     }
-    let who = match item["origin"] == "auto" {
-        true => "CrazyAgent used one on its own",
-        false => "You used one",
-    };
     let when = match minutes {
         0 => "less than a minute".to_owned(),
         1 => "1 minute".to_owned(),
         more => format!("{more} minutes"),
     };
-    Some(format!("{who} {when} ago. This would be a second one"))
+    let own = item["origin"] == "auto";
+    Some(match (unsure, own) {
+        (false, true) => {
+            format!("CrazyAgent used one on its own {when} ago. This would be a second one")
+        }
+        (false, false) => format!("You used one {when} ago. This would be a second one"),
+        (true, true) => {
+            format!("CrazyAgent's try {when} ago may have used one. This could be a second one")
+        }
+        (true, false) => {
+            format!("Your try {when} ago may have used one. This could be a second one")
+        }
+    })
 }
 
 /// The item of a reply's list with this id, as a number or a text.

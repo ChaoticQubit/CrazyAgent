@@ -190,7 +190,7 @@ impl Told<'_> {
                 "Some of the agent's files could not be taken out of your project after \"{goal}\". CrazyAgent tries again when it starts"
             ),
             Self::OldIndex => format!(
-                "Your branch changed for \"{goal}\", but Git's list of the project's files could not be updated. Run git reset in the project's folder"
+                "Your branch changed for \"{goal}\", but Git's list of the project's files could not be updated. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files"
             ),
             Self::Merged(all) => format!(
                 "The changes for \"{goal}\" were not accepted, because the agent merged work your branch does not have: {}. Nothing in your project was changed",

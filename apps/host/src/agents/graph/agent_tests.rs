@@ -193,6 +193,25 @@ fn the_owner_is_told_whether_there_is_a_graph_from_when_and_why_not() {
 }
 
 #[test]
+fn a_graph_that_failed_is_shown_as_failed_until_it_is_built_again_and_not_after() {
+    let case = Case::new();
+    let state = || case.caps.graph(PLUGIN, "p1".into()).expect("a state").state;
+    install(&case.state_root(), LISTS);
+    refreshed(&case);
+    install(&case.state_root(), "exit 1\n");
+    commit(&case, "more.rs");
+    refreshed(&case);
+    refreshed(&case);
+    assert_eq!(state(), GraphState::Failed);
+    install(&case.state_root(), LISTS);
+    git(&case.project, &["reset", "-q", "--hard", "HEAD~1"]);
+    let changes = case.caps.graphs.changes();
+    refreshed(&case);
+    assert_eq!(state(), GraphState::Ready);
+    assert!(case.caps.graphs.changes() > changes);
+}
+
+#[test]
 fn a_project_with_no_commit_says_so_and_a_removed_projects_graph_is_removed() {
     let case = Case::new();
     install(&case.state_root(), LISTS);
