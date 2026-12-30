@@ -1,11 +1,15 @@
 //! The skills the owner's own Claude Code and Codex have, read from their home folder. A link
 //! at the skills folder or at a skill is followed to the folder it leads to; none below it is.
+//! A folder that is, holds or lies in a place the owner keeps keys or sign-ins in is refused,
+//! but for the two skills folders themselves.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read as _};
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
+use kernel_sandbox::paths::{canonical, owner_secrets};
 use rustix::fs::{Dir, FileType, Mode, fstat, openat};
 use rustix::io::Errno;
 use sdk::generated::folders::{FoundFolder, FoundFolders};
@@ -13,6 +17,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::walk::{HELD, held, kind, refusal};
 use super::{Kept, out_of_bounds, shown};
+use crate::layout::HOST_ACCESS;
 
 #[cfg(test)]
 #[path = "found_tests.rs"]
@@ -20,6 +25,7 @@ mod tests;
 
 /// Each tool the owner may have skills of and where it keeps them below the home folder.
 const TOOLS: [(&str, &str); 2] = [("claude", ".claude/skills"), ("codex", ".codex/skills")];
+const SKILLS: &str = "skills";
 
 /// The most things a skills folder may hold, and the most of them one answer looks at.
 const ENTRIES_MAX: usize = 1024;
@@ -30,10 +36,75 @@ const HEAD_BYTES_MAX: usize = 8 * 1024;
 const SKILL_FILE: &str = "SKILL.md";
 
 fn real(path: &Path) -> Result<PathBuf, &'static str> {
-    path.canonicalize().map_err(|error| match error.kind() {
+    canonical(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => "folders_gone",
         _ => "folders_failed",
     })
+}
+
+/// Whether a folder's name is text the owner can read as it is, so its row names it as it is
+/// called on the disk.
+fn readable(name: &str) -> bool {
+    shown(name) && ui::visible_text(name) == name
+}
+
+/// One entry of the disk, however its path is written.
+type Identity = (u64, u64);
+
+/// The entries a path passes through, its own first. Input: a path without links.
+fn line(path: &Path) -> Vec<Option<Identity>> {
+    let entry = |path: &Path| path.metadata().ok().map(|at| (at.dev(), at.ino()));
+    path.ancestors().map(entry).collect()
+}
+
+/// Whether what one path passes through holds the entry another ends at.
+fn lies_in(inner: &[Option<Identity>], outer: &[Option<Identity>]) -> bool {
+    outer[0].is_some() && inner.contains(&outer[0])
+}
+
+/// A place no skill is copied from: one with the owner's keys or sign-ins, or the app's data.
+struct Closed {
+    path: PathBuf,
+    line: Vec<Option<Identity>>,
+    /// The skills folder in it, whose skills may be copied.
+    skills: Option<Vec<Option<Identity>>>,
+}
+
+impl Closed {
+    /// Every such place, each by its real path where it is there. Inputs: the owner's home and
+    /// the app's state folder.
+    fn all(home: &Path, state_root: &Path) -> Vec<Self> {
+        let harnesses = (HOST_ACCESS.harness_folders)();
+        let secrets = owner_secrets(home, &harnesses).map(|path| {
+            let mut own = TOOLS.iter().map(|(_, below)| home.join(below));
+            let open = own.any(|skills| skills.parent() == Some(&path));
+            (path, open)
+        });
+        secrets
+            .chain([(state_root.to_path_buf(), false)])
+            .map(|(path, open)| {
+                let path = canonical(&path).unwrap_or(path);
+                let skills = path.join(SKILLS);
+                let there = skills
+                    .symlink_metadata()
+                    .is_ok_and(|found| !found.is_symlink());
+                Self {
+                    line: line(&path),
+                    skills: (open && there).then(|| line(&skills)),
+                    path,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether a folder is, holds or lies in this place, its skills folder left aside. Inputs:
+    /// the folder's real path and what it passes through.
+    fn meets(&self, folder: &Path, through: &[Option<Identity>]) -> bool {
+        let inside = folder.starts_with(&self.path) || lies_in(through, &self.line);
+        let own = self.skills.as_ref();
+        let around = self.path.starts_with(folder) || lies_in(&self.line, through);
+        around || (inside && !own.is_some_and(|skills| lies_in(through, skills)))
+    }
 }
 
 /// The header at the start of a skill's file, or all of its start when no header ends there.
@@ -92,6 +163,7 @@ pub(super) struct Tool {
     root: Option<PathBuf>,
     home: PathBuf,
     state_root: PathBuf,
+    closed: Vec<Closed>,
 }
 
 impl Tool {
@@ -100,7 +172,7 @@ impl Tool {
     /// # Errors
     ///
     /// `folders_unknown` for another tool, `folders_unsafe` for a skills folder that leads to
-    /// the home folder, above it or to the app's data, `folders_failed` for no known home or a
+    /// the home folder, above it, to the app's data or to a place of keys, `folders_failed` for no known home or a
     /// folder that cannot be reached.
     pub(super) fn of(
         home: Option<&Path>,
@@ -120,6 +192,7 @@ impl Tool {
         };
         let tool = Self {
             root,
+            closed: Closed::all(&home, &state_root),
             home,
             state_root,
         };
@@ -130,7 +203,12 @@ impl Tool {
     }
 
     fn refuses(&self, folder: &Path) -> bool {
+        let through = line(folder);
         out_of_bounds(folder, Some(&self.home), &self.state_root)
+            || self
+                .closed
+                .iter()
+                .any(|place| place.meets(folder, &through))
     }
 
     /// The names in the skills folder that may be a skill's, in order: folders and links whose
@@ -169,7 +247,7 @@ impl Tool {
     /// What one name of the skills folder is. Output: the skill or why it cannot be read, none
     /// for what is no skill.
     fn found(&self, name: &OsStr) -> Option<FoundFolder> {
-        let shown_name = name.to_str().filter(|name| shown(name));
+        let shown_name = name.to_str().filter(|name| readable(name));
         let place = self.skill(name);
         let same = place.as_ref().map_or(String::new(), |folder| {
             let digest = Sha256::digest(folder.as_os_str().as_bytes());
@@ -212,15 +290,15 @@ impl Tool {
     /// # Errors
     ///
     /// `folders_unknown` for a text that is not one plain folder name, `folders_gone` when
-    /// nothing of that name is there, `folders_unsafe` for a link to the home folder, above it
-    /// or to the app's data, else what [`super::keep`] refuses.
+    /// nothing of that name is there, `folders_unsafe` for a link to the home folder, above it,
+    /// to the app's data or to a place of keys, else what [`super::keep`] refuses.
     pub(super) fn keep(&self, folder: &str) -> Result<Kept, &'static str> {
         let mut parts = Path::new(folder).components();
         let one = matches!(
             (parts.next(), parts.next()),
             (Some(Component::Normal(name)), None) if name == folder
         );
-        if !one || folder.starts_with('.') || !shown(folder) {
+        if !one || folder.starts_with('.') || !readable(folder) {
             return Err("folders_unknown");
         }
         super::keep(&self.state_root, &self.skill(OsStr::new(folder))?)

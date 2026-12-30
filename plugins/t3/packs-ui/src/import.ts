@@ -16,7 +16,7 @@ const WHY: Readonly<Record<string, string>> = {
   folders_link: "SKILL.md is a link",
   folders_name: "the folder's name has hidden characters",
   folders_special: "SKILL.md is not a file",
-  folders_unsafe: "it leads to your home folder or the app's data",
+  folders_unsafe: "it leads to your home folder, the app's data or a place with your keys or sign-ins",
   packs_skill_description: "SKILL.md has no description, or one that can't be used",
   packs_skill_header: "SKILL.md has no header between two --- lines at its top",
   packs_skill_hidden: "SKILL.md has hidden or right-to-left characters",
@@ -26,7 +26,7 @@ const WHY: Readonly<Record<string, string>> = {
 };
 const WHOLE: Readonly<Record<string, string>> = {
   folders_too_many: "holds more than 1024 things, so it was not read.",
-  folders_unsafe: "leads to your home folder or the app's data, so it was not read.",
+  folders_unsafe: "leads to your home folder, the app's data or a place with your keys or sign-ins, so it was not read.",
 };
 
 const named = (tool: string): string => TOOLS[tool] ?? clean(tool);

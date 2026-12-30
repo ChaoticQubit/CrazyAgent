@@ -1020,7 +1020,7 @@ const WHY                                   = {
   folders_link: "SKILL.md is a link",
   folders_name: "the folder's name has hidden characters",
   folders_special: "SKILL.md is not a file",
-  folders_unsafe: "it leads to your home folder or the app's data",
+  folders_unsafe: "it leads to your home folder, the app's data or a place with your keys or sign-ins",
   packs_skill_description: "SKILL.md has no description, or one that can't be used",
   packs_skill_header: "SKILL.md has no header between two --- lines at its top",
   packs_skill_hidden: "SKILL.md has hidden or right-to-left characters",
@@ -1030,7 +1030,7 @@ const WHY                                   = {
 };
 const WHOLE                                   = {
   folders_too_many: "holds more than 1024 things, so it was not read.",
-  folders_unsafe: "leads to your home folder or the app's data, so it was not read.",
+  folders_unsafe: "leads to your home folder, the app's data or a place with your keys or sign-ins, so it was not read.",
 };
 
 const named = (tool        )         => TOOLS[tool] ?? clean(tool);
@@ -1161,7 +1161,7 @@ const SENTENCES                                   = {
   folders_not_folder: "That is not a folder.",
   folders_special: "That folder holds something that is not a plain file, so nothing was added.",
   folders_too_large: "A folder can be up to 200 files, 8 MB and 8 folders deep.",
-  folders_unsafe: "Pick the skill's or plugin's own folder, not your home folder or the app's data.",
+  folders_unsafe: "Pick the skill's or plugin's own folder, not your home folder, the app's data or a place with your keys or sign-ins.",
   folders_unsupported: "Skills and hooks can't be added on Windows yet.",
   packs_hooks_differ: "These are not the hooks you were shown, so nothing was added. Add the folder again.",
   packs_hooks_file_too_large: "hooks.json and plugin.json can be up to 128 KB each.",
