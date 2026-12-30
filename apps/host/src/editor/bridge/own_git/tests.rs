@@ -5,6 +5,7 @@ use super::*;
 use crate::editor::bridge::Agents;
 use crate::editor::bridge::Bridge;
 use crate::editor::bridge::tests::{ask, session};
+use crate::poll_support::poll_until;
 
 struct NoAgents;
 
@@ -59,6 +60,24 @@ impl OwnGit for Noting {
             Arc::clone(&self.held),
             Arc::clone(&self.carried),
         )))
+    }
+
+    fn reach(&self, project: &str, asked: &Reach<'_>) -> Result<Reached, String> {
+        assert_eq!(project, "p1");
+        match asked.words[0].as_str() {
+            "refused" => Err("not that".into()),
+            "waits" => {
+                while !(asked.stop)() {
+                    std::thread::yield_now();
+                }
+                self.held.store(9, Ordering::SeqCst);
+                Err("stopped".into())
+            }
+            _ => Ok(Reached {
+                code: 1,
+                said: asked.have.join(" "),
+            }),
+        }
     }
 }
 
@@ -229,4 +248,54 @@ fn an_editor_the_host_gave_no_git_asks_in_vain() {
     let session = session(&bridge);
     let begun = ask(&bridge, &session, "ide.git_begin", json!({ "folder": top }));
     assert_eq!(begun["code"], "ide_git_unavailable");
+}
+
+#[test]
+fn a_command_that_reaches_a_remote_runs_alone_and_leaves_what_it_said() {
+    let place = Place::new();
+    let run = |word: &str, folder: &Path| {
+        let args = json!({ "args": [word], "folder": folder, "have": ["a", "b"] });
+        place.ask("ide.git_run", args)["data"].clone()
+    };
+    let left = |job: &Value| {
+        let told = place.ask("ide.git_wait", json!({ "job": job }));
+        assert_eq!(told["data"]["done"], true, "{told}");
+        told["data"]["left"].clone()
+    };
+    let done = left(&run("fetch", &place.project)["job"]);
+    assert_eq!((&done["code"], &done["said"]), (&json!(1), &json!("a b")));
+    let folder = PathBuf::from(done["folder"].as_str().unwrap());
+    assert!(folder.is_dir() && folder.starts_with(&place.top));
+    let refused = left(&run("refused", &place.project)["job"]);
+    assert_eq!(refused["refused"], "not that");
+
+    let agents = place.project.join(".crazyagent/worktrees/a1");
+    assert_eq!(run("fetch", &agents)["refused"], NOT_HERE);
+    let many = vec!["a"; HAVE_MAX + 1];
+    let args = json!({ "args": ["fetch"], "folder": place.project, "have": many });
+    assert_eq!(place.ask("ide.git_run", args)["data"]["refused"], FAILED);
+
+    assert!(run("waits", &place.project)["job"].is_string());
+    assert_eq!(run("fetch", &place.project)["refused"], RUNNING);
+    let desk = &place.bridge.served().desk;
+    desk.sweep(Instant::now() + FORGOTTEN);
+    let ended = || place.git.held.load(Ordering::SeqCst) == 9;
+    assert!(poll_until(Instant::now() + Duration::from_secs(20), ended));
+    let free = || !desk.running.load(Ordering::SeqCst);
+    assert!(poll_until(Instant::now() + Duration::from_secs(20), free));
+    assert!(run("fetch", &place.project)["job"].is_string());
+}
+
+#[test]
+fn an_editor_reaches_a_remote_only_so_often() {
+    let place = Place::new();
+    let refused = (0..40).any(|_| {
+        let args = json!({ "args": ["fetch"], "folder": place.project, "have": [] });
+        let begun = place.ask("ide.git_run", args)["data"].clone();
+        if let Some(job) = begun["job"].as_str() {
+            place.ask("ide.git_wait", json!({ "job": job }));
+        }
+        begun["refused"] == TOO_OFTEN
+    });
+    assert!(refused);
 }

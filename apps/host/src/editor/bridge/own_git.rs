@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Allowance, INVALID, Limit, Served, Token, hex, locked, random, read};
-use crate::editor::git_shim::{Hold, OwnGit};
+use crate::editor::git_shim::{Hold, OwnGit, Reach, Reached};
 
 #[cfg(test)]
 mod tests;
@@ -33,12 +33,22 @@ const HOLDS: Limit = Limit {
     back: Duration::from_millis(500),
 };
 
+/// How often an editor reaches a remote.
+const RUNS: Limit = Limit {
+    most: 12,
+    back: Duration::from_secs(5),
+};
+/// The most ids the project says it has.
+const HAVE_MAX: usize = 1000;
+
 /// The refusal of a hold that is no longer there, on which its command must stop.
 const GONE: &str = "ide_git_hold_gone";
 const JOB_UNKNOWN: &str = "ide_git_job_unknown";
 
 const NOT_HERE: &str = "The editor runs this in the project's own folder only, not in a folder \
      below it, an agent's copy or another project. Use your own terminal there.";
+const RUNNING: &str = "Another fetch, pull or push of this project is running. Wait until it is \
+     done.";
 const TOO_OFTEN: &str = "The editor runs git too often. Wait a moment and try again.";
 const UNREADABLE: &str = "The editor's private index cannot be read, so the project's index is \
      as it was. Run the command again.";
@@ -68,6 +78,25 @@ pub(super) struct Desk {
     held: Mutex<Option<Held>>,
     jobs: Mutex<Vec<Job>>,
     holds: Mutex<Allowance>,
+    runs: Mutex<Allowance>,
+    /// Whether a command reaches a remote now.
+    running: Arc<AtomicBool>,
+}
+
+/// The one command of an editor that reaches a remote. Dropping it lets the next one run.
+struct OneRun(Arc<AtomicBool>);
+
+impl OneRun {
+    fn begin(running: &Arc<AtomicBool>) -> Option<Self> {
+        let free = !running.swap(true, Ordering::SeqCst);
+        free.then(|| Self(Arc::clone(running)))
+    }
+}
+
+impl Drop for OneRun {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Desk {
@@ -76,6 +105,8 @@ impl Desk {
             held: Mutex::default(),
             jobs: Mutex::default(),
             holds: Mutex::new(Allowance::full(HOLDS, now)),
+            runs: Mutex::new(Allowance::full(RUNS, now)),
+            running: Arc::default(),
         }
     }
 
@@ -208,6 +239,14 @@ struct Holding {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Run {
+    args: Vec<String>,
+    folder: PathBuf,
+    have: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Waiting {
     job: String,
 }
@@ -248,6 +287,10 @@ impl Served {
                 });
                 Ok(sentence(job.map(|job| json!({ "job": job }))))
             }
+            "run" => {
+                let run = read(args)?;
+                Ok(sentence(self.reach(git, run)))
+            }
             "wait" => {
                 let Waiting { job } = read(args)?;
                 let left = self.desk.wait(&job, WAIT)?;
@@ -263,6 +306,36 @@ impl Served {
     /// Whether a folder is the launch project's own, whatever links lead to it.
     fn own_folder(&self, folder: &Path) -> bool {
         folder.is_absolute() && fs::canonicalize(folder).is_ok_and(|real| real == self.root)
+    }
+
+    /// Starts one command that reaches a remote, one at a time. Output: its job, which leaves
+    /// the exit code, what git said and the folder of what a fetch brought.
+    fn reach(&self, git: &Arc<dyn OwnGit>, run: Run) -> Result<Value, String> {
+        if !self.own_folder(&run.folder) {
+            return Err(NOT_HERE.to_owned());
+        }
+        if run.args.is_empty() || run.have.len() > HAVE_MAX {
+            return Err(FAILED.to_owned());
+        }
+        if !locked(&self.desk.runs).take(Instant::now()) {
+            return Err(TOO_OFTEN.to_owned());
+        }
+        let one = OneRun::begin(&self.desk.running).ok_or(RUNNING)?;
+        let name = format!("git-{}", named()?);
+        let (place, folder) = made(&self.tmp, &name).ok_or(FAILED)?;
+        let (git, project) = (Arc::clone(git), self.project.clone());
+        let job = self.desk.start(move |stop| {
+            let _one = one;
+            let asked = Reach {
+                words: &run.args,
+                have: &run.have,
+                folder: &folder,
+                stop: &|| stop.load(Ordering::SeqCst),
+            };
+            let Reached { code, said } = git.reach(&project, &asked)?;
+            Ok(json!({ "code": code, "said": said, "folder": place }))
+        })?;
+        Ok(json!({ "job": job }))
     }
 
     /// Holds the project's index for one command. Output: the hold's id and where the command

@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,29 @@ pub(crate) trait OwnGit: Send + Sync {
     /// what is returned is dropped. Input: the project. Output: the hold, or the sentence that
     /// says why not.
     fn hold(&self, project: &str) -> Result<Box<dyn Hold>, String>;
+    /// Runs one command that reaches a remote, with the owner's own sign-in. Inputs: the project
+    /// and what is asked. Output: how it went, or the sentence that says why nothing was done.
+    fn reach(&self, project: &str, asked: &Reach<'_>) -> Result<Reached, String>;
+}
+
+/// What the editor's git asks of a remote.
+#[allow(dead_code)]
+pub(crate) struct Reach<'r> {
+    /// The words of the command, from its verb on.
+    pub words: &'r [String],
+    /// The ids the project says it has.
+    pub have: &'r [String],
+    /// The new folder in which the editor's git finds what a fetch brought.
+    pub folder: &'r OwnedFd,
+    /// Whether the command was given up.
+    pub stop: &'r dyn Fn() -> bool,
+}
+
+/// How a command that reached a remote went: its exit code and what git said.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reached {
+    pub code: i32,
+    pub said: String,
 }
 
 /// One command's hold on a project's own index.

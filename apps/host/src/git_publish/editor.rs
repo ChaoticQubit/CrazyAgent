@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{GitPublish, OwnerGit, Sandbox};
-use crate::editor::git_shim::{Hold, OwnGit};
+use crate::editor::git_shim::{Hold, OwnGit, Reach, Reached};
 use crate::sdk_install::{Installs, Task};
 
 /// The project's own index, held and changed for one command.
 pub(super) mod index;
+/// What a command that reaches a remote asks for, with none of its words left for git.
+pub(super) mod plan;
 
 const STOPPING: &str = "CrazyAgent is closing. Run the command again once it is open.";
 
@@ -76,6 +78,11 @@ impl OwnGit for EditorGit {
             .0
             .with(&|| false, |publish| index::take(publish, project))?;
         Ok(Box::new(Holding(Arc::clone(&self.0), taken)))
+    }
+
+    fn reach(&self, _: &str, asked: &Reach<'_>) -> Result<Reached, String> {
+        let _understood = plan::plan(asked.words)?;
+        Err("The editor cannot reach a remote yet. Use your own terminal.".to_owned())
     }
 }
 

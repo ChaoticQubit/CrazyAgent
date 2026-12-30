@@ -1,5 +1,5 @@
 use super::*;
-use crate::editor::git_shim::Hold;
+use crate::editor::git_shim::{Hold, Reach, Reached};
 use crate::layout::HOST_HOOKS;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -607,6 +607,10 @@ impl OwnGit for HasGit {
 
     fn hold(&self, _: &str) -> Result<Box<dyn Hold>, String> {
         Err("no index".into())
+    }
+
+    fn reach(&self, _: &str, _: &Reach<'_>) -> Result<Reached, String> {
+        Err("no remote".into())
     }
 }
 
