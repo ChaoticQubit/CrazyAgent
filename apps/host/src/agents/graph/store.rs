@@ -115,6 +115,11 @@ impl Store {
         put_note(&self.opened()?, FAILED, ended)
     }
 
+    /// Forgets the last build that gave no graph. Output: whether there was one.
+    pub(super) fn forget_failure(&self) -> bool {
+        Below::open(&self.0).is_ok_and(|below| below.remove_own(FAILED.as_bytes()).is_ok())
+    }
+
     /// Keeps the graph a build made in place of the last one. Its files are read as the plain
     /// files they are, through no link, and only their bytes are kept. Inputs: the folder the
     /// tool's folder is in and how the build ended. Output: whether there was a graph to keep.
@@ -139,6 +144,12 @@ impl Store {
             };
             let mut kept = below.create(next.as_bytes())?;
             io::copy(&mut file.take(FILE_BYTES_MAX), &mut kept)?;
+            if name == GRAPH {
+                match below.remove_own(BUILT.as_bytes()) {
+                    Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
+            }
             below.replace(next.as_bytes(), name.as_bytes())?;
         }
         put_note(&below, BUILT, ended)?;
@@ -151,11 +162,8 @@ impl Store {
     /// followed, filled or replaced. Inputs: the worktree and the digest of the folders its
     /// agent is kept out of, which must be the graph's. Output: whether a copy was made.
     pub(super) fn place(&self, worktree: &Path, hidden: &str) -> io::Result<bool> {
-        if !self.is_on()
-            || self
-                .built()
-                .is_none_or(|built| built.basis.hidden != hidden)
-        {
+        let before = self.built().filter(|built| built.basis.hidden == hidden);
+        if !self.is_on() || before.is_none() {
             return Ok(false);
         }
         let kept = Below::open(&self.0)?;
@@ -180,6 +188,13 @@ impl Store {
             if let Some(file) = kept.file(name.as_bytes())? {
                 copied(&file, &folder, name)?;
             }
+        }
+        if self.built() != before {
+            FILES.into_iter().for_each(|name| {
+                let _ = rustix::fs::unlinkat(&folder, name, AtFlags::empty());
+            });
+            let _ = rustix::fs::unlinkat(&worktree, FOLDER, AtFlags::REMOVEDIR);
+            return Ok(false);
         }
         Ok(true)
     }
