@@ -110,6 +110,7 @@ fn variables(case: &Case, git: &Path) -> Vec<(String, String)> {
         ("NPM_CONFIG_USERCONFIG", "/dev/null".into()),
         ("DISABLE_AUTOUPDATER", "1".into()),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+        ("MCP_TIMEOUT", "10000".into()),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
@@ -249,9 +250,9 @@ fn rows(case: &Case, tools: &Tools, node: &Path, others: bool) -> Vec<(&'static 
             "cargo-check",
             format!("{cargo} check --offline --manifest-path crate\\Cargo.toml"),
         ));
-        if let Some((_, claude)) = largest(&tools.claude, "claude.exe", 12) {
-            all.push(("claude-mcp", format!("\"{}\" mcp list", text(&claude))));
-        }
+    }
+    if let Some((_, claude)) = largest(&tools.claude, "claude.exe", 12) {
+        all.push(("claude-mcp", format!("\"{}\" mcp list", text(&claude))));
     }
     all
 }
