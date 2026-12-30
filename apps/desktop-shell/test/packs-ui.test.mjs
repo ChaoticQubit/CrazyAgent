@@ -445,3 +445,12 @@ test("the most skills there can be are all offered in one press, and a list open
   }
   assert.ok(actions((await plugin.render(project)).page).includes("add"));
 });
+
+test("an import for a project removed meanwhile says that nothing was imported", async () => {
+  const plugin = await served([], { "packs.import_skills": refused("packs_project_gone") });
+  await plugin.render(settings);
+  await plugin.act("import");
+  await plugin.act("import-go", { "pick-0": "true" });
+  const shown = texts((await plugin.render(settings)).page);
+  assert.ok(shown.includes("This project was removed, so nothing was imported."), shown.join("|"));
+});

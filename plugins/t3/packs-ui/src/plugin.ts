@@ -48,6 +48,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   packs_hooks_taken: "Hooks from a plugin with this name are already added. Remove them first.",
   packs_hooks_too_long: "The commands of one plugin's hooks can be up to 12 KB together.",
   packs_hooks_unreadable: "hooks.json or plugin.json can't be read as JSON.",
+  packs_project_gone: "This project was removed, so nothing was imported.",
   packs_skill_description: "SKILL.md needs a description of at most 1024 bytes, without ---.",
   packs_skill_differs: "It is not the skill you were shown any more, so it was not added. Look again.",
   packs_skill_file_too_large: "SKILL.md can be up to 128 KB.",

@@ -72,6 +72,7 @@ mod running;
 #[cfg(all(test, unix))]
 mod running_tests;
 mod security;
+mod skill_import;
 pub(crate) use model_keys::LeftKeys;
 #[cfg(unix)]
 pub(crate) use security::SavedKeys;
@@ -331,6 +332,9 @@ impl Dispatch {
             }
             (true, Phase::Act) if mcp_keys::DROPS_KEYS.contains(&capability) => {
                 self.dropping_keys(plugin, capability, input, confirmed, turn)
+            }
+            (true, Phase::Act) if capability == skill_import::IMPORT => {
+                self.import_skills(plugin, input, confirmed, turn)
             }
             (true, Phase::Act) if paste::STORED_AFTER_COMMIT.contains(&capability) => {
                 self.stored_after_commit(plugin, capability, input, confirmed, turn)

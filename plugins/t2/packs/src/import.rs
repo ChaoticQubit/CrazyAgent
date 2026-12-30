@@ -11,7 +11,7 @@ use sdk::generated::packs::{
 };
 
 use crate::header::{self, Header};
-use crate::skills::{self, Store};
+use crate::skills::{self, Added, Record, Store};
 
 #[cfg(test)]
 mod tests;
@@ -178,47 +178,89 @@ pub(crate) fn look(tools: &dyn Tools, wanted: &[WantedSkill]) -> Vec<LookedSkill
         .collect()
 }
 
-/// Keeps a copy of one skill and adds it. Output: the paths that are not in the copy and how
-/// many there are, or the refusal.
-fn one(
-    store: &mut dyn Store,
-    tools: &mut dyn Tools,
-    project: Option<&str>,
-    skill: &WantedSkill,
-) -> Result<(Vec<String>, u32), Refusal> {
-    let seen = skill.digest.as_deref();
-    let seen = seen.ok_or_else(|| skills::refused("skill_unlooked"))?;
-    let kept = tools.keep(&skill.tool, &skill.folder)?;
-    if seen != kept.id {
-        skills::let_go(store, &kept.id);
-        return Err(skills::refused("skill_differs"));
-    }
-    let shown = (skill.name.as_str(), skill.description.as_str());
-    skills::add_shown(store, project.map(String::from), &kept.id, Some(shown))?;
-    Ok((kept.left_out, kept.left_out_count))
+/// A skill the owner confirmed once its copy was made and checked, not yet added.
+pub struct Copied {
+    name: String,
+    /// The id of the copy, none when none was made.
+    folder: Option<String>,
+    left_out: Vec<String>,
+    left_out_count: u32,
+    /// What the copy adds, or the code of why it may not.
+    record: Result<Record, String>,
 }
 
-/// Adds the skills the owner confirmed, for every project or one. One whose copy has another
-/// name or description than was shown, or another digest than was looked at, is not added, nor is one nobody looked at, and one refused stops no other. Output:
+/// Copies the skills the owner confirmed and checks each copy, reading and writing nothing of
+/// what is added. One whose copy has another name or description than was shown, or another
+/// digest than was looked at, may not be added, and one nobody looked at is not copied. Output:
 /// what became of each, in order.
-pub(crate) fn import(
-    store: &mut dyn Store,
+pub(crate) fn copy(
+    store: &dyn Store,
     tools: &mut dyn Tools,
-    project: Option<&str>,
     wanted: &[WantedSkill],
-) -> Vec<ImportedSkill> {
-    let mut done = Vec::new();
-    for skill in wanted {
-        let ((left_out, left_out_count), problem) = match one(store, tools, project, skill) {
-            Ok(left) => (left, None),
-            Err(refusal) => ((Vec::new(), 0), Some(code_of(refusal))),
-        };
-        done.push(ImportedSkill {
+) -> Vec<Copied> {
+    let one = |skill: &WantedSkill| {
+        let nothing = |refusal| Copied {
             name: skill.name.clone(),
-            problem,
-            left_out,
-            left_out_count,
+            folder: None,
+            left_out: Vec::new(),
+            left_out_count: 0,
+            record: Err(code_of(refusal)),
+        };
+        let Some(seen) = &skill.digest else {
+            return nothing(skills::refused("skill_unlooked"));
+        };
+        let kept = match tools.keep(&skill.tool, &skill.folder) {
+            Ok(kept) => kept,
+            Err(refusal) => return nothing(refusal),
+        };
+        let shown = (skill.name.as_str(), skill.description.as_str());
+        let record = match *seen == kept.id {
+            true => skills::content(store, &kept.id, Some(shown)),
+            false => Err(skills::refused("skill_differs")),
+        };
+        Copied {
+            name: skill.name.clone(),
+            folder: Some(kept.id),
+            left_out: kept.left_out,
+            left_out_count: kept.left_out_count,
+            record: record.map_err(code_of),
+        }
+    };
+    wanted.iter().map(one).collect()
+}
+
+/// Adds the skills whose copies may be, for every project or one. One refused stops no other,
+/// and its copy is deleted unless something else holds it. Output: what became of each, in
+/// order.
+pub(crate) fn add(
+    store: &mut dyn Store,
+    project: Option<&str>,
+    copied: Vec<Copied>,
+) -> Result<Vec<ImportedSkill>, Refusal> {
+    let mut added = Added::read(store)?;
+    let mut done = Vec::new();
+    let mut unwanted = Vec::new();
+    for one in copied {
+        let put = one
+            .record
+            .and_then(|record| added.put(store, project, record).map_err(code_of));
+        let fine = put.is_ok();
+        if !fine {
+            unwanted.extend(one.folder);
+        }
+        done.push(ImportedSkill {
+            name: one.name,
+            problem: put.err(),
+            left_out: if fine { one.left_out } else { Vec::new() },
+            left_out_count: if fine { one.left_out_count } else { 0 },
         });
     }
-    done
+    if !unwanted.is_empty()
+        && let Ok(held) = skills::held(store)
+    {
+        for folder in unwanted.iter().filter(|folder| !held.contains(*folder)) {
+            let _ = store.drop_folder(folder);
+        }
+    }
+    Ok(done)
 }

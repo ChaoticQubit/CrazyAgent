@@ -6,7 +6,7 @@ use sdk::generated::folders::{FoundFolder, LookedFolder};
 
 use super::*;
 use crate::skills::tests::Kept;
-use crate::skills::{add, list};
+use crate::skills::{self, add, list};
 
 /// Tools whose skills are lists, and the copies asked of them.
 #[derive(Default)]
@@ -100,6 +100,17 @@ fn wanted(folder: &str, name: &str, description: &str) -> WantedSkill {
         description: description.into(),
         digest: Some(folder.into()),
     }
+}
+
+/// Copies the picked skills and adds them.
+fn import(
+    store: &mut Kept,
+    tools: &mut dyn Tools,
+    project: Option<&str>,
+    picked: &[WantedSkill],
+) -> Vec<ImportedSkill> {
+    let copied = copy(store, tools, picked);
+    super::add(store, project, copied).expect("added")
 }
 
 fn pairs<const N: usize>(all: [(&str, &str); N]) -> Vec<(String, String)> {
@@ -416,4 +427,62 @@ fn a_skill_nobody_looked_at_is_neither_copied_nor_added() {
     assert_eq!(done[0].problem.as_deref(), Some("packs_skill_unlooked"));
     assert!(tools.asked.is_empty(), "nothing is copied");
     assert!(list(&store, None).expect("listed").is_empty());
+}
+
+#[test]
+fn copying_reads_nothing_of_what_is_added_and_adds_nothing() {
+    let mut store = Kept::default();
+    store.skill("review", "review", "Reviews.");
+    store
+        .rows
+        .insert("skill.review".into(), b"damaged".to_vec());
+    let before = store.rows.clone();
+    let picked = [wanted("review", "review", "Reviews.")];
+    let copied = copy(&store, &mut Owned::default(), &picked);
+    assert!(copied[0].record.is_ok(), "the store is asked only later");
+    assert_eq!(store.rows, before);
+}
+
+#[test]
+fn every_folder_a_skill_or_a_hook_names_is_held_and_one_unread_record_stops_the_answer() {
+    let mut store = Kept::default();
+    for (key, value) in [
+        ("skill.review", r#"{"folder":"a","more":1}"#),
+        ("hooks.guard", r#"{"folder":"b"}"#),
+        ("hooks_off.guard.p1", "[]"),
+    ] {
+        store.rows.insert(key.into(), value.into());
+    }
+    let held = skills::held(&store).expect("held");
+    assert_eq!(held.into_iter().collect::<Vec<_>>(), ["a", "b"]);
+    for (key, value) in [
+        ("skill.damaged", "{"),
+        ("hooks.damaged", r#"{"name":"guard"}"#),
+        ("later.kind", r#"{"folder":"c"}"#),
+    ] {
+        let mut other = Kept::default();
+        other.rows.clone_from(&store.rows);
+        other.rows.insert(key.into(), value.into());
+        let refused = skills::held(&other).expect_err(key);
+        assert_eq!(refused, failed("packs_records_unread"), "{key}");
+    }
+}
+
+#[test]
+fn the_records_the_plugin_itself_writes_all_say_what_they_hold() {
+    let mut store = Kept::default();
+    store.skill("one", "review", "Reviews.");
+    skills::add(&mut store, None, "one").expect("added");
+    let hooks = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}"#;
+    let manifest = r#"{"name":"guard"}"#;
+    let files = [
+        (".claude-plugin/plugin.json", manifest),
+        ("hooks/hooks.json", hooks),
+    ];
+    store.folder("two", &files);
+    let shown = crate::hooks::look(&store, "two").expect("looked");
+    crate::hooks::add(&mut store, None, "two", &shown.name, &shown.hooks).expect("added");
+    crate::hooks::switch(&mut store, "guard", Some(0), Some("p1"), false).expect("off");
+    let held = skills::held(&store).expect("held");
+    assert_eq!(held.into_iter().collect::<Vec<_>>(), ["one", "two"]);
 }

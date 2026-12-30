@@ -29,9 +29,15 @@ fn now() -> MutexGuard<'static, Now> {
     NOW.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Keeps every copy of this process from getting or losing its name while the output lives.
+#[cfg(test)]
+pub(crate) fn halted() -> impl Sized {
+    now()
+}
+
 /// A folder of the store under a name of its own that no reader takes for a copy. No sweep
 /// touches it while this lives.
-pub(super) struct Part(PathBuf);
+pub(crate) struct Part(PathBuf);
 
 impl Part {
     /// A name nothing has yet. Input: the store.
@@ -51,7 +57,7 @@ impl Part {
     }
 
     /// Deletes what is there under this name.
-    pub(super) fn delete(self) -> io::Result<()> {
+    pub(crate) fn delete(self) -> io::Result<()> {
         delete(&self.0)
     }
 }

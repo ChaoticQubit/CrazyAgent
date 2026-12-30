@@ -2,7 +2,7 @@
 //! can open. A copy is named by the SHA-256 of its content, written whole or not at all, and
 //! read only while it still has that content.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -400,6 +400,25 @@ impl<'a> FolderCaps<'a> {
 
     fn claimed(&self) -> MutexGuard<'_, Vec<Claim>> {
         self.claimed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the copies this call made or found out of the store, but for those with these ids
+    /// and those another running import needs. Output: them, for the caller to delete.
+    pub(crate) fn take_out_but(&self, held: &BTreeSet<String>) -> Vec<Part> {
+        let claimed = std::mem::take(&mut *self.claimed());
+        let mut copies: BTreeMap<&Path, usize> = BTreeMap::new();
+        for claim in &claimed {
+            *copies.entry(claim.copy()).or_default() += 1;
+        }
+        let named = |copy: &Path| {
+            let id = copy.file_name().and_then(|name| name.to_str());
+            id.is_none_or(|id| held.contains(id))
+        };
+        copies
+            .into_iter()
+            .filter(|(copy, _)| !named(copy))
+            .filter_map(|(copy, own)| claims::take_out(copy, own).ok().flatten())
+            .collect()
     }
 
     /// Takes a copy out of the store, but for one another running import needs. Input: its id.

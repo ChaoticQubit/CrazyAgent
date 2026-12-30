@@ -9,6 +9,7 @@ mod hooks;
 mod import;
 mod skills;
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -20,6 +21,7 @@ use sdk::generated::packs::{
 use sdk::generated::{folders, storage};
 use sdk::launch::{Asked, Bundle};
 
+pub use crate::import::Copied;
 use crate::skills::Store;
 
 /// The plugin's server for the `packs` stem.
@@ -32,6 +34,30 @@ pub static PACKS: Packs = Packs;
 /// the launch. Output: the skills and hooks that are on, or the store's refusal.
 pub fn launch(host: &dyn sdk::Host, asked: &Asked<'_>) -> Result<Bundle, Refusal> {
     skills::given(&Live(host), asked)
+}
+
+/// Copies and checks the skills of a confirmed import, which can take long, without reading or
+/// writing the plugin's store. Inputs: a host bound to this plugin and the skills. Output: them,
+/// for [`recorded`].
+pub fn copied(host: &dyn sdk::Host, wanted: &[WantedSkill]) -> Vec<Copied> {
+    import::copy(&Live(host), &mut Live(host), wanted)
+}
+
+/// Adds the copied skills to the plugin's store and tells the screens, reading none of their
+/// files. Inputs: a host acting for `packs.import_skills`, the one project they are for, none
+/// for every one, and the skills. Output: what became of each, in order, or the store's refusal.
+pub fn recorded(
+    host: &dyn sdk::Host,
+    project: Option<&str>,
+    copied: Vec<Copied>,
+) -> Result<Vec<ImportedSkill>, Refusal> {
+    told(host, import::add(&mut Live(host), project, copied))
+}
+
+/// The ids of the kept folders that a skill or hook of the owner names. Input: a host bound to
+/// this plugin. Output: them, or a refusal when any record cannot be read.
+pub fn held(host: &dyn sdk::Host) -> Result<BTreeSet<String>, Refusal> {
+    skills::held(&Live(host))
 }
 
 /// Whether a skill with this description can be added, as far as its characters go.
@@ -184,13 +210,8 @@ impl Serve for Packs {
         project: Option<String>,
         wanted: Vec<WantedSkill>,
     ) -> Result<Vec<ImportedSkill>, Refusal> {
-        let done = import::import(
-            &mut Live(host),
-            &mut Live(host),
-            project.as_deref(),
-            &wanted,
-        );
-        told(host, Ok(done))
+        let copied = import::copy(&Live(host), &mut Live(host), &wanted);
+        recorded(host, project.as_deref(), copied)
     }
 
     /// Serves packs.switch_skill.
