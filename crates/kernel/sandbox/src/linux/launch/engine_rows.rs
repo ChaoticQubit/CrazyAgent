@@ -136,14 +136,23 @@ fn a_linked_worktree_writes_its_tree_its_admin_folder_without_links_and_no_objec
     assert!(grants.guarded.entries.is_empty() && grants.guarded.stores.is_empty());
     let mut guarded = grants.guarded.trees.clone();
     guarded.sort();
-    let mut held = ["HEAD", "commondir", "gitdir", "config.worktree", "modules"]
-        .map(|name| admin.join(name))
-        .to_vec();
+    let mut held = [
+        "HEAD",
+        "commondir",
+        "gitdir",
+        "config.worktree",
+        "modules",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+    ]
+    .map(|name| admin.join(name))
+    .to_vec();
     held.push(worktree.join(".git"));
     held.sort();
     assert_eq!(
         guarded, held,
-        "every entry macOS keeps by name under the two grants is left to the supervisor and the binds"
+        "what git follows, or runs a line of, under the two grants is left to the supervisor and the binds"
     );
 }
 

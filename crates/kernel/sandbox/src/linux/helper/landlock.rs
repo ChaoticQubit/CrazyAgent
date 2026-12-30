@@ -245,7 +245,7 @@ pub(crate) fn guard_fits(policy: &LandlockPolicy) -> Result<(), String> {
         return Err("too many own git places".into());
     }
     let held = |held: &Held| held.entries.len() + held.trees.len() + held.stores.len();
-    if guard.held.as_ref().map_or(0, held) > GRANTS_MAX {
+    if guard.held.as_ref().map_or(0, held) > HELD_MAX {
         return Err("too many held places".into());
     }
     Ok(())

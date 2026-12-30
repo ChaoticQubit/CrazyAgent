@@ -1,6 +1,8 @@
 use crate::error::SandboxError;
 use crate::profile::ProjectSandbox;
-use crate::profile::consts::{ADMIN_LINKS, ADMIN_WRITES, GIT_STATE_FILES, GIT_STATE_TREES};
+use crate::profile::consts::{
+    ADMIN_LINKS, ADMIN_STATE, ADMIN_WRITES, GIT_STATE_FILES, GIT_STATE_TREES, MULTI_PACK_INDEX,
+};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -11,12 +13,14 @@ const MODULES: &str = "modules";
 
 /// What the app's own git writes in a project's git folder on Linux: `folder` as one git folder
 /// grant, less the single names in `entries` and the names in `trees` with everything below them,
-/// which the call supervisor holds.
+/// which the call supervisor holds, and `links`, the `.git` of each copy that is there, held with
+/// everything below it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OwnGit {
     pub(crate) folder: PathBuf,
     pub(crate) entries: Vec<PathBuf>,
     pub(crate) trees: Vec<PathBuf>,
+    pub(crate) links: Vec<PathBuf>,
 }
 
 /// Reads what a policy's git writes in the project's git folder as one grant. Input: the policy.
@@ -25,7 +29,7 @@ pub(crate) struct OwnGit {
 ///
 /// # Errors
 ///
-/// When the folder of the worktrees' git folders cannot be listed.
+/// When the folder of the worktrees' git folders, or the one of the copies, cannot be listed.
 pub(crate) fn opened(sandbox: &ProjectSandbox) -> Result<Option<OwnGit>, SandboxError> {
     let git = sandbox.project_root().join(".git");
     if !sandbox.adds_worktrees() || sandbox.confinements() > 0 || !plain_folder(&git) {
@@ -41,6 +45,11 @@ pub(crate) fn opened(sandbox: &ProjectSandbox) -> Result<Option<OwnGit>, Sandbox
     } else {
         objects
     });
+    let pack = git.join("objects/pack");
+    if plain_folder(&pack) {
+        entries.push(pack.join(MULTI_PACK_INDEX));
+        trees.push(pack.join(format!("{MULTI_PACK_INDEX}.d")));
+    }
     let worktrees = git.join("worktrees");
     match fs::symlink_metadata(&worktrees) {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -61,12 +70,33 @@ pub(crate) fn opened(sandbox: &ProjectSandbox) -> Result<Option<OwnGit>, Sandbox
         folder: git,
         entries,
         trees,
+        links: copies(sandbox.project_root())?,
     }))
 }
 
+/// The `.git` of each copy in the project's worktrees folder, of which git makes one only for a
+/// copy that is not there yet. Input: the project. Output: the paths, none where the folder is no
+/// plain one.
+fn copies(project: &Path) -> Result<Vec<PathBuf>, SandboxError> {
+    let state = project.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
+    let folder = state.join("worktrees");
+    if !plain_folder(&state) || !plain_folder(&folder) {
+        return Ok(Vec::new());
+    }
+    let mut links = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let copy = entry?.path();
+        let link = copy.join(".git");
+        if plain_folder(&copy) && fs::symlink_metadata(&link).is_ok() {
+            links.push(link);
+        }
+    }
+    Ok(links)
+}
+
 /// Adds what is held of one worktree's git folder: the links that tie it to the project and to its
-/// worktree, its own config and its submodules, or the whole name where it is no plain folder. Its
-/// `HEAD` and index stay open. Inputs: the folder and the two lists.
+/// worktree, its own config, its submodules and a rebase or sequence half done, or the whole name
+/// where it is no plain folder. Its `HEAD` and index stay open. Inputs: the folder and the two lists.
 fn held_worktree(admin: &Path, entries: &mut Vec<PathBuf>, trees: &mut Vec<PathBuf>) {
     if !plain_folder(admin) {
         trees.push(admin.to_path_buf());
@@ -76,6 +106,7 @@ fn held_worktree(admin: &Path, entries: &mut Vec<PathBuf>, trees: &mut Vec<PathB
     let [commondir, gitdir] = ADMIN_LINKS;
     entries.extend([commondir, gitdir, config].map(|name| admin.join(name)));
     trees.push(admin.join(MODULES));
+    trees.extend(ADMIN_STATE.map(|name| admin.join(name)));
 }
 
 fn plain_folder(path: &Path) -> bool {
