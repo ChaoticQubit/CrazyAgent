@@ -81,12 +81,13 @@ async function textOf(call, side, of) {
     }
     return text;
 }
-function sideDocuments(call, served) {
+function sideDocuments(call, asked, served) {
     return SIDES.map(([scheme, side]) => vscode.workspace.registerTextDocumentContentProvider(scheme, {
         provideTextDocumentContent: (uri) => {
             const of = sideAt(uri);
             if (of === undefined)
                 throw new Error((0, words_js_1.refusal)("ide_change_unknown"));
+            asked(uri);
             return textOf(call, side, of).then((text) => {
                 served(uri);
                 return text;

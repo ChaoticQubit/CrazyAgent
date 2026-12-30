@@ -159,13 +159,16 @@ test("what was read outlives a reload of the editor", async (t) => {
 });
 
 test("a diff the editor restores says that it is old when its set has moved on", async (t) => {
-  const page = await read(t);
+  let moved = false;
+  const refused = ({ name }) => (moved && name === "ide.change_text" ? no("ide_changes_moved") : answer({ name }));
+  const page = await read(t, {}, { answer: refused });
   const [, , restored] = page.stand.ran[0];
   await wrote(page);
+  moved = true;
   const after = await page.reload();
   const [, before] = page.stand.ran[0];
-  await after.stand.readers.get("crazyagent-before")(before);
-  await after.stand.readers.get("crazyagent-after")(restored);
+  await assert.rejects(after.stand.readers.get("crazyagent-before")(before));
+  await assert.rejects(after.stand.readers.get("crazyagent-after")(restored));
   assert.deepEqual(after.stand.threads().map((thread) => thread.uri), [restored]);
 });
 
@@ -259,4 +262,14 @@ test("Restore in the editor leaves the set unread", async (t) => {
   page.at.sets = [set({ head: LAST })];
   await page.refresh();
   assert.equal(page.control.groups[0].label, "Fix the parser");
+});
+
+test("a decision on an agent that could not be checked says to stop it first", async (t) => {
+  const unchecked = ({ name }) =>
+    name === "ide.accept" || name === "ide.discard" ? no("agents_changes_unchecked") : undefined;
+  const page = await read(t, {}, { answer: unchecked, chosen: "Discard" });
+  await page.act("accept");
+  await page.act("discard");
+  const told = page.stand.said.filter(([, line]) => line.includes("Stop the agent first"));
+  assert.equal(told.length, 2);
 });

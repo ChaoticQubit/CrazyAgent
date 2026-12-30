@@ -61,7 +61,7 @@ function kept(held: Map<string, Seen>): Kept[] {
  */
 export function readState(memento: vscode.Memento) {
   const held = new Map<string, Seen>(
-    memento.get<Kept[]>(KEPT, []).reverse().map(([id, head, files]) => [id, { head, files: new Map(files) }]),
+    [...memento.get<Kept[]>(KEPT, [])].reverse().map(([id, head, files]) => [id, { head, files: new Map(files) }]),
   );
   const keep = (): void => void memento.update(KEPT, kept(held));
   return {

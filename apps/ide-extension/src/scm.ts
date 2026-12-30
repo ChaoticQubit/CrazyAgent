@@ -136,7 +136,7 @@ export function sourceControl(call: Call, sets: ChangeSets, state: vscode.Mement
   const read = readState(state);
   const old = oldDiffs();
   const served = servedSides();
-  const asked = new Set<string>();
+  const ours = new Set<string>();
 
   const row = (set: ChangeSet, file: ChangedFile): vscode.SourceControlResourceState => ({
     resourceUri: vscode.Uri.file(`${sets.listing().worktrees}/${set.id}/${shownPath(file.path)}`),
@@ -284,7 +284,7 @@ export function sourceControl(call: Call, sets: ChangeSets, state: vscode.Mement
       draw();
     };
     const openSides = async (run: string, sides: vscode.Uri[], ...rest: unknown[]): Promise<void> => {
-      for (const side of sides) asked.add(side.toString());
+      for (const side of sides) ours.add(side.toString());
       old.add(sides[sides.length - 1]);
       served.when(sides, take);
       await executeCommand(run, ...sides, ...rest, ...how);
@@ -311,11 +311,12 @@ export function sourceControl(call: Call, sets: ChangeSets, state: vscode.Mement
     });
 
   draw();
-  const documents = sideDocuments(call, (uri) => {
-    if (!asked.has(uri.toString())) old.add(uri);
+  const restored = (uri: vscode.Uri): void => {
+    if (ours.has(uri.toString())) return;
+    old.add(uri);
     follow();
-    served.took(uri);
-  });
+  };
+  const documents = sideDocuments(call, restored, served.took);
   return [
     control,
     old,

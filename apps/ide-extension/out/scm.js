@@ -151,7 +151,7 @@ function sourceControl(call, sets, state) {
     const read = (0, read_js_1.readState)(state);
     const old = (0, read_js_1.oldDiffs)();
     const served = (0, read_js_1.servedSides)();
-    const asked = new Set();
+    const ours = new Set();
     const row = (set, file) => ({
         resourceUri: vscode.Uri.file(`${sets.listing().worktrees}/${set.id}/${(0, panel_js_1.shownPath)(file.path)}`),
         command: { command: "crazyagent.changes.file", title: "Open", arguments: [set.id, set.head, file.path] },
@@ -306,7 +306,7 @@ function sourceControl(call, sets, state) {
         };
         const openSides = async (run, sides, ...rest) => {
             for (const side of sides)
-                asked.add(side.toString());
+                ours.add(side.toString());
             old.add(sides[sides.length - 1]);
             served.when(sides, take);
             await executeCommand(run, ...sides, ...rest, ...how);
@@ -335,12 +335,13 @@ function sourceControl(call, sets, state) {
             await act(set);
     });
     draw();
-    const documents = (0, sides_js_1.sideDocuments)(call, (uri) => {
-        if (!asked.has(uri.toString()))
-            old.add(uri);
+    const restored = (uri) => {
+        if (ours.has(uri.toString()))
+            return;
+        old.add(uri);
         follow();
-        served.took(uri);
-    });
+    };
+    const documents = (0, sides_js_1.sideDocuments)(call, restored, served.took);
     return [
         control,
         old,

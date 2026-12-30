@@ -66,7 +66,7 @@ function kept(held) {
     });
 }
 function readState(memento) {
-    const held = new Map(memento.get(KEPT, []).reverse().map(([id, head, files]) => [id, { head, files: new Map(files) }]));
+    const held = new Map([...memento.get(KEPT, [])].reverse().map(([id, head, files]) => [id, { head, files: new Map(files) }]));
     const keep = () => void memento.update(KEPT, kept(held));
     return {
         opened(set, file) {
