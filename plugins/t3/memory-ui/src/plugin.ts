@@ -39,13 +39,19 @@ let after: string | null = null;
 let next: string | null = null;
 let problem = "";
 
-async function projectNames(host: Host): Promise<ReadonlyMap<string, string>> {
+const UNREAD = "Couldn't read your projects. Try again.";
+/** Names a project could share with a heading of the notes. */
+const HEADINGS = new Set(["Waiting for you", "Every project", "This project"]);
+
+/** The names of the projects as headings and lists show them, or null when they can't be
+ * read. */
+async function projectNames(host: Host): Promise<ReadonlyMap<string, string> | null> {
   const found = new Map<string, string>();
   let from: string | null = null;
   for (let page = 0; page < NAME_PAGES; page += 1) {
     const read = await projects(host, from, NAME_PAGE);
-    if (!read.ok) break;
-    for (const each of read.value.items) found.set(each.id, each.name);
+    if (!read.ok) return null;
+    for (const each of read.value.items) found.set(each.id, HEADINGS.has(each.name) ? `Project: ${each.name}` : each.name);
     const last = read.value.items.at(-1);
     if (!read.value.more || last === undefined) break;
     from = last.id;
@@ -102,10 +108,13 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   if (!read.ok) {
     return paged(stack(...top, el({ kind: "load_error", text: "Couldn't load your notes." }), row(button("Try again", "retry"))));
   }
-  names = await projectNames(host);
+  const known = await projectNames(host);
+  names = known ?? new Map();
   drawn = read.value.notes;
+  if (known === null && (form?.kind === "move" || form?.kind === "from")) form = null;
   next = read.value.next;
-  const said = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
+  const wrong = problem !== "" ? problem : known === null ? UNREAD : "";
+  const said = wrong === "" ? [] : [el({ kind: "notice", text: wrong, tone: "danger" })];
   if (form?.kind === "found") return paged(stack(...top, foundCard(form.found, said)));
   const opening = form === null
     ? [...said, row(
@@ -143,7 +152,12 @@ function sentence(refusal: Refusal): string {
 /** The place a list sent back, as the projects stand now. Inputs: the bound host and the
  * choice. Output: the project, null for every project, undefined for one that is gone. */
 async function placed(host: Host, sent: string): Promise<string | null | undefined> {
-  names = await projectNames(host);
+  const known = await projectNames(host);
+  if (known === null) {
+    problem = UNREAD;
+    return undefined;
+  }
+  names = known;
   const found = offered(here, names).find(([, project]) => choice(project) === sent);
   if (found === undefined || (found[1] !== null && !names.has(found[1]))) {
     problem = "That project is gone. Pick another place.";

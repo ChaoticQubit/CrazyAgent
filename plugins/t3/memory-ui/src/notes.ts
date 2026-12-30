@@ -49,11 +49,12 @@ export function groups(notes: readonly Note[], here: string | null, places: Plac
   const drawn: Tree[] = [];
   let last = "";
   for (const note of notes) {
+    const scope = note.state === "waiting" ? "waiting" : `in ${JSON.stringify(note.project)}`;
     const title = note.state === "waiting" ? "Waiting for you"
       : note.project === null ? "Every project"
         : note.project === here ? "This project" : clean(places.get(note.project) ?? "A project");
-    if (title !== last) drawn.push(heading(title));
-    last = title;
+    if (scope !== last) drawn.push(heading(title));
+    last = scope;
     drawn.push(card(note, here, places));
   }
   return drawn;

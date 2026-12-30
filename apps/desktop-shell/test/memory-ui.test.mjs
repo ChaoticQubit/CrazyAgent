@@ -300,3 +300,28 @@ test("the preview of the largest folder still draws", async () => {
   const { desktop, tui } = await plugin.renderBoth(project);
   for (const reply of [desktop, tui]) assert.ok(texts(reply.page).includes(notes[63].words));
 });
+
+test("when the projects can't be read the page says that, not that a project is gone", async () => {
+  const said = "Couldn't read your projects. Try again.";
+  let listed = PROJECTS;
+  const plugin = await served([note()], { "projects.list": () => listed });
+  await plugin.render(settings);
+  await plugin.act("move:1");
+  await plugin.render(settings);
+  listed = refused();
+  await plugin.act("moved", { place: "p:p1" });
+  assert.deepEqual(writes(plugin), []);
+  const words = texts((await plugin.render(settings)).page);
+  assert.ok(words.includes(said) && !words.includes("That project is gone. Pick another place."), words.join("|"));
+});
+
+test("a project whose name reads like a heading keeps its notes apart", async () => {
+  const named = ok({ items: [{ id: "p1", name: "Every project" }, { id: "p2", name: "Site" }, { id: "p3", name: "Site" }], more: false });
+  const notes = [note({ id: "4", project: "p1", text: "Theirs" }), note({ id: "3", project: null }),
+    note({ id: "2", project: "p2", text: "One" }), note({ id: "1", project: "p3", text: "Other" })];
+  const plugin = await served(notes, { "projects.list": named });
+  const words = texts((await plugin.render(settings)).page);
+  assert.equal(words.filter((word) => word === "Every project").length, 1, words.join("|"));
+  assert.ok(words.includes("Project: Every project"));
+  assert.equal(words.filter((word) => word === "Site").length, 2, words.join("|"));
+});
