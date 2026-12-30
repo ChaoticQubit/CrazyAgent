@@ -27,7 +27,9 @@ pub(super) fn why(problem: &Value) -> &'static str {
         "folders_failed" => UNREAD,
         "folders_gone" => "It is no longer there.",
         "folders_later" => "There was no time left to look at its files.",
-        "folders_left_out" => "Every file there is hidden or has a name that looks like a key.",
+        "folders_left_out" => {
+            "Every file there is hidden, or it or its folder has a name that looks like a key."
+        }
         "folders_link" => "That folder holds a link or a second name of a file.",
         "folders_name" => "A file name in that folder hides characters.",
         "folders_special" => "That folder holds something that is not a plain file.",

@@ -104,7 +104,7 @@ test("after a skill is added the page lists what was left out of the copy", asyn
 test("a refused pick or skill says why, and a cancelled one says nothing", async () => {
   const cases = [
     [{ "owner.keep_folder": refused("folders_link") }, "That folder holds a link or a second name of a file, so nothing was added."],
-    [{ "owner.keep_folder": refused("folders_left_out") }, "Every file there is hidden or has a name that looks like a key."],
+    [{ "owner.keep_folder": refused("folders_left_out") }, "Every file there is hidden, or it or its folder has a name that looks like a key."],
     [{ "packs.add_skill": refused("packs_skill_no_file") }, "That folder has no SKILL.md file."],
     [{ "packs.add_skill": refused("packs_skill_files") }, "A skill can have up to 64 files."],
     [{ "packs.add_skill": refused("something_else") }, "That did not work. Try again."],
@@ -407,7 +407,7 @@ test("an import with no skill picked says so, and a cancelled one keeps the list
 });
 
 test("the list and the import both say which hidden files a copy keeps", async () => {
-  const hidden = "Files with names that look like keys are left out, but Markdown files that write about keys, such as api-keys.md, are copied. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top.";
+  const hidden = "Files and folders with names that look like keys are left out, except Markdown files named for keys or tokens, such as api-keys.md. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top.";
   const plugin = await served([]);
   const says = async () => texts((await plugin.render(settings)).page).filter((line) => line.endsWith(hidden)).length;
   assert.equal(await says(), 1);

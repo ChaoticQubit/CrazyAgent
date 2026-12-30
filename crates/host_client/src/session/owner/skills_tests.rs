@@ -17,7 +17,7 @@ const REASONS: [(&str, &str); 14] = [
     ),
     (
         "folders_left_out",
-        "Every file there is hidden or has a name that looks like a key.",
+        "Every file there is hidden, or it or its folder has a name that looks like a key.",
     ),
     (
         "folders_link",
@@ -132,7 +132,7 @@ fn the_sheet_for_an_import_names_the_project_and_each_skill_with_where_it_really
         let words = ask["words"].as_str().expect("what it changes");
         let unread = "Only the name and description of each skill are shown here. The rest of its files come along unread.";
         assert!(words.contains(unread), "{words}");
-        let hidden = "Files with names that look like keys are left out, but Markdown files that write about keys, such as api-keys.md, are copied. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top.";
+        let hidden = "Files and folders with names that look like keys are left out, except Markdown files named for keys or tokens, such as api-keys.md. Hidden files are left out too, except the .claude-plugin and .codex-plugin folders at the top.";
         assert!(words.ends_with(hidden), "{words}");
         assert_eq!(
             ask["rows"],
