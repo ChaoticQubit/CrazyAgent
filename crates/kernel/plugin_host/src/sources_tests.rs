@@ -706,6 +706,12 @@ fn a_character_that_does_not_show_refuses_the_review() {
         '\u{fe0f}',
         '\u{feff}',
         '\u{e0041}',
+        '\u{2800}',
+        '\u{fffc}',
+        '\u{13430}',
+        '\u{13441}',
+        '\u{16fe4}',
+        '\u{1d159}',
     ] {
         let case = case();
         write_plugin(&case.source, &format!("# a{mark}b\n{MANIFEST}"), MODULE);
@@ -752,6 +758,51 @@ fn a_folder_whose_path_does_not_show_is_refused() {
         refusal(sources::stage(&case.db, &case.root, &hidden)),
         named("plugin_code_hidden_text", "folder")
     );
+}
+
+#[test]
+fn a_folder_named_with_another_space_or_right_to_left_text_is_refused() {
+    let case = case();
+    for mark in [
+        '\u{a0}',
+        '\u{2009}',
+        '\u{202f}',
+        '\u{3000}',
+        '\u{2800}',
+        '\u{5d0}',
+        '\u{639}',
+        '\u{660}',
+        '\u{fb2a}',
+        '\u{fe8d}',
+        '\u{10800}',
+        '\u{1e900}',
+    ] {
+        let folder = case.temp.path().join(format!("pic{mark}ked"));
+        write_plugin(&folder, MANIFEST, MODULE);
+        assert_eq!(
+            refusal(sources::stage(&case.db, &case.root, &folder)),
+            named("plugin_code_hidden_text", "folder"),
+            "{mark:?}"
+        );
+    }
+    assert!(case.names().is_empty());
+}
+
+#[test]
+fn an_ordinary_folder_name_with_accents_or_in_japanese_is_reviewed() {
+    let case = case();
+    for name in [
+        "my tools",
+        "\u{c9}l\u{e9}onore",
+        "cafe\u{301}",
+        "\u{30d7}\u{30e9}\u{30b0}\u{30a4}\u{30f3} \u{65e5}\u{672c}\u{8a9e}",
+        "\u{304b}\u{3099}",
+    ] {
+        let folder = case.temp.path().join(name);
+        write_plugin(&folder, MANIFEST, MODULE);
+        let review = sources::stage(&case.db, &case.root, &folder).expect(name);
+        assert!(review.source.ends_with(name), "{name}");
+    }
 }
 
 #[test]

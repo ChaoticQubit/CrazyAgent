@@ -143,9 +143,13 @@ pub(crate) fn bundle_sha(files: &[(&str, &[u8])]) -> String {
 }
 
 /// Whether a character shows nothing, reorders what stands around it, or breaks a line where a
-/// reader sees none: controls but a tab and a line feed, soft hyphens, fillers, zero-width and
-/// direction marks, line separators, variation selectors, interlinear, shorthand, music and tag
-/// controls. Input: the character. Output: the answer.
+/// reader sees none, the rule for every text a review takes in: a control but a tab and a line
+/// feed; a Unicode default ignorable code point, which holds the soft hyphen, fillers,
+/// zero-width and direction marks, variation selectors and shorthand, music and tag controls;
+/// a line or paragraph separator; an interlinear annotation mark; and a code point drawn blank
+/// or as nothing without being ignorable, which are the blank braille pattern, the object
+/// replacement mark, the Egyptian hieroglyph format controls and blanks, the Khitan filler and
+/// the null notehead. Input: the character. Output: the answer.
 fn hides(mark: char) -> bool {
     (mark.is_control() && mark != '\n' && mark != '\t')
         || matches!(
@@ -161,12 +165,16 @@ fn hides(mark: char) -> bool {
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
                 | '\u{3164}'
                 | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
-                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{FFF0}'..='\u{FFFC}'
+                | '\u{13430}'..='\u{13442}'
+                | '\u{16FE4}'
                 | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D159}'
                 | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E0FFF}'
         )
@@ -188,13 +196,34 @@ fn shown<'t>(bytes: &'t [u8], file: &str) -> Result<&'t str, Problem> {
     Ok(text)
 }
 
-/// The picked folder as a review names it. Input: the path. Output: its text, or
-/// `plugin_code_hidden_text` for one that is not UTF-8 or holds a character that does not show,
-/// a tab or line break included.
+/// Whether a character stands in a block Unicode gives to right-to-left scripts, whose
+/// letters, digits and marks reorder the text around them on screen. Input: the character.
+/// Output: the answer.
+fn right_to_left(mark: char) -> bool {
+    matches!(
+        mark,
+        '\u{0590}'..='\u{08FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+    )
+}
+
+/// The picked folder as a review names it, one line read left to right with U+0020 as its
+/// only space. Input: the path. Output: its text, or `plugin_code_hidden_text` for one that is
+/// not UTF-8 or holds a character that does not show, a control, any other space or a
+/// right-to-left character.
 fn shown_folder(source: &Path) -> Result<String, Problem> {
+    let misleads = |mark: char| {
+        mark.is_control()
+            || hides(mark)
+            || right_to_left(mark)
+            || (mark.is_whitespace() && mark != ' ')
+    };
     source
         .to_str()
-        .filter(|path| !path.chars().any(|mark| mark.is_control() || hides(mark)))
+        .filter(|path| !path.chars().any(misleads))
         .map(str::to_owned)
         .ok_or_else(|| Problem::new("plugin_code_hidden_text", None, Some("folder")))
 }
