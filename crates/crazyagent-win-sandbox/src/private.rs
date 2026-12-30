@@ -3,6 +3,7 @@ use crate::dacl::{
     inherited_grantee, inherited_label, label, labelled, list_from, other_writer, spans,
     trusted_owner,
 };
+use crate::ways::split;
 
 #[cfg(windows)]
 pub use crate::win::private::{
@@ -52,7 +53,8 @@ pub fn judge(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
 /// Judges a private folder: [`judge`] on the folder itself, and, since on Windows a child is
 /// opened by its own path whatever its folder allows, no inheritable allow entry for another
 /// account and no inheritable label below medium or without the full policy, so what is made
-/// in it, SQLite's side files included, starts private. Inputs: the facts and the user's
+/// in it, SQLite's side files included, starts private. An agent's container may pass through the
+/// folder ([`split`]), which shows it no name and no content there. Inputs: the facts and the user's
 /// SID. Output: Ok, or the reason it is not private.
 pub fn judge_folder(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
     folder_judged(facts, user, FULL_POLICY)
@@ -138,6 +140,11 @@ fn judged(facts: &Facts, user: &[u8], wanted: u32) -> Result<(), &'static str> {
 /// or above carrying every bit of `wanted`. Inputs: the facts, the user's SID and the policy
 /// bits wanted. Output: Ok, or the reason it is not private.
 fn folder_judged(facts: &Facts, user: &[u8], wanted: u32) -> Result<(), &'static str> {
+    let bare = facts.list.as_deref().map(split).transpose()?;
+    let facts = &Facts {
+        list: bare.map(|(list, _)| list),
+        ..facts.clone()
+    };
     judged(facts, user, wanted)?;
     let list = facts
         .list

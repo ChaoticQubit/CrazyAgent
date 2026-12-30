@@ -1,6 +1,7 @@
 use crate::dacl::{entries, explicit, package, without};
 use crate::plan::same;
 use crate::profile::check_path;
+use crate::ways::{joined, split};
 
 /// The first line of the shared record of guarded paths, naming its format and version.
 pub const HEADER: &str = "crazyagent-win-protected 1";
@@ -38,7 +39,8 @@ pub struct Release {
 /// shared lock is held. A path seen for the first time keeps its protection and explicit
 /// entries as they are now, less the container's own, such as an older boundary's deny. A path
 /// already guarded is marked changed when its list is neither what the boundary last wrote
-/// nor its uncut original, as when the owner edited it. Inputs: the saved snapshot if any, the
+/// nor its uncut original, as when the owner edited it. A container's way through the path is no
+/// such edit and is never kept ([`split`]). Inputs: the saved snapshot if any, the
 /// path, the container SID, whether its list is protected now, its list now and the list
 /// about to be written. Output: the snapshot, or the refusal when a list is malformed or
 /// longer than the boundary keeps.
@@ -56,22 +58,24 @@ pub fn guard(
     }
     assert!(package(sid));
     entries(target)?;
-    let found = explicit(current)?;
+    let (current, _) = split(current)?;
+    let (target, _) = split(target)?;
+    let found = explicit(&current)?;
     let found = without(&found, sid)?.unwrap_or(found);
     let Some(saved) = saved else {
         return Ok(Snapshot {
             path: path.to_owned(),
             protected,
             original: found,
-            set: target.to_vec(),
+            set: target,
             changed: false,
         });
     };
     assert!(same(&saved.path, path));
     let uncut = protected == saved.protected && found == saved.original;
-    let changed = saved.changed || (current != saved.set.as_slice() && !uncut);
+    let changed = saved.changed || (current != saved.set && !uncut);
     Ok(Snapshot {
-        set: target.to_vec(),
+        set: target,
         changed,
         ..saved.clone()
     })
@@ -82,6 +86,7 @@ pub fn guard(
 /// path stays cut. When this was the last guard, the original list and protection come back
 /// only if the path still holds exactly what the boundary last wrote and the owner never
 /// changed it; otherwise the owner's list stays with only this container's entries taken out.
+/// The ways other containers have through the path stay open and count as no change.
 /// Inputs: the snapshot, the path's list now, the container SID and whether another
 /// container's record still guards the path. Output: the release, or the refusal for a
 /// malformed list.
@@ -94,9 +99,10 @@ pub fn release(
     assert!(package(sid));
     assert_eq!(check_path(&saved.path), Ok(()));
     let withdrawn = without(current, sid)?;
-    let changed = saved.changed || current != saved.set.as_slice();
+    let (bare, _) = split(current)?;
+    let changed = saved.changed || bare != saved.set;
+    let (set, ways) = split(withdrawn.as_deref().unwrap_or(current))?;
     if guarded_by_others {
-        let set = withdrawn.clone().unwrap_or_else(|| current.to_vec());
         return Ok(Release {
             list: withdrawn,
             protected: None,
@@ -117,7 +123,7 @@ pub fn release(
         });
     }
     Ok(Release {
-        list: Some(saved.original.clone()),
+        list: Some(joined(&saved.original, &ways)?),
         protected: Some(saved.protected),
         snapshot: None,
         owner_changed: false,
@@ -221,8 +227,9 @@ pub fn decode(text: &str) -> Result<Vec<Snapshot>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dacl::converge;
+    use crate::dacl::{converge, with_allow};
     use crate::plan::Access;
+    use crate::ways::WAY_RIGHTS;
 
     const HOOKS: &str = r"C:\Users\mira\Projects\shop\.git\hooks";
     const CONTAINER: [u8; 20] = [1, 3, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0];
@@ -367,6 +374,25 @@ mod tests {
             Some(false),
             "the teammate's last release restores the path"
         );
+    }
+
+    #[test]
+    fn a_teammates_way_through_a_guarded_path_is_no_change_and_outlives_the_release() {
+        let way = |list: &[u8]| with_allow(list, &TEAMMATE, WAY_RIGHTS).unwrap().unwrap();
+        let first = guard(None, HOOKS, &CONTAINER, false, &uncut(), &cut()).unwrap();
+        let opened = way(&cut());
+        let again = guard(Some(&first), HOOKS, &CONTAINER, true, &opened, &opened).unwrap();
+        assert_eq!(again, first, "nobody edited the list");
+        let original = acl(&[ace(0, 0, 0x2, &OWNER)]);
+        let released = release(&first, &opened, &CONTAINER, false).unwrap();
+        assert!(!released.owner_changed);
+        assert_eq!(released.list, Some(way(&original)), "the way stays open");
+        let held = way(&uncut());
+        let target = way(&cut());
+        let late = guard(None, HOOKS, &CONTAINER, false, &held, &target).unwrap();
+        assert_eq!(late, first, "a way is never kept to come back");
+        let closed = release(&late, &cut(), &CONTAINER, false).unwrap();
+        assert_eq!(closed.list, Some(original));
     }
 
     #[test]

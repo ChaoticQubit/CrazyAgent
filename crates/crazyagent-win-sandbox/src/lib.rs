@@ -23,6 +23,7 @@ pub mod profile;
 pub mod quote;
 pub mod request;
 pub mod snapshot;
+pub mod ways;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
