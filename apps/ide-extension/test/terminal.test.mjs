@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { waitUntil } from "../../desktop-shell/test/live/wait.mjs";
 import { host, secrets } from "./host.mjs";
 import { editor, load } from "./vscode.mjs";
 
@@ -45,13 +46,7 @@ async function begun(t, answer, access) {
   return { stand, heard };
 }
 
-async function until(holds, what) {
-  const end = Date.now() + 5_000;
-  while (!holds()) {
-    assert.ok(Date.now() < end, `never: ${what}`);
-    await new Promise((later) => setTimeout(later, 5));
-  }
-}
+const until = (holds, what) => waitUntil(what, holds, Boolean, 5_000);
 
 test("a terminal shows its shell, takes keys in order and follows its size", async (t) => {
   const one = shell();
