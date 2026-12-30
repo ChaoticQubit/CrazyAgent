@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Ending, Owner, RunId, Runs};
 use landing::diff::DIFF_BYTES_MAX;
-use landing::{Identity, IdentityKey, LISTING_BYTES_MAX, Lease, Prefix, Verb};
+use landing::reads::{self, Tip};
+use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use super::land::below::Below;
 use super::land::list::{Noted, Same};
@@ -156,17 +157,11 @@ impl Git<'_> {
         if let Some(known) = self.owner.get() {
             return Ok(known.clone());
         }
-        let read = |key| -> Result<Option<String>, &'static str> {
-            let ran = self.run(&Verb::IdentityGet { key })?;
-            let text = String::from_utf8_lossy(&ran.out);
-            Ok((ran.code == 0)
-                .then(|| text.lines().next_back().unwrap_or_default().to_owned())
-                .filter(|value| !value.trim().is_empty()))
-        };
-        let found = match (read(IdentityKey::Name)?, read(IdentityKey::Email)?) {
-            (Some(name), Some(email)) => Identity { name, email },
-            _ => landing::engine_identity(),
-        };
+        let ran = self.run(&Verb::OwnerIdentity)?;
+        let found = Some(ran)
+            .filter(|ran| ran.code == 0)
+            .and_then(|ran| reads::identity(&ran.out))
+            .unwrap_or_else(landing::engine_identity);
         Ok(self.owner.get_or_init(|| found).clone())
     }
 
@@ -310,6 +305,17 @@ impl Git<'_> {
     /// The object id a verb prints on its last line. Input: the verb. Output: the id.
     pub(crate) fn id(&self, verb: &Verb) -> Result<String, &'static str> {
         last_id(&self.run(verb)?.ok()?)
+    }
+
+    /// Where a branch is, read by one run. Input: the branch. Output: its commit, that
+    /// commit's tree and whether the project is on it, or none when one run cannot tell,
+    /// which the reads of one thing each then say why.
+    pub(crate) fn branch_tip(&self, branch: &str) -> Option<Tip> {
+        let ran = self.run(&Verb::BranchTip {
+            branch: branch.to_owned(),
+        });
+        let ran = ran.ok().filter(|ran| ran.code == 0)?;
+        reads::branch_tip(branch, &ran.out)
     }
 
     /// The branch the project is on. Output: its short name, or `agents_head_detached`.

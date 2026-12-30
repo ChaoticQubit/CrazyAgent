@@ -74,25 +74,24 @@ fn runs_of(branch: Option<&str>, mode: LandingMode, left: Left) -> Vec<GitRun> {
 #[test]
 fn an_accept_starts_no_more_git_runs_than_it_needs() {
     let squash = BTreeMap::from([
-        ("BranchCommit", 1),
+        ("BranchTip", 1),
         ("Changed", 1),
         ("Commit", 2),
-        ("CurrentBranch", 2),
+        ("CurrentBranch", 1),
         ("EffectiveConfig", 2),
-        ("IdentityGet", 2),
         ("MaySwitch", 1),
         ("MoveBranch", 1),
+        ("OwnerIdentity", 1),
         ("Patch", 1),
         ("Refresh", 2),
         ("StageAll", 1),
         ("StagedEntries", 1),
         ("StagedNames", 1),
         ("SwitchFiles", 1),
-        ("TreeOf", 1),
         ("WriteTree", 1),
     ]);
     let mut merge = squash.clone();
-    merge.extend([("BranchCommit", 2), ("Commit", 3), ("TreeOf", 2)]);
+    merge.extend([("BranchTip", 2), ("Commit", 3)]);
     let mut own = merge.clone();
     own.insert("IsAncestor", 1);
     for (mode, left, wanted) in [
@@ -110,16 +109,15 @@ fn an_accept_starts_no_more_git_runs_than_it_needs() {
 fn an_accept_onto_another_branch_starts_no_more_git_runs_than_it_needs() {
     let runs = runs_of(Some("stage"), SQUASH, Left::Files);
     let wanted = BTreeMap::from([
-        ("BranchCommit", 1),
+        ("BranchTip", 1),
         ("Commit", 2),
         ("CurrentBranch", 1),
         ("EffectiveConfig", 1),
-        ("IdentityGet", 2),
         ("List", 1),
         ("MoveBranch", 1),
+        ("OwnerIdentity", 1),
         ("Patch", 1),
         ("StageAll", 1),
-        ("TreeOf", 1),
         ("WriteTree", 1),
     ]);
     assert_eq!(counted(&runs), wanted);
@@ -138,7 +136,7 @@ fn an_accept_that_removes_the_copy_reads_its_branch_once() {
     let runs = accepted(&case, &agent).0;
     let runs = counted(&runs);
     assert!(!copy.exists());
-    assert_eq!((runs["BranchCommit"], runs["DropBranch"]), (2, 1));
+    assert_eq!((runs["BranchCommit"], runs["DropBranch"]), (1, 1));
     assert_eq!((runs["StageAll"], runs["WriteTree"]), (2, 2));
     let branches = git(&case.project, &["branch", "--format=%(refname:short)"]);
     assert_eq!(branches, "main");

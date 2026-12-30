@@ -2,6 +2,7 @@
 
 pub mod check;
 pub mod diff;
+pub mod reads;
 pub mod tree;
 pub mod write;
 
@@ -128,6 +129,11 @@ pub enum Verb {
     BranchCommit {
         branch: String,
     },
+    /// A branch's commit, that commit's tree and whether the repository's own checkout is
+    /// on the branch, for [`reads::branch_tip`].
+    BranchTip {
+        branch: String,
+    },
     Add {
         branch: String,
         path: PathBuf,
@@ -232,6 +238,8 @@ pub enum Verb {
         key: IdentityKey,
         file: PathBuf,
     },
+    /// Every value of the owner's name and email, for [`reads::identity`].
+    OwnerIdentity,
     PrivateRead {
         tip: String,
     },
@@ -366,6 +374,14 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             let mut tail = fixed(&["rev-parse", "--verify", "--end-of-options"]);
             tail.push(format!("refs/heads/{}^{{commit}}", branch_name(branch)?));
             tail
+        }
+        Verb::BranchTip { branch } => {
+            let mut tail = fixed(&["for-each-ref", reads::TIP_FORMAT]);
+            tail.push(format!("refs/heads/{}", branch_name(branch)?));
+            tail
+        }
+        Verb::OwnerIdentity => {
+            fixed(&["config", "--null", "--get-regexp", "^user\\.(name|email)$"])
         }
         Verb::Add {
             branch,
@@ -627,6 +643,7 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         | Verb::CatFileBatch
         | Verb::CurrentBranch
         | Verb::Branches
+        | Verb::OwnerIdentity
         | Verb::List => {}
         Verb::StageAll { lease: held }
         | Verb::WriteTree { lease: held }
@@ -661,7 +678,9 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             ]);
         }
         Verb::DropBranch { branch, old } => all.extend([branch.as_bytes(), old.as_bytes()]),
-        Verb::BranchRefs { branch } | Verb::BranchCommit { branch } => {
+        Verb::BranchRefs { branch }
+        | Verb::BranchCommit { branch }
+        | Verb::BranchTip { branch } => {
             all.push(branch.as_bytes());
         }
         Verb::Add {
