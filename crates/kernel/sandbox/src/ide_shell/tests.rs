@@ -4,6 +4,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Stdio;
 
+mod shared_index;
+
 const PROJECT: &str = "alpha";
 const ROOT_REFUSED: &str = "engine root must be named by the engine database file";
 

@@ -271,6 +271,8 @@ pub struct AgentCaps {
     answer_within: Duration,
     /// The longest the git runs of the check before a stop take together.
     check_within: Duration,
+    /// The longest the git runs that read a stopped agent's copy take together.
+    copy_within: Duration,
     reads: Arc<reads::Reads>,
 }
 
@@ -300,6 +302,7 @@ impl AgentCaps {
             inputs: input_gate::Gates::default(),
             answer_within: reads::ANSWER_WITHIN,
             check_within: land::CHECK_WITHIN,
+            copy_within: git::COPY_WITHIN,
             reads: Arc::default(),
             held: Mutex::new(Held {
                 records,
@@ -380,7 +383,9 @@ impl AgentCaps {
     }
 
     fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {
-        Git::new(&self.layout, &self.exec, &self.runs, root, git::WAIT_MAX)
+        let mut git = Git::new(&self.layout, &self.exec, &self.runs, root, git::WAIT_MAX);
+        git.copy_within = self.copy_within;
+        git
     }
 
     /// The folder of an agent's worktree. Input: the record. Output: the folder.
@@ -1009,7 +1014,7 @@ impl agents::Provide for AgentCaps {
         message: String,
     ) -> Result<Accepted, Refusal> {
         land::may_commit(&message)?;
-        let _still = self.reads.changing(Some(&id));
+        let _still = self.reads.changing(Some(&id))?;
         self.accepted(&mut self.held(), &id, &tree, &message, Read::Whole)
     }
 
@@ -1021,12 +1026,12 @@ impl agents::Provide for AgentCaps {
         message: String,
     ) -> Result<Accepted, Refusal> {
         land::may_commit(&message)?;
-        let _still = self.reads.changing(Some(&id));
+        let _still = self.reads.changing(Some(&id))?;
         self.accepted(&mut self.held(), &id, &tree, &message, Read::Names)
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id));
+        let _still = self.reads.changing(Some(&id))?;
         self.discarded(&mut self.held(), &id, &tree, None)
     }
 
@@ -1045,22 +1050,22 @@ impl agents::Provide for AgentCaps {
         tree: String,
         files: Vec<String>,
     ) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id));
+        let _still = self.reads.changing(Some(&id))?;
         self.discarded(&mut self.held(), &id, &tree, Some(&files))
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id));
+        let _still = self.reads.changing(Some(&id))?;
         self.restored(&mut self.held(), &id)
     }
 
     fn undo(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id));
+        let _still = self.reads.changing(Some(&id))?;
         self.undone(&mut self.held(), &id)
     }
 
     fn update(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id));
+        let _still = self.reads.changing(Some(&id))?;
         self.updated(&mut self.held(), &id)
     }
 
@@ -1125,7 +1130,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id));
+        let _still = self.reads.changing(Some(&id))?;
         let held = self.held();
         let record = Self::record(&held, &id)?;
         if !matches!(record.state, State::Accepted | State::Discarded) {

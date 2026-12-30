@@ -1,9 +1,13 @@
 //! How the owner signs in to a remote: the owner's own git settings, and of those only the ones
 //! that name the way there and who signs in. A project cannot add to them.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::remote::Settings;
+use kernel_processes::finding::links::{self, Part, Step};
+
+use super::remote::{Scheme, Settings};
 
 /// The start of every setting that is taken from the owner.
 const TAKEN: [&str; 5] = [
@@ -13,8 +17,94 @@ const TAKEN: [&str; 5] = [
     "ssh.variant",
     "url.",
 ];
+/// The end of the settings whose text goes to the server and names no file.
+const TOLD_THE_SERVER: [&str; 2] = [".useragent", ".extraheader"];
+/// The start of the settings that name more files of settings.
+const MORE: [&str; 2] = ["include.", "includeif."];
 /// The end of the settings that send git from the server the owner was shown to another.
 const ELSEWHERE: &str = ".followredirects";
+/// Stands for the owner's home while a shell's words are taken apart.
+const HOME_MARK: &str = "\u{1}";
+
+/// What decides whether an agent can change something the owner's git uses.
+pub(crate) struct Trust<'t> {
+    /// The folders an agent or the project's files are in.
+    pub theirs: Vec<PathBuf>,
+    /// Whether agents can write one place elsewhere.
+    pub open: Box<dyn Fn(&Step) -> bool + 't>,
+    pub home: PathBuf,
+    /// The folders a program is looked for in.
+    pub looked_in: Vec<PathBuf>,
+    /// What was found out of each place.
+    pub known: RefCell<HashMap<Step, bool>>,
+}
+
+impl Trust<'_> {
+    /// Whether an agent can have a hand in what a path leads to, now or later: it can write a
+    /// place the path's resolution comes to, or make one that is not there. An agent that can
+    /// write none of them can turn the path nowhere else, so a path that is not changeable
+    /// leads to the same file whenever git opens it, before this look and after it. Input: the
+    /// path. Output: the answer, true for a path that cannot be followed.
+    fn changeable(&self, path: &Path) -> bool {
+        let written = Step {
+            at: path.to_owned(),
+            part: Part::Reached,
+        };
+        let steps = path.is_absolute().then(|| links::steps(path)).flatten();
+        steps.is_none_or(|steps| steps.iter().chain([&written]).any(|step| self.within(step)))
+    }
+
+    /// Whether an agent can write one place.
+    fn within(&self, step: &Step) -> bool {
+        let open =
+            || self.theirs.iter().any(|folder| step.at.starts_with(folder)) || (self.open)(step);
+        let mut known = self.known.borrow_mut();
+        *known.entry(step.clone()).or_insert_with(open)
+    }
+
+    /// The files that may be started for a program's name: each of that name in the folders
+    /// looked in, up to the first that can be started.
+    fn started(&self, name: &str) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for file in self.looked_in.iter().map(|folder| folder.join(name)) {
+            if file.symlink_metadata().is_err() {
+                continue;
+            }
+            let starts =
+                file.is_file() && rustix::fs::access(&file, rustix::fs::Access::EXEC_OK).is_ok();
+            files.push(file);
+            if starts {
+                break;
+            }
+        }
+        files
+    }
+
+    /// Whether what git and its programs use of the owner without being told to is out of
+    /// every agent's reach. Input: how the remote is reached. Output: nothing, or the sentence
+    /// that says what is not.
+    pub(crate) fn unasked(&self, scheme: Scheme) -> Result<(), String> {
+        let (file, programs) = match scheme {
+            Scheme::Ssh => (".ssh/config", self.started("ssh")),
+            Scheme::Https => (".netrc", Vec::new()),
+        };
+        if self.changeable(&self.home.join(file)) {
+            return Err(theirs(&format!("Your file `~/{file}`")));
+        }
+        match programs.iter().any(|file| self.changeable(file)) {
+            true => Err(theirs("Your program `ssh`")),
+            false => Ok(()),
+        }
+    }
+}
+
+/// The sentence for something of the owner's that an agent may change.
+fn theirs(what: &str) -> String {
+    format!(
+        "{what} is in a project's folder or a temp folder, or uses something there, where an \
+         agent may change it. Use your own terminal."
+    )
+}
 
 /// The owner's settings for reaching a remote.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -83,60 +173,153 @@ pub(crate) fn added_for(found: &[Found], git: &Path, home: &Path) -> Vec<PathBuf
         .collect()
 }
 
-/// The paths a setting's value may name. A path ends at the next space or goes on to the end of
-/// the text, since a folder's name may have spaces in it. Inputs: the value and the owner's home.
+/// Whether git has a shell read a setting's value.
+fn in_shell(key: &str) -> bool {
+    key == "core.sshcommand" || (key.starts_with("credential.") && key.ends_with(".helper"))
+}
+
+/// Whether a mark in a setting may stand between a path and what is before or after it.
+fn apart(mark: char) -> bool {
+    mark.is_whitespace() || "\"'!=:;,<>()".contains(mark)
+}
+
+/// The words a shell makes of one plain command, with the owner's home where `$HOME` or `~` says
+/// it. Inputs: the text and the home. Output: the words, or none when the text holds a pattern, a
+/// second command, a way back up, a space that is none to a shell or anything else that the shell alone can work out.
+fn words_of(text: &str, home: &str) -> Option<Vec<String>> {
+    let unclear = |mark: char| {
+        "`\\*?[]{}();|&\n\r".contains(mark) || (mark.is_whitespace() && !" \t".contains(mark))
+    };
+    if text.contains(HOME_MARK) {
+        return None;
+    }
+    let mut parts = text.split('$');
+    let mut whole = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let named = part
+            .strip_prefix("HOME")
+            .filter(|rest| !rest.starts_with(|next: char| next == '_' || next.is_alphanumeric()));
+        match (
+            part.strip_prefix("{HOME}").or(named),
+            part.strip_prefix('@'),
+        ) {
+            (Some(rest), _) => whole.extend([HOME_MARK, rest]),
+            (None, Some(rest)) => whole.push_str(rest),
+            (None, None) => return None,
+        }
+    }
+    let of_another = whole
+        .split('~')
+        .skip(1)
+        .any(|rest| rest.starts_with(|next: char| !next.is_whitespace() && !"/\"'".contains(next)));
+    if whole.contains(unclear) || of_another {
+        return None;
+    }
+    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
+    for mark in whole.chars() {
+        match quote {
+            Some(open) if mark == open => quote = None,
+            None if mark == '"' || mark == '\'' => quote = Some(mark),
+            None if mark.is_whitespace() => words.push(std::mem::take(&mut word)),
+            _ => word.push(mark),
+        }
+    }
+    words.push(word);
+    let back_up = |word: &String| {
+        let mut parts = word.split(|mark| mark == '/' || apart(mark));
+        parts.any(|part| part.ends_with(".."))
+    };
+    if words.iter().any(back_up) {
+        return None;
+    }
+    let words = words.iter().map(|word| word.replace(HOME_MARK, home));
+    quote.is_none().then(|| words.collect())
+}
+
+/// The paths a text may name. A path starts at the first slash after a space or a mark, or at the
+/// owner's home, and ends at the next space or mark, or goes on to the end of the text, since a
+/// folder's name may have spaces in it. Inputs: the text and the owner's home.
 fn named_in(text: &str, home: &Path) -> Vec<PathBuf> {
-    let apart = |mark: char| mark.is_whitespace() || "\"'!=:;".contains(mark);
+    let first = |at: &usize| {
+        let before = text[..*at].rsplit(apart).next();
+        text[*at..].starts_with("~/") || !before.unwrap_or_default().contains('/')
+    };
     let starts = text.match_indices(['/', '~']).map(|(at, _)| at);
-    let starts = starts.filter(|at| *at == 0 || text[..*at].ends_with(apart));
-    let paths = starts.flat_map(|at| {
+    let paths = starts.filter(first).flat_map(|at| {
         let whole = &text[at..];
         [whole.split(apart).next().unwrap_or_default(), whole]
     });
     paths
-        .filter_map(|path| match path.strip_prefix("~/") {
-            Some(rest) => Some(home.join(rest)),
-            None => path.starts_with('/').then(|| PathBuf::from(path)),
+        .filter_map(|path| match path.strip_prefix('~') {
+            Some("") => Some(home.to_owned()),
+            Some(rest) => Some(home.join(rest.strip_prefix('/')?)),
+            None => Some(PathBuf::from(path)),
         })
         .collect()
 }
 
-/// Keeps what decides how a remote is reached. Inputs: the owner's settings in order, the
-/// folders an agent or the project's files are in, whether an agent can write a path elsewhere,
-/// and the owner's home. Output: the settings, or the sentence for one that is in such a place
-/// or names it.
-pub(crate) fn kept(
-    found: Vec<Found>,
-    theirs: &[&Path],
-    open: &dyn Fn(&Path) -> bool,
-    home: &Path,
-) -> Result<SignIn, String> {
+/// The paths a setting may have git or a shell open, those of the programs it names among them.
+/// Inputs: the setting and what is known of the owner. Output: the paths, or none when only the
+/// shell or the system's list of users can say them.
+fn paths_of(key: &str, value: &str, trust: &Trust<'_>) -> Option<Vec<PathBuf>> {
+    let home = trust.home.as_path();
+    if key.starts_with("http.") && TOLD_THE_SERVER.iter().any(|end| key.ends_with(end)) {
+        return Some(Vec::new());
+    }
+    if !in_shell(key) {
+        let path = value.strip_prefix(":(optional)").unwrap_or(value);
+        let of_another = path.starts_with('~') && !path.starts_with("~/");
+        return (!key.starts_with("http.") || !of_another).then(|| named_in(value, home));
+    }
+    let words = words_of(value.strip_prefix('!').unwrap_or(value), home.to_str()?)?;
+    let mut paths: Vec<_> = words.iter().flat_map(|word| named_in(word, home)).collect();
+    let within: Vec<_> = paths
+        .iter()
+        .flat_map(|folder| words.iter().map(|word| folder.join(word)))
+        .collect();
+    paths.extend(within);
+    let helper = words.first().map(|name| format!("git-credential-{name}"));
+    let names = words.iter().chain(&helper);
+    let names = names.filter(|name| !name.is_empty() && !name.contains('/'));
+    paths.extend(names.flat_map(|name| trust.started(name)));
+    Some(paths)
+}
+
+/// Keeps what decides how a remote is reached. Inputs: the owner's settings in order and what
+/// decides whether an agent can change something. Output: the settings, or the sentence for one
+/// that is in a place an agent can write, names such a place, or runs shell code whose paths
+/// cannot be known. A file an agent can write may not name more files of settings either.
+pub(crate) fn kept(found: Vec<Found>, trust: &Trust<'_>) -> Result<SignIn, String> {
     let mut kept = Vec::new();
     for Found { file, key, value } in found {
-        if !TAKEN.iter().any(|start| key.starts_with(start)) || key.ends_with(ELSEWHERE) {
+        let starts = |all: &[&str]| all.iter().any(|start| key.starts_with(start));
+        let taken = starts(&TAKEN) && !key.ends_with(ELSEWHERE);
+        if !taken && !starts(&MORE) {
             continue;
         }
-        let real = std::fs::canonicalize(&file).unwrap_or(file);
-        let named = |folder: &&Path| {
+        if trust.changeable(&file) {
+            return Err(theirs(&format!("Your git setting `{key}`")));
+        }
+        if !taken {
+            continue;
+        }
+        let named = |folder: &PathBuf| {
             let whole = folder.to_string_lossy().into_owned();
-            let short = folder.strip_prefix(home).ok();
+            let short = folder.strip_prefix(&trust.home).ok();
             let short = short.map(|rest| format!("~/{}", rest.to_string_lossy()));
             [Some(whole), short].into_iter().flatten().any(|folder| {
                 key.contains(&folder) || value.as_deref().is_some_and(|text| text.contains(&folder))
             })
         };
-        if theirs.iter().any(|folder| real.starts_with(folder))
-            || theirs.iter().any(named)
-            || open(&real)
-            || value
-                .iter()
-                .flat_map(|text| named_in(text, home))
-                .any(|path| open(&path))
-        {
+        let text = value.as_deref().unwrap_or_default();
+        let Some(paths) = paths_of(&key, text, trust) else {
             return Err(format!(
-                "Your git setting `{key}` is in a project's folder or uses something there, \
-                 where an agent may change it. Use your own terminal."
+                "Your git setting `{key}` is more than one plain command or path, so the editor \
+                 cannot be sure that no agent may change what it uses. Use your own terminal."
             ));
+        };
+        if trust.theirs.iter().any(named) || paths.iter().any(|path| trust.changeable(path)) {
+            return Err(theirs(&format!("Your git setting `{key}`")));
         }
         kept.push((key, value));
     }

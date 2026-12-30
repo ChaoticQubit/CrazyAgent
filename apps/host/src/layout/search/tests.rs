@@ -30,10 +30,18 @@ fn in_made_up_home(row: &str, body: fn(Case)) {
         return body(Case::new(home));
     }
     let temp = tempfile::tempdir().expect("a temp folder");
-    let base = kernel_sandbox::paths::canonical(temp.path()).expect("the temp folder");
+    in_home_below(temp.path(), &[Path::new(".volta/bin")], row);
+}
+
+/// Starts one row's child with a made-up HOME. Inputs: the folder HOME is made in, the folders
+/// of its PATH before the system's, from HOME when they are not whole, and the row's name.
+fn in_home_below(base: &Path, looked_in: &[&Path], row: &str) {
+    let base = kernel_sandbox::paths::canonical(base).expect("the folder of the home");
     let home = base.join("made-up-home");
     fs::create_dir_all(&home).expect("a home");
-    let path = format!("{}/.volta/bin:/usr/bin:/bin", home.display());
+    let looked_in = looked_in.iter().map(|folder| home.join(folder));
+    let system = ["/usr/bin", "/bin"].map(PathBuf::from);
+    let path = std::env::join_paths(looked_in.chain(system)).expect("a PATH");
     let row = format!("layout::search::tests::{row}");
     let child = Command::new(std::env::current_exe().expect("the test binary"))
         .args([row.as_str(), "--exact", "--nocapture"])
@@ -276,4 +284,34 @@ fn a_launch_sees_a_project_added_while_the_host_runs() {
             assert!(exec.found("standin-tool").is_ok());
         },
     );
+}
+
+#[test]
+fn a_temp_folder_on_the_path_is_not_looked_in_by_the_git_that_signs_in() {
+    const ROW: &str = "a_temp_folder_on_the_path_is_not_looked_in_by_the_git_that_signs_in";
+    if std::env::var_os(CHILD).is_none() {
+        let built = std::env::current_exe().expect("the test binary");
+        let away = tempfile::tempdir_in(built.parent().expect("its folder")).expect("a folder");
+        let temp = tempfile::tempdir().expect("a temp folder");
+        return in_home_below(away.path(), &[Path::new("tools"), temp.path()], ROW);
+    }
+    in_made_up_home(ROW, |case| {
+        let path = std::env::var_os("PATH").expect("the child's PATH");
+        let temp = std::env::split_paths(&path)
+            .nth(1)
+            .expect("the temp folder");
+        let kept = case.program("tools/ssh", "#!/bin/sh");
+        let linked = case.link(".local/bin", &temp);
+        fs::write(temp.join("ssh"), "#!/bin/sh\n").expect("a program");
+
+        let places = case.places();
+        assert!(places.folders().contains(&linked));
+        let closed = [Path::new("/nowhere"), case.layout.state_root()];
+        let looked = crate::git_publish::editor::mirror::looked_in(&places, closed);
+
+        assert!(looked.contains(&kept.parent().expect("a folder").to_owned()));
+        for folder in [&temp, &linked] {
+            assert!(!looked.contains(folder), "{}", folder.display());
+        }
+    });
 }

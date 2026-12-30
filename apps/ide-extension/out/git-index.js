@@ -20,9 +20,13 @@ async function staged(desk, lead, args, stopped) {
         return desk.run(args);
     const own = desk.told([...lead, "rev-parse", "--git-path", "index"])?.trimEnd() ?? "";
     const begun = await desk.ask("git_begin", { folder: top });
-    const [hold, index] = [begun.hold, String(begun.index)];
+    const { hold, index } = begun;
     let gone = false;
     const drop = async () => void await desk.ask("git_drop", { hold }).catch(() => undefined);
+    if (typeof index !== "string" || !(0, node_path_1.isAbsolute)(index)) {
+        await drop();
+        throw new git_run_js_1.Refused("CrazyAgent did not say where to stage, so nothing was run. Try again.");
+    }
     stopped.push(() => void drop());
     const keeping = setInterval(() => {
         desk.ask("git_keep", { hold }).catch((error) => {

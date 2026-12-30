@@ -358,14 +358,31 @@ impl Places {
     /// would trust its files: an absolute folder that exists, none agents can write
     /// ([`Places::agent_writable`]) or another user or group can change, no link on its way
     /// another can move ([`Places::link_hops_kept`]) and, on the engine's places, none in a
-    /// temp folder. Input: the folder. Output: the answer.
+    /// temp folder. Agents can write no place its resolution comes to either
+    /// ([`links::steps`]), so what the path leads to stays what was judged. Input: the
+    /// folder. Output: the answer.
     pub fn kept_for_children(&self, folder: &Path) -> bool {
         folder.is_absolute()
             && folder.is_dir()
+            && links::steps(folder)
+                .is_some_and(|steps| !steps.iter().any(|step| self.open_to_agents(step)))
             && !self.agent_writable(folder)
             && crate::service::changeable_past_sticky(folder).is_none()
             && !(self.temp_refused && in_temp_of(&self.seed.hooks, folder, &self.temps))
             && self.link_hops_kept(folder)
+    }
+
+    /// Whether agents can write a place a path's resolution comes to
+    /// ([`Places::agent_writable`]), or, on the engine's places, it is in a temp folder, which
+    /// agents with the temp folder grant write. A folder that is only gone through does not
+    /// count while the set-up projects cannot be read, since every folder above the installed
+    /// tools would. Input: the step. Output: the answer.
+    pub fn open_to_agents(&self, step: &links::Step) -> bool {
+        if step.part == links::Part::Passed && self.projects.is_none() {
+            return false;
+        }
+        self.agent_writable(&step.at)
+            || (self.temp_refused && under_temp(&self.seed.hooks, &step.at, &self.temps))
     }
 
     /// Whether a path run as written meets only links no one else can move: every link and

@@ -11,6 +11,7 @@ const ELSEWHERE = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
 ];
 const OWN = "CRAZYAGENT_IDE_GIT_";
+const ALIASES_MAX = 10;
 const LOST = "The editor is not connected to CrazyAgent. Close the editor and open it again.";
 class Refused extends Error {
 }
@@ -19,13 +20,22 @@ class Rejected extends Error {
 }
 exports.Rejected = Rejected;
 function desk(env) {
-    const [socket, secret, git] = ["SOCKET", "SECRET", "REAL"].map((name) => env[`${OWN}${name}`]);
-    if (!socket || !secret || !git)
+    const said = ["SOCKET", "SECRET", "REAL", "SELF", "KIND", "LEAD"].map((name) => env[`${OWN}${name}`]);
+    const [socket, secret, git, self, kind, lead] = said;
+    if (!socket || !secret || !git || !self || !kind || !lead)
         throw new Refused(LOST);
+    const followed = Number(env[`${OWN}ALIASES`] ?? 0) + 1;
     const own = Object.entries(env).filter(([name]) => !name.startsWith(OWN) && !ELSEWHERE.includes(name));
     const kept = Object.fromEntries(own);
     let child;
+    const started = (program, args, its) => new Promise((done, fail) => {
+        child = (0, node_child_process_1.spawn)(program, args, { env: its, stdio: "inherit" });
+        child.on("error", fail);
+        child.on("exit", (code, signal) => done(code ?? (signal === null ? 1 : 130)));
+    });
     return {
+        kind,
+        lead: Number(lead),
         ask: async (name, args) => {
             const reply = await sent(socket, `${JSON.stringify({ secret, name, args })}\n`);
             if (reply.kind !== "ok")
@@ -35,11 +45,12 @@ function desk(env) {
                 throw new Refused(data.refused);
             return data;
         },
-        run: (args, more = {}) => new Promise((done, fail) => {
-            child = (0, node_child_process_1.spawn)(git, args, { env: { ...kept, ...more }, stdio: "inherit" });
-            child.on("error", fail);
-            child.on("exit", (code, signal) => done(code ?? (signal === null ? 1 : 130)));
-        }),
+        run: (args, more = {}) => started(git, args, { ...kept, ...more }),
+        again: async (args) => {
+            if (!(followed <= ALIASES_MAX))
+                throw new Refused("The editor does not follow an alias that leads to so many others.");
+            return started(self, args, { ...env, [`${OWN}ALIASES`]: String(followed) });
+        },
         told: (args, input) => {
             const options = { env: kept, encoding: "utf8", maxBuffer: 1 << 28 };
             const ran = typeof input === "number"

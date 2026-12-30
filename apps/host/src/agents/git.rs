@@ -16,11 +16,12 @@ use landing::reads::{self, Tip};
 use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use super::land::below::{Below, folders_of};
-use super::land::list::{INDEX_LOCK, Lock, Noted, Same};
+use super::land::list::{INDEX_LOCK, Lock, Noted};
 use super::land::settle::{INDEX_LEFT, UNSETTLED};
 use super::land::steps::{at, git_began, git_ended};
-use super::land::swap::{lease_name, next_index};
+use super::land::swap::lease_name;
 use crate::layout::{HostLayout, repo_sandbox};
+use crate::own_lock::{Same, tells_apart};
 use crate::plain_file;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
@@ -57,6 +58,26 @@ const RUN_LEAST: Duration = Duration::from_secs(1);
 /// The refusal while the project is on no branch.
 pub(crate) const DETACHED: &str = "agents_head_detached";
 
+/// The longest the git runs that read an agent's copy take together while the host holds every
+/// agent, which is longer than looking again through a large copy takes.
+pub(crate) const COPY_WITHIN: Duration = Duration::from_secs(20);
+
+/// Whether a failure says that git could not start here, and so nothing of what it was to read.
+pub(crate) fn unstarted(code: &str) -> bool {
+    let gaps = [
+        GitGap::SupervisorOff,
+        GitGap::Root,
+        GitGap::NoLandlock,
+        GitGap::SupervisorFails,
+    ];
+    let others = [
+        SANDBOX,
+        crate::sdk_exec::AGENT_GIT_NEEDS_TOOLS,
+        super::entries::TOO_MANY,
+    ];
+    gaps.map(unguarded).contains(&code) || others.contains(&code)
+}
+
 /// The settings the host refuses a repository for, because git would start a program they
 /// name while it reads or writes files.
 const PROGRAM_SETTINGS: [(&str, &str); 5] = [
@@ -82,8 +103,10 @@ pub(crate) struct Git<'a> {
     pub(crate) root: &'a Path,
     /// The longest one run is waited for.
     pub(crate) wait_max: Duration,
+    /// The longest the runs that read an agent's copy for one call take together.
+    pub(crate) copy_within: Duration,
     /// When all of its runs together are over.
-    until: Option<Instant>,
+    until: Cell<Option<Instant>>,
     cut: Cell<bool>,
     owner: OnceCell<Identity>,
     hooks: RefCell<Vec<Hooks>>,
@@ -168,7 +191,8 @@ impl<'a> Git<'a> {
             runs,
             root,
             wait_max,
-            until: None,
+            copy_within: COPY_WITHIN,
+            until: Cell::new(None),
             cut: Cell::new(false),
             owner: OnceCell::new(),
             hooks: RefCell::default(),
@@ -177,12 +201,24 @@ impl<'a> Git<'a> {
 
     /// The same git with one limit for all of its runs together: none starts once `until` has
     /// passed, and one still going then is stopped.
-    pub(crate) fn until(mut self, until: Instant) -> Self {
-        self.until = Some(until);
+    pub(crate) fn until(self, until: Instant) -> Self {
+        self.until.set(Some(until));
         self
     }
 
-    /// Whether a run was refused or stopped for the limit of [`Git::until`].
+    /// Has the runs that `work` starts share one limit, beside the one this git has already.
+    /// Inputs: the longest they take together and what starts them. Output: what that gave.
+    pub(crate) fn within<T>(&self, longest: Duration, work: impl FnOnce() -> T) -> T {
+        let before = self.until.get();
+        let until = Instant::now() + longest;
+        let until = before.map_or(until, |before| before.min(until));
+        self.until.set(Some(until));
+        let done = work();
+        self.until.set(before);
+        done
+    }
+
+    /// Whether the last run was refused or stopped for a limit.
     pub(crate) fn cut(&self) -> bool {
         self.cut.get()
     }
@@ -336,8 +372,12 @@ impl<'a> Git<'a> {
         enough: impl Fn(&Path) -> bool,
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
-        if self.until.is_some_and(|until| Instant::now() >= until) {
-            self.cut.set(true);
+        let over = self
+            .until
+            .get()
+            .is_some_and(|until| Instant::now() >= until);
+        self.cut.set(over);
+        if over {
             return Err(FAILED);
         }
         let program = self.program()?;
@@ -482,6 +522,7 @@ impl<'a> Git<'a> {
         let longest = started + self.wait_max;
         let deadline = self
             .until
+            .get()
             .map_or(longest, |until| until.max(started + RUN_LEAST).min(longest));
         let mut out = Vec::new();
         let mut at = 0;
@@ -507,7 +548,7 @@ impl<'a> Git<'a> {
             }
             if quiet {
                 if Instant::now() >= deadline {
-                    self.cut.set(self.until.is_some());
+                    self.cut.set(true);
                     return Err(FAILED);
                 }
                 std::thread::sleep(POLL);
@@ -715,18 +756,25 @@ pub(crate) struct OwnerIndex {
 impl OwnerIndex {
     /// Locks the project's index the way git does and copies it with its time, by which git
     /// knows which files may have changed in the second they were staged in. The change's list
-    /// says that the lock is next before it is made, and names it before anything else is done.
-    /// Inputs: the project folder and the change's list, on disk. Output: the held index,
-    /// `agents_index_locked` while another git holds it, or `agents_project_folder_unsafe`.
+    /// says that the lock is next before it is made, and names it before anything else is done;
+    /// it says that there is none when none is made. Inputs: the project folder and the change's
+    /// list, on disk. Output: the held index, `agents_index_locked` while another git holds it,
+    /// `agents_disk_cannot_lock` for a disk a lock could not be known again on
+    /// ([`tells_apart`]), or `agents_project_folder_unsafe`.
     pub(crate) fn take(root: &Path, noted: &mut Noted) -> Result<Self, &'static str> {
         assert_eq!(noted.list.lock, Some(Lock::Next), "the list is first");
         let project = Below::open(root).map_err(|_| UNSAFE)?;
         let git = project.below(b".git").ok().flatten().ok_or(UNSAFE)?;
         at("noted");
-        let lock = Lock::make(&git).map_err(|error| match error.kind() {
-            ErrorKind::AlreadyExists => "agents_index_locked",
-            _ => UNSAFE,
-        })?;
+        let lock = match tells_apart(&git, &noted.list.name) {
+            Ok(true) => Lock::make(&git).map_err(|error| match error.kind() {
+                ErrorKind::AlreadyExists => "agents_index_locked",
+                _ => UNSAFE,
+            }),
+            Ok(false) => Err("agents_disk_cannot_lock"),
+            Err(_) => Err(UNSAFE),
+        };
+        let lock = lock.inspect_err(|_| noted.list.lock = None)?;
         let held = Self {
             root: root.to_path_buf(),
             git,
@@ -736,9 +784,9 @@ impl OwnerIndex {
             held: true,
             left: false,
         };
-        let about = held.lock.metadata().map_err(|_| UNSAFE)?;
+        let made = held.made().map_err(|_| UNSAFE)?;
         at("made");
-        noted.list.lock = Some(Lock::Made(Same::of(&about)));
+        noted.list.lock = Some(made);
         noted.write()?;
         held.lock
             .set_permissions(fs::Permissions::from_mode(held.mode()))
@@ -828,9 +876,9 @@ impl OwnerIndex {
         self.lock.sync_all().map_err(|_| FAILED)
     }
 
-    /// Whether the project's index lock is still the one made here.
-    fn lock_ours(&self) -> std::io::Result<bool> {
-        Same::of(&self.lock.metadata()?).is(&self.git, INDEX_LOCK)
+    /// The lock made here, as its list names it.
+    fn made(&self) -> std::io::Result<Lock> {
+        Ok(Lock::Made(Same::of(&self.lock)?))
     }
 
     /// Puts the staged index in place of the owner's, once the branch has moved. Output:
@@ -839,9 +887,8 @@ impl OwnerIndex {
     /// `agents_landing_unsettled`, which leaves a lock that cannot be looked at or put in
     /// place for the change's list.
     pub(crate) fn install(mut self) -> Result<(), &'static str> {
-        let whole = self.lock.metadata().and_then(|about| {
-            Lock::Made(Same::of(&about)).is_whole(&self.git, &next_index(&self.name))
-        });
+        let made = self.made();
+        let whole = made.and_then(|made| made.is_whole(&self.git, &self.name));
         let placed = whole.and_then(|whole| {
             if whole {
                 self.git.replace(INDEX_LOCK, b"index")?;
@@ -877,7 +924,8 @@ impl Drop for OwnerIndex {
         if self.left || std::thread::panicking() {
             return;
         }
-        if self.held && matches!(self.lock_ours(), Ok(true)) {
+        let ours = || self.made()?.stands(&self.git, &self.name);
+        if self.held && matches!(ours(), Ok(true)) {
             let _ = self.git.remove_own(INDEX_LOCK);
         }
         let _ = self.git.remove_all_own(self.folder.as_bytes());

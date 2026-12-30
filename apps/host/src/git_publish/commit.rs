@@ -19,7 +19,7 @@ use super::scan::{self, LISTING_BYTES_MAX, PATHS_SHOWN_MAX, Scanned, TOO_LARGE};
 use super::secrets;
 use super::seen::{self, Seen};
 use super::take::{CHANGED, Folders, Stream, UNREADABLE};
-use super::{FAILED, GitPublish};
+use super::{CANNOT_LOCK, FAILED, GitPublish};
 use crate::sdk_install::Task;
 
 const NO_PROJECT: &str = "github_publish_project_missing";
@@ -597,6 +597,7 @@ pub(super) fn commit(
     );
     let mut index = index.map_err(|refused| match refused {
         Refused::Taken => LOCKED,
+        Refused::Disk => CANNOT_LOCK,
         Refused::Failed => FAILED,
     })?;
     let built = build(&work, &project, &repository, &choice, (login, &email))?;

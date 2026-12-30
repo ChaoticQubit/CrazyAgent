@@ -44,9 +44,11 @@ impl Scheme {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Remote {
     pub name: String,
-    /// Where it is fetched from and pushed to, before the owner's own rewriting.
+    /// Where it is fetched from, before the owner's own rewriting.
     pub from: String,
-    pub to: String,
+    /// The address the project names for pushes, which may be the same one, none when it names
+    /// none.
+    pub pushed: Option<String>,
     /// The branches that are fetched: every one, or those named.
     pub branches: Option<Vec<String>>,
 }
@@ -156,7 +158,7 @@ pub(crate) fn remote(settings: &Settings, name: &str) -> Result<Remote, String> 
     Ok(Remote {
         name: name.to_owned(),
         from: from.to_owned(),
-        to: pushes.first().copied().unwrap_or(from).to_owned(),
+        pushed: pushes.first().map(|&address| address.to_owned()),
         branches,
     })
 }

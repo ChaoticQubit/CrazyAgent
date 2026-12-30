@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -26,16 +26,38 @@ const HOSTS: [&str; 2] = ["api.github.com", "github.com"];
 
 const NOT_KEPT: &str = "github_token_not_kept";
 
+/// The real file of an installed program that the host's tool finder would start. Input: the
+/// place it is installed at. Output: the file, or none for one an agent can change.
+fn own(program: &Path) -> Option<PathBuf> {
+    let places = crate::search_places::places(&crate::layout::installed_layout()?);
+    let found = kernel_processes::finding::resolve_entry(program, &places).ok()?;
+    Some(found.program)
+}
+
 /// Where the GitHub CLI may be installed and the variables it is run with.
 pub struct Cli {
     programs: Vec<PathBuf>,
+    started: fn(&Path) -> Option<PathBuf>,
     env: Vec<(&'static str, OsString)>,
 }
 
 impl Cli {
     /// The CLI at the given places, run with the given variables and a fixed PATH.
     pub fn at(programs: Vec<PathBuf>, env: Vec<(&'static str, OsString)>) -> Self {
-        Self { programs, env }
+        Self {
+            programs,
+            started: |program| program.is_file().then(|| program.to_owned()),
+            env,
+        }
+    }
+
+    /// The CLI only as the real file each place leads to, and only where no agent can change
+    /// what that is ([`own`]).
+    pub(super) fn checked(self) -> Self {
+        Self {
+            started: own,
+            ..self
+        }
     }
 
     /// No CLI at all.
@@ -63,13 +85,13 @@ impl Cli {
         let env = names
             .filter_map(|name| Some((name, std::env::var_os(name)?)))
             .collect();
-        Self::at(programs, env)
+        Self::at(programs, env).checked()
     }
 
     /// The token `gh` is signed in with, or none when there is no `gh`, it is signed out or
     /// it prints anything but one token.
     fn token(&self, stopping: &dyn Fn() -> bool) -> Option<SecretString> {
-        let program = self.programs.iter().find(|path| path.is_file())?;
+        let program = &self.programs.iter().find_map(|path| (self.started)(path))?;
         let mut gh = Command::new(program);
         gh.args(["auth", "token", "--hostname", "github.com"])
             .env_clear()

@@ -93,25 +93,51 @@ const LEAF: &str = "git";
 /// The longest path the script holds.
 const PATH_BYTES_MAX: usize = 1024;
 
-/// The script without the line that names git. A verb that only reads runs git itself, one that
-/// needs git's rebase files stops, since git would report it as done; any other goes to the
-/// built-in extension's forwarder, and without one the network verbs stop.
-const SCRIPT: &str = r#"verb=
-skip=
+/// The commands that only read, or write nothing the editor may not, and those that may change
+/// what is staged. All are git's own and none can be an alias. Every other command is a remote
+/// one, an alias, or one the editor does not run.
+const READS: &str = "version | help | status | diff | log | show | rev-parse | rev-list | \
+     ls-files | ls-tree | cat-file | for-each-ref | show-ref | merge-base | blame | config | \
+     remote | symbolic-ref | check-ignore | check-attr | describe | grep | name-rev | diff-tree | \
+     diff-files | diff-index | hash-object | shortlog | branch | tag";
+const WRITES: &str = "add | annotate | apply | archive | bisect | bundle | check-ref-format | \
+     checkout | checkout-index | cherry | cherry-pick | clean | commit | commit-graph | \
+     commit-tree | count-objects | fast-export | format-patch | fsck | gc | index-pack | init | \
+     merge | merge-file | merge-tree | mktree | multi-pack-index | mv | notes | pack-objects | \
+     pack-refs | prune | range-diff | read-tree | reflog | repack | replace | rerere | reset | \
+     restore | revert | rm | show-branch | sparse-checkout | stage | stash | switch | \
+     unpack-objects | update-index | update-ref | var | verify-commit | verify-pack | \
+     verify-tag | worktree | write-tree";
+
+/// The script without the line that names git and the names of the commands. A command that only
+/// reads runs git itself, one that needs git's rebase files stops, since git would report it as
+/// done, and any other goes to the built-in extension's forwarder with its kind and the number of
+/// words before it. Without the forwarder only the commands named here run. A word before the
+/// command that is not one of these may take the next word with it, so it counts as the command.
+/// No git started here opens a connection, whatever its settings or its words say.
+const SCRIPT: &str = r#"verb=version
+lead=0
+value=
 for word do
-  if [ -n "$skip" ]; then
-    skip=
-    continue
+  if [ -n "$value" ]; then
+    value=
+  else
+    case $word in
+      -c | -C | --git-dir | --work-tree | --namespace | --config-env) value=1 ;;
+      -p | --paginate | -P | --no-pager | --bare | --no-optional-locks | --no-replace-objects) ;;
+      --no-lazy-fetch | --no-advice | --literal-pathspecs | --glob-pathspecs) ;;
+      --noglob-pathspecs | --icase-pathspecs) ;;
+      --git-dir=* | --work-tree=* | --namespace=* | --config-env=*) ;;
+      -v | -h | --version | --help | --exec-path | --html-path | --man-path | --info-path) break ;;
+      *) verb=$word; break ;;
+    esac
   fi
-  case $word in
-    -c | -C | --git-dir | --work-tree | --namespace | --config-env) skip=1 ;;
-    -v | -h | --version | --help | --exec-path) verb=version; break ;;
-    -*) ;;
-    *) verb=$word; break ;;
-  esac
+  lead=$((lead + 1))
 done
+GIT_ALLOW_PROTOCOL=
+export GIT_ALLOW_PROTOCOL
 case $verb in
-  version | status | diff | log | show | rev-parse | rev-list | ls-files | ls-tree | cat-file | for-each-ref | show-ref | merge-base | blame | config | remote | symbolic-ref | check-ignore | check-attr | describe | grep | name-rev | diff-tree | diff-files | diff-index | hash-object | shortlog | branch | tag)
+  @READS@)
     unset CRAZYAGENT_IDE_GIT_SECRET
     exec "$git" "$@"
     ;;
@@ -119,18 +145,20 @@ case $verb in
     echo "fatal: The editor may not write git's rebase files, so git $verb cannot run here. Use your own terminal." >&2
     exit 128
     ;;
+  @WRITES@) kind=local ;;
+  fetch | pull | push) kind=remote ;;
+  *) kind=other ;;
 esac
 if [ -z "$CRAZYAGENT_IDE_GIT_FORWARD" ]; then
-  case $verb in
-    fetch | pull | push | ls-remote | clone | submodule)
-      echo "fatal: The editor is not connected to CrazyAgent, so git $verb cannot run here. Use your own terminal." >&2
-      exit 128
-      ;;
-  esac
-  exec "$git" "$@"
+  [ "$kind" = local ] && exec "$git" "$@"
+  printf '%s\n' "fatal: The editor is not connected to CrazyAgent, so git $verb cannot run here. Use your own terminal." >&2
+  exit 128
 fi
 CRAZYAGENT_IDE_GIT_REAL=$git
-export CRAZYAGENT_IDE_GIT_REAL
+CRAZYAGENT_IDE_GIT_SELF=$0
+CRAZYAGENT_IDE_GIT_KIND=$kind
+CRAZYAGENT_IDE_GIT_LEAD=$lead
+export CRAZYAGENT_IDE_GIT_REAL CRAZYAGENT_IDE_GIT_SELF CRAZYAGENT_IDE_GIT_KIND CRAZYAGENT_IDE_GIT_LEAD
 exec "$CRAZYAGENT_IDE_GIT_NODE" "$CRAZYAGENT_IDE_GIT_FORWARD" "$@"
 "#;
 
@@ -142,7 +170,8 @@ fn script(git: &Path) -> Option<String> {
             && path.len() <= PATH_BYTES_MAX
             && !path.chars().any(|each| each.is_control() || each == '\'')
     })?;
-    Some(format!("#!/bin/sh\ngit='{git}'\n{SCRIPT}"))
+    let script = SCRIPT.replace("@READS@", READS).replace("@WRITES@", WRITES);
+    Some(format!("#!/bin/sh\ngit='{git}'\n{script}"))
 }
 
 /// Writes the program a confined editor starts as git into the folder of its machine settings,

@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::Command;
 
-use super::super::editor::index::{carry, take};
+use super::super::editor::index::{carry, shared, take};
 use super::super::sweep_at_start;
 use super::{Case, PROJECT};
 
@@ -72,6 +72,117 @@ fn what_a_command_staged_reaches_the_projects_index_and_nothing_else_does() {
     let staged = case.git(&["diff", "--cached", "--name-status"]);
     assert_eq!(staged, "M\ta.txt\nA\tdir\nD\tdir/b.txt\nA\tnew file.txt");
     assert_eq!(case.git(&["status", "--porcelain"]).lines().count(), 4);
+    assert!(!case.lock().exists());
+}
+
+#[test]
+fn what_is_staged_reaches_an_index_that_git_keeps_in_two_files() {
+    for ours in ["true", "false"] {
+        let case = project();
+        case.git(&["config", "core.splitIndex", "true"]);
+        case.write("own.txt", "staged by the owner\n");
+        case.git(&["add", "own.txt"]);
+        case.git(&["update-index", "--split-index"]);
+        case.write("own.txt", "staged again\n");
+        case.git(&["add", "own.txt"]);
+        let split = || {
+            let index = fs::read(case.index()).unwrap();
+            index.windows(4).any(|part| part == b"link")
+        };
+        assert!(split());
+        case.write("a.txt", "two\n");
+        let setting = format!("core.splitIndex={ours}");
+        let private = case.privately(&[&["-c", &setting, "add", "a.txt"]]);
+
+        case.carried(&private).unwrap();
+
+        assert!(!split());
+        for file in fs::read_dir(case.project.join(".git")).unwrap().flatten() {
+            if file
+                .file_name()
+                .to_string_lossy()
+                .starts_with("sharedindex.")
+            {
+                fs::remove_file(file.path()).unwrap();
+            }
+        }
+        let staged = case.git(&["diff", "--cached", "--name-status"]);
+        assert_eq!(staged, "M\ta.txt\nA\town.txt");
+        assert_eq!(case.git(&["show", ":own.txt"]), "staged again");
+        assert_eq!(case.git(&["show", ":a.txt"]), "two");
+    }
+}
+
+#[test]
+fn only_the_part_that_git_reads_names_the_rest_of_an_index() {
+    for (format, version) in [
+        ("sha1", "2"),
+        ("sha1", "4"),
+        ("sha256", "2"),
+        ("sha256", "4"),
+    ] {
+        let case = Case::new();
+        case.git(&["init", "-q", "--object-format", format]);
+        for name in ["link", "a-link", "ab-link", "abc-link", "abcd-link", "z"] {
+            case.write(name, "one\n");
+        }
+        case.git(&["add", "."]);
+        case.git(&["update-index", "--index-version", version]);
+        let named = |index: &[u8]| shared(index).into_iter().collect::<Vec<_>>();
+        let whole = fs::read(case.index()).unwrap();
+        assert_eq!(named(&whole), Vec::<String>::new(), "{format} {version}");
+
+        case.git(&["update-index", "--split-index"]);
+        for changed in [false, true] {
+            if changed {
+                case.write("z", "two\n");
+                case.git(&["-c", "core.splitIndex=true", "add", "z"]);
+            }
+            let names = named(&fs::read(case.index()).unwrap());
+            assert_eq!(names.len(), 1, "{format} {version}");
+            assert!(case.project.join(".git").join(&names[0]).exists());
+        }
+    }
+    let mut made_up = b"DIRC\0\0\0\x02\0\0\0\0".to_vec();
+    made_up.extend(b"link\0\0\0\0".repeat(1 << 12));
+    made_up.extend([0; 20]);
+    assert!(shared(&made_up).into_iter().count() <= 1);
+}
+
+#[test]
+fn a_file_that_is_left_out_of_the_folder_stays_left_out() {
+    let case = project();
+    case.git(&["update-index", "--skip-worktree", "dir/b.txt"]);
+    fs::remove_dir_all(case.project.join("dir")).unwrap();
+    case.write("a.txt", "two\n");
+    case.git(&["add", "a.txt"]);
+    let two = case.git(&["rev-parse", ":a.txt"]);
+    let changed = format!("100644,{two},dir/b.txt");
+    let private = case.privately(&[
+        &["update-index", "--cacheinfo", &changed],
+        &["update-index", "--skip-worktree", "dir/b.txt"],
+    ]);
+    case.carried(&private).unwrap();
+    assert_eq!(case.git(&["ls-files", "-t"]), "H a.txt\nS dir/b.txt");
+    assert_eq!(
+        case.git(&["status", "--porcelain"]),
+        "M  a.txt\nM  dir/b.txt"
+    );
+
+    let private = case.privately(&[&["update-index", "--no-skip-worktree", "dir/b.txt"]]);
+    case.carried(&private).unwrap();
+    assert_eq!(case.git(&["ls-files", "-t"]), "H a.txt\nH dir/b.txt");
+}
+
+#[test]
+fn an_editor_is_told_of_a_disk_a_lock_cannot_be_known_again_on() {
+    let case = project();
+    case.write("a.txt", "two\n");
+    let private = case.privately(&[&["add", "a.txt"]]);
+    let before = fs::read(case.index()).unwrap();
+    let told = crate::own_lock::disk::plain(|| case.carried(&private)).unwrap_err();
+    assert!(told.contains("Move the project"), "{told}");
+    assert_eq!(fs::read(case.index()).unwrap(), before);
     assert!(!case.lock().exists());
 }
 

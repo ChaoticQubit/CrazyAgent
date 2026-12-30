@@ -1,241 +1,234 @@
-use std::ffi::OsString;
+use std::ffi::OsStr;
+use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
-
-use kernel_sandbox::editor::{self, Grants};
-use kernel_sandbox::net::SandboxNetwork;
-use kernel_sandbox::policy::{AgentAccess, AgentFilesRule, IdeAgentFiles};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use super::*;
-use crate::editor::{env, lock};
-use crate::layout::HOST_HOOKS;
 
-const GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
+#[cfg(target_os = "macos")]
+mod confined;
+#[cfg(target_os = "macos")]
+pub(crate) use confined::Desk;
 
-/// A project with one commit and what one confined editor of it is started with.
-pub(crate) struct Desk {
+const GIT: &str = "/usr/bin/git";
+
+/// A git that says how it was started, and a node that says what it is told besides.
+const TOLD_GIT: &str = "#!/bin/sh\necho \"git ${GIT_ALLOW_PROTOCOL-any}: $*\"\n";
+const TOLD_NODE: &str = "#!/bin/sh\nshift\necho \"$CRAZYAGENT_IDE_GIT_KIND \
+     $CRAZYAGENT_IDE_GIT_LEAD ${GIT_ALLOW_PROTOCOL-any}: $*\"\n";
+
+/// The program the editor starts as git, with no sandbox around it.
+struct Alone {
     held: tempfile::TempDir,
-    project: PathBuf,
-    pub(crate) tmp: PathBuf,
-    profile: PathBuf,
     shim: PathBuf,
-    env: Vec<(OsString, OsString)>,
 }
 
-fn made(folder: &Path) {
-    fs::create_dir_all(folder).unwrap();
-    fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
-}
-
-impl Desk {
-    fn new() -> Self {
-        let held = tempfile::Builder::new()
-            .prefix("ca-gs-")
-            .tempdir_in("/private/tmp")
-            .unwrap();
-        let project = fs::canonicalize(held.path()).unwrap().join("project");
-        made(&project);
-        let desk = Self::around(held, project, |_, _| Vec::new());
-        desk.outside(&["init", "-q", "-b", "main"]);
-        fs::write(desk.project.join("a.txt"), "one\n").unwrap();
-        desk.outside(&["add", "."]);
-        desk.outside(&["commit", "-q", "-m", "first"]);
-        desk
-    }
-
-    /// What an editor of a project is started with. Inputs: a short temp folder, the project
-    /// and what is put in place first, given the editor's own folder and its temp folder, which
-    /// says the files the editor may read besides. The folder `build` is there to be read.
-    pub(crate) fn around(
-        held: tempfile::TempDir,
-        project: PathBuf,
-        before: impl FnOnce(&Path, &Path) -> Vec<PathBuf>,
-    ) -> Self {
-        let top = fs::canonicalize(held.path()).unwrap();
-        let state = top.join("state");
-        let (folder, tmp) = (state.join("ide/project/p1"), top.join("tmp"));
-        let (data, build) = (folder.join("server-data"), state.join("build"));
-        for each in [&data, &tmp, &build] {
-            made(each);
-        }
-        let more = before(&folder, &tmp);
-        let written =
-            lock::write(&folder, &data, AgentAccess::Sandboxed, Some(Path::new(GIT))).unwrap();
-        let machine = lock::machine_folder(&data);
-        let config = folder.join("gitconfig");
-        fs::write(&config, env::git_config(Some(("o", "o@example.invalid")))).unwrap();
-        let mut readable = vec![written.locked.as_path(), &config];
-        readable.extend(more.iter().map(PathBuf::as_path));
-        let grants = Grants {
-            data: &state,
-            root: &project,
-            build: &build,
-            home: &data,
-            tmp: &tmp,
-            writable: &[],
-            read_only: &[],
-            readable: &readable,
-            locked: &[machine.as_path()],
+impl Alone {
+    fn new(git: Option<&str>) -> Self {
+        let held = tempfile::tempdir().unwrap();
+        let place = |name: &str, text: &str| {
+            let file = held.path().join(name);
+            fs::write(&file, text).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+            file
         };
-        let rule = AgentFilesRule {
-            choice: IdeAgentFiles::AllowAll,
-            older_agents: false,
-        };
-        let closed = SandboxNetwork::Only(Vec::new());
-        let profile =
-            editor::install(&HOST_HOOKS, &folder, &grants, 45_732, closed, &[], rule).unwrap();
-        let ceiling = env::ceiling(&project).unwrap();
-        let git = env::Git {
-            ceiling: &ceiling,
-            config: &config,
-            hooks: false,
-        };
-        let source = [("PATH", "/usr/bin:/bin"), ("HOME", "/var/empty")]
-            .map(|(name, value)| (name.into(), value.into()));
-        let mut env = env::server(source, &written.locked, AgentAccess::Sandboxed, Some(git));
-        env.push(("TMPDIR".into(), tmp.clone().into()));
-        Self {
-            held,
-            project,
-            tmp,
-            profile,
-            shim: machine.join(LEAF),
-            env,
-        }
+        let told = place("told-git", TOLD_GIT);
+        place("node", TOLD_NODE);
+        let shim = place("shim", &script(git.map_or(&told, Path::new)).unwrap());
+        fs::create_dir(held.path().join("project")).unwrap();
+        Self { held, shim }
     }
 
-    /// The program the editor starts as git.
-    pub(crate) fn shim(&self) -> &Path {
-        &self.shim
+    fn project(&self) -> PathBuf {
+        self.held.path().join("project")
     }
 
-    /// The folder of the editor's build, which it may read and never write.
-    pub(crate) fn build(&self) -> PathBuf {
-        self.held.path().join("state/build")
-    }
-
-    /// A program in the editor's sandbox, in the project, with the editor's variables and more.
-    pub(crate) fn command(&self, program: &Path, more: &[(&str, &str)]) -> Command {
-        let mut command = editor::command(&self.profile, program);
+    /// Runs one command in the project. Inputs: its words and more variables.
+    fn run<V: AsRef<OsStr>>(&self, args: &[&str], more: &[(&str, V)]) -> Output {
+        let mut command = Command::new(&self.shim);
         command
-            .env_clear()
-            .envs(self.env.iter().cloned())
-            .envs(more.iter().copied())
-            .current_dir(&self.project);
-        command
-    }
-
-    /// The owner's own git, outside any sandbox.
-    fn outside(&self, args: &[&str]) -> String {
-        let out = Command::new(GIT)
             .args(args)
-            .current_dir(&self.project)
+            .current_dir(self.project())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.held.path())
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .envs([
-                ("GIT_AUTHOR_NAME", "o"),
-                ("GIT_COMMITTER_NAME", "o"),
-                ("GIT_AUTHOR_EMAIL", "o@example.invalid"),
-                ("GIT_COMMITTER_EMAIL", "o@example.invalid"),
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
-    }
-
-    /// The editor's git, in the editor's sandbox, with more variables.
-    fn inside(&self, args: &[&str], more: &[(&str, &str)]) -> Output {
-        let mut command = self.command(&self.shim, more);
-        command.args(args).stdin(Stdio::null());
-        kernel_processes::spawn_gate::output(command.stdout(Stdio::piped()).stderr(Stdio::piped()))
-            .unwrap()
+            .env("GIT_EDITOR", "true")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", "o")
+            .env("GIT_AUTHOR_EMAIL", "o@example.invalid")
+            .env("GIT_COMMITTER_NAME", "o")
+            .env("GIT_COMMITTER_EMAIL", "o@example.invalid")
+            .envs(more.iter().map(|(name, value)| (name, value.as_ref())))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        kernel_processes::spawn_gate::output(&mut command).unwrap()
     }
 }
 
-fn said(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
+const NONE: &[(&str, &str)] = &[];
+
+#[test]
+fn only_a_command_that_stays_on_this_machine_runs_without_the_host() {
+    let alone = Alone::new(None);
+    let node = alone.held.path().join("node");
+    let connected = [
+        ("CRAZYAGENT_IDE_GIT_NODE", node.as_path()),
+        ("CRAZYAGENT_IDE_GIT_FORWARD", Path::new("forward.js")),
+    ];
+    let told = |out: &Output| String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
+    for (line, wanted) in [
+        ("status --short", None),
+        ("-C . -c a.b=c --no-pager log -1", None),
+        ("--git-dir=.git diff", None),
+        ("remote update", None),
+        ("", None),
+        ("--version", None),
+        ("--exec-path", None),
+        ("add a.txt", Some("local 0")),
+        ("-c push.default=simple commit -m x", Some("local 2")),
+        ("--bare stash list", Some("local 1")),
+        ("archive --remote=x HEAD", Some("local 0")),
+        ("-C . fetch origin", Some("remote 2")),
+        ("push", Some("remote 0")),
+        ("p origin main", Some("other 0")),
+        ("-c alias.p=push p", Some("other 2")),
+        ("submodule update", Some("other 0")),
+        ("remote-https origin x", Some("other 0")),
+        ("http-fetch x", Some("other 0")),
+        ("send-pack x", Some("other 0")),
+        ("imap-send", Some("other 0")),
+        ("--attr-source status push origin", Some("other 0")),
+        ("--shallow-file status push origin", Some("other 0")),
+        ("--exec-path=x status", Some("other 0")),
+    ] {
+        let words: Vec<&str> = line.split(' ').filter(|word| !word.is_empty()).collect();
+        let alike = format!("git : {line}").trim_end().to_owned();
+        let there = alone.run(&words, &connected);
+        let away = alone.run(&words, NONE);
+        match wanted {
+            None => assert_eq!((told(&there), told(&away)), (alike.clone(), alike)),
+            Some(kind) => {
+                assert_eq!(told(&there), format!("{kind} : {line}"));
+                if kind.starts_with("local") {
+                    assert_eq!(told(&away), alike);
+                    continue;
+                }
+                assert_eq!(
+                    (away.status.code(), told(&away)),
+                    (Some(128), String::new())
+                );
+                let said = String::from_utf8_lossy(&away.stderr).into_owned();
+                assert!(
+                    said.starts_with("fatal: The editor is not connected to CrazyAgent"),
+                    "{line}: {said}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
-fn a_confined_git_commits_on_an_index_of_its_own_and_never_on_the_owners() {
-    let desk = Desk::new();
-    let index = desk.project.join(".git/index");
-    let before = fs::read(&index).unwrap();
-    fs::write(desk.project.join("a.txt"), "two\n").unwrap();
-    let refused = desk.inside(&["add", "a.txt"], &[]);
-    assert!(!refused.status.success() && said(&refused).contains("index.lock"));
-
-    let own = desk.tmp.join("index");
-    fs::copy(&index, &own).unwrap();
-    let own = [("GIT_INDEX_FILE", own.to_str().unwrap())];
+fn no_command_that_runs_opens_a_connection() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let (came, seen) = mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok((connection, _)) = server.accept() {
+            drop(connection);
+            if came.send(()).is_err() {
+                return;
+            }
+        }
+    });
+    let (web, plain) = (
+        format!("http://127.0.0.1:{port}/x"),
+        format!("git://127.0.0.1:{port}/x"),
+    );
+    let alone = Alone::new(Some(GIT));
+    let missing = "1".repeat(40);
     for args in [
-        &["add", "a.txt"][..],
-        &["commit", "-q", "-m", "second", "a.txt"],
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        &["stash", "list"],
-        &["branch", "side", "HEAD~1"],
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+        &["remote", "add", "origin", &web],
+        &["config", "remote.origin.promisor", "true"],
+        &["config", "extensions.partialClone", "origin"],
+        &["config", "alias.sent", "push origin main"],
     ] {
-        let out = desk.inside(args, &own);
-        assert!(out.status.success(), "{args:?}: {}", said(&out));
+        let out = alone.run(args, NONE);
+        assert!(out.status.success(), "{args:?}: {out:?}");
     }
-    assert_eq!(desk.outside(&["log", "--format=%s"]), "second\nfirst");
-    assert_eq!(fs::read(&index).unwrap(), before);
-
-    let side = desk.inside(&["checkout", "-q", "side"], &own);
-    assert!(side.status.success(), "{}", said(&side));
-    fs::write(desk.project.join("b.txt"), "side\n").unwrap();
-    assert!(desk.inside(&["add", "b.txt"], &own).status.success());
-    let commit = desk.inside(&["commit", "-q", "-m", "side"], &own);
-    assert!(commit.status.success(), "{}", said(&commit));
-    let rebase = desk.inside(&["rebase", "main"], &own);
-    assert_eq!(rebase.status.code(), Some(128));
-    assert!(said(&rebase).starts_with("fatal: The editor may not write git's rebase files"));
-    let merge = desk.inside(&["merge", "-q", "--no-edit", "main"], &own);
-    assert!(merge.status.success(), "{}", said(&merge));
-}
-
-#[test]
-fn a_confined_git_changes_no_setting_hook_or_lock_of_the_project() {
-    let desk = Desk::new();
-    let git = desk.project.join(".git");
+    let archive = format!("--remote={plain}");
+    let open = "protocol.allow=always";
     for args in [
-        &["config", "remote.origin.url", "https://example.invalid/x"][..],
-        &["remote", "add", "origin", "https://example.invalid/x"],
-        &["config", "alias.x", "!touch ran"],
-    ] {
-        assert!(!desk.inside(args, &[]).status.success(), "{args:?}");
-    }
-    let config = fs::read_to_string(git.join("config")).unwrap();
-    assert!(!config.contains("example") && !config.contains("alias"));
-    let program = fs::read(&desk.shim).unwrap();
-    let mut rewrite = editor::command(&desk.profile, Path::new("/bin/sh"));
-    rewrite
-        .args([
+        &["remote", "update"][..],
+        &[
             "-c",
-            "chmod 700 \"$1\"; echo x > \"$1\"; rm -f \"$1\"",
-            "sh",
-        ])
-        .arg(&desk.shim)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let _ = kernel_processes::spawn_gate::output(&mut rewrite).unwrap();
-    assert_eq!(fs::read(&desk.shim).unwrap(), program);
+            open,
+            "-c",
+            "protocol.http.allow=always",
+            "remote",
+            "update",
+        ],
+        &["remote", "show", "origin"],
+        &["remote", "prune", "origin"],
+        &["remote", "set-head", "origin", "--auto"],
+        &["remote", "add", "-f", "other", &web],
+        &["archive", &archive, "HEAD"],
+        &["show", &missing],
+        &["-c", "alias.p=push", "p", "origin", "main"],
+        &["-c", "alias.p=!git push origin main", "p"],
+        &["sent"],
+        &["set"],
+        &["parameters"],
+        &["fetch-pack", &plain, "main"],
+        &["http-fetch", "-a", &missing, &web],
+        &["submodule", "add", &web, "x"],
+        &["--attr-source", "HEAD", "push", "origin", "main"],
+        &["--attr-source", "status", "push", "origin", "main"],
+    ] {
+        let more = [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "alias.set"),
+            ("GIT_CONFIG_VALUE_0", "push origin main"),
+            (
+                "GIT_CONFIG_PARAMETERS",
+                "'alias.parameters'='push origin main'",
+            ),
+            ("GIT_ALLOW_PROTOCOL", "http:git"),
+        ];
+        let out = alone.run(args, &more);
+        assert!(!out.status.success(), "{args:?}");
+        let came = seen.recv_timeout(Duration::from_millis(50));
+        assert!(came.is_err(), "{args:?} connected: {out:?}");
+    }
 }
 
 #[test]
-fn without_the_extension_no_verb_of_the_network_starts() {
-    let desk = Desk::new();
-    for args in [
-        &["push"][..],
-        &["-c", "x.y=z", "fetch", "origin"],
-        &["-C", ".", "pull"],
-        &["ls-remote", "ext::sh -c touch% ran"],
-    ] {
-        let out = desk.inside(args, &[]);
-        assert_eq!(out.status.code(), Some(128));
-        assert!(said(&out).starts_with("fatal: The editor is not connected to CrazyAgent"));
+fn no_alias_takes_the_place_of_a_command_that_runs() {
+    let alone = Alone::new(Some(GIT));
+    assert!(alone.run(&["init", "-q"], NONE).status.success());
+    let ran = alone.project().join("ran");
+    let real = |verb: &str| {
+        let alias = format!("alias.{verb}=!touch ran");
+        let mut git = Command::new(GIT);
+        git.args(["-c", &alias, verb])
+            .current_dir(alone.project())
+            .envs([("GIT_EDITOR", "true"), ("GIT_CONFIG_NOSYSTEM", "1")])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        kernel_processes::spawn_gate::output(&mut git).unwrap();
+        ran.exists()
+    };
+    for verb in READS.split(" | ").chain(WRITES.split(" | ")) {
+        assert!(!real(verb), "{verb}");
     }
-    assert!(!desk.project.join("ran").exists());
+    assert!(real("not-a-command"));
 }
 
 #[test]

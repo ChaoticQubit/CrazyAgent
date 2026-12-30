@@ -4,11 +4,11 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::super::land::below::Below;
+use super::super::land::below::{Below, Stood};
 use super::{FILE_BYTES_MAX, FILES, FOLDER, GRAPH};
 use crate::layout::private_dirs;
 
@@ -49,6 +49,64 @@ pub(super) struct Ended {
     /// Why there is no graph of this basis, none for a graph.
     pub(super) code: Option<String>,
 }
+
+/// Why a copy was not made, and whether some of it is still there.
+#[derive(Debug)]
+pub(super) struct Unplaced {
+    pub(super) error: io::Error,
+    pub(super) stays: bool,
+}
+
+impl From<io::Error> for Unplaced {
+    fn from(error: io::Error) -> Self {
+        Self {
+            error,
+            stays: false,
+        }
+    }
+}
+
+impl From<rustix::io::Errno> for Unplaced {
+    fn from(error: rustix::io::Errno) -> Self {
+        io::Error::from(error).into()
+    }
+}
+
+const OPEN: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// What the tool makes beside the graph when an agent runs it: these names, and every one that
+/// starts with [`LEFTOVER_START`].
+const LEFTOVERS: [&[u8]; 8] = [
+    b"cache",
+    b"graph.html",
+    b"manifest.json",
+    b"cost.json",
+    b"needs_update",
+    b".graph.tmp.json",
+    b".rebuild.lock",
+    b".pending_changes",
+];
+const LEFTOVER_START: &[u8] = b".graphify_";
+
+fn is_leftover(name: &[u8]) -> bool {
+    LEFTOVERS.contains(&name) || name.starts_with(LEFTOVER_START)
+}
+
+/// Whether a name is a day, as `2026-12-30`, which the tool names a folder of its last graph by.
+fn is_day(name: &[u8]) -> bool {
+    let fits = |(at, byte): (usize, &u8)| match at {
+        4 | 7 => *byte == b'-',
+        _ => byte.is_ascii_digit(),
+    };
+    name.len() == 10 && name.iter().enumerate().all(fits)
+}
+
+/// How deep the tool's own folders go, and the most entries of them one start removes.
+const DEPTH_MAX: usize = 16;
+const ENTRIES_MAX: usize = 20_000;
 
 /// One project's folder of the graphs.
 pub(super) struct Store(PathBuf);
@@ -157,11 +215,12 @@ impl Store {
         Ok(true)
     }
 
-    /// Copies the kept graph into a new worktree. The folder is made here or nothing is
-    /// written, so a folder, file or link of that name in the project's own files is never
-    /// followed, filled or replaced. Inputs: the worktree and the digest of the folders its
-    /// agent is kept out of, which must be the graph's. Output: whether a copy was made.
-    pub(super) fn place(&self, worktree: &Path, hidden: &str) -> io::Result<bool> {
+    /// Copies the kept graph into a worktree that [`has_room`] for it, beside whatever else is
+    /// in its folder. A file or link of the folder's name is never followed or replaced, nor is
+    /// anything by the name of one of the graph's files. Inputs: the worktree and the digest of
+    /// the folders its agent is kept out of, which must be the graph's. Output: whether a copy
+    /// was made. A copy cut short by an error or by a change of the kept graph is removed.
+    pub(super) fn place(&self, worktree: &Path, hidden: &str) -> Result<bool, Unplaced> {
         let before = self.built().filter(|built| built.basis.hidden == hidden);
         if !self.is_on() || before.is_none() {
             return Ok(false);
@@ -170,34 +229,149 @@ impl Store {
         let Some(graph) = kept.file(GRAPH.as_bytes())? else {
             return Ok(false);
         };
-        const OPEN: OFlags = OFlags::RDONLY
-            .union(OFlags::DIRECTORY)
-            .union(OFlags::NOFOLLOW)
-            .union(OFlags::CLOEXEC);
-        let worktree = rustix::fs::open(worktree, OPEN, Mode::empty())?;
-        match rustix::fs::mkdirat(&worktree, FOLDER, Mode::from_raw_mode(0o755)) {
-            Err(rustix::io::Errno::EXIST) => return Ok(false),
-            made => made?,
-        }
-        let folder = rustix::fs::openat(&worktree, FOLDER, OPEN, Mode::empty())?;
-        if let Err(error) = copied(&graph, &folder, GRAPH) {
-            let _ = rustix::fs::unlinkat(&worktree, FOLDER, AtFlags::REMOVEDIR);
-            return Err(error);
-        }
-        for name in FILES.into_iter().filter(|name| *name != GRAPH) {
-            if let Some(file) = kept.file(name.as_bytes())? {
-                copied(&file, &folder, name)?;
-            }
-        }
-        if self.built() != before {
-            FILES.into_iter().for_each(|name| {
-                let _ = rustix::fs::unlinkat(&folder, name, AtFlags::empty());
-            });
-            let _ = rustix::fs::unlinkat(&worktree, FOLDER, AtFlags::REMOVEDIR);
+        let worktree = Below::open(worktree)?;
+        if !has_room(&worktree)? {
             return Ok(false);
         }
-        Ok(true)
+        match rustix::fs::mkdirat(&worktree, FOLDER, Mode::from_raw_mode(0o755)) {
+            Err(rustix::io::Errno::EXIST) => {}
+            made => made?,
+        }
+        let filled = filled(&kept, &graph, &worktree).map(|()| self.built() == before);
+        if matches!(filled, Ok(true)) {
+            return Ok(true);
+        }
+        let gone = worktree
+            .below(FOLDER.as_bytes())
+            .and_then(|folder| folder.ok_or(ErrorKind::NotADirectory.into()))
+            .and_then(|folder| without_files(&worktree, &folder, &|_| false));
+        let stays = gone.is_err();
+        match filled {
+            Err(error) => Err(Unplaced { error, stays }),
+            Ok(_) if stays => Err(Unplaced {
+                error: ErrorKind::Other.into(),
+                stays,
+            }),
+            Ok(_) => Ok(false),
+        }
     }
+}
+
+/// Whether a graph can be put into a worktree: nothing has its folder's name, or a folder does
+/// and holds nothing by the name of one of the graph's files. Input: the open worktree.
+pub(super) fn has_room(worktree: &Below) -> io::Result<bool> {
+    match worktree.stood(FOLDER.as_bytes())? {
+        Stood::Nothing => return Ok(true),
+        Stood::Thing(_) => return Ok(false),
+        Stood::Folder(_) => {}
+    }
+    for name in FILES {
+        if worktree.stood(format!("{FOLDER}/{name}").as_bytes())? != Stood::Nothing {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Copies the kept files into the graph's folder in a worktree. Inputs: the kept folder, its
+/// graph and the open worktree.
+fn filled(kept: &Below, graph: &File, worktree: &impl std::os::fd::AsFd) -> io::Result<()> {
+    let folder = rustix::fs::openat(worktree, FOLDER, OPEN, Mode::empty())?;
+    copied(graph, &folder, GRAPH)?;
+    for name in FILES.into_iter().filter(|name| *name != GRAPH) {
+        if let Some(file) = kept.file(name.as_bytes())? {
+            copied(&file, &folder, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes the graph's files and what the tool made beside them from their open folder in a
+/// worktree, then the folder once it is empty. Nothing is reached but through the two open
+/// folders, no link is followed and no folder is removed for a file. Inputs: the worktree, the
+/// folder and which files stay, by their paths in it. Output: no other is there, or why one is,
+/// which more than [`ENTRIES_MAX`] entries give too, with that many of them gone.
+pub(super) fn emptied(
+    worktree: &Below,
+    folder: &Below,
+    stays: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<()> {
+    let mut left = ENTRIES_MAX;
+    for (name, _) in folder.names(b"")? {
+        if is_leftover(&name) {
+            taken_out(folder, &name, DEPTH_MAX, &mut left, stays)?;
+        }
+        if !is_day(&name) || !matches!(folder.stood(&name)?, Stood::Folder(_)) {
+            continue;
+        }
+        for (inner, _) in folder.names(&name)? {
+            if is_leftover(&inner) || FILES.iter().any(|file| file.as_bytes() == inner) {
+                let path = [&name[..], b"/", &inner].concat();
+                taken_out(folder, &path, DEPTH_MAX, &mut left, stays)?;
+            }
+        }
+        emptied_out(folder, &name)?;
+    }
+    without_files(worktree, folder, stays)
+}
+
+/// Removes what stands at a path below an open folder but the files that stay and the folders
+/// they are in. Inputs: the folder, the path, how many folders deep it may go, how many entries
+/// may still go and which files stay. Output: done, or the error, `QuotaExceeded` past a bound.
+fn taken_out(
+    folder: &Below,
+    path: &[u8],
+    depth: usize,
+    left: &mut usize,
+    stays: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<()> {
+    *left = left.checked_sub(1).ok_or(ErrorKind::QuotaExceeded)?;
+    match folder.stood(path)? {
+        Stood::Nothing => return Ok(()),
+        Stood::Thing(_) if stays(path) => return Ok(()),
+        Stood::Thing(_) => return folder.remove_own(path),
+        Stood::Folder(_) => {}
+    }
+    let depth = depth.checked_sub(1).ok_or(ErrorKind::QuotaExceeded)?;
+    for (name, _) in folder.names(path)? {
+        taken_out(folder, &[path, b"/", &name].concat(), depth, left, stays)?;
+    }
+    emptied_out(folder, path)
+}
+
+/// Removes the folder at a path unless something is still in it.
+fn emptied_out(folder: &Below, path: &[u8]) -> io::Result<()> {
+    match folder.remove_empty(path) {
+        Err(error) if error.kind() != ErrorKind::DirectoryNotEmpty => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// [`emptied`] for the graph's files alone.
+fn without_files(
+    worktree: &Below,
+    folder: &Below,
+    stays: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<()> {
+    let ours = || FILES.into_iter().filter(|name| !stays(name.as_bytes()));
+    for name in ours() {
+        match folder.stood(name.as_bytes())? {
+            Stood::Nothing => {}
+            Stood::Folder(_) => return Err(ErrorKind::IsADirectory.into()),
+            Stood::Thing(_) => folder.remove_own(name.as_bytes())?,
+        }
+    }
+    match worktree.remove_empty(FOLDER.as_bytes()) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() != ErrorKind::DirectoryNotEmpty => return Err(error),
+        _ => {}
+    }
+    for name in ours() {
+        if worktree.stood(format!("{FOLDER}/{name}").as_bytes())? != Stood::Nothing {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+    }
+    Ok(())
 }
 
 /// Puts a note in place through a new file renamed over the old one.

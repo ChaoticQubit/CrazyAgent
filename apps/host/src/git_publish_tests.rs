@@ -18,6 +18,8 @@ use crate::sdk_install::Installs;
 mod editor_asked;
 #[path = "git_publish_tests/editor_index.rs"]
 mod editor_index;
+#[path = "git_publish_tests/editor_links.rs"]
+mod editor_links;
 #[path = "git_publish_tests/editor_places.rs"]
 mod editor_places;
 #[path = "git_publish_tests/editor_plan.rs"]
@@ -28,6 +30,7 @@ mod editor_push;
 mod editor_reach;
 #[path = "git_publish_tests/editor_web.rs"]
 mod editor_web;
+#[cfg(target_os = "macos")]
 #[path = "git_publish_tests/editor_whole.rs"]
 mod editor_whole;
 #[path = "git_publish_tests/hostile.rs"]
