@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod follow;
+mod framed;
+
 /// Names the mode a re-entered test binary runs as the child of an exec row.
 const CHILD: &str = "CRAZYAGENT_EXEC_CHILD";
 
@@ -822,7 +825,7 @@ fn stop_ends_an_escaped_descendant_while_the_leader_lives() {
 /// The child process of the exec rows: re-entered from this test binary with its mode in
 /// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
 /// more. Modes: `say`, `both:N`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
-/// `leave:LOCK`, `marker:PATH` and, on Unix, `escape:PATH`.
+/// `leave:LOCK`, `marker:PATH`, `framed` and, on Unix, `escape:PATH`.
 #[test]
 #[ignore = "run only by the exec rows as their child process"]
 fn child_process() {
@@ -922,6 +925,7 @@ fn child_process() {
                 std::thread::park();
             }
         }
+        "framed" => framed::stand_in(out),
         "marker" => {
             std::fs::write(arg, b"ran").unwrap();
             std::process::exit(0);
@@ -1045,6 +1049,28 @@ fn a_stop_of_a_run_not_confirmed_ended_is_refused() {
     drained(&runs, owner, ended);
     assert_eq!(runs.stop(owner, ended), Err(CLEANUP_UNCONFIRMED));
     assert_eq!(runs.stop(owner, ended), Err(RUN_UNKNOWN));
+}
+
+#[test]
+fn a_run_not_confirmed_ended_keeps_what_it_is_given_until_it_is_gone() {
+    let runs = Runs::contained(unconfirming);
+    let owner = Owner(1);
+    let kept = Arc::new(());
+    let holders = || Arc::strong_count(&kept);
+    let running = started(&runs, owner, "echo");
+    let give = |run| runs.keep_while_running(owner, run, kept.clone());
+    give(running).expect("a run");
+    assert_eq!(runs.kill(owner, running), Ok(End::Unconfirmed));
+    drained(&runs, owner, running);
+    assert_eq!(holders(), 2, "kept past the leader's end");
+    let ended = started(&runs, owner, "say");
+    drained(&runs, owner, ended);
+    give(ended).expect("a run");
+    assert_eq!(holders(), 3, "kept by a run that ended unconfirmed");
+    for run in [running, ended] {
+        assert_eq!(runs.stop(owner, run), Err(CLEANUP_UNCONFIRMED));
+    }
+    assert!(poll_until(Instant::now() + WAIT, || holders() == 1));
 }
 
 /// How often the table asked a [`Telling`] what it had done.
@@ -1209,6 +1235,7 @@ fn an_ending_is_named_in_plain_words() {
         (Ending::Signal(9), "signal=9"),
         (Ending::ReapFailed(10), "reap_failed errno=10"),
         (Ending::WatchFailed(22), "watch_failed errno=22"),
+        (Ending::Helper(125), "helper code=125"),
     ] {
         assert_eq!(ending.to_string(), words);
     }

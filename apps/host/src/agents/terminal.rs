@@ -436,7 +436,7 @@ impl AgentCaps {
                     }
                     self.opened(&held, &id)?
                 };
-                let read = self.runs.read(owner, run, from).map_err(failed)?;
+                let read = self.runs.follow(owner, run, from).map_err(failed)?;
                 Ok(Answer::Output {
                     data: read.data,
                     next: read.next,

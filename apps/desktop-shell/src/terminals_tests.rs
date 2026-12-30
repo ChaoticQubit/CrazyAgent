@@ -730,3 +730,57 @@ fn a_view_tells_whether_a_shell_or_an_agent_is_behind_it() {
     assert_eq!(terminals.behind(2), Some(("a1".to_owned(), false)));
     assert_eq!(terminals.behind(3), None);
 }
+
+#[tokio::test]
+async fn typing_and_a_new_size_reach_the_program_while_the_view_is_still_reading() {
+    let resized = Arc::new(tokio::sync::Notify::new());
+    let heard = Arc::clone(&resized);
+    let stub = Stub::start(move |request| match did(request) {
+        "read" if request["action"]["from"] == 0 => Reply::Text(output("6c73", 2, false, "null")),
+        "read" => Reply::Text(output("", 2, true, "0")),
+        "resize" => {
+            heard.notify_one();
+            Reply::Say(DONE)
+        }
+        _ => Reply::Say(DONE),
+    })
+    .await;
+    let session = Arc::new(stub.session());
+    let (wire, asked) = mpsc::channel(16);
+    let (told, mut fed) = mpsc::unbounded_channel();
+    let room = Arc::new(tokio::sync::Semaphore::new(0));
+    let ready = Arc::clone(&room);
+    let task = tokio::spawn(async move {
+        pump(&session, "t1", 7, false, asked, |fed| {
+            let (told, ready) = (told.clone(), Arc::clone(&ready));
+            async move {
+                let _ = told.send(fed);
+                ready.acquire().await.unwrap().forget();
+            }
+        })
+        .await;
+    });
+    assert!(matches!(fed.recv().await, Some(Fed::Output { .. })));
+    wire.send(Wire::Input(vec![3])).await.unwrap();
+    wire.send(Wire::Resize { cols: 90, rows: 30 })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), resized.notified())
+        .await
+        .expect("sent while the view reads");
+    assert_eq!(actions(&stub, "input")[0]["data_hex"], "03");
+    assert_eq!(
+        actions(&stub, "read").len(),
+        1,
+        "no read before the view has room"
+    );
+    room.add_permits(1);
+    let ended = tokio::time::timeout(Duration::from_secs(5), fed.recv());
+    assert!(matches!(ended.await, Ok(Some(Fed::Ended { .. }))));
+    drop(wire);
+    room.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the pump ends with its view")
+        .unwrap();
+}

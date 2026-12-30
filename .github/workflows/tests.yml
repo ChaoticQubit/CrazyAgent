@@ -17,135 +17,212 @@ env:
   NEXTEST_VERSION: "0.9.152"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  EXPECTED_ROWS: "246"
-  EXPECTED_TERMINAL_ROWS: "13"
-  LAUNCH: crates/crazyagent-win-sandbox/src/win/launch.rs
-  REACH_ROW: hosts::a_program_on_pipes_reaches_no_console_of_the_users
-  REPEATS: "5"
+  CRATE: crazyagent-native-terminal
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  windows-terminal:
-    name: a contained program on a Windows terminal (W1)
-    runs-on: windows-2022
-    timeout-minutes: 120
+  terminal:
+    name: the native terminal on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            rows: "199"
+          - os: ubuntu-22.04
+            rows: "120"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      EXPECTED_ROWS: ${{ matrix.rows }}
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::these rows change the computer they run on and run only on GitHub-hosted runners"; exit 1; }
+          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::these rows run only on GitHub-hosted runners"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Install the Linux packages
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          bash scripts/ci/linux-packages.sh
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
       - name: Install Rust
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
-          mkdir -p "$RUNNER_TEMP/w1"
-          {
-            echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN"
-            echo "ANSWERS=$(cygpath -m "$RUNNER_TEMP/w1")"
-          } >> "$GITHUB_ENV"
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component llvm-tools
+          mkdir -p "$RUNNER_TEMP/terminal"
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Name the answers folder for Windows
+        if: ${{ runner.os == 'Windows' }}
+        run: echo "ANSWERS=$(cygpath -m "$RUNNER_TEMP/terminal")" >> "$GITHUB_ENV"
+      - name: Name the answers folder for Linux
+        if: ${{ runner.os == 'Linux' }}
+        run: echo "ANSWERS=$RUNNER_TEMP/terminal" >> "$GITHUB_ENV"
+      - name: Print the graphics adapter of Windows
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion, VideoProcessor, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate | Out-String | Tee-Object -FilePath "$env:ANSWERS/adapter.txt"
+      - name: Print the graphics adapter of Linux
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          { lspci | grep -iE 'vga|3d|display' || echo "no display device"; vulkaninfo --summary || echo "no vulkan"; } 2>&1 | tee "$ANSWERS/adapter.txt"
       - name: Install cargo-nextest
         run: bash scripts/ci/install-nextest.sh
-      - name: Lint the crate for Windows
+      - name: Lint the crate
         id: lint
-        timeout-minutes: 20
+        timeout-minutes: 30
+        run: cargo clippy --locked -p "$CRATE" --all-targets -- -D warnings
+      - name: Build the test programs
+        id: build
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
         run: |
-          cargo clippy --locked -p crazyagent-win-sandbox --all-targets -- -D warnings
-          cargo clippy --locked -p crazyagent-win-sandbox --all-targets --features test-principals -- -D warnings
-      - name: Run every row of the crate
+          set -o pipefail
+          cargo test --locked -p "$CRATE" --no-run
+          cargo nextest list --locked -p "$CRATE" --list-type binaries-only --message-format json | jq -r '."rust-binaries"[]."binary-path"' | tr -d '\r' | tee "$ANSWERS/programs.txt"
+          [ -s "$ANSWERS/programs.txt" ]
+      - name: Compare what the test programs import with the common controls Windows gives by default
+        id: imports
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          tool="$(cygpath -u "$(rustc --print sysroot)")/lib/rustlib/x86_64-pc-windows-msvc/bin/llvm-readobj.exe"
+          "$tool" --coff-exports 'C:/Windows/System32/comctl32.dll' | tr -d '\r' | sed -n 's/^ *Name: //p' | sort -u > "$ANSWERS/default-exports.txt"
+          [ -s "$ANSWERS/default-exports.txt" ]
+          while read -r program; do
+            "$tool" --coff-imports "$program" | tr -d '\r' | awk '/^ *Name: /{dll=tolower($2)} /^ *Symbol: /{if (dll == "comctl32.dll") print $2}' | sort -u > "$ANSWERS/imports.txt"
+            echo "PROGRAM $program"
+            echo "IMPORTS $(paste -sd' ' "$ANSWERS/imports.txt")"
+            echo "NOT IN THE DEFAULT VERSION $(comm -23 "$ANSWERS/imports.txt" "$ANSWERS/default-exports.txt" | paste -sd' ')"
+            echo "MANIFEST NAMES THE COMMON CONTROLS $(grep -a -c 'Microsoft.Windows.Common-Controls' "$program" || true)"
+          done < "$ANSWERS/programs.txt" | tee "$ANSWERS/imports-told.txt"
+      - name: Run the rows
         id: rows
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: |
           set -o pipefail
-          cargo nextest run --profile farm --locked -p crazyagent-win-sandbox --features test-principals --success-output final 2>&1 | tee "$ANSWERS/rows.log"
+          cargo nextest run --profile farm --locked --no-fail-fast -p "$CRATE" 2>&1 | tee "$ANSWERS/rows.log"
       - name: Count the rows
         id: count
         if: ${{ !cancelled() }}
-        shell: pwsh
         run: |
-          [xml]$report = Get-Content -Raw target/nextest/farm/junit.xml
-          $cases = @($report.SelectNodes('//testcase'))
-          $red = @($cases | Where-Object { $_.SelectSingleNode('failure|error') })
-          $terminal = @($cases | Where-Object { $_.classname -like '*terminal_windows*' })
-          $lines = @("ROWS ran=$($cases.Count) expected=$env:EXPECTED_ROWS red=$($red.Count) terminal=$($terminal.Count) expected-terminal=$env:EXPECTED_TERMINAL_ROWS")
-          foreach ($case in $terminal) { $lines += "ROW $($case.name) $($case.time)s" }
-          foreach ($case in $red) { $lines += "RED $($case.classname) $($case.name)" }
-          $lines | Tee-Object -FilePath "$env:ANSWERS/count.txt"
-          if ($cases.Count -ne [int]$env:EXPECTED_ROWS) { Write-Output "::error::$($cases.Count) rows ran, $env:EXPECTED_ROWS were expected"; exit 1 }
-          if ($terminal.Count -ne [int]$env:EXPECTED_TERMINAL_ROWS) { Write-Output "::error::$($terminal.Count) terminal rows ran, $env:EXPECTED_TERMINAL_ROWS were expected"; exit 1 }
-          if ($red.Count -ne 0) { exit 1 }
-      - name: What Windows answered about the console's host
-        id: measured
-        if: ${{ !cancelled() }}
-        run: |
-          grep -o 'MEASURE .*' "$ANSWERS/rows.log" | tr -d '\r' | sort -u | tee "$ANSWERS/measured.txt"
-          grep -q 'MEASURE asks asked-all' "$ANSWERS/measured.txt"
-          for way in window terminal box; do grep -q "MEASURE link $way looks=" "$ANSWERS/measured.txt"; done
-          for kind in pipes terminal; do
-            grep -q "MEASURE reach $kind reached-all" "$ANSWERS/measured.txt"
-            for stop in job helper; do grep -q "MEASURE leave $kind $stop asked-for-consoles" "$ANSWERS/measured.txt"; done
-          done
-      - name: Run the terminal rows again and again
-        id: again
-        if: ${{ !cancelled() }}
-        timeout-minutes: 15
-        run: |
-          red=0
-          for round in $(seq "$REPEATS"); do
-            echo "round $round of $REPEATS"
-            cargo nextest run --profile farm --locked -p crazyagent-win-sandbox --features test-principals -E 'binary(terminal_windows)' || red=$((red + 1))
-          done
-          echo "AGAIN rounds=$REPEATS red=$red" | tee "$ANSWERS/again.txt"
+          ran=$(grep -c '<testcase ' target/nextest/farm/junit.xml || true)
+          red=$(grep -cE '<(failure|error)[ >]' target/nextest/farm/junit.xml || true)
+          echo "ROWS ran=$ran expected=$EXPECTED_ROWS red=$red" | tee "$ANSWERS/count.txt"
+          grep -E '^ +(FAIL|TIMEOUT|SIGABRT|SIGSEGV|ABORT)' "$ANSWERS/rows.log" | sort -u | tee -a "$ANSWERS/count.txt" || true
+          [ "$ran" -eq "$EXPECTED_ROWS" ] || { echo "::error::$ran rows ran, $EXPECTED_ROWS were expected"; exit 1; }
           [ "$red" -eq 0 ]
-      - name: The reach row fails on the start the helper had before
-        id: before
+      - name: Measure how fast output is read, with no window
+        id: measure
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           set -o pipefail
-          sed -i 's/^const PIPE_CONSOLE: u32 = [A-Z_]*;/const PIPE_CONSOLE: u32 = 0;/' "$LAUNCH"
-          grep -q '^const PIPE_CONSOLE: u32 = 0;' "$LAUNCH"
-          code=0
-          cargo nextest run --profile farm --locked -p crazyagent-win-sandbox --features test-principals --success-output final -E "test(=$REACH_ROW)" 2>&1 | tee "$ANSWERS/before.log" || code=$?
-          git checkout -- "$LAUNCH"
-          grep -o 'MEASURE .*' "$ANSWERS/before.log" | tr -d '\r' | sort -u | sed 's/^/BEFORE /' | tee "$ANSWERS/before.txt"
-          if [ "$code" -eq 0 ]; then echo "::error::the start before reached no console of the user's, so the new start changes nothing"; exit 1; fi
-          for host in host-at-start host-of-a-program-below; do
-            grep -q "a console of the user's: $host program=conhost.exe contained=false" "$ANSWERS/before.log" || { echo "::error::with the start before, $host was not the user's console host"; exit 1; }
-          done
-          echo "BEFORE row=red" | tee -a "$ANSWERS/before.txt"
-      - name: What a detached start would answer
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 25
-        run: |
-          set -o pipefail
-          sed -i 's/^const PIPE_CONSOLE: u32 = [A-Z_]*;/const PIPE_CONSOLE: u32 = 8;/' "$LAUNCH"
-          grep -q '^const PIPE_CONSOLE: u32 = 8;' "$LAUNCH"
-          code=0
-          cargo nextest run --profile farm --locked -p crazyagent-win-sandbox --features test-principals --success-output final 2>&1 | tee "$ANSWERS/detached.log" || code=$?
-          git checkout -- "$LAUNCH"
-          grep -o 'MEASURE .*' "$ANSWERS/detached.log" | tr -d '\r' | sort -u | sed 's/^/DETACHED /' | tee "$ANSWERS/detached.txt"
-          echo "DETACHED code=$code" | tee -a "$ANSWERS/detached.txt"
+          cat > crates/native_terminal/src/turn_measure.rs <<'RUST'
+          use super::super::host::{Fed, Feeder};
+          use super::super::pane::Pane;
+          use super::super::table::{Table, tests::entry};
+          use std::time::{Duration, Instant};
+
+          fn ready<T>(waits: impl Future<Output = T>) -> Option<T> {
+              let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+              match std::pin::pin!(waits).poll(&mut context) {
+                  std::task::Poll::Ready(done) => Some(done),
+                  std::task::Poll::Pending => None,
+              }
+          }
+
+          fn view() -> (Table<()>, Feeder) {
+              let mut table = Table::default();
+              let page = table.fresh();
+              let mut entry = entry("main");
+              entry.pane = Pane::new(true);
+              assert!(entry.pane.on_attached(200, 50));
+              table.insert(page, entry);
+              (table, Feeder::default())
+          }
+
+          fn fed(table: &mut Table<()>, feeder: &Feeder, bytes: &[u8]) -> bool {
+              let fed = Fed::Output { view: 1, bytes: bytes.to_vec(), dropped: 0, quiet: false };
+              ready(feeder.roomed(fed)).map(|arrived| table.arrive(arrived)).is_some()
+          }
+
+          fn told(name: &str, mut times: Vec<Duration>) {
+              times.sort();
+              let ms = |at: usize| times[at].as_secs_f64() * 1e3;
+              let last = times.len() - 1;
+              println!("MEASURE one turn, {name}: best {:.2} median {:.2} worst {:.2} ms (n {})", ms(0), ms(last / 2), ms(last), times.len());
+          }
+
+          #[test]
+          fn measure() {
+              let mut text = String::new();
+              let mut n = 0;
+              while text.len() < 9_000_000 {
+                  n += 1;
+                  let end = if n % 6 == 0 { "\r\n" } else { " " };
+                  text.push_str(&format!("\x1b[38;5;{}mword{n}\x1b[0m \x1b[1;3{}mmore text here\x1b[m{end}", n % 256, n % 8));
+              }
+              let parts: Vec<&[u8]> = text.as_bytes().chunks_exact(65_536).collect();
+              let mut rates = Vec::new();
+              for _ in 0..7 {
+                  let (mut table, feeder) = view();
+                  let start = Instant::now();
+                  let mut sent = 0;
+                  while sent < 1024 || table.any(|entry| !entry.waiting.is_empty()) {
+                      while sent < 1024 && fed(&mut table, &feeder, parts[sent % parts.len()]) {
+                          sent += 1;
+                      }
+                      table.turn(Instant::now());
+                  }
+                  rates.push(64.0 / start.elapsed().as_secs_f64());
+              }
+              rates.sort_by(|a, b| b.total_cmp(a));
+              println!("MEASURE 64 MiB of coloured output read: best {:.0} median {:.0} MiB/s", rates[0], rates[3]);
+              for (name, flood) in [
+                  ("coloured text", text[..65_000].to_owned()),
+                  ("repeat", "a\x1b[65535b".repeat(7_000)),
+                  ("wide repeat", "\u{6a21}\x1b[65535b".repeat(5_000)),
+                  ("repeat in insert mode", "\x1b[4ha\x1b[65535b".repeat(4_500)),
+                  ("backward tab", "\x1b[3g\x1b[999C\x1b[65535Z".repeat(3_000)),
+                  ("screen of E cleared", "x\x1b#8\x1b[2J".repeat(7_000)),
+              ] {
+                  let (mut table, feeder) = view();
+                  let mut times = Vec::new();
+                  let start = Instant::now();
+                  while start.elapsed() < Duration::from_secs(2) {
+                      while fed(&mut table, &feeder, flood.as_bytes()) {}
+                      let turn = Instant::now();
+                      table.turn(turn);
+                      times.push(turn.elapsed());
+                  }
+                  told(name, times);
+              }
+          }
+          RUST
+          printf '\n#[cfg(test)]\n#[path = "turn_measure.rs"]\nmod measure;\n' >> crates/native_terminal/src/turn.rs
+          cargo test --locked --release -p "$CRATE" --lib turn::measure::measure -- --nocapture 2>&1 | tee "$ANSWERS/measure.log"
+          [ "$(grep -c 'MEASURE' "$ANSWERS/measure.log")" -eq 7 ]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
-          name: w1-answers
-          path: ${{ runner.temp }}/w1/
+          name: terminal-answers-${{ matrix.os }}
+          path: ${{ runner.temp }}/terminal/
           retention-days: 14
       - name: Verdict
         if: ${{ !cancelled() }}
         env:
           LINT: ${{ steps.lint.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          IMPORTS: ${{ steps.imports.outcome }}
           ROWS: ${{ steps.rows.outcome }}
           COUNT: ${{ steps.count.outcome }}
-          MEASURED: ${{ steps.measured.outcome }}
-          AGAIN: ${{ steps.again.outcome }}
-          BEFORE: ${{ steps.before.outcome }}
+          MEASURE: ${{ steps.measure.outcome }}
         run: |
-          echo "lint=$LINT rows=$ROWS count=$COUNT measured=$MEASURED again=$AGAIN before=$BEFORE"
-          for outcome in "$LINT" "$ROWS" "$COUNT" "$MEASURED" "$AGAIN" "$BEFORE"; do [ "$outcome" = success ] || exit 1; done
+          echo "lint=$LINT build=$BUILD imports=$IMPORTS rows=$ROWS count=$COUNT measure=$MEASURE"
+          [ "$RUNNER_OS" = Windows ] || IMPORTS=success
+          for outcome in "$LINT" "$BUILD" "$IMPORTS" "$ROWS" "$COUNT" "$MEASURE"; do [ "$outcome" = success ] || exit 1; done

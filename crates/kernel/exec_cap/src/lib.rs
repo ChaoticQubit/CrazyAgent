@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 
-#[cfg(unix)]
-use kernel_processes::exec::Size;
-use kernel_processes::exec::{Apart, Owner, RunId, Runs};
+use kernel_processes::exec::{Apart, Owner, RunId, Runs, Size};
 use kernel_sandbox::net::SandboxRemote;
 use kernel_sandbox::profile::env::agent_variable_allowed;
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -170,10 +168,12 @@ pub struct Proxy {
 pub struct ConfinedLaunch {
     command: Command,
     launcher: PathBuf,
+    /// Keeps the working folder in its place until the run ended.
+    #[cfg(windows)]
+    held: Option<kernel_cwd_hold::Held>,
 }
 
 /// The terminal type of a launch on a pseudo-terminal.
-#[cfg(unix)]
 const TERMINAL_TYPE: &str = "xterm-256color";
 
 impl ConfinedLaunch {
@@ -182,7 +182,32 @@ impl ConfinedLaunch {
     /// launcher. Output: the launch.
     #[cfg(test)]
     fn unchecked(command: Command, launcher: PathBuf) -> Self {
-        Self { command, launcher }
+        Self {
+            command,
+            launcher,
+            #[cfg(windows)]
+            held: None,
+        }
+    }
+
+    /// Hands the command and its launcher to a start, and on Windows the held working folder to
+    /// the run it began, since a program there opens its folder only once it runs. Inputs: the
+    /// table, the owner, how a run is named and the start. Output: what the start gave.
+    fn begun<T>(
+        mut self,
+        runs: &Runs,
+        owner: Owner,
+        id: fn(&T) -> RunId,
+        start: impl FnOnce(&mut Command, &Path) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let started = start(&mut self.command, &self.launcher)?;
+        #[cfg(windows)]
+        if let Some(held) = self.held {
+            runs.keep_while_running(owner, id(&started), held)?;
+        }
+        #[cfg(not(windows))]
+        let _ = (runs, owner, id);
+        Ok(started)
     }
 }
 
@@ -585,24 +610,29 @@ fn inside(
 /// Wraps a checked command in the boundary; its child starts in the checked folder by an open
 /// handle, which is its folder on macOS and Linux Landlock. Nested Linux bubblewrap enters the
 /// folder again by path, so the handle refuses only a swap before launch and Landlock bounds the
-/// run; plain bubblewrap refuses confined runs. Inputs: the boundary, command and folder. Output:
+/// run; plain bubblewrap refuses confined runs. On Windows the handle keeps the folder and those
+/// above it in place until the run ended. Inputs: the boundary, command and folder. Output:
 /// the launch, `OUTSIDE_GRANT` when the folder no longer opens as itself, or `WRAP_REFUSED`.
 fn wrapped(
     installed: &InstalledSandbox,
     harness: &Command,
     folder: &Path,
 ) -> Result<ConfinedLaunch, &'static str> {
-    #[cfg(unix)]
     let held = kernel_cwd_hold::hold(folder).map_err(|_| OUTSIDE_GRANT)?;
-    #[cfg(not(unix))]
-    let _ = folder;
     let command = installed.wrap(harness).map_err(|_| WRAP_REFUSED)?;
     #[cfg(unix)]
     let command = kernel_cwd_hold::apply(command, held);
+    #[cfg(windows)]
+    let command = kernel_cwd_hold::apply(command, &held);
     let launcher = installed.launcher().to_path_buf();
     assert!(launcher.is_absolute());
     assert_eq!(command.get_program(), launcher.as_os_str());
-    Ok(ConfinedLaunch { command, launcher })
+    Ok(ConfinedLaunch {
+        command,
+        launcher,
+        #[cfg(windows)]
+        held: Some(held),
+    })
 }
 
 /// An absolute folder with every link followed. Input: the folder. Output: the real
@@ -619,30 +649,27 @@ fn followed(folder: &Path) -> Result<PathBuf, &'static str> {
 /// Starts a confined launch on a new pseudo-terminal of a size, telling it the type of
 /// that terminal in place of the headless one. Inputs: the runs, the owner, the launch and
 /// the size. Output: the run's id, or a refusal code.
-#[cfg(unix)]
 pub fn start_terminal(
     runs: &Runs,
     owner: Owner,
     launch: ConfinedLaunch,
     size: Size,
 ) -> Result<RunId, &'static str> {
-    let ConfinedLaunch {
-        mut command,
-        launcher,
-    } = launch;
-    command.env("TERM", TERMINAL_TYPE);
-    runs.start_terminal(owner, &mut command, &launcher, true, size)
+    let id = |run: &RunId| *run;
+    launch.begun(runs, owner, id, |command, launcher| {
+        command.env("TERM", TERMINAL_TYPE);
+        runs.start_terminal(owner, command, launcher, true, size)
+    })
 }
 
 /// Starts a confined launch in the run table, which refuses any program other than the
 /// launch's launcher: confinement is always required. Inputs: the table, the owner and
 /// the launch. Output: the run's id, or the table's refusal code.
 pub fn start(runs: &Runs, owner: Owner, launch: ConfinedLaunch) -> Result<RunId, &'static str> {
-    let ConfinedLaunch {
-        mut command,
-        launcher,
-    } = launch;
-    runs.start(owner, &mut command, &launcher, true)
+    let id = |run: &RunId| *run;
+    launch.begun(runs, owner, id, |command, launcher| {
+        runs.start(owner, command, launcher, true)
+    })
 }
 
 /// Starts a confined launch as [`start`] does, with its stderr kept apart from its output.
@@ -652,14 +679,13 @@ pub fn start_apart(
     owner: Owner,
     launch: ConfinedLaunch,
 ) -> Result<Apart, &'static str> {
-    let ConfinedLaunch {
-        mut command,
-        launcher,
-    } = launch;
-    runs.start_apart(owner, &mut command, &launcher, true)
+    let id = |run: &Apart| run.id();
+    launch.begun(runs, owner, id, |command, launcher| {
+        runs.start_apart(owner, command, launcher, true)
+    })
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 #[path = "../../../test_support/poll_support/mod.rs"]
 mod poll_support;
 

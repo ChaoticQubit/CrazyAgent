@@ -41,6 +41,7 @@ portable-pty = "=0.9.0"
 vt100 = "=0.15.2"
 
 [dev-dependencies]
+crazyagent-win-sandbox = { path = "../../crazyagent-win-sandbox" }
 minisign = "=0.10.0"
 nix = { version = "=0.28.0", default-features = false, features = ["fs"] }
 tempfile = "=3.27.0"

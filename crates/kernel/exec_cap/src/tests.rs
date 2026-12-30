@@ -2,6 +2,9 @@ use super::*;
 use kernel_processes::exec::{NOT_CONFINED, Owner, Runs};
 use std::process::Command;
 
+#[cfg(windows)]
+mod windows;
+
 /// Names the mode a re-entered test binary runs as the host of row 4.
 const HOST: &str = "CRAZYAGENT_EXEC_CAP_HOST";
 
