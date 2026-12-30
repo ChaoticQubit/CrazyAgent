@@ -6,6 +6,7 @@ import { copies, install } from "./editor-copies.mjs";
 import { closeInTerminalApp, editorHolds } from "./editor-holds.mjs";
 import { outside } from "./editor-panel.mjs";
 import { installProbe, probeOf } from "./editor-probe.mjs";
+import { editorReload } from "./editor-reload.mjs";
 import { dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
 import { waitUntil } from "./wait.mjs";
 
@@ -14,6 +15,7 @@ import { waitUntil } from "./wait.mjs";
  * then a project tries to put an extension of the same name in its place, and a panel and a
  * notebook's saved output try to reach an address at each network a project may have, also when
  * that network is closed under them from the app and from the terminal app, which needs tmux.
+ * Last it loads the editor's page again, as `editor-reload.mjs` says, which needs Claude Code.
  * Every address asked is one of this computer. By hand only, since it downloads about 100 MB:
  * `node apps/desktop-shell/test/live/editor-real.mjs [folder that keeps the build] [folder for pictures]`.
  * A folder that already keeps the build of this app's version saves the download. */
@@ -184,6 +186,7 @@ try {
   await looks.link();
   await openAt("Own branch", "Open");
   await looks.tightened("the terminal app", () => closeInTerminalApp("Real"));
+  await editorReload({ app, project, root, probe, reload, openAt, page, editorPage, go, press, holds, picture })();
 
   assert.deepEqual(failed, [], "what the real editor does not hold");
   console.log("editor-real: pass");
