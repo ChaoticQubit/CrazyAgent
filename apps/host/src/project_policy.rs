@@ -248,7 +248,7 @@ impl LaunchPaths {
     }
 
     /// Test helper: paths that keep the agents out of one folder. Input: the folder.
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, unix))]
     pub(crate) fn hiding(folder: &str) -> Self {
         Self {
             editor: false,
