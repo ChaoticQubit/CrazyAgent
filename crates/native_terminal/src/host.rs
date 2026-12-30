@@ -1,12 +1,12 @@
 #[cfg(target_os = "macos")]
 use super::a11y;
-use super::a11y::Geometry;
 use super::codec;
 use super::event::{MouseKind, ViewEvent};
 use super::pane::Pane;
 use super::pane::{Action, GRID_MAX, Input};
 use super::render::{GPU_FAULT, Shared};
 use super::screen;
+use super::screen::Geometry;
 use super::style::Style;
 use super::table::{Entry, Outbox, Table, Told, VIEWS_MAX, changes};
 use crate::pane::Replies;
@@ -18,8 +18,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tauri::AppHandle;
+#[cfg(any(target_os = "macos", windows))]
+use tauri::Manager;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
 /// The macOS halves of the host: the AppKit view, its place, focus and drawing hand-off.
@@ -308,6 +310,7 @@ fn later(app: &AppHandle, tries: u8, work: impl FnOnce(&mut Native) + Send + 'st
 
 /// The sink every TermView sends its events to: kept in order, applied by the outermost
 /// host call, so an event AppKit sends from inside a host call never re-enters the state.
+#[cfg(any(target_os = "macos", windows))]
 fn sink(page: u64, event: ViewEvent) {
     assert!(page > 0);
     OUTBOX.with(|outbox| outbox.borrow_mut().push(page, event));

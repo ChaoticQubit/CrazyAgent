@@ -53,6 +53,7 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 use super::requests::refused;
 
+#[cfg(unix)]
 mod mcp_check;
 mod mcp_keys;
 #[cfg(test)]
@@ -70,7 +71,9 @@ mod running;
 mod running_tests;
 mod security;
 pub(crate) use model_keys::LeftKeys;
-pub(crate) use security::{SavedKeys, Security};
+#[cfg(unix)]
+pub(crate) use security::SavedKeys;
+pub(crate) use security::Security;
 
 #[cfg(test)]
 mod first_pool_tests;
@@ -300,9 +303,12 @@ impl Dispatch {
             (true, Phase::Act) if model_keys::KEYED_CALLS.contains(&capability) => {
                 self.keyed(plugin, capability, input, confirmed, turn)
             }
-            (true, Phase::Act) if capability == mcp_check::CHECK => {
+            #[cfg(unix)]
+            (true, Phase::Act) if capability == mcp_keys::CHECK => {
                 self.check_server(plugin, capability, input, confirmed, turn)
             }
+            #[cfg(not(unix))]
+            (true, Phase::Act) if capability == mcp_keys::CHECK => refused("mcp_check_unserved"),
             (true, Phase::Act) if capability == mcp_keys::SAVE => {
                 self.save_server_key(plugin, capability, input, confirmed, turn)
             }

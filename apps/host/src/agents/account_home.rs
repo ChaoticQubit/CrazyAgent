@@ -168,6 +168,7 @@ pub(super) struct Handoff<'a> {
     /// The agent's private home.
     pub agent_home: &'a Path,
     /// The folder agent homes lie below.
+    #[cfg(target_os = "macos")]
     pub agents: &'a Path,
     /// Whether the harness is Codex.
     pub codex: bool,

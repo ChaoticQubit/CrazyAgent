@@ -19,8 +19,9 @@ use kernel_sandbox::error::{SandboxError, invalid};
 #[cfg(unix)]
 use kernel_sandbox::ide_shell;
 use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::policy::AgentAccess;
 #[cfg(unix)]
-use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
+use kernel_sandbox::policy::AgentNetwork;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
 #[cfg(unix)]
@@ -30,7 +31,9 @@ use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
 
 mod hooks;
-pub(crate) use hooks::{NoHookFolder, remove_hooks};
+#[cfg(unix)]
+pub(crate) use hooks::NoHookFolder;
+pub(crate) use hooks::remove_hooks;
 mod search;
 
 #[cfg(all(test, unix))]
@@ -82,6 +85,7 @@ const HARNESSES_FOLDER: &str = "harnesses";
 const NODE_FOLDER: &str = "node";
 
 /// The leaf under the setup folder of the pinned uv.
+#[cfg(unix)]
 const UV_FOLDER: &str = "uv";
 
 /// The leaf of the home folder an install child sees, inside the setup folder.
@@ -634,6 +638,7 @@ pub(crate) fn shell_unserved() -> Option<&'static str> {
 /// The access level a project's shell runs at for the saved one. A shell works in the
 /// project's own folder, where Own branch gives nothing more than Sandboxed. Input: the saved
 /// level. Output: Sandboxed or Full access.
+#[cfg(unix)]
 pub(crate) fn shell_access(saved: AgentAccess) -> AgentAccess {
     match saved {
         AgentAccess::Full => AgentAccess::Full,

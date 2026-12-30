@@ -20,7 +20,6 @@ use kernel_common::relay_names::is_placeholder;
 use kernel_processes::fd_wait::{self, Wake};
 use kernel_security::relay_token::RelayToken;
 use kernel_security::secret::SecretString;
-pub(crate) use mask::KEY_CHARS_MIN;
 use reply::{refuse, relay_reply, say};
 use request::{Incoming, KeyHeader, authorized, read_body, read_head};
 pub(super) use servers::{Behind, Guarded, ServerRelay};

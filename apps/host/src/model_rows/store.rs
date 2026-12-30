@@ -99,7 +99,7 @@ impl model_store::Provide for ModelRows<'_> {
         self.db
             .execute("DELETE FROM model_limit_reads WHERE account=?1", [account])
             .map_err(failed)?;
-        crate::limits::spend::forget(self.db, account).map_err(failed)?;
+        super::spend_ledger::forget(self.db, account).map_err(failed)?;
         self.db
             .execute("DELETE FROM model_signed_out WHERE account=?1", [account])
             .map_err(failed)?;
@@ -220,6 +220,13 @@ impl model_store::Provide for ModelRows<'_> {
         })
     }
 
+    #[cfg(not(unix))]
+    fn ask_limits(&self, caller: &'static str) -> Result<(), Refusal> {
+        Self::admit(caller)?;
+        Err(rejected("usage_poll_unserved"))
+    }
+
+    #[cfg(unix)]
     fn ask_limits(&self, caller: &'static str) -> Result<(), Refusal> {
         Self::admit(caller)?;
         self.db
@@ -242,10 +249,17 @@ impl model_store::Provide for ModelRows<'_> {
     fn resets(&self, caller: &'static str) -> Result<ResetRows, Refusal> {
         Self::admit(caller)?;
         Ok(ResetRows {
-            items: crate::limits::spend::rows(self.db).map_err(failed)?,
+            items: super::spend_ledger::rows(self.db).map_err(failed)?,
         })
     }
 
+    #[cfg(not(unix))]
+    fn request_reset(&self, caller: &'static str, _: u64, _: String) -> Result<(), Refusal> {
+        Self::admit(caller)?;
+        Err(rejected("usage_spend_unserved"))
+    }
+
+    #[cfg(unix)]
     fn request_reset(
         &self,
         caller: &'static str,

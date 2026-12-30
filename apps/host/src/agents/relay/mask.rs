@@ -1,10 +1,9 @@
 use super::written::{WRITTEN_BYTES_MAX, overlong, written};
+use crate::security_caps::KEY_CHARS_MIN;
 use kernel_security::secret::{SecretString, Zeroizing};
 use std::io::{Read, Write};
 use std::ops::Range;
 
-/// The fewest characters of a key whose cover in a reply does not give it away to guesses.
-pub(crate) const KEY_CHARS_MIN: usize = 16;
 /// The most bytes of one line that wait for its end.
 const LINE_WAITS_MAX: usize = 64 * 1024;
 const COVER: u8 = b'*';
