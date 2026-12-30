@@ -262,7 +262,7 @@ fn a_stored_matcher_its_event_does_not_take_is_left_out() {
 }
 
 #[test]
-fn a_stored_hook_that_could_not_be_added_does_not_run_and_is_listed_with_why() {
+fn a_stored_hook_that_could_not_be_added_is_given_to_be_named_and_is_listed_with_why() {
     let marks = "\u{320}".repeat(9);
     let long = "x".repeat(4097);
     for (was, is, what, name) in [
@@ -288,7 +288,11 @@ fn a_stored_hook_that_could_not_be_added_does_not_run_and_is_listed_with_why() {
         let text = String::from_utf8(row.clone()).expect("text");
         assert!(text.contains(was), "{text}");
         *row = text.replacen(was, is, 1).into_bytes();
-        assert_eq!(run(&store, "p", "codex"), ["second"], "{is}");
+        for harness in ["claude-code", "codex"] {
+            let given = run(&store, "p", harness);
+            assert_eq!(given.len(), 2, "{harness} {is}");
+            assert_eq!(given[1], "second", "{harness} {is}");
+        }
         let listed = list(&store, None).expect("listed");
         let faults: Vec<_> = listed[0]
             .hooks

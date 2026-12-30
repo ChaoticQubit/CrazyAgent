@@ -1,10 +1,12 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sdk::Refusal;
 use sdk::generated::agents::Provide;
+use sdk::generated::storage::Provide as _;
 use serde_json::{Value, json};
 
 use super::mcp_tests::{HARNESSES, Owner};
@@ -13,6 +15,9 @@ use crate::agents::tests::PLUGIN;
 use crate::daemon::dispatch::Picking;
 use crate::poll_support::poll_until;
 use crate::sdk_folders::STORE;
+use crate::sdk_storage::StorageCaps;
+use crate::serving::{self, Serving};
+use crate::store;
 
 /// Lists the hooks of Claude Code's plugin folder, one line each, then runs those of a start.
 const CLAUDE: &str = "#!/bin/sh\n\
@@ -109,6 +114,13 @@ fn shown(owner: &Owner, folder: &Value) -> Value {
 
 /// The hooks one new agent was given, one line each, and what ran of them.
 fn given(owner: &Owner, harness: &str) -> (Vec<String>, String) {
+    let (_, list, ran) = started(owner, harness);
+    (list, ran)
+}
+
+/// Starts one agent and stops it once its hooks ran. Output: its id, the hooks it was given,
+/// one line each, and what ran of them.
+fn started(owner: &Owner, harness: &str) -> (String, Vec<String>, String) {
     let caps = &owner.case.caps;
     let agent = caps
         .start(PLUGIN, "p1".into(), harness.into(), "do".into())
@@ -123,8 +135,25 @@ fn given(owner: &Owner, harness: &str) -> (Vec<String>, String) {
     );
     let list = fs::read_to_string(seen).expect("seen");
     let ran = fs::read_to_string(worktree.join("ran")).expect("ran");
-    caps.stop(PLUGIN, agent.id).expect("stopped");
-    (list.lines().map(str::to_owned).collect(), ran)
+    caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    (agent.id, list.lines().map(str::to_owned).collect(), ran)
+}
+
+/// Puts another text in the stored hooks of the group `guard`, as an older app could have left
+/// them. Inputs: the text there and the one instead.
+fn stored_as(owner: &Owner, was: &str, is: &str) {
+    let mut db = store::open(&owner.case.state_root()).expect("the store");
+    let tx = db.transaction().expect("a write");
+    let log = serving::writing(&tx, &Arc::new(Serving::new()));
+    let storage = StorageCaps::new(&log, 1);
+    let key = || "hooks.guard".to_owned();
+    let row = storage.get("packs", key()).expect("read").expect("stored");
+    let text = String::from_utf8(row).expect("text");
+    assert_eq!(text.matches(was).count(), 1, "{text}");
+    let put = storage.put("packs", key(), text.replacen(was, is, 1).into());
+    put.expect("put");
+    drop(log);
+    tx.commit().expect("stored");
 }
 
 /// Changes a file of the app's kept copy, which the app keeps read-only.
@@ -423,6 +452,66 @@ fn hooks_an_agent_switched_off_in_its_home_are_back_on_at_the_next_start() {
             fs::remove_file(folder.join("words")).expect("read");
             caps.restart(PLUGIN, agent.id.clone()).expect("restarted");
         }
+    }
+}
+
+#[test]
+fn a_saved_hook_that_may_not_run_is_named_in_the_agents_instructions_and_the_others_run() {
+    let long = format!("\"{}\"", "x".repeat(4097));
+    for (is, line) in [
+        (
+            "\"echo \u{200b}second >> ran\"",
+            "- hook on SessionStart: left out, it holds characters you could not see as they are",
+        ),
+        (
+            &*long,
+            "- hook on SessionStart: left out, its command or matcher is too long",
+        ),
+        (
+            "\"echo $CLAUDE_PLUGIN_DATA >> ran\"",
+            "- hook on SessionStart: left out, Claude Code would change its command before it runs",
+        ),
+    ] {
+        let owner = owner();
+        let input = shown(&owner, &Picked::new().kept(&owner));
+        let added = owner.call("packs-ui", "packs.add_hooks", &input, true);
+        assert!(added.get("output").is_some(), "{added}");
+        stored_as(&owner, "\"echo second >> ran\"", is);
+        named_and_left_out(&owner, line);
+    }
+    let owner = owner();
+    let input = shown(&owner, &Picked::new().kept(&owner));
+    owner.call("packs-ui", "packs.add_hooks", &input, true);
+    stored_as(&owner, "\"Notification\"", "\"a b\"");
+    for harness in HARNESSES {
+        let (id, list, _) = started(&owner, harness);
+        assert_eq!(list.len(), 2, "{harness}: {list:?}");
+        let told = told(&owner, id);
+        let line = "- hook: left out, no agent has its event\n";
+        assert_eq!(told.matches(line).count(), 1, "{harness}: {told}");
+    }
+}
+
+/// What the owner reads of an agent's start.
+fn told(owner: &Owner, id: String) -> String {
+    let caps = &owner.case.caps;
+    caps.given(PLUGIN, id).expect("kept").chunks.concat()
+}
+
+/// Checks that each harness runs the one good hook on a start, is given no other and that the
+/// owner reads why the faulty one is not there.
+fn named_and_left_out(owner: &Owner, line: &str) {
+    for harness in HARNESSES {
+        let (id, list, ran) = started(owner, harness);
+        assert_eq!(ran, "script as approved\n", "{harness}");
+        let starts: Vec<String> = list
+            .into_iter()
+            .filter(|line| line.starts_with("SessionStart"))
+            .collect();
+        assert_eq!(as_approved(harness, &starts), [FIRST], "{harness}");
+        let told = told(owner, id);
+        let line = format!("{line}\n");
+        assert_eq!(told.matches(&*line).count(), 1, "{harness}: {told}");
     }
 }
 

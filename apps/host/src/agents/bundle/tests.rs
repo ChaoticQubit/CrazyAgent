@@ -1238,26 +1238,20 @@ fn a_bundle_with_hidden_text_a_bad_name_or_too_much_text_is_refused() {
         skills: vec![skill],
         ..Bundle::default()
     };
-    let hooks = |hook| Bundle {
-        hooks: vec![hook],
-        ..Bundle::default()
-    };
     let hidden = "a\u{202e}b";
     let mut lined = skill("tidy", SKILL_ID);
     lined.line = hidden.to_owned();
-    let mut commanded = hook("Stop", None);
-    commanded.command = hidden.to_owned();
     for bundle in [
         section("T", hidden.to_owned()),
         section(hidden, "t".to_owned()),
         skills(lined),
-        hooks(commanded),
     ] {
         assert_eq!(code(joined([bundle])), "agents_bundle_text_refused");
     }
-    for bundle in [skills(skill("../up", SKILL_ID)), hooks(hook("a b", None))] {
-        assert_eq!(code(joined([bundle])), "agents_bundle_name_refused");
-    }
+    assert_eq!(
+        code(joined([skills(skill("../up", SKILL_ID))])),
+        "agents_bundle_name_refused"
+    );
     assert!(joined([section("T", "x".repeat(32 * 1024 - 1))]).is_ok());
     assert_eq!(
         code(joined([section("T", "x".repeat(32 * 1024))])),
@@ -1400,21 +1394,33 @@ fn a_server_that_names_a_variable_is_refused() {
 fn a_line_break_cannot_forge_a_line_of_the_owners_text() {
     for broken in ["\n", "\r", "\u{2028}", "\u{2029}"] {
         let forged = format!("a{broken}- forged");
-        for refused in [
-            Bundle {
-                hooks: vec![hook("PreToolUse", Some(&forged))],
-                ..Bundle::default()
-            },
-            Bundle {
-                sections: vec![Section {
-                    title: forged.clone(),
-                    text: "Two\nlines.".to_owned(),
-                }],
-                ..Bundle::default()
-            },
-        ] {
-            assert_eq!(code(joined([refused])), "agents_bundle_text_refused");
-        }
+        let refused = Bundle {
+            sections: vec![Section {
+                title: forged.clone(),
+                text: "Two\nlines.".to_owned(),
+            }],
+            ..Bundle::default()
+        };
+        assert_eq!(code(joined([refused])), "agents_bundle_text_refused");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_left_out_cannot_forge_a_line_of_the_owners_text() {
+    let state = stored();
+    let home = state.home("a");
+    for broken in ["\n", "\r", "\u{2028}", "\u{2029}"] {
+        let forged = format!("a{broken}- forged");
+        let hooks = [hook("PreToolUse", Some(&forged)), hook(&forged, None)];
+        let packs = Packs::place(&[], &hooks, false, false, &home, &state.layout).expect("placed");
+        assert_eq!(
+            packs.lines,
+            [
+                "- hook on PreToolUse: left out, it holds characters you could not see as they are",
+                "- hook: left out, no agent has its event",
+            ]
+        );
     }
 }
 
