@@ -1,5 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { choosePath, find, list, versions } from "../../../../crates/sdk/ts/src/generated/harness.ts";
+import { choosePath, find, list, refused, versions } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import type { HarnessRow } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { install, installMany, queued, settings, update } from "../../../../crates/sdk/ts/src/generated/installer.ts";
 import type { UpdateSettings } from "../../../../crates/sdk/ts/src/generated/installer.ts";
@@ -9,6 +9,16 @@ import { job, jobLines, marker, refusalWords } from "./jobs.ts";
 
 const chip = (value: string, tone: "success" | "muted" | "danger" | "accent"): Tree =>
   el({ kind: "status_chip", text: value, tone });
+
+/** Why a harness that is on this computer is not used: the file or folder someone else could
+ * change, and what to do. Inputs: the bound host and the harness. Output: the lines, none when
+ * nothing was passed over. */
+async function openLines(host: Host, one: HarnessRow): Promise<Tree[]> {
+  if (one.path !== null) return [];
+  const part = await refused(host, one.id);
+  if (!part.ok || part.value === null) return [];
+  return [text(clean(`${one.name} was found, but someone else who uses this computer could change ${part.value}, so CrazyAgent doesn't start it. Let only you and administrators change ${part.value}, or install ${one.name} again with its own installer, then select Check again.`), "warning")];
+}
 
 async function pathLines(host: Host, one: HarnessRow): Promise<Tree[]> {
   const found = await find(host, one.id);
@@ -48,6 +58,7 @@ async function card(host: Host, one: HarnessRow, waiting: readonly string[], rul
       ] })]
       : []),
     ...(one.chosen ? [text(one.gone ? "The file you chose is gone." : "You chose this file.", "muted")] : []),
+    ...await openLines(host, one),
     ...jobLines(found),
     ...await pathLines(host, one),
   );

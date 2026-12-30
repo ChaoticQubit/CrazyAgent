@@ -19,6 +19,11 @@ capability harness.find(id: text) -> HarnessFound
   needs: harness.read
   access: read
   words: "Look for an agent harness on this computer"
+capability harness.refused(id: text) -> option<text>
+  tier: t2
+  needs: harness.read
+  access: read
+  words: "See which file or folder keeps an agent harness from starting"
 capability harness.choose_path(id: text, path: option<text>) -> HarnessFound
   tier: t3
   needs: harness.write

@@ -13,6 +13,7 @@ use super::records::{Record, State};
 use super::terminal::{Answer, SESSION_TASK};
 use super::{AgentCaps, Asked, Driver, Held, Picked, RUNNING_MAX, failed, rejected};
 use crate::sdk_exec::PROGRAM_MISSING;
+use crate::start_checks::{PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME};
 
 /// How long an untouched session runs after its terminal was last read.
 const UNSEEN_FOR: Duration = Duration::from_secs(15 * 60);
@@ -91,7 +92,10 @@ impl AgentCaps {
             }
             Some(record) => match self.reopen(&mut held, &record.id, size) {
                 Ok(()) => return Ok(Answer::Opened(record.id)),
-                Err(Refusal::Failed { code }) if code == PROGRAM_MISSING && harness.is_none() => {}
+                Err(Refusal::Failed { code })
+                    if harness.is_none()
+                        && [PROGRAM_MISSING, PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME]
+                            .contains(&code.as_str()) => {}
                 Err(refusal) => return Err(refusal),
             },
             None => {}
@@ -162,11 +166,16 @@ impl AgentCaps {
         };
         let mut refused = None;
         for id in wanted {
-            let installed = known_harness(id)
-                .ok()
-                .is_some_and(|spec| self.harness_file(spec).is_ok());
-            if !installed {
+            let Ok(spec) = known_harness(id) else {
                 continue;
+            };
+            match self.harness_file(spec) {
+                Ok(_) => {}
+                Err(code @ (PROGRAM_REPLACEABLE | PROGRAM_SECOND_NAME)) => {
+                    refused.get_or_insert(code);
+                    continue;
+                }
+                Err(_) => continue,
             }
             match self.accounts.pick(id, project, SESSION_TASK) {
                 Ok(picked) => return Ok((id.to_owned(), picked)),
@@ -575,6 +584,26 @@ mod tests {
         assert_ne!(opened[0], opened[1]);
         assert_eq!(opened[2..], opened[..2]);
         assert_eq!(case.caps.held().records.all().count(), 2);
+    }
+
+    #[test]
+    fn a_harness_someone_else_could_replace_gives_another_or_its_own_refusal() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let case = case();
+        let bin = case.project.with_file_name("home").join(".local/bin");
+        let open_to_all = |name: &str| {
+            let mode = fs::Permissions::from_mode(0o777);
+            fs::set_permissions(bin.join(name), mode).expect("the mode");
+        };
+        open_to_all("claude");
+        let named = open(&case.caps, Some("claude-code"));
+        assert_eq!(code(named), "exec_program_replaceable");
+        let second = id_of(open(&case.caps, None));
+        assert_eq!(record(&case, &second).harness, "codex");
+        case.caps.stop(PLUGIN, second).expect("stopped");
+        open_to_all("codex");
+        assert_eq!(code(open(&case.caps, None)), "exec_program_replaceable");
+        assert!(case.caps.held().live.is_empty());
     }
 
     #[test]
