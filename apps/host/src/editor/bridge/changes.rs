@@ -283,6 +283,7 @@ fn row(file: &SetFile) -> Value {
             FileKind::Submodule => "submodule",
         },
         "marks": file.marks,
+        "content": file.after,
     })
 }
 

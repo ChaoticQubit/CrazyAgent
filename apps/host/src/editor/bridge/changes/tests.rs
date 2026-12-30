@@ -136,7 +136,11 @@ fn the_editor_lists_the_sets_the_page_lists_with_the_tree_an_accept_takes() {
         })]
     );
     let args = json!({ "id": agent.id, "head": shown.tree, "after": 0 });
-    let files = place.data("ide.change_files", args);
+    let mut files = place.data("ide.change_files", args);
+    for file in files["files"].as_array_mut().unwrap() {
+        let content = file.as_object_mut().unwrap().remove("content").unwrap();
+        assert_eq!(word(&content).len(), 40, "{file}");
+    }
     let row = |path: &str, status: &str, kind: &str, marks: Value| {
         json!({ "path": path, "named": true, "old_path": null, "status": status,
             "kind": kind, "marks": marks })

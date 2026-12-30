@@ -17,6 +17,8 @@ export interface ChangedFile {
   status: "added" | "deleted" | "renamed" | "modified";
   kind: "text" | "binary" | "link" | "submodule";
   marks: string[];
+  /** What git names the file's content after the change by, none for a deleted one. */
+  content: string | null;
 }
 
 /** The changes of one agent as the host last read them. */

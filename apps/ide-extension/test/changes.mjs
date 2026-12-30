@@ -7,7 +7,7 @@ export const set = (over) => ({
   target: "main", head: HEAD, total: 1, problem: null, ...over,
 });
 export const file = (over) => ({
-  path: "src/a.ts", named: true, old_path: null, status: "modified", kind: "text", marks: [], ...over,
+  path: "src/a.ts", named: true, old_path: null, status: "modified", kind: "text", marks: [], content: "c1", ...over,
 });
 export const ok = (data) => ({ kind: "ok", data });
 export const no = (code) => ({ kind: "rejected", code });
