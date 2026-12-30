@@ -33,6 +33,7 @@ let here: string | null = null;
 let names: ReadonlyMap<string, string> = new Map();
 let drawn: readonly Note[] = [];
 let form: Form | null = null;
+const left: string[] = [];
 let deleting: string | null = null;
 let search = "";
 let after: string | null = null;
@@ -87,9 +88,11 @@ function overflow(count: number): Tree[] {
   return [el({ kind: "notice", text: `${which} fit. An agent gets at most 24 notes and 12 KB, project notes first.`, tone: "warning" })];
 }
 
-/** Takes the page to another project, leaving behind what was open or searched for. */
+/** Takes the page to another project, leaving behind what was open or searched for. The next
+ * press throws a picked copy away, since drawing may write nothing. */
 function turnTo(project: string | null): void {
   if (project === here) return;
+  if (form?.kind === "found") left.push(form.folder);
   here = project;
   form = null;
   deleting = null;
@@ -228,6 +231,7 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   const inputs = press.inputs ?? {};
   const [verb, id = "", where = ""] = press.id.split(":");
   problem = "";
+  for (const folder of left.splice(0)) await dropFolder(host, folder);
   if (verb === "add") form = { kind: "add", typed: "", picked: "" };
   if (verb === "cancel") {
     if (form?.kind === "found") await dropFolder(host, form.folder);

@@ -1152,6 +1152,7 @@ let here                = null;
 let names                              = new Map();
 let drawn                  = [];
 let form              = null;
+const left           = [];
 let deleting                = null;
 let search = "";
 let after                = null;
@@ -1205,6 +1206,7 @@ function overflow(count        )         {
 
 function turnTo(project               )       {
   if (project === here) return;
+  if (form?.kind === "found") left.push(form.folder);
   here = project;
   form = null;
   deleting = null;
@@ -1335,6 +1337,7 @@ async function act(host      , press                                            
   const inputs = press.inputs ?? {};
   const [verb, id = "", where = ""] = press.id.split(":");
   problem = "";
+  for (const folder of left.splice(0)) await dropFolder(host, folder);
   if (verb === "add") form = { kind: "add", typed: "", picked: "" };
   if (verb === "cancel") {
     if (form?.kind === "found") await dropFolder(host, form.folder);
