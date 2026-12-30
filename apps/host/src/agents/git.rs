@@ -378,25 +378,9 @@ impl Git<'_> {
     /// program to run over files. Input: the lease. Output: done, or
     /// `agents_repo_runs_programs`.
     pub(crate) fn no_programs(&self, lease: &Lease) -> Result<(), &'static str> {
-        let out = self
-            .run(&Verb::EffectiveConfig {
-                lease: lease.clone(),
-            })?
-            .ok()?;
-        let named = out.split(|byte| *byte == 0).any(|entry| {
-            let key = entry
-                .split(|byte| *byte == b'\n')
-                .next()
-                .unwrap_or_default();
-            let key = String::from_utf8_lossy(key).to_ascii_lowercase();
-            PROGRAM_SETTINGS
-                .iter()
-                .any(|(start, end)| key.starts_with(start) && key.ends_with(end))
-        });
-        if named {
-            return Err("agents_repo_runs_programs");
-        }
-        Ok(())
+        names_no_program(self.run(&Verb::EffectiveConfig {
+            lease: lease.clone(),
+        })?)
     }
 
     /// Makes the project's `worktrees` folder under its state folder, refusing a link or a
@@ -449,6 +433,38 @@ impl Git<'_> {
             .and_then(|mut file| file.write_all(&text))
             .map_err(|_| UNSAFE)
     }
+}
+
+/// Refuses settings that name a program to run over files. Input: the run that listed them,
+/// each a key, a newline and its value ended by NUL. Output: done, `agents_repo_runs_programs`,
+/// or [`FAILED`] when git printed anything but settings, since it may have left some out.
+pub(crate) fn names_no_program(ran: Ran) -> Result<(), &'static str> {
+    let out = ran.ok()?;
+    let keys: Vec<String> = out
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.split(|byte| *byte == b'\n').next().unwrap_or(entry))
+        .map(|key| String::from_utf8_lossy(key).to_ascii_lowercase())
+        .collect();
+    let named = |key: &String| {
+        let mut programs = PROGRAM_SETTINGS.iter();
+        programs.any(|(start, end)| key.starts_with(start) && key.ends_with(end))
+    };
+    if keys.iter().any(named) {
+        return Err("agents_repo_runs_programs");
+    }
+    let is_key = |key: &String| {
+        key.split_once('.').is_some_and(|(section, _)| {
+            let mut letters = section.bytes();
+            letters.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    };
+    if let Some(other) = keys.iter().find(|key| !is_key(key)) {
+        let shown: String = other.chars().take(200).collect();
+        eprintln!("{FAILED} settings_unread said={shown}");
+        return Err(FAILED);
+    }
+    Ok(())
 }
 
 /// The object id on the last line of a run's output. Input: the output. Output: the id.
