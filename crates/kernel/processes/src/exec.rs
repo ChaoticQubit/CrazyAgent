@@ -853,9 +853,11 @@ fn launch(
     let pipe = || {
         spawn_gate::guarded(|| {
             let (reader, out) = std::io::pipe()?;
-            let (said, err) = match streams {
-                Streams::Apart => std::io::pipe().map(|(said, err)| (Some(said), err))?,
-                _ => (None, out.try_clone()?),
+            let (said, err) = if matches!(streams, Streams::Apart) {
+                let (said, err) = std::io::pipe()?;
+                (Some(said), err)
+            } else {
+                (None, out.try_clone()?)
             };
             std::io::Result::Ok((reader, out, said, err))
         })

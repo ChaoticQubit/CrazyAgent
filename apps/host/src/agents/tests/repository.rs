@@ -229,6 +229,9 @@ fn a_warning_before_the_first_setting_does_not_hide_the_program_it_names() {
     let warned = "echo 'warning: a word' >&2; ";
     assert_eq!(settings("printf 'core.bare\\nfalse\\0a.b\\0'"), Ok(()));
     assert_eq!(settings(program), Err("agents_repo_runs_programs"));
+    let mut lost = in_place_of_git(&case, "printf 'core.bare\\nfalse\\0'").expect("ran");
+    lost.said.whole = false;
+    assert_eq!(names_no_program(lost), Err("agents_git_failed"));
     assert_eq!(
         settings(&format!("{warned}{program}")),
         Err("agents_git_failed")

@@ -85,7 +85,7 @@ fn made(path: &[u8]) -> bool {
 /// The folders of the copy git said it could not open, each on a line of its own. Inputs: the
 /// copy and what git said. Output: the folders, a slash at the end of each, none when git said
 /// anything else, when a line names no folder that is closed, or when some of it was lost.
-fn unopened(copy: &Below, said: &Said) -> Option<Vec<Vec<u8>>> {
+pub(super) fn unopened(copy: &Below, said: &Said) -> Option<Vec<Vec<u8>>> {
     if !said.whole {
         return None;
     }

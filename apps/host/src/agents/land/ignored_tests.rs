@@ -3,9 +3,11 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
+use kernel_processes::exec::Said;
 use sdk::generated::agents::{Agent, Provide};
 
-use super::ignored::ignored_since;
+use super::below::Below;
+use super::ignored::{ignored_since, unopened};
 use super::putback_tests::{Thing, commit, file, finished, on_disk, put};
 use super::settle_tests::{activity, leftovers, stopped_at};
 use super::steps::acting;
@@ -562,4 +564,20 @@ fn a_warning_that_names_no_closed_folder_or_is_cut_short_keeps_the_copy() {
         give(folder, 0o755);
     }
     discard(&case, &agent).expect("discarded");
+}
+
+#[test]
+fn closed_folders_are_told_only_when_nothing_git_said_is_lost() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let shut = folder.path().join("shut");
+    fs::create_dir(&shut).expect("a folder");
+    give(&shut, 0o000);
+    let copy = Below::open(folder.path()).expect("open");
+    let said = |whole| Said {
+        data: format!("{SAID}shut/': Permission denied\n").into_bytes(),
+        whole,
+    };
+    let told = [true, false].map(|whole| unopened(&copy, &said(whole)));
+    give(&shut, 0o755);
+    assert_eq!(told, [Some(vec![b"shut/".to_vec()]), None]);
 }
