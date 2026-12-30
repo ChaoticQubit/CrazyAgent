@@ -184,6 +184,8 @@ fn what_cannot_be_deleted_of_a_copy_is_named_and_listed_and_costs_no_undo() {
     let place = left.strip_prefix(&case.project).expect("in the project");
     let place = format!("They are in {} in", place.display());
     assert_eq!(told(&case, "files_left", &place), 1);
+    let help = "turn off Locked in Finder's Get Info for each locked file there, then use Remove under Left over copies";
+    assert_eq!(told(&case, "files_left", help), 1);
     let listed = |case: &Case| {
         let left = case.caps.leftovers(PLUGIN, "p1".into(), 0);
         left.expect("the leftovers").items
