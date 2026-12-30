@@ -205,7 +205,7 @@ fn a_pipe_put_in_as_the_agent_is_stopped_holds_no_decision_up() {
 #[test]
 fn a_stopped_agents_file_git_never_ends_reading_refuses_soon_and_leaves_its_index_free() {
     let mut case = Case::new();
-    case.caps.copy_within = Duration::from_secs(3);
+    case.caps.git_limits.copy_within = Duration::from_secs(3);
     let agent = finished(&case);
     let tree = shown(&case, &agent);
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");

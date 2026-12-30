@@ -181,7 +181,7 @@ impl AgentCaps {
     ) -> Result<(String, String), &'static str> {
         let head = Self::shared_head(record);
         let over = head.as_ref().unwrap_or(&record.base);
-        let made = git.within(git.copy_within, || {
+        let made = git.within(git.limits.copy_within, || {
             Self::snapshot(git, &Self::lease(record), over, subject(&record.task))
         });
         made.map_err(|code| if git.cut() { UNCHECKED } else { code })
@@ -406,7 +406,7 @@ impl AgentCaps {
             return Err(failed(moved));
         }
         let ignored = Ignored::open(&record).map_err(failed)?;
-        let lost = git.within(git.copy_within, || ignored.set_aside(&git, &record));
+        let lost = git.within(git.limits.copy_within, || ignored.set_aside(&git, &record));
         let known = held.unkept.get(id).map_or(&[][..], Vec::as_slice);
         let read = without.is_some_and(|files| files == bounded(known.iter().cloned()));
         if !lost.is_empty() && !(read && lost.iter().all(|line| known.contains(line))) {

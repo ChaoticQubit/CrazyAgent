@@ -270,8 +270,8 @@ pub struct AgentCaps {
     answer_within: Duration,
     /// The longest the git runs of the check before a stop take together.
     check_within: Duration,
-    /// The longest the git runs that read a stopped agent's copy take together.
-    copy_within: Duration,
+    /// What the git runs of its projects may take of the computer.
+    git_limits: git::Limits,
     reads: Arc<reads::Reads>,
 }
 
@@ -301,7 +301,7 @@ impl AgentCaps {
             inputs: input_gate::Gates::default(),
             answer_within: reads::ANSWER_WITHIN,
             check_within: land::CHECK_WITHIN,
-            copy_within: git::COPY_WITHIN,
+            git_limits: git::Limits::default(),
             reads: Arc::default(),
             held: Mutex::new(Held {
                 records,
@@ -382,7 +382,7 @@ impl AgentCaps {
 
     fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {
         let mut git = Git::new(&self.layout, &self.exec, &self.runs, root, git::WAIT_MAX);
-        git.copy_within = self.copy_within;
+        git.limits = self.git_limits;
         git
     }
 

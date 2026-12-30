@@ -1,0 +1,143 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use kernel_processes::exec::{Containment, Runs};
+use landing::{Lease, Verb, Why};
+
+use crate::agents::AgentCaps;
+use crate::agents::tests::{Case, finished, git};
+
+/// Longer than a git run with nothing to wait for takes on a busy machine.
+const SOON: Duration = Duration::from_secs(20);
+
+/// A case with a finished agent, its copy and the lease git reads that copy with.
+fn copied() -> (Case, PathBuf, Lease) {
+    let case = Case::new();
+    let agent = finished(&case);
+    let copy = case.worktree(&agent);
+    let record = AgentCaps::record(&case.caps.held(), &agent.id).expect("the record");
+    (case, copy, AgentCaps::lease(&record))
+}
+
+fn pipe(at: &Path) {
+    let made = Command::new("/usr/bin/mkfifo").arg(at).status();
+    assert!(made.expect("mkfifo runs").success(), "{at:?}");
+}
+
+/// Puts a file of a size that takes no room on the disk.
+fn sparse(at: &Path, bytes: u64) {
+    fs::create_dir_all(at.parent().expect("a parent")).expect("its folder");
+    let file = fs::File::create(at).expect("a file");
+    file.set_len(bytes).expect("its length");
+}
+
+/// The files git reads whole, each of a size that is safe where nothing stops the run.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_git_run_that_takes_too_much_memory_is_stopped_whatever_file_it_reads() {
+    const FILE: u64 = 700 << 20;
+    const MOST: u64 = 96 << 20;
+    let (case, copy, lease) = copied();
+    for name in [".gitignore", "sub/.gitignore", "inner/.git/refs/heads/m"] {
+        if name.starts_with("inner") {
+            fs::create_dir_all(copy.join("inner/.git/objects")).expect("a folder");
+            fs::create_dir_all(copy.join("inner/.git/refs")).expect("a folder");
+            fs::write(copy.join("inner/.git/HEAD"), "ref: refs/heads/m\n").expect("a file");
+        }
+        let mut git = case.caps.git(&case.project);
+        git.limits.memory = MOST;
+        sparse(&copy.join(name), FILE);
+        let began = Instant::now();
+        let staged = git.stage_all(&lease);
+        assert!(staged.is_err() && git.cut(), "{name} {staged:?}");
+        assert!(began.elapsed() < SOON, "{name}");
+        assert!(!lease.gitdir.join("index.lock").exists(), "{name}");
+        fs::remove_file(copy.join(name)).expect("removed");
+    }
+    fs::remove_dir_all(copy.join("inner")).expect("removed");
+    let mut git = case.caps.git(&case.project);
+    git.limits.memory = MOST;
+    git.stage_all(&lease).expect("an ordinary copy");
+}
+
+#[test]
+fn a_run_without_input_has_its_input_ended() {
+    let case = Case::new();
+    let mut git = case.caps.git(&case.project);
+    git.wait_max = SOON;
+    let printed = git.told(&Verb::CatFileBatch, b"");
+    assert_eq!(printed, Ok(Vec::new()));
+}
+
+#[test]
+fn a_lock_that_was_there_before_the_run_stays() {
+    let (case, _, lease) = copied();
+    let mut git = case.caps.git(&case.project);
+    git.settings(&lease).expect("the settings");
+    let lock = lease.gitdir.join("index.lock");
+    fs::write(&lock, "of another git\n").expect("a lock");
+    git.wait_max = Duration::ZERO;
+    git.stage_all(&lease).expect_err("no time");
+    assert!(git.cut());
+    let kept = fs::read_to_string(&lock);
+    assert_eq!(kept.expect("the lock"), "of another git\n");
+}
+
+/// Says that the processes of a run did not all end.
+struct Unended;
+
+impl Containment for Unended {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        Err("a process is left")
+    }
+}
+
+fn unended(command: &mut Command) -> io::Result<(Child, Option<Box<dyn Containment>>)> {
+    let child = kernel_processes::spawn_gate::spawn(command)?;
+    Ok((child, Some(Box::new(Unended))))
+}
+
+#[test]
+fn a_run_whose_end_is_not_confirmed_fails_and_keeps_its_lock() {
+    let (case, copy, lease) = copied();
+    let mut settled = case.caps.git(&case.project);
+    settled.settings(&lease).expect("the settings");
+    let runs = Runs::contained(unended);
+    settled.runs = &runs;
+    let head = settled.output(&Verb::Head);
+    assert_eq!(head, Err(super::FAILED), "its answer is not taken");
+    sparse(&copy.join("long.bin"), 1 << 40);
+    settled.wait_max = Duration::from_secs(3);
+    settled.stage_all(&lease).expect_err("cut");
+    assert!(settled.cut());
+    assert!(lease.gitdir.join("index.lock").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_branch_moves_or_is_refused_soon_where_its_log_is_a_pipe() {
+    let case = Case::new();
+    let mut held = case.caps.git(&case.project);
+    held.wait_max = SOON;
+    let head = git(&case.project, &["rev-parse", "HEAD"]);
+    git(&case.project, &["branch", "agent/one"]);
+    let next = git(
+        &case.project,
+        &["commit-tree", "-m", "n", "-p", &head, "HEAD^{tree}"],
+    );
+    let log = case.project.join(".git/logs/refs/heads/agent/one");
+    fs::remove_file(&log).expect("the log");
+    pipe(&log);
+    let moved = held.run(&Verb::MoveBranch {
+        branch: "agent/one".into(),
+        new: next,
+        old: head,
+        why: Why::Reset,
+        id: "0".repeat(32),
+        identity: landing::engine_identity(),
+    });
+    assert!(moved.is_ok() && !held.cut(), "it waited for the pipe");
+}
