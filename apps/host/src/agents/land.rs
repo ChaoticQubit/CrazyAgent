@@ -29,6 +29,7 @@ mod in_the_way;
 pub(super) mod list;
 mod outside_merges;
 pub(super) mod settle;
+mod shared;
 pub(super) mod steps;
 pub(super) mod swap;
 pub(super) mod update;
@@ -87,6 +88,9 @@ const MOVED: &str = "agents_changes_moved";
 const MOVED_STOPPED: &str = "agents_changes_moved_after_stop";
 /// The refusal of a running agent's copy that could not be told in time or holds no one tree.
 const UNCHECKED: &str = "agents_changes_unchecked";
+
+/// The refusal of changes that do not fit the branch they go to as the owner's diff shows them.
+const CONFLICT: &str = "agents_accept_conflict";
 
 impl AgentCaps {
     /// Refuses a running agent's copy that does not hold the tree `shown`, within
@@ -239,7 +243,8 @@ impl AgentCaps {
     /// Stops an agent and puts its changes on the project's chosen branch, else the one it
     /// started from, as the chosen kind of commit with `message` as typed, refused unless
     /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says,
-    /// and refused when the agent merged work the project does not have, which Activity names.
+    /// and refused when the agent merged work the project does not have, which Activity names,
+    /// or decided on lines of the branch the diff does not show ([`CONFLICT`]).
     /// A copy that was written to since it was read is not removed.
     pub(super) fn accepted(
         &self,
@@ -297,14 +302,9 @@ impl AgentCaps {
         let tree = if old == record.base {
             tree
         } else {
-            Self::merge(
-                &git,
-                &record.base,
-                &old,
-                &snapshot,
-                "agents_accept_conflict",
-            )
-            .map_err(failed)?
+            let over = shared::for_accept(&git, &record, &old);
+            over.and_then(|over| shared::merged(&git, &over, &old, &snapshot, CONFLICT))
+                .map_err(failed)?
         };
         let mut parents = vec![old.clone()];
         if mode == LandingMode::Merge {
@@ -617,6 +617,10 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
 }
 
 #[cfg(test)]
+#[path = "land/history_tests.rs"]
+mod history_tests;
+
+#[cfg(test)]
 #[path = "land/ignored_tests.rs"]
 mod ignored_tests;
 
@@ -631,6 +635,10 @@ mod index_tests;
 #[cfg(test)]
 #[path = "land/list_tests.rs"]
 mod list_tests;
+
+#[cfg(test)]
+#[path = "land/many_histories_tests.rs"]
+mod many_histories_tests;
 
 #[cfg(test)]
 #[path = "land/moved_tests.rs"]

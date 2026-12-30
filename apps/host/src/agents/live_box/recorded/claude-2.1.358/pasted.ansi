@@ -1,0 +1,5 @@
+[?25l[m[H[J[48;5;236m  [38;5;231mlong long long long long long long long long long [39m  
+  [38;5;231mlong long long long long long long long long long [39m  
+  [38;5;231mlong long long[39m                                      [5;1H[38;5;220;49m∷[C[38;5;248;3mSwitched to Opus 5.5 because Opus 5.6 returned an [6;3Herror that could not be retried (400 [7;3Hmade-up-endpoint)[9;1H[38;5;220;23m∷[C[38;5;248;3mSwitched to Opus 5 because Opus 5.5 returned an [10;3Herror that could not be retried (400 [11;3Hmade-up-endpoint)[13;1H[38;5;211;23m∷[C[3mAPI Error: 400 made-up-endpoint[15;1H[38;5;244;23m──────────────────────────────────────────────────────
+[m❯ mark-plain[Csay[Cone[C[7m 
+[38;5;244;27m──────────────────────────────────────────────────────[18;3H[38;5;211m⏵⏵ bypass permissions on[38;5;248m (shift+tab to cycle)[16;22H[m>[?1l[?2004h[?1003h[?1006h]0;✳ Claude Code

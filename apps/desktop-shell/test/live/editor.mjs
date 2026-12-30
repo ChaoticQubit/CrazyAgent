@@ -188,12 +188,9 @@ try {
   assert.equal(read("loads"), loads, "the kept editor was not loaded again");
 
   writeFileSync(join(data, "press-changes"), "");
-  await until("the Changes page", () => page(`return location.hash === "#/project/${project}/changes"`));
-  await until("word that the app took the press", () => read("pressed") === "ok\n");
-  await hides("the editor hidden on the Changes page");
-  await pictures("editor-changes-page");
-  await go(tab);
-  await appears("the editor after the Changes page");
+  await until("an answer to the press", () => read("pressed") !== "");
+  assert.notEqual(read("pressed"), "ok\n", "an app that is not in front is not brought there by its editor");
+  assert.ok(await page(`return location.hash.startsWith(${JSON.stringify(tab)})`), "the page stays on the editor");
 
   await go("#/home");
   const other = await create("Other");

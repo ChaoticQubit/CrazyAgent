@@ -106,6 +106,30 @@ fn an_accept_starts_no_more_git_runs_than_it_needs() {
     }
 }
 
+/// The branch moved since the agent started, so its work is merged. What both histories hold is
+/// asked once, and only of an agent with commits of its own.
+#[test]
+fn an_accept_onto_a_branch_that_moved_asks_once_what_both_hold() {
+    for (mode, left, wanted) in [
+        (SQUASH, Left::Files, (0, 1)),
+        (SQUASH, Left::CommitAndFile, (1, 1)),
+        (MERGE, Left::Files, (0, 1)),
+        (MERGE, Left::CommitAndFile, (1, 1)),
+    ] {
+        let case = Case::new();
+        save(&case, None, mode);
+        let (agent, copy) = finished(&case);
+        leave(&copy, left);
+        put(&case.project, "owner.txt", "theirs\n");
+        commit(&case);
+        let runs = accepted(&case, &agent).0;
+        let runs = counted(&runs);
+        let of = |kind: &str| runs.get(kind).copied().unwrap_or_default();
+        let found = (of("MergeBase"), of("MergeTree"));
+        assert_eq!(found, wanted, "{mode:?} {left:?}");
+    }
+}
+
 #[test]
 fn an_accept_of_many_files_starts_as_many_git_runs_as_one_of_two() {
     let runs = |files: usize| {

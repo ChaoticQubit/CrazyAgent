@@ -113,6 +113,9 @@ pub(crate) enum Action {
     Read { id: String, from: u64 },
     /// Types bytes, given in hex, that the owner typed or pasted.
     Input { id: String, data_hex: String },
+    /// Types what the owner wrote in the box beside an agent's terminal, then Enter, unless
+    /// the agent may be asking for a choice.
+    Message { id: String, text: String },
     /// Types bytes, given in hex, by which the terminal itself answers the program.
     Reply { id: String, data_hex: String },
     /// Sets the size.
@@ -443,6 +446,10 @@ impl AgentCaps {
                 })
             }
             Action::Input { id, data_hex } => self.type_in(&id, &data_hex, true),
+            Action::Message { id, text } => {
+                self.message_from_box(&id, &text)?;
+                Ok(Answer::Done)
+            }
             Action::Reply { id, data_hex } => self.type_in(&id, &data_hex, false),
             Action::Resize { id, rows, cols } => {
                 let (owner, run) = self.opened(&self.held(), &id)?;
