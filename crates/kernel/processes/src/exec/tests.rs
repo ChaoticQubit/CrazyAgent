@@ -1050,6 +1050,28 @@ fn a_stop_of_a_run_not_confirmed_ended_is_refused() {
     assert_eq!(runs.stop(owner, ended), Err(RUN_UNKNOWN));
 }
 
+#[test]
+fn a_run_not_confirmed_ended_keeps_what_it_is_given_until_it_is_gone() {
+    let runs = Runs::contained(unconfirming);
+    let owner = Owner(1);
+    let kept = Arc::new(());
+    let holders = || Arc::strong_count(&kept);
+    let running = started(&runs, owner, "echo");
+    let give = |run| runs.keep_while_running(owner, run, kept.clone());
+    give(running).expect("a run");
+    assert_eq!(runs.kill(owner, running), Ok(End::Unconfirmed));
+    drained(&runs, owner, running);
+    assert_eq!(holders(), 2, "kept past the leader's end");
+    let ended = started(&runs, owner, "say");
+    drained(&runs, owner, ended);
+    give(ended).expect("a run");
+    assert_eq!(holders(), 3, "kept by a run that ended unconfirmed");
+    for run in [running, ended] {
+        assert_eq!(runs.stop(owner, run), Err(CLEANUP_UNCONFIRMED));
+    }
+    assert!(poll_until(Instant::now() + WAIT, || holders() == 1));
+}
+
 /// How often the table asked a [`Telling`] what it had done.
 #[cfg(target_os = "macos")]
 static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
