@@ -16,7 +16,7 @@ use sdk::generated::folders::{
 use sdk::generated::storage;
 use sha2::{Digest as _, Sha256};
 
-use crate::key_files::marks_a_key;
+use crate::key_files::{CopyFor, marks_a_key};
 
 use claims::{Claim, Part};
 
@@ -86,17 +86,17 @@ pub(crate) struct File {
 pub(crate) struct Tree(Vec<Entry>);
 
 /// What a walk may still take.
-struct Left {
+struct Left<'a> {
     files: usize,
     bytes: usize,
     entries: usize,
-    skipped: fn(&str) -> bool,
+    skipped: &'a dyn Fn(&str) -> bool,
     /// The paths `skipped` named, in the order they were met.
     left_out: Vec<String>,
 }
 
-impl Left {
-    fn new(skipped: fn(&str) -> bool) -> Self {
+impl<'a> Left<'a> {
+    fn new(skipped: &'a dyn Fn(&str) -> bool) -> Self {
         Self {
             files: FILES_MAX,
             bytes: BYTES_MAX,
@@ -120,14 +120,14 @@ impl Tree {
     }
 
     fn read_watched(root: &Path, watch: Watch<'_>) -> Result<Self, &'static str> {
-        Ok(Self::read_without(root, |_| false, watch)?.0)
+        Ok(Self::read_without(root, &|_| false, watch)?.0)
     }
 
     /// Reads a folder but for the paths `skipped` names, which are never opened. Output: its
     /// content and those paths.
     fn read_without(
         root: &Path,
-        skipped: fn(&str) -> bool,
+        skipped: &dyn Fn(&str) -> bool,
         watch: Watch<'_>,
     ) -> Result<(Self, Vec<String>), &'static str> {
         let mut entries = Vec::new();
@@ -247,12 +247,12 @@ fn shown(name: &str) -> bool {
 }
 
 /// Whether a picked folder's entry stays out of the app's copy: a hidden one but a manifest
-/// folder, or one whose name marks a key or a password.
-fn left_out(path: &str) -> bool {
+/// folder, or one whose name marks a key or a password in a folder copied for that.
+fn left_out(path: &str, copied: CopyFor) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.starts_with('.') {
         true => !MANIFEST_FOLDERS.contains(&path),
-        false => marks_a_key(name),
+        false => marks_a_key(name, copied),
     }
 }
 
@@ -289,10 +289,14 @@ pub(crate) struct Kept {
     pub(crate) left_out: Vec<String>,
 }
 
-/// What a copy of a folder holds, without what stays out of it. Input: the folder's real path.
-/// Output: the content and the paths left out.
-fn wanted(picked: &Path, watch: Watch<'_>) -> Result<(Tree, Vec<String>), &'static str> {
-    let (tree, left_out) = Tree::read_without(picked, left_out, watch)?;
+/// What a copy of a folder holds, without what stays out of it. Inputs: the folder's real path
+/// and what it is copied for. Output: the content and the paths left out.
+fn wanted(
+    picked: &Path,
+    copied: CopyFor,
+    watch: Watch<'_>,
+) -> Result<(Tree, Vec<String>), &'static str> {
+    let (tree, left_out) = Tree::read_without(picked, &|path| left_out(path, copied), watch)?;
     let tree = tree.without_empty();
     match (tree.0.is_empty(), left_out.is_empty()) {
         (true, true) => Err("folders_empty"),
@@ -302,8 +306,8 @@ fn wanted(picked: &Path, watch: Watch<'_>) -> Result<(Tree, Vec<String>), &'stat
 }
 
 /// Keeps the app's own copy of a folder, but for hidden files, those named like a key and
-/// folders with nothing left in them. Inputs: the state folder and the picked folder by its
-/// real path. Output: the copy, which no sweep takes for one nothing wants while this host runs.
+/// folders with nothing left in them. Inputs: the state folder, the picked folder by its real
+/// path and what it is copied for. Output: the copy, which no sweep takes for one nothing wants while this host runs.
 ///
 /// # Errors
 ///
@@ -311,8 +315,12 @@ fn wanted(picked: &Path, watch: Watch<'_>) -> Result<(Tree, Vec<String>), &'stat
 /// for one whose every file is hidden or named like a key,
 /// `folders_unsupported` where no link-free copy can be made and `folders_failed` for a copy
 /// that cannot be written, which leaves nothing behind.
-pub(crate) fn keep(state_root: &Path, picked: &Path) -> Result<Kept, &'static str> {
-    let (kept, claim) = keep_watched(state_root, picked, &|_| Ok(()))?;
+pub(crate) fn keep(
+    state_root: &Path,
+    picked: &Path,
+    copied: CopyFor,
+) -> Result<Kept, &'static str> {
+    let (kept, claim) = keep_watched(state_root, picked, copied, &|_| Ok(()))?;
     claim.picked();
     Ok(kept)
 }
@@ -334,12 +342,13 @@ fn store_in(state_root: &Path) -> io::Result<PathBuf> {
 fn keep_watched(
     state_root: &Path,
     picked: &Path,
+    copied: CopyFor,
     watch: Watch<'_>,
 ) -> Result<(Kept, Claim), &'static str> {
     if !cfg!(unix) {
         return Err("folders_unsupported");
     }
-    let (tree, left_out) = wanted(picked, watch)?;
+    let (tree, left_out) = wanted(picked, copied, watch)?;
     let id = tree.id();
     let failed = |_: io::Error| "folders_failed";
     let store = store_in(state_root).map_err(failed)?;

@@ -587,7 +587,7 @@ fn kept(state_root: &std::path::Path, files: &[(&str, &str, bool)]) -> String {
         }
     }
     std::fs::create_dir_all(state_root).expect("made");
-    crate::sdk_folders::keep(state_root, &picked)
+    crate::sdk_folders::keep(state_root, &picked, crate::key_files::CopyFor::Packs)
         .expect("kept")
         .id
 }

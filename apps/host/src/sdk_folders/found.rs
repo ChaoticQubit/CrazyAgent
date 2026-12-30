@@ -18,6 +18,7 @@ use sha2::{Digest as _, Sha256};
 use super::claims::Claim;
 use super::walk::{HELD, held, kind, refusal};
 use super::{Kept, out_of_bounds, shown};
+use crate::key_files::CopyFor;
 use crate::layout::HOST_ACCESS;
 
 #[cfg(test)]
@@ -311,7 +312,7 @@ impl Tool {
     /// As [`Self::keep`].
     pub(super) fn look(&self, folder: &str) -> Result<LookedFolder, &'static str> {
         let real = self.named(folder)?;
-        let (tree, _) = super::wanted(&real, &|_| Ok(()))?;
+        let (tree, _) = super::wanted(&real, CopyFor::Packs, &|_| Ok(()))?;
         let linked = real != self.own.join(folder);
         Ok(LookedFolder {
             digest: tree.id(),
@@ -334,6 +335,11 @@ impl Tool {
     /// nothing of that name is there, `folders_unsafe` for a link to the home folder, above it,
     /// to the app's data or to a place of keys, else what [`super::keep`] refuses.
     pub(super) fn keep(&self, folder: &str) -> Result<(Kept, Claim), &'static str> {
-        super::keep_watched(&self.state_root, &self.named(folder)?, &|_| Ok(()))
+        super::keep_watched(
+            &self.state_root,
+            &self.named(folder)?,
+            CopyFor::Packs,
+            &|_| Ok(()),
+        )
     }
 }
