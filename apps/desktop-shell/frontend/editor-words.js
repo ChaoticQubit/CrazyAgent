@@ -56,7 +56,7 @@ const SENTENCES = Object.freeze({
   host_unanswered: "CrazyAgent's background service stopped answering.",
   exchange_timed_out: "CrazyAgent's background service took too long to answer.",
   editor_view_failed: "The editor could not be shown in this window.",
-  editor_network_unheld: ["This version of macOS cannot hold the editor's pages to this project's network setting. Update macOS, or choose the open network for this project.", NO_RETRY],
+  editor_network_unheld: ["This version of macOS cannot hold the editor's pages to this project's network setting. Update macOS, or open the project in another editor.", NO_RETRY],
   editor_view_crashed: "The editor's page stopped working more than once. Text that was not saved may be gone.",
   editor_view_missing: "The editor's view was closed.",
   editor_apart_failed: "The editor could not open in its own window. Try again.",
