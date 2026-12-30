@@ -126,8 +126,9 @@ fn settled_whole(case: &Case, passed: &[String]) {
 }
 
 /// Every point of a change in the order it passes them.
-const POINTS: [&str; 15] = [
+const POINTS: [&str; 16] = [
     "noted",
+    "made",
     "locked",
     "seen",
     "staging",
@@ -397,7 +398,7 @@ fn the_owners_own_commit_stopped_at_any_point_leaves_no_lock() {
         });
         if let Some(done) = ended {
             done.expect("committed");
-            assert!(number > 4, "{passed:?}");
+            assert!(number > 5, "{passed:?}");
             break;
         }
         case.caps = case.restarted();

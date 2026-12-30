@@ -201,6 +201,12 @@ impl Below {
 
     /// Makes a new empty file at a path of the host's own.
     pub(crate) fn create(&self, path: &[u8]) -> io::Result<File> {
+        self.create_as(path, Mode::from_raw_mode(0o644))
+    }
+
+    /// Makes a new empty file at a path, with a mode. Output: it, open to be written, or the
+    /// error, `AlreadyExists` for a taken path.
+    pub(crate) fn create_as(&self, path: &[u8], mode: Mode) -> io::Result<File> {
         const NEW: OFlags = OFlags::WRONLY
             .union(OFlags::CREATE)
             .union(OFlags::EXCL)
@@ -208,7 +214,7 @@ impl Below {
             .union(OFlags::CLOEXEC);
         let (parent, leaf) = split(path)?;
         let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
-        let made = rustix::fs::openat(&parent, leaf, NEW, Mode::from_raw_mode(0o644))?;
+        let made = rustix::fs::openat(&parent, leaf, NEW, mode)?;
         Ok(File::from(made))
     }
 
@@ -300,7 +306,7 @@ impl Below {
     /// Renames as [`Self::rename`] does, in one step of the disk or as a second name that then
     /// becomes the only one, so the file is the same one all along. Output: the error,
     /// `Unsupported` for a disk that can do neither, with nothing moved.
-    pub(crate) fn rename_new(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
+    fn rename_new(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
         let ((from, old), (to, new)) = (split(from)?, split(to)?);
         let from = self.folder(from)?.ok_or(ErrorKind::NotFound)?;
         let to = other.folder(to)?.ok_or(ErrorKind::NotADirectory)?;
