@@ -100,6 +100,7 @@ test("after a skill is added the page lists what was left out of the copy", asyn
 test("a refused pick or skill says why, and a cancelled one says nothing", async () => {
   const cases = [
     [{ "owner.keep_folder": refused("folders_link") }, "That folder holds a link or a second name of a file, so nothing was added."],
+    [{ "owner.keep_folder": refused("folders_left_out") }, "Every file there is hidden or has a name that looks like a key."],
     [{ "packs.add_skill": refused("packs_skill_no_file") }, "That folder has no SKILL.md file."],
     [{ "packs.add_skill": refused("packs_skill_files") }, "A skill can have up to 64 files."],
     [{ "packs.add_skill": refused("something_else") }, "That did not work. Try again."],

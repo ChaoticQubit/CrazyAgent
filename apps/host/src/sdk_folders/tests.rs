@@ -328,6 +328,10 @@ fn a_folder_over_the_bounds_or_with_nothing_in_it_is_refused() {
     fs::remove_dir_all(case.picked()).expect("removed");
     fs::create_dir_all(case.picked().join("only/folders")).expect("made");
     assert_eq!(case.keep(), Err("folders_empty"));
+    case.put(".DS_Store", "");
+    case.put("key-decisions.md", "Use tabs.");
+    case.put("only/design-tokens.md", "Blue.");
+    assert_eq!(case.keep(), Err("folders_left_out"));
 }
 
 #[test]

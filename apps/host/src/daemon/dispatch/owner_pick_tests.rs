@@ -506,6 +506,25 @@ fn a_picked_folder_is_kept_where_it_is_and_its_name_is_then_taken() {
 }
 
 #[test]
+fn a_note_left_out_by_its_name_is_named_before_the_hidden_files() {
+    let rig = rig();
+    let picked = rig.base.join("next");
+    std::fs::write(picked.join("style.md"), "Use tabs.").unwrap();
+    for at in 0..33 {
+        let folder = picked.join(format!("a{at:02}"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(".DS_Store"), "").unwrap();
+    }
+    std::fs::write(picked.join("key-decisions.md"), "Ship weekly.").unwrap();
+    let value = json!(["notes", rig.folder("next")]).to_string();
+    let kept = rig.pick(Picking::KeepFolder, &value);
+    let named = kept["left_out"].as_array().expect("names");
+    assert_eq!((named.len(), &kept["left_out_count"]), (32, &json!(34)));
+    assert_eq!(named[0], "key-decisions.md");
+    assert_eq!(named[1], "a00/.DS_Store");
+}
+
+#[test]
 fn a_picked_folder_is_kept_as_the_apps_own_copy_and_no_path_is_answered() {
     let rig = rig();
     let skill = |path: &str| json!(["skill", path]).to_string();

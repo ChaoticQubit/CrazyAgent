@@ -1032,6 +1032,7 @@ const HOOKS = "Hooks are commands that agents run on their own at set moments. A
 const SENTENCES                                   = {
   folders_changed: "A file changed while it was read. Nothing was added.",
   folders_empty: "That folder has no files to keep.",
+  folders_left_out: "Every file there is hidden or has a name that looks like a key.",
   folders_failed: "The folder couldn't be copied.",
   folders_link: "That folder holds a link or a second name of a file, so nothing was added.",
   folders_name: "A file name in that folder hides characters, so nothing was added.",

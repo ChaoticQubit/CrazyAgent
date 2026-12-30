@@ -333,7 +333,8 @@ pub(crate) struct Kept {
 ///
 /// # Errors
 ///
-/// What [`Tree::read`] refuses, `folders_empty` for a folder with no file,
+/// What [`Tree::read`] refuses, `folders_empty` for a folder with no file, `folders_left_out`
+/// for one whose every file is hidden or named like a key,
 /// `folders_unsupported` where no link-free copy can be made and `folders_failed` for a copy
 /// that cannot be written, which leaves nothing behind.
 pub(crate) fn keep(state_root: &Path, picked: &Path) -> Result<Kept, &'static str> {
@@ -347,7 +348,10 @@ fn keep_watched(state_root: &Path, picked: &Path, watch: Watch<'_>) -> Result<Ke
     let (tree, left_out) = Tree::read_without(picked, left_out, watch)?;
     let tree = tree.without_empty();
     if tree.0.is_empty() {
-        return Err("folders_empty");
+        return Err(match left_out.is_empty() {
+            true => "folders_empty",
+            false => "folders_left_out",
+        });
     }
     let id = tree.id();
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
