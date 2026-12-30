@@ -1809,6 +1809,17 @@ impl packs::Serve for Unserved {
         })
     }
 
+    fn look_skills(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _skills: alloc::vec::Vec<sdk::generated::packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::packs::LookedSkill>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn import_skills(
         &self,
         _host: &dyn sdk::Host,
@@ -8306,6 +8317,30 @@ impl sdk::Host for Bound<'_, '_> {
                 self.served.packs.find_skills(&host, self.caller.plugin())
             },
             packs::check_find_skills_output,
+        )
+    }
+
+    /// Calls packs.look_skills (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_look_skills(
+        &self,
+        skills: alloc::vec::Vec<sdk::generated::packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::packs::LookedSkill>, Refusal> {
+        self.caller.serve(
+            &packs::LOOK_SKILLS,
+            skills,
+            |skills| packs::check_look_skills_input(skills),
+            |provider, skills| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .look_skills(&host, self.caller.plugin(), skills)
+            },
+            |output| packs::check_look_skills_output(output),
         )
     }
 

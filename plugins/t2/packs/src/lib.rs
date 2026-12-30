@@ -14,8 +14,8 @@ use alloc::vec::Vec;
 
 use sdk::Refusal;
 use sdk::generated::packs::{
-    FoundSkills, Hook, HookFolder, HookGroup, HookProblem, ImportedSkill, ListedHook, PacksChanged,
-    Serve, Skill, SkillDetail, SkillFile, WantedSkill, emit_packs_changed,
+    FoundSkills, Hook, HookFolder, HookGroup, HookProblem, ImportedSkill, ListedHook, LookedSkill,
+    PacksChanged, Serve, Skill, SkillDetail, SkillFile, WantedSkill, emit_packs_changed,
 };
 use sdk::generated::{folders, storage};
 use sdk::launch::{Asked, Bundle};
@@ -90,6 +90,10 @@ impl import::Tools for Live<'_> {
         folders::found(self.0, tool.into(), from)
     }
 
+    fn look(&self, tool: &str, folder: &str) -> Result<folders::LookedFolder, Refusal> {
+        folders::look_found(self.0, tool.into(), folder.into())
+    }
+
     fn keep(&mut self, tool: &str, folder: &str) -> Result<folders::KeptFolder, Refusal> {
         folders::keep_found(self.0, tool.into(), folder.into())
     }
@@ -160,6 +164,16 @@ impl Serve for Packs {
     /// Serves packs.find_skills.
     fn find_skills(&self, host: &dyn sdk::Host, _: &'static str) -> Result<FoundSkills, Refusal> {
         import::find(&Live(host), &Live(host))
+    }
+
+    /// Serves packs.look_skills.
+    fn look_skills(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        picked: Vec<WantedSkill>,
+    ) -> Result<Vec<LookedSkill>, Refusal> {
+        Ok(import::look(&Live(host), &picked))
     }
 
     /// Serves packs.import_skills.

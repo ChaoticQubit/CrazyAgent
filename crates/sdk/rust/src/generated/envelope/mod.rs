@@ -1703,6 +1703,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_input::<packs::FindSkillsInput>(input)?.into_parts();
             crate::wire::call_output(host.packs_find_skills().map(packs::FindSkillsOutput::from))
         }
+        "packs.look_skills" => {
+            let (p0,) = crate::wire::call_input::<packs::LookSkillsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.packs_look_skills(p0)
+                    .map(packs::LookSkillsOutput::from),
+            )
+        }
         "packs.import_skills" => {
             let (p0, p1) = crate::wire::call_input::<packs::ImportSkillsInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -2609,6 +2616,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "packs.skill" => Some(&super::packs::SKILL),
         "packs.add_skill" => Some(&super::packs::ADD_SKILL),
         "packs.find_skills" => Some(&super::packs::FIND_SKILLS),
+        "packs.look_skills" => Some(&super::packs::LOOK_SKILLS),
         "packs.import_skills" => Some(&super::packs::IMPORT_SKILLS),
         "packs.switch_skill" => Some(&super::packs::SWITCH_SKILL),
         "packs.remove_skill" => Some(&super::packs::REMOVE_SKILL),

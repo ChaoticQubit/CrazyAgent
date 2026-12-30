@@ -5,7 +5,8 @@ type SkillDetail { name: text, description: text, header: list<text>, text: text
 type FoundSkill { tools: list<text>, folder: text, name: text, description: text }
 type LeftSkill { tool: text, folder: text, why: text }
 type FoundSkills { skills: list<FoundSkill>, more: u32, left: list<LeftSkill>, left_more: u32 }
-type WantedSkill { tool: text, folder: text, name: text, description: text }
+type WantedSkill { tool: text, folder: text, name: text, description: text, digest: option<text> }
+type LookedSkill { digest: option<text>, place: option<text>, problem: option<text> }
 type ImportedSkill { name: text, problem: option<text>, left_out: list<text>, left_out_count: u32 }
 type Hook { event: text, matcher: option<text>, command: text, timeout: option<u32> }
 type HookProblem { what: text, name: text }
@@ -33,6 +34,11 @@ capability packs.find_skills() -> FoundSkills
   needs: packs.write
   access: write
   words: "Look for the skills of your own Claude Code and Codex"
+capability packs.look_skills(skills: list<WantedSkill>) -> list<LookedSkill>
+  tier: t2
+  needs: packs.write
+  access: write
+  words: "See what a copy of the skills picked from your own Claude Code or Codex would hold"
 capability packs.import_skills(project: option<text>, skills: list<WantedSkill>) -> list<ImportedSkill>
   tier: t2
   needs: packs.confirm

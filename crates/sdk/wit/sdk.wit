@@ -2468,6 +2468,13 @@ interface packs-types {
     folder: string,
     name: string,
     description: string,
+    digest: option<string>,
+  }
+
+  record looked-skill {
+    digest: option<string>,
+    place: option<string>,
+    problem: option<string>,
   }
 
   record imported-skill {
@@ -2528,6 +2535,7 @@ interface packs {
     hook-folder,
     hook-group,
     imported-skill,
+    looked-skill,
     skill as packs-skill,
     skill-detail,
     wanted-skill,
@@ -2540,6 +2548,8 @@ interface packs {
   add-skill: func(project: option<string>, folder: string) -> result<string, refusal>;
 
   find-skills: func() -> result<found-skills, refusal>;
+
+  look-skills: func(skills: list<wanted-skill>) -> result<list<looked-skill>, refusal>;
 
   import-skills: func(
     project: option<string>,
