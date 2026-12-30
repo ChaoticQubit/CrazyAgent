@@ -52,8 +52,17 @@ const WORDS: [&str; 9] = [
     "serviceaccount",
 ];
 
-/// The words that mark one too, but in a Markdown file's name are what it writes about.
+/// The words that mark one too, but may be what a Markdown file writes about.
 const TOPICS: [&str; 4] = ["key", "keys", "token", "tokens"];
+
+/// What a folder is copied for. A Markdown file named by one of [`TOPICS`], as `api-keys.md`, is
+/// a help page in a skill's or a hook's folder and stays there. A note's whole text is given to
+/// agents, so among notes such a file is left out as any other named like a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyFor {
+    Packs,
+    Notes,
+}
 
 /// Two words that mark a key side by side, as in a service account's file.
 const PAIR: [&str; 2] = ["service", "account"];
@@ -102,11 +111,11 @@ pub(crate) fn is_key_file(name: &str) -> bool {
 }
 
 /// Whether a name is a key file's or holds a word for a key or a password, its words split at
-/// its capitals or not. Input: the name without its folder.
-pub(crate) fn marks_a_key(name: &str) -> bool {
+/// its capitals or not. Inputs: the name without its folder and what its folder is copied for.
+pub(crate) fn marks_a_key(name: &str, copied: CopyFor) -> bool {
     let lower = name.to_lowercase();
-    let prose = lower.ends_with(".md");
-    let marks = |word: &str| WORDS.contains(&word) || (!prose && TOPICS.contains(&word));
+    let help = copied == CopyFor::Packs && lower.ends_with(".md");
+    let marks = |word: &str| WORDS.contains(&word) || (!help && TOPICS.contains(&word));
     let parts = words(name);
     is_key_file(name)
         || parts.iter().any(|word| marks(word))
@@ -116,7 +125,9 @@ pub(crate) fn marks_a_key(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_key_file, marks_a_key};
+    use super::{CopyFor, is_key_file, marks_a_key};
+
+    const EACH: [CopyFor; 2] = [CopyFor::Packs, CopyFor::Notes];
 
     #[test]
     fn a_key_file_is_known_by_its_name_and_so_is_a_copy_of_it() {
@@ -135,7 +146,11 @@ mod tests {
             "id_rsa",
             "store.p12.backup.2",
         ] {
-            assert!(is_key_file(name) && marks_a_key(name), "{name}");
+            assert!(is_key_file(name), "{name}");
+            assert!(
+                EACH.iter().all(|&copied| marks_a_key(name, copied)),
+                "{name}"
+            );
         }
     }
 
@@ -143,9 +158,6 @@ mod tests {
     fn an_ordinary_file_is_no_key_file() {
         for name in [
             "authentication.md",
-            "keys.md",
-            "api-keys.md",
-            "token.md",
             "author.json",
             "oauth.json",
             "auth.json.md",
@@ -158,10 +170,32 @@ mod tests {
             "pub",
             "",
         ] {
-            assert!(!is_key_file(name) && !marks_a_key(name), "{name}");
+            assert!(!is_key_file(name), "{name}");
+            assert!(
+                !EACH.iter().any(|&copied| marks_a_key(name, copied)),
+                "{name}"
+            );
         }
         for name in ["keys.txt", "secrets.md", "passwords.md", "myToken.json"] {
-            assert!(marks_a_key(name), "{name}");
+            assert!(
+                EACH.iter().all(|&copied| marks_a_key(name, copied)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_markdown_file_that_writes_about_keys_is_left_out_of_notes_alone() {
+        for name in [
+            "keys.md",
+            "api-keys.md",
+            "key-rotation.md",
+            "token.md",
+            "designTokens.MD",
+        ] {
+            assert!(!is_key_file(name), "{name}");
+            assert!(!marks_a_key(name, CopyFor::Packs), "{name}");
+            assert!(marks_a_key(name, CopyFor::Notes), "{name}");
         }
     }
 }

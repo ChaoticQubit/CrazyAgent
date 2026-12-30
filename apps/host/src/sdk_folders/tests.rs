@@ -11,6 +11,7 @@ use super::claims::Claim;
 use super::{
     BYTES_MAX, FILES_MAX, FolderCaps, STORE, Step, Tree, Watch, drop_unused, keep, stored,
 };
+use crate::key_files::CopyFor;
 use crate::sdk_storage::StorageCaps;
 use crate::serving::{self, Serving};
 
@@ -49,11 +50,12 @@ impl Case {
     }
 
     fn keep(&self) -> Result<String, &'static str> {
-        keep(&self.state(), &self.picked()).map(|kept| kept.id)
+        keep(&self.state(), &self.picked(), CopyFor::Packs).map(|kept| kept.id)
     }
 
     fn keep_watched(&self, watch: Watch<'_>) -> Result<String, &'static str> {
-        super::keep_watched(&self.state(), &self.picked(), watch).map(|(kept, _)| kept.id)
+        super::keep_watched(&self.state(), &self.picked(), CopyFor::Packs, watch)
+            .map(|(kept, _)| kept.id)
     }
 
     fn store(&self) -> Vec<String> {
@@ -169,7 +171,7 @@ fn hidden_and_key_like_files_of_a_picked_folder_are_not_kept() {
             "tokenizer.py",
         ]
     );
-    let kept = keep(&case.state(), &case.picked()).expect("kept");
+    let kept = keep(&case.state(), &case.picked(), CopyFor::Packs).expect("kept");
     assert_eq!(kept.id, id);
     for named in [
         ".git",
@@ -260,7 +262,7 @@ fn a_picked_path_that_passes_through_a_link_is_refused() {
     let linked = case.base().join("linked");
     std::os::unix::fs::symlink(case.base(), &linked).expect("linked");
     assert_eq!(
-        keep(&case.state(), &linked.join("picked")),
+        keep(&case.state(), &linked.join("picked"), CopyFor::Packs),
         Err("folders_link")
     );
 }
@@ -347,9 +349,10 @@ fn a_folder_over_the_bounds_or_with_nothing_in_it_is_refused() {
     fs::create_dir_all(case.picked().join("only/folders")).expect("made");
     assert_eq!(case.keep(), Err("folders_empty"));
     case.put(".DS_Store", "");
-    case.put("password-rules.md", "Use tabs.");
-    case.put("only/secret-colours.md", "Blue.");
-    assert_eq!(case.keep(), Err("folders_left_out"));
+    case.put("key-decisions.md", "Use tabs.");
+    case.put("only/design-tokens.md", "Blue.");
+    let kept = keep(&case.state(), &case.picked(), CopyFor::Notes);
+    assert_eq!(kept, Err("folders_left_out"));
 }
 
 #[test]
@@ -549,7 +552,7 @@ fn a_slow_copy_holds_up_no_other_copy_and_no_removal_and_loses_nothing() {
         scope.spawn(move || {
             let caps = FolderCaps::new(&state, None, std::time::Instant::now());
             let removed = caps.drop("packs", gone);
-            let kept = keep(&state, &other.picked()).map(|kept| kept.id);
+            let kept = keep(&state, &other.picked(), CopyFor::Packs).map(|kept| kept.id);
             done.send((removed, kept)).expect("told");
         });
         let meanwhile = finished.recv_timeout(SOON);
@@ -613,7 +616,8 @@ fn a_copy_a_running_import_needs_is_not_taken_out() {
 fn a_copy_a_running_import_needs_stays_when_a_pick_of_it_is_over() {
     let case = Case::new();
     let (kept, claim) =
-        super::keep_watched(&case.state(), &case.picked(), &|_| Ok(())).expect("kept");
+        super::keep_watched(&case.state(), &case.picked(), CopyFor::Packs, &|_| Ok(()))
+            .expect("kept");
     let mut db = crate::store::open(&case.state()).expect("the store");
     let tx = db.transaction().expect("a write");
     let log = serving::writing(&tx, &Arc::new(Serving::new()));

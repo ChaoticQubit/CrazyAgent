@@ -515,13 +515,36 @@ fn a_note_left_out_by_its_name_is_named_before_the_hidden_files() {
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join(".DS_Store"), "").unwrap();
     }
-    std::fs::write(picked.join("password-rules.md"), "Ship weekly.").unwrap();
+    std::fs::write(picked.join("key-decisions.md"), "Ship weekly.").unwrap();
     let value = json!(["notes", rig.folder("next")]).to_string();
     let kept = rig.pick(Picking::KeepFolder, &value);
     let named = kept["left_out"].as_array().expect("names");
     assert_eq!((named.len(), &kept["left_out_count"]), (32, &json!(34)));
-    assert_eq!(named[0], "password-rules.md");
+    assert_eq!(named[0], "key-decisions.md");
     assert_eq!(named[1], "a00/.DS_Store");
+}
+
+#[test]
+fn a_file_that_writes_about_keys_stays_with_a_skill_or_hooks_and_out_of_the_notes() {
+    let rig = rig();
+    let picked = rig.base.join("next");
+    let about = ["api-keys.md", "key-rotation.md", "token.md"];
+    for name in about.into_iter().chain(["style.md", "secrets.md"]) {
+        std::fs::write(picked.join(name), "Ship weekly.").unwrap();
+    }
+    let left_out = |purpose: &str| {
+        let value = json!([purpose, rig.folder("next")]).to_string();
+        let kept = rig.pick(Picking::KeepFolder, &value);
+        let mut named: Vec<String> = serde_json::from_value(kept["left_out"].clone()).unwrap();
+        named.sort();
+        named
+    };
+    assert_eq!(left_out("skill"), ["secrets.md"]);
+    assert_eq!(left_out("hooks"), ["secrets.md"]);
+    assert_eq!(
+        left_out("notes"),
+        ["api-keys.md", "key-rotation.md", "secrets.md", "token.md"]
+    );
 }
 
 #[test]
