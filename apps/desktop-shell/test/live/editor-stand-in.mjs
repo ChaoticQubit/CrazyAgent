@@ -10,12 +10,58 @@ echo "$mode" >> starts
 exec /usr/bin/perl "$here/stand-in.pl" "$@"
 `;
 
+/** The extension's side of the bridge: it trades the one-time key for a session, takes what the
+ * host asks, shows a terminal by reading it once before saying so, and keeps what was asked in
+ * \`asked\` and what the terminals printed in \`ran\`. */
+const BRIDGE = `
+sub add { open(my $out, ">>", "$data/$_[0]") or die; print $out $_[1]; close $out }
+sub call {
+  my ($token, $name, $args) = @_;
+  my $socket = IO::Socket::UNIX->new(Peer => $ENV{"CRAZYAGENT_IDE_SOCKET"}) or return;
+  my $body = JSON::PP->new->canonical->encode({ name => $name, args => $args });
+  print $socket "CAI1\\0", $token, pack("N", length $body), $body;
+  my ($head, $reply);
+  return unless (read($socket, $head, 4) // 0) == 4;
+  my $size = unpack("N", $head);
+  return unless (read($socket, $reply, $size) // 0) == $size;
+  return JSON::PP->new->decode($reply);
+}
+sub printed {
+  my ($token, $terminal, $from) = @_;
+  my $reply = call($token, "ide.terminal_read", { terminal => $terminal, from => $from });
+  return $from unless $reply && $reply->{kind} eq "ok";
+  add("ran", pack("H*", $reply->{data}{data_hex}));
+  return $reply->{data}{next};
+}
+if ($ENV{"CRAZYAGENT_IDE_SOCKET"} && fork() == 0) {
+  my $server_pid = getppid();
+  open(my $key, "<", $ENV{"CRAZYAGENT_IDE_CAPABILITY_FILE"}) or exit 0;
+  my $traded = call(pack("H64", scalar <$key>), "ide.session", {});
+  exit 0 unless $traded && $traded->{kind} eq "ok";
+  my $session = pack("H64", $traded->{data}{token});
+  while (getppid() == $server_pid) {
+    my $reply = call($session, "ide.next", {});
+    my $ask = $reply && $reply->{kind} eq "ok" ? $reply->{data} : undef;
+    unless ($ask) { select(undef, undef, undef, 0.3); next }
+    add("asked", JSON::PP->new->canonical->encode($ask) . "\\n");
+    my $from = $ask->{kind} eq "terminal" ? printed($session, $ask->{terminal}, 0) : 0;
+    call($session, "ide.answered", { ask => $ask->{ask}, done => JSON::PP::true });
+    next unless $ask->{kind} eq "terminal";
+    for (1 .. 4) { select(undef, undef, undef, 0.25); $from = printed($session, $ask->{terminal}, $from) }
+  }
+  exit 0;
+}
+`;
+
 const SERVER = `use strict;
 use IO::Socket::INET;
+use IO::Socket::UNIX;
+use JSON::PP ();
 my %arg;
 $arg{$ARGV[$_]} = $ARGV[$_ + 1] for 0 .. $#ARGV - 1;
 my $data = $arg{"--server-data-dir"};
 sub put { open(my $out, ">", "$data/$_[0]") or die; print $out $_[1]; close $out }
+BRIDGE_SIDE
 open(my $in, "<", $arg{"--connection-token-file"}) or die;
 my $token = <$in>;
 my $page = <<'PAGE';
@@ -90,7 +136,9 @@ const FILES = Object.freeze([["bin/codium-server", LAUNCHER], ["node", ""], ["ou
  * installed and downloads nothing: a launcher that starts a small page server as the `mode`
  * file says, `fast`, `slow` (25 s) or `fail` (after 15 s). Inputs: the throwaway home and the
  * repository. Output: `build`, its folder, and `mode`, which sets how the next start goes.
- * Each start adds its mode to `starts` in the server's data folder. `probe` sets whether a page
+ * Each start adds its mode to `starts` in the server's data folder. It also answers the host as
+ * the editor's extension does, keeping what was asked in `asked` and what a terminal it was
+ * shown printed in `ran`. `probe` sets whether a page
  * loaded from then on tries, with no press, to open links and to read the clipboard. */
 export function installStandIn(home, repository) {
   const read = (path) => readFileSync(join(repository, path), "utf8");
@@ -101,7 +149,7 @@ export function installStandIn(home, repository) {
   for (const folder of ["bin", "out/vs/workbench/contrib/webview/browser/pre"]) {
     mkdirSync(join(build, folder), { recursive: true, mode: 0o700 });
   }
-  for (const [name, text] of FILES) writeFileSync(join(build, name), text);
+  for (const [name, text] of FILES) writeFileSync(join(build, name), text.replace("BRIDGE_SIDE", () => BRIDGE));
   chmodSync(join(build, "bin/codium-server"), 0o755);
   const mode = (name) => writeFileSync(join(build, "mode"), `${name}\n`);
   mode("fast");
