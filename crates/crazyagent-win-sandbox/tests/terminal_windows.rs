@@ -507,24 +507,20 @@ fn a_terminals_host_opens_no_shortcut_a_program_names() {
         // SAFETY: the console is live and nothing uses it after this call.
         unsafe { ClosePseudoConsole(console) };
     });
-    let mut boxed = looked("box", Some(PROGRAM), &|name| {
+    let boxed = looked("box", Some(PROGRAM), &|name| {
         let mut run = case.plays_with("new-console", name);
         let code = run.ended();
         println!("MEASURE link box exit={code:?} {}", case.note().trim());
-        if !case.note().contains(LINK_EXIT) {
-            println!("MEASURE link box void: the program with a console of its own never ran");
-        }
         assert_eq!(code, Some(0), "{:?}", run.text());
+        let ran = format!("start={LINK_EXIT}");
+        assert!(case.note().contains(&ran), "it never ran: {}", case.note());
     });
-    assert!(
-        window.iter().all(|look| look.contained != Some(true)),
-        "{window:?}"
-    );
+    let all_run_contained = |looks: &[Look], contained: bool| {
+        looks.iter().all(|look| look.contained == Some(contained))
+    };
+    assert!(all_run_contained(&window, false), "{window:?}");
     assert!(terminal.is_empty(), "{terminal:?}");
-    let itself = boxed.pop().expect("the box's own look is seen");
-    assert_eq!(itself.contained, Some(true), "{itself:?}");
-    let users = |look: &Look| look.contained == Some(false);
-    assert!(!boxed.iter().any(users), "{boxed:?}");
+    assert!(all_run_contained(&boxed, true), "{boxed:?}");
 }
 
 /// The program the rows above start on a terminal, playing the role its environment names; in
