@@ -22,6 +22,10 @@ fn settings_an_earlier_server_left_cannot_turn_ai_on_or_add_an_extension() {
     assert_eq!(settings["chat.disableAIFeatures"], json!(true));
     assert_eq!(settings["chat.agent.enabled"], json!(false));
     assert_eq!(settings["telemetry.telemetryLevel"], json!("off"));
+    assert_eq!(
+        settings["workbench.trustedDomains.promptInTrustedWorkspace"],
+        json!(true)
+    );
     let manifest: Value = serde_json::from_str(BUILT_IN).unwrap();
     assert_eq!(
         settings["extensions.allowed"],

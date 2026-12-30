@@ -11,7 +11,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::editor::{self, Grants};
-use kernel_sandbox::policy::{AgentAccess, AgentFilesRule, AgentNetwork, IdeAgentFiles};
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::policy::{
+    AgentAccess, AgentFilesRule, AgentNetwork, IdeAgentFiles, ide_network,
+};
 use kernel_sandbox::profile::ProfileHooks;
 use kernel_sandbox::profile::command::{SANDBOX_EXEC, SESSION_SHIM};
 use kernel_sandbox::profile::env::{LINEAGE_VARIABLE, LineageToken};
@@ -21,13 +24,12 @@ use rustix::process::{Pid, Signal};
 use super::bridge::{self, Bridge};
 use super::git_shim::OwnGit;
 use super::workspace::Section;
-use super::{builtin, env, lock, private, proxy, replace, token, workspace};
+use super::{builtin, env, hide, lock, private, proxy, replace, token, workspace};
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 
 const LAUNCHER: &str = "bin/codium-server";
-const SERVER_MAIN: &str = "out/server-main.js";
 /// The most editors one host runs at once.
 const SERVERS_MAX: usize = 8;
 const POLL: Duration = Duration::from_millis(20);
@@ -65,6 +67,14 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// What an editor under it reaches, which its pages are held to as well.
+    fn reaches(self) -> SandboxNetwork {
+        match self.access {
+            AgentAccess::Full => SandboxNetwork::Open,
+            access => ide_network(access, self.network),
+        }
+    }
+
     /// The parts of a policy a running server was built on: its network matters only on an
     /// Own branch, and the two switches only while a sandbox holds it.
     fn binding(
@@ -114,6 +124,8 @@ pub struct Info {
     pub token_file: PathBuf,
     /// The workspace file the page opens.
     pub workspace: PathBuf,
+    /// Whether the project's network is open, so that nothing holds its pages.
+    pub network_open: bool,
 }
 
 /// How long an editor may idle, take to listen and take to leave.
@@ -854,7 +866,7 @@ impl Servers {
                 readable: &readable,
                 locked: &[machine.as_path()],
             };
-            let network = kernel_sandbox::policy::ide_network(access, launch.policy.network);
+            let network = ide_network(access, launch.policy.network);
             let rule = AgentFilesRule {
                 choice: launch.policy.agent_files,
                 older_agents: false,
@@ -929,6 +941,7 @@ impl Servers {
             port,
             token_file,
             workspace,
+            network_open: launch.policy.reaches() == SandboxNetwork::Open,
         };
         let mut running = Box::new(Running {
             child,
@@ -1067,6 +1080,7 @@ impl Running {
             token,
             workspace: self.info.workspace.to_str().ok_or(STATE)?.to_owned(),
             defaults: serde_json::Value::Object(lock::page_defaults()),
+            network: self.policy.reaches(),
             served: Box::new(move || {
                 let holds = holder(upstream, group);
                 if holds.lost() {
@@ -1266,7 +1280,7 @@ fn checked(build: &Path) -> Result<PathBuf, &'static str> {
     let real = fs::canonicalize(build).map_err(|_| "editor_build_missing")?;
     let file =
         |name: &str| fs::symlink_metadata(real.join(name)).is_ok_and(|found| found.is_file());
-    if !file(LAUNCHER) || !file("node") || !file(SERVER_MAIN) || !real.join(proxy::PRE).is_dir() {
+    if !file(LAUNCHER) || !file("node") || !file(hide::SERVER) || !real.join(proxy::PRE).is_dir() {
         return Err("editor_build_invalid");
     }
     Ok(real)

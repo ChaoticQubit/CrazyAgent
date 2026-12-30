@@ -40,6 +40,8 @@ const LOADED_PAUSE: Duration = Duration::from_millis(20);
 pub(super) struct Workbench {
     pub(super) address: Url,
     pub(super) webview_port: u16,
+    /// Whether its pages are held to a network that is not open.
+    pub(super) held: bool,
 }
 
 /// The loopback address, token and workspace of an opened editor, checked. Inputs: the host's
@@ -79,6 +81,7 @@ pub(super) fn workbench(reply: &Value, root: &Path) -> Result<Workbench, &'stati
     Ok(Workbench {
         address,
         webview_port,
+        held: reply["network_open"] != true,
     })
 }
 
@@ -277,7 +280,14 @@ impl Window for Shell {
     type View = EditorView<Wry>;
     type Apart = Apart;
     fn open(&self, found: &Workbench) -> Result<Self::View, &'static str> {
-        editor_view::open(&self.0, found.address.clone(), found.webview_port)
+        let (address, app) = (found.address.clone(), self.0.clone());
+        let view = editor_view::open(&app, address.clone(), found.webview_port, found.held)?;
+        tauri::async_runtime::spawn(async move {
+            if let Some(editor) = app.try_state::<Editor>() {
+                editor.keeper.follow(&address, || editor.look()).await;
+            }
+        });
+        Ok(view)
     }
     fn menu(&self, editor: bool) {
         set_menu(&self.0, editor);
