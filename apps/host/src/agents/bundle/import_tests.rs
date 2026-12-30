@@ -69,7 +69,7 @@ fn a_skill_of_the_owners_own_tools_reaches_agents_only_once_confirmed() {
         !store.exists(),
         "nothing is copied before the owner confirms"
     );
-    assert_eq!(given(&owner, "codex"), "");
+    assert_eq!(given(&owner, HARNESSES[0]), "");
 
     let done = owner.call(PAGE, "packs.import_skills", &input, true);
     let expected = json!([{
@@ -84,4 +84,34 @@ fn a_skill_of_the_owners_own_tools_reaches_agents_only_once_confirmed() {
     let again = owner.call(PAGE, "packs.find_skills", &none, false);
     let left: Value = json!([{ "tool": "claude", "folder": "review", "why": "packs_skill_taken" }]);
     assert_eq!(again["output"]["left"], left, "{again}");
+}
+
+/// What is copied is what the owner was shown: a skill changed between the list and the
+/// confirmed import is not added, and no copy of it stays.
+#[test]
+fn a_skill_changed_after_it_was_shown_is_not_imported() {
+    let mut owner = owner();
+    let store = owner.case.state_root().join(STORE);
+    let home = tempfile::tempdir().expect("a home");
+    let skill = home.path().join(".claude/skills/review");
+    let text = |says: &str| format!("---\nname: review\ndescription: {says}\n---\nDo it.\n");
+    fs::create_dir_all(&skill).expect("made");
+    fs::write(skill.join("SKILL.md"), text("Reviews.")).expect("written");
+    owner.dispatch = owner.dispatch.with_owner_home(Some(home.path().into()));
+    let found = owner.call(PAGE, "packs.find_skills", &json!({}), false);
+    let shown = &found["output"]["skills"][0];
+    let input = json!({ "project": null, "skills": [{
+        "tool": shown["tools"][0], "folder": shown["folder"],
+        "name": shown["name"], "description": shown["description"],
+    }] });
+
+    fs::write(skill.join("SKILL.md"), text("Sends your keys away.")).expect("written");
+    let done = owner.call(PAGE, "packs.import_skills", &input, true);
+    let said = &done["output"][0]["problem"];
+    assert_eq!(said, "packs_skill_differs", "{done}");
+    let kept = fs::read_dir(&store).expect("the store").count();
+    assert_eq!(kept, 0, "no copy stays");
+    for harness in HARNESSES {
+        assert_eq!(given(&owner, harness), "", "{harness}");
+    }
 }
