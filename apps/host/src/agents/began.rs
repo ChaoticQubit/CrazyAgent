@@ -5,6 +5,7 @@ use kernel_sandbox::policy::{AgentAccess, AgentNetwork, ToolCacheScope};
 use kernel_sandbox::shared_folders::{SharedAccess, SharedFolders, SharedScope};
 use kernel_sandbox::toolchains::Toolchain;
 
+use super::home_caches::Carried;
 use crate::layout::shell_access;
 use crate::project_policy::LaunchPaths;
 
@@ -18,6 +19,8 @@ pub(super) struct Began {
     hidden: Vec<PathBuf>,
     reads: Vec<PathBuf>,
     shared_cache: bool,
+    /// What the run's home holds of the agent's caches.
+    pub(super) caches: Carried,
 }
 
 impl Began {
@@ -37,6 +40,7 @@ impl Began {
             hidden: settled(paths.hidden_folders()),
             reads: settled(paths.read_folders()),
             shared_cache: policy.tool_cache == ToolCacheScope::Shared,
+            caches: Carried::default(),
         }
     }
 
@@ -50,6 +54,12 @@ impl Began {
         {
             shared.access = SharedAccess::ReadOnly;
         }
+        self
+    }
+
+    /// Holds what the run's home carries. Input: it. Output: the same.
+    pub(super) fn carrying(mut self, caches: Carried) -> Self {
+        self.caches = caches;
         self
     }
 
