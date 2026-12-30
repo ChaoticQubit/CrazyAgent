@@ -9,6 +9,8 @@ pub use plain::{
     diff_line, hidden_char, hidden_text, marked, plain_text, visible_text, without_hidden,
 };
 
+pub use sdk::MARKS_MAX;
+
 pub use route::{PAGE_MAIN, PageId, Target, TargetId};
 
 use serde::{Deserialize, Serialize};

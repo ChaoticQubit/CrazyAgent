@@ -1,5 +1,5 @@
 /// The most marks in a row a line may put on one letter: a full Tibetan stack has as many.
-const MARKS_MAX: usize = 8;
+pub const MARKS_MAX: usize = 8;
 
 /// The combining marks of Unicode 18, the first and the last of each run of them.
 const MARKS: [u32; 666] = [
