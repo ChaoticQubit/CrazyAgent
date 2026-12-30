@@ -362,17 +362,22 @@ impl Servers {
         self
     }
 
+    /// The plugins' servers that are given, without the app's own. Input: the bundle's servers.
+    /// Output: those of them that are not left out.
+    pub(super) fn plugged<'a>(&'a self, servers: &'a [Server]) -> impl Iterator<Item = &'a Server> {
+        servers
+            .iter()
+            .filter(|server| self.given.iter().any(|entry| entry.name == server.name))
+    }
+
     /// The programs of the plugins' command servers that are given. Input: the bundle's
     /// servers. Output: their programs.
     pub(super) fn programs<'a>(&'a self, servers: &'a [Server]) -> impl Iterator<Item = &'a Path> {
-        servers.iter().filter_map(|server| match &server.runs {
-            Runs::Command { program, .. }
-                if self.given.iter().any(|entry| entry.name == server.name) =>
-            {
-                Some(Path::new(program))
-            }
-            _ => None,
-        })
+        self.plugged(servers)
+            .filter_map(|server| match &server.runs {
+                Runs::Command { program, .. } => Some(Path::new(program)),
+                Runs::Url(_) => None,
+            })
     }
 
     /// Leaves out each server by URL the run's network does not reach, so approving one

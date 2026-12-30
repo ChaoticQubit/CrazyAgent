@@ -2,6 +2,7 @@ use std::path::Path;
 
 use kernel_processes::exec::End;
 use kernel_sandbox::policy::HomeCaches;
+use sdk::launch::Server;
 
 use super::Held;
 use super::began::Began;
@@ -23,6 +24,7 @@ pub(super) struct Starting<'a> {
     pub(super) agent: &'a str,
     pub(super) harness: &'a str,
     pub(super) began: &'a Began,
+    pub(super) servers: Vec<&'a Server>,
     pub(super) in_checkout: bool,
     pub(super) choice: HomeCaches,
     pub(super) home: &'a Path,
@@ -73,11 +75,14 @@ pub(super) fn discard_strays(layout: &HostLayout, held: &Held) {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
     use kernel_sandbox::home_cache;
     use kernel_sandbox::policy::HomeCaches;
+    use sdk::launch::{Runs, Server};
     use serde::{Deserialize, Serialize};
+    use sha2::{Digest as _, Sha256};
 
     use super::{Held, HostLayout, Starting};
     use crate::agents::began::Had;
@@ -90,23 +95,52 @@ mod macos {
         note: String,
     }
 
+    /// One tool server a run was given: a digest of its program and arguments or of its address,
+    /// since an owner may write a password in either, and the names of its keys, never a value.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Served {
+        runs: String,
+        keys: BTreeSet<String>,
+    }
+
+    impl Served {
+        fn of(server: &Server) -> Self {
+            let words = match &server.runs {
+                Runs::Command { program, args } => serde_json::json!({ program: args }),
+                Runs::Url(url) => serde_json::json!(url),
+            };
+            Self {
+                runs: format!("{:x}", Sha256::digest(words.to_string())),
+                keys: server.secrets.iter().map(|key| key.name.clone()).collect(),
+            }
+        }
+    }
+
     /// One run that filled the caches: its harness, whether it worked in the owner's checkout
-    /// or could write all of it, and what it had.
+    /// or could write all of it, what it had and the tool servers it was given, by name.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(super) struct Filler {
         pub(super) harness: String,
         pub(super) in_checkout: bool,
         pub(super) had: Had,
+        pub(super) servers: BTreeMap<String, Served>,
     }
 
     impl Filler {
         /// Whether this run may not have what the other one left: it is another harness's, or
-        /// it holds more.
+        /// it holds more, which a tool server or a key of one the other was not given is at
+        /// every level.
         fn beyond(&self, other: &Self) -> bool {
             self.harness != other.harness
                 || (self.in_checkout && !other.in_checkout)
                 || self.had.wider_than(&other.had)
+                || self.servers.iter().any(|(name, held)| {
+                    !other.servers.get(name).is_some_and(|known| {
+                        held.runs == known.runs && held.keys.is_subset(&known.keys)
+                    })
+                })
         }
     }
 
@@ -132,6 +166,11 @@ mod macos {
             harness: starting.harness.to_owned(),
             in_checkout: starting.in_checkout || !starting.began.confined(),
             had: starting.began.had.clone(),
+            servers: starting
+                .servers
+                .iter()
+                .map(|server| (server.name.clone(), Served::of(server)))
+                .collect(),
         };
         let allowed = |note: &str| {
             fillers(note).is_some_and(|fillers| match starting.choice {
@@ -194,6 +233,7 @@ mod macos {
                 harness: "claude-code".into(),
                 in_checkout: false,
                 had: Began::under(&paths, Path::new("/a/project")).had,
+                servers: BTreeMap::new(),
             }
         }
 
@@ -231,6 +271,36 @@ mod macos {
             assert!(other.beyond(&held) && held.beyond(&other));
         }
 
+        fn given(keys: &[&str], run: Filler) -> Filler {
+            let served = Served {
+                runs: "a digest".into(),
+                keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+            };
+            Filler {
+                servers: BTreeMap::from([("notes".to_owned(), served)]),
+                ..run
+            }
+        }
+
+        /// A server's key counts also after a run at Full access, which had every file but not
+        /// the key; the run with the fewest servers stays named.
+        #[test]
+        fn a_server_or_a_key_more_is_more_at_every_level_and_one_less_is_not() {
+            let full = || run(AgentAccess::Full, AgentNetwork::Open, "/a/project/keys");
+            let plain = sandboxed();
+            let served = given(&[], sandboxed());
+            let keyed = given(&["NOTES_KEY"], sandboxed());
+            for (more, less) in [(&served, &plain), (&keyed, &served), (&keyed, &full())] {
+                assert!(more.beyond(less), "{more:?} {less:?}");
+            }
+            for (less, more) in [(&plain, &served), (&served, &keyed), (&keyed, &keyed)] {
+                assert!(!less.beyond(more), "{less:?} {more:?}");
+            }
+            let named = joined(joined(vec![keyed.clone()], served), keyed);
+            assert_eq!(named, [given(&[], sandboxed())]);
+            assert_eq!(joined(named, plain.clone()), [plain]);
+        }
+
         /// What was filled by runs of which neither holds the other's is cleared for each.
         #[test]
         fn the_narrowest_runs_stay_named_and_are_read_back_as_written() {
@@ -265,7 +335,8 @@ mod macos {
             let unshared = serde_json::to_string(&[&run]).expect("a note");
             let lacking = note.replace(r#""network":"open","#, "");
             let unknown = note.replace(r#""network":"#, r#""later":1,"network":"#);
-            for spoiled in ["", "[]", "{}", &lacking, &unknown, &unshared] {
+            let unserved = note.replace(r#","servers":{}"#, "");
+            for spoiled in ["", "[]", "{}", &lacking, &unknown, &unshared, &unserved] {
                 assert_ne!(spoiled, note);
                 assert_eq!(fillers(spoiled), None, "{spoiled}");
             }
