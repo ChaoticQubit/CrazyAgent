@@ -88,6 +88,7 @@ test("with commands off there is no Run and the reason is said once", async () =
   const off = ok({ items: [line("make"), line("make test")], mode: "off", version: "3" });
   const { plugin, pages } = await onInstall(off);
   assert.deepEqual(runs(pages.desktop.page), []);
+  assert.deepEqual(actions(pages.desktop.page).filter((id) => id.startsWith("editor:")), []);
   const said = "Running commands is turned off for this project.";
   assert.equal(drawn(pages.desktop.page).filter((each) => each === said).length, 1);
   assert.deepEqual(shellCalls(plugin), []);

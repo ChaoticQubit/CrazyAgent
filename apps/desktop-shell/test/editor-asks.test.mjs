@@ -140,6 +140,13 @@ test("a shown file is named by the text beside the press, in the agent's copy at
   assert.equal(app.last().words, "");
 });
 
+test("a file is asked for again until the editor listens", async () => {
+  const app = rig({ answers: ["editor_not_listening", { shown: true }] });
+  await show(app, "editor:show:-:0", "a.ts");
+  assert.equal(app.seen.actions.length, 2);
+  assert.equal(app.last().words, "");
+});
+
 test("a file that cannot be shown says why, and a hidden name is never sent", async () => {
   const gone = rig({ answers: ["ide_agent_unknown"] });
   await show(gone, "editor:show:a1:0", "a.ts");

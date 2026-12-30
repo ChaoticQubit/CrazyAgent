@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy, IdeAgentFiles};
+use sdk::generated::projects::{self, CommandMode};
 use serde_json::{Value, json};
 
 use super::{Fixture, block, shows};
@@ -189,6 +190,28 @@ fn a_plan_for_the_editor_names_the_network_its_terminal_has_and_is_no_plan_for_t
         "digest": plan["digest"],
     });
     assert_eq!(fixture.editor(run)["refused"], "editor_not_open");
+    assert_eq!(fixture.shells(), 0);
+}
+
+#[test]
+fn the_saved_choice_decides_what_run_in_the_editor_does() {
+    let fixture = Fixture::new();
+    let version = fixture.saved(&block("make"), 0);
+    let choose = |mode| {
+        fixture.projects(&projects::SAVE_COMMAND_MODE, |host| {
+            crazyagent_plugin_projects::save_command_mode(host, fixture.project.clone(), mode)
+        });
+    };
+    let planned = || fixture.editor_run("run_plan", version, 0);
+    choose(CommandMode::TypeOnly);
+    assert_eq!(planned()["plan"]["mode"], "type_only");
+    choose(CommandMode::Off);
+    for name in ["run_plan", "run"] {
+        let reply = fixture.editor_run(name, version, 0);
+        assert_eq!(reply["refused"], "terminal_command_off", "{name}");
+    }
+    choose(CommandMode::TypeAndRun);
+    assert_eq!(planned()["plan"]["mode"], "type_and_run");
     assert_eq!(fixture.shells(), 0);
 }
 
