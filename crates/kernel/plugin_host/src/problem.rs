@@ -314,6 +314,18 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
         "the app could not reach its private copy of code plugins.",
     ),
     (
+        "plugin_outside_kind",
+        "only a plugin that shows a page, of kind ui and tier t3, can be added from a folder.",
+    ),
+    (
+        "plugin_outside_files",
+        "a plugin added from a folder lists one file, its page module.",
+    ),
+    (
+        "plugin_outside_permission",
+        "this plugin asks for something a plugin added from a folder never gets.",
+    ),
+    (
         "app_plugin_essential",
         "the app relies on this plugin, so it stays on.",
     ),

@@ -8,7 +8,7 @@ use crate::manifest::{
 };
 use crate::permission::{Permission, Tier};
 
-mod unconfirmed_writes;
+pub(crate) mod unconfirmed_writes;
 
 /// Writes one `plugin.toml` into a fresh folder of its own. Inputs: a name unique per row
 /// and the text. Output: the folder.
