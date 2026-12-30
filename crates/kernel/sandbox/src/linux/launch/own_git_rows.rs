@@ -292,7 +292,9 @@ fn the_apps_git_is_refused_every_held_name_and_everything_outside_the_project() 
 fn an_agent_is_refused_every_held_name_and_the_rights_of_the_apps_git() {
     let site = Site::new();
     let whole = site.supervised(site.agent());
-    let copy = site.project.join(".crazyagent/worktrees/one");
+    let copy = (STAND_IN.access.state_folder)(&site.project).join("worktrees/own");
+    let path = copy.to_str().unwrap();
+    git(&site.project, &["worktree", "add", "-q", "-b", "own", path]);
     let confined = LinuxSandbox::assembled(
         site.agent().confine_to_worktree(&copy).unwrap(),
         whole.backend().clone(),
