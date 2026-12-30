@@ -1723,11 +1723,27 @@ interface memory-types {
     text: string,
     state: note-state,
     left-out: bool,
+    %from: option<string>,
   }
 
   record note-page {
     notes: list<note>,
     next: option<string>,
+    left-out: u32,
+  }
+
+  record memory-settings {
+    ask-first: bool,
+    this-project-only: bool,
+  }
+
+  record proposed {
+    waiting: bool,
+    everywhere: bool,
+  }
+
+  record recalled {
+    notes: list<string>,
     left-out: u32,
   }
 
@@ -1738,7 +1754,7 @@ interface memory-types {
 
 interface memory {
   use sdk-types.{refusal};
-  use memory-types.{note-page};
+  use memory-types.{memory-settings, note-page, proposed, recalled};
 
   notes: func(
     project: option<string>,
@@ -1753,6 +1769,19 @@ interface memory {
   remove: func(id: string) -> result<_, refusal>;
 
   place: func(id: string, project: option<string>) -> result<_, refusal>;
+
+  settings: func() -> result<memory-settings, refusal>;
+
+  save-settings: func(settings: memory-settings) -> result<_, refusal>;
+
+  propose: func(
+    project: string,
+    agent: string,
+    everywhere: bool,
+    text: string,
+  ) -> result<proposed, refusal>;
+
+  recall: func(project: string, query: string) -> result<recalled, refusal>;
 }
 
 interface message-rows-types {

@@ -1150,6 +1150,28 @@ pub trait Host {
         project: core::option::Option<alloc::string::String>,
     ) -> Result<(), Refusal>;
 
+    /// Calls memory.settings (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_settings(&self) -> Result<memory::MemorySettings, Refusal>;
+
+    /// Calls memory.save_settings (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_save_settings(&self, settings: memory::MemorySettings) -> Result<(), Refusal>;
+
+    /// Calls memory.propose (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_propose(
+        &self,
+        project: alloc::string::String,
+        agent: alloc::string::String,
+        everywhere: bool,
+        text: alloc::string::String,
+    ) -> Result<memory::Proposed, Refusal>;
+
+    /// Calls memory.recall (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_recall(
+        &self,
+        project: alloc::string::String,
+        query: alloc::string::String,
+    ) -> Result<memory::Recalled, Refusal>;
+
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(
         &self,

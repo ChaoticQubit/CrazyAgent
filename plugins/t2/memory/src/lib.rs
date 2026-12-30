@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+mod agent;
 mod launch;
 mod notes;
 
@@ -11,7 +12,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::memory::{MemoryChanged, NotePage, Serve, emit_memory_changed};
+use sdk::generated::memory::{
+    MemoryChanged, MemorySettings, NotePage, Proposed, Recalled, Serve, emit_memory_changed,
+};
 use sdk::generated::storage;
 use sdk::launch::{Asked, Bundle};
 
@@ -119,5 +122,46 @@ impl Serve for Memory {
         project: Option<String>,
     ) -> Result<(), Refusal> {
         told(host, notes::place(&mut Live(host), &id, project))
+    }
+
+    /// Serves memory.settings.
+    fn settings(&self, host: &dyn sdk::Host, _: &'static str) -> Result<MemorySettings, Refusal> {
+        agent::settings(&Live(host))
+    }
+
+    /// Serves memory.save_settings.
+    fn save_settings(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        settings: MemorySettings,
+    ) -> Result<(), Refusal> {
+        told(host, agent::save_settings(&mut Live(host), &settings))
+    }
+
+    /// Serves memory.propose.
+    fn propose(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+        agent: String,
+        everywhere: bool,
+        text: String,
+    ) -> Result<Proposed, Refusal> {
+        let kept = agent::propose(&mut Live(host), &project, &agent, everywhere, &text)?;
+        told(host, Ok(()))?;
+        Ok(kept)
+    }
+
+    /// Serves memory.recall.
+    fn recall(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+        query: String,
+    ) -> Result<Recalled, Refusal> {
+        agent::recall(&Live(host), &project, &query)
     }
 }
