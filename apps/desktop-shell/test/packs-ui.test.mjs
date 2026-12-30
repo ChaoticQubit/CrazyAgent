@@ -252,7 +252,7 @@ test("each part that is not taken is named and there is no way to approve", asyn
     ["timeout", "Stop", "A hook on Stop needs a timeout of 1 to 600 whole seconds."],
     ["no_command", "Stop", "A hook on Stop has no command."],
     ["long", "Stop", "A hook on Stop is too long. A command can have 4096 bytes and a matcher 256."],
-    ["hidden", "Stop", "A hook on Stop has a line break, or hidden or right-to-left characters."],
+    ["hidden", "Stop", "A hook on Stop has a line break, a hidden or right-to-left character, or a blank that is not a plain space."],
     ["variable", "CLAUDE_PLUGIN_DATA", "A command uses CLAUDE_PLUGIN_DATA, which would change it after you approve it."],
     ["file", "scripts/x.sh", "scripts/x.sh is named but is not in the app's copy."],
     ["inline", "hooks", "plugin.json holds hooks itself. Move them to hooks/hooks.json."],

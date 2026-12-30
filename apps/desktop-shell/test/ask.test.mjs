@@ -86,6 +86,7 @@ test("Tab reaches the fold's own control, and a label is said once for its value
 });
 
 test("characters that show as nothing are written out", () => {
+  assert.equal(shown("a\u00a0b\u2003c\u202fd\u3000e f"), "a\\u{a0}b\\u{2003}c\\u{202f}d\\u{3000}e f");
   assert.equal(shown("a\u2065b\u{e0001}c\u00adz"), "a\\u{2065}b\\u{e0001}c\\u{ad}z");
 });
 
