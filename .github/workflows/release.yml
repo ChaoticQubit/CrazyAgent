@@ -413,6 +413,7 @@ jobs:
           fi
           if [ "$PLATFORM" = windows ]; then
             cargo build --release --locked --target "$TARGET" -p crazyagent-win-sandbox --bin crazyagent-win-boundary
+            RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target "$TARGET" -p crazyagent-win-setup --bin crazyagent-agent-access --target-dir "${CARGO_TARGET_DIR:-target}/crt-static"
           fi
       - name: Build rcli host
         env:
@@ -524,6 +525,12 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
           echo "Platform signing: $status"
           if [ "$PLATFORM" = windows ]; then
+            access="${CARGO_TARGET_DIR:-target}/crt-static/$TARGET/release/crazyagent-agent-access.exe"
+            setup="${access%access.exe}setup.exe"
+            node scripts/release/sign-windows.mjs "$access"
+            CRAZYAGENT_AGENT_ACCESS="$(cygpath -aw "$access")" RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target "$TARGET" -p crazyagent-win-setup --bin crazyagent-agent-setup --target-dir "${CARGO_TARGET_DIR:-target}/crt-static"
+            [ "$(stat -c %s "$setup")" -gt "$(stat -c %s "$access")" ] || { echo "::error::the installer's program carries no program to install"; exit 1; }
+            cp "$setup" apps/desktop-shell/binaries/crazyagent-agent-setup.exe
             for binary in apps/desktop-shell/binaries/*.exe; do node scripts/release/sign-windows.mjs "$binary"; done
           fi
           if [ "$PLATFORM" = macos ]; then
