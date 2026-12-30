@@ -37,6 +37,7 @@ const AT_FDCWD: i32 = -100;
 const F_OWNER_PID: i32 = 1;
 const F_OWNER_PGRP: i32 = 2;
 const CREAT_FLAGS: u64 = 0o1101;
+const CGROUP2_SUPER_MAGIC: rustix::fs::FsWord = 0x6367_7270;
 
 /// What one agent's supervisor holds: the ports it may reach and where, when its connects
 /// are guarded; its own git folders, when new entries are guarded; whether its signals
@@ -1008,6 +1009,7 @@ impl Job<'_> {
     /// path form pins the file its call names ([`Job::pinned`]), a descriptor form (`fchmod`,
     /// `fchown`, a null path on a time call) takes a copy of the caller's descriptor, refused
     /// for an `O_PATH` one, the pin is judged ([`Job::kept_pin`]) and the change is made on it.
+    /// Nothing of a control group is changed, which the engine ends the agent's run through.
     /// An owner or group of -1 stays as it is. Input: which call. Output: zero, or the error.
     fn change(&self, call: Call) -> Result<Answer, Errno> {
         let a = self.notice.args;
@@ -1062,6 +1064,9 @@ impl Job<'_> {
             _ => return Err(Errno::NOSYS),
         };
         self.kept_pin(pin.as_fd())?;
+        if rustix::fs::fstatfs(&pin)?.f_type == CGROUP2_SUPER_MAGIC {
+            return Err(Errno::ACCESS);
+        }
         let id = |raw: u64| Some(raw as u32).filter(|raw| *raw != u32::MAX);
         match change {
             Change::Mode(mode) => {
