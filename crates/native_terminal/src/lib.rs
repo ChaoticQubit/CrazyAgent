@@ -20,6 +20,7 @@ pub mod probe;
 #[cfg(target_os = "macos")]
 pub mod quit;
 #[cfg(any(test, target_os = "macos", windows))]
+#[cfg_attr(all(test, target_os = "linux"), expect(dead_code))]
 mod render;
 #[cfg(not(any(test, target_os = "macos", windows)))]
 #[path = "render_absent.rs"]
