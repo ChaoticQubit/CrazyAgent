@@ -11,7 +11,7 @@ const OWN: &str = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval' 
 /// file is as it came. Inputs: the file's reply and the network. Output: the reply.
 pub fn held(reply: Reply, network: &SandboxNetwork) -> Reply {
     let SandboxNetwork::Only(remotes) = network else {
-        return reply;
+        return reply.under(None);
     };
     let mut sources = OWN.to_owned();
     for remote in remotes {
@@ -21,6 +21,6 @@ pub fn held(reply: Reply, network: &SandboxNetwork) -> Reply {
     }
     let policy = format!("{sources}; frame-src 'self'; form-action 'self'");
     reply
-        .with("content-security-policy", policy)
+        .under(Some(policy))
         .with("x-dns-prefetch-control", "off")
 }
