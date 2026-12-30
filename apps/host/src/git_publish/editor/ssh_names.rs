@@ -25,7 +25,7 @@ const fn files(keyword: &'static str, expands: bool, none: &'static [&'static st
 pub(super) const IDENTITY: Files = files("identityfile", true, &["none"]);
 pub(super) const CONTROL: Files = files("controlpath", true, &["none"]);
 pub(super) const LIBRARY: Files = files("pkcs11provider", false, &["none"]);
-const FILES: [Files; 12] = [
+const FILES: [Files; 13] = [
     IDENTITY,
     CONTROL,
     LIBRARY,
@@ -47,7 +47,19 @@ const FILES: [Files; 12] = [
     files("globalknownhostsfile", false, &[]),
     files("securitykeyprovider", false, &["internal"]),
     files("xauthlocation", false, &[]),
+    files(
+        "forwardagent",
+        true,
+        &["$SSH_AUTH_SOCK", "${SSH_AUTH_SOCK}"],
+    ),
 ];
+/// What `ForwardAgent` says in any case when it names no file.
+const SWITCHES: [&str; 5] = ["yes", "no", "true", "false", "ask"];
+/// The keywords of ssh whose words are ports or, with a slash, sockets, each with how many of the
+/// words are of the remote.
+const FORWARDS: [(&str, usize); 2] = [("localforward", 0), ("remoteforward", 1)];
+/// A socket, where ssh takes a `~` as it is written.
+const SOCKET: Files = files("", true, &[]);
 /// The keywords of ssh whose text is a command on this computer.
 const COMMANDS: [&str; 3] = ["proxycommand", "localcommand", "knownhostscommand"];
 /// What ssh puts something of the remote or of this computer for.
@@ -146,12 +158,24 @@ pub(super) fn line(text: &str, trust: &Trust<'_>) -> Result<Vec<PathBuf>, Why> {
         return run(rest.trim_start_matches([' ', '\t', '=']));
     }
     let names = FILES.iter().find(|files| files.keyword == keyword);
-    if keyword != "match" && names.is_none() {
+    let forward = FORWARDS.iter().find(|(forward, _)| *forward == keyword);
+    if keyword != "match" && names.is_none() && forward.is_none() {
         return Ok(Vec::new());
     }
-    let words = further_words(rest).ok_or(Why::Unclear)?;
+    let mut words = further_words(rest).ok_or(Why::Unclear)?;
     if let Some(files) = names {
+        let switch = |word: &String| SWITCHES.iter().any(|it| it.eq_ignore_ascii_case(word));
+        words.retain(|word| keyword != "forwardagent" || !switch(word));
         words.iter().try_for_each(|name| file(files, name, trust))?;
+        return Ok(Vec::new());
+    }
+    if let Some((_, remote)) = forward {
+        for socket in words.iter().skip(*remote).filter(|word| word.contains('/')) {
+            if socket.starts_with('~') {
+                return Err(Why::Short);
+            }
+            file(&SOCKET, socket, trust)?;
+        }
         return Ok(Vec::new());
     }
     let mut settings = Vec::new();
