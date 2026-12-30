@@ -421,9 +421,9 @@ impl<W: Window> Keeper<W> {
         self.follow_keys(&mut rooms);
     }
 
-    /// Keeps the servers of loaded views from idling, and takes out a view whose server is gone.
-    /// A host that does not answer changes nothing. Inputs: how to ask the host, and the one
-    /// project it is about or none for every one.
+    /// Keeps the servers of loaded views from idling, and takes out a view whose server the
+    /// host says does not run. A host that does not answer, or refuses, changes nothing. Inputs:
+    /// how to ask the host, and the one project it is about or none for every one.
     pub(super) async fn beat<F, Fut>(&self, ask: F, only: Option<&str>)
     where
         F: Fn(Phase, Value) -> Fut,
@@ -441,7 +441,7 @@ impl<W: Window> Keeper<W> {
             let Ok(reply) = ask(Phase::Render, touch(&project)).await else {
                 continue;
             };
-            if reply["running"] == true {
+            if reply["running"] != false {
                 continue;
             }
             let mut rooms = self.rooms();
