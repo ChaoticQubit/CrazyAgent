@@ -1,7 +1,6 @@
 use core::fmt::Write as _;
 
-use sdk::hidden::marked;
-pub use sdk::hidden::{hidden_char, hidden_text};
+pub use sdk::hidden::{hidden_char, hidden_text, marked};
 
 use crate::{DiffKind, DiffLine, TEXT_BYTES_MAX, is_bidi_control, is_refused_control};
 

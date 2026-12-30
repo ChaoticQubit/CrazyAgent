@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use ::ui::{Action, Component, Needs, Page};
 
 use crate::keys::Key;
+use crate::text::seen;
 use crate::widgets::TextField;
 
 const FIELD_CHARS_MAX: usize = 16_384;
 const WALK_DEPTH_MAX: usize = 64;
 
-/// The mark put on the focused control's text; the screen draws it as a cursor.
-pub const FOCUS_MARK: char = '\u{e000}';
+pub use crate::text::FOCUS_MARK;
 
 /// The mark at the text cursor of the focused field.
 const CURSOR_MARK: &str = "\u{2588}";
@@ -685,7 +685,8 @@ impl Values {
                         .char_indices()
                         .nth(cursor)
                         .map_or(value.len(), |(byte, _)| byte);
-                    value.insert_str(byte, CURSOR_MARK);
+                    let (before, after) = value.split_at(byte);
+                    *value = [&seen(before), CURSOR_MARK, &seen(after)].concat();
                 }
             }
             Component::Tabs {
