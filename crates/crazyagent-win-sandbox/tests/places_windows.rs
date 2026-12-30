@@ -347,7 +347,7 @@ fn git_makes_a_commit_in_a_project_under_the_users_folder_only_after_the_step() 
 /// list back.
 #[test]
 #[ignore = "changes access lists of this computer and takes them back; needs an administrator"]
-fn each_place_is_open_to_our_box_alone_and_its_list_differs_only_by_our_entry() {
+fn an_entry_for_our_capability_lets_no_other_container_in() {
     let _alone = alone();
     let ours = Agent::new("crazyagent.test.places.ours", vec![Capability::AgentPlaces]);
     let bare = Agent::new("crazyagent.test.places.bare", Vec::new());

@@ -188,13 +188,12 @@ fn needed(home: &Home) -> Result<bool, String> {
             .any(|drive| !matches!(drive.is_open(), Ok(true))))
 }
 
-/// Runs this very program again with an administrator's approval for this account. Inputs: the
-/// folder where that run leaves its lines and the word for what it does. Output: how it ended.
-fn approved(home: &Home, word: &str) -> Told {
+/// Runs a program with an administrator's approval for this account. Inputs: the folder where
+/// that run leaves its lines, the program, which nobody else can change by now, and the word for
+/// what it does. Output: how it ended.
+fn approved(home: &Home, program: &Path, word: &str) -> Told {
     let run = || -> Result<Ended, String> {
-        let account = account()?;
-        let held = elevate::own_program().map_err(|error| error.to_string())?;
-        elevate::run(&held, word, &account).map_err(|error| error.to_string())
+        elevate::run(program, word, &account()?).map_err(|error| error.to_string())
     };
     match run() {
         Ok(ended @ (Ended::Partly | Ended::Failed)) => (ended, home.told()),
@@ -227,7 +226,10 @@ pub fn setup(request: &Setup, carried: &[u8]) -> Told {
         Ok(match request {
             Setup::Needed if needed(&home)? => (Ended::Needed, String::new()),
             Setup::Needed => (Ended::Done, String::new()),
-            Setup::Offer => approved(&home, "place"),
+            Setup::Offer => {
+                let held = elevate::own_program().map_err(|error| error.to_string())?;
+                approved(&home, held.path(), "place")
+            }
             Setup::Place(account) => {
                 with_approval()?;
                 let program = home
@@ -289,15 +291,15 @@ pub fn access(request: &Access) -> Told {
 }
 
 /// Takes back what the step did for this account, when it did anything, with an administrator's
-/// approval. The program asks only when nobody but an administrator could have changed it. Input:
-/// its folder. Output: how it ended.
+/// approval. The program asks only when nobody but an administrator could have changed it, and
+/// does not hold it, since the approved run removes it. Input: its folder. Output: how it ended.
 fn leave(home: &Home) -> Result<Told, String> {
-    home.trusted()?;
+    let program = home.trusted()?;
     let record = registry::read().map_err(|error| error.to_string())?;
     if !steps::leaves_something(&record, &account()?) {
         return Ok((Ended::Done, String::new()));
     }
-    Ok(approved(home, "withdraw"))
+    Ok(approved(home, &program, "withdraw"))
 }
 
 /// The kinds of place [`Spot`] stands for, so that neither list gains one the other lacks.

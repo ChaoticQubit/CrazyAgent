@@ -7,7 +7,7 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
@@ -28,6 +28,14 @@ const RUN_MS_MAX: u32 = 5 * 60 * 1000;
 pub struct Held {
     path: PathBuf,
     _file: File,
+}
+
+impl Held {
+    /// The program's real path, which leads to the held file while this value lives. Output: the
+    /// path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// Holds the file this process runs from. A file that was put in its place since the start is
@@ -76,13 +84,14 @@ fn mapped() -> io::Result<PathBuf> {
     Ok(path.into())
 }
 
-/// Asks Windows for an administrator's approval and runs the held program with it, then waits
-/// for its end. Windows shows its own question, once. Inputs: the held program, the word for
-/// what to do and the account it is for, both plain. Output: how the run ended, or the error.
-pub fn run(held: &Held, word: &str, account: &str) -> io::Result<Ended> {
+/// Asks Windows for an administrator's approval and runs a program with it, then waits for its
+/// end. Windows shows its own question, once. The caller answers for the file: nobody but an
+/// administrator can change it, or it is held. Inputs: the program, the word for what to do and
+/// the account it is for, both plain. Output: how the run ended, or the error.
+pub fn run(program: &Path, word: &str, account: &str) -> io::Result<Ended> {
     assert!(crate::request::is_account(account));
     assert!(word.bytes().all(|byte| byte.is_ascii_lowercase()));
-    let program = wide_path(&held.path)?;
+    let program = wide_path(program)?;
     let folder = wide_path(&system_folder()?)?;
     let (verb, words) = (wide("runas"), wide(&format!("{word} {account}")));
     // SAFETY: the call takes nothing.
