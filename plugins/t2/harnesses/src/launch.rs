@@ -79,7 +79,7 @@ const CLAUDE_TOOLS_ON: [&str; 4] = [
 const CLAUDE_BUILT_IN_AGENTS: [&str; 3] = ["Agent", "Workflow", "TeamCreate"];
 /// The Codex settings of a tools-off launch: a read-only sandbox and no tool, sub-agent,
 /// app, plugin, goal, web search or MCP server.
-const CODEX_TOOLS_OFF: [&str; 14] = [
+const CODEX_TOOLS_OFF: [&str; 15] = [
     "sandbox_mode=\"read-only\"",
     "approval_policy=\"never\"",
     "features.shell_tool=false",
@@ -94,10 +94,11 @@ const CODEX_TOOLS_OFF: [&str; 14] = [
     "features.goals=false",
     "web_search=\"disabled\"",
     "mcp_servers={}",
+    "skills.bundled.enabled=false",
 ];
 /// The Codex settings of a tools-on launch: full access in its boundary, no app, plugin,
-/// goal, sub-agent or MCP server.
-const CODEX_TOOLS_ON: [&str; 8] = [
+/// goal, sub-agent, MCP server or skill of its own.
+const CODEX_TOOLS_ON: [&str; 9] = [
     "sandbox_mode=\"danger-full-access\"",
     "approval_policy=\"never\"",
     "features.apps=false",
@@ -106,6 +107,7 @@ const CODEX_TOOLS_ON: [&str; 8] = [
     "features.multi_agent=false",
     "features.multi_agent_v2=false",
     "mcp_servers={}",
+    "skills.bundled.enabled=false",
 ];
 /// The OpenAI address a keyed Codex account with no URL of its own uses.
 const CODEX_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";

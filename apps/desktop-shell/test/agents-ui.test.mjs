@@ -282,6 +282,13 @@ test("a project with more than an agent can take says what to turn off", async (
   assert.ok(texts(await draw(plugin)).includes("This project gives agents more MCP servers, skills or hooks than one agent can take. Turn some off, then start again."));
 });
 
+test("a project whose Codex skills cannot be read says which folders to check", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": rejected("agents_project_skills_unread") }));
+  await draw(plugin);
+  await plugin.act("start", { harness: "codex", "task.turn0": "do" });
+  assert.ok(texts(await draw(plugin)).includes("This project's Codex skill folders can't be read to their end, so CrazyAgent can't keep its skills out. Nothing was started. Check .agents/skills and .codex/skills in the project, then start again."));
+});
+
 test("each long list turns its own page", async () => {
   const items = [agent("ag-1", "accepted")];
   const plugin = await loadPlugin("agents-ui", fixtures({
