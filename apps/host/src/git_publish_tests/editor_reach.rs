@@ -599,6 +599,7 @@ fn trust() -> Trust<'static> {
         home: "/home/o".into(),
         looked_in: Vec::new(),
         known: RefCell::default(),
+        all_ssh: None,
     }
 }
 

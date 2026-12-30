@@ -201,6 +201,7 @@ fn a_program_found_by_name_through_a_link_into_the_project_is_not_used() {
         home: case.home(),
         looked_in: vec![looked.clone(), further],
         known: RefCell::default(),
+        all_ssh: None,
     };
     let one = |key: &str, value: &str| Found {
         file: case.home().join(".gitconfig"),
@@ -278,6 +279,7 @@ fn a_settings_file_with_a_second_name_is_not_used() {
         home: case.home(),
         looked_in: Vec::new(),
         known: RefCell::default(),
+        all_ssh: None,
     };
     let refused = || unasked(&trust, "https://a.invalid/x").unwrap_err();
     doubled(&case, &case.home().join(".netrc"), &refused);
@@ -297,6 +299,7 @@ fn a_settings_file_that_only_the_system_can_change_may_have_more_names() {
         home: "/home/o".into(),
         looked_in: Vec::new(),
         known: RefCell::default(),
+        all_ssh: None,
     };
     let found = Found {
         file: shared.into(),

@@ -296,6 +296,7 @@ fn every_file_ssh_reads_is_judged() {
                 home: case.home(),
                 looked_in: Vec::new(),
                 known: RefCell::default(),
+                all_ssh: None,
             };
             trust.unasked(&there, &SignIn::default()).expect(name);
             let known = trust.known.borrow();

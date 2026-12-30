@@ -28,6 +28,8 @@ use crate::git_remote::push::{CONFIG, Making};
 pub(crate) const COPIES: &str = "editor-remotes";
 const CHANGING: &str = "changing";
 
+/// The file ssh takes settings for the whole computer from.
+const ALL_SSH: &str = "/etc/ssh/ssh_config";
 /// The longest one command's work with a remote takes, and the most of its words kept.
 const WORK_TIME: Duration = Duration::from_secs(600);
 const SAID_BYTES_MAX: u64 = 64 << 10;
@@ -118,6 +120,7 @@ impl<'a> Signed<'a> {
             home: owner.home.clone(),
             looked_in,
             known: RefCell::new(HashMap::new()),
+            all_ssh: owner.system.then(|| PathBuf::from(ALL_SSH)),
         };
         let mut signed = Self {
             publish,

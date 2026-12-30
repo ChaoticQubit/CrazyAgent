@@ -63,9 +63,12 @@ fn server_of(text: &str) -> &str {
     let text = text.strip_prefix("ssh://").unwrap_or(text);
     let text = text.rsplit('@').next().unwrap_or_default();
     let text = text.split('/').next().unwrap_or_default();
+    if let Some((server, _)) = text.strip_prefix('[').and_then(|text| text.split_once(']')) {
+        return server;
+    }
     match text.split_once(':') {
         Some((server, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => server,
-        _ => text.trim_matches(['[', ']']),
+        _ => text,
     }
 }
 
