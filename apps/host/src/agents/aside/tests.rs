@@ -141,6 +141,23 @@ fn a_start_deletes_what_the_host_before_it_set_aside() {
     assert!(second.exists() && copies.join("mine").exists());
 }
 
+/// A folder the owner puts in the place of one that waits to be deleted stays.
+#[test]
+fn a_folder_that_takes_the_place_of_a_waiting_one_stays() {
+    let held = tempfile::tempdir().expect("a folder");
+    let place = held.path().canonicalize().expect("its place");
+    let folder = place.join("ag-1-2");
+    fs::create_dir(&folder).expect("a folder");
+    let leaving = super::Leaving::new(&place, &place);
+    let aside = leaving.set_aside(&folder, &place, "ag-1-2");
+    let aside = aside.expect("set aside").expect("a folder");
+    fs::rename(&aside, place.join("mine")).expect("the owner moved it");
+    fs::create_dir(&aside).expect("the owner's folder");
+    leaving.add(aside.clone(), None);
+    leaving.wait();
+    assert!(aside.exists() && place.join("mine").exists());
+}
+
 #[test]
 fn a_note_is_of_one_folder_wherever_its_project_is_and_unread_notes_name_none() {
     let held = tempfile::tempdir().expect("a folder");
