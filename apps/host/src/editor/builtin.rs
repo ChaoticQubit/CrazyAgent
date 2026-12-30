@@ -41,6 +41,7 @@ const FILES: &[(&str, &[u8])] = shipped_files!(
     "out/readonly.js",
     "out/reveal.js",
     "out/scm.js",
+    "out/screen.js",
     "out/session.js",
     "out/sets.js",
     "out/settings.js",
