@@ -161,10 +161,6 @@ impl editor::Provide for Noop {
     fn run_mode(&self, _: &'static str, _: String) -> Result<editor::RunMode, Refusal> {
         unreachable!("no perf row calls this editor capability")
     }
-
-    fn save_run_mode(&self, _: &'static str, _: String, _: editor::RunMode) -> Result<(), Refusal> {
-        unreachable!("no perf row calls this editor capability")
-    }
 }
 
 impl fs::Provide for Noop {

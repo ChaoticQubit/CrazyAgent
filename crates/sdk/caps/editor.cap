@@ -24,9 +24,3 @@ capability editor.run_mode(project: text) -> RunMode
   needs: editor.read
   access: read
   words: "See what the editor may do with a command in a terminal"
-capability editor.save_run_mode(project: text, mode: RunMode) -> unit
-  tier: kernel
-  needs: editor.approve
-  access: write
-  confirm: owner
-  words: "Change what the editor may do with a command in a terminal"

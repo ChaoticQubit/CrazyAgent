@@ -899,8 +899,6 @@ interface editor {
   ) -> result<extension, refusal>;
 
   run-mode: func(project: string) -> result<editor-run-mode, refusal>;
-
-  save-run-mode: func(project: string, mode: editor-run-mode) -> result<_, refusal>;
 }
 
 interface events-types {
