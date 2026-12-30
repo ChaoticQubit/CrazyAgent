@@ -105,6 +105,33 @@ fn a_lock_of_another_git_is_not_taken_by_the_owners_commit() {
     assert_eq!(fs::read_to_string(lock).expect("still there"), "theirs");
 }
 
+#[test]
+fn a_file_changed_in_the_second_it_was_staged_in_goes_into_the_owners_commit() {
+    let case = Case::new();
+    git(&case.project, &["config", "core.checkStat", "minimal"]);
+    git(&case.project, &["config", "core.trustctime", "false"]);
+    let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let dated = |path: &str| {
+        let file = fs::File::options()
+            .write(true)
+            .open(case.project.join(path));
+        file.expect("open").set_modified(then).expect("its time");
+    };
+    put(&case.project, "mine.txt", "1\n");
+    dated("mine.txt");
+    git(&case.project, &["add", "mine.txt"]);
+    git(&case.project, &["commit", "-q", "-m", "one"]);
+    put(&case.project, "mine.txt", "2\n");
+    dated("mine.txt");
+    dated(".git/index");
+    let done = case
+        .caps
+        .commit_owner_files(PLUGIN, "p1".into(), "mine".into());
+    done.expect("committed");
+    let kept = git(&case.project, &["show", "HEAD:mine.txt"]);
+    assert_eq!(kept.trim(), "2");
+}
+
 /// Leaves what git leaves when it is ended while it moves a branch, at a point of a landing
 /// that then stops as a killed host does. Inputs: the point, what the lock on HEAD holds and
 /// how long before it was made. Output: the case, its agent and the lock on HEAD.
