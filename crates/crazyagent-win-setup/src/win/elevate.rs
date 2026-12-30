@@ -131,9 +131,5 @@ pub fn run(program: &Path, word: &str, account: &str) -> io::Result<Ended> {
     if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(match code {
-        code if code == Ended::Done as u32 => Ended::Done,
-        code if code == Ended::Partly as u32 => Ended::Partly,
-        _ => Ended::Failed,
-    })
+    Ok(Ended::of_an_approved_run(code))
 }
