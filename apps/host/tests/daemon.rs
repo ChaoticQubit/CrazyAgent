@@ -9,6 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
+#[cfg(unix)]
+use std::time::Instant;
 use std::time::{Duration, SystemTime};
 
 use bus_gateway::listener;
@@ -294,6 +296,27 @@ fn a_killed_host_starts_again_and_sweeps_its_runs() {
         asked(&endpoint, b"hello").is_empty(),
         "the new host does not answer on the endpoint the dead one left"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_started_host_deletes_a_copy_left_without_a_record_a_day_ago() {
+    let (_folder, base) = fixture_base();
+    let mut first = Host::start(&base);
+    first.serving();
+    drop(first);
+    let left = state_root(&base)
+        .join("plugin-folders")
+        .join("a".repeat(64));
+    fs::create_dir_all(&left).unwrap();
+    fs::write(left.join("SKILL.md"), "left").unwrap();
+    let then = SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
+    fs::File::open(&left).unwrap().set_modified(then).unwrap();
+
+    let mut second = Host::start(&base);
+    second.serving();
+    let gone = poll_support::poll_until(Instant::now() + WAIT, || !left.exists());
+    assert!(gone, "the start left the copy");
 }
 
 #[test]
