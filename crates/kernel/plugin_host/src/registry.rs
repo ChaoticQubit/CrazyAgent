@@ -196,27 +196,29 @@ pub(crate) fn found(engine: &Engine<'_>, name: &str) -> Result<Found, Refused> {
 }
 
 /// Forgets what a reserved name holds that a bundled plugin or a bundled code plugin does
-/// not own: a trust record, which neither kind ever gets, marks an older plugin of the
+/// not own. A trust record, which neither kind ever gets, marks an older plugin of the
 /// owner's of that name, and a switch row under a bare code plugin id is such a leftover
-/// too, since a code plugin's own switch sits under `code:<id>`. Each leftover goes as one
-/// [`store_log::Event::Forgotten`], then the keys entered for its bindings go, as
-/// `store::drop_binding` does. Inputs: database and engine facts. Output: Ok, or
-/// `app_plugins_unavailable`.
+/// too, since a code plugin's own switch sits under `code:<id>`. An approval of a page plugin
+/// from outside the app under that name is one more: it goes with its switch and every copy
+/// the app keeps of it. Each leftover goes as one [`store_log::Event::Forgotten`], then the
+/// keys entered for its bindings go, as `store::drop_binding` does. Inputs: database and
+/// engine facts. Output: Ok, `app_plugins_unavailable`, or `plugin_code_store_unavailable`.
 pub(crate) fn prepare(db: &Connection, engine: &Engine<'_>) -> Result<(), Refused> {
     let reserved = BUNDLED
         .iter()
         .map(|(name, _)| *name)
         .chain(BUNDLED_GRANTS.iter().map(|grant| grant.plugin));
     for name in reserved {
-        let leftover: bool = db
+        let (leftover, outside): (bool, bool) = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM app_plugin_trust WHERE name=?1)
-                 OR (?2 AND EXISTS(SELECT 1 FROM app_plugin_state WHERE name=?1))",
-                params![name, is_code_plugin(name)],
-                |row| row.get(0),
+                 OR (?2 AND EXISTS(SELECT 1 FROM app_plugin_state WHERE name=?1)),
+                 EXISTS(SELECT 1 FROM app_plugin_trust WHERE name=?3)",
+                params![name, is_code_plugin(name), code_key(name)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(sqlite)?;
-        if !leftover {
+        if !leftover && !outside {
             continue;
         }
         let bindings = binding_rows(db, name)?;
@@ -228,6 +230,9 @@ pub(crate) fn prepare(db: &Connection, engine: &Engine<'_>) -> Result<(), Refuse
         )?;
         for (_, source, reference) in &bindings {
             forget_key_file(db, engine, source, reference);
+        }
+        if outside {
+            sources::drop_kept(engine.root, name)?;
         }
     }
     Ok(())

@@ -294,13 +294,14 @@ pub fn approval(db: &Connection, plugin: &str) -> Result<Option<String>, Refused
     Ok(approved.filter(|sha256| valid_name(plugin) && valid_sha(sha256)))
 }
 
-/// Every approved plugin with the SHA-256 it was approved at, by name. Input: the store
-/// connection. Output: the approvals, or `app_plugins_unavailable`.
+/// Every approved plugin with the SHA-256 it was approved at, by name; an approval under a name
+/// a bundled plugin holds is left out. Input: the store connection. Output: the approvals, or
+/// `app_plugins_unavailable`.
 pub fn approvals(db: &Connection) -> Result<Vec<Approved>, Refused> {
     let mut statement = db
         .prepare("SELECT name, sha256 FROM app_plugin_trust WHERE name LIKE 'code:%' ORDER BY name")
         .map_err(sqlite)?;
-    statement
+    let kept: Vec<Approved> = statement
         .query_map([], |row| {
             let key: String = row.get(0)?;
             Ok(Approved {
@@ -313,7 +314,11 @@ pub fn approvals(db: &Connection) -> Result<Vec<Approved>, Refused> {
         })
         .map_err(sqlite)?
         .collect::<Result<_, _>>()
-        .map_err(sqlite)
+        .map_err(sqlite)?;
+    Ok(kept
+        .into_iter()
+        .filter(|held| !registry::name_taken(&held.plugin))
+        .collect())
 }
 
 /// Reads one file of a held folder without following a link, at most `max` bytes. A file with
@@ -682,6 +687,13 @@ pub(crate) fn remove(db: &Connection, root: &Path, plugin: &str) -> Result<(), R
             plugin: plugin.to_owned(),
         },
     )?;
+    drop_kept(root, plugin)
+}
+
+/// Deletes every copy the app keeps of one plugin, one still waiting for an answer included.
+/// Inputs: the engine root and the plugin. Output: Ok, or `plugin_code_store_unavailable` with
+/// the rest left for [`sweep`].
+pub(crate) fn drop_kept(root: &Path, plugin: &str) -> Result<(), Refused> {
     let gone = || -> Result<(), Problem> {
         let _held = hold();
         let Some(store) = open_store(root, false)? else {

@@ -392,8 +392,9 @@ impl Event {
 /// Writes one event into the plugin store tables, as the statement it replaces did; a
 /// code plugin's switch and approval are kept under `code:<id>`, and forgetting a plugin
 /// drops both, so the same bytes added again ask again and start off. A bundled code
-/// plugin's own switch is never forgotten. Inputs: the connection,
-/// inside the caller's transaction, and the event. Output: Ok, or the database's refusal.
+/// plugin's own switch is never forgotten; an approval under its id is not its own and goes.
+/// Inputs: the connection, inside the caller's transaction, and the event. Output: Ok, or the
+/// database's refusal.
 pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
     match event {
         Event::Switched { plugin, enabled } => set_flag_row(db, plugin, *enabled),
@@ -440,14 +441,12 @@ pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
                 ("DELETE FROM app_plugin_secrets WHERE plugin=?1", plugin.clone()),
                 ("DELETE FROM app_plugin_state WHERE name=?1", plugin.clone()),
                 ("DELETE FROM app_plugin_trust WHERE name=?1", plugin.clone()),
-            ];
-            let code = [
                 ("DELETE FROM app_plugin_trust WHERE name=?1", code_key(plugin)),
-                ("DELETE FROM app_plugin_state WHERE name=?1", code_key(plugin)),
             ];
-            let code: &[(&str, String)] = if is_code_plugin(plugin) { &[] } else { &code };
+            let switch = [("DELETE FROM app_plugin_state WHERE name=?1", code_key(plugin))];
+            let switch: &[(&str, String)] = if is_code_plugin(plugin) { &[] } else { &switch };
             own.iter()
-                .chain(code)
+                .chain(switch)
                 .try_for_each(|(sql, name)| db.execute(sql, [name]).map(drop))
                 .map_err(sqlite)
         }
