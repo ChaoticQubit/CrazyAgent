@@ -4,9 +4,10 @@ use kernel_processes::exec::End;
 use kernel_sandbox::policy::HomeCaches;
 use sdk::launch::Server;
 
-use super::Held;
 use super::began::Began;
+use super::{AgentCaps, Held};
 use crate::layout::HostLayout;
+use crate::project_policy::caches;
 use crate::sdk_exec::{Leaves, torn_down};
 
 /// What a run's home holds of its agent's caches: nothing to keep, or what goes to the shelf
@@ -59,6 +60,26 @@ pub(super) fn leave(layout: &HostLayout, carried: Carried, end: End, leaves: &Le
     #[cfg(not(target_os = "macos"))]
     let _ = (layout, carried, end);
     torn_down(&leaves.folder, &leaves.profile);
+}
+
+impl AgentCaps {
+    /// Removes the tool caches of the projects the host no longer lists, and finishes any
+    /// removal cut short. A project whose folder cannot be named, or a list that cannot be
+    /// read, removes no project's caches. A project with a running agent keeps its caches.
+    pub(crate) fn discard_removed_caches(&self) {
+        let held = self.held();
+        let kept = self.projects.all().and_then(|projects| {
+            let listed = projects.iter().filter(|id| !self.projects.removed(id));
+            let mut kept = listed
+                .map(|id| self.projects.root(id))
+                .collect::<Option<Vec<_>>>()?;
+            let running = held.live.keys().filter_map(|id| held.records.get(id));
+            kept.extend(running.map(|record| record.root.clone()));
+            Some(kept)
+        });
+        caches::discard_unlisted(&self.layout, kept.as_deref());
+        discard_strays(&self.layout, &held);
+    }
 }
 
 /// Sets aside the shelves of agents that have no record or a discarded one, and none while a

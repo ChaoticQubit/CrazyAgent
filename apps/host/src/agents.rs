@@ -347,24 +347,6 @@ impl AgentCaps {
         })
     }
 
-    /// Removes the tool caches of the projects the host no longer lists, and finishes any
-    /// removal cut short. A project whose folder cannot be named, or a list that cannot be
-    /// read, removes no project's caches. A project with a running agent keeps its caches.
-    pub(crate) fn discard_removed_caches(&self) {
-        let held = self.held();
-        let kept = self.projects.all().and_then(|projects| {
-            let listed = projects.iter().filter(|id| !self.projects.removed(id));
-            let mut kept = listed
-                .map(|id| self.projects.root(id))
-                .collect::<Option<Vec<_>>>()?;
-            let running = held.live.keys().filter_map(|id| held.records.get(id));
-            kept.extend(running.map(|record| record.root.clone()));
-            Some(kept)
-        });
-        caches::discard_unlisted(&self.layout, kept.as_deref());
-        home_caches::discard_strays(&self.layout, &held);
-    }
-
     /// Prepares a project's tool cache for one start before the start takes what is held, so
     /// that a stop is answered meanwhile. The launch reads the project's choices again. Inputs:
     /// the project and the agent starting again, if any. Output: the start's place, which says
