@@ -215,7 +215,7 @@ impl Noted {
         let mut whole = true;
         let mut unread = |file: &Path, error: &io::Error| {
             if error.kind() != io::ErrorKind::NotFound {
-                eprintln!("{UNREADABLE} file={} {}", file.display(), error.kind());
+                eprintln!("{UNREADABLE} file={} {error}", file.display());
                 whole = false;
             }
         };
@@ -237,8 +237,7 @@ impl Noted {
         for file in files {
             match Self::read(&file) {
                 Err(error) => unread(&file, &error),
-                Ok(None) => eprintln!("{UNREADABLE} file={}", file.display()),
-                Ok(Some(list)) => all.push(Self {
+                Ok(list) => all.push(Self {
                     file,
                     list,
                     keep: true,
@@ -248,12 +247,12 @@ impl Noted {
         (all, whole)
     }
 
-    /// The list a file holds, none when it holds something else.
-    fn read(file: &Path) -> io::Result<Option<List>> {
+    /// The list a file holds, or the error of one that is no file or holds something else.
+    fn read(file: &Path) -> io::Result<List> {
         if !fs::symlink_metadata(file)?.is_file() {
-            return Ok(None);
+            return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(serde_json::from_slice(&fs::read(file)?).ok())
+        Ok(serde_json::from_slice(&fs::read(file)?)?)
     }
 
     /// Whether the change's own lock is off the project's index, no when that cannot be told.

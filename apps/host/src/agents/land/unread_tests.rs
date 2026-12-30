@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use sdk::generated::agents::Provide;
 
@@ -211,4 +213,104 @@ fn a_branch_git_cannot_read_is_not_taken_for_none() {
     fs::write(&at, "nothing git knows\n").expect("broken");
     let broken = case.caps.git(&case.project).current_branch();
     assert_eq!(broken, Err("agents_git_failed"));
+}
+
+/// Has the project's index refuse to be replaced. Output: what lets it be again.
+fn blocked_index(git_folder: &Path) -> impl FnOnce() + use<> {
+    let (index, away) = (git_folder.join("index"), git_folder.join("index-away"));
+    fs::rename(&index, &away).expect("moved away");
+    put(&index, "in the way", "");
+    move || {
+        fs::remove_dir_all(&index).expect("out of the way");
+        fs::rename(away, index).expect("back");
+    }
+}
+
+#[test]
+fn an_index_that_cannot_be_put_in_place_is_at_the_next_try() {
+    for undoing in [false, true] {
+        for restarts in [false, true] {
+            let mut stopped = stopped(undoing, "moved");
+            let git_folder = stopped.case.project.join(".git");
+            let done = on_disk(&stopped.case.project);
+            let open = blocked_index(&git_folder);
+            stopped.case.caps = stopped.case.restarted();
+            let told = format!("undoing {undoing} restarts {restarts}");
+            let refused = undo(&stopped.case, &stopped.agent);
+            assert_eq!(refused, Err(UNSETTLED.into()), "{told}");
+            assert!(stopped.list.exists(), "{told}");
+            assert!(git_folder.join("index.lock").exists(), "{told}");
+            open();
+            if restarts {
+                stopped.case.caps = stopped.case.restarted();
+            } else {
+                let mut held = stopped.case.caps.held();
+                let root = stopped.case.project.clone();
+                let settled = stopped.case.caps.settled(&mut held, Some(&root));
+                settled.expect("settled");
+            }
+            assert_eq!(on_disk(&stopped.case.project), done, "{told}");
+            assert_eq!(leftovers(&stopped.case), Vec::<PathBuf>::new(), "{told}");
+            stopped.staged_text_is_there(&told);
+        }
+    }
+}
+
+/// Runs a change whose index cannot be put in place once its branch has moved. Output: what
+/// it gave and what lets the index be again.
+fn run_blocked<T>(case: &Case, run: impl FnOnce() -> T) -> (T, Box<dyn FnOnce()>) {
+    let git_folder = case.project.join(".git");
+    let opens = Rc::new(RefCell::new(None::<Box<dyn FnOnce()>>));
+    let blocks = {
+        let opens = Rc::clone(&opens);
+        move |point: &str| {
+            if point == "moved" {
+                opens.replace(Some(Box::new(blocked_index(&git_folder))));
+            }
+        }
+    };
+    let ran = acting(blocks, run);
+    let open = opens.take().expect("the branch moved");
+    (ran, open)
+}
+
+#[test]
+fn an_accept_whose_index_cannot_be_put_in_place_says_so_and_ends_later() {
+    let (case, agent, _) = every_kind();
+    let (refused, open) = run_blocked(&case, || accept(&case, &agent));
+    assert_eq!(refused, Err(UNSETTLED.into()));
+    assert!(case.project.join(".git/index.lock").exists());
+    open();
+    undo(&case, &agent).expect("settled, then undone");
+    assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn the_owners_commit_waits_when_its_index_cannot_be_put_in_place() {
+    let case = Case::new();
+    put(&case.project, "mine.txt", "mine\n");
+    let old = head(&case);
+    let (refused, open) = run_blocked(&case, || commits(&case));
+    let refused = refused.expect_err("the index is in the way");
+    assert!(refused.contains(UNSETTLED), "{refused}");
+    the_owners_commit_waits(&case, &old, open);
+}
+
+#[test]
+fn a_list_that_is_damaged_holds_back_the_next_change() {
+    let mut stopped = stopped(false, "indexed");
+    let text = fs::read(&stopped.list).expect("a list");
+    fs::write(&stopped.list, &text[..text.len() / 2]).expect("cut");
+    let id = stopped.agent.id.clone();
+    stopped.case.caps = stopped.case.restarted();
+    let half = on_disk(&stopped.case.project);
+    let caps = &stopped.case.caps;
+    assert!(caps.all_closed().is_none());
+    let shown = caps.diff(PLUGIN, id.clone(), 0).expect("a diff").tree;
+    let refused = caps.accept(PLUGIN, id, shown, "agent: work".into());
+    let refused = format!("{refused:?}");
+    assert!(refused.contains(UNSETTLED), "{refused}");
+    assert_eq!(on_disk(&stopped.case.project), half);
+    fs::write(&stopped.list, text).expect("whole again");
+    stopped.taken_back("the list");
 }

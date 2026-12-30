@@ -639,7 +639,8 @@ impl<'a> Swap<'a> {
 
     /// Puts the index in the lock in place of the owner's when the lock is the change's own
     /// and holds one. Output: whether the project's index is the change's now, true for a
-    /// change that has none, or the error of a lock or index that cannot be looked at.
+    /// change that has none, or the error of a lock or index that cannot be looked at or put
+    /// in place, with the lock where it was.
     pub(super) fn install(&self) -> io::Result<bool> {
         let Some(lock) = self.list.lock else {
             return Ok(true);
@@ -647,9 +648,14 @@ impl<'a> Swap<'a> {
         if self.lock_ours()?
             && let Some(held) = self.git.file(LOCK)?
             && held.metadata()?.len() > 0
-            && let Err(error) = self.git.replace(LOCK, b"index")
         {
-            eprintln!("agents_index_write_failed {}", error.kind());
+            match self.git.replace(LOCK, b"index") {
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    eprintln!("agents_index_write_failed {}", error.kind());
+                    return Err(error);
+                }
+                _ => {}
+            }
         }
         lock.is(&self.git, b"index")
     }

@@ -533,20 +533,27 @@ impl OwnerIndex {
 
     /// Puts the staged index in place of the owner's, once the branch has moved. Output:
     /// done, `agents_index_left_old`, which leaves a lock of another git where it is, or
-    /// `agents_landing_unsettled`, which leaves a lock that cannot be looked at for the
-    /// change's list.
+    /// `agents_landing_unsettled`, which leaves a lock that cannot be looked at or put in
+    /// place for the change's list.
     pub(crate) fn install(mut self) -> Result<(), &'static str> {
-        let Ok(ours) = self.lock_ours() else {
-            self.leave();
-            return Err(UNSETTLED);
-        };
-        if !ours {
-            return Err(INDEX_LEFT);
+        let placed = self.lock_ours().and_then(|ours| {
+            if ours {
+                self.git.replace(INDEX_LOCK, b"index")?;
+            }
+            Ok(ours)
+        });
+        match placed {
+            Ok(true) => {
+                self.held = false;
+                Ok(())
+            }
+            Ok(false) => Err(INDEX_LEFT),
+            Err(error) => {
+                eprintln!("agents_index_write_failed {}", error.kind());
+                self.leave();
+                Err(UNSETTLED)
+            }
         }
-        let placed = self.git.replace(INDEX_LOCK, b"index");
-        placed.map_err(|_| INDEX_LEFT)?;
-        self.held = false;
-        Ok(())
     }
 
     /// Leaves the lock and the private folder for the change's list to settle.
