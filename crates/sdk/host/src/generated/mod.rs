@@ -238,6 +238,30 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn unkept(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Unkept, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn discard_without(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _tree: alloc::string::String,
+        _files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn restore(
         &self,
         _host: &dyn sdk::Host,
@@ -2633,6 +2657,56 @@ impl sdk::Host for Bound<'_, '_> {
                     .discard(&host, self.caller.plugin(), id, tree)
             },
             agent_desk::check_discard_output,
+        )
+    }
+
+    /// Calls agent_desk.unkept (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_unkept(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Unkept, Refusal> {
+        self.caller.serve(
+            &agent_desk::UNKEPT,
+            id,
+            |id| agent_desk::check_unkept_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .unkept(&host, self.caller.plugin(), id)
+            },
+            agent_desk::check_unkept_output,
+        )
+    }
+
+    /// Calls agent_desk.discard_without (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_discard_without(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &agent_desk::DISCARD_WITHOUT,
+            (id, tree, files),
+            |(id, tree, files)| agent_desk::check_discard_without_input(id, tree, files),
+            |provider, (id, tree, files)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .discard_without(&host, self.caller.plugin(), id, tree, files)
+            },
+            agent_desk::check_discard_without_output,
         )
     }
 

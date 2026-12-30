@@ -432,6 +432,10 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
 fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
     match name {
         "agent_desk.discard" => agent_desk::discard(h, text("ag-1"), text(&"a".repeat(40))),
+        "agent_desk.discard_without" => {
+            let files = vec![text("logs/ (the disk is full)")];
+            agent_desk::discard_without(h, text("ag-1"), text(&"a".repeat(40)), files)
+        }
         "agent_desk.accept_unshown" => {
             agent_desk::accept_unshown(h, text("ag-1"), text(&"a".repeat(40)), text("wip"))
                 .map(drop)
@@ -461,6 +465,10 @@ fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
     let seen = Seen::default();
     let rows = [
         ("agent_desk.discard", "discard ag-1 aaaa"),
+        (
+            "agent_desk.discard_without",
+            "discard_without ag-1 aaaa logs/ (the disk is full)",
+        ),
         ("agent_desk.remove", "remove ag-1"),
         (
             "agent_desk.accept_unshown",

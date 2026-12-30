@@ -5,7 +5,7 @@ use crate::*;
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 355] = [
+const SHIPPED_ACCESS: [(&str, Access); 357] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.accept_unshown", Access::Write),
     ("agent_desk.activity", Access::Read),
@@ -17,6 +17,7 @@ const SHIPPED_ACCESS: [(&str, Access); 355] = [
     ("agent_desk.create_repository", Access::Write),
     ("agent_desk.diff", Access::Read),
     ("agent_desk.discard", Access::Write),
+    ("agent_desk.discard_without", Access::Write),
     ("agent_desk.finished", Access::Read),
     ("agent_desk.given", Access::Read),
     ("agent_desk.graph", Access::Read),
@@ -38,6 +39,7 @@ const SHIPPED_ACCESS: [(&str, Access); 355] = [
     ("agent_desk.start", Access::Write),
     ("agent_desk.stop", Access::Write),
     ("agent_desk.undo", Access::Write),
+    ("agent_desk.unkept", Access::Read),
     ("agent_desk.update", Access::Write),
     ("agents.accept", Access::Write),
     ("agents.accept_unshown", Access::Write),

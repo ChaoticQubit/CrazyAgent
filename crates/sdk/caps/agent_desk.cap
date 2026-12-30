@@ -103,6 +103,18 @@ capability agent_desk.discard(id: text, tree: text) -> unit
   access: write
   confirm: owner
   words: "Remove agent work and commit your own files"
+type Unkept { files: list<text> }
+capability agent_desk.unkept(id: text) -> Unkept
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.discard_without(id: text, tree: text, files: list<text>) -> unit
+  tier: t2
+  needs: agent_desk.confirm
+  access: write
+  confirm: owner
+  words: "Remove agent work and commit your own files"
 capability agent_desk.restore(id: text) -> unit
   tier: t2
   needs: agent_desk.write
