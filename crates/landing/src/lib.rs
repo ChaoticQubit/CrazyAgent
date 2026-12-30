@@ -2,6 +2,7 @@
 
 pub mod check;
 pub mod diff;
+pub mod merges;
 pub mod reads;
 pub mod tree;
 pub mod write;
@@ -17,7 +18,8 @@ pub const BRANCH_INVALID: &str = "landing_branch_invalid";
 pub const COMMIT_INVALID: &str = "landing_commit_invalid";
 /// A path that is relative, climbs, holds a `.` component or a NUL, or is too long.
 pub const PATH_INVALID: &str = "landing_path_invalid";
-/// A skip list that is empty or longer than [`SKIP_PATHS_MAX`].
+/// A skip list that is empty or longer than [`SKIP_PATHS_MAX`], or tips that are none or more
+/// than [`TIPS_MAX`].
 pub const TOO_MANY: &str = "landing_too_many";
 /// A change-set id that is not 32 lower-case hex.
 pub const ID_INVALID: &str = "landing_id_invalid";
@@ -34,6 +36,8 @@ pub const BRANCH_BYTES_MAX: usize = 255;
 pub const PATH_BYTES_MAX: usize = 4096;
 /// The most paths one skip list names.
 pub const SKIP_PATHS_MAX: usize = 64;
+/// The most commits one walk over an agent's commits starts and stops at.
+pub const TIPS_MAX: usize = 8;
 /// The most bytes of a worktree listing.
 pub const LISTING_BYTES_MAX: usize = 8 * 1024 * 1024;
 /// The most entries of a worktree listing.
@@ -228,6 +232,13 @@ pub enum Verb {
         older: String,
         newer: String,
     },
+    /// The commits the `tips` hold and no `known` commit does, for [`merges::outside`]. A
+    /// `shallow` file is not heeded, so it hides no parent.
+    OwnCommits {
+        lease: Option<Lease>,
+        tips: Vec<String>,
+        known: Vec<String>,
+    },
     Subject {
         commit: String,
     },
@@ -367,6 +378,7 @@ impl Verb {
             | Verb::TreeFolder { .. }
             | Verb::StagedSame { .. }
             | Verb::IsAncestor { .. }
+            | Verb::OwnCommits { .. }
             | Verb::Subject { .. }
             | Verb::Parent { .. }
             | Verb::IdentityGet { .. }
@@ -680,6 +692,26 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             tail.push(format!("{}^{{tree}}", object(commit)?));
             tail
         }
+        Verb::OwnCommits { lease, tips, known } => {
+            if let Some(lease) = lease {
+                words.extend(scoped(lease)?);
+            }
+            if tips.is_empty() || tips.len() + known.len() > TIPS_MAX {
+                return Err(TOO_MANY);
+            }
+            words.extend(["--shallow-file".into(), prefix.none.clone()]);
+            let mut tail = fixed(&["rev-list", "--encoding=UTF-8", merges::FORMAT]);
+            tail.push(format!("--max-count={}", merges::COMMITS_MAX + 1));
+            tail.push("--end-of-options".into());
+            for tip in tips {
+                tail.push(merges::tip(tip)?.to_owned());
+            }
+            for commit in known {
+                tail.push(format!("^{}", object(commit)?));
+            }
+            tail.push("--".into());
+            tail
+        }
         Verb::DropBranch { branch, old } => {
             let reference = format!("refs/heads/{}", branch_name(branch)?);
             let mut tail = fixed(&["update-ref", "--no-deref", "-d", "--end-of-options"]);
@@ -761,6 +793,14 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
                 identity.email.as_bytes(),
                 message.as_bytes(),
             ]);
+        }
+        Verb::OwnCommits {
+            lease: scope,
+            tips,
+            known,
+        } => {
+            all.extend(scope.iter().flat_map(&lease));
+            all.extend(tips.iter().chain(known).map(String::as_bytes));
         }
         Verb::DropBranch { branch, old } => all.extend([branch.as_bytes(), old.as_bytes()]),
         Verb::BranchRefs { branch }
