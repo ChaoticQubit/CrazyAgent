@@ -10,7 +10,7 @@ const PLAN = Object.freeze({
 });
 
 /** The sheet of one command, over a document whose sizes and resizes the test decides. */
-function runSheet(plan) {
+function runSheet(plan, from = {}) {
   const doc = recording();
   const watches = [];
   doc.defaultView = { ResizeObserver: class {
@@ -24,7 +24,7 @@ function runSheet(plan) {
   const ask = createAsk({
     document: doc, root, timers: { set: (run, ms) => armed.push({ run, ms }), clear() {} }, changed: () => {},
   });
-  const answer = ask.open({ kind: "run", changed: false, ...plan }, "one");
+  const answer = ask.open({ kind: "run", changed: false, ...plan }, "one", null, from);
   const button = (label) => where(root, (node) => node.tag === "button" && node.textContent === label)[0];
   const all = () => drawn(root);
   const arm = () => armed.find((timer) => timer.ms === ARM_MS).run();
@@ -32,7 +32,7 @@ function runSheet(plan) {
   const [pinned] = where(root, (node) => node.className === "ask-pinned");
   Object.assign(pinned, { scrollHeight: 300, clientHeight: 300 });
   const down = (type = "pointerdown") => panel.listeners.get(type)(trusted());
-  const click = () => button("Run").listeners.get("click")(trusted());
+  const click = () => button(plan.verb ?? "Run").listeners.get("click")(trusted());
   return { doc, root, answer, button, all, arm, pinned, down, click, watch: () => watches.at(-1) };
 }
 
@@ -152,4 +152,34 @@ test("a command for the editor says it goes to the editor's terminal, at its own
   assert.ok(all().includes("Own branch"), all().join("|"));
   const typed = runSheet({ ...PLAN, mode: "type_only", place: "editor" }).all().join("\n");
   assert.match(typed, /typed into a new terminal of the project's editor\. You press Enter\./u);
+});
+
+const PUSH = Object.freeze({
+  kind: "push", action: "Replace the remote branch?", verb: "Replace", words: "Nothing else is sent.", detail: "",
+  rows: [["Project", "shop", "long"], ["Server", "far.invalid"], ["Address", `ssh://far.invalid/${"x".repeat(2000)}`, "long"],
+    ["Sends", "2 commits"], ["Removes", "3 commits from the remote branch"]],
+});
+
+test("where a push goes and what it removes stay beside the buttons, and a long address scrolls in place", async () => {
+  const sheet = runSheet(PUSH, { screen: "IDE" });
+  const { doc, root, pinned, button, arm, all, watch, down, click, answer } = sheet;
+  for (const part of PUSH.rows.flatMap(([label, text]) => [label, text])) assert.ok(drawn(pinned).includes(part), part);
+  assert.ok(all().includes("Asked by the IDE screen."));
+  const long = where(pinned, (node) => node.className === "ask-value ask-long");
+  assert.deepEqual(long.map((node) => node.attrs.get("aria-label")), ["Project", "Address"]);
+  const [backdrop] = where(root, (node) => node.listeners.has("keydown"));
+  const tab = () => backdrop.listeners.get("keydown")(keyPress("Tab"));
+  assert.equal(doc.activeElement, button("Cancel"));
+  tab();
+  assert.equal(doc.activeElement, long[0]);
+  tab();
+  assert.equal(doc.activeElement, long[1]);
+  Object.assign(pinned, { scrollHeight: 300, clientHeight: 280 });
+  arm();
+  assert.equal(button("Replace").attrs.has("disabled"), true, "a row is out of view");
+  Object.assign(pinned, { clientHeight: 300 });
+  watch().run();
+  down();
+  click();
+  assert.deepEqual(await answer, { approve: true });
 });

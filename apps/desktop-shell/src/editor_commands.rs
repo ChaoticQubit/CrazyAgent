@@ -171,8 +171,11 @@ pub enum Action {
     Close,
     /// Names the editors that are open.
     Seats,
-    /// Whether the owner pressed the editor's button for the project's Changes page.
+    /// Whether the owner pressed the editor's button for the project's Changes page, and the
+    /// push that waits for the owner's answer.
     Page,
+    /// The owner's answer to the push of an id.
+    Push { id: String, approve: bool },
     /// What the owner is shown of one saved command before the editor's terminal runs it.
     Plan { version: u64, line: u32 },
     /// Runs the planned command in a new terminal the open editor shows.
@@ -206,26 +209,13 @@ pub async fn editor_ask(
         return Err("editor_platform_unqualified".to_owned());
     }
     let project = named(&project)?;
-    #[cfg(target_os = "macos")]
-    let apart = matches!(action, Action::Page).then(|| editor.keeper.used(project));
-    #[cfg(target_os = "macos")]
-    if let Some((apart, false)) = apart {
-        return Ok(json!({ "changes": false, "apart": apart }));
-    }
     if let Some((phase, body)) = wanted::request(&action, project)? {
-        let reply = editor.ask(phase, body).await;
-        let reply = reply.map_err(|lost| lost.code().to_owned())?;
         #[cfg(target_os = "macos")]
-        let mut told = wanted::answer(&action, &reply)?;
-        #[cfg(not(target_os = "macos"))]
-        let told = wanted::answer(&action, &reply)?;
-        #[cfg(target_os = "macos")]
-        if let Some((apart, _)) = apart {
-            told["apart"] = apart.into();
-            if told["changes"] == true {
-                editor.come_forward();
-            }
+        if matches!(action, Action::Page) {
+            return asked_page(&editor, project, phase, body).await;
         }
+        let reply = editor.ask(phase, body).await;
+        let told = wanted::answer(&action, &reply.map_err(|lost| lost.code().to_owned())?)?;
         return Ok(told);
     }
     let (phase, body) = match action {
@@ -239,12 +229,45 @@ pub async fn editor_ask(
         Action::Close => return public(editor.close(project).await?),
         #[cfg(not(target_os = "macos"))]
         Action::Close => return Err("editor_platform_unqualified".to_owned()),
-        Action::Page | Action::Plan { .. } | Action::Run { .. } | Action::Reveal { .. } => {
+        Action::Page
+        | Action::Push { .. }
+        | Action::Plan { .. }
+        | Action::Run { .. }
+        | Action::Reveal { .. } => {
             return Err("editor_command_invalid".to_owned());
         }
     };
     let reply = editor.ask(phase, body).await;
     public(reply.map_err(|lost| lost.code().to_owned())?)
+}
+
+/// What the project's editor asks of the app: its Changes page, only while the owner is using
+/// that editor, and an answer about a push, always. The app comes forward only for an editor
+/// that is used. Output: the host's answer with `apart`, whether the editor has its own window.
+///
+/// # Errors
+///
+/// The host's refusal for an editor that is used, or a `*_malformed` code.
+#[cfg(target_os = "macos")]
+async fn asked_page(
+    editor: &Editor,
+    project: &str,
+    phase: Phase,
+    mut body: Value,
+) -> Result<Value, String> {
+    let (apart, used) = editor.keeper.used(project);
+    body["used"] = used.into();
+    let reply = editor.ask(phase, body).await;
+    let reply = reply.map_err(|lost| lost.code().to_owned());
+    let mut told = match reply.and_then(|reply| wanted::answer(&Action::Page, &reply)) {
+        Err(_) if !used => json!({ "changes": false }),
+        told => told?,
+    };
+    told["apart"] = apart.into();
+    if used && (told["changes"] == true || told["push"]["fresh"] == true) {
+        editor.come_forward();
+    }
+    Ok(told)
 }
 
 /// Opens a project's editor in a hidden view, or keeps the one already open for it.

@@ -23,6 +23,8 @@ mod commit;
 #[cfg(unix)]
 mod confined;
 #[cfg(unix)]
+pub(crate) mod editor;
+#[cfg(unix)]
 mod files;
 #[cfg(unix)]
 mod held;
@@ -50,13 +52,23 @@ const FAILED: &str = "github_publish_failed";
 
 /// The host's folders and the maker of a run's own, or none where the host has no git.
 #[cfg(unix)]
-type Sandbox<'a> = Box<dyn Fn() -> Option<(HostLayout, ExecCaps)> + 'a>;
+type Sandbox<'a> = Box<dyn Fn() -> Option<(HostLayout, ExecCaps)> + Send + Sync + 'a>;
+
+/// The host's own folders and a maker of runs over them.
+#[cfg(unix)]
+fn installed() -> Option<(HostLayout, ExecCaps)> {
+    let layout = crate::layout::installed_layout()?;
+    let places = crate::search_places::places(&layout);
+    Some((layout.clone(), ExecCaps::new(layout, places)))
+}
 
 /// Where the owner's git keeps its settings: the home folder and the folder of settings.
 #[cfg(unix)]
 pub(crate) struct OwnerGit {
     pub(crate) home: PathBuf,
     pub(crate) config: PathBuf,
+    /// Whether the settings of the whole computer count too.
+    pub(crate) system: bool,
 }
 
 #[cfg(unix)]
@@ -71,6 +83,7 @@ impl OwnerGit {
         Some(Self {
             config: set("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
             home,
+            system: true,
         })
     }
 }
@@ -104,11 +117,7 @@ impl<'a> GitPublish<'a> {
     ) -> Self {
         Self {
             root_of,
-            sandbox: Box::new(|| {
-                let layout = crate::layout::installed_layout()?;
-                let places = crate::search_places::places(&layout);
-                Some((layout.clone(), ExecCaps::new(layout, places)))
-            }),
+            sandbox: Box::new(installed),
             owner: OwnerGit::from_environment(),
             installs,
             stopping,
@@ -127,17 +136,21 @@ impl<'a> GitPublish<'a> {
 /// The lookup of a project's folder in the host's saved records. Input: the state root.
 /// Output: the lookup.
 #[cfg(unix)]
-pub(crate) fn saved_projects(state_root: &Path) -> impl Fn(&str) -> Option<PathBuf> {
+pub(crate) fn saved_projects(state_root: &Path) -> impl Fn(&str) -> Option<PathBuf> + use<> {
     use crate::agents::Projects as _;
     let projects = crate::agents::host::HostProjects(state_root.to_path_buf());
     move |project| projects.root(project)
 }
 
 /// Finishes or undoes the commits a stopped host was in the middle of, and removes the
-/// private folders it left. Input: the state root. Output: nothing.
+/// private folders it left and the copies of remotes nobody used for long. Input: the state
+/// root. Output: nothing.
 pub(crate) fn sweep_at_start(state_root: &Path) {
     #[cfg(unix)]
-    held::settle(&state_root.join(SCRATCH));
+    {
+        held::settle(&state_root.join(SCRATCH));
+        crate::git_remote::push::sweep(&state_root.join(editor::mirror::COPIES));
+    }
     #[cfg(not(unix))]
     let _ = std::fs::remove_dir_all(state_root.join(SCRATCH));
 }

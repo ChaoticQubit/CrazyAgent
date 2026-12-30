@@ -32,7 +32,7 @@ export { PULL_MS } from "./pull.js";
  * feed. Text goes by textContent only. Only trusted events act. Input: the environment
  * (document, root, target, location, history, storage, start, timers, modifier, places,
  * session, onLink).
- * Output: the frame with go, key, open, close and feed. */
+ * Output: the frame with go, key, open, close, feed and the owner's sheets as asks. */
 export function createFrame(env) {
   const places = checkPlaces(env.places ?? PLACES);
   const own = env.terminal === undefined ? [THEME_AREA] : [THEME_AREA, TERMINAL_AREA];
@@ -161,5 +161,5 @@ export function createFrame(env) {
   env.target.addEventListener("hashchange", () => go(env.location.hash));
   env.target.addEventListener("keydown", (event) => key(event));
   go(env.location.hash);
-  return { go, key, open: overlays.open, close: overlays.closeTop, feed, refresh: switched.refresh };
+  return { go, key, open: overlays.open, close: overlays.closeTop, feed, refresh: switched.refresh, asks: ask };
 }

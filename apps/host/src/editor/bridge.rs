@@ -4,7 +4,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -18,11 +18,13 @@ use serde_json::{Value, json};
 
 use crate::agents::terminal::{Action, Answer};
 use crate::agents::{AgentCaps, TASK_BYTES_MAX};
+use crate::editor::git_shim::OwnGit;
 use crate::project_policy::LaunchPaths;
 use asks::{Asks, HOLD};
 use changes::{Changes, Sets};
 use kernel_processes::exec::Size;
 use kernel_sandbox::policy::{AgentAccess, IdeAgentFiles};
+use own_git::Desk;
 use terminal::{Output, Shells, Shown, Use};
 
 /// What the host asks of an editor.
@@ -31,6 +33,8 @@ mod asks;
 mod changes;
 /// The files an editor is asked to show or let the owner change.
 mod files;
+/// The host's half of the editor's git.
+mod own_git;
 /// The project shells an editor shows.
 mod terminal;
 #[cfg(test)]
@@ -259,6 +263,10 @@ pub(crate) struct Served {
     /// Whether the editor holds unsaved files, as its own side last said. It decides only
     /// what the owner is asked before the editor closes.
     unsaved: Mutex<Option<(bool, Instant)>>,
+    /// The server's temp folder, where the private index of a command is.
+    tmp: PathBuf,
+    git: OnceLock<Arc<dyn OwnGit>>,
+    desk: Desk,
 }
 
 /// The editor's way to the host for one launch of one project: a socket in the server's temp
@@ -333,6 +341,9 @@ impl Bridge {
             shown: Shown::default(),
             sending: Mutex::default(),
             unsaved: Mutex::default(),
+            tmp: tmp.to_path_buf(),
+            git: OnceLock::new(),
+            desk: Desk::new(Instant::now()),
         });
         let closed = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -347,6 +358,11 @@ impl Bridge {
             closed,
             thread: Some(thread),
         })
+    }
+
+    /// Lets this launch's editor ask for what its own git may not do. Input: what does it.
+    pub(crate) fn serves_git(&self, git: Arc<dyn OwnGit>) {
+        let _ = self.served.git.set(git);
     }
 
     /// The socket the extension connects to.
@@ -383,6 +399,7 @@ impl Drop for Bridge {
         self.served.asks.end();
         self.served.changes.page.end();
         self.served.shut_every();
+        self.served.desk.end();
         self.closed.store(true, Ordering::SeqCst);
         let _ = self.thread.take().map(JoinHandle::join);
         for left in [&self.socket, &self.served.capability] {
@@ -396,6 +413,7 @@ fn accept(listener: &UnixListener, served: &Arc<Served>, closed: &AtomicBool) {
     while !closed.load(Ordering::SeqCst) {
         let Ok(stream) = spawn_gate::accept_unix_std(listener) else {
             served.sweep(Instant::now());
+            served.desk.sweep(Instant::now());
             std::thread::sleep(POLL);
             continue;
         };
@@ -568,10 +586,15 @@ impl Served {
                 self.asks.answer(ask, done)?;
                 Ok(Value::Null)
             }
-            name => match name.strip_prefix("ide.terminal_") {
-                Some(word) => self.terminal(word, call.args),
-                None => Err(INVALID.to_owned()),
-            },
+            name => {
+                if let Some(word) = name.strip_prefix("ide.git_") {
+                    return self.git(word, call.args);
+                }
+                match name.strip_prefix("ide.terminal_") {
+                    Some(word) => self.terminal(word, call.args),
+                    None => Err(INVALID.to_owned()),
+                }
+            }
         }
     }
 

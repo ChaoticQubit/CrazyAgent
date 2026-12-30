@@ -71,10 +71,19 @@ export function rig(host) {
     for (const run of due) run();
     await settle();
   };
-  const editor = createEditorBox({ window, document, invoke });
+  const sheets = [];
+  const asks = {
+    open: (ask, asker) => new Promise((done) => sheets.push({ ask, asker, answer: (approve) => done({ approve }) })),
+    drop: (asker) => sheets.filter((each) => each.asker === asker).forEach((each) => {
+      each.dropped = true;
+      each.answer(false);
+    }),
+  };
+  const editor = createEditorBox({ window, document, invoke, asks });
   const app = {
     editor,
     calls,
+    sheets,
     frame,
     hash: () => window.location.hash,
     names: () => calls.map(([command, args]) => args?.action ?? command.replace("editor_", "")),

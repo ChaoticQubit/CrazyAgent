@@ -715,8 +715,9 @@ pub(crate) struct OwnerIndex {
 }
 
 impl OwnerIndex {
-    /// Locks the project's index and copies it. The change's list names the lock before it is
-    /// in place. Inputs: the project folder and the change's list, on disk. Output: the held
+    /// Locks the project's index and copies it with its time, by which git knows which files may
+    /// have changed in the second they were staged in. The change's list names the lock before
+    /// it is in place. Inputs: the project folder and the change's list, on disk. Output: the held
     /// index, `agents_index_locked` while another git holds it, `agents_disk_cannot_lock` for
     /// a disk that has no safe way to take the lock, or `agents_project_folder_unsafe`.
     pub(crate) fn take(root: &Path, noted: &mut Noted) -> Result<Self, &'static str> {
@@ -758,14 +759,19 @@ impl OwnerIndex {
         if let Some(mut index) = held.git.file(b"index").map_err(|_| UNSAFE)? {
             let mut bytes = Vec::new();
             index.read_to_end(&mut bytes).map_err(|_| UNSAFE)?;
-            held.write("index", &bytes).map_err(|_| UNSAFE)?;
+            let since = index.metadata().and_then(|about| about.modified());
+            held.write("index", &bytes)
+                .and_then(|copy| copy.set_modified(since?))
+                .map_err(|_| UNSAFE)?;
         }
         Ok(held)
     }
 
-    fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<fs::File> {
         let path = format!("{}/{name}", self.folder);
-        self.git.create(path.as_bytes())?.write_all(bytes)
+        let mut file = self.git.create(path.as_bytes())?;
+        file.write_all(bytes)?;
+        Ok(file)
     }
 
     /// The lease that runs git on the owner's files with the private index. Output: it.

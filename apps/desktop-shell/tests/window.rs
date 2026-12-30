@@ -460,10 +460,10 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "terminal-box.js" {
             &["./terminals.js"]
         } else if name == "editor-box.js" {
-            &["./editor-words.js", "./terminal-box.js"]
+            &["./editor-push.js", "./editor-words.js", "./terminal-box.js"]
         } else if name == "editor-asks.js" {
             &["./editor-words.js", "./terminals.js"]
-        } else if name == "editor-words.js" {
+        } else if name == "editor-push.js" || name == "editor-words.js" {
             &[]
         } else if name == "terminal-settings.js" {
             &["./theme.js"]

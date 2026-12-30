@@ -505,6 +505,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .ask-pinned + .ask-body { flex-shrink: 99999; min-height: 40px; }
 .ask-pinned .ask-rows { grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; align-items: baseline; }
 .ask-pinned .ask-value { margin: 0; }
+.ask-long { max-height: 48px; overflow: auto; }
 .ask-words { white-space: pre-wrap; }
 .ask-rows { display: grid; gap: 4px; margin: 0; }
 .ask-row { margin: 0; color: var(--text-3); font-size: 12px; }
