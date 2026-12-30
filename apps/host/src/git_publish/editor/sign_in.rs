@@ -298,7 +298,9 @@ fn paths_of(key: &str, value: &str, trust: &Trust<'_>) -> Option<Vec<PathBuf>> {
         .collect();
     paths.extend(within);
     let helper = words.first().map(|name| format!("git-credential-{name}"));
-    let names = words.iter().chain(&helper);
+    let between = |mark: char| mark.is_whitespace() || "=\"'".contains(mark);
+    let names = words.iter().flat_map(|word| word.split(between));
+    let names = names.chain(helper.as_deref());
     let names = names.filter(|name| !name.is_empty() && !name.contains('/'));
     paths.extend(names.flat_map(|name| trust.started(name)));
     Some(paths)

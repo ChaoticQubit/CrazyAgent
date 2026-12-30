@@ -657,6 +657,7 @@ fn the_owners_usual_sign_in_settings_are_used() {
             "core.sshcommand",
             "ssh -F \"$HOME/.ssh/config\" 2>/dev/null",
         ),
+        ("core.sshcommand", "ssh -o ProxyJump=o@a.invalid:22"),
         ("core.sshcommand", "ssh -i /home/o/.ssh/key..backup"),
         ("core.sshcommand", "ssh -i ~/.ssh/..key -F ~/a...b/c"),
         ("credential.helper", ""),
