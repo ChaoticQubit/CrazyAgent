@@ -279,12 +279,19 @@ mod images {
         (Rc::new(disk), case, agent)
     }
 
-    /// Attaches a disk again after another took its place among the devices. Output: that one.
-    fn again(disk: &Disk, was: u64) -> Disk {
-        let other = Disk::new("APFS");
-        disk.attach();
-        assert_ne!(device(disk), was, "it has its old number");
-        other
+    /// Attaches a disk again so that it has another number, since others took its old one.
+    /// Inputs: the disk and that number. Output: the others.
+    fn again(disk: &Disk, was: u64) -> Vec<Disk> {
+        let mut others = Vec::new();
+        loop {
+            others.push(Disk::new("APFS"));
+            disk.attach();
+            if device(disk) != was {
+                return others;
+            }
+            done(&disk.detach());
+            assert!(others.len() < 8, "it always has its old number");
+        }
     }
 
     fn device(disk: &Disk) -> u64 {
@@ -305,7 +312,7 @@ mod images {
             stopped_at(number.expect("a point") + 1, || accept(&case, &agent));
             let was = device(&disk);
             done(&disk.detach());
-            let _other = again(&disk, was);
+            let _others = again(&disk, was);
             case.caps = case.restarted();
             let wanted = if point == "moved" { &after } else { &before };
             assert_eq!(&on_disk(&case.project), wanted, "{point}");
@@ -331,7 +338,7 @@ mod images {
                 };
                 let told = format!("{way:?} {point}");
                 assert!(acting(act, || run(&case, &agent, way)).is_err(), "{told}");
-                let _other = again(&disk, was);
+                let _others = again(&disk, was);
                 case.caps = case.restarted();
                 assert_eq!(on_disk(&case.project), before, "{told}");
                 assert_eq!(leftovers(&case), Vec::<PathBuf>::new(), "{told}");
