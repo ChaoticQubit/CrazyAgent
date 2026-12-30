@@ -2,7 +2,7 @@
 
 #[cfg(unix)]
 use kernel_processes::exec::Size;
-use kernel_processes::exec::{Owner, RunId, Runs};
+use kernel_processes::exec::{Apart, Owner, RunId, Runs};
 use kernel_sandbox::net::SandboxRemote;
 use kernel_sandbox::profile::env::agent_variable_allowed;
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -643,6 +643,20 @@ pub fn start(runs: &Runs, owner: Owner, launch: ConfinedLaunch) -> Result<RunId,
         launcher,
     } = launch;
     runs.start(owner, &mut command, &launcher, true)
+}
+
+/// Starts a confined launch as [`start`] does, with its stderr kept apart from its output.
+/// Inputs: the table, the owner and the launch. Output: the run, or the table's refusal code.
+pub fn start_apart(
+    runs: &Runs,
+    owner: Owner,
+    launch: ConfinedLaunch,
+) -> Result<Apart, &'static str> {
+    let ConfinedLaunch {
+        mut command,
+        launcher,
+    } = launch;
+    runs.start_apart(owner, &mut command, &launcher, true)
 }
 
 #[cfg(all(test, target_os = "macos"))]

@@ -4,6 +4,9 @@ use sdk::generated::agents::{Landing, LandingMode, Provide};
 use super::putback_tests::{accept, finished, on_disk, put};
 use crate::agents::tests::{Case, PLUGIN, git};
 
+/// Makes every git that reads a project's branches, files or commits start with a warning.
+const WARNED: &[&str] = &["config", "core.fsyncObjectFiles", "true"];
+
 /// The identity as git gives it when it is asked for one key at a time, else the engine's.
 fn key_by_key(case: &Case) -> Identity {
     let host = case.caps.git(&case.project);
@@ -122,7 +125,7 @@ fn what_the_owner_staged_decides_whether_a_file_is_in_the_way() {
     let meant: &[&str] = &["add", "-N", "kept.txt"];
     let new: &[&str] = &["add", "-f", "new.txt"];
     let new_meant: &[&str] = &["add", "-f", "-N", "new.txt"];
-    for (name, mine, steps, wanted) in [
+    let rows = [
         ("kept.txt", "first\n", &[][..], Ok("changed\n")),
         ("kept.txt", "mine\n", &[], Err(WAY)),
         ("kept.txt", "first\n", &[out], Err(WAY)),
@@ -133,8 +136,13 @@ fn what_the_owner_staged_decides_whether_a_file_is_in_the_way() {
         ("new.txt", "mine\n", &[new], Err(WAY)),
         ("new.txt", "new\n", &[new], Ok("new\n")),
         ("new.txt", "new\n", &[new_meant], Err(WAY)),
-    ] {
+    ];
+    let twice = rows.into_iter().flat_map(|row| [(row, false), (row, true)]);
+    for ((name, mine, steps, wanted), warned) in twice {
         let case = Case::new();
+        if warned {
+            git(&case.project, WARNED);
+        }
         let (agent, copy) = finished(&case);
         put(&copy, "kept.txt", "changed\n");
         put(&copy, "new.txt", "new\n");
@@ -145,7 +153,7 @@ fn what_the_owner_staged_decides_whether_a_file_is_in_the_way() {
         let index = git(&case.project, &["ls-files", "-s"]);
         let done = accept(&case, &agent).map(|_| ());
         let now = std::fs::read_to_string(case.project.join(name)).expect("still there");
-        let said = format!("{name} {mine:?} {steps:?} {done:?}");
+        let said = format!("{name} {mine:?} {steps:?} {warned} {done:?}");
         match wanted {
             Ok(text) => assert_eq!((done, now.as_str()), (Ok(()), text), "{said}"),
             Err(why) => {
@@ -154,4 +162,73 @@ fn what_the_owner_staged_decides_whether_a_file_is_in_the_way() {
             }
         }
     }
+}
+
+#[test]
+fn what_git_answers_is_the_same_when_it_warns_first() {
+    let case = Case::new();
+    let root = &case.project;
+    git(root, &["branch", "side"]);
+    put(root, "new.txt", "new\n");
+    git(root, &["add", "new.txt"]);
+    let host = case.caps.git(root);
+    let commit = host.id(&Verb::Head).expect("a commit");
+    let branch = || "main".to_owned();
+    let verbs = [
+        Verb::Head,
+        Verb::BranchRefs { branch: branch() },
+        Verb::BranchCommit { branch: branch() },
+        Verb::BranchTip { branch: branch() },
+        Verb::Branches,
+        Verb::CurrentBranch,
+        Verb::List,
+        Verb::StagedNames {
+            commit: commit.clone(),
+        },
+        Verb::StagedEntries {
+            paths: vec!["new.txt".to_owned()],
+        },
+        Verb::MergeTree {
+            base: commit.clone(),
+            ours: commit.clone(),
+            theirs: commit.clone(),
+        },
+        Verb::TreeOf {
+            commit: commit.clone(),
+        },
+    ];
+    let answers = || {
+        let asked = verbs.each_ref().map(|verb| host.run(verb).expect("ran"));
+        asked.map(|ran| (ran.code, ran.out, !ran.said.data.is_empty()))
+    };
+    let plain = answers();
+    git(root, WARNED);
+    let warned = answers();
+    for ((verb, had), has) in verbs.iter().zip(plain).zip(warned) {
+        let (code, out, _) = had;
+        assert!(code == 0 && !out.is_empty(), "{verb:?}");
+        assert_eq!(has, (code, out, true), "{verb:?}");
+    }
+}
+
+#[test]
+fn an_accept_lands_on_a_moved_branch_of_a_project_git_warns_about() {
+    let case = Case::new();
+    git(&case.project, WARNED);
+    git(&case.project, &["branch", "stage"]);
+    let landing = Landing {
+        branch: Some("stage".to_owned()),
+        mode: LandingMode::Squash,
+    };
+    let saved = case.caps.save_landing(PLUGIN, "p1".into(), landing);
+    saved.expect("saved");
+    let (agent, copy) = finished(&case);
+    put(&copy, "new.txt", "new\n");
+    let tree = git(&case.project, &["rev-parse", "stage^{tree}"]);
+    let moved = ["commit-tree", "-p", "stage", "-m", "moved", &tree];
+    let moved = git(&case.project, &moved);
+    git(&case.project, &["update-ref", "refs/heads/stage", &moved]);
+    accept(&case, &agent).expect("landed");
+    assert_eq!(git(&case.project, &["show", "stage:new.txt"]), "new");
+    assert_eq!(git(&case.project, &["rev-parse", "stage^"]), moved);
 }

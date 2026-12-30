@@ -72,8 +72,8 @@ fn an_identity_is_the_last_line_of_the_last_value_of_each_key() {
             both,
         ),
         (
-            "warning: a word\nuser.name\nOwner\0user.email\no@x.invalid\0warning: more\n",
-            both,
+            "warning: a word\nuser.name\nOwner\0user.email\no@x.invalid\0",
+            None,
         ),
         (
             "user.name\nuser.email\nOwner\0user.email\no@x.invalid\0",

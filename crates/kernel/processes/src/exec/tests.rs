@@ -50,6 +50,12 @@ fn started(runs: &Runs, owner: Owner, mode: &str) -> RunId {
         .unwrap_or_else(|code| panic!("start {mode}: {code}"))
 }
 
+/// Starts a child of `mode` as [`started`] does, with its stderr kept apart.
+fn started_apart(runs: &Runs, owner: Owner, mode: &str) -> Apart {
+    runs.start_apart(owner, &mut child(mode), &me(), false)
+        .unwrap_or_else(|code| panic!("start {mode}: {code}"))
+}
+
 /// Reads a run from 0 until it ends, following `next` and waiting while nothing is new.
 /// Inputs: the table, the owner and the run. Output: every byte read in order, and the last
 /// read, which says ended.
@@ -196,6 +202,56 @@ fn a_pipe_run_reads_its_output_and_exit_code_in_order() {
     assert_eq!(last.exit_code, Some(3));
 }
 
+/// A child writes to its stdout and its stderr by turns. A run with one stream gives both in the
+/// order they were written; with its stderr apart, each stream has its own bytes in order.
+#[test]
+fn a_stderr_kept_apart_is_no_part_of_the_output_and_one_stream_keeps_both_in_order() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let one = started(&runs, owner, "both:0");
+    let (all, last) = drained(&runs, owner, one);
+    assert_eq!(
+        &all[after_mark(&all)..],
+        b"one\nwarning: a\ntwo\nwarning: b\nthree\n"
+    );
+    assert_eq!(last.exit_code, Some(3));
+    let apart = started_apart(&runs, owner, "both:0");
+    let (all, last) = drained(&runs, owner, apart.id());
+    assert_eq!(&all[after_mark(&all)..], SAID);
+    assert_eq!(last.exit_code, Some(3));
+    let said = Said {
+        data: b"warning: a\nwarning: b\n".to_vec(),
+        whole: true,
+    };
+    assert_eq!(runs.said(owner, apart), Ok(said));
+    assert_eq!(runs.said(Owner(2), apart), Err(RUN_UNKNOWN));
+    runs.stop(owner, apart.id()).unwrap();
+    assert_eq!(runs.said(owner, apart), Err(RUN_UNKNOWN));
+}
+
+/// A child writes far more to its stderr than a pipe or the ring holds, between two lines of its
+/// output, and nobody reads it: the run still ends with its code and its whole output, and the
+/// newest bytes of the stderr are told as not all of it.
+#[test]
+fn a_flooded_stderr_neither_holds_up_the_run_nor_takes_from_its_output() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let flood = SAID_BYTES_MAX * 8;
+    let apart = started_apart(&runs, owner, &format!("both:{flood}"));
+    let (all, last) = drained(&runs, owner, apart.id());
+    assert_eq!(&all[after_mark(&all)..], SAID);
+    assert_eq!((last.dropped, last.exit_code), (0, Some(3)));
+    let said = runs.said(owner, apart).unwrap();
+    assert!(!said.whole);
+    assert_eq!(said.data.len(), SAID_BYTES_MAX);
+    assert!(said.data.ends_with(b"warning: b\n"));
+    let first = flood + b"warning: b\n".len() - SAID_BYTES_MAX;
+    let floods = said.data.iter().take(SAID_BYTES_MAX - 11).enumerate();
+    for (at, byte) in floods {
+        assert_eq!(*byte, flood_byte(first + at), "kept byte {at}");
+    }
+}
+
 /// A read from a position inside the output returns only the bytes after it.
 #[test]
 fn a_read_from_a_position_returns_only_what_follows_it() {
@@ -325,6 +381,11 @@ fn an_unconfined_command_is_refused_where_confinement_is_required_and_nothing_sp
     let mut command = child(&format!("marker:{}", marker.display()));
     assert_eq!(
         runs.start(owner, &mut command, &launcher, true)
+            .unwrap_err(),
+        NOT_CONFINED
+    );
+    assert_eq!(
+        runs.start_apart(owner, &mut command, &launcher, true)
             .unwrap_err(),
         NOT_CONFINED
     );
@@ -535,6 +596,7 @@ fn the_refusal_codes_and_bounds_are_the_published_values() {
     assert_eq!(RUNS_MAX, 32);
     assert_eq!(RUNS_PER_OWNER_MAX, 8);
     assert_eq!(KEPT_BYTES_MAX, 1024 * 1024);
+    assert_eq!(SAID_BYTES_MAX, 256 * 1024);
     assert_eq!(READ_BYTES_MAX, 64 * 1024);
     assert_eq!(WRITE_BYTES_MAX, 64 * 1024);
     assert_eq!(INPUT_QUEUED_BYTES_MAX, 64 * 1024);
@@ -578,6 +640,12 @@ impl Drop for Escaped {
 #[cfg(unix)]
 fn escaped(runs: &Runs, owner: Owner, exit_at: &Path) -> (RunId, Escaped) {
     let run = started(runs, owner, &format!("escape:{}", exit_at.display()));
+    (run, left_by(runs, owner, run))
+}
+
+/// The guard of the grandchild an `escape` child names. Inputs: the table, the owner and the run.
+#[cfg(unix)]
+fn left_by(runs: &Runs, owner: Owner, run: RunId) -> Escaped {
     let mut all = Vec::new();
     let mut from = 0;
     let named = poll_until(Instant::now() + WAIT, || {
@@ -588,7 +656,7 @@ fn escaped(runs: &Runs, owner: Owner, exit_at: &Path) -> (RunId, Escaped) {
     });
     assert!(named, "the escape child never named its pids");
     let pids = named_pids(&all);
-    (run, Escaped(pids[1]))
+    Escaped(pids[1])
 }
 
 /// Writes input until the queue is full after the writer moved bytes into the pipe, which
@@ -638,6 +706,27 @@ fn an_escaped_descendant_holding_the_output_does_not_keep_the_reader_after_the_r
     let (_, last) = drained(&runs, owner, run);
     assert!(last.ended);
     assert_eq!(last.exit_code, Some(0));
+    threads_ended(&runs, Instant::now() + DRAIN_TIME + WAIT);
+    let pid = escaped.0;
+    drop(escaped);
+    gone(pid);
+}
+
+/// As the row above, for a run whose stderr is apart, which the grandchild holds too: the run
+/// ends, and so do its threads, the one that reads the stderr among them.
+#[cfg(unix)]
+#[test]
+fn an_escaped_descendant_holding_a_stderr_apart_does_not_keep_the_run_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let exit_at = folder.path().join("exit");
+    std::fs::write(&exit_at, b"").unwrap();
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let apart = started_apart(&runs, owner, &format!("escape:{}", exit_at.display()));
+    let escaped = left_by(&runs, owner, apart.id());
+    let (_, last) = drained(&runs, owner, apart.id());
+    assert_eq!((last.ended, last.exit_code), (true, Some(0)));
+    assert_eq!(runs.said(owner, apart).unwrap().data, b"");
     threads_ended(&runs, Instant::now() + DRAIN_TIME + WAIT);
     let pid = escaped.0;
     drop(escaped);
@@ -717,7 +806,7 @@ fn stop_ends_an_escaped_descendant_while_the_leader_lives() {
 
 /// The child process of the exec rows: re-entered from this test binary with its mode in
 /// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
-/// more. Modes: `say`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
+/// more. Modes: `say`, `both:N`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
 /// `leave:LOCK`, `marker:PATH` and, on Unix, `escape:PATH`.
 #[test]
 #[ignore = "run only by the exec rows as their child process"]
@@ -732,6 +821,23 @@ fn child_process() {
     match kind {
         "say" => {
             out.write_all(SAID).unwrap();
+            out.flush().unwrap();
+            std::process::exit(3);
+        }
+        "both" => {
+            let flood: Vec<u8> = (0..arg.parse().unwrap()).map(flood_byte).collect();
+            let mut err = std::io::stderr().lock();
+            let first: &[u8] = if flood.is_empty() {
+                b"warning: a\n"
+            } else {
+                &flood
+            };
+            for (line, warning) in [("one\n", first), ("two\n", b"warning: b\n")] {
+                out.write_all(line.as_bytes()).unwrap();
+                out.flush().unwrap();
+                err.write_all(warning).unwrap();
+            }
+            out.write_all(b"three\n").unwrap();
             out.flush().unwrap();
             std::process::exit(3);
         }
