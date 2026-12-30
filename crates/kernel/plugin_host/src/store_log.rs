@@ -25,11 +25,12 @@ pub const KINDS: [&str; 7] = [
 
 /// The kinds a plugin's removal tombstones: everything logged about it except the removal
 /// itself and a bundled code plugin's switch.
-pub const REDACTED_ON_REMOVE: [&str; 4] = [
+pub const REDACTED_ON_REMOVE: [&str; 5] = [
     "AppPluginSwitched",
     "AppPluginTrusted",
     "AppPluginBound",
     "AppPluginUnbound",
+    "AppPluginCodeApproved",
 ];
 
 /// The refusal for an event body that is not one of the closed shapes, or a field outside
