@@ -13,22 +13,40 @@ const PATH_BYTES_MAX: usize = 4096;
 /// The bytes of a question's id.
 const QUESTION_BYTES: usize = 32;
 
-/// A push that waits for the owner, as the host tells it.
+/// A command that waits for the owner before it reaches a remote, as the host tells it.
 #[derive(Deserialize, Serialize)]
 struct Push {
     id: String,
     /// Whether the app hears of it for the first time.
     fresh: bool,
-    sending: Sending,
+    asked: Asked,
 }
 
-/// What a push would send, and where.
+/// Which project reaches which remote.
+#[derive(Deserialize, Serialize)]
+struct Asked {
+    project: String,
+    server: String,
+    address: String,
+    /// The push that waits, null for a fetch.
+    #[serde(deserialize_with = "Option::deserialize")]
+    push: Option<Sending>,
+}
+
+/// What a push would send.
 #[derive(Deserialize, Serialize)]
 struct Sending {
-    address: String,
     branch: String,
     commit: String,
     subject: String,
+    /// What it changes on the remote, null while nobody can say.
+    #[serde(deserialize_with = "Option::deserialize")]
+    change: Option<Change>,
+}
+
+/// What a push changes on the remote.
+#[derive(Deserialize, Serialize)]
+struct Change {
     commits: u64,
     new: bool,
     lost: u64,
@@ -91,7 +109,7 @@ pub(super) fn request(action: &Action, project: &str) -> Result<Option<(Phase, V
 }
 
 /// What the page is told of the host's reply to [`request`]: the plan of a command, or only
-/// that it ran, that the file is shown or whether the Changes page is asked for and a push waits.
+/// that it ran, that the file is shown or whether the Changes page is asked for and a command waits for the owner.
 ///
 /// # Errors
 ///
