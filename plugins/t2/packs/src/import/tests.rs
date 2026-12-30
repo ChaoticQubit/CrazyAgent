@@ -54,6 +54,9 @@ impl Tools for Owned {
         self.asked.push(format!("{tool}/{folder}"));
         match folder {
             "linked" => Err(failed("folders_link")),
+            "barred" => Err(Refusal::PluginOff {
+                capability: "folders.keep_found",
+            }),
             _ => Ok(KeptFolder {
                 id: folder.into(),
                 left_out: vec![".env".into()],
@@ -211,7 +214,7 @@ fn each_picked_skill_is_copied_and_added_and_one_refused_stops_no_other() {
         wanted("review", "review", "Reviews."),
         wanted("deploy", "deploy", "Deploys."),
     ];
-    let done = import(&mut store, &mut tools, Some("p1"), &picked).expect("done");
+    let done = import(&mut store, &mut tools, Some("p1"), &picked);
     let said: Vec<(&str, Option<&str>)> = done
         .iter()
         .map(|one| (one.name.as_str(), one.problem.as_deref()))
@@ -245,7 +248,7 @@ fn a_skill_that_is_not_the_one_shown_is_not_added_and_its_copy_goes() {
         let mut store = Kept::default();
         store.skill("review", name, "Reviews now.");
         let picked = [wanted("review", "review", description)];
-        let done = import(&mut store, &mut Owned::default(), None, &picked).expect("done");
+        let done = import(&mut store, &mut Owned::default(), None, &picked);
         assert_eq!(done[0].problem.as_deref(), Some("packs_skill_differs"));
         assert!(done[0].left_out.is_empty());
         assert_eq!(store.dropped, ["review"]);
@@ -261,8 +264,64 @@ fn a_skill_already_there_is_refused_and_its_shared_copy_stays() {
         wanted("review", "review", "Reviews."),
         wanted("review", "review", "Reviews."),
     ];
-    let done = import(&mut store, &mut Owned::default(), None, &picked).expect("done");
+    let done = import(&mut store, &mut Owned::default(), None, &picked);
     assert_eq!(done[0].problem, None);
     assert_eq!(done[1].problem.as_deref(), Some("packs_skill_taken"));
     assert!(store.dropped.is_empty());
+}
+
+#[test]
+fn all_that_is_offered_can_be_sent_back_in_one_message() {
+    let long = format!("{}{}", "\\".repeat(512), "x".repeat(500));
+    let tools = Owned {
+        claude: (0..64)
+            .map(|at| folder(&"f".repeat(255), &format!("{at}"), &format!("s{at}"), &long))
+            .collect(),
+        ..Owned::default()
+    };
+    let found = find(&Kept::default(), &tools).expect("found");
+    let escaped = |text: &str| text.len() + text.matches('\\').count();
+    let sent: usize = found
+        .skills
+        .iter()
+        .map(|one| 64 + one.folder.len() + one.name.len() + escaped(&one.description))
+        .sum();
+    assert!(sent <= 60_000 && sent > 55_000, "{sent}");
+    assert_eq!(found.skills.len() + found.more as usize, 64);
+}
+
+#[test]
+fn two_links_of_one_tool_and_a_folder_with_a_bad_name_hide_nothing() {
+    let named = FoundFolder {
+        problem: Some("folders_name".into()),
+        ..folder("odd", "2", "deploy", "Deploys.")
+    };
+    let tools = Owned {
+        claude: vec![
+            folder("a", "1", "review", "Reviews."),
+            folder("b", "1", "review", "Reviews."),
+            named,
+        ],
+        codex: vec![folder("deploy", "2", "deploy", "Deploys.")],
+        ..Owned::default()
+    };
+    let found = find(&Kept::default(), &tools).expect("found");
+    assert_eq!(
+        offered(&found),
+        pairs([("claude", "review"), ("codex", "deploy")])
+    );
+    assert_eq!(left(&found), threes([("claude", "odd", "folders_name")]));
+}
+
+#[test]
+fn a_refusal_of_any_kind_after_a_skill_was_added_still_tells_of_that_one() {
+    let mut store = Kept::default();
+    store.skill("review", "review", "Reviews.");
+    let picked = [
+        wanted("review", "review", "Reviews."),
+        wanted("barred", "barred", "Is barred."),
+    ];
+    let done = import(&mut store, &mut Owned::default(), None, &picked);
+    assert_eq!(done[0].problem, None);
+    assert_eq!(done[1].problem.as_deref(), Some("packs_skill_failed"));
 }

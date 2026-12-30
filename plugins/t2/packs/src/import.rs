@@ -28,14 +28,22 @@ const TOOLS: [&str; 2] = ["claude", "codex"];
 /// The most skills and the most left-out folders one answer names.
 const NAMED_MAX: usize = 64;
 
+/// The most bytes the skills of one answer take when all are sent back to be imported. One
+/// message to the host holds 64 KiB, its own frame included.
+const SENT_BYTES_MAX: usize = 60_000;
+
+/// The bytes one sent skill takes beside its texts.
+const SENT_FRAME_BYTES: usize = 64;
+
 /// Why one tool's skills cannot be read at all, which hides no other tool's.
 const UNREAD: [&str; 3] = ["folders_failed", "folders_too_many", "folders_unsafe"];
 
-fn code_of(refusal: Refusal) -> Result<String, Refusal> {
-    match refusal {
-        Refusal::Failed { code } => Ok(code),
-        other => Err(other),
-    }
+/// The bytes a skill takes in the message that imports it, its quotes and backslashes
+/// escaped.
+fn sent_bytes(folder: &str, read: &Header) -> usize {
+    let texts = [folder, read.name.as_str(), read.description.as_str()].into_iter();
+    let texts = texts.map(|text| text.len() + text.matches(['"', '\\']).count());
+    SENT_FRAME_BYTES + texts.sum::<usize>()
 }
 
 fn leave_out(found: &mut FoundSkills, tool: &str, folder: String, why: String) {
@@ -80,6 +88,7 @@ pub(crate) fn find(store: &dyn Store, tools: &dyn Tools) -> Result<FoundSkills, 
         left: Vec::new(),
         left_more: 0,
     };
+    let mut sent = 0;
     let mut seen: BTreeMap<String, Option<usize>> = BTreeMap::new();
     for tool in TOOLS {
         let mut from = Some(0);
@@ -87,34 +96,45 @@ pub(crate) fn find(store: &dyn Store, tools: &dyn Tools) -> Result<FoundSkills, 
             let part = match tools.found(tool, at) {
                 Ok(part) => part,
                 Err(refusal) => {
-                    let code = code_of(refusal)?;
+                    let Refusal::Failed { code } = &refusal else {
+                        return Err(refusal);
+                    };
                     if !UNREAD.contains(&code.as_str()) {
-                        return Err(Refusal::Failed { code });
+                        return Err(refusal);
                     }
-                    leave_out(&mut found, tool, String::new(), code);
+                    leave_out(&mut found, tool, String::new(), code.clone());
                     break;
                 }
             };
             for folder in part.folders {
                 if let Some(first) = seen.get(&folder.same).filter(|_| !folder.same.is_empty()) {
-                    if let Some(at) = first {
-                        found.skills[*at].tools.push(tool.into());
+                    let row = first.map(|at| &mut found.skills[at].tools);
+                    if let Some(tools) = row.filter(|tools| !tools.iter().any(|had| had == tool)) {
+                        tools.push(tool.into());
                     }
                     continue;
                 }
                 let verdict = offered(&taken, &found, &folder);
-                let fits = found.skills.len() < NAMED_MAX;
+                let bytes = verdict
+                    .as_ref()
+                    .map_or(0, |read| sent_bytes(&folder.folder, read));
+                let fits = found.skills.len() < NAMED_MAX && sent + bytes <= SENT_BYTES_MAX;
                 let place = (verdict.is_ok() && fits).then_some(found.skills.len());
-                seen.insert(folder.same, place);
+                if folder.problem.as_deref() != Some("folders_name") {
+                    seen.insert(folder.same, place);
+                }
                 match verdict {
                     Err(why) => leave_out(&mut found, tool, folder.folder, why),
                     Ok(_) if !fits => found.more += 1,
-                    Ok(read) => found.skills.push(FoundSkill {
-                        tools: vec![tool.into()],
-                        folder: folder.folder,
-                        name: read.name,
-                        description: read.description,
-                    }),
+                    Ok(read) => {
+                        sent += bytes;
+                        found.skills.push(FoundSkill {
+                            tools: vec![tool.into()],
+                            folder: folder.folder,
+                            name: read.name,
+                            description: read.description,
+                        });
+                    }
                 }
             }
             from = part.next.filter(|next| *next > at);
@@ -138,18 +158,22 @@ fn one(
 }
 
 /// Adds the skills the owner confirmed, for every project or one. One whose copy has another
-/// name or description than was shown is not added. Output: what became of each, in order.
+/// name or description than was shown is not added, and one refused stops no other. Output:
+/// what became of each, in order.
 pub(crate) fn import(
     store: &mut dyn Store,
     tools: &mut dyn Tools,
     project: Option<&str>,
     wanted: &[WantedSkill],
-) -> Result<Vec<ImportedSkill>, Refusal> {
+) -> Vec<ImportedSkill> {
     let mut done = Vec::new();
     for skill in wanted {
         let ((left_out, left_out_count), problem) = match one(store, tools, project, skill) {
             Ok(left) => (left, None),
-            Err(refusal) => ((Vec::new(), 0), Some(code_of(refusal)?)),
+            Err(Refusal::Failed { code } | Refusal::Rejected { code }) => {
+                ((Vec::new(), 0), Some(code))
+            }
+            Err(_) => ((Vec::new(), 0), Some("packs_skill_failed".into())),
         };
         done.push(ImportedSkill {
             name: skill.name.clone(),
@@ -158,5 +182,5 @@ pub(crate) fn import(
             left_out_count,
         });
     }
-    Ok(done)
+    done
 }

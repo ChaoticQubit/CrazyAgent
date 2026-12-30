@@ -176,7 +176,7 @@ impl Serve for Packs {
             project.as_deref(),
             &wanted,
         );
-        told(host, done)
+        told(host, Ok(done))
     }
 
     /// Serves packs.switch_skill.
