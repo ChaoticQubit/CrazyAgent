@@ -1,5 +1,8 @@
 //! Commands and terminals that a project's editor shows, over the real shells of the host.
 
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -8,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::{Fixture, block, shows};
 use crate::agents::terminal::{Action, Answer};
-use crate::editor::bridge::Bridge;
 use crate::editor::bridge::tests::{ask, session};
+use crate::editor::bridge::{Bridge, CAPABILITY_VARIABLE, SOCKET_VARIABLE};
 use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
 
@@ -23,18 +26,23 @@ struct Shown {
     _held: tempfile::TempDir,
 }
 
+/// A project at a level with the bridge its running editor holds, and the folder it is in.
+fn bridged(access: AgentAccess) -> (Fixture, Bridge, tempfile::TempDir) {
+    let fixture = Fixture::new();
+    fixture.set(access);
+    let held = tempfile::Builder::new()
+        .prefix("ca-et-")
+        .tempdir_in("/tmp")
+        .expect("a folder");
+    let top = std::fs::canonicalize(held.path()).expect("a real folder");
+    let caps = fixture.caps.clone();
+    let bridge = Bridge::open(&top, &top, &fixture.project, &fixture.folder, caps);
+    (fixture, bridge.expect("a bridge"), held)
+}
+
 impl Shown {
     fn at(access: AgentAccess) -> Self {
-        let fixture = Fixture::new();
-        fixture.set(access);
-        let held = tempfile::Builder::new()
-            .prefix("ca-et-")
-            .tempdir_in("/tmp")
-            .expect("a folder");
-        let top = std::fs::canonicalize(held.path()).expect("a real folder");
-        let caps = fixture.caps.clone();
-        let bridge = Bridge::open(&top, &top, &fixture.project, &fixture.folder, caps);
-        let bridge = bridge.expect("a bridge");
+        let (fixture, bridge, held) = bridged(access);
         let session = session(&bridge);
         Self {
             fixture,
@@ -94,13 +102,7 @@ impl Shown {
     }
 
     fn confirmed(&self) -> LaunchPaths {
-        let (_, paths) = self
-            .fixture
-            .caps
-            .shell_place(&self.fixture.project)
-            .expect("a place");
-        let level = paths.policy().access;
-        paths.in_editor(level).expect("the project's own level")
+        self.fixture.confirmed()
     }
 }
 
@@ -109,6 +111,12 @@ fn refused(code: &str) -> Value {
 }
 
 impl Fixture {
+    fn confirmed(&self) -> LaunchPaths {
+        let (_, paths) = self.caps.shell_place(&self.project).expect("a place");
+        let level = paths.policy().access;
+        paths.in_editor(level).expect("the project's own level")
+    }
+
     fn set(&self, access: AgentAccess) {
         *self.access.lock().expect("the access") = access;
     }
@@ -403,4 +411,49 @@ fn a_long_output_comes_in_parts_that_fit_a_reply() {
         "Zend2",
     );
     assert!(all.contains(&"Z".repeat(60_000)));
+}
+
+/// The shipped extension in a stand-in for the editor's own interface: it opens a terminal, types
+/// there, says when it saw the answer, and then waits for the owner's command to show.
+const EXTENSION: &str = r#"
+const { editor, load } = await import(process.argv[1]);
+const stand = editor();
+load(stand).activate({ subscriptions: [], secrets: { get: async () => undefined, store: async () => {} } });
+const shows = (at, text) => new Promise((seen) => {
+  const look = setInterval(() => {
+    if (!stand.terminals[at]?.text().includes(text)) return;
+    clearInterval(look);
+    seen();
+  }, 10);
+});
+await stand.commands.get("crazyagent.terminal.sandboxed")();
+stand.terminals[0].pty.handleInput("echo typed-$((1+1))\r");
+await shows(0, "typed-2");
+console.log("ready");
+await shows(1, "ran-2");
+console.log(stand.terminals[1].name);
+process.exit(0);
+"#;
+
+#[test]
+fn the_shipped_extension_shows_and_types_in_the_hosts_real_shells() {
+    let (fixture, bridge, _held) = bridged(AgentAccess::Sandboxed);
+    let stand_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-extension/test/vscode.mjs");
+    let mut node = Command::new("node")
+        .args(["--input-type=module", "-e", EXTENSION])
+        .arg(stand_in)
+        .env(SOCKET_VARIABLE, bridge.socket())
+        .env(CAPABILITY_VARIABLE, bridge.capability())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("node");
+    let mut said = BufReader::new(node.stdout.take().expect("its output")).lines();
+    let mut line = || said.next().expect("a line").expect("text");
+    assert_eq!(line(), "ready");
+    let id = bridge
+        .served()
+        .run(&fixture.confirmed(), b"echo ran-$((1+1))\r");
+    assert!(id.is_ok(), "{id:?}");
+    assert_eq!(line(), "Project command");
+    assert!(node.wait().expect("an end").success());
 }

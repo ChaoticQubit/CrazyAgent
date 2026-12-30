@@ -79,12 +79,12 @@ struct Record {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Default))]
 pub struct LaunchPaths {
+    editor: bool,
     policy: AgentPolicy,
     reads: Vec<String>,
     hidden: Vec<String>,
     asking: Option<PathBuf>,
     tool: Option<PythonTool>,
-    editor: bool,
 }
 
 impl LaunchPaths {
@@ -120,12 +120,12 @@ impl LaunchPaths {
     /// folder of the owner's added.
     pub(crate) fn for_check() -> Self {
         Self {
+            editor: false,
             policy: new_project_policy(),
             reads: Vec::new(),
             hidden: Vec::new(),
             asking: None,
             tool: None,
-            editor: false,
         }
     }
 
@@ -213,12 +213,12 @@ impl LaunchPaths {
             folder => vec![folder.to_owned()],
         };
         Self {
+            editor: false,
             policy,
             reads: listed(read),
             hidden: listed(hidden),
             asking: None,
             tool: None,
-            editor: false,
         }
     }
 
@@ -236,12 +236,12 @@ impl LaunchPaths {
     #[cfg(test)]
     pub(crate) fn hiding(folder: &str) -> Self {
         Self {
+            editor: false,
             policy: AgentPolicy::default(),
             reads: Vec::new(),
             hidden: vec![folder.to_owned()],
             asking: None,
             tool: None,
-            editor: false,
         }
     }
 
@@ -421,12 +421,12 @@ fn unscoped(text: &str) -> bool {
 pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<LaunchPaths, Refusal> {
     let held = record(storage, project)?;
     Ok(LaunchPaths {
+        editor: false,
         policy: launch_policy(held.policy.as_deref())?,
         reads: held.read_paths,
         hidden: held.hidden_paths,
         asking: None,
         tool: None,
-        editor: false,
     })
 }
 
