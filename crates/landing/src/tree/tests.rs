@@ -39,6 +39,7 @@ fn prefix() -> Prefix {
         } else {
             "/dev/null".to_owned()
         },
+        hooks: Vec::new(),
     }
 }
 

@@ -260,3 +260,31 @@ fn a_git_of_a_publish_reads_the_project_and_writes_only_its_own_folder() {
         );
     });
 }
+
+/// A hook of a ref change that ends with an error stops the change, so a commit that is made ran
+/// none of them.
+#[test]
+fn no_hook_the_projects_settings_name_runs_or_stops_a_commit() {
+    let case = Case::repository();
+    case.write("a.txt", "one\n");
+    let mark = case.project.join(".git/ran");
+    let script = format!("echo x >> '{}'; exit 1", mark.display());
+    let shared = case.project.join(".git/shared.inc");
+    for event in ["reference-transaction", "post-index-change"] {
+        let named = format!("hook.{event}.x");
+        case.git(&["config", &format!("{named}.command"), &script]);
+        case.git(&["config", &format!("{named}.event"), event]);
+    }
+    fs::copy(case.project.join(".git/config"), &shared).expect("a copy");
+    case.git(&["config", "include.path", "shared.inc"]);
+    case.commit(&[]).expect("committed");
+    assert!(!mark.exists());
+    let control = Command::new("/usr/bin/git")
+        .args(["update-ref", "refs/x/one", "HEAD"])
+        .current_dir(&case.project)
+        .output()
+        .expect("git runs");
+    if control.status.success() {
+        eprintln!("skipped: this computer's git runs no configured hook");
+    }
+}

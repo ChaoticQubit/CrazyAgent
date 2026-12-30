@@ -206,7 +206,9 @@ impl AgentCaps {
         read: Read,
     ) -> Result<Accepted, Refusal> {
         self.settled_for(held, id)?;
-        open(&Self::record(held, id)?)?;
+        let now = Self::record(held, id)?;
+        open(&now)?;
+        self.git(&now.root).may_write().map_err(failed)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
@@ -343,7 +345,9 @@ impl AgentCaps {
         without: Option<&[String]>,
     ) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
-        open(&Self::record(held, id)?)?;
+        let now = Self::record(held, id)?;
+        open(&now)?;
+        self.git(&now.root).may_write().map_err(failed)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
@@ -387,13 +391,15 @@ impl AgentCaps {
 
     /// Removes an agent's worktree, its admin folder, its branch and its own tool caches.
     /// Each folder must be
-    /// the real folder at its own path, so a link removes nothing outside the project.
+    /// the real folder at its own path, so a link removes nothing outside the project. Nothing is
+    /// removed where git may not change the project ([`Git::may_change`]).
     pub(super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
+        let git = self.git(&record.root);
+        git.may_change()?;
         let lease = Self::lease(record);
         remove_real_folder(&lease.path)?;
         at("copy removed");
         remove_real_folder(&lease.gitdir)?;
-        let git = self.git(&record.root);
         let branch = git.run(&Verb::BranchCommit {
             branch: record.branch.clone(),
         })?;
@@ -408,13 +414,12 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Input:
-    /// the record, still discarded, and the commit of the changes.
-    fn copy_again(&self, record: &Record, kept: &str) -> Result<(), &'static str> {
-        let git = self.git(&record.root);
-        self.checkout(record, &Self::worktree(record))?;
+    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Inputs: the git, the record,
+    /// still discarded, and the commit of the changes.
+    fn copy_again(&self, git: &Git<'_>, record: &Record, kept: &str) -> Result<(), &'static str> {
+        Self::checkout(git, record, &Self::worktree(record))?;
         let lease = Self::lease(record);
-        in_the_way::clear(&git, &lease.path, &record.base, kept, Tracked::FromTree)?;
+        in_the_way::clear(git, &lease.path, &record.base, kept, Tracked::FromTree)?;
         git.output(&Verb::SwitchFiles {
             lease: Some(lease),
             from: record.base.clone(),
@@ -459,7 +464,7 @@ impl AgentCaps {
             discarded_git::keep_left(&record, &Self::worktree(&record)).map_err(failed)?;
         }
         self.remove_copy(&record).map_err(failed)?;
-        let made = self.copy_again(&record, &kept).map_err(failed);
+        let made = self.copy_again(&git, &record, &kept).map_err(failed);
         let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
         record.state = State::Stopped;
         record.kept = None;

@@ -1,4 +1,4 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -64,6 +64,9 @@ const PROGRAM_SETTINGS: [(&str, &str); 5] = [
     ("diff.", ".external"),
 ];
 
+/// The refusal of a repository whose settings name a program git would start.
+const RUNS_PROGRAMS: &str = "agents_repo_runs_programs";
+
 /// The most bytes of a run's input sent at once.
 const INPUT_BYTES: usize = 16 * 1024;
 
@@ -76,7 +79,16 @@ pub(crate) struct Git<'a> {
     pub(crate) root: &'a Path,
     /// The longest one run is waited for.
     pub(crate) wait_max: Duration,
-    pub(crate) owner: OnceCell<Identity>,
+    owner: OnceCell<Identity>,
+    hooks: RefCell<Vec<Hooks>>,
+}
+
+/// The names of the hooks the settings held when they were read in one git folder, and whether
+/// git reads the same settings in each other git folder of the project.
+struct Hooks {
+    gitdir: PathBuf,
+    everywhere: bool,
+    names: Vec<String>,
 }
 
 /// The most bytes logged of what a failed git run printed, and of what it said.
@@ -134,7 +146,27 @@ impl Ran {
 /// each git run takes longer to open them than the pack saves.
 pub(super) const PACKS_MAX: usize = 200;
 
-impl Git<'_> {
+impl<'a> Git<'a> {
+    /// The git of a project. Inputs: the layout, the programs, the table of runs, the project's
+    /// folder and the longest one run is waited for.
+    pub(crate) fn new(
+        layout: &'a HostLayout,
+        exec: &'a ExecCaps,
+        runs: &'a Runs,
+        root: &'a Path,
+        wait_max: Duration,
+    ) -> Self {
+        Self {
+            layout,
+            exec,
+            runs,
+            root,
+            wait_max,
+            owner: OnceCell::new(),
+            hooks: RefCell::default(),
+        }
+    }
+
     /// What a verb that writes to a file wrote there, read from the run's own home so that
     /// no byte of it is lost. Inputs: what makes the verb from the file, and the bytes
     /// wanted, past which git is stopped. Output: at most one byte more than `most`, or the
@@ -284,16 +316,7 @@ impl Git<'_> {
         enough: impl Fn(&Path) -> bool,
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
-        let prefix = Prefix {
-            repo: self.root.to_path_buf(),
-            none: "/dev/null".to_owned(),
-        };
-        let program = self
-            .exec
-            .git
-            .clone()
-            .filter(|_| self.exec.agent_git_ready());
-        let program = program.ok_or(crate::sdk_exec::AGENT_GIT_NEEDS_TOOLS)?;
+        let program = self.program()?;
         let owner = Owner(0);
         let key = run_key(
             std::process::id(),
@@ -301,10 +324,18 @@ impl Git<'_> {
         );
         let leaves = self.exec.reserve(&key, owner)?;
         let ran = verb(&leaves.home)
-            .inspect(git_began)
-            .and_then(|verb| Ok((landing::argv(&prefix, &verb)?, verb.writes())))
+            .and_then(|verb| Ok((self.named_for(&verb)?, verb)))
+            .inspect(|(_, verb)| git_began(verb))
+            .and_then(|(hooks, verb)| {
+                let prefix = Prefix {
+                    repo: self.root.to_path_buf(),
+                    none: "/dev/null".to_owned(),
+                    hooks,
+                };
+                Ok((landing::argv(&prefix, &verb)?, verb.writes()))
+            })
             .and_then(|(words, writes)| {
-                let installed = self.installed(&leaves, writes)?;
+                let installed = self.installed(&leaves, &program, writes)?;
                 self.confined(&installed, &leaves, program, words, input, &enough)
             })
             .and_then(|ran| then(&leaves.home, ran));
@@ -320,22 +351,47 @@ impl Git<'_> {
         if !cfg!(target_os = "linux") {
             return Ok(());
         }
+        let program = self.program()?;
         let key = run_key(
             std::process::id(),
             super::SEQ.fetch_add(1, Ordering::Relaxed),
         );
         let leaves = self.exec.reserve(&key, Owner(0))?;
-        let may = self.installed(&leaves, true).map(drop);
+        let may = self.installed(&leaves, &program, true).map(drop);
         torn_down(&leaves.folder, &leaves.profile);
         may
     }
 
-    /// Installs a run's sandbox. Inputs: the run's folders and whether it changes the project's
-    /// git folder. Output: the sandbox, or [`SANDBOX`], or that the project has too many copies, or
-    /// the code of [`unguarded`] for a run that changes what nothing would keep it from.
-    fn installed(&self, leaves: &Leaves, writes: bool) -> Result<InstalledSandbox, &'static str> {
+    /// Whether a change to the project may begin, asked before anything of it is removed:
+    /// git may write here ([`Git::may_write`]) and every hook the project's settings
+    /// name can be switched off. Output: Ok, or the refusal's code.
+    pub(crate) fn may_change(&self) -> Result<(), &'static str> {
+        self.may_write()?;
+        self.settings(&self.whole()).map(drop)
+    }
+
+    /// The git every run starts. Output: its path, or the refusal while an agent's git is not
+    /// ready.
+    fn program(&self) -> Result<PathBuf, &'static str> {
+        let ready = self.exec.git.clone();
+        ready
+            .filter(|_| self.exec.agent_git_ready())
+            .ok_or(crate::sdk_exec::AGENT_GIT_NEEDS_TOOLS)
+    }
+
+    /// Installs a run's sandbox, in which no program but git starts. Inputs: the run's folders,
+    /// git and whether the run changes the project's git folder. Output: the sandbox, or [`SANDBOX`], or
+    /// that the project has too many copies, or the code of [`unguarded`] for a run
+    /// that changes what nothing would keep it from.
+    fn installed(
+        &self,
+        leaves: &Leaves,
+        program: &Path,
+        writes: bool,
+    ) -> Result<InstalledSandbox, &'static str> {
         let installed = repo_sandbox(
             self.layout,
+            program,
             self.root,
             &leaves.home,
             &leaves.folder.join("tmp"),
@@ -451,24 +507,78 @@ impl Git<'_> {
     }
 
     /// Refuses a repository or worktree whose settings, as git reads them there, name a
-    /// program to run over files. Input: the lease. Output: done, or
-    /// `agents_repo_runs_programs`.
+    /// program to run over files or a hook that cannot be switched off. Input: the lease.
+    /// Output: done, or `agents_repo_runs_programs`.
     pub(crate) fn no_programs(&self, lease: &Lease) -> Result<(), &'static str> {
-        names_no_program(self.run(&Verb::EffectiveConfig {
+        names_no_program(&self.settings(lease)?)
+    }
+
+    /// The project's own git folder and files.
+    fn whole(&self) -> Lease {
+        Lease {
+            gitdir: self.root.join(".git"),
+            path: self.root.to_path_buf(),
+        }
+    }
+
+    /// Reads the settings git holds to in a git folder and keeps the names of their hooks for
+    /// the runs that follow. Input: the lease. Output: the settings, or
+    /// `agents_repo_runs_programs` for a hook that cannot be switched off.
+    fn settings(&self, lease: &Lease) -> Result<Vec<u8>, &'static str> {
+        let ran = self.run(&Verb::EffectiveConfig {
             lease: lease.clone(),
-        })?)
+        })?;
+        let settings = ran.unwarned()?;
+        let names = landing::hooks::named(&settings).map_err(|_| RUNS_PROGRAMS)?;
+        self.hooks.borrow_mut().push(Hooks {
+            everywhere: self.shares(&lease.gitdir) && !differ_by_folder(&settings),
+            gitdir: lease.gitdir.clone(),
+            names,
+        });
+        Ok(settings)
+    }
+
+    /// Whether a git folder is the project's own or the one of a worktree of it.
+    fn shares(&self, gitdir: &Path) -> bool {
+        let whole = self.root.join(".git");
+        gitdir == whole || gitdir.parent() == Some(&whole.join("worktrees"))
+    }
+
+    /// The hooks to switch off for a verb, read where it stands unless they were already. A verb
+    /// that writes nothing in a git folder starts none. Input: the verb. Output: their names, or
+    /// the failure of [`Git::settings`].
+    fn named_for(&self, verb: &Verb) -> Result<Vec<String>, &'static str> {
+        if !verb.writes() {
+            return Ok(Vec::new());
+        }
+        let lease = verb.written().cloned().unwrap_or_else(|| self.whole());
+        let known = || {
+            let read = self.hooks.borrow();
+            let mut last_first = read.iter().rev();
+            last_first
+                .find(|read| {
+                    read.gitdir == lease.gitdir || (read.everywhere && self.shares(&lease.gitdir))
+                })
+                .map(|read| read.names.clone())
+        };
+        if known().is_none() {
+            self.settings(&lease)?;
+        }
+        known().ok_or(FAILED)
     }
 
     /// Makes the project's `worktrees` folder under its state folder, refusing a link or a
     /// file anywhere on the way, and keeps the state folder out of the owner's history
     /// through the repository's exclude file. Nothing is made where git may not add a worktree
-    /// ([`Git::may_write`]). Output: the worktrees folder.
+    /// ([`Git::may_write`]) or would run a program ([`Git::no_programs`]). Output: the worktrees
+    /// folder.
     pub(crate) fn worktrees_folder(&self) -> Result<PathBuf, &'static str> {
         let git = self.root.join(".git");
         if !fs::symlink_metadata(&git).is_ok_and(|found| found.is_dir()) {
             return Err("agents_project_not_a_repo");
         }
         self.may_write()?;
+        self.no_programs(&self.whole())?;
         let state = self.root.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
         real(&state)?;
         let worktrees = state.join("worktrees");
@@ -513,21 +623,31 @@ impl Git<'_> {
     }
 }
 
-/// Refuses settings that name a program to run over files. Input: the run that listed them,
-/// each a key, a newline and its value ended by NUL. Output: done, `agents_repo_runs_programs`,
-/// or [`FAILED`] when git warned, since the list may then lack some.
-pub(crate) fn names_no_program(ran: Ran) -> Result<(), &'static str> {
-    let out = ran.unwarned()?;
-    let named = out.split(|byte| *byte == 0).any(|entry| {
-        let key = entry.split(|byte| *byte == b'\n').next();
-        let key = String::from_utf8_lossy(key.unwrap_or_default()).to_ascii_lowercase();
+/// Refuses settings that name a program to run over files. Input: the settings, each a key, a
+/// newline and its value ended by NUL. Output: done, or `agents_repo_runs_programs`.
+pub(crate) fn names_no_program(settings: &[u8]) -> Result<(), &'static str> {
+    let named = keys(settings).any(|key| {
         let mut programs = PROGRAM_SETTINGS.iter();
         programs.any(|(start, end)| key.starts_with(start) && key.ends_with(end))
     });
     if named {
-        return Err("agents_repo_runs_programs");
+        return Err(RUNS_PROGRAMS);
     }
     Ok(())
+}
+
+/// Whether git may read other settings in another git folder of the same project: a file is
+/// included on a condition, or a worktree has settings of its own.
+fn differ_by_folder(settings: &[u8]) -> bool {
+    keys(settings).any(|key| key.starts_with("includeif.") || key == "extensions.worktreeconfig")
+}
+
+/// The keys of listed settings, in lower case.
+fn keys(settings: &[u8]) -> impl Iterator<Item = String> + '_ {
+    settings.split(|byte| *byte == 0).map(|entry| {
+        let key = entry.split(|byte| *byte == b'\n').next();
+        String::from_utf8_lossy(key.unwrap_or_default()).to_ascii_lowercase()
+    })
 }
 
 /// The failure for a link or a file where the host keeps a folder of its own in a project.

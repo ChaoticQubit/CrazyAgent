@@ -11,3 +11,6 @@ path = "src/lib.rs"
 
 [dependencies]
 crazyagent-kernel-common = { path = "../kernel/common" }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

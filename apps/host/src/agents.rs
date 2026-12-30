@@ -1,5 +1,4 @@
 use began::Began;
-use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -375,14 +374,7 @@ impl AgentCaps {
     }
 
     fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {
-        Git {
-            layout: &self.layout,
-            exec: &self.exec,
-            runs: &self.runs,
-            root,
-            wait_max: git::WAIT_MAX,
-            owner: OnceCell::new(),
-        }
+        Git::new(&self.layout, &self.exec, &self.runs, root, git::WAIT_MAX)
     }
 
     /// The folder of an agent's worktree. Input: the record. Output: the folder.
@@ -404,8 +396,7 @@ impl AgentCaps {
     }
 
     /// Adds the agent's branch and worktree at the project's head and writes its files.
-    fn checkout(&self, record: &Record, worktree: &Path) -> Result<(), &'static str> {
-        let git = self.git(&record.root);
+    fn checkout(git: &Git<'_>, record: &Record, worktree: &Path) -> Result<(), &'static str> {
         git.run(&Verb::Add {
             branch: record.branch.clone(),
             path: worktree.to_path_buf(),
@@ -1387,7 +1378,7 @@ impl AgentCaps {
             branch: format!("agent/{id}"),
             id,
             project,
-            root,
+            root: root.clone(),
             harness,
             task,
             state: State::Stopped,
@@ -1414,8 +1405,7 @@ impl AgentCaps {
                 .note_workflow(&record.id)
                 .map_err(|_| failed("agents_record_write_failed"))?;
         }
-        let launched = self
-            .checkout(&record, &Self::worktree(&record))
+        let launched = Self::checkout(&git, &record, &Self::worktree(&record))
             .map_err(failed)
             .and_then(|()| {
                 self.place_graph(&record, &Self::worktree(&record), paths.hidden_folders());

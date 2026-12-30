@@ -2,7 +2,6 @@
 //! the agents, so every other call is answered meanwhile. Askers of one change share it, and
 //! an asker it keeps waiting is told that it goes on.
 
-use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -312,14 +311,13 @@ impl Reader {
         let _scope = crate::layout::LayoutScope::enter(&self.layout);
         let ending = Ending(reading);
         let turn = self.reads.turn();
-        let git = Git {
-            layout: &self.layout,
-            exec: &self.exec,
-            runs: &self.runs,
-            root: &self.record.root,
-            wait_max: RUN_WAIT_MAX,
-            owner: OnceCell::new(),
-        };
+        let git = Git::new(
+            &self.layout,
+            &self.exec,
+            &self.runs,
+            &self.record.root,
+            RUN_WAIT_MAX,
+        );
         let files = self.files(&git);
         ending.0.listed(files.clone());
         let patch = files.and_then(|files| match &self.last.0 {

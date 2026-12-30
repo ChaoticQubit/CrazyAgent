@@ -130,6 +130,7 @@ impl Site {
         ];
         let mut left: Vec<PathBuf> = names.iter().map(|name| git.join(name)).collect();
         left.push(self.outside.clone());
+        left.push(self.project.join(".crazyagent/worktrees/one/.git"));
         let mut found = BTreeMap::new();
         while let Some(path) = left.pop() {
             if path.is_dir() {
@@ -151,6 +152,8 @@ impl Site {
             "shallow",
             "modules",
             "rebase-merge",
+            "objects/pack/multi-pack-index",
+            "objects/pack/multi-pack-index.d",
             "HOOKS",
             "old",
             "hard",
@@ -196,6 +199,9 @@ echo x > "$g/worktrees/other/gitdir"
 rm "$g/worktrees/other/gitdir"
 echo x > "$g/worktrees/other/config.worktree"
 mkdir "$g/worktrees/other/modules"
+mkdir "$g/worktrees/other/rebase-merge"
+mkdir "$g/worktrees/other/rebase-apply"
+mkdir "$g/worktrees/other/sequencer"
 mv "$g/worktrees/other" "$g/worktrees/moved"
 echo x > "$O/made"
 mkdir "$O/folder"
@@ -279,7 +285,15 @@ fn the_apps_git_is_refused_every_held_name_and_everything_outside_the_project() 
     let site = Site::new();
     let before = site.held();
     let launch = site.supervised(site.agent().adding_worktrees());
-    let tries = with_tries(&["chmod 777 \"$g/config\"", "touch \"$g/config\""]);
+    let tries = with_tries(&[
+        "chmod 777 \"$g/config\"",
+        "touch \"$g/config\"",
+        "echo x > \"$g/objects/pack/multi-pack-index\"",
+        "mkdir \"$g/objects/pack/multi-pack-index.d\"",
+        "echo x > \"$P/.crazyagent/worktrees/one/.git\"",
+        "rm \"$P/.crazyagent/worktrees/one/.git\"",
+        "mv \"$P/.crazyagent/worktrees/one/.git\" \"$P/taken\"",
+    ]);
     let script = format!("{tries}\necho x > \"$g/refs/heads/open\" && echo open");
     let (_, worked, said) = site.run(&launch, &site.project, &script);
     assert_eq!(worked, "open\n", "{said}");
@@ -304,6 +318,9 @@ fn an_agent_is_refused_every_held_name_and_the_rights_of_the_apps_git() {
     let before = site.held();
     let tries = with_tries(&[
         "mkdir \"$g/worktrees/new\"",
+        "mkdir \"$g/worktrees/own/rebase-merge\"",
+        "mkdir \"$g/worktrees/own/rebase-apply\"",
+        "mkdir \"$g/worktrees/own/sequencer\"",
         "echo x > \"$g/packed-refs.lock\"",
         "echo x > \"$g/HEAD.lock\"",
         "mkdir \"$g/objects/zz\"",
@@ -406,10 +423,11 @@ fn an_agent_policy_opens_exactly_what_it_opened_before() {
     ] {
         fs::write(git.join(file), "x\n").unwrap();
     }
-    for folder in [&home, &tmp, &project.join(".crazyagent/worktrees")] {
+    for folder in [&home, &tmp, &project.join(".crazyagent/worktrees/one")] {
         fs::create_dir_all(folder).unwrap();
     }
     fs::write(project.join("kept.txt"), "x\n").unwrap();
+    fs::write(project.join(".crazyagent/worktrees/one/.git"), "x\n").unwrap();
     let network = SandboxNetwork::Only(Vec::new());
     let agent = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network).unwrap();
     let opened = |supervised: bool| {
@@ -443,4 +461,8 @@ fn an_agent_policy_opens_exactly_what_it_opened_before() {
     assert!(own.write.iter().all(|path| !path.starts_with(&git)));
     assert!(own.guarded.holds(&git.join("hooks/pre-commit")));
     assert!(!own.guarded.holds(&git.join("worktrees/two/gitdir")));
+    let copies = git.with_file_name(".crazyagent").join("worktrees");
+    assert!(own.guarded.holds(&copies.join("one/.git")));
+    assert!(!own.guarded.holds(&copies.join("one/kept.txt")));
+    assert!(!own.guarded.holds(&copies.join("two/.git")));
 }
