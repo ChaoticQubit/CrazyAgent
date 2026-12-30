@@ -64,7 +64,7 @@ fn page(owner: &Owner, capability: &str, input: Value) -> Value {
 
 #[test]
 fn a_skill_the_owner_adds_reaches_both_harnesses_until_it_is_off_or_removed() {
-    let mut owner = Owner::with([CLAUDE, CODEX], |desk, _| desk);
+    let owner = Owner::with([CLAUDE, CODEX], |desk, _| desk);
     let store = owner.case.state_root().join(STORE);
     let store_text = store.to_str().expect("text");
     owner
