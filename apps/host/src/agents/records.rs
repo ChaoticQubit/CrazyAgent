@@ -234,9 +234,12 @@ impl Records {
     }
 
     /// What was last kept of an agent's graph copy, none for an agent that was never to have
-    /// one. Input: the id of an agent held.
-    pub(crate) fn graph_note(&self, id: &str) -> Option<String> {
-        fs::read_to_string(self.folder.join(graph_copy(id))).ok()
+    /// one. Input: the id of an agent held. Output: that, or why the note cannot be read.
+    pub(crate) fn graph_note(&self, id: &str) -> io::Result<Option<String>> {
+        match fs::read_to_string(self.folder.join(graph_copy(id))) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            read => read.map(Some),
+        }
     }
 
     /// Has an agent's record say why its conversation is not all there, or say nothing.

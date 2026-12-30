@@ -423,7 +423,10 @@ impl AgentCaps {
         record: &Record,
         hidden: &[String],
     ) -> Result<(), &'static str> {
-        let Some(made_for) = records.graph_note(&record.id) else {
+        let note = records
+            .graph_note(&record.id)
+            .map_err(|_| "agents_record_unreadable")?;
+        let Some(made_for) = note else {
             return Ok(());
         };
         let current = store::digest(hidden);

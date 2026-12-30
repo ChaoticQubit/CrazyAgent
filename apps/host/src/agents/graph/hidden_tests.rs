@@ -163,3 +163,22 @@ fn a_folder_hidden_while_the_first_launch_is_under_way_is_not_in_the_agents_grap
             .is_some()
     );
 }
+
+fn refusal(case: &Case, agent: &Agent) -> String {
+    match case.caps.restart(PLUGIN, agent.id.clone()) {
+        Err(Refusal::Failed { code }) => code,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_agent_whose_graph_note_cannot_be_read_does_not_start() {
+    let (case, plain) = graphed();
+    let agent = started(&case);
+    let note = case.records_folder().join(format!("{}.graph", agent.id));
+    fs::remove_file(&note).expect("the note");
+    fs::create_dir(&note).expect("a folder in its place");
+    untrack(&case);
+    plain.store(0, Ordering::SeqCst);
+    assert_eq!(refusal(&case, &agent), "agents_record_unreadable");
+}
