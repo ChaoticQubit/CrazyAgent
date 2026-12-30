@@ -10,14 +10,14 @@ use sdk::launch::{Asked, Role};
 use super::*;
 
 #[derive(Default)]
-struct Kept {
-    rows: BTreeMap<String, Vec<u8>>,
+pub(crate) struct Kept {
+    pub(crate) rows: BTreeMap<String, Vec<u8>>,
     folders: BTreeMap<String, Vec<(String, Vec<u8>)>>,
-    dropped: Vec<String>,
+    pub(crate) dropped: Vec<String>,
 }
 
 impl Kept {
-    fn folder(&mut self, id: &str, files: &[(&str, &str)]) {
+    pub(crate) fn folder(&mut self, id: &str, files: &[(&str, &str)]) {
         let files = files
             .iter()
             .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()))
@@ -25,7 +25,7 @@ impl Kept {
         self.folders.insert(id.into(), files);
     }
 
-    fn skill(&mut self, id: &str, name: &str, description: &str) {
+    pub(crate) fn skill(&mut self, id: &str, name: &str, description: &str) {
         let text = format!("---\nname: {name}\ndescription: {description}\n---\nDo it.\n");
         self.folder(id, &[("SKILL.md", &text)]);
     }
@@ -82,7 +82,7 @@ impl Store for Kept {
     }
 }
 
-fn code<T: core::fmt::Debug>(refused: Result<T, Refusal>) -> String {
+pub(crate) fn code<T: core::fmt::Debug>(refused: Result<T, Refusal>) -> String {
     match refused.expect_err("refused") {
         Refusal::Failed { code } => code,
         other => format!("{other:?}"),

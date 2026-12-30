@@ -5,6 +5,8 @@
 extern crate alloc;
 
 mod header;
+#[allow(dead_code)]
+mod hooks;
 mod skills;
 
 use alloc::string::String;
