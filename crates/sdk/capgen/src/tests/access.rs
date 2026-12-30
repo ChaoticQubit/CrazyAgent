@@ -5,7 +5,7 @@ use crate::*;
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 367] = [
+const SHIPPED_ACCESS: [(&str, Access); 369] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.accept_unshown", Access::Write),
     ("agent_desk.activity", Access::Read),
@@ -265,8 +265,10 @@ const SHIPPED_ACCESS: [(&str, Access); 367] = [
     ("net.request", Access::Write),
     ("packs.add_hooks", Access::Write),
     ("packs.add_skill", Access::Write),
+    ("packs.find_skills", Access::Write),
     ("packs.hooks", Access::Read),
     ("packs.hooks_in", Access::Read),
+    ("packs.import_skills", Access::Write),
     ("packs.leave_folder", Access::Write),
     ("packs.remove_hooks", Access::Write),
     ("packs.remove_skill", Access::Write),

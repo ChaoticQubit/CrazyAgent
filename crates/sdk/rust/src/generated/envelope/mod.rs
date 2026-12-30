@@ -1692,6 +1692,17 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(packs::AddSkillOutput::from),
             )
         }
+        "packs.find_skills" => {
+            crate::wire::call_input::<packs::FindSkillsInput>(input)?.into_parts();
+            crate::wire::call_output(host.packs_find_skills().map(packs::FindSkillsOutput::from))
+        }
+        "packs.import_skills" => {
+            let (p0, p1) = crate::wire::call_input::<packs::ImportSkillsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.packs_import_skills(p0, p1)
+                    .map(packs::ImportSkillsOutput::from),
+            )
+        }
         "packs.switch_skill" => {
             let (p0, p1, p2) =
                 crate::wire::call_input::<packs::SwitchSkillInput>(input)?.into_parts();
@@ -2589,6 +2600,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "packs.skills" => Some(&super::packs::SKILLS),
         "packs.skill" => Some(&super::packs::SKILL),
         "packs.add_skill" => Some(&super::packs::ADD_SKILL),
+        "packs.find_skills" => Some(&super::packs::FIND_SKILLS),
+        "packs.import_skills" => Some(&super::packs::IMPORT_SKILLS),
         "packs.switch_skill" => Some(&super::packs::SWITCH_SKILL),
         "packs.remove_skill" => Some(&super::packs::REMOVE_SKILL),
         "packs.hooks" => Some(&super::packs::HOOKS),

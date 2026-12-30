@@ -158,6 +158,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "model.allow_spend",
         "model.spend_reset",
         "packs.add_hooks",
+        "packs.import_skills",
         "project_policy.save",
         "project_policy.save_full_access",
         "projects.end_move",

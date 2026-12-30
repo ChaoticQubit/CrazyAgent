@@ -241,13 +241,14 @@ pub(crate) fn room(store: &dyn Store, files: &[(String, u64)]) -> Result<(u64, u
 }
 
 /// What a folder must be to be added: its header's name and description with what a launch
-/// copies of it, or why it is refused. A second file whose name some disks take for
-/// `SKILL.md` is refused.
+/// copies of it, or why it is refused. A header other than the one shown and a second file whose name some disks take for
+/// `SKILL.md` are refused.
 fn checked(
     store: &dyn Store,
     taken: &[Record],
     project: Option<String>,
     folder: &str,
+    shown: Option<(&str, &str)>,
 ) -> Result<Record, Refusal> {
     let files = store.files(folder).map_err(|refusal| match refusal {
         Refusal::Failed { code } if code == "cap_output_too_large" => refused("skill_files"),
@@ -266,6 +267,9 @@ fn checked(
         return Err(refused("skill_file_too_large"));
     }
     let read = header::read(&skill_text(store, folder)?).map_err(refused)?;
+    if shown.is_some_and(|shown| shown != (read.name.as_str(), read.description.as_str())) {
+        return Err(refused("skill_differs"));
+    }
     if taken.iter().any(|record| record.name == read.name) {
         return Err(refused("skill_taken"));
     }
@@ -302,12 +306,23 @@ pub(crate) fn add(
     project: Option<String>,
     folder: &str,
 ) -> Result<String, Refusal> {
+    add_shown(store, project, folder, None)
+}
+
+/// Adds a skill as [`add`] does, but only when its name and description are the ones the owner
+/// was shown, where some are given.
+pub(crate) fn add_shown(
+    store: &mut dyn Store,
+    project: Option<String>,
+    folder: &str,
+    shown: Option<(&str, &str)>,
+) -> Result<String, Refusal> {
     let taken = records(store)?;
     let project_fits = project
         .as_deref()
         .is_none_or(|id| (1..=PROJECT_BYTES_MAX).contains(&id.len()));
     let checked = match project_fits {
-        true => checked(store, &taken, project, folder),
+        true => checked(store, &taken, project, folder, shown),
         false => Err(refused("project_invalid")),
     };
     let record = checked.inspect_err(|_| let_go(store, folder))?;

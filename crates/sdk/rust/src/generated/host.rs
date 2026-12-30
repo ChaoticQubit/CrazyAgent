@@ -1464,6 +1464,16 @@ pub trait Host {
     /// nothing, or the refusal.
     fn packs_emit_packs_changed(&self, body: &packs::PacksChanged) -> Result<(), Refusal>;
 
+    /// Calls packs.find_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_find_skills(&self) -> Result<packs::FoundSkills, Refusal>;
+
+    /// Calls packs.import_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_import_skills(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        skills: alloc::vec::Vec<packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<packs::ImportedSkill>, Refusal>;
+
     /// Calls packs.switch_skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn packs_switch_skill(
         &self,
