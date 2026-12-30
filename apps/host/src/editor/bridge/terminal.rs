@@ -6,6 +6,7 @@ use kernel_sandbox::policy::AgentAccess;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::asks::ANSWER_WAIT;
 use super::{INVALID, Served, locked, read};
 use crate::project_policy::LaunchPaths;
 
@@ -19,6 +20,8 @@ const INPUT_BYTES_MAX: usize = 16 * 1024;
 /// How long a terminal nobody reads stays open. The editor's side reads without a pause, so
 /// an older one lost its window.
 const UNREAD_MAX: Duration = Duration::from_secs(30);
+/// The rows and columns a terminal opens with until its window says its own.
+const FIRST_SIZE: (u16, u16) = (24, 80);
 const SIDE_MAX: u16 = 1000;
 
 /// The refusal of a terminal this launch's editor did not open.
@@ -42,6 +45,8 @@ pub struct Output {
 pub enum Use<'a> {
     /// Types bytes given in hex.
     Input(&'a str),
+    /// Types a command's bytes once the shell has shown something.
+    First(&'a [u8]),
     /// Sets the rows and columns.
     Resize(u16, u16),
     /// Ends it.
@@ -253,5 +258,29 @@ impl Served {
         for id in ids {
             self.shut(&id);
         }
+    }
+
+    /// Opens a new shell under the choices the owner confirmed, has the editor show it, and
+    /// types the command only once it is shown. The editor is told the shell's id and never the
+    /// command. Inputs: the confirmed choices and the bytes to type. Output: the shell's id.
+    ///
+    /// # Errors
+    ///
+    /// A fixed code, on which the shell is closed and nothing was typed, but for the shell's
+    /// own refusal of the bytes.
+    pub(crate) fn run(&self, confirmed: &LaunchPaths, keys: &[u8]) -> Result<String, String> {
+        let level = confirmed.policy().access;
+        let id = self.opened(level, Some(confirmed), FIRST_SIZE)?;
+        let what = json!({ "kind": "terminal", "terminal": id });
+        let typed = match self.asks.put(what, ANSWER_WAIT) {
+            Ok(()) => self
+                .own(&id)
+                .and_then(|()| self.shells()?.put(&id, Use::First(keys))),
+            Err(code) => Err(code.to_owned()),
+        };
+        if typed.is_err() {
+            self.shut(&id);
+        }
+        typed.map(|()| id)
     }
 }

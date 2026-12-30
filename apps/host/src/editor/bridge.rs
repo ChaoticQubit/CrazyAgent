@@ -207,6 +207,7 @@ impl Shells for AgentCaps {
     fn put(&self, id: &str, what: Use<'_>) -> Result<(), String> {
         let named = id.to_owned();
         let action = match what {
+            Use::First(keys) => return self.type_first(id, keys).map_err(code),
             Use::Input(data_hex) => Action::Input {
                 id: named,
                 data_hex: data_hex.to_owned(),

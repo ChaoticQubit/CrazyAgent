@@ -1,5 +1,6 @@
 //! Commands and terminals that a project's editor shows, over the real shells of the host.
 
+use std::thread;
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy, IdeAgentFiles};
@@ -91,6 +92,16 @@ impl Shown {
         assert!(reached, "no {text:?} in {all:?}");
         all
     }
+
+    fn confirmed(&self) -> LaunchPaths {
+        let (_, paths) = self
+            .fixture
+            .caps
+            .shell_place(&self.fixture.project)
+            .expect("a place");
+        let level = paths.policy().access;
+        paths.in_editor(level).expect("the project's own level")
+    }
 }
 
 fn refused(code: &str) -> Value {
@@ -101,6 +112,124 @@ impl Fixture {
     fn set(&self, access: AgentAccess) {
         *self.access.lock().expect("the access") = access;
     }
+
+    fn editor(&self, action: Value) -> Value {
+        serde_json::from_slice(&self.dispatch.editor(action)).expect("a reply")
+    }
+
+    fn editor_run(&self, name: &str, version: u64, line: u32) -> Value {
+        let mut action = json!({
+            "do": name, "project": self.project, "version": version, "line": line,
+        });
+        if name == "run" {
+            action["digest"] = json!("0");
+        }
+        self.editor(action)
+    }
+}
+
+#[test]
+fn a_command_with_a_semicolon_or_a_line_break_is_refused() {
+    let fixture = Fixture::new();
+    let mut version = 0;
+    for text in [
+        block("echo a; touch b"),
+        block("echo a\rtouch b"),
+        block("echo a \\\ntouch b"),
+        block("echo a && touch b"),
+    ] {
+        version = fixture.saved(&text, version);
+        for name in ["run_plan", "run"] {
+            let reply = fixture.editor_run(name, version, 0);
+            assert_eq!(reply["refused"], "terminal_command_refused", "{text:?}");
+        }
+    }
+    for text in ["echo a; touch b", "echo a\ntouch b", "echo a"] {
+        for name in ["run_plan", "run"] {
+            let action = json!({
+                "do": name, "project": fixture.project, "version": version, "line": 0,
+                "digest": "0", "command": text,
+            });
+            assert_eq!(fixture.editor(action)["refused"], "editor_action_invalid");
+        }
+    }
+    assert_eq!(fixture.shells(), 0);
+}
+
+#[test]
+fn a_plan_for_the_editor_names_the_network_its_terminal_has_and_is_no_plan_for_the_tab() {
+    let fixture = Fixture::new();
+    let version = fixture.saved(&block("echo ran"), 0);
+    for (level, access, network) in [
+        (AgentAccess::Sandboxed, "sandboxed", "none"),
+        (AgentAccess::OwnBranch, "own_branch", "open"),
+        (AgentAccess::Full, "full", "open"),
+    ] {
+        fixture.set(level);
+        let plan = fixture.editor_run("run_plan", version, 0)["plan"].clone();
+        assert_eq!(plan["line"], "echo ran", "{plan}");
+        assert_eq!(
+            (&plan["access"], &plan["network"]),
+            (&json!(access), &json!(network))
+        );
+        let tab = fixture.run(version, 0, &plan["digest"]);
+        assert_eq!(tab["refused"], "terminal_command_changed");
+    }
+    let plan = fixture.editor_run("run_plan", version, 0)["plan"].clone();
+    let run = json!({
+        "do": "run", "project": fixture.project, "version": version, "line": 0,
+        "digest": plan["digest"],
+    });
+    assert_eq!(fixture.editor(run)["refused"], "editor_not_open");
+    assert_eq!(fixture.shells(), 0);
+}
+
+#[test]
+fn a_confirmed_command_is_typed_once_its_terminal_is_shown_and_not_before() {
+    let shown = Shown::at(AgentAccess::Sandboxed);
+    let served = shown.bridge.served();
+    let confirmed = shown.confirmed();
+    let run = thread::spawn(move || served.run(&confirmed, b"echo ra''n\r"));
+    let given = shown.ask("ide.next", json!({}))["data"].clone();
+    assert_eq!(given["kind"], "terminal", "{given}");
+    assert!(!given.to_string().contains("echo"), "{given}");
+    let id = given["terminal"].as_str().expect("a terminal").to_owned();
+    let data = |from: u64| shown.ask("ide.terminal_read", json!({ "terminal": id, "from": from }));
+    assert!(
+        !data(0).to_string().contains("6563686f"),
+        "typed before it was shown"
+    );
+    let answer = json!({ "ask": given["ask"], "done": true });
+    assert_eq!(shown.ask("ide.answered", answer.clone())["kind"], "ok");
+    shown.read(&id, "\r\nran\r\n");
+    assert_eq!(run.join().expect("a run"), Ok(id));
+    assert_eq!(
+        shown.ask("ide.answered", answer),
+        refused("ide_ask_unknown")
+    );
+}
+
+#[test]
+fn a_command_whose_terminal_is_not_shown_is_never_typed_and_leaves_no_shell() {
+    let shown = Shown::at(AgentAccess::Sandboxed);
+    let run = |shown: &Shown| {
+        let (served, confirmed) = (shown.bridge.served(), shown.confirmed());
+        thread::spawn(move || served.run(&confirmed, b"echo ran\r"))
+    };
+    let declined = run(&shown);
+    let given = shown.ask("ide.next", json!({}))["data"].clone();
+    shown.ask(
+        "ide.answered",
+        json!({ "ask": given["ask"], "done": false }),
+    );
+    assert_eq!(
+        declined.join().expect("a run"),
+        Err("editor_not_shown".to_owned())
+    );
+    assert_eq!(shown.fixture.shells(), 0);
+    let unheard = run(&shown).join().expect("a run");
+    assert_eq!(unheard, Err("editor_not_listening".to_owned()));
+    assert_eq!(shown.fixture.shells(), 0);
 }
 
 #[test]

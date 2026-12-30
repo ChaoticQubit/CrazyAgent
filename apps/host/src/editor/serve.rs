@@ -12,7 +12,7 @@ use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
 use super::workspace::Section;
 use crate::agents::AgentCaps;
 use crate::layout::HOST_HOOKS;
-use crate::project_policy::{self, PROJECT_UNKNOWN};
+use crate::project_policy::{self, LaunchPaths, PROJECT_UNKNOWN};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
 
@@ -181,6 +181,23 @@ impl EditorHost {
                 Ok(json!({ "running": false }))
             }
         }
+    }
+
+    /// Types a command the owner confirmed into a new terminal that the project's open editor
+    /// shows, once it shows it. Inputs: the project, the choices confirmed and the bytes.
+    /// Output: the terminal's id.
+    ///
+    /// # Errors
+    ///
+    /// `editor_not_open`, or a fixed code on which nothing was typed.
+    pub(crate) fn run(
+        &self,
+        project: &str,
+        confirmed: &LaunchPaths,
+        keys: &[u8],
+    ) -> Result<String, String> {
+        let bridge = self.servers.bridge(project).ok_or(NOT_OPEN)?;
+        bridge.run(confirmed, keys)
     }
 
     fn state_reply(&self, running: bool) -> Result<Value, String> {

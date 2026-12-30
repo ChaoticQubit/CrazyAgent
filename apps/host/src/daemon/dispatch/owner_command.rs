@@ -37,6 +37,32 @@ enum Asked {
     },
 }
 
+/// The two actions of the owner's editor served here, with the same words for a line.
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum EditorAsked {
+    RunPlan {
+        project: String,
+        version: u64,
+        line: u32,
+    },
+    Run {
+        project: String,
+        version: u64,
+        line: u32,
+        digest: String,
+    },
+}
+
+/// Where a command's terminal is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// The project's Terminals tab.
+    Tab,
+    /// The project's editor, whose terminals reach no further than it does.
+    Editor,
+}
+
 /// What the owner is shown, and the place the shell opens at.
 struct Planned {
     shown: Value,
@@ -46,10 +72,35 @@ struct Planned {
     paths: LaunchPaths,
 }
 
+impl Planned {
+    /// The plan as the owner's app reads it.
+    fn told(self) -> Value {
+        let mut shown = self.shown;
+        shown["digest"] = self.digest.into();
+        json!({ "plan": shown })
+    }
+}
+
 fn rejected(code: &str) -> Refusal {
     Refusal::Rejected {
         code: code.to_owned(),
     }
+}
+
+fn changed() -> Refusal {
+    rejected("terminal_command_changed")
+}
+
+fn answered(served: Result<Value, Refusal>) -> Vec<u8> {
+    let reply = served.unwrap_or_else(|refusal| {
+        let code = match refusal {
+            Refusal::Rejected { code } | Refusal::Failed { code } => code,
+            _ => "terminal_refused".to_owned(),
+        };
+        eprintln!("terminal_command_refusal code={code}");
+        json!({ "refused": code })
+    });
+    reply.to_string().into_bytes()
 }
 
 impl Dispatch {
@@ -60,34 +111,64 @@ impl Dispatch {
         if !matches!(name, "command_plan" | "command") {
             return None;
         }
-        let reply = self.served(action).unwrap_or_else(|refusal| {
-            let code = match refusal {
-                Refusal::Rejected { code } | Refusal::Failed { code } => code,
-                _ => "terminal_refused".to_owned(),
-            };
-            eprintln!("terminal_command_refusal code={code}");
-            json!({ "refused": code })
-        });
-        Some(reply.to_string().into_bytes())
+        Some(answered(self.served(action)))
+    }
+
+    /// Serves a command action of the editor. Input: the editor action. Output: the reply, or
+    /// none for an action that is not one of these.
+    pub(super) fn editor_command(&self, action: &Value) -> Option<Vec<u8>> {
+        let name = action.get("do").and_then(Value::as_str)?;
+        matches!(name, "run_plan" | "run").then(|| answered(self.editor_served(action)))
+    }
+
+    fn editor_served(&self, action: &Value) -> Result<Value, Refusal> {
+        let agents = self.running_agents()?;
+        let asked =
+            EditorAsked::deserialize(action).map_err(|_| rejected("editor_action_invalid"))?;
+        match asked {
+            EditorAsked::RunPlan {
+                project,
+                version,
+                line,
+            } => Ok(self
+                .planned(agents, &project, version, line, Shown::Editor)?
+                .told()),
+            EditorAsked::Run {
+                project,
+                version,
+                line,
+                digest,
+            } => {
+                let planned = self.planned(agents, &project, version, line, Shown::Editor)?;
+                if planned.digest != digest {
+                    return Err(changed());
+                }
+                let id = self
+                    .editor
+                    .run(&project, &planned.paths, &planned.keys)
+                    .map_err(|code| Refusal::Rejected { code })?;
+                Ok(json!({ "terminal": id }))
+            }
+        }
+    }
+
+    fn running_agents(&self) -> Result<&AgentCaps, Refusal> {
+        self.agents
+            .as_deref()
+            .ok_or_else(|| rejected("terminal_unserved"))
     }
 
     fn served(&self, action: &Value) -> Result<Value, Refusal> {
-        let agents = self
-            .agents
-            .as_deref()
-            .ok_or_else(|| rejected("terminal_unserved"))?;
+        let agents = self.running_agents()?;
         let asked = Asked::deserialize(action).map_err(|_| rejected("terminal_action_invalid"))?;
         match asked {
             Asked::CommandPlan {
                 project,
                 version,
                 line,
-            } => {
-                let planned = self.planned(agents, &project, version, line)?;
-                let mut shown = planned.shown;
-                shown["digest"] = planned.digest.into();
-                Ok(json!({ "plan": shown }))
-            }
+            } => Ok(self
+                .planned(agents, &project, version, line, Shown::Tab)?
+                .told()),
             Asked::Command {
                 project,
                 version,
@@ -96,9 +177,9 @@ impl Dispatch {
                 rows,
                 cols,
             } => {
-                let planned = self.planned(agents, &project, version, line)?;
+                let planned = self.planned(agents, &project, version, line, Shown::Tab)?;
                 if planned.digest != digest {
-                    return Err(rejected("terminal_command_changed"));
+                    return Err(changed());
                 }
                 let size = Size { rows, cols };
                 let id = agents.typed_shell(
@@ -120,6 +201,7 @@ impl Dispatch {
         project: &str,
         version: u64,
         line: u32,
+        place: Shown,
     ) -> Result<Planned, Refusal> {
         let list = {
             let mut db = self
@@ -136,7 +218,7 @@ impl Dispatch {
             )?
         };
         if list.version != version {
-            return Err(rejected("terminal_command_changed"));
+            return Err(changed());
         }
         if let Some(code) = crate::layout::shell_unserved() {
             return Err(rejected(code));
@@ -161,7 +243,15 @@ impl Dispatch {
             .ok_or_else(|| rejected("terminal_command_unknown"))?
             .to_string_lossy()
             .into_owned();
-        let access = crate::layout::shell_access(paths.policy().access).id();
+        let level = paths.policy().access;
+        let (access, paths, place) = match place {
+            Shown::Tab => (crate::layout::shell_access(level), paths, "tab"),
+            Shown::Editor => {
+                let paths = paths.in_editor(level).ok_or_else(changed)?;
+                (level, paths, "editor")
+            }
+        };
+        let access = access.id();
         let network = paths.policy().network.id();
         let mut hash = Sha256::new();
         for field in [
@@ -173,6 +263,7 @@ impl Dispatch {
             root.as_os_str().as_encoded_bytes(),
             &paths.sealed(),
             mode.as_bytes(),
+            place.as_bytes(),
         ] {
             hash.update((field.len() as u64).to_le_bytes());
             hash.update(field);
