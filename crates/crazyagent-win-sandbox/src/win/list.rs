@@ -1,4 +1,5 @@
 use super::{Words, last_error};
+use crate::edit::edited;
 use crate::places::same_entries;
 use std::fs::File;
 use std::os::windows::io::AsRawHandle;
@@ -24,6 +25,7 @@ pub(super) enum Fault {
 }
 
 /// An object's access list, none when it has none, and the bits that say how it inherits.
+#[derive(PartialEq, Eq)]
 pub(super) struct Found {
     pub(super) list: Option<Vec<u8>>,
     control: u16,
@@ -87,27 +89,30 @@ pub(super) fn read(held: &File) -> Result<Found, Fault> {
 
 /// Changes the object's access list with `edit` and reads it back. The owner, every other entry,
 /// their order and the way the list inherits stay as they are, and nothing below the object is
-/// touched. Inputs: the object, opened to read and change its list, and the edit, which gives the
-/// new list, or none for no change. Output: whether the list was changed, never for an object
-/// without one, or why the object was left as it was.
+/// touched. Windows has no lock on a list, so it is read once more directly before the write, and a
+/// change that another program made by then starts this again, a few times at most ([`edited`]). A
+/// change made between that last read and the write, a few microseconds, is still lost. Inputs: the
+/// object, opened to read and change its list, and the edit, which gives the new list, or none for
+/// no change. Output: whether the list was changed, never for an object without one, or why it is
+/// not known to hold the change.
 pub(super) fn change(
     held: &File,
     edit: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, &'static str>,
 ) -> Result<bool, Fault> {
-    let before = read(held)?;
-    let Some(list) = before.list else {
-        return Ok(false);
-    };
-    let Some(wanted) = edit(&list).map_err(Fault::Unreadable)? else {
-        return Ok(false);
-    };
-    write(held, &wanted, before.control)?;
-    let after = read(held)?;
-    let kept = after.control & KEPT_CONTROL == before.control & KEPT_CONTROL;
-    if !kept || !after.list.is_some_and(|list| same_entries(&list, &wanted)) {
-        return Err(Fault::ChangedMeanwhile);
-    }
-    Ok(true)
+    let changed = edited(
+        || read(held),
+        |found: &Found| match &found.list {
+            Some(list) => edit(list).map_err(Fault::Unreadable),
+            None => Ok(None),
+        },
+        |before, wanted: &Vec<u8>| {
+            write(held, wanted, before.control)?;
+            let after = read(held)?;
+            let kept = after.control & KEPT_CONTROL == before.control & KEPT_CONTROL;
+            Ok(kept && after.list.is_some_and(|list| same_entries(&list, wanted)))
+        },
+    )?;
+    changed.ok_or(Fault::ChangedMeanwhile)
 }
 
 /// Writes a list to the opened object alone; this call, unlike those that take a path, passes
@@ -137,5 +142,50 @@ fn write(held: &File, list: &[u8], control: u16) -> Result<(), Fault> {
         Ok(())
     } else {
         Err(windows(CHANGE))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dacl::{holds_allow, with_allow};
+    use std::cell::Cell;
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
+    };
+
+    const GUESTS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 34, 2, 0, 0];
+    const EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+
+    fn folder(path: &Path) -> File {
+        OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap()
+    }
+
+    /// Another program gives Guests a right through a handle of its own, right after the list was
+    /// read; both entries are there at the end.
+    #[test]
+    fn an_entry_another_program_adds_during_the_change_is_kept() {
+        let top = tempfile::tempdir().unwrap();
+        let (ours, theirs) = (folder(top.path()), folder(top.path()));
+        let races = Cell::new(1);
+        let changed = change(&ours, |list| {
+            if races.replace(0) == 1 {
+                let wanted = with_allow(list, &GUESTS, READ_CONTROL).unwrap().unwrap();
+                let control = read(&theirs).ok().unwrap().control;
+                write(&theirs, &wanted, control).unwrap();
+            }
+            with_allow(list, &EVERYONE, FILE_READ_ATTRIBUTES)
+        });
+        assert_eq!(changed, Ok(true));
+        let list = read(&ours).ok().unwrap().list.unwrap();
+        assert!(holds_allow(&list, &EVERYONE, FILE_READ_ATTRIBUTES));
+        assert!(holds_allow(&list, &GUESTS, READ_CONTROL));
     }
 }
