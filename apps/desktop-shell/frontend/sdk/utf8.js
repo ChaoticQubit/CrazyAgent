@@ -38,7 +38,7 @@ export function lossyUtf8(bytes            )         {
       next += 1;
       taken += 1;
     }
-    out.push(need > 0 && taken === need ? String.fromCodePoint(point) : "\ufffd");
+    out.push(String.fromCodePoint(need > 0 && taken === need ? point : 0xfffd));
     at = next;
   }
   return out.join("");
