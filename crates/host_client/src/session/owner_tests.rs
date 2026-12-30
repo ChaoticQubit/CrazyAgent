@@ -41,6 +41,8 @@ fn a_call_that_needs_the_owner_raises_an_ask_and_sends_no_mint() {
         assert_eq!(answer["ask"]["plugin"], "projects-ui");
         assert_eq!(answer["ask"]["capability"], "projects.remove");
         assert_eq!(answer["ask"]["action"], "Remove a project from CrazyAgent");
+        let kept = "It leaves the app and its notes are deleted. Its folder and files stay.";
+        assert_eq!(answer["ask"]["words"], kept);
         assert_eq!(answer["ask"]["detail"], "{\n  \"project\": \"one\"\n}");
         assert_eq!(stub.count("confirm"), 0);
     });

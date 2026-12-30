@@ -26,7 +26,7 @@ use crate::agents::AgentCaps;
 use crate::context_rows::ContextRows;
 #[cfg(unix)]
 use crate::editor::serve::EditorHost;
-use crate::gateway::host_refusals;
+use crate::gateway::{bundled_grants, host_refusals};
 use crate::generated_served::served::served;
 #[cfg(unix)]
 use crate::git_publish::editor::EditorGit;
@@ -111,6 +111,17 @@ const OUTSIDE_THE_STORE: [&str; 10] = [
 
 /// The capability that forgets a project, whose host-owned policy record goes with it.
 const PROJECT_REMOVE: &str = "projects.remove";
+/// The plugin whose notes a removed project takes with it, on or off.
+const MEMORY_PLUGIN: &str = "memory";
+
+/// The switches of work the host does for a plugin whether the owner has it on or off.
+struct Regardless;
+
+impl Switches for Regardless {
+    fn is_on(&self, _: &str) -> bool {
+        true
+    }
+}
 const PROJECT_ADOPT: &str = "projects.adopt";
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
@@ -553,6 +564,9 @@ impl Dispatch {
         if capability == PROJECT_REMOVE {
             let removed = project_policy::forget(&storage, input)?;
             first_pool::leave(log.tx(), &removed)?;
+            let every = Gateway::new(bundled_grants(), host_refusals(), &Regardless);
+            let notes = Bound::new(every.bind(MEMORY_PLUGIN), &providers);
+            crazyagent_plugin_memory::forget_project(&notes, &removed)?;
             if self.switches.is_on(WORKFLOW_PLUGIN) {
                 gateway.bind_for(WORKFLOW_PLUGIN, &workflow::CANCEL, |caller| {
                     forget_project(&Bound::new(caller, &providers), &removed)

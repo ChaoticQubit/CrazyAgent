@@ -30,7 +30,7 @@ export async function removeSection(): Promise<Tree> {
   if (removed) return gone();
   return stack(
     heading("Remove project"),
-    text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),
+    text("CrazyAgent forgets this project, its setup, its notes and its Overview tabs.", "muted"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     el(
       { kind: "card" },

@@ -33,6 +33,13 @@ pub fn launch(host: &dyn sdk::Host, asked: &Asked<'_>) -> Result<Bundle, Refusal
     launch::given(&Live(host), asked)
 }
 
+/// Deletes a removed project's notes, so a later project with its id has none of them.
+/// Inputs: the host bound to this plugin and the project. Output: nothing, or the store's
+/// refusal.
+pub fn forget_project(host: &dyn sdk::Host, project: &str) -> Result<(), Refusal> {
+    notes::forget(&mut Live(host), project)
+}
+
 struct Live<'a>(&'a dyn sdk::Host);
 
 impl Store for Live<'_> {
