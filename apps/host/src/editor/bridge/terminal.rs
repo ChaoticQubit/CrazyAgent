@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::asks::ANSWER_WAIT;
-use super::{INVALID, Served, locked, read};
+use super::{INVALID, Nothing, Served, locked, read};
 use crate::project_policy::LaunchPaths;
 
 /// How long a read waits here for output, and how often it looks.
@@ -162,6 +162,11 @@ impl Served {
                 self.shut(&terminal);
                 Ok(Value::Null)
             }
+            "close_all" => {
+                let Nothing {} = read(args)?;
+                self.shut_every();
+                Ok(Value::Null)
+            }
             _ => Err(INVALID.to_owned()),
         }
     }
@@ -244,7 +249,7 @@ impl Served {
         self.shut_all(|read| now.saturating_duration_since(read) > UNREAD_MAX);
     }
 
-    /// Ends every shell of this launch.
+    /// Ends every shell of this launch, as when it ends or its window starts again.
     pub(super) fn shut_every(&self) {
         self.shut_all(|_| true);
     }

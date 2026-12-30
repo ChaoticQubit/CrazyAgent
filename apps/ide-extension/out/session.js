@@ -20,7 +20,7 @@ function connectHost(env, secrets, lost) {
         lost();
     };
     const key = keyIn(env[KEY_FILE]);
-    const session = key === undefined ? kept(secrets) : trade(socket, key, secrets);
+    const session = key === undefined ? resumed(socket, secrets) : trade(socket, key, secrets);
     void session.then((held) => {
         if (held === undefined)
             tell();
@@ -45,6 +45,12 @@ function keyIn(file) {
     catch {
         return undefined;
     }
+}
+async function resumed(socket, secrets) {
+    const held = await kept(secrets);
+    if (held !== undefined)
+        await (0, wire_js_1.exchange)(socket, held, "ide.terminal_close_all", {}).catch(() => undefined);
+    return held;
 }
 async function kept(secrets) {
     try {
