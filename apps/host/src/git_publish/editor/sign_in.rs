@@ -101,8 +101,8 @@ impl Trust<'_> {
 /// The sentence for something of the owner's that an agent may change.
 fn theirs(what: &str) -> String {
     format!(
-        "{what} is in a project's folder or uses something there, where an agent may change it. \
-         Use your own terminal."
+        "{what} is in a project's folder or a temp folder, or uses something there, where an \
+         agent may change it. Use your own terminal."
     )
 }
 
