@@ -470,6 +470,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             assert_eq!(name, "shell.js", "an unexpected page script");
             &[
                 "./context-menu.js",
+                "./editor-asks.js",
                 "./editor-box.js",
                 "./frame.js",
                 "./session.js",

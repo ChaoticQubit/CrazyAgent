@@ -67,6 +67,16 @@ test("each offered line has a Run button that names the list and the line, never
   assert.deepEqual(labels, ["Run", "Run"]);
 });
 
+test("each offered line can also be run in the editor, by the same list and line", async () => {
+  const { pages } = await onInstall(listed([line("make build"), line("a && b", "chaining"), line("make test")], "7"));
+  const editor = actions(pages.desktop.page).filter((id) => id.startsWith("editor:"));
+  assert.deepEqual(editor, ["editor:run:p1:7:0", "editor:run:p1:7:2"]);
+  const labels = pages.desktop.page.nodes.filter((node) => node.component.kind === "button"
+    && node.component.action.id.startsWith("editor:")).map((node) => node.component.label);
+  assert.deepEqual(labels, ["Run in editor", "Run in editor"]);
+  assert.ok(!actions(pages.tui.page).some((id) => id.startsWith("editor:")));
+});
+
 test("the terminal app offers no Run and says where it is", async () => {
   const { pages } = await onInstall(listed([line("make")]));
   assert.deepEqual(runs(pages.tui.page), []);

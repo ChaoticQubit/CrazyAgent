@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const { createEditorAsks } = await import("../frontend/editor-asks.js");
+const { createPageActs } = await import("../frontend/page-acts.js");
 
 const settle = async () => {
   for (let turn = 0; turn < 12; turn += 1) await new Promise((done) => setImmediate(done));
@@ -106,4 +107,16 @@ test("a changed command says so, and only the project page may press", async () 
   assert.equal(await other.press("editor:run:p1:3:1", "evil-ui"), false);
   assert.equal(await other.press("editor:run:p1:3"), false);
   assert.deepEqual(other.seen.went, []);
+});
+
+test("a press on a placed page reaches the editor and not the page's plugin", async () => {
+  const seen = [];
+  const editor = { press: (plugin, id, button, page) => { seen.push([plugin, id, Object.keys(page).sort()]); return true; } };
+  const act = createPageActs({
+    document: {}, terminals: null, ask: {}, route: () => ({ name: "project", id: "p1" }), go: () => {},
+    pool: { deaf: () => false, press: () => assert.fail("the plugin heard of it") }, editor,
+  });
+  const entry = { plugin: {}, place: { plugin: "project-ui" }, note: { textContent: "" } };
+  assert.equal(act(entry, "editor:run:p1:3:1"), true);
+  assert.deepEqual(seen, [["project-ui", "editor:run:p1:3:1", ["ask", "go", "route", "terminals"]]]);
 });
