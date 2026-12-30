@@ -17,6 +17,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::{GitPublish, OwnerGit};
 use super::address::Address;
+use super::command::RUNS_IN;
 use super::remote::Scheme;
 use super::sign_in::{self, SignIn, Trust};
 use crate::editor::private;
@@ -180,10 +181,14 @@ impl<'a> Signed<'a> {
         command
     }
 
-    /// A git in one copy, with the owner's sign-in settings alone and one transport.
+    /// A git in one copy, with the owner's sign-in settings alone and one transport. It and all
+    /// it starts run in the top folder, where no agent can put a file, so it is given every path
+    /// from there on.
     fn over(&self, copy: &Path, scheme: Scheme) -> Command {
+        assert!(copy.is_absolute() && self.folder.folder.is_absolute());
         let mut command = self.plain();
         command
+            .current_dir(RUNS_IN)
             .env("GIT_CONFIG_GLOBAL", self.folder.folder.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", scheme.word())
