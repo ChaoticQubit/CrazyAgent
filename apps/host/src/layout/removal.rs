@@ -118,9 +118,13 @@ impl Walk {
         CString::new(format!("{}{place}", self.prefix)).expect("a name of digits")
     }
 
-    /// Empties and removes one folder that was moved up. Input: its name in the top folder.
+    /// Empties and removes one folder that was moved up, or removes what had taken its name by
+    /// then. Input: its name in the top folder.
     fn clear(&mut self, name: &CStr) -> Result<()> {
         let found = statat(&self.top, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if !is_folder(&found) {
+            return gone(self.top.as_fd(), name, AtFlags::empty());
+        }
         let folder = opened(self.top.as_fd(), name, &found)?;
         for _ in 0..ROUNDS_MAX {
             let before = self.removed;

@@ -1057,29 +1057,43 @@ fn remove_agent_tree_in(layout: &HostLayout, folder: &Path) -> io::Result<()> {
     if !accepted {
         return Err(io::Error::other("host_agent_tree_outside"));
     }
-    match fs::remove_dir_all(&found) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => remove_shut_tree(&found),
-        removed => removed,
+    remove_folder(&found)
+}
+
+/// The open folder a path is in and the path's own name, refused where a link is on the way.
+/// Input: a path with no link in it.
+#[cfg(unix)]
+fn parent_of(path: &Path) -> io::Result<(std::os::fd::OwnedFd, std::ffi::CString)> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let open = std::os::fd::OwnedFd::from(fs::File::open(parent)?);
+    match handle_path(std::os::fd::AsFd::as_fd(&open))? == parent {
+        true => Ok((open, std::ffi::CString::new(name.as_bytes())?)),
+        false => Err(io::Error::other("host_folder_moved")),
     }
 }
 
-/// Removes what is left of an accepted agent folder tree that holds folders shut against their
-/// owner. Input: the canonical folder. Output: done, or the error.
+/// Removes a folder something else than the host could write to, with all it holds, as
+/// [`removal::remove_tree`] does. Input: its path with no link in it. Output: done, also when
+/// nothing is there, or the error, with all that could be removed gone.
 #[cfg(unix)]
-fn remove_shut_tree(found: &Path) -> io::Result<()> {
+pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
     use std::os::fd::AsFd as _;
-    let (Some(parent), Some(name)) = (found.parent(), found.file_name()) else {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    };
-    let name = name.to_str().ok_or(io::ErrorKind::PermissionDenied)?;
-    let parent = fs::File::open(parent)?;
-    remove_entry(parent.as_fd(), name, "host_agent_tree_shut").map_err(io::Error::other)
+    match parent_of(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        found => found.and_then(|(parent, name)| {
+            removal::remove_tree(parent.as_fd(), &name).map_err(io::Error::from)
+        }),
+    }
 }
 
-/// Windows keeps no owner mode that shuts a folder. Input: the folder. Output: the refusal.
+/// Removes a folder something else than the host could write to. Input: its path with no link in
+/// it. Output: done, or the error.
 #[cfg(not(unix))]
-fn remove_shut_tree(_found: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::PermissionDenied.into())
+pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
+    fs::remove_dir_all(folder)
 }
 
 /// Removes a run's agent folder tree, refusing when no layout is set. Input: the folder.
