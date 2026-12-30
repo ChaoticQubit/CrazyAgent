@@ -1,29 +1,37 @@
+use crate::frames::Size;
 use crate::profile::check_path;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 /// The flag before the boundary profile path.
 pub const PROFILE_FLAG: &str = "--profile";
+/// The flag before the size of the terminal the agent gets, such as `80x25`. Without it the
+/// agent's input and output are the helper's own pipes.
+pub const TERMINAL_FLAG: &str = "--terminal";
 /// The marker between the helper's own arguments and the agent's program.
 pub const SEPARATOR: &str = "--";
 /// The exit code the helper returns when it refuses to start the agent.
 pub const REFUSED_EXIT: u8 = 125;
+/// The exit code the helper returns when it ended a started agent because its terminal or what
+/// the host said to it broke.
+pub const BROKEN_EXIT: u8 = 124;
 /// The most arguments the helper passes to the agent.
 pub const ARGS_MAX: usize = 1024;
 /// How the helper is called, shown when its arguments are wrong.
-pub const USAGE: &str = "usage: crazyagent-win-boundary --profile <file> -- <program> [arguments]";
+pub const USAGE: &str = "usage: crazyagent-win-boundary --profile <file> [--terminal <columns>x<rows>] -- <program> [arguments]";
 
-/// One launch the helper was asked for: the profile file, the agent's program as a plain drive
-/// path, and the program's arguments.
+/// One launch the helper was asked for: the profile file, the size of the agent's terminal or
+/// none for a pipe run, the agent's program as a plain drive path, and the program's arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub profile: PathBuf,
+    pub terminal: Option<Size>,
     pub program: String,
     pub args: Vec<OsString>,
 }
 
-/// Reads the helper's arguments, without the helper's own name: `--profile <file> -- <program>
-/// [arguments]`. The profile and program must be plain drive paths, and batch files are refused
+/// Reads the helper's arguments, without the helper's own name: `--profile <file> [--terminal
+/// <columns>x<rows>] -- <program> [arguments]`. The profile and program must be plain drive paths, and batch files are refused
 /// because Windows runs them through `cmd.exe` with its own parsing. Input: the arguments.
 /// Output: the request, or the plain reason it was refused.
 pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
@@ -32,7 +40,15 @@ pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
         return Err(USAGE);
     }
     let profile = args.next().ok_or(USAGE)?;
-    if args.next().as_deref() != Some(OsStr::new(SEPARATOR)) {
+    let mut marker = args.next();
+    let size = if marker.as_deref() == Some(OsStr::new(TERMINAL_FLAG)) {
+        let size = args.next().ok_or(USAGE)?;
+        marker = args.next();
+        Some(size)
+    } else {
+        None
+    };
+    if marker.as_deref() != Some(OsStr::new(SEPARATOR)) {
         return Err(USAGE);
     }
     let program = args.next().ok_or(USAGE)?;
@@ -40,6 +56,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
     if rest.len() > ARGS_MAX {
         return Err("the agent has more than 1024 arguments");
     }
+    let terminal = size
+        .map(|size| Size::parse(size.to_str().unwrap_or_default()))
+        .transpose()?;
     let profile = profile
         .into_string()
         .map_err(|_| "the profile path is not Unicode text")?;
@@ -54,6 +73,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
     }
     Ok(Request {
         profile: PathBuf::from(profile),
+        terminal,
         program,
         args: rest,
     })
@@ -139,6 +159,43 @@ mod tests {
         let mut many = args(&["--profile", profile, "--", program]);
         many.extend((0..=ARGS_MAX).map(|n| OsString::from(n.to_string())));
         assert_eq!(parse(many), Err("the agent has more than 1024 arguments"));
+    }
+
+    #[test]
+    fn a_terminal_is_asked_for_by_its_size_before_the_program_and_refused_otherwise() {
+        let profile = r"C:\p\a.profile";
+        let program = r"C:\bin\tool.exe";
+        let asked = |words: &[&str]| {
+            let mut list = args(&["--profile", profile]);
+            list.extend(args(words));
+            parse(list)
+        };
+        let request = asked(&["--terminal", "80x25", "--", program, "--terminal", "1x1"]).unwrap();
+        assert_eq!(request.terminal, Size::new(80, 25).ok());
+        assert_eq!(request.args, args(&["--terminal", "1x1"]));
+        assert_eq!(asked(&["--", program]).unwrap().terminal, None);
+        for words in [
+            &["--terminal"][..],
+            &["--terminal", "80x25"],
+            &["--terminal", "80x25", program],
+            &["--terminal", "80x25", "--"],
+            &["--terminal", "80x25", "--terminal", "80x25", "--", program],
+        ] {
+            assert_eq!(asked(words), Err(USAGE), "{words:?}");
+        }
+        for size in ["", "80", "0x25", "80x1001", "80x25 ", "--"] {
+            assert_eq!(
+                asked(&["--terminal", size, "--", program]),
+                Err(crate::frames::WRONG_SIZE),
+                "{size:?}"
+            );
+        }
+        for batch in [r"C:\bin\run.bat", r"C:\bin\RUN.CMD"] {
+            assert_eq!(
+                asked(&["--terminal", "80x25", "--", batch]),
+                Err("batch files are refused; start cmd.exe with /C instead")
+            );
+        }
     }
 
     #[cfg(unix)]
