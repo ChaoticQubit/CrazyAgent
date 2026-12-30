@@ -15,6 +15,7 @@ use rustix::io::Errno;
 use sdk::generated::folders::{FoundFolder, FoundFolders, LookedFolder};
 use sha2::{Digest as _, Sha256};
 
+use super::claims::Claim;
 use super::walk::{HELD, held, kind, refusal};
 use super::{Kept, out_of_bounds, shown};
 use crate::layout::HOST_ACCESS;
@@ -325,14 +326,14 @@ impl Tool {
     }
 
     /// Keeps the app's own copy of one skill, as of a folder the owner picks. Input: its
-    /// folder's name. Output: the copy.
+    /// folder's name. Output: the copy, and the claim that holds it in the store.
     ///
     /// # Errors
     ///
     /// `folders_unknown` for a text that is not one plain folder name, `folders_gone` when
     /// nothing of that name is there, `folders_unsafe` for a link to the home folder, above it,
     /// to the app's data or to a place of keys, else what [`super::keep`] refuses.
-    pub(super) fn keep(&self, folder: &str) -> Result<Kept, &'static str> {
-        super::keep(&self.state_root, &self.named(folder)?)
+    pub(super) fn keep(&self, folder: &str) -> Result<(Kept, Claim), &'static str> {
+        super::keep_watched(&self.state_root, &self.named(folder)?, &|_| Ok(()))
     }
 }

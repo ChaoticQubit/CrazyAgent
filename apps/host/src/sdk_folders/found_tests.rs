@@ -40,11 +40,12 @@ impl Home {
     }
 
     fn with<T>(&self, call: impl FnOnce(&FolderCaps<'_>) -> T) -> T {
-        call(&FolderCaps {
-            state_root: &self.at("state"),
-            owner_home: Some(self.0.path()),
-            until: Instant::now() + Duration::from_secs(60),
-        })
+        let until = Instant::now() + Duration::from_secs(60);
+        call(&FolderCaps::new(
+            &self.at("state"),
+            Some(self.0.path()),
+            until,
+        ))
     }
 
     fn list(&self, tool: &str, from: u32) -> Result<FoundFolders, Refusal> {
@@ -109,11 +110,8 @@ fn a_home_without_skills_an_unknown_home_and_an_unknown_tool_find_nothing() {
     }
     assert_eq!(failed(home.list("other", 0)), "folders_unknown");
     home.skill(".claude/skills/review", "review");
-    let homeless = FolderCaps {
-        state_root: &home.at("state"),
-        owner_home: None,
-        until: Instant::now() + Duration::from_secs(60),
-    };
+    let state = home.at("state");
+    let homeless = FolderCaps::new(&state, None, Instant::now() + Duration::from_secs(60));
     let found = homeless.found("packs", "claude".into(), 0);
     assert_eq!(failed(found), "folders_failed");
 }
@@ -292,11 +290,8 @@ fn a_header_without_an_end_is_read_to_its_bound_only() {
 fn no_copy_starts_once_the_calls_time_is_over() {
     let home = Home::new();
     home.skill(".claude/skills/review", "review");
-    let late = FolderCaps {
-        state_root: &home.at("state"),
-        owner_home: Some(home.0.path()),
-        until: Instant::now(),
-    };
+    let state = home.at("state");
+    let late = FolderCaps::new(&state, Some(home.0.path()), Instant::now());
     let kept = late.keep_found("packs", "claude".into(), "review".into());
     assert_eq!(failed(kept), "folders_later");
     assert!(!home.at("state").join(STORE).exists());
@@ -415,11 +410,8 @@ fn a_look_names_the_copy_that_would_be_kept_and_copies_nothing() {
     ] {
         assert_eq!(failed(home.look(tool, folder)), code, "{tool} {folder}");
     }
-    let late = FolderCaps {
-        state_root: &home.at("state"),
-        owner_home: Some(home.0.path()),
-        until: Instant::now(),
-    };
+    let state = home.at("state");
+    let late = FolderCaps::new(&state, Some(home.0.path()), Instant::now());
     let late = late.look_found("packs", "claude".into(), "review".into());
     assert_eq!(failed(late), "folders_later");
 }
