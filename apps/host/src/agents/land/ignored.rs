@@ -108,8 +108,9 @@ fn listed(git: &Git<'_>, record: &Record) -> Result<Vec<Vec<u8>>, &'static str> 
 /// A look through the ignored folders of a copy.
 struct Walk<'a> {
     copy: &'a Below,
-    /// Where the mode of each folder is noted before the owner's rights to it are added.
-    note: File,
+    /// Where the mode of each folder is noted before the owner's rights to it are added, none
+    /// for a look that changes nothing.
+    note: Option<File>,
     entered: BTreeSet<Vec<u8>>,
     looked_at: usize,
     found: Vec<(u64, Vec<u8>)>,
@@ -118,7 +119,7 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(copy: &'a Below, note: File) -> Self {
+    fn new(copy: &'a Below, note: Option<File>) -> Self {
         Self {
             copy,
             note,
@@ -136,6 +137,9 @@ impl<'a> Walk<'a> {
 
     /// Makes sure a folder and those it is in can be read and changed.
     fn enter(&mut self, folder: &[u8]) -> io::Result<()> {
+        let Some(note) = &mut self.note else {
+            return Ok(());
+        };
         for folder in folders_of(folder).chain([folder]) {
             if self.entered.contains(folder) {
                 continue;
@@ -143,9 +147,9 @@ impl<'a> Walk<'a> {
             if let Stood::Folder(mode) = self.copy.stood(folder)? {
                 let mut line = serde_json::to_vec(&(mode, Bytes(folder.to_vec())))?;
                 line.push(b'\n');
-                self.note.write_all(&line)?;
+                note.write_all(&line)?;
                 if mode & OWNERS != OWNERS {
-                    self.note.sync_all()?;
+                    note.sync_all()?;
                     self.copy.set_mode(folder, mode | OWNERS)?;
                 }
             }
@@ -215,6 +219,21 @@ impl<'a> Walk<'a> {
         });
         within.map(|(_, path)| path).collect()
     }
+}
+
+/// Whether a file git ignores in an agent's copy may have changed after a moment. Folders
+/// tools make again do not count, and what cannot be looked at does. Inputs: the git, the
+/// agent's record and the moment in milliseconds since the epoch.
+pub(in super::super) fn ignored_since(git: &Git<'_>, record: &Record, moment: u64) -> bool {
+    let copy = Below::open(&AgentCaps::worktree(record));
+    let (Ok(mut paths), Ok(copy)) = (listed(git, record), copy) else {
+        return true;
+    };
+    paths.retain(|path| !path.strip_suffix(b"/").is_some_and(made));
+    let mut walk = Walk::new(&copy, None);
+    walk.all(&paths);
+    let changed = |path: &[u8]| !copy.changed_ms(path).is_ok_and(|at| at <= moment);
+    !walk.lost.is_empty() || walk.found.iter().any(|(_, path)| changed(path))
 }
 
 /// Every file and link below a folder of the host's own.
@@ -348,7 +367,7 @@ impl Ignored {
                 return vec![format!("Every file Git ignores ({why})")];
             }
         };
-        let mut walk = Walk::new(&self.copy, note);
+        let mut walk = Walk::new(&self.copy, Some(note));
         walk.all(&paths);
         for path in walk.kept() {
             let to = [&part[..], b"/", &path].concat();

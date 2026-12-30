@@ -415,6 +415,9 @@ impl AgentCaps {
         let git = self.git(&root);
         let record = noted.list.record.clone();
         let done = went_through(&git, &noted.list)?;
+        let branch = noted.list.branch.clone();
+        let on = git.id(&Verb::BranchCommit { branch }).ok();
+        let stays = !done && on.is_some() && on != noted.list.old;
         let why = if done {
             self.finished_change(held, &git, noted)?;
             None
@@ -425,7 +428,7 @@ impl AgentCaps {
         if let Some(record) = record
             && why.is_none()
         {
-            let told = Told::Settled { done };
+            let told = Told::Settled { done, stays };
             activity::tell(self.layout.state_root(), &record, told, now_ms());
         }
         why.map_or(Ok(()), Err)

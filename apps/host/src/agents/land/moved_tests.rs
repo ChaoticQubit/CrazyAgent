@@ -110,6 +110,7 @@ impl Stopped {
     pub(super) fn taken_back(mut self, what: &str) {
         let index = self.case.project.join(".git/index");
         let (staged, on) = (fs::read(&index).expect("the index"), head(&self.case));
+        let old = self.named()["old"].as_str().map(str::to_owned);
         self.case.caps = self.case.restarted();
         assert!(
             fs::read(&index).expect("the index") == staged,
@@ -124,6 +125,10 @@ impl Stopped {
         let told = |name: &str| rows.iter().any(|(kind, _)| kind == name);
         assert!(told("landing_undone"), "{what} {rows:?}");
         assert!(!told("landing_finished"), "{what} {rows:?}");
+        let stays = rows
+            .iter()
+            .any(|(_, text)| text.contains("your branch stays"));
+        assert_eq!(stays, Some(on) != old, "{what} {rows:?}");
     }
 
     pub(super) fn staged_text_is_there(&self, what: &str) {

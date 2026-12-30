@@ -132,6 +132,28 @@ impl Below {
         }
     }
 
+    /// When the file or link at a path, or what is known of it, last changed, in milliseconds
+    /// since the epoch, zero when there is none.
+    #[allow(clippy::unnecessary_cast)]
+    pub(crate) fn changed_ms(&self, path: &[u8]) -> io::Result<u64> {
+        let (parent, leaf) = split(path)?;
+        let Some(parent) = self.folder(parent)? else {
+            return Ok(0);
+        };
+        let found = match rustix::fs::statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => return Ok(0),
+            found => found?,
+        };
+        let since = |seconds: i64, nanos: i64| {
+            let millis = seconds
+                .saturating_mul(1_000)
+                .saturating_add(nanos / 1_000_000);
+            u64::try_from(millis).unwrap_or_default()
+        };
+        Ok(since(found.st_ctime as i64, found.st_ctime_nsec as i64)
+            .max(since(found.st_mtime as i64, found.st_mtime_nsec as i64)))
+    }
+
     /// The names in the folder at a path with their file numbers, none for no folder.
     pub(crate) fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
         let Some(folder) = self.folder(path)? else {

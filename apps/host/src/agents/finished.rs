@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use sdk::Refusal;
@@ -7,6 +8,7 @@ use sdk::generated::agents::{CleanupMode, CleanupSettings};
 use serde_json::{Value, json};
 
 use super::activity::{self, Told};
+use super::land::ignored::ignored_since;
 use super::land::remove_real_folder;
 use super::records::{Record, State};
 use super::{AgentCaps, Held, failed, kept, now_ms, rejected};
@@ -27,16 +29,18 @@ const PREFIX: &str = "ag-";
 const LEFTOVERS_MAX: usize = 256;
 
 impl AgentCaps {
-    /// The saved choice; 2.4.4's default, after one day, when none is saved or readable.
+    /// The saved choice; after one day when none is saved. One that cannot be read removes no
+    /// copy.
     pub(super) fn cleanup_settings(held: &Held) -> CleanupSettings {
-        let saved: Value = fs::read(held.records.folder().join(CLEANUP_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or(Value::Null);
+        let saved = match fs::read(held.records.folder().join(CLEANUP_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            Err(error) if error.kind() == ErrorKind::NotFound => json!({ "mode": "after_days" }),
+            Err(_) => Value::Null,
+        };
         let mode = match saved["mode"].as_str() {
             Some("once_landed") => CleanupMode::OnceLanded,
-            Some("manual") => CleanupMode::Manual,
-            _ => CleanupMode::AfterDays,
+            Some("after_days") => CleanupMode::AfterDays,
+            _ => CleanupMode::Manual,
         };
         let days = saved["days"]
             .as_u64()
@@ -89,13 +93,16 @@ impl AgentCaps {
         }
     }
 
-    /// Removes the copy of an accepted agent unless it was written to since. Such a copy
+    /// Removes the copy of an accepted agent unless it was written to since, files git ignores
+    /// included, or cannot all be looked at. Such a copy
     /// stays until the owner removes it, and Activity says once that it does and why.
     /// Inputs: what is held, the agent's record and the tree of its files as accepted.
     pub(super) fn clean_up(&self, held: &mut Held, mut record: Record, accepted: &str) {
-        let now = Self::agent_snapshot(&self.git(&record.root), &record);
+        let root = record.root.clone();
+        let git = self.git(&root);
+        let now = Self::agent_snapshot(&git, &record);
         let cleaned = now.and_then(|(_, tree)| {
-            if tree == accepted {
+            if tree == accepted && !ignored_since(&git, &record, record.accepted_at_ms) {
                 self.remove_copy(&record)?;
                 kept::forget(self.layout.state_root(), &record.id);
             } else {

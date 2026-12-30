@@ -21,7 +21,7 @@ use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
 use steps::at;
 
 pub(super) mod below;
-mod ignored;
+pub(super) mod ignored;
 mod in_the_way;
 pub(super) mod list;
 pub(super) mod settle;

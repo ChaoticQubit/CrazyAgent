@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -174,7 +175,9 @@ fn copies_told(case: &Case, agent: &Agent) -> usize {
     let place = format!(".crazyagent/worktrees/{}", agent.id);
     let rows = activity(case);
     let named = |(kind, text): &&(String, String)| {
-        kind == "files_kept" && text.contains(&place) && text.contains("changed after you accepted")
+        kind == "files_kept"
+            && text.contains(&place)
+            && text.contains("changed after you accepted it, or could not all be checked")
     };
     rows.iter().filter(named).count()
 }
@@ -213,4 +216,80 @@ fn a_file_saved_in_an_accepted_agents_copy_keeps_the_copy_when_its_days_are_over
             .expect("the owner may still remove it");
         assert!(!copy.exists());
     }
+}
+
+/// What happens to a copy after its accept, by its name, and whether the copy then stays.
+type Since = (&'static str, fn(&Path), bool);
+
+#[test]
+fn an_ignored_file_that_may_have_changed_since_the_accept_keeps_the_copy() {
+    let shut = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("a mode");
+    };
+    let cases: [Since; 5] = [
+        ("nothing", |_| {}, false),
+        (
+            "what tools make",
+            |copy| put(copy, "target/made", "again\n"),
+            false,
+        ),
+        (
+            "a changed file",
+            |copy| put(copy, ".env", "KEY=two\n"),
+            true,
+        ),
+        (
+            "a new file",
+            |copy| put(copy, "logs/two.log", "a log\n"),
+            true,
+        ),
+        (
+            "a folder nobody can read",
+            |copy| {
+                let shut = fs::Permissions::from_mode(0o000);
+                fs::set_permissions(copy.join("logs"), shut).expect("a mode");
+            },
+            true,
+        ),
+    ];
+    for (what, change, stays) in cases {
+        let case = Case::new();
+        put(&case.project, ".gitignore", ".env\nlogs/\ntarget/\n");
+        commit(&case);
+        let (agent, copy) = finished(&case);
+        put(&copy, "kept.txt", "the agent's\n");
+        for path in [".env", "logs/one.log", "target/made"] {
+            put(&copy, path, "before\n");
+        }
+        let (mode, days) = (CleanupMode::OnceLanded, 1);
+        let saved = case
+            .caps
+            .save_cleanup(PLUGIN, CleanupSettings { mode, days });
+        saved.expect("saved");
+        let there = copy.clone();
+        let (write, wrote) = once("switched", move || change(&there));
+        acting(write, || accept(&case, &agent)).expect("accepted");
+        assert!(wrote.get());
+        assert_eq!(copy.exists(), stays, "{what}");
+        assert_eq!(copies_told(&case, &agent), usize::from(stays), "{what}");
+        if stays {
+            shut(&copy.join("logs"), 0o755);
+        }
+    }
+}
+
+#[test]
+fn a_cleanup_choice_that_cannot_be_read_removes_no_copy() {
+    let case = Case::new();
+    let file = case.records_folder().join("cleanup.settings");
+    let read = || case.caps.cleanup(PLUGIN).expect("a choice").mode;
+    assert_eq!(read(), CleanupMode::AfterDays);
+    fs::write(&file, r#"{"mode":"once_landed","days":1}"#).expect("saved");
+    assert_eq!(read(), CleanupMode::OnceLanded);
+    for broken in ["", r#"{"mode":"once_la"#, r#"{"mode":"later"}"#] {
+        fs::write(&file, broken).expect("broken");
+        assert_eq!(read(), CleanupMode::Manual, "{broken:?}");
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("a mode");
+    assert_eq!(read(), CleanupMode::Manual);
 }
