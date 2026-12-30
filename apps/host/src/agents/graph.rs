@@ -398,6 +398,9 @@ impl AgentCaps {
         let folder = self.layout.state_root().join(store::GRAPHS);
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let project = entry.file_name().to_string_lossy().into_owned();
+            if Store::of(self.layout.state_root(), &project).is_none() {
+                continue;
+            }
             let still_gone = || {
                 self.projects
                     .all()

@@ -191,6 +191,13 @@ pub fn set_aside_projects(runtime: &Path, kept: &[String]) -> Result<(), &'stati
     Ok(())
 }
 
+/// Whether a name is one [`set_aside`] gives: its mark, a process, a time and a count.
+fn is_set_aside(name: &str) -> bool {
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    name.strip_prefix(REMOVED)
+        .is_some_and(|rest| rest.split('-').count() == 3 && rest.split('-').all(number))
+}
+
 /// Deletes everything set aside, through the hooks' removal, which opens what an agent shut and
 /// follows no link. What an earlier run did not finish goes too. One sweep runs at a time. What
 /// is refused once is left alone until the host starts again. Inputs: the hooks and the engine
@@ -207,7 +214,7 @@ pub fn sweep_removed(hooks: &ToolCacheHooks, runtime: &Path) -> Result<(), &'sta
     let mut ended = Ok(());
     for name in names(&tools)? {
         let place = runtime.join(FOLDER).join(&name);
-        if !name.starts_with(REMOVED) || refused.contains(&place) {
+        if !is_set_aside(&name) || refused.contains(&place) {
             continue;
         }
         let gone = match rustix::fs::statat(&tools, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {

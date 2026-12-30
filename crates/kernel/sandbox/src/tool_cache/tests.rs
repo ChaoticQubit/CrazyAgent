@@ -500,6 +500,29 @@ fn an_agents_caches_are_set_aside_and_then_deleted_without_following_a_link() {
     assert!(outside.path().join("decoy").is_file());
 }
 
+/// A folder in the tool cache folder that the host gave no such name stays.
+#[test]
+fn a_sweep_deletes_only_what_has_the_name_of_a_cache_set_aside() {
+    let runtime = tempfile::tempdir().unwrap();
+    cached(runtime.path(), "project", &[]);
+    let tools = runtime.path().join(FOLDER);
+    let others = [
+        ".removed-notes",
+        ".removed-1-1",
+        ".removed-1-1-x",
+        ".removed-1-1-1-1",
+    ];
+    for name in others.into_iter().chain([".removed-1-1-1"]) {
+        std::fs::create_dir(tools.join(name)).unwrap();
+    }
+    let hooks = priming_hooks(removed, priming_fails);
+    assert_eq!(sweep_removed(&hooks, runtime.path()), Ok(()));
+    assert!(!tools.join(".removed-1-1-1").exists());
+    for name in others {
+        assert!(tools.join(name).is_dir(), "{name}");
+    }
+}
+
 /// Only the caches of a project that is not kept are set aside.
 #[test]
 fn an_unlisted_projects_caches_are_set_aside() {
