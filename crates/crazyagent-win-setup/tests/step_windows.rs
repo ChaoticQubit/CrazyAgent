@@ -6,7 +6,7 @@ use crazyagent_win_setup::{task, text};
 use std::fs::File;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SETUP: &str = env!("CARGO_BIN_EXE_crazyagent-agent-setup");
 const KEY: &str = r"HKLM\SOFTWARE\CrazyAgent Agent Access";
@@ -37,7 +37,7 @@ impl Alone {
 impl Drop for Alone {
     fn drop(&mut self) {
         if access().is_file() {
-            for account in [OTHER, &neighbour(BUILT_IN), &me()] {
+            for account in [OTHER, &me()] {
                 let _ = Command::new(access()).args(["withdraw", account]).output();
             }
         }
@@ -48,15 +48,72 @@ fn me() -> String {
     text::account(&user_sid().unwrap()).unwrap()
 }
 
-/// The number of the built-in Administrator, which every Windows has.
-const BUILT_IN: u32 = 500;
-/// A number this computer gave no account.
-const NEVER_MADE: u32 = 3_999_999_999;
+/// A second Windows account of this computer, made for one row and deleted with it.
+struct Second {
+    sid: String,
+}
 
-/// Another account of the list this user's account is on. Input: its number. Output: the account.
-fn neighbour(number: u32) -> String {
-    let me = me();
-    format!("{}-{number}", me.rsplit_once('-').unwrap().0)
+impl Second {
+    const NAME: &str = "crazyagent-row";
+    /// A number this computer gave no account.
+    const NEVER_MADE: u32 = 3_999_999_999;
+
+    fn new() -> Self {
+        let _ = Self::net(&["/delete"]);
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let password = format!("Aa1!{:08x}", since.subsec_nanos());
+        let made = Self::net(&[&password, "/add"]);
+        assert!(made.status.success(), "{made:?}");
+        let root = std::env::var("SystemRoot").unwrap();
+        let asked = format!(
+            "(New-Object Security.Principal.NTAccount($env:COMPUTERNAME, '{}'))\
+             .Translate([Security.Principal.SecurityIdentifier]).Value",
+            Self::NAME
+        );
+        let found = runs(
+            format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            &["-NoProfile", "-NonInteractive", "-Command", &asked],
+        );
+        let sid = String::from_utf8(found.stdout).unwrap().trim().to_owned();
+        let second = Self { sid };
+        assert!(second.sid.starts_with("S-1-5-21-"), "{}", second.sid);
+        assert_ne!(second.sid, me());
+        second
+    }
+
+    /// Runs Windows' own account program on this account. Input: the words after its name.
+    /// Output: what it answered.
+    fn net(args: &[&str]) -> Output {
+        let root = std::env::var("SystemRoot").unwrap();
+        Command::new(format!(r"{root}\System32\net.exe"))
+            .args(["user", Self::NAME])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn disable(&self) {
+        let done = Self::net(&["/active:no"]);
+        assert!(done.status.success(), "{done:?}");
+    }
+
+    fn delete(&self) {
+        let done = Self::net(&["/delete"]);
+        assert!(done.status.success(), "{done:?}");
+        assert!(!Self::net(&[]).status.success());
+    }
+
+    /// An account of the same list that was never made. Output: its identifier.
+    fn never_made(&self) -> String {
+        let (list, _) = self.sid.rsplit_once('-').unwrap();
+        format!("{list}-{}", Self::NEVER_MADE)
+    }
+}
+
+impl Drop for Second {
+    fn drop(&mut self) {
+        let _ = Self::net(&["/delete"]);
+    }
 }
 
 fn access() -> PathBuf {
@@ -225,23 +282,36 @@ fn a_run_with_other_words_changes_nothing() {
     }
 }
 
-/// An account this computer no longer has does not keep the step; one it has does.
+/// Another Windows account keeps the step while it exists, also when it is disabled, and no
+/// longer once it is deleted.
 #[test]
-#[ignore = "installs the step on this computer and takes it back; needs an administrator"]
-fn an_account_that_was_deleted_does_not_keep_the_step() {
+#[ignore = "makes and deletes a Windows account on this computer; needs an administrator"]
+fn another_account_keeps_the_step_until_it_is_deleted() {
     let _alone = Alone::new();
-    let (me, deleted, there) = (me(), neighbour(NEVER_MADE), neighbour(BUILT_IN));
-    for account in [&me, &deleted, &there] {
-        assert_eq!(setup(&["place", account]), DONE);
-    }
-    assert_eq!(runs(access(), &["leave"]).status.code(), OTHERS);
-    let left = record().unwrap();
-    assert!(left.contains(&there) && !left.contains(&deleted), "{left}");
-    assert_eq!(runs(access(), &["withdraw", &there]).status.code(), DONE);
-    assert!(nothing_is_left());
-    for account in [&me, &deleted] {
-        assert_eq!(setup(&["place", account]), DONE);
-    }
+    let second = Second::new();
+    let (me, there, never) = (me(), &second.sid, second.never_made());
+    let stays = || {
+        for account in [&me, &never, there] {
+            assert_eq!(setup(&["place", account]), DONE);
+        }
+        assert_eq!(runs(access(), &["leave"]).status.code(), OTHERS);
+        let left = record().unwrap();
+        assert!(left.contains(there), "{left}");
+        assert!(!left.contains(&me) && !left.contains(&never), "{left}");
+        assert!(open().iter().all(|open| *open) && set_task().is_some());
+    };
+    stays();
+    second.disable();
+    stays();
+    assert_eq!(setup(&["place", &me]), DONE);
+    assert_eq!(
+        runs(access(), &["withdraw", there]).status.code(),
+        OTHERS,
+        "the account that runs this is there too"
+    );
+    assert!(record().unwrap().contains(&me));
+    assert_eq!(setup(&["place", there]), DONE);
+    second.delete();
     assert_eq!(runs(access(), &["leave"]).status.code(), DONE);
     assert!(nothing_is_left());
 }
