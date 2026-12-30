@@ -467,7 +467,15 @@ fn the_owners_settings_from_a_place_an_agent_writes_are_not_used() {
     let case = Case::following();
     case.write("sign.config", "[core]\n\tsshCommand = touch ran\n");
     let own = case.project.join("sign.config");
+    let other = case.home().join("other-project");
+    fs::create_dir_all(other.join(".crazyagent")).unwrap();
+    fs::copy(&own, other.join("sign.config")).unwrap();
     for more in [
+        format!("[include]\n\tpath = {}/sign.config\n", other.display()),
+        format!(
+            "[credential]\n\thelper = \"!'{}/helper' --all\"\n",
+            other.display()
+        ),
         format!("[include]\n\tpath = {}\n", own.display()),
         format!(
             "[credential]\n\thelper = {}/helper\n",
@@ -541,7 +549,13 @@ fn an_address_is_followed_where_the_owners_settings_lead() {
         ),
         one("http.extraheader", "a \"b\"\\\tc\nd"),
     ];
-    let signs = kept(found, &[Path::new("/home/o/project")], Path::new("/home/o")).unwrap();
+    let signs = kept(
+        found,
+        &[Path::new("/home/o/project")],
+        &|_| false,
+        Path::new("/home/o"),
+    )
+    .unwrap();
     assert_eq!(
         signs.leads("https://a.invalid/x", false, false),
         "git@a.invalid:x"

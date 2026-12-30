@@ -121,7 +121,8 @@ impl<'a> Signed<'a> {
                 found.extend(signed.settings(&["--file", file])?);
             }
         }
-        signed.sign_in = sign_in::kept(found, &[project, state], &owner.home)?;
+        let open = |path: &Path| places.agent_writable(path);
+        signed.sign_in = sign_in::kept(found, &[project, state], &open, &owner.home)?;
         let config = signed.folder.folder.join("gitconfig");
         let mut file = File::options();
         file.write(true).create_new(true).mode(0o600);

@@ -84,9 +84,15 @@ pub(crate) fn added_for(found: &[Found], git: &Path, home: &Path) -> Vec<PathBuf
 }
 
 /// Keeps what decides how a remote is reached. Inputs: the owner's settings in order, the
-/// folders an agent or the project's files are in, and the owner's home. Output: the settings, or the sentence for
-/// one that is in such a folder or names it.
-pub(crate) fn kept(found: Vec<Found>, theirs: &[&Path], home: &Path) -> Result<SignIn, String> {
+/// folders an agent or the project's files are in, whether an agent can write a path elsewhere,
+/// and the owner's home. Output: the settings, or the sentence for one that is in such a place
+/// or names it.
+pub(crate) fn kept(
+    found: Vec<Found>,
+    theirs: &[&Path],
+    open: &dyn Fn(&Path) -> bool,
+    home: &Path,
+) -> Result<SignIn, String> {
     let mut kept = Vec::new();
     for Found { file, key, value } in found {
         if !TAKEN.iter().any(|start| key.starts_with(start)) || key.ends_with(ELSEWHERE) {
@@ -101,9 +107,22 @@ pub(crate) fn kept(found: Vec<Found>, theirs: &[&Path], home: &Path) -> Result<S
                 key.contains(&folder) || value.as_deref().is_some_and(|text| text.contains(&folder))
             })
         };
-        if theirs.iter().any(|folder| real.starts_with(folder)) || theirs.iter().any(named) {
+        let leads = |word: &str| {
+            let word = word.trim_matches(['!', '"', '\'']);
+            let path = word.strip_prefix("~/").map(|rest| home.join(rest));
+            let path = path.unwrap_or_else(|| PathBuf::from(word));
+            path.is_absolute() && open(&path)
+        };
+        if theirs.iter().any(|folder| real.starts_with(folder))
+            || theirs.iter().any(named)
+            || open(&real)
+            || value
+                .iter()
+                .flat_map(|text| text.split_whitespace())
+                .any(leads)
+        {
             return Err(format!(
-                "Your git setting `{key}` is in this project's folder or runs something there, \
+                "Your git setting `{key}` is in a project's folder or uses something there, \
                  where an agent may change it. Use your own terminal."
             ));
         }
