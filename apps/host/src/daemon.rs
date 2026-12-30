@@ -11,6 +11,7 @@ use std::task::Poll;
 use bus_gateway::listener::{self, ClientLimits};
 use kernel_storage::StorageError;
 use kernel_storage::fs_home::move_home;
+use rusqlite::Connection;
 use tokio::sync::oneshot;
 
 #[cfg(unix)]
@@ -155,7 +156,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
     let layout = layout::record_host_layout(layout);
     kernel_processes::finding::record_engine_root(layout.state_root());
     eprintln!("host_swept runs={}", sdk_exec::sweep_leftovers(layout));
-    let writer = match store::open(layout.state_root()) {
+    let writer = match opened(layout) {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
     };
@@ -165,11 +166,11 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
     if let Err(refusal) = first_pool::start(&writer) {
         eprintln!("host_first_pool_not_made {refusal:?}");
     }
-    let calls = match store::open(layout.state_root()) {
+    let calls = match opened(layout) {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
     };
-    let resumer = match store::open(layout.state_root()) {
+    let resumer = match opened(layout) {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
     };
@@ -382,6 +383,17 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             Some(Some(None)) => "host_terminated".to_owned(),
             Some(Some(Some(Ok(())))) => "host_serve_ended".to_owned(),
             Some(Some(Some(Err(error)))) => format!("host_accept_failed {error}"),
+        }
+    })
+}
+
+/// Opens the host's store for writing. A refusal is told to the owner on stderr, as the line
+/// `host_says` that the program which started the host shows them. Input: the layout. Output:
+/// the connection, or the refusal of [`store::open`].
+fn opened(layout: &HostLayout) -> Result<Connection, StorageError> {
+    store::open(layout.state_root()).inspect_err(|refusal| {
+        if let Some(words) = store::words(&refusal.0, layout.state_root()) {
+            eprintln!("host_says {words}");
         }
     })
 }

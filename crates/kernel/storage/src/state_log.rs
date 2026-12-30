@@ -277,7 +277,7 @@ pub(crate) fn check_bounds(draft: &Draft<'_>) -> Result<(), StorageError> {
 /// they are absent, so they commit or roll back with that transaction. The table statement
 /// is built once and kept in the connection's statement cache. Input: the connection.
 /// Output: any SQLite failure.
-pub(crate) fn ensure(db: &Connection) -> Result<(), StorageError> {
+pub fn ensure(db: &Connection) -> Result<(), StorageError> {
     static CREATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let create = CREATE.get_or_init(|| {
         format!(
