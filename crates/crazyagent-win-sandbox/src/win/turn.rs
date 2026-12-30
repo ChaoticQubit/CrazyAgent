@@ -1,67 +1,255 @@
-use super::{BoundaryError, last_error, private, wide, windows};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use super::{BoundaryError, owner, private, windows};
+use crate::wait::Wait;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
 
-const NAME: &str = r"Global\crazyagent-access-lists-";
-const WAIT_MS: u32 = 300_000;
-const ATTEMPTS: u32 = 3000;
-const PAUSE: Duration = Duration::from_millis(100);
-const BUSY: &str = "another agent's launch is still setting access";
+const FOLDER: &str = r"AppData\Local\CrazyAgent Agent Access";
+const FILE: &str = "access-lists.lock";
+const LONGEST: Duration = Duration::from_secs(300);
+const BUSY: &str = "other agents that are starting or ending have been setting access to their \
+                    folders for five minutes; start this agent again when they are done";
 
-/// One helper's turn at changing access lists. Every helper of this user takes turns, whichever
-/// grants folder it was given, so no change is made on a list another helper is changing.
-pub(super) struct Turn {
-    held: OwnedHandle,
+/// The file whose lock lets one helper of this user at a time change access lists. It lies in this
+/// account's own folder, wherever a copy of the app keeps its data and whatever the helper's
+/// variables say. Neither a box nor another account opens it; a program this user runs outside a box
+/// can, as it can also end the helper. Output: its path, or the failed step.
+pub fn access_lock() -> Result<PathBuf, BoundaryError> {
+    Ok(home()?.join(FOLDER).join(FILE))
 }
 
-impl Turn {
-    /// Waits up to five minutes for the turn; a helper killed during its turn ends it. Relies on
-    /// the name outliving the call that opens the lock, and on the turn staying on this thread, as
-    /// a raw handle inside keeps it from moving. Output: the turn, or the refusal or failed step.
-    pub(super) fn take() -> Result<Self, BoundaryError> {
-        const STEP: &str = "take a turn at changing access lists";
-        let user = private::user_sid()
-            .map_err(|error| error.raw_os_error().map_or(0, i32::cast_unsigned))
-            .map_err(windows("read this account's SID"))?;
-        let user: String = user.iter().map(|byte| format!("{byte:02x}")).collect();
-        let held = Self::named(&wide(&format!("{NAME}{user}")))?;
-        // SAFETY: the handle is live for the call.
-        match unsafe { WaitForSingleObject(held.as_raw_handle(), WAIT_MS) } {
-            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self { held }),
-            windows_sys::Win32::Foundation::WAIT_TIMEOUT => Err(BoundaryError::Refused(BUSY)),
-            _ => Err(windows(STEP)(last_error())),
-        }
+fn home() -> Result<PathBuf, BoundaryError> {
+    owner::user_home().map_err(windows("find your account's own folder"))
+}
+
+/// One start or end that takes turns with all others of this user, and how long it waits in all.
+pub(super) struct Queue {
+    home: PathBuf,
+    pub(super) wait: Wait,
+}
+
+impl Queue {
+    /// Joins for at most five minutes, however many locks are taken in that time. Output: the
+    /// queue, or the failed step.
+    pub(super) fn join() -> Result<Self, BoundaryError> {
+        Ok(Self::below(home()?, LONGEST))
     }
 
-    /// Opens the lock, making it when no other helper has it open. One that runs with other
-    /// rights keeps it closed to this one while it has its turn, so a refusal is tried again.
-    fn named(name: &[u16]) -> Result<OwnedHandle, BoundaryError> {
-        assert_eq!(name.last(), Some(&0));
-        for attempt in 0..ATTEMPTS {
-            if attempt > 0 {
-                std::thread::sleep(PAUSE);
-            }
-            // SAFETY: the name ends in a zero and outlives the call.
-            let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-            if !handle.is_null() {
-                // SAFETY: the handle was just opened and nothing else owns it.
-                return Ok(unsafe { OwnedHandle::from_raw_handle(handle) });
-            }
-            let code = last_error();
-            if code != ERROR_ACCESS_DENIED {
-                return Err(windows("open the lock on changing access lists")(code));
-            }
-        }
-        Err(BoundaryError::Refused(BUSY))
+    /// The queue in one account's own folder. Inputs: that folder and the longest wait.
+    pub(super) fn below(home: PathBuf, longest: Duration) -> Self {
+        let wait = Wait::lasting(longest);
+        Self { home, wait }
     }
+
+    /// The same queue with its five minutes from now, for the end of an agent that ran.
+    pub(super) fn again(self) -> Self {
+        Self::below(self.home, LONGEST)
+    }
+
+    /// Waits for the turn. A helper that is killed ends its turn. Output: the turn, or the
+    /// refusal, which names the folder of the lock when that cannot be used.
+    pub(super) fn take(&self) -> Result<Turn, BoundaryError> {
+        let unusable = |why| BoundaryError::Turn {
+            path: self.home.join(FOLDER).display().to_string(),
+            why,
+        };
+        let opened = self.wait.answer(|| unless_busy(opened(&self.home)));
+        let Some((folder, file)) = opened.map_err(unusable)? else {
+            return Err(BoundaryError::Refused(BUSY));
+        };
+        let locked = self.wait.answer(|| unless_busy(private::lock(&file)));
+        match locked.map_err(unusable)? {
+            Some(()) => Ok(Turn {
+                file,
+                _folder: folder,
+            }),
+            None => Err(BoundaryError::Refused(BUSY)),
+        }
+    }
+}
+
+/// One helper's turn at changing access lists, whichever grants folder it was given, so no change
+/// is made on a list another helper of this user is changing. It cannot be taken twice at once.
+pub(super) struct Turn {
+    file: File,
+    _folder: File,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        // SAFETY: the handle is live and this thread took the turn.
-        let ended = unsafe { ReleaseMutex(self.held.as_raw_handle()) };
-        assert_ne!(ended, 0, "the turn ends on the thread that took it");
+        let ended = private::unlock(&self.file);
+        assert!(ended.is_ok(), "the turn ends with the lock it took");
+    }
+}
+
+/// None for an error that says another program has the file open or locked right now.
+fn unless_busy<T>(done: io::Result<T>) -> io::Result<Option<T>> {
+    const BUSY: [u32; 2] = [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION];
+    match done {
+        Ok(done) => Ok(Some(done)),
+        Err(error) => match error.raw_os_error() {
+            Some(code) if BUSY.contains(&code.cast_unsigned()) => Ok(None),
+            _ => Err(error),
+        },
+    }
+}
+
+/// Opens the lock file, making its folder and it when they are missing, private from their first
+/// moment and closed to programs of a lower level. Neither may be a link or junction or lie behind
+/// one below the account's own folder, and neither can be moved or deleted while it is open.
+/// Input: the account's own folder. Output: the folder and the file, or why they cannot be used.
+fn opened(home: &Path) -> io::Result<(File, File)> {
+    let look = |path: &Path| {
+        OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+    };
+    let path = really(&look(home)?)?.join(FOLDER);
+    let above = path.parent().expect("the folder has one above it");
+    lies_at(&look(above)?, above)?;
+    let folder = private::dir(&path)?;
+    lies_at(&folder, &path)?;
+    let name = path.join(FILE);
+    let file = match private::file(&name, false) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match private::secret_file(&name) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    private::file(&name, false)?
+                }
+                made => made?,
+            }
+        }
+        found => found?,
+    };
+    Ok((folder, file))
+}
+
+/// Refuses an open folder that a link or junction led to. Inputs: the folder and the path it was
+/// opened by, whose first part is known to have none. Output: Ok, or the refusal or Windows error.
+fn lies_at(folder: &File, path: &Path) -> io::Result<()> {
+    let place = really(folder)?;
+    if place.as_os_str().eq_ignore_ascii_case(path) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "a folder above it is a link or a junction",
+    ))
+}
+
+fn really(folder: &File) -> io::Result<PathBuf> {
+    private::place(folder).map(|units| PathBuf::from(OsString::from_wide(&units)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::process::Command;
+
+    const SHORT: Duration = Duration::from_millis(300);
+
+    fn account() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(r"AppData\Local")).unwrap();
+        home
+    }
+
+    fn take(home: &Path) -> Result<Turn, String> {
+        let queue = Queue::below(home.to_owned(), SHORT);
+        queue.take().map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_turn_ends_when_it_is_dropped_and_one_that_lasts_is_told() {
+        let home = account();
+        for _ in 0..3 {
+            let turn = take(home.path()).unwrap();
+            let said = take(home.path()).err().unwrap();
+            assert_eq!(
+                said,
+                "agent not started: other agents that are starting or ending have been setting \
+                 access to their folders for five minutes; start this agent again when they are \
+                 done"
+            );
+            drop(turn);
+        }
+    }
+
+    /// The folder and file are private, carry a label for lower levels, and stay in place while a
+    /// turn is held.
+    #[test]
+    fn the_lock_is_private_and_stays_where_it_is() {
+        let home = account();
+        let folder = home.path().join(FOLDER);
+        let turn = take(home.path()).unwrap();
+        private::check(&turn.file).unwrap();
+        private::check(&turn._folder).unwrap();
+        assert!(private::facts(&turn.file).unwrap().label.is_some());
+        let granted = Command::new("icacls")
+            .arg(home.path())
+            .args(["/grant", "*S-1-15-2-1:(OI)(CI)(M)"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success(), "{granted:?}");
+        private::check(&turn.file).expect("nothing granted above reaches it");
+        private::check(&turn._folder).unwrap();
+        assert!(fs::remove_file(folder.join(FILE)).is_err());
+        assert!(fs::rename(&folder, home.path().join("moved")).is_err());
+        drop(turn);
+        fs::remove_dir_all(&folder).unwrap();
+        take(home.path()).unwrap();
+    }
+
+    /// A folder that lets others in is refused by name, and so is one that cannot be made; nothing
+    /// is locked elsewhere instead.
+    #[test]
+    fn a_folder_that_is_not_private_or_cannot_be_made_is_named() {
+        let home = account();
+        let folder = home.path().join(FOLDER);
+        fs::create_dir(&folder).unwrap();
+        let everyone = Command::new("icacls")
+            .arg(&folder)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)(M)"])
+            .output()
+            .unwrap();
+        assert!(everyone.status.success(), "{everyone:?}");
+        let said = take(home.path()).err().unwrap();
+        println!("{said}");
+        let named = format!("agent not started: the folder {},", folder.display());
+        assert!(said.starts_with(&named), "{said}");
+        assert!(said.ends_with("CrazyAgent makes a new one at the next start"));
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+
+        let bare = tempfile::tempdir().unwrap();
+        let said = take(bare.path()).err().unwrap();
+        println!("{said}");
+        assert!(said.contains(&*bare.path().join(FOLDER).display().to_string()));
+        assert!(said.ends_with("(Windows error 3)"), "{said}");
+    }
+
+    #[test]
+    fn a_junction_above_the_lock_is_not_followed() {
+        let home = tempfile::tempdir().unwrap();
+        let real = home.path().join("real");
+        fs::create_dir_all(real.join("Local")).unwrap();
+        let link = home.path().join("AppData");
+        let made = Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([&link, &real])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let said = take(home.path()).err().unwrap();
+        println!("{said}");
+        assert!(said.contains("a folder above it is a link or a junction"));
+        assert_eq!(fs::read_dir(real.join("Local")).unwrap().count(), 0);
     }
 }
