@@ -897,8 +897,18 @@ function overflow(count        )         {
   return [el({ kind: "notice", text: `${which} fit. An agent gets at most 24 notes and 12 KB, project notes first.`, tone: "warning" })];
 }
 
+function turnTo(project               )       {
+  if (project === here) return;
+  here = project;
+  form = null;
+  deleting = null;
+  search = "";
+  after = null;
+  problem = "";
+}
+
 async function render(host      , input             )                       {
-  here = input.target.kind === "project" ? input.target.id : null;
+  turnTo(input.target.kind === "project" ? input.target.id : null);
   const paged = (tree      )              => reply(underSections(input, "settings-memory", tree), KINDS);
   const read = await notes(host, here, search === "" ? null : search, after);
   const top = [heading("Memory"), text("Agents get this from their next start.", "muted")];

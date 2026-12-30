@@ -120,3 +120,13 @@ test("a refused read says it could not load and offers to try again", async () =
   assert.ok(texts(reply.page).includes("Couldn't load your notes."));
   assert.ok(actions(reply.page).includes("retry"));
 });
+
+test("an open form and a search do not follow to another project", async () => {
+  const plugin = await served([note()]);
+  await plugin.render(project);
+  await plugin.act("search", { q: "pnpm" });
+  await plugin.act("add");
+  const other = await plugin.render({ page: "notes", target: { kind: "project", id: "p2" } });
+  assert.ok(!other.page.nodes.some((node) => node.component.kind === "field" && node.component.id === "note"));
+  assert.equal(plugin.calls.filter(([name]) => name === "memory.notes").at(-1)[1].search, null);
+});
