@@ -53,6 +53,7 @@ fn name(plugin: &str) -> &str {
         "installers-ui" => "Harnesses page",
         "keys-help" => "Keyboard shortcuts",
         "mcp" => "MCP servers",
+        "memory" => "Memory",
         "mcp-ui" => "MCP servers page",
         "model-access" => "Accounts and models",
         "models-ui" => "Accounts and Pools pages",
