@@ -54,6 +54,45 @@ fn a_sandbox_on_stand_in_hooks_refuses_a_remote_list_past_its_bound() {
     );
 }
 
+/// A sandbox nobody marked is no agent's, whatever its network, and neither is one for the
+/// engine's own process; only [`ProjectSandbox::for_agent`] makes it an agent's.
+#[test]
+fn a_sandbox_is_an_agents_only_once_it_is_marked_as_one() {
+    let (_scratch, [project, home, tmp]) = folders();
+    for network in [
+        SandboxNetwork::Open,
+        SandboxNetwork::Only(Vec::new()),
+        SandboxNetwork::Only(vec![SandboxRemote::AnyHost(443)]),
+    ] {
+        let sandbox = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network).unwrap();
+        assert!(!sandbox.is_agents());
+        assert!(!sandbox.clone().as_job_folder().is_agents());
+        assert!(sandbox.for_agent().is_agents());
+    }
+}
+
+/// A sandbox for the engine's own process cannot be marked as an agent's.
+#[test]
+#[should_panic(expected = "job_folder")]
+fn a_job_folder_is_never_marked_as_an_agents() {
+    let (_scratch, [project, home, tmp]) = folders();
+    let _ = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, SandboxNetwork::Open)
+        .unwrap()
+        .as_job_folder()
+        .for_agent();
+}
+
+/// A sandbox marked as an agent's cannot become one for the engine's own process.
+#[test]
+#[should_panic(expected = "self.agent")]
+fn an_agents_sandbox_never_becomes_a_job_folder() {
+    let (_scratch, [project, home, tmp]) = folders();
+    let _ = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, SandboxNetwork::Open)
+        .unwrap()
+        .for_agent()
+        .as_job_folder();
+}
+
 mod order_tests {
     use super::*;
 

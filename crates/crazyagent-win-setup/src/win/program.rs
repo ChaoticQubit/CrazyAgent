@@ -1,4 +1,5 @@
 use super::sys::{Security, make_file, make_folder, program_files, remove_at_restart};
+use crate::files::{BUSY, FRESH, OLD_MAX, PROGRAM, TASK, TOLD, leftover, old};
 use crazyagent_win_sandbox::administrators_only;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -6,14 +7,8 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const FOLDER: &str = "CrazyAgent Agent Access";
-const PROGRAM: &str = "crazyagent-agent-access.exe";
-const TOLD: &str = "last-run.txt";
-const TASK: &str = "task.xml";
-const BUSY: &str = "busy";
 const REPARSE_POINT: u32 = 0x400;
 const TOLD_BYTES_MAX: usize = 16 * 1024;
-/// The most old programs that wait for a restart at once.
-const OLD_MAX: usize = 100;
 /// SYSTEM and administrators own and change it; users may read and start it.
 const SHARED_FOLDER: &str = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 const SHARED_FILE: &str = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)";
@@ -69,7 +64,7 @@ impl Home {
             if fs::read(&program).is_ok_and(|there| there == bytes) {
                 return Ok(());
             }
-            let fresh = self.0.join("new.exe");
+            let fresh = self.0.join(FRESH);
             write_new(&fresh, SHARED_FILE, bytes)?;
             if program.exists() {
                 self.retire()?;
@@ -98,7 +93,7 @@ impl Home {
     /// restart. Its new name is never used again before then, so what is installed later stays.
     fn retire(&self) -> io::Result<()> {
         let old = (0..OLD_MAX)
-            .map(|at| self.0.join(format!("old-{at}.exe")))
+            .map(|at| self.0.join(old(at)))
             .find(|old| !old.exists())
             .ok_or_else(|| io::Error::other("too many old programs wait for a restart"))?;
         fs::rename(self.program(), &old)?;
@@ -126,11 +121,16 @@ impl Home {
         String::from_utf8_lossy(&bytes[..bytes.len().min(TOLD_BYTES_MAX)]).into_owned()
     }
 
-    /// Removes the lasting program and its folder; what still runs goes at the next restart.
+    /// Removes the lasting program, every file a stopped run left beside it and the folder; what
+    /// still runs goes at the next restart.
     /// Output: nothing, or the error.
     pub fn remove(&self) -> io::Result<()> {
-        for name in [TOLD, TASK, BUSY] {
-            gone(fs::remove_file(self.0.join(name)))?;
+        for entry in fs::read_dir(&self.0)? {
+            let entry = entry?;
+            if entry.file_name().to_str().is_some_and(leftover) {
+                let path = entry.path();
+                gone(fs::remove_file(&path)).or_else(|_| remove_at_restart(&path))?;
+            }
         }
         if self.program().exists() {
             self.retire()?;

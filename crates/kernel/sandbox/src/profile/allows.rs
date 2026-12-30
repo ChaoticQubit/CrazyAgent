@@ -985,8 +985,25 @@ impl ProjectSandbox {
     pub fn as_job_folder(mut self) -> Self {
         assert_eq!(self.confinements(), 0);
         assert!(!self.job_folder);
+        assert!(!self.agent);
         self.job_folder = true;
         self
+    }
+
+    /// Marks the sandbox as one an agent runs in. On Windows its container then carries
+    /// CrazyAgent's own capability, which reaches the places an administrator opened to the
+    /// agents; a sandbox without the mark never gets it. Seatbelt and Landlock are unchanged.
+    /// Input: a sandbox that is no job folder. Output: it, marked.
+    pub fn for_agent(mut self) -> Self {
+        assert!(!self.job_folder);
+        self.agent = true;
+        self
+    }
+
+    /// Whether an agent runs in this sandbox: true only once [`Self::for_agent`] marked it.
+    /// Output: the answer.
+    pub fn is_agents(&self) -> bool {
+        self.agent
     }
 
     /// Whether the project folder holds the project guards of [`Self::protected_paths`]:

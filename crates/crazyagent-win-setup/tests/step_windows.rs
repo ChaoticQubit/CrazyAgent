@@ -10,11 +10,13 @@ use std::time::{Duration, Instant};
 
 const SETUP: &str = env!("CARGO_BIN_EXE_crazyagent-agent-setup");
 const KEY: &str = r"HKLM\SOFTWARE\CrazyAgent Agent Access";
-/// An account that is on no computer.
+/// An account of another computer, which this one can only fail to reach.
 const OTHER: &str = "S-1-5-21-1-2-3-1001";
 const DONE: Option<i32> = Some(0);
 const FAILED: Option<i32> = Some(1);
 const NEEDED: Option<i32> = Some(3);
+const OTHERS: Option<i32> = Some(5);
+const AWAY: Option<i32> = Some(6);
 const TASK_ENDS: Duration = Duration::from_secs(120);
 
 /// One row at a time changes this computer. When it ends in any way the step is taken back.
@@ -35,7 +37,7 @@ impl Alone {
 impl Drop for Alone {
     fn drop(&mut self) {
         if access().is_file() {
-            for account in [OTHER, &me()] {
+            for account in [OTHER, &neighbour(BUILT_IN), &me()] {
                 let _ = Command::new(access()).args(["withdraw", account]).output();
             }
         }
@@ -44,6 +46,17 @@ impl Drop for Alone {
 
 fn me() -> String {
     text::account(&user_sid().unwrap()).unwrap()
+}
+
+/// The number of the built-in Administrator, which every Windows has.
+const BUILT_IN: u32 = 500;
+/// A number this computer gave no account.
+const NEVER_MADE: u32 = 3_999_999_999;
+
+/// Another account of the list this user's account is on. Input: its number. Output: the account.
+fn neighbour(number: u32) -> String {
+    let me = me();
+    format!("{}-{number}", me.rsplit_once('-').unwrap().0)
 }
 
 fn access() -> PathBuf {
@@ -150,7 +163,8 @@ fn the_step_is_done_once_and_leaves_nothing_after_the_last_account() {
     assert_eq!((lists(), record(), set_task()), first, "a second run");
 
     assert_eq!(setup(&["place", OTHER]), DONE);
-    assert_eq!(runs(access(), &["leave"]).status.code(), DONE);
+    assert_eq!(runs(access(), &["leave"]).status.code(), OTHERS);
+    assert_eq!(runs(access(), &["leave"]).status.code(), OTHERS);
     assert!(open().iter().all(|open| *open));
     assert!(set_task().is_some() && !record().unwrap().contains(&me));
     assert_eq!(setup(&["needed"]), NEEDED);
@@ -209,4 +223,132 @@ fn a_run_with_other_words_changes_nothing() {
         assert_eq!(setup(args), FAILED, "{args:?}");
         assert!(nothing_is_left(), "{args:?}");
     }
+}
+
+/// An account this computer no longer has does not keep the step; one it has does.
+#[test]
+#[ignore = "installs the step on this computer and takes it back; needs an administrator"]
+fn an_account_that_was_deleted_does_not_keep_the_step() {
+    let _alone = Alone::new();
+    let (me, deleted, there) = (me(), neighbour(NEVER_MADE), neighbour(BUILT_IN));
+    for account in [&me, &deleted, &there] {
+        assert_eq!(setup(&["place", account]), DONE);
+    }
+    assert_eq!(runs(access(), &["leave"]).status.code(), OTHERS);
+    let left = record().unwrap();
+    assert!(left.contains(&there) && !left.contains(&deleted), "{left}");
+    assert_eq!(runs(access(), &["withdraw", &there]).status.code(), DONE);
+    assert!(nothing_is_left());
+    for account in [&me, &deleted] {
+        assert_eq!(setup(&["place", account]), DONE);
+    }
+    assert_eq!(runs(access(), &["leave"]).status.code(), DONE);
+    assert!(nothing_is_left());
+}
+
+/// What a run that stopped while it put the program in its folder leaves is removed with it.
+#[test]
+#[ignore = "installs the step on this computer and takes it back; needs an administrator"]
+fn the_removal_leaves_no_file_of_a_stopped_run() {
+    let _alone = Alone::new();
+    assert_eq!(setup(&["place", &me()]), DONE);
+    let folder = access().parent().unwrap().to_owned();
+    for name in ["new.exe", "old-7.exe", "task.xml"] {
+        std::fs::write(folder.join(name), "half").unwrap();
+    }
+    assert_eq!(runs(access(), &["withdraw", &me()]).status.code(), DONE);
+    let left: Vec<String> = std::fs::read_dir(&folder)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    println!("until the next restart: {left:?}");
+    assert!(left.iter().all(|name| name == "old-0.exe"), "{left:?}");
+}
+
+/// A drive in a file, connected as Windows connects any fixed drive, and disconnected when the
+/// row ends in any way.
+struct FileDrive {
+    folder: PathBuf,
+}
+
+impl FileDrive {
+    const LETTER: char = 'R';
+
+    fn new() -> Self {
+        let folder = std::env::temp_dir().join(format!("crazyagent-drive-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let drive = Self { folder };
+        drive.asks(&format!(
+            "create vdisk file=\"{0}\" maximum=64 type=expandable\r\nselect vdisk file=\"{0}\"\r\n\
+             attach vdisk\r\ncreate partition primary\r\nformat fs=ntfs quick\r\nassign letter={1}\r\n",
+            drive.file(),
+            Self::LETTER
+        ));
+        drive
+    }
+
+    fn file(&self) -> String {
+        self.folder.join("drive.vhdx").display().to_string()
+    }
+
+    fn turn(&self, word: &str) {
+        self.asks(&format!(
+            "select vdisk file=\"{}\"\r\n{word} vdisk\r\n",
+            self.file()
+        ));
+    }
+
+    fn asks(&self, lines: &str) {
+        let script = self.folder.join("words.txt");
+        std::fs::write(&script, lines).unwrap();
+        let done = runs("diskpart", &["/s", script.to_str().unwrap()]);
+        assert!(done.status.success());
+    }
+}
+
+impl Drop for FileDrive {
+    fn drop(&mut self) {
+        let script = self.folder.join("words.txt");
+        let lines = format!(
+            "select vdisk file=\"{}\"\r\ndetach vdisk noerr\r\n",
+            self.file()
+        );
+        let _ = std::fs::write(&script, lines);
+        let _ = Command::new("diskpart").arg("/s").arg(&script).output();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// A drive that is not connected when the step is taken back is named with what to do, keeps
+/// nothing else, and gives its entry back at the next removal.
+#[test]
+#[ignore = "installs the step on this computer and takes it back; needs an administrator"]
+fn a_drive_that_is_not_connected_at_the_removal_is_named() {
+    let _alone = Alone::new();
+    let drive = FileDrive::new();
+    let on_it = || {
+        fixed_drives()
+            .into_iter()
+            .find(|place| place.letter() == Some(FileDrive::LETTER))
+    };
+    let volume = on_it().expect("the drive in a file is a fixed one");
+    assert_eq!(setup(&["place", &me()]), DONE);
+    assert!(volume.is_open().unwrap());
+    drive.turn("detach");
+    assert!(volume.is_open().unwrap_err().gone());
+    let removed = runs(access(), &["leave"]);
+    assert_eq!(removed.status.code(), AWAY);
+    let said = String::from_utf8_lossy(&removed.stderr);
+    assert!(said.contains("not connected: R:."), "{said}");
+    assert!(nothing_is_left());
+    drive.turn("attach");
+    assert!(
+        volume.is_open().unwrap(),
+        "the entry came back with the drive"
+    );
+    assert_eq!(setup(&["place", &me()]), DONE);
+    assert_eq!(runs(access(), &["leave"]).status.code(), DONE);
+    assert!(!volume.is_open().unwrap());
+    assert!(nothing_is_left());
 }

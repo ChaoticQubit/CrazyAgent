@@ -25,6 +25,7 @@ pub struct Place {
     kind: Kind,
     path: String,
     shown: String,
+    letter: Option<char>,
 }
 
 /// Why a place was left as it was, or is not known to hold what was written to it.
@@ -109,6 +110,7 @@ impl Place {
             kind: Kind::UsersFolder,
             path: format!(r"{letter}:\Users"),
             shown: format!(r"the folder {letter}:\Users itself"),
+            letter: None,
         })
     }
 
@@ -123,6 +125,7 @@ impl Place {
             kind,
             path,
             shown: kind.opening().what.into(),
+            letter: None,
         }
     }
 
@@ -134,6 +137,12 @@ impl Place {
     /// The name the place is opened by; for a drive its lasting name. Output: the name.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// The letter a drive has now, for a place of [`fixed_drives`]. Output: the letter, in capitals,
+    /// or none.
+    pub fn letter(&self) -> Option<char> {
+        self.letter
     }
 
     /// The name of the place its owner reads. Output: the name.
@@ -283,6 +292,7 @@ fn fixed_drive(letter: char) -> Option<Place> {
     let name = String::from_utf16(&super::name::volume_name(&folder).ok()?).ok()?;
     let mut place = Place::volume(&name)?;
     place.shown = format!(r"the top folder of drive {letter}: itself");
+    place.letter = Some(letter);
     Some(place)
 }
 
