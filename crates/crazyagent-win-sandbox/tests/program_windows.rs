@@ -77,13 +77,46 @@ fn a_program_another_account_or_a_lower_process_may_change_is_refused() {
     program_trusted(&program).unwrap();
 }
 
-/// A program with a second name is refused, as anyone who can reach the other name could
-/// hold or change the file under it, whatever the folder of the first name allows.
-/// The second name sits beside the first one here.
+/// A program this user owns under two names is refused, as a right given on a folder that
+/// holds the second name reaches the program too. The second name sits beside the first.
 #[test]
-fn a_program_with_a_second_name_is_refused() {
+fn a_program_of_this_user_with_a_second_name_is_refused() {
     let (_folder, program) = own_program();
+    icacls(
+        &program,
+        &["/setowner", &std::env::var("USERNAME").unwrap()],
+    );
+    program_trusted(&program).unwrap();
     std::fs::hard_link(&program, program.with_file_name("twin.exe")).unwrap();
+    assert!(program_trusted(&program).is_err());
+}
+
+/// A program the administrators own passes under two names once no one but the system may
+/// change it, wherever the second name sits, and that second name is refused in a folder
+/// the users group may change, so each name is judged where it is.
+#[test]
+fn a_program_only_the_system_may_change_passes_with_a_second_name() {
+    let (folder, program) = own_program();
+    let open = folder.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    let twin = open.join("tool.exe");
+    std::fs::hard_link(&program, &twin).unwrap();
+    icacls(&program, &["/setowner", "*S-1-5-32-544"]);
+    assert!(program_trusted(&program).is_err());
+    icacls(
+        &program,
+        &[
+            "/inheritance:r",
+            "/grant",
+            "*S-1-5-18:(F)",
+            "*S-1-5-32-544:(F)",
+            "*S-1-5-32-545:(RX)",
+        ],
+    );
+    icacls(&open, &["/grant", "*S-1-5-32-545:(M)"]);
+    program_trusted(&program).unwrap();
+    assert!(program_trusted(&twin).is_err());
+    icacls(&twin, &["/grant", "*S-1-5-32-545:(W)"]);
     assert!(program_trusted(&program).is_err());
 }
 
