@@ -22,6 +22,8 @@ const POLL: Duration = Duration::from_millis(20);
 const RECORD: &str = "uv.primed";
 /// What a cache set aside for removal is named with, in the tool cache folder.
 const REMOVED: &str = ".removed-";
+/// The most caches one key may have: its own and the fresh ones beside it.
+const CACHES_PER_KEY_MAX: usize = 4;
 
 /// Held while uv is primed, so launches starting at once prime it once.
 static PRIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -157,7 +159,9 @@ pub fn set_aside_agents(
         for access in AgentAccess::ALL {
             let shape = CacheShape::Worktree;
             if let Some(key) = key(ToolCacheScope::PerAgent, access, shape, agent) {
-                set_aside(&tools, &owned, &key)?;
+                for name in cache_names(&key) {
+                    set_aside(&tools, &owned, &name)?;
+                }
             }
         }
     }
@@ -288,7 +292,9 @@ pub fn warm(
 /// the deny of `.git` in every writable root that is not a working tree, with no exemption. It
 /// starts no program. Every folder is made and opened one part at a time with no link followed,
 /// the engine's own as plain 0700 folders of this user; a link or someone else's folder
-/// anywhere fails closed. A later launch checks each marker and makes one an agent's move of
+/// anywhere fails closed. A cache with a link or a file it cannot clear in a folder's place,
+/// as a file flagged immutable is, is left as it is and the next of a fixed few names beside
+/// it is used, so the root returned may not be `<project folder>/<key>`. A later launch checks each marker and makes one an agent's move of
 /// its bucket took away. Inputs: the hooks, the engine runtime folder, the project as
 /// [`project_folder`] names it, the key and the canonical uv binary, if any. Output: the
 /// prepared cache, without uv when none is recorded, or the plain code that refused it.
@@ -304,10 +310,6 @@ pub fn prepare(
         rustix::fs::open(runtime, OPEN_FOLDER, Mode::empty()).map_err(|_| "tool_cache_unmade")?;
     let tools = engine_folder(&base, FOLDER)?;
     let owned = engine_folder(&tools, &digest(project, 32))?;
-    let cache = reopened(hooks, engine_folder(&owned, key)?)?;
-    agent_folder(hooks, &cache, PNPM)?;
-    let store = agent_folder(hooks, &cache, UV)?;
-    let root = project_folder(runtime, project).join(key);
     let recorded = match uv {
         Some(uv) => {
             let identity = identity(uv)?;
@@ -315,14 +317,42 @@ pub fn prepare(
         }
         None => None,
     };
-    let Some((_, buckets)) = recorded else {
-        return Ok(Prepared { root, uv: false });
-    };
+    let buckets = recorded.as_ref().map_or(&[][..], |(_, buckets)| buckets);
     assert!(buckets.len() <= BUCKETS_MAX);
-    for bucket in &buckets {
+    let mut refused = Err("tool_cache_link");
+    for name in cache_names(key) {
+        refused = filled(hooks, &owned, &name, buckets).map(|()| Prepared {
+            root: project_folder(runtime, project).join(&name),
+            uv: recorded.is_some(),
+        });
+        if refused != Err("tool_cache_link") {
+            break;
+        }
+    }
+    refused
+}
+
+/// The names a key's cache may have, in the order every launch tries them.
+fn cache_names(key: &str) -> impl Iterator<Item = String> {
+    let fresh = (2..=CACHES_PER_KEY_MAX).map(move |count| format!("{key}-{count}"));
+    std::iter::once(key.to_owned()).chain(fresh)
+}
+
+/// Makes or checks what one cache holds. Inputs: the hooks, the open project folder, the
+/// cache's name and the buckets to mark. Output: Ok, or the plain code that refused it.
+fn filled(
+    hooks: &ToolCacheHooks,
+    owned: &OwnedFd,
+    name: &str,
+    buckets: &[String],
+) -> Result<(), &'static str> {
+    let cache = reopened(hooks, engine_folder(owned, name)?)?;
+    agent_folder(hooks, &cache, PNPM)?;
+    let store = agent_folder(hooks, &cache, UV)?;
+    for bucket in buckets {
         marker(&agent_folder(hooks, &store, bucket)?)?;
     }
-    Ok(Prepared { root, uv: true })
+    Ok(())
 }
 
 /// Makes or opens one of the engine's own folders below `parent` with no link followed, and

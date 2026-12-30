@@ -382,6 +382,9 @@ mod macos {
             kernel_sandbox::paths::canonical(project).map_err(|_| "tool_cache_project_name")?;
         let project = project.to_str().ok_or("tool_cache_project_name")?;
         let prepared = tool_cache::prepare(&HOOKS, &runtime, project, key, uv)?;
+        if !prepared.root.ends_with(key) {
+            eprintln!("agents_tool_cache_fresh code=tool_cache_entry_refused");
+        }
         if uv.is_some() && !prepared.uv {
             eprintln!("agents_tool_cache_unprimed code=tool_cache_record_absent");
         }

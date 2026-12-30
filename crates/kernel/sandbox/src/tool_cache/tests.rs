@@ -557,3 +557,41 @@ fn a_linked_folder_above_the_caches_moves_nothing_through_it() {
         assert!(owned.join(own("mine")).is_dir(), "{linked_project}");
     }
 }
+
+/// Sets or clears the immutable flag an agent may put on its own file.
+#[cfg(target_os = "macos")]
+fn flagged(file: &Path, flag: &str) {
+    let mut command = Command::new("/usr/bin/chflags");
+    command.args([flag.as_ref(), file.as_os_str()]);
+    let mut child = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+/// A file pinned where a cache folder belongs leaves that cache alone: every later launch is
+/// given the same fresh one beside it, which goes with the agent's caches.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_pinned_file_in_the_way_gives_a_fresh_cache_beside_it() {
+    let runtime = tempfile::tempdir().unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let key = own("mine");
+    let prepared = || prepare(&hooks, runtime.path(), "project", &key, None);
+    let first = prepared().unwrap().root;
+    std::fs::remove_dir(first.join(PNPM)).unwrap();
+    std::fs::write(first.join(PNPM), "x").unwrap();
+    flagged(&first.join(PNPM), "uchg");
+
+    let fresh = prepared().map(|prepared| prepared.root);
+    let again = prepared().map(|prepared| prepared.root);
+    flagged(&first.join(PNPM), "nouchg");
+
+    let beside = first.with_file_name(format!("{key}-2"));
+    assert_eq!(fresh, Ok(beside.clone()));
+    assert_eq!(again, Ok(beside.clone()));
+    assert!(beside.join(PNPM).is_dir() && first.join(PNPM).is_file());
+    assert_eq!(
+        set_aside_agents(runtime.path(), "project", &["mine"]),
+        Ok(())
+    );
+    assert!(!first.exists() && !beside.exists());
+}
