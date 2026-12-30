@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { SECRET, block, exposedJobs, workflow } from "./workflow-text.mjs";
 
 test("CI runs for pull requests and as a reusable workflow; a pull request cancels its own older run, and a release's CI never shares a group with another ref or gets cancelled", async () => {
@@ -37,4 +39,12 @@ test("every release, dev or stable, builds only after the whole CI workflow pass
   assert(block(release, 2, "publish").includes("    needs: [prepare, build]"));
   assert(!/^ {4}if: .*(always|cancelled|failure)\(\)/m.test(release), "no job runs after a failed or cancelled dependency");
   assert.deepEqual(release.split("\n").filter((line) => /^\s+if: .*(always|cancelled|failure)\(\)/.test(line)).map((line) => line.trim()), ["if: always() && matrix.os == 'macos'", "if: always() && runner.environment != 'github-hosted'"], "only the keychain cleanup and the owner's runner cleanup run after a failure");
+});
+
+test("no file that builds the app sets the switch that compiles the agents code for Windows: only tests.yml, on a test branch, may", () => {
+  const sets = ["--cfg[ =]windows_", "rustc-cfg=windows_"].map((start) => `${start}agents`).join("|");
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const found = spawnSync("git", ["grep", "-lE", "-e", sets], { cwd: root, encoding: "utf8" });
+  assert(found.status === 0 || found.status === 1, found.stderr);
+  assert.deepEqual(found.stdout.split("\n").filter((file) => file !== "" && file !== ".github/workflows/tests.yml"), []);
 });
