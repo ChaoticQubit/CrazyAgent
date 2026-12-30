@@ -13,6 +13,7 @@ use kernel_processes::spawn_gate;
 use sha2::{Digest as _, Sha256};
 
 use super::super::{GitPublish, OwnerGit};
+use super::address::Address;
 use super::remote::Scheme;
 use super::sign_in::{self, SignIn};
 use crate::editor::private;
@@ -273,13 +274,14 @@ pub(crate) const FAR: &str = "refs/far/";
 
 impl<'s, 'a> Mirror<'s, 'a> {
     /// Opens the copy, new when there is none or when the last work on it was cut off. Inputs:
-    /// the git, the state root, the project's folder and the address with its transport.
+    /// the git that signs in, the project's folder and the address.
     /// Output: the copy, or the sentence that says why not.
     pub(crate) fn open(
         signed: &'s Signed<'a>,
         project: &Path,
-        (address, scheme): (String, Scheme),
+        address: &Address,
     ) -> Result<Self, String> {
+        let (address, scheme) = (address.given(), address.scheme());
         let mut hash = Sha256::new();
         hash.update(project.as_os_str().as_encoded_bytes());
         hash.update([0]);

@@ -346,6 +346,69 @@ fn a_fetch_that_is_stopped_ends_its_programs_and_the_next_one_is_whole() {
 }
 
 #[test]
+fn the_server_an_address_names_is_the_one_that_is_reached() {
+    for (address, server) in [
+        (ADDRESS, " git@far.invalid git-upload-pack "),
+        (
+            "ssh://far.invalid:2222/repo.git",
+            " -p 2222 far.invalid git-upload-pack ",
+        ),
+        (
+            "git@far.invalid:/repo.git",
+            " git@far.invalid git-upload-pack ",
+        ),
+        ("far:/repo.git", " far git-upload-pack "),
+    ] {
+        let case = Case::following();
+        case.git(&["config", "remote.origin.url", address]);
+        assert_eq!(case.reaches("fetch").0.unwrap().code, 0, "{address}");
+        let log = fs::read_to_string(case.home().join("ssh.log")).unwrap();
+        assert!(log.lines().all(|line| line.contains(server)), "{log}");
+    }
+}
+
+#[test]
+fn an_address_that_could_name_two_servers_reaches_none() {
+    let case = Case::following();
+    for address in [
+        "ssh://git@elsewhere.invalid%2f.far.invalid/repo.git",
+        "ssh://git%40elsewhere.invalid%2f@far.invalid/repo.git",
+        "ssh://%66ar.invalid/repo.git",
+        "ssh://git@far.invalid%20/repo.git",
+        "ssh://[far.invalid]/repo.git",
+        "ssh://git@[far.invalid]:22/repo.git",
+        "ssh://[git@far.invalid:22]/repo.git",
+        "ssh://git@[::1]/repo.git",
+        "[git@far.invalid:22]:/repo.git",
+        "git@[far.invalid]:/repo.git",
+        "[far.invalid]:/repo.git",
+        "ssh://f\u{e4}r.invalid/repo.git",
+        "f\u{e4}r.invalid:/repo.git",
+        "ssh://far\u{3002}invalid/repo.git",
+        "ssh://git@far.invalid:22:33/repo.git",
+        "ssh://git@far.invalid:/repo.git",
+        "ssh://git@far.invalid:x/repo.git",
+        "ssh://git@far.invalid:+22/repo.git",
+        "ssh://git@far.invalid./repo.git",
+        "ssh://a@elsewhere.invalid@far.invalid/repo.git",
+        "ssh://git@far.invalid/\u{202e}repo.git",
+        "https://far.invalid%2f.elsewhere.invalid/repo.git",
+        "https://[far.invalid]/repo.git",
+        "https://f\u{e4}r.invalid/repo.git",
+    ] {
+        case.git(&["config", "remote.origin.url", address]);
+        for line in ["fetch", "push origin main"] {
+            let refused = case.reaches(line).0.expect_err(address);
+            assert!(
+                refused.contains("which server it names"),
+                "{address}: {refused}"
+            );
+        }
+        assert!(!case.went_out(), "{address}");
+    }
+}
+
+#[test]
 fn the_owners_settings_from_a_place_an_agent_writes_are_not_used() {
     let case = Case::following();
     case.write("sign.config", "[core]\n\tsshCommand = touch ran\n");

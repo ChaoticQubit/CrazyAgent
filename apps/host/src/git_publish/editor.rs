@@ -8,6 +8,8 @@ use super::{GitPublish, OwnerGit, Sandbox};
 use crate::editor::git_shim::{Hold, OwnGit, Reach, Reached};
 use crate::sdk_install::{Installs, Task};
 
+/// A remote's address, read by the host into its parts.
+pub(super) mod address;
 /// The project's own index, held and changed for one command.
 pub(super) mod index;
 /// The host's own copy of a remote, where its git signs in.

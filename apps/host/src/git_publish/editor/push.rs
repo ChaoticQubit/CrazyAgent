@@ -9,6 +9,7 @@ use super::super::commit;
 use super::super::confined::{Call, STORE, THEIRS, Work};
 use super::super::files;
 use super::super::{GitPublish, kept};
+use super::address::address;
 use super::mirror::{FAILED, FAR, Mirror, Signed, shown};
 use super::plan::Push;
 use super::reach::{Project, REFS, new_in};
@@ -59,10 +60,9 @@ pub(super) fn push(
     let far = remote::remote(&project.settings, &name)?;
 
     let signed = Signed::new(publish, &project.path)?;
-    let address = signed.sign_in.leads(&far.to, true, far.to != far.from);
-    let scheme = remote::scheme(&address)?;
-    let place = shown(&address);
-    let mirror = Mirror::open(&signed, &project.path, (address, scheme))?;
+    let address = address(&signed.sign_in.leads(&far.to, true, far.to != far.from))?;
+    let place = address.shown();
+    let mirror = Mirror::open(&signed, &project.path, &address)?;
     let ran = mirror.fetch(None, false)?;
     if ran.code != 0 {
         let (code, said) = (ran.code, ran.said);

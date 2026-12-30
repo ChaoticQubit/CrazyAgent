@@ -1,7 +1,6 @@
+use super::super::editor::address::address;
 use super::super::editor::plan::{Fetch, Plan, Push, plan};
-use super::super::editor::remote::{
-    Remote, Scheme, followed, names, plain_settings, remote, scheme,
-};
+use super::super::editor::remote::{Remote, Scheme, followed, names, plain_settings, remote};
 
 fn words(line: &str) -> Vec<String> {
     line.split(' ').map(str::to_owned).collect()
@@ -108,16 +107,29 @@ fn a_word_that_starts_a_program_or_moves_git_is_refused() {
 }
 
 #[test]
-fn only_https_and_ssh_lead_to_a_remote() {
-    for (address, wanted) in [
-        ("https://example.invalid/x.git", Scheme::Https),
-        ("ssh://git@example.invalid:22/x", Scheme::Ssh),
-        ("git@example.invalid:x/y.git", Scheme::Ssh),
-        ("work:x/y.git", Scheme::Ssh),
+fn an_address_in_a_plain_form_is_read_into_its_parts() {
+    for (text, scheme, shown) in [
+        ("https://example.invalid/x.git", Scheme::Https, None),
+        (
+            "https://o%40a.invalid:word@example.invalid:8443/a%20b/x_y",
+            Scheme::Https,
+            Some("https://example.invalid:8443/a%20b/x_y"),
+        ),
+        ("ssh://git@example.invalid:22/~o/x", Scheme::Ssh, None),
+        ("ssh://my_work/x", Scheme::Ssh, None),
+        ("git@example.invalid:x/y.git", Scheme::Ssh, None),
+        ("work:/x/y.git", Scheme::Ssh, None),
     ] {
-        assert_eq!(scheme(address), Ok(wanted), "{address}");
+        let read = address(text).expect(text);
+        assert_eq!(read.scheme(), scheme, "{text}");
+        assert_eq!(read.given(), text);
+        assert_eq!(read.shown(), shown.unwrap_or(text));
     }
-    for address in [
+}
+
+#[test]
+fn an_address_that_is_not_plain_leads_nowhere() {
+    for text in [
         "",
         "ext::sh -c touch% ran",
         "ext::sh",
@@ -130,19 +142,30 @@ fn only_https_and_ssh_lead_to_a_remote() {
         "x",
         "http://example.invalid/x",
         "git://example.invalid/x",
+        "HTTPS://example.invalid/x",
         "ssh://-oProxyCommand=x/y",
         "ssh://a@-oProxyCommand=x/y",
         "-oProxyCommand=x:y",
         "a@-oProxyCommand=x:y",
         "https:///x",
+        "https://example.invalid",
+        "https://example.invalid/",
         "https://elsewhere.invalid?x@example.invalid/y",
         "https://elsewhere.invalid#x@example.invalid/y",
         "https://elsewhere.invalid\\@example.invalid/y",
         "https://a@elsewhere.invalid@example.invalid/y",
-        "ssh://a@elsewhere.invalid@example.invalid/y",
         "https://example.invalid/x\ny",
+        "https://example.invalid/x?y",
+        "https://example.invalid/a/../x",
+        "https://example.invalid/a/%2E./x",
+        "https://example.invalid/%0ax",
+        "https://example.invalid/%zz",
+        "https://example.invalid/%",
+        "ssh://git:word@example.invalid/x",
+        "git@example.invalid:-x",
+        "git@example.invalid:",
     ] {
-        assert!(scheme(address).is_err(), "{address}");
+        assert!(address(text).is_err(), "{text}");
     }
 }
 

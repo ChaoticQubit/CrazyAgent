@@ -1,6 +1,3 @@
-/// The longest address.
-const ADDRESS_BYTES_MAX: usize = 2048;
-
 /// The settings of one remote that name a program or another way there.
 const REMOTE_WAYS: [&str; 5] = [
     "vcs",
@@ -41,56 +38,6 @@ impl Scheme {
             Self::Ssh => "ssh",
         }
     }
-}
-
-/// The transport of an address the host may use: `https`, `ssh` or `user@host:path`. A program,
-/// a folder of this Mac, a link without encryption and an address that could be read as an
-/// option or as another server are refused. Output: the transport, or the sentence that says why not.
-pub(crate) fn scheme(address: &str) -> Result<Scheme, String> {
-    let odd = |each: char| each.is_control() || each.is_whitespace();
-    if address.is_empty() || address.len() > ADDRESS_BYTES_MAX || address.contains(odd) {
-        return Err("This remote has an address the editor cannot use.".to_owned());
-    }
-    let (scheme, rest) = match address.split_once("://") {
-        Some(("https", rest)) => (Scheme::Https, rest),
-        Some(("ssh", rest)) => (Scheme::Ssh, rest),
-        Some(_) => return Err(OTHER_WAY.to_owned()),
-        None => {
-            return copied(address)
-                .then_some(Scheme::Ssh)
-                .ok_or(OTHER_WAY.to_owned());
-        }
-    };
-    let server = rest.split('/').next().unwrap_or_default();
-    let host = server.rsplit('@').next().unwrap_or_default();
-    let two_ways = server.contains(['?', '#', '\\']) || server.matches('@').count() > 1;
-    match two_ways || host.is_empty() || server.starts_with('-') || host.starts_with('-') {
-        true => Err(OTHER_WAY.to_owned()),
-        false => Ok(scheme),
-    }
-}
-
-/// The sentence for an address that is no `https` and no `ssh` one.
-const OTHER_WAY: &str = "The editor reaches a remote over https or ssh only, never through a \
-     program, a folder or an open connection. Use your own terminal.";
-
-/// Whether an address is the short `user@host:path` form of ssh, and no helper's name.
-fn copied(address: &str) -> bool {
-    let Some((server, path)) = address.split_once(':') else {
-        return false;
-    };
-    let plain = |part: &str| {
-        !part.is_empty()
-            && !part.starts_with(['-', '.'])
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    };
-    let named = match server.split_once('@') {
-        Some((user, host)) => plain(user) && plain(host),
-        None => plain(server),
-    };
-    named && !path.is_empty() && !path.starts_with([':', '-'])
 }
 
 /// A remote of the project as its own config names it.
