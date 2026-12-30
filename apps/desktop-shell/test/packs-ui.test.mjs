@@ -364,6 +364,15 @@ test("an import with no skill picked says so, and a cancelled one keeps the list
   assert.ok(actions((await plugin.render(settings)).page).includes("add"));
 });
 
+test("the list and the import both say which hidden files a copy keeps", async () => {
+  const hidden = "Files that look like keys are left out. So are hidden files, except the .claude-plugin and .codex-plugin folders at the top.";
+  const plugin = await served([]);
+  const says = async () => texts((await plugin.render(settings)).page).filter((line) => line.endsWith(hidden)).length;
+  assert.equal(await says(), 1);
+  await plugin.act("import");
+  assert.equal(await says(), 1);
+});
+
 test("each skill that was not imported says why beside what was and what was left out", async () => {
   const cases = [
     ["packs_skill_differs", "It is not the skill you were shown any more, so it was not added. Look again."],

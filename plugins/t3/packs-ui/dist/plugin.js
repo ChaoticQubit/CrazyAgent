@@ -1077,7 +1077,7 @@ function finding({ project, found, picks }         )                  {
       text(`Pick the skills agents in ${place} should get. The app keeps its own copy, so later changes to yours change nothing here.`),
       list(...skills.map((skill, at) => offer(skill, at, picks.has(at)))),
       ...(more === 0 ? [] : [text(`${more} more are not shown. Import some of these first, then look again.`, "muted")]),
-      text("A skill that is a link is copied from the folder it leads to. Hidden files and files that look like keys are left out.", "muted"),
+      text("A skill that is a link is copied from the folder it leads to. Files that look like keys are left out. So are hidden files, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
     ]),
     row(
       ...(skills.length === 0 ? [] : [button("Import", "import-go", skills.map((_, at) => pick(at)), { look: "primary" })]),
@@ -1288,7 +1288,7 @@ async function render(host      , input             )                       {
     ...(leftOut.length === 0 ? [] : [heading("Left out of the app's copy"), ...leftOut.map((line) => text(line, "muted"))]),
     ...(read.value.length === 0 ? [text(WHAT)] : []),
     row(button("Add a skill", "add", [], { icon: "plus" }), button("Import my skills", "import", [], { look: "quiet" })),
-    text("The app keeps its own copy and runs nothing in it. Hidden files and files that look like keys are left out.", "muted"),
+    text("The app keeps its own copy and runs nothing in it. Files that look like keys are left out. So are hidden files, except the .claude-plugin and .codex-plugin folders at the top.", "muted"),
     text("Claude Code running on an API key gets no skills.", "muted"),
     ...read.value.map((each) => card(each, here, names.get(each.project ?? ""))),
     heading("Hooks"),
