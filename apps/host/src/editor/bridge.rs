@@ -554,6 +554,7 @@ impl Served {
             "ide.accept" => self.change_accept(read(call.args)?),
             "ide.discard" => self.change_discard(&read(call.args)?),
             "ide.restore" => self.change_restore(&read(call.args)?),
+            "ide.change_comment" => self.change_comment(&read(call.args)?),
             "ide.open_changes" => {
                 let Nothing {} = read(call.args)?;
                 self.open_changes()
@@ -639,7 +640,12 @@ impl Served {
     /// Sends a message to an agent of the launch's project, marked as the editor's.
     fn message(&self, message: Message) -> Result<Value, String> {
         let Message { agent, text } = message;
-        let framed = framed(&text).ok_or("ide_message_invalid")?;
+        self.send(&agent, &text)
+    }
+
+    /// Sends a text to an agent of the launch's project, under the line that says who wrote it.
+    fn send(&self, agent: &str, text: &str) -> Result<Value, String> {
+        let framed = framed(text).ok_or("ide_message_invalid")?;
         if !locked(&self.messages).take(Instant::now()) {
             return Err("ide_messages_too_many".to_owned());
         }
@@ -648,7 +654,7 @@ impl Served {
         if !listed.iter().any(|one| one.id == agent) {
             return Err("ide_agent_unknown".to_owned());
         }
-        self.agents.sent(&agent, framed)?;
+        self.agents.sent(agent, framed)?;
         Ok(json!({"agent": agent}))
     }
 }

@@ -35,6 +35,9 @@ const ASKS: Limit = Limit {
     back: Duration::from_millis(25),
 };
 
+/// The most bytes of one comment on a line.
+const COMMENT_BYTES_MAX: usize = 2048;
+
 /// How often one launch may ask for the Changes page, and how long it waits for the app.
 const PAGES: Limit = Limit {
     most: 3,
@@ -152,6 +155,16 @@ pub(super) struct Discard {
 #[serde(deny_unknown_fields)]
 pub(super) struct Restore {
     id: String,
+}
+
+/// A comment of the owner on one line, counted from 1, of a changed file as it is now.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Comment {
+    id: String,
+    path: String,
+    line: std::num::NonZeroU32,
+    text: String,
 }
 
 /// The project's sets, with whether each copy is to be looked at again at once.
@@ -510,6 +523,31 @@ impl Served {
         let set = sets.iter().find(|set| set.id == asked.id).ok_or(UNKNOWN)?;
         agents.restore(&set.id)?;
         Ok(json!({}))
+    }
+
+    /// Sends an agent a comment on a line of its changes, as a message of the editor's that
+    /// begins with the file and the line. A file is one the host listed, and still there.
+    pub(super) fn change_comment(&self, asked: &Comment) -> Result<Value, String> {
+        self.may_ask()?;
+        let text = &asked.text;
+        if text.trim().is_empty() || text.len() > COMMENT_BYTES_MAX {
+            return Err("ide_message_invalid".to_owned());
+        }
+        let sets = self.sets()?.sets(&self.project)?;
+        let set = sets.iter().find(|set| set.id == asked.id && set.open);
+        let set = set.ok_or(UNKNOWN)?;
+        let known = locked(&self.changes.held).known.get(&set.id).cloned();
+        let files = known.and_then(|known| known.files.ok()).ok_or(NO_FILE)?;
+        let file = files.files.iter().find(|file| file.path == asked.path);
+        let file = file.filter(|file| file.named && file.after.is_some());
+        if file.ok_or(NO_FILE)?.kind != FileKind::Text {
+            return Err("ide_change_not_text".to_owned());
+        }
+        let (path, line) = (&asked.path, asked.line);
+        self.send(
+            &set.id,
+            &format!("On {path:?}, line {line} of your changes:\n{text}"),
+        )
     }
 
     /// A content's text in pages, read once for as long as its pages are asked for.

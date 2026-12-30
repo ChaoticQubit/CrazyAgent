@@ -460,6 +460,67 @@ fn the_changes_page_is_asked_for_once_and_only_while_the_app_takes_it() {
 }
 
 #[test]
+fn a_comment_reaches_its_agent_with_the_file_and_line_the_host_read() {
+    let place = place();
+    let (agent, copy) = place.agent();
+    fs::write(copy.join("odd\u{202e}\nname"), "x\n").unwrap();
+    let (id, _) = place.only();
+    let comment = |path: &str, line: u32, text: &str| {
+        let args = json!({ "id": id, "path": path, "line": line, "text": text });
+        place.ask("ide.change_comment", args)
+    };
+    assert_eq!(comment("added.txt", 3, "why this?")["kind"], "ok");
+    assert_eq!(comment("odd\u{202e}\nname", 1, "and this?")["kind"], "ok");
+    let mut printed = String::new();
+    assert!(
+        poll_until(Instant::now() + WAIT, || {
+            let out = place.caps.output(PLUGIN, agent.id.clone(), 0).unwrap();
+            printed = String::from_utf8_lossy(&out.data).into_owned();
+            printed.contains("and this?")
+        }),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("not a message from the owner"),
+        "{printed}"
+    );
+    for words in ["added.txt", "line 3", "why this?", "202e"] {
+        assert!(printed.contains(words), "{words} {printed}");
+    }
+    assert!(!printed.contains('\u{202e}'), "{printed}");
+}
+
+#[test]
+fn a_comment_needs_a_text_file_of_an_open_set_a_line_and_a_fit_text() {
+    let place = place();
+    let (agent, copy) = place.agent();
+    fs::remove_file(copy.join("kept.txt")).unwrap();
+    fs::write(copy.join("raw.bin"), b"a\0b").unwrap();
+    let (id, head) = place.only();
+    let long = "a".repeat(2049);
+    for (id, path, line, text, code) in [
+        ("ag-1-1", "added.txt", 1, "hello", "ide_changes_unknown"),
+        (&id, "gone.txt", 1, "hello", "ide_change_unknown"),
+        (&id, "kept.txt", 1, "hello", "ide_change_unknown"),
+        (&id, "raw.bin", 1, "hello", "ide_change_not_text"),
+        (&id, "added.txt", 0, "hello", "ide_request_invalid"),
+        (&id, "added.txt", 1, " \n", "ide_message_invalid"),
+        (&id, "added.txt", 1, &long, "ide_message_invalid"),
+    ] {
+        let args = json!({ "id": id, "path": path, "line": line, "text": text });
+        let reply = place.ask("ide.change_comment", args);
+        assert_eq!(reply, refused(code), "{path} {line}");
+    }
+    let args = json!({ "id": id, "path": "added.txt", "line": 1, "text": "hello" });
+    place.caps.stop(PLUGIN, agent.id).unwrap();
+    let stopped = place.ask("ide.change_comment", args.clone());
+    assert_eq!(stopped, refused("agents_not_running"));
+    place.data("ide.discard", json!({ "id": id, "head": head }));
+    let aside = place.ask("ide.change_comment", args);
+    assert_eq!(aside, refused("ide_changes_unknown"));
+}
+
+#[test]
 fn a_set_of_another_project_is_unknown() {
     let place = place();
     let (agent, _) = place.stopped();
