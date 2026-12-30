@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
 use sdk::Refusal;
 
-use super::land::remove_real_folder;
+use super::aside::remove_real_folder;
 use super::own_branch::{On, checked_out};
 use super::records::State;
 use super::{AgentCaps, Held, failed};

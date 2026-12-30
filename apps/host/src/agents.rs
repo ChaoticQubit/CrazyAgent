@@ -32,6 +32,7 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 mod account_home;
 pub(crate) mod activity;
+mod aside;
 mod began;
 mod brief;
 mod briefed;
@@ -274,6 +275,7 @@ pub struct AgentCaps {
     /// The longest the git runs that read a stopped agent's copy take together.
     copy_within: Duration,
     reads: Arc<reads::Reads>,
+    leaving: aside::Leaving,
 }
 
 impl AgentCaps {
@@ -304,6 +306,7 @@ impl AgentCaps {
             check_within: land::CHECK_WITHIN,
             copy_within: git::COPY_WITHIN,
             reads: Arc::default(),
+            leaving: aside::Leaving::default(),
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),
@@ -319,6 +322,7 @@ impl AgentCaps {
         caps.settle_cut_off();
         caps.discard_removed_caches();
         let _ = caps.settled(&mut caps.held(), None);
+        caps.leave_again();
         Ok(caps)
     }
 
@@ -1119,7 +1123,7 @@ impl agents::Provide for AgentCaps {
             return Err(rejected("agents_still_open"));
         }
         self.remove_copy(&record).map_err(failed)?;
-        discarded_git::forget(&record).map_err(failed)?;
+        discarded_git::forget(&record, &self.leaving).map_err(failed)?;
         kept::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
         let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));
@@ -1191,7 +1195,7 @@ impl agents::Provide for AgentCaps {
         after: u32,
     ) -> Result<LeftoverList, Refusal> {
         let root = self.project_root(&project)?;
-        let (items, more) = paged(Self::orphans(&self.held(), &root), after);
+        let (items, more) = paged(self.orphans(&self.held(), &root), after);
         Ok(LeftoverList { items, more })
     }
 
@@ -1202,7 +1206,10 @@ impl agents::Provide for AgentCaps {
         name: String,
     ) -> Result<(), Refusal> {
         let root = self.project_root(&project)?;
-        self.removed_orphan(&self.held(), &root, &name)?;
+        let gone = self.removed_orphan(&self.held(), &root, &name)?;
+        gone.iter()
+            .try_for_each(|folder| aside::remove_real_folder(folder))
+            .map_err(failed)?;
         caches::discard_agent(&self.layout, &root, &name);
         Ok(())
     }
@@ -1455,6 +1462,8 @@ impl Drop for AgentCaps {
             drop(live.credential);
             home_caches::leave(&self.layout, live.began.caches, end, &live.leaves);
         }
+        #[cfg(test)]
+        self.leaving.wait();
     }
 }
 
