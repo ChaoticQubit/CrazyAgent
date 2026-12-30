@@ -5,6 +5,85 @@ use crate::block_on;
 use crate::session::owner::tests::{asked, naming};
 use crate::session::tests::{Reply, Stub};
 
+/// The code of a look and what the sheet says for it.
+const REASONS: [(&str, &str); 13] = [
+    (
+        "folders_changed",
+        "A file changed while it was read. Nothing was added.",
+    ),
+    ("folders_empty", "That folder has no files to keep."),
+    ("folders_failed", "Its files could not be read"),
+    ("folders_gone", "It is no longer there."),
+    (
+        "folders_later",
+        "There was no time left to look at its files",
+    ),
+    (
+        "folders_link",
+        "That folder holds a link or a second name of a file, so nothing was added.",
+    ),
+    (
+        "folders_name",
+        "A file name in that folder hides characters, so nothing was added.",
+    ),
+    (
+        "folders_special",
+        "That folder holds something that is not a plain file, so nothing was added.",
+    ),
+    (
+        "folders_too_large",
+        "A folder can be up to 200 files, 8 MB and 8 folders deep.",
+    ),
+    (
+        "folders_unsafe",
+        "It leads to your home folder, the app's data or a place with your keys or sign-ins.",
+    ),
+    (
+        "folders_unsupported",
+        "Skills and hooks can't be added on Windows yet.",
+    ),
+    ("folders_unknown", "The app can't import it."),
+    ("packs_skill_failed", "The app can't import it."),
+];
+
+/// A host that could not read one skill for each code of [`REASONS`], named as its folder.
+fn refusing(request: &Value) -> Reply {
+    if request["capability"] != "packs.look_skills" || request["op"] != "call" {
+        return naming(request);
+    }
+    let input: Value = serde_json::from_str(request["input"].as_str().unwrap()).unwrap();
+    let seen: Vec<Value> = input["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skill| json!({ "digest": null, "place": null, "problem": skill["folder"] }))
+        .collect();
+    Reply::Text(json!({ "output": seen }).to_string())
+}
+
+#[test]
+fn the_sheet_says_why_each_skill_will_not_be_imported() {
+    block_on(async {
+        let stub = Stub::start(refusing).await;
+        let skills: Vec<Value> = REASONS
+            .iter()
+            .map(|(code, _)| skill("claude", code, code, "Is."))
+            .collect();
+        let input = json!({ "project": null, "skills": skills });
+        let import = stub.session();
+        let import = import.call("packs-ui", Phase::Act, "packs.import_skills", &input);
+        let ask = import.await["ask"].clone();
+        let said: Vec<&str> = ask["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .filter(|row| row[0] == "Will not be imported")
+            .map(|row| row[1].as_str().expect("words"))
+            .collect();
+        assert_eq!(said, REASONS.map(|(_, words)| words));
+    });
+}
+
 /// A host that looked at the skills of an import: one a link leads to, one in its own place and
 /// two it could not read.
 fn looking(request: &Value) -> Reply {
@@ -72,7 +151,7 @@ fn the_sheet_for_an_import_names_the_project_and_each_skill_with_where_it_really
                 ["Description", "Is late."],
                 ["Skill", "gone"],
                 ["From", "Claude Code, folder gone"],
-                ["Will not be imported", "Its files could not be read"],
+                ["Will not be imported", "It is no longer there."],
                 ["Description", "Is gone."],
             ])
         );

@@ -12,8 +12,36 @@ pub(super) const IMPORT: &str = "packs.import_skills";
 /// The call that has the host look at those files without copying any.
 const LOOK: &str = "packs.look_skills";
 
-/// The code of a skill the host had no time to look at.
-pub(super) const LATER: &str = "folders_later";
+/// What the sheet says for a skill the host did not read.
+const UNREAD: &str = "Its files could not be read";
+
+/// Why a skill will not be imported, for its row of the sheet. Input: the code the host's look
+/// gave, or none when the look itself failed. Output: the sentence.
+pub(super) fn why(problem: &Value) -> &'static str {
+    let Some(code) = problem.as_str() else {
+        return UNREAD;
+    };
+    match code {
+        "folders_changed" => "A file changed while it was read. Nothing was added.",
+        "folders_empty" => "That folder has no files to keep.",
+        "folders_failed" => UNREAD,
+        "folders_gone" => "It is no longer there.",
+        "folders_later" => "There was no time left to look at its files",
+        "folders_link" => {
+            "That folder holds a link or a second name of a file, so nothing was added."
+        }
+        "folders_name" => "A file name in that folder hides characters, so nothing was added.",
+        "folders_special" => {
+            "That folder holds something that is not a plain file, so nothing was added."
+        }
+        "folders_too_large" => "A folder can be up to 200 files, 8 MB and 8 folders deep.",
+        "folders_unsafe" => {
+            "It leads to your home folder, the app's data or a place with your keys or sign-ins."
+        }
+        "folders_unsupported" => "Skills and hooks can't be added on Windows yet.",
+        _ => "The app can't import it.",
+    }
+}
 
 impl Session {
     /// Has the host look at the skills of an import, so the owner's answer holds only for the

@@ -346,11 +346,10 @@ pub(super) fn skills(sheet: &mut Sheet, label: &'static str, value: &Value) {
             sheet.say("Reached by a link to", place);
         }
         if entry["digest"].is_null() {
-            let why = match entry["problem"] == super::skills::LATER {
-                true => "There was no time left to look at its files",
-                false => "Its files could not be read",
-            };
-            sheet.say("Will not be imported", why);
+            sheet.say(
+                "Will not be imported",
+                super::skills::why(&entry["problem"]),
+            );
         }
         sheet.say("Description", says);
     }
