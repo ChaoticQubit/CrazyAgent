@@ -4,7 +4,8 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crazyagent_win_sandbox::dacl;
 use crazyagent_win_sandbox::private;
@@ -158,6 +159,161 @@ fn a_file_held_open_by_another_program_stops_the_step_and_nothing_is_lost() {
     assert!(case.nothing("src/theirs.txt"));
 }
 
+/// Another program that has a lock of a kind on a file or folder and never gives it back when
+/// Windows asks for it, until it is dropped.
+struct Locked {
+    child: Child,
+    says: BufReader<ChildStdout>,
+}
+
+impl Locked {
+    fn of(file: &Path, kind: &str) -> Self {
+        let script = tempfile::Builder::new().suffix(".ps1").tempfile();
+        let script = script.expect("a script").into_temp_path();
+        fs::write(&script, include_str!("windows_lock.ps1")).expect("written");
+        let mut child = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+            ])
+            .args(["-File", text(&script), text(file), kind])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("powershell runs");
+        let says = BufReader::new(child.stdout.take().expect("its output"));
+        let mut locked = Self { child, says };
+        assert_eq!(locked.said(), "held", "{kind}");
+        locked
+    }
+
+    fn said(&mut self) -> String {
+        let mut said = String::new();
+        self.says.read_line(&mut said).expect("it answers");
+        said.trim().to_owned()
+    }
+
+    /// Ends the program, which must have been asked for its lock by then.
+    fn end(mut self) {
+        let mut input = self.child.stdin.take().expect("its input");
+        input.write_all(b"\r\n").expect("told");
+        drop(input);
+        assert_eq!(self.said(), "asked");
+        assert!(self.child.wait().expect("it ends").success());
+    }
+}
+
+/// What a step gave, which took no longer than one step may wait.
+fn in_time<T>(step: impl FnOnce() -> T) -> T {
+    let began = Instant::now();
+    let given = step();
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    given
+}
+
+fn a_lock_never_given_back_stops_each_step(kind: &str) {
+    let case = Case::new();
+    let theirs = case.write("in/theirs.txt", "theirs");
+    case.write("next.txt", "ours");
+    let before = case.mark("in/theirs.txt");
+    let locked = Locked::of(&theirs, kind);
+    let below = &case.below;
+    let path = "in/theirs.txt";
+    let name = path.as_bytes();
+
+    assert_eq!(in_time(|| case.mark(path)), before);
+    let read = in_time(|| below.file(name));
+    if kind == "shared" {
+        assert!(read.expect("a shared lock lets others read").is_some());
+    } else {
+        stopped_at(read, path, true);
+    }
+    let moved = in_time(|| below.rename(name, below, b"moved.txt"));
+    stopped_at(moved, path, true);
+    stopped_at(in_time(|| below.remove_own(name)), path, true);
+    let listed = in_time(|| below.list_again(name, before));
+    if kind != "shared" || listed.is_err() {
+        stopped_at(listed, path, true);
+    }
+    let put_over = in_time(|| below.replace(name, b"next.txt"));
+    let error = put_over.expect_err("locked");
+    assert!(Stopped::of(&error).is_some(), "{error:?}");
+    if kind != "shared" {
+        let replaced = in_time(|| below.replace(b"next.txt", name));
+        let error = replaced.expect_err("locked");
+        assert!(Stopped::of(&error).is_some(), "{error:?}");
+    }
+    let everything = in_time(|| below.remove_all_own(b"in"));
+    let error = everything.expect_err("locked");
+    assert!(Stopped::of(&error).is_some(), "{error:?}");
+    assert_eq!(case.mark(path), before);
+    assert_eq!(
+        (case.text("next.txt"), case.nothing("moved.txt")),
+        ("ours".into(), true)
+    );
+
+    locked.end();
+    assert_eq!(case.text(path), "theirs");
+    below.rename(name, below, b"moved.txt").expect("moved");
+    assert_eq!(case.mark("moved.txt"), before);
+}
+
+#[test]
+fn a_batch_lock_never_given_back_stops_each_step_in_its_time() {
+    a_lock_never_given_back_stops_each_step("batch");
+}
+
+#[test]
+fn a_read_write_handle_lock_never_given_back_stops_each_step_in_its_time() {
+    a_lock_never_given_back_stops_each_step("whole");
+}
+
+#[test]
+fn a_shared_lock_never_given_back_stops_each_step_in_its_time() {
+    a_lock_never_given_back_stops_each_step("shared");
+}
+
+#[test]
+fn a_lock_on_a_folder_never_given_back_stops_its_move_in_its_time() {
+    let case = Case::new();
+    case.write("in/a.txt", "a");
+    let locked = Locked::of(&case.at("in"), "shared");
+    let below = &case.below;
+    let moved = in_time(|| below.rename(b"in", below, b"out"));
+    let error = moved.expect_err("locked");
+    let stopped = Stopped::of(&error).unwrap_or_else(|| panic!("{error:?}"));
+    assert_eq!(stopped.path(), b"in");
+    assert_eq!(case.text("in/a.txt"), "a");
+    locked.end();
+    below.rename(b"in", below, b"out").expect("moved");
+    assert_eq!(case.text("out/a.txt"), "a");
+}
+
+#[test]
+fn a_file_the_owner_may_not_remove_is_refused_at_once() {
+    let case = Case::new();
+    let file = case.write("kept/a.txt", "a");
+    let folder = case.at("kept");
+    ran("icacls", &[text(&folder), "/deny", "*S-1-1-0:(DC)"]);
+    ran("icacls", &[text(&file), "/deny", "*S-1-1-0:(D)"]);
+    let began = Instant::now();
+    for refused in [
+        case.below.remove_own(b"kept/a.txt"),
+        case.below.rename(b"kept/a.txt", &case.below, b"b.txt"),
+    ] {
+        let error = refused.expect_err("not allowed");
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        assert!(Stopped::of(&error).is_none(), "{error}");
+    }
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert_eq!(case.text("kept/a.txt"), "a");
+    ran("icacls", &[text(&folder), "/reset", "/t"]);
+}
+
 #[test]
 fn a_file_let_go_within_the_wait_is_moved() {
     let case = Case::new();
@@ -167,7 +323,7 @@ fn a_file_let_go_within_the_wait_is_moved() {
     let (done, moved) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(move || done.send(below.rename(b"a.txt", below, b"b.txt")));
-        let early = moved.recv_timeout(std::time::Duration::from_millis(200));
+        let early = moved.recv_timeout(Duration::from_millis(200));
         assert!(early.is_err(), "it did not wait: {early:?}");
         drop(handle);
         moved.recv().expect("ended").expect("moved");
@@ -197,7 +353,7 @@ fn waiting_for_held_files_ends_for_all_steps_together() {
     let handles: Vec<File> = (0..12)
         .map(|at| held(&case.write(&format!("{at}.txt"), "held"), SHARE_READ))
         .collect();
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     for at in 0..handles.len() {
         let name = format!("{at}.txt");
         stopped_at(case.below.remove_own(name.as_bytes()), &name, true);
@@ -606,7 +762,13 @@ fn a_folder_closed_to_its_owner_is_opened_up_to_be_removed() {
     let case = Case::new();
     case.write("copy/closed/in/a.txt", "a");
     let closed = case.at("copy/closed");
+    ran(
+        "fsutil",
+        &["file", "setshortname", text(&closed), "SHORTC~9"],
+    );
     ran("icacls", &[text(&closed), "/deny", "*S-1-1-0:(OI)(CI)F"]);
+    case.below.open_up(b"copy/SHORTC~9");
+    fs::read_dir(&closed).expect_err("a short name opens nothing up");
     fs::remove_dir_all(case.at("copy")).expect_err("closed");
     case.below.open_up(b"copy");
     fs::remove_dir_all(case.at("copy")).expect("removed");
