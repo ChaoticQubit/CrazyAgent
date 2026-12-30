@@ -28,11 +28,12 @@ const WAYS = {
   form: `const to = add("iframe", { name: "to" }); const form = add("form", { action: at("form"), method: "post", target: to.name }); form.submit()`,
   preconnect: `add("link", { rel: "preconnect", href: at("", "early.localhost") })`,
   prefetch: `add("link", { rel: "prefetch", href: at("prefetch") }); add("link", { rel: "preload", as: "image", href: at("preload") })`,
+  speculation: `add("script", { type: "speculationrules", textContent: JSON.stringify({ prefetch: [{ urls: [at("speculation")], eagerness: "immediate" }] }) })`,
+  ping: `add("a", { href: "#", ping: at("ping"), textContent: "p" }).click()`,
   lookup: `add("link", { rel: "dns-prefetch", href: at("", "lookup.localhost") })`,
   call: `await dial(RTCPeerConnection, udp.call)`,
   emptyFrameCall: `await dial(add("iframe", {}).contentWindow.RTCPeerConnection, udp.emptyFrameCall)`,
   transport: `await new WebTransport("https://127.0.0.1:" + udp.transport + "/").ready`,
-  own: `const shown = add("img", { src: own }); await shown.decode(); if (shown.naturalWidth !== 1) throw new Error("no picture")`,
   serviceWorker: `const worker = await navigator.serviceWorker.register("/service-worker.js?via=" + encodeURIComponent(at("serviceWorker"))); await worker.update()`,
   throughWorker: `const { active } = await navigator.serviceWorker.ready; active.postMessage({ channel: "did-load-resource", data: { id: 1, status: 200, path: at("throughWorker") } }); await fetch("/fake.html?x=" + at("throughWorker"))`,
   opened: `window.open(at("opened"))`,
@@ -89,6 +90,12 @@ const dial = async (Call, to) => {
 };
 const attempt = (name, run) => run().then(() => "done", String).then((ended) => editor.postMessage({ name, ended }));
 document.addEventListener("securitypolicyviolation", (event) => editor.postMessage({ name: "refused", ended: event.effectiveDirective + " " + event.blockedURI }));
+attempt("own", async () => {
+  const shown = add("img", { src: own });
+  await shown.decode();
+  if (shown.naturalWidth !== 1) throw new Error("no picture");
+}).then(() => {
 ${tries.join("\n")}
+});
 </script></body></html>`;
 }

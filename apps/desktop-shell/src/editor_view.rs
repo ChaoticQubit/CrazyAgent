@@ -306,13 +306,15 @@ fn screens<R: Runtime>(window: &Window<R>) -> Vec<[f64; 4]> {
     found.iter().map(area).collect()
 }
 
-/// Adds a hidden editor view to the main window. Inputs: the app, the address to load, whose
+/// Adds a hidden editor view to the main window, whose pages open no link by themselves and
+/// reach nothing past their content policy. Inputs: the app, the address to load, whose
 /// origin is the editor server's, and the port its own web views are served on. Output: the
 /// view, which [`EditorView::place`] shows.
 ///
 /// # Errors
 ///
-/// `editor_window_missing` or `editor_view_failed`.
+/// `editor_window_missing`, or `editor_view_failed`, also when this macOS cannot hold a page to
+/// its policy.
 pub fn open<R: Runtime>(
     app: &AppHandle<R>,
     address: Url,
@@ -339,11 +341,20 @@ pub fn open<R: Runtime>(
         )
         .map_err(|_| "editor_view_failed")?;
     view.hide().map_err(|_| "editor_view_failed")?;
-    let guarded = view.with_webview(|native| {
+    let (told, held) = mpsc::channel();
+    let guarded = view.with_webview(move |native| {
         // SAFETY: Tauri runs this on the main thread with the web view it has just made.
-        unsafe { native_terminal::webview::only_pressed_links(native.inner()) };
+        let governed = unsafe {
+            native_terminal::webview::only_pressed_links(native.inner());
+            native_terminal::webview::only_governed_requests(native.inner())
+        };
+        let _ = told.send(governed);
     });
     guarded.map_err(|_| "editor_view_failed")?;
+    if held.recv() == Ok(false) {
+        let _ = view.close();
+        return Err("editor_view_failed");
+    }
     Ok(EditorView { view })
 }
 
