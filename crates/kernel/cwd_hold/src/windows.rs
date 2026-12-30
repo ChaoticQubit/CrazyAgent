@@ -18,7 +18,8 @@ pub struct Held {
 }
 
 /// Opens an absolute folder to hold it, refusing a link or junction as its last component and a
-/// path that leads somewhere else once the folder is held. Input: the folder as the caller
+/// folder whose drive path, the one a child starts by, leads elsewhere once it is held, as a
+/// name ending in a dot or a space does. Input: the folder as the caller
 /// checked it, every link followed. Output: the hold, or the error, `Unsupported` for a folder
 /// on no drive letter.
 pub fn hold(real: &Path) -> io::Result<Held> {
@@ -33,7 +34,7 @@ pub fn hold(real: &Path) -> io::Result<Held> {
     let found = folder.metadata()?;
     let link = found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
     let path = on_drive(real).ok_or(io::ErrorKind::Unsupported)?;
-    if link || !found.is_dir() || on_drive(&std::fs::canonicalize(real)?).as_ref() != Some(&path) {
+    if link || !found.is_dir() || on_drive(&std::fs::canonicalize(&path)?).as_ref() != Some(&path) {
         return Err(io::Error::other("cwd_hold_moved"));
     }
     Ok(Held {
