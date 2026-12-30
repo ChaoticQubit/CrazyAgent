@@ -2,7 +2,8 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 
 use kernel_processes::exec::Runs;
-use kernel_sandbox::policy::{AgentAccess, AgentPolicy, HomeCaches};
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy, HomeCaches, ToolCacheScope};
+use kernel_sandbox::shared_folders::{SharedFolders, SharedScope};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
 
@@ -118,6 +119,65 @@ fn a_cache_a_narrow_run_filled_stays_narrow_through_a_wider_run() {
     assert_eq!(again(&case, &agent), BOTH);
     set(AgentAccess::Full, HomeCaches::ClearWhenRaised);
     assert_eq!(again(&case, &agent), NEITHER);
+}
+
+/// Anything a run has that a run before it did not, at the same level, clears what that one left.
+#[test]
+fn more_than_a_wider_level_clears_the_caches() {
+    let narrow = || AgentPolicy {
+        access: AgentAccess::Sandboxed,
+        network: AgentNetwork::None,
+        tool_cache: ToolCacheScope::PerAgent,
+        shared_folders: SharedFolders {
+            scope: SharedScope::None,
+            ..SharedFolders::default()
+        },
+        ..AgentPolicy::default()
+    };
+    let raises: [(&str, fn(&mut AgentPolicy)); 4] = [
+        ("network", |policy| policy.network = AgentNetwork::Open),
+        ("tool cache", |policy| {
+            policy.tool_cache = ToolCacheScope::Shared
+        }),
+        ("shared folders", |policy| {
+            policy.shared_folders.scope = SharedScope::All;
+        }),
+        ("a secret", |policy| {
+            policy.shared_folders.scope = SharedScope::All;
+            policy.shared_folders.secrets = vec!["keys/.env".into()];
+        }),
+    ];
+    for (what, raise) in raises {
+        let (case, saved) = under(narrow());
+        case.fake("claude", &format!("{PROBE}{STAYS}"));
+        let agent = started(&case);
+        assert_eq!(again(&case, &agent), BOTH, "{what}");
+        raise(&mut saved.lock().expect("saved"));
+        assert_eq!(again(&case, &agent), NEITHER, "{what}");
+        *saved.lock().expect("saved") = narrow();
+        assert_eq!(again(&case, &agent), BOTH, "{what}, taken back");
+    }
+}
+
+/// After a restore that was refused nobody knows what the home holds, so even under Keep that
+/// run leaves nothing.
+#[test]
+fn a_run_whose_caches_could_not_be_taken_in_carries_none_on() {
+    let (case, _) = choosing(AgentAccess::Sandboxed, HomeCaches::Keep);
+    let agent = started(&case);
+    stop(&case, &agent);
+    let projects = fs::read_dir(case.state_root().join("tool-cache")).expect("caches");
+    let mut notes = projects
+        .flatten()
+        .map(|project| project.path().join(&shelves(&case)[0]).join("note"))
+        .filter(|note| note.is_file());
+    fs::remove_file(notes.next().expect("a note")).expect("removed");
+    assert_eq!(again(&case, &agent), NEITHER);
+    stop(&case, &agent);
+    assert!(shelves(&case).is_empty());
+    assert_eq!(again(&case, &agent), NEITHER);
+    stop(&case, &agent);
+    assert_eq!(shelves(&case).len(), 1);
 }
 
 #[test]

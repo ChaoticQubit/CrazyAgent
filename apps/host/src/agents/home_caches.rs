@@ -1,14 +1,15 @@
 use std::path::Path;
 
 use kernel_processes::exec::End;
-use kernel_sandbox::policy::{AgentAccess, HomeCaches};
+use kernel_sandbox::policy::HomeCaches;
 
 use super::Held;
+use super::began::Began;
 use crate::layout::HostLayout;
 use crate::sdk_exec::{Leaves, torn_down};
 
 /// What a run's home holds of its agent's caches: nothing to keep, or what goes to the shelf
-/// when the run ends and under which label. Only macOS keeps any.
+/// when the run ends and what the runs that filled it had. Only macOS keeps any.
 #[derive(Default)]
 pub(super) struct Carried {
     #[cfg(target_os = "macos")]
@@ -20,16 +21,17 @@ pub(super) struct Carried {
 pub(super) struct Starting<'a> {
     pub(super) project: &'a Path,
     pub(super) agent: &'a str,
-    pub(super) access: AgentAccess,
-    pub(super) writes_checkout: bool,
+    pub(super) harness: &'a str,
+    pub(super) began: &'a Began,
+    pub(super) in_checkout: bool,
     pub(super) choice: HomeCaches,
     pub(super) home: &'a Path,
 }
 
 /// Gives a new home the caches the project's choice allows this run. It never refuses: what
-/// is unclear is set aside and logged, and the run starts with empty caches. The caller holds
-/// the agents lock, and the run's program has not started. Inputs: the layout and the run.
-/// Output: what to carry from this home when the run ends.
+/// is unclear is set aside and logged, and nothing of this home is carried on. The caller
+/// holds the agents lock, and the run's program has not started. Inputs: the layout and the
+/// run. Output: what to carry from this home when the run ends.
 pub(super) fn take_in(layout: &HostLayout, starting: &Starting<'_>) -> Carried {
     #[cfg(target_os = "macos")]
     return Carried {
@@ -73,44 +75,91 @@ pub(super) fn discard_strays(layout: &HostLayout, held: &Held) {
 mod macos {
     use std::path::Path;
 
-    use kernel_sandbox::home_cache::{self, Label};
+    use kernel_sandbox::home_cache;
     use kernel_sandbox::policy::HomeCaches;
+    use serde::{Deserialize, Serialize};
 
     use super::{Held, HostLayout, Starting};
+    use crate::agents::began::Had;
     use crate::agents::records::State;
     use crate::project_policy::caches::{named, removing};
 
     pub(super) struct Kept {
         project: String,
         agent: String,
-        label: Label,
+        note: String,
+    }
+
+    /// One run that filled the caches: its harness, whether it worked in the owner's checkout
+    /// or could write all of it, and what it had.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Filler {
+        pub(super) harness: String,
+        pub(super) in_checkout: bool,
+        pub(super) had: Had,
+    }
+
+    impl Filler {
+        /// Whether this run may not have what the other one left: it is another harness's, or
+        /// it holds more.
+        fn beyond(&self, other: &Self) -> bool {
+            self.harness != other.harness
+                || (self.in_checkout && !other.in_checkout)
+                || self.had.wider_than(&other.had)
+        }
+    }
+
+    /// The runs a shelf's note names, none when it cannot be read.
+    pub(super) fn fillers(note: &str) -> Option<Vec<Filler>> {
+        let named: Vec<Filler> = serde_json::from_str(note).ok()?;
+        (!named.is_empty()).then_some(named)
+    }
+
+    /// Adds a run to those that filled the caches, naming only the narrowest: a run that has
+    /// all one of them had adds nothing, and each that has all this one had goes.
+    pub(super) fn joined(mut fillers: Vec<Filler>, run: Filler) -> Vec<Filler> {
+        if fillers.iter().all(|one| one.beyond(&run)) {
+            fillers.retain(|one| run.beyond(one));
+            fillers.push(run);
+        }
+        fillers
     }
 
     pub(super) fn take_in(layout: &HostLayout, starting: &Starting<'_>) -> Option<Kept> {
         let project = named(starting.project)?;
-        let run = Label::of(starting.access, starting.writes_checkout);
+        let run = Filler {
+            harness: starting.harness.to_owned(),
+            in_checkout: starting.in_checkout || !starting.began.confined(),
+            had: starting.began.had.clone(),
+        };
+        let allowed = |note: &str| {
+            fillers(note).is_some_and(|fillers| match starting.choice {
+                HomeCaches::Keep => true,
+                HomeCaches::ClearWhenRaised => !fillers.iter().any(|one| run.beyond(one)),
+                HomeCaches::ClearEveryLaunch => false,
+            })
+        };
         let mut held = None;
         removing(layout, |runtime| {
-            held = home_cache::move_in(
-                runtime,
-                &project,
-                starting.agent,
-                run,
-                starting.choice,
-                starting.home,
-            )?;
+            let (agent, home) = (starting.agent, starting.home);
+            held = Some(home_cache::move_in(
+                runtime, &project, agent, home, allowed,
+            )?);
             Ok(())
         });
-        (starting.choice != HomeCaches::ClearEveryLaunch).then(|| Kept {
+        let note = held.filter(|_| starting.choice != HomeCaches::ClearEveryLaunch)?;
+        let before = note.as_deref().and_then(fillers).unwrap_or_default();
+        Some(Kept {
             project,
             agent: starting.agent.to_owned(),
-            label: held.map_or(run, |held| held.lower(run)),
+            note: serde_json::to_string(&joined(before, run)).ok()?,
         })
     }
 
     pub(super) fn put_out(layout: &HostLayout, kept: &Kept, home: &Path) {
         removing(layout, |runtime| {
-            home_cache::move_out(runtime, &kept.project, &kept.agent, kept.label, home)
+            home_cache::move_out(runtime, &kept.project, &kept.agent, &kept.note, home)
         });
     }
 
@@ -124,5 +173,95 @@ mod macos {
         removing(layout, |runtime| {
             home_cache::set_aside_strays(runtime, &kept)
         });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
+
+        use super::*;
+        use crate::agents::began::Began;
+        use crate::project_policy::LaunchPaths;
+
+        fn run(access: AgentAccess, network: AgentNetwork, hidden: &str) -> Filler {
+            let policy = AgentPolicy {
+                access,
+                network,
+                ..AgentPolicy::default()
+            };
+            let paths = LaunchPaths::under_hiding(policy, hidden);
+            Filler {
+                harness: "claude-code".into(),
+                in_checkout: false,
+                had: Began::under(&paths, Path::new("/a/project")).had,
+            }
+        }
+
+        fn sandboxed() -> Filler {
+            run(
+                AgentAccess::Sandboxed,
+                AgentNetwork::Open,
+                "/a/project/keys",
+            )
+        }
+
+        #[test]
+        fn a_run_may_not_have_what_a_narrower_one_or_another_harness_left() {
+            use AgentAccess::{Full, Sandboxed};
+            let held = sandboxed();
+            let sees_more = run(Sandboxed, AgentNetwork::Open, "/a/project/keys/old");
+            let offline = run(Sandboxed, AgentNetwork::None, "/a/project/keys");
+            let in_checkout = Filler {
+                in_checkout: true,
+                ..sandboxed()
+            };
+            let full = Filler {
+                in_checkout: true,
+                ..run(Full, AgentNetwork::Open, "/a/project/keys")
+            };
+            for wider in [&sees_more, &in_checkout, &full] {
+                assert!(wider.beyond(&held), "{wider:?}");
+                assert!(!held.beyond(wider), "{wider:?}");
+            }
+            assert!(held.beyond(&offline) && !offline.beyond(&held));
+            let other = Filler {
+                harness: "codex".into(),
+                ..sandboxed()
+            };
+            assert!(other.beyond(&held) && held.beyond(&other));
+        }
+
+        /// What was filled by runs of which neither holds the other's is cleared for each.
+        #[test]
+        fn the_narrowest_runs_stay_named_and_are_read_back_as_written() {
+            let open = sandboxed();
+            let offline = run(
+                AgentAccess::Sandboxed,
+                AgentNetwork::None,
+                "/a/project/keys/old",
+            );
+            let full = run(AgentAccess::Full, AgentNetwork::Open, "/a/project/keys");
+            let both = joined(joined(Vec::new(), open.clone()), offline.clone());
+            assert_eq!(both, [open.clone(), offline.clone()]);
+            assert_eq!(joined(both.clone(), full.clone()), both);
+            assert_eq!(joined(vec![full], open.clone()), [open.clone()]);
+            for run in [&open, &offline] {
+                assert!(both.iter().any(|one| run.beyond(one)), "{run:?}");
+            }
+            let note = serde_json::to_string(&both).expect("a note");
+            assert_eq!(fillers(&note), Some(both));
+        }
+
+        #[test]
+        fn a_note_that_names_no_run_or_not_all_of_one_is_not_read() {
+            let note = serde_json::to_string(&[sandboxed()]).expect("a note");
+            assert!(fillers(&note).is_some());
+            let lacking = note.replace(r#""network":"open","#, "");
+            let unknown = note.replace(r#""network":"#, r#""later":1,"network":"#);
+            for spoiled in ["", "[]", "{}", lacking.as_str(), unknown.as_str()] {
+                assert_ne!(spoiled, note);
+                assert_eq!(fillers(spoiled), None, "{spoiled}");
+            }
+        }
     }
 }

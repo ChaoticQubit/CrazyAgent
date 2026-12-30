@@ -1,68 +1,25 @@
-use crate::policy::{AgentAccess, HomeCaches};
 use crate::tool_cache::{
     OPEN_FOLDER, digest, engine_folder, existing_engine_folder, existing_tools, names, set_aside,
 };
-use rustix::fs::{AtFlags, FileType, Mode};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
+use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
 /// What every shelf's name starts with; no tool cache key does.
 const SHELF: &str = "home-";
-/// What a shelf of runs that could all write the owner's checkout ends with.
-const WRITES: &str = "-writes";
+/// What a shelf's name ends with.
+const KEPT: &str = "kept";
 /// The two folders carried, as the shelf names them.
 const CACHE: &str = "cache";
 const NPM: &str = "npm";
+/// The file of a shelf that says what the runs that filled it had.
+const NOTE: &str = "note";
+const NOTE_BYTES_MAX: usize = 256 * 1024;
 const AGENT_DIGEST: usize = 16;
 const UNMOVED: &str = "home_cache_unmoved";
-
-/// The least access of the runs that filled an agent's home caches: the lowest of their
-/// levels, and whether every one of them could write the owner's checkout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Label {
-    level: AgentAccess,
-    writes: bool,
-}
-
-impl Label {
-    /// The label of one run. Inputs: its level and whether it can write the owner's checkout;
-    /// Full access always can.
-    pub fn of(level: AgentAccess, writes_checkout: bool) -> Self {
-        Self {
-            level,
-            writes: writes_checkout || level == AgentAccess::Full,
-        }
-    }
-
-    /// Whether a run has more access than the runs that filled the caches.
-    pub fn raised(self, run: Self) -> bool {
-        run.level.wider_than(self.level) || (run.writes && !self.writes)
-    }
-
-    /// The least of two labels, which the caches carry after a run of the second.
-    pub fn lower(self, other: Self) -> Self {
-        Self {
-            level: match self.level.wider_than(other.level) {
-                true => other.level,
-                false => self.level,
-            },
-            writes: self.writes && other.writes,
-        }
-    }
-
-    fn shelf(self, agent: &str) -> String {
-        let level = self.level.id().replace('_', "-");
-        let writes = if self.writes { WRITES } else { "" };
-        format!("{}{level}{writes}", prefix(agent))
-    }
-
-    fn every() -> impl Iterator<Item = Self> {
-        AgentAccess::ALL
-            .into_iter()
-            .flat_map(|level| [false, true].map(|writes| Self { level, writes }))
-    }
-}
+const UNCLEAR: &str = "home_cache_unclear";
 
 /// What the names of one agent's shelves start with.
 fn prefix(agent: &str) -> String {
@@ -103,32 +60,47 @@ pub fn set_aside_strays(runtime: &Path, kept: &[&str]) -> Result<(), &'static st
         if name.len() != 32 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             continue;
         }
-        let Ok(Some(project)) = existing_engine_folder(&tools, &name) else {
-            continue;
-        };
-        for shelf in names(&project)? {
-            let stray = shelf.starts_with(SHELF) && !kept.iter().any(|one| shelf.starts_with(one));
-            if stray {
-                ended = set_aside(&tools, &project, &shelf).and(ended);
-            }
+        let cleared = existing_engine_folder(&tools, &name).and_then(|project| match project {
+            Some(project) => set_aside_others(&tools, &project, &kept),
+            None => Ok(()),
+        });
+        ended = cleared.and(ended);
+    }
+    ended
+}
+
+/// Sets aside, in one project, the shelves whose names start with none of those kept.
+fn set_aside_others(
+    tools: &OwnedFd,
+    project: &OwnedFd,
+    kept: &[String],
+) -> Result<(), &'static str> {
+    let mut ended = Ok(());
+    for shelf in names(project)? {
+        if shelf.starts_with(SHELF) && !kept.iter().any(|one| shelf.starts_with(one)) {
+            ended = set_aside(tools, project, &shelf).and(ended);
         }
     }
     ended
 }
 
-/// Moves an agent home's `.cache` and `.npm/_cacache` to the shelf named by the label, each
-/// only when it and its parents are real folders of this user. A shelf still there is set
-/// aside first. The caller holds the agents lock, and every process of the run has ended.
-/// Inputs: the engine runtime folder, the project as
-/// [`project_folder`](crate::tool_cache::project_folder) names it, the agent, the label and
-/// the home. Output: Ok, else a code, on which no shelf of the agent is left.
+/// Moves an agent home's `.cache` and `.npm/_cacache` to a new shelf, each only when it and
+/// its parents are real folders of this user. The note is on the shelf before anything else
+/// is. A shelf still there is set aside first. The caller holds the agents lock, and every
+/// process of the run has ended. Inputs: the engine runtime folder, the project as
+/// [`project_folder`](crate::tool_cache::project_folder) names it, the agent, what the runs
+/// that filled the caches had, as [`move_in`] gives it back, and the home. Output: Ok, else a
+/// code; a shelf left then has its note.
 pub fn move_out(
     runtime: &Path,
     project: &str,
     agent: &str,
-    label: Label,
+    note: &str,
     home: &Path,
 ) -> Result<(), &'static str> {
+    if note.len() > NOTE_BYTES_MAX {
+        return Err("home_cache_note_too_long");
+    }
     let base = rustix::fs::open(runtime, OPEN_FOLDER, Mode::empty()).map_err(|_| UNMOVED)?;
     let tools = engine_folder(&base, crate::tool_cache::FOLDER)?;
     let owned = engine_folder(&tools, &digest(project, 32))?;
@@ -148,9 +120,10 @@ pub fn move_out(
     if !cache && !npm {
         return Ok(());
     }
-    let name = label.shelf(agent);
+    let name = format!("{}{KEPT}", prefix(agent));
     let shelf = engine_folder(&owned, &name)?;
     let moved = (|| {
+        noted(&shelf, note)?;
         if cache {
             moved(&home, ".cache", &shelf, CACHE)?;
         }
@@ -165,20 +138,19 @@ pub fn move_out(
     moved
 }
 
-/// Moves an agent's shelf into its new home when the choice gives this run those caches, else
-/// sets it aside. Two shelves, an unreadable name and a failed move leave the run with empty
-/// caches. The caller holds the agents lock, and the run's program has not started. Inputs:
-/// the engine runtime folder, the project, the agent, the label of the run, the saved choice
-/// and the new home. Output: the label of the caches now in the home, none when it got none,
-/// or the code of what was unclear.
+/// Moves an agent's shelf into its new home when the caller lets this run have those caches,
+/// else sets it aside. Two shelves and a note that cannot be read give the run none. The
+/// caller holds the agents lock, and the run's program has not started. Inputs: the engine
+/// runtime folder, the project, the agent, the new home and what decides from the note.
+/// Output: the note of the caches now in the home, none when it got none, or the code of what
+/// was unclear or failed, on which the home may hold caches nobody may carry on.
 pub fn move_in(
     runtime: &Path,
     project: &str,
     agent: &str,
-    run: Label,
-    choice: HomeCaches,
     home: &Path,
-) -> Result<Option<Label>, &'static str> {
+    allowed: impl FnOnce(&str) -> bool,
+) -> Result<Option<String>, &'static str> {
     let Some(tools) = existing_tools(runtime)? else {
         return Ok(None);
     };
@@ -189,25 +161,44 @@ pub fn move_in(
     let Some(name) = found.first() else {
         return Ok(None);
     };
-    let label = Label::every().find(|label| label.shelf(agent) == *name);
-    let Some(label) = label.filter(|_| found.len() == 1) else {
+    let note = existing_engine_folder(&owned, name).and_then(|shelf| read(&shelf.ok_or(UNCLEAR)?));
+    let (Ok(note), 1) = (note, found.len()) else {
         set_aside_shelves(&tools, &owned, agent)?;
-        return Err("home_cache_unclear");
+        return Err(UNCLEAR);
     };
-    let cleared = match choice {
-        HomeCaches::Keep => false,
-        HomeCaches::ClearWhenRaised => label.raised(run),
-        HomeCaches::ClearEveryLaunch => true,
-    };
-    if cleared {
+    if !allowed(&note) {
         set_aside(&tools, &owned, name)?;
         return Ok(None);
     }
     let filled = filled(&tools, &owned, name, home);
-    if filled.is_err() || rustix::fs::unlinkat(&owned, name.as_str(), AtFlags::REMOVEDIR).is_err() {
-        set_aside(&tools, &owned, name)?;
+    set_aside(&tools, &owned, name)?;
+    filled.map(|()| Some(note))
+}
+
+/// Writes a new shelf's note.
+fn noted(shelf: &OwnedFd, note: &str) -> Result<(), &'static str> {
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = rustix::fs::openat(shelf, NOTE, flags, Mode::from_raw_mode(0o600));
+    let mut file = std::fs::File::from(file.map_err(|_| UNMOVED)?);
+    file.write_all(note.as_bytes()).map_err(|_| UNMOVED)
+}
+
+/// Reads a shelf's note, a regular file of bounded length that is text.
+fn read(shelf: &OwnedFd) -> Result<String, &'static str> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = rustix::fs::openat(shelf, NOTE, flags, Mode::empty()).map_err(|_| UNCLEAR)?;
+    let file = std::fs::File::from(file);
+    if !file.metadata().is_ok_and(|found| found.is_file()) {
+        return Err(UNCLEAR);
     }
-    filled.map(|()| Some(label))
+    let mut note = String::new();
+    file.take(NOTE_BYTES_MAX as u64 + 1)
+        .read_to_string(&mut note)
+        .map_err(|_| UNCLEAR)?;
+    match note.len() <= NOTE_BYTES_MAX {
+        true => Ok(note),
+        false => Err(UNCLEAR),
+    }
 }
 
 /// Moves what a shelf holds into a home. When the second folder cannot move, the first is set
