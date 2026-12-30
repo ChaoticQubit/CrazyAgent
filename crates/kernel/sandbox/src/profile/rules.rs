@@ -1,10 +1,10 @@
 use super::*;
 
-/// The rule that has a run open no pipe and no device but `/dev/null` for reading, since the open
-/// of a pipe waits for a writer and a device can be read without end. It must follow every rule
-/// that allows a read, since the last matching one wins.
+/// The rules that have a run open no pipe, and no device but `/dev/null` for reading, since the
+/// open of a pipe waits for its other end and a device can be read without end. They must follow
+/// every rule that allows a read or a write, since the last matching one wins.
 #[cfg(unix)]
-pub(super) const ONLY_FILES_READ: &str = "(deny file-read-data\n  (vnode-type FIFO)\n  (vnode-type BLOCK-DEVICE)\n  (require-all\n    (vnode-type CHARACTER-DEVICE)\n    (require-not (literal \"/dev/null\"))))\n";
+pub(super) const ONLY_FILES: &str = "(deny file-read-data\n  (vnode-type FIFO)\n  (vnode-type BLOCK-DEVICE)\n  (require-all\n    (vnode-type CHARACTER-DEVICE)\n    (require-not (literal \"/dev/null\"))))\n(deny file-write-data (vnode-type FIFO))\n";
 
 impl ProjectSandbox {
     /// The Seatbelt profile text for this agent. Reading another process's arguments through
@@ -271,7 +271,7 @@ impl ProjectSandbox {
         text.push_str(unread.as_deref().unwrap_or_default());
         #[cfg(unix)]
         if self.only_git.is_some() {
-            text.push_str(ONLY_FILES_READ);
+            text.push_str(ONLY_FILES);
         }
         assert_eq!(
             text.matches("unix-socket").count(),
