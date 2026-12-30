@@ -3,8 +3,8 @@
 /// The watch's event log in the engine store: the bodies after a cursor, read in bounded
 /// pages, and the write that logs one revision's body and prunes the old ones.
 pub mod events;
-/// A folder held open and everything below it, reached through no link. The body that reaches
-/// the disk is built on unix only.
+/// A folder held open and everything below it, reached through no link, with one body for unix
+/// and one for Windows.
 pub mod folder;
 /// The projects home folder the kernel watches for the `fs.watch` capability.
 pub mod fs_home;

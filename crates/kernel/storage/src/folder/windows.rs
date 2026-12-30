@@ -1,0 +1,775 @@
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::{AsHandle, BorrowedHandle};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use crazyagent_win_sandbox::name::{refused, same_in_any_case};
+use crazyagent_win_sandbox::private::{self, Kind, Listed, Mode, Stat};
+
+use super::{Mark, Step, Stood, Stopped, Told, folders_of, lacks, split};
+
+const LIST_OR_READ: u32 = 0x0000_0001;
+const ADD_FILE: u32 = 0x0000_0002;
+const ADD_FOLDER: u32 = 0x0000_0004;
+const TRAVERSE: u32 = 0x0000_0020;
+const DELETE_CHILD: u32 = 0x0000_0040;
+const READ_ATTRIBUTES: u32 = 0x0000_0080;
+const DELETE: u32 = 0x0001_0000;
+const READ_CONTROL: u32 = 0x0002_0000;
+
+const FOLDER: u32 = LIST_OR_READ | TRAVERSE | READ_ATTRIBUTES | READ_CONTROL;
+const EVERY_RIGHT: u32 = FOLDER | ADD_FILE | ADD_FOLDER | DELETE_CHILD | DELETE;
+
+const SHARE_ALL: u32 = 0x7;
+const OPEN_FOLDER_AS_ITSELF: u32 = 0x0200_0000 | 0x0020_0000;
+
+const IS_FOLDER: u32 = 0x0000_0010;
+const IS_LINK: u32 = 0x0000_0400;
+const IN_THE_CLOUD: u32 = 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
+
+const NOT_ALLOWED: i32 = 5;
+const SHARED: i32 = 32;
+const LEAVING: i32 = 303;
+
+/// The mode every folder is told to have.
+const FOLDER_MODE: u32 = 0o755;
+
+/// The rights of others than the owner in a mode.
+const OTHERS: u32 = 0o077;
+
+/// The ticks of 100 nanoseconds from 1601, where Windows counts from, to 1970, and in a second.
+const TICKS_TO_1970: i64 = 116_444_736_000_000_000;
+const TICKS_IN_A_SECOND: i64 = 10_000_000;
+
+/// The most parts of one path, and folders in each other that one removal goes down.
+const PARTS_MAX: usize = 256;
+
+/// The most entries one removal looks at.
+const ENTRIES_MAX: usize = 1_048_576;
+
+/// How long one step waits for another program to let go of a file, how long all steps below
+/// one held folder do, and how long it is between two tries.
+const STEP_WAIT: Duration = Duration::from_secs(2);
+const WAIT_IN_ALL: Duration = Duration::from_secs(10);
+const BETWEEN: Duration = Duration::from_millis(25);
+
+/// What tells an open file from another program's of its name. Input: the file, as [`Below`]
+/// opens or makes one.
+///
+/// # Errors
+///
+/// The disk's own.
+pub fn told(file: &File) -> io::Result<Told> {
+    Ok(Told {
+        number: number(&private::stat(file)?)?,
+        names: u64::from(private::facts(file)?.links),
+        private: private::has_private_list(file)?,
+    })
+}
+
+/// The number NTFS tells a file by, or the error for a disk that needs a longer one.
+fn number(found: &Stat) -> io::Result<u64> {
+    let (low, high) = found.id.split_at(8);
+    let low = <[u8; 8]>::try_from(low).expect("eight of sixteen");
+    if high.iter().any(|byte| *byte != 0) {
+        return Err(unsupported());
+    }
+    Ok(u64::from_le_bytes(low))
+}
+
+fn unsupported() -> io::Error {
+    let why = "a project's files are changed only on a local NTFS disk";
+    io::Error::new(ErrorKind::Unsupported, why)
+}
+
+/// The seconds and nanoseconds since 1970 of a time of the disk.
+fn since_1970(ticks: i64) -> (i64, i64) {
+    let ticks = ticks.saturating_sub(TICKS_TO_1970);
+    let within = ticks.rem_euclid(TICKS_IN_A_SECOND) * 100;
+    (ticks.div_euclid(TICKS_IN_A_SECOND), within)
+}
+
+fn mark(found: &Stat) -> io::Result<Mark> {
+    Ok(Mark {
+        number: number(found)?,
+        size: found.len,
+        written: since_1970(found.written),
+    })
+}
+
+/// Whether an entry is a link, which here is every reparse point: a junction, a link, a mount
+/// point, an app's alias or a file still in the cloud.
+fn is_link(found: &Stat) -> bool {
+    found.attributes & IS_LINK != 0 || found.reparse_tag != 0
+}
+
+fn is_folder(found: &Stat) -> bool {
+    found.attributes & IS_FOLDER != 0 && !is_link(found)
+}
+
+/// Whether an open handle names a real folder, on any disk.
+fn is_real_folder(opened: &File) -> io::Result<bool> {
+    let attributes = opened.metadata()?.file_attributes();
+    Ok(attributes & (IS_FOLDER | IS_LINK) == IS_FOLDER)
+}
+
+fn absent(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// The parts of a path, or the error for one that holds a name Windows would respell, take for
+/// a device or a stream, or not hold.
+fn parts(path: &[u8]) -> io::Result<Vec<&OsStr>> {
+    let mut parts = Vec::new();
+    for part in path
+        .split(|byte| *byte == b'/')
+        .filter(|part| !part.is_empty())
+    {
+        let name = str::from_utf8(part).ok().filter(|name| !refused(name));
+        let name = name.ok_or_else(|| {
+            let part = String::from_utf8_lossy(part);
+            let why = format!("Windows has no file of the name {part:?}");
+            io::Error::new(ErrorKind::InvalidInput, why)
+        })?;
+        parts.push(OsStr::new(name));
+    }
+    if parts.len() > PARTS_MAX {
+        let why = "a path goes down through too many folders";
+        return Err(io::Error::new(ErrorKind::InvalidInput, why));
+    }
+    Ok(parts)
+}
+
+/// The parts of a path to an entry below, its last one apart.
+fn entry_parts(path: &[u8]) -> io::Result<(Vec<&OsStr>, &OsStr)> {
+    split(path)?;
+    let mut parts = parts(path)?;
+    let leaf = parts.pop().ok_or(ErrorKind::InvalidInput)?;
+    Ok((parts, leaf))
+}
+
+/// One folder of a removal: its handle, what is still to look at in it, and its name.
+struct Level {
+    folder: File,
+    left: Vec<Listed>,
+    name: OsString,
+}
+
+/// An open folder and everything below it. Every path is relative to it, every part of a
+/// path is opened from the one before, and no reparse point is followed at any level, so
+/// nothing outside the folder is read, written or moved. A path with a name Windows would respell
+/// is refused before anything is done, and so is every change on a disk that is not a local
+/// NTFS one. A step on a file another program has open waits a little and then stops with
+/// [`Stopped`], with nothing changed.
+pub struct Below {
+    folder: File,
+    /// Whether the disk is one files can be changed on.
+    suits: bool,
+    /// The milliseconds waited so far for other programs.
+    waited: AtomicU64,
+}
+
+impl AsHandle for Below {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.folder.as_handle()
+    }
+}
+
+impl Below {
+    /// Opens a folder that is no link itself. Input: its path. Output: it, or the error.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::NotADirectory`] for a link or anything else that is no folder, or the disk's
+    /// own.
+    pub fn open(folder: &Path) -> io::Result<Self> {
+        let opened = OpenOptions::new()
+            .access_mode(FOLDER)
+            .share_mode(SHARE_ALL)
+            .custom_flags(OPEN_FOLDER_AS_ITSELF)
+            .open(folder)?;
+        if !is_real_folder(&opened)? {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        Self::held(opened)
+    }
+
+    fn held(folder: File) -> io::Result<Self> {
+        Ok(Self {
+            suits: private::local_ntfs(&folder)?,
+            folder,
+            waited: AtomicU64::new(0),
+        })
+    }
+
+    /// Whether the disk keeps one number for a file from its making on and the rights it was made
+    /// with, so that a file made here can be known again: a local NTFS disk does, and FAT32,
+    /// exFAT, ReFS and a network drive are taken not to. Where it says no, every step that
+    /// changes anything fails with [`ErrorKind::Unsupported`].
+    pub fn tells_apart(&self) -> bool {
+        self.suits
+    }
+
+    fn may_change(&self) -> io::Result<()> {
+        if self.suits {
+            Ok(())
+        } else {
+            Err(unsupported())
+        }
+    }
+
+    /// Refuses an open entry the disk lists under other names than the ones it was reached by, but
+    /// for letter case: the short name it may have beside its own. A disk nothing is changed on is
+    /// not asked. Inputs: the entry and the parts that led to it.
+    fn by_its_name(&self, opened: &File, parts: &[&OsStr]) -> io::Result<()> {
+        if !self.suits {
+            return Ok(());
+        }
+        let place = crazyagent_win_sandbox::final_name(opened)?;
+        let mut held = place.rsplit(|unit| *unit == u16::from(b'\\'));
+        let same = parts.iter().rev().all(|part| {
+            let asked: Vec<u16> = part.encode_wide().collect();
+            held.next()
+                .is_some_and(|held| same_in_any_case(held, &asked))
+        });
+        if same {
+            return Ok(());
+        }
+        let why = "the disk lists this file under another name";
+        Err(io::Error::new(ErrorKind::InvalidInput, why))
+    }
+
+    /// Opens each part from the one before. Output: the last one, or none when a part is absent
+    /// or is no folder, a link included. Its name is not checked yet.
+    fn walk(&self, parts: &[&OsStr]) -> io::Result<Option<File>> {
+        let mut at = private::again(&self.folder, FOLDER)?;
+        for part in parts {
+            at = match private::open_at(&at, part, FOLDER, Kind::Folder) {
+                Ok(next) => next,
+                Err(error) if absent(&error) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            if !is_real_folder(&at)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(at))
+    }
+
+    fn folder(&self, parts: &[&OsStr]) -> io::Result<Option<File>> {
+        let folder = self.walk(parts)?;
+        if let Some(folder) = &folder {
+            self.by_its_name(folder, parts)?;
+        }
+        Ok(folder)
+    }
+
+    /// Opens what stands at a path as itself. Output: it with what the disk says of it, or none
+    /// when nothing does.
+    fn entry(&self, path: &[u8], access: u32) -> io::Result<Option<(File, Stat)>> {
+        let (mut parts, leaf) = entry_parts(path)?;
+        let Some(parent) = self.walk(&parts)? else {
+            return Ok(None);
+        };
+        let opened = match private::open_at(&parent, leaf, access | READ_ATTRIBUTES, Kind::Any) {
+            Ok(opened) => opened,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        parts.push(leaf);
+        self.by_its_name(&opened, &parts)?;
+        let found = private::stat(&opened)?;
+        Ok(Some((opened, found)))
+    }
+
+    /// Takes a step again while it fails with one of `codes`, which Windows gives for a file
+    /// another program has open, as long as the bounds on waiting allow. Output: what the step
+    /// gave, or [`Stopped`] with the path.
+    fn patient<T>(
+        &self,
+        path: &[u8],
+        codes: &[i32],
+        mut step: impl FnMut() -> io::Result<T>,
+    ) -> io::Result<T> {
+        let began = Instant::now();
+        loop {
+            let error = match step() {
+                Err(error) if error.raw_os_error().is_some_and(|it| codes.contains(&it)) => error,
+                done => return done,
+            };
+            let waited = Duration::from_millis(self.waited.load(Ordering::Relaxed));
+            if began.elapsed() >= STEP_WAIT || waited >= WAIT_IN_ALL {
+                let open = error.raw_os_error() == Some(SHARED);
+                let kind = if open {
+                    ErrorKind::ResourceBusy
+                } else {
+                    ErrorKind::PermissionDenied
+                };
+                let path = path.to_vec();
+                return Err(io::Error::new(kind, Stopped { path, open }));
+            }
+            std::thread::sleep(BETWEEN);
+            let passed = u64::try_from(BETWEEN.as_millis()).expect("a short time");
+            self.waited.fetch_add(passed, Ordering::Relaxed);
+        }
+    }
+
+    /// The folder at a path as one everything is reached below, none when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below or
+    /// holds a name Windows would respell, or the disk's own.
+    pub fn below(&self, path: &[u8]) -> io::Result<Option<Self>> {
+        split(path)?;
+        self.folder(&parts(path)?)?.map(Self::held).transpose()
+    }
+
+    /// What stands at a path, a link as itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::below`].
+    pub fn stood(&self, path: &[u8]) -> io::Result<Stood> {
+        Ok(match self.entry(path, 0)? {
+            None => Stood::Nothing,
+            Some((_, found)) if is_folder(&found) => Stood::Folder(FOLDER_MODE),
+            Some((_, found)) => Stood::Thing(mark(&found)?),
+        })
+    }
+
+    /// When the file or link at a path, or what is known of it, last changed, in milliseconds
+    /// since the epoch, zero when there is none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::below`].
+    pub fn changed_ms(&self, path: &[u8]) -> io::Result<u64> {
+        let Some((_, found)) = self.entry(path, 0)? else {
+            return Ok(0);
+        };
+        let (seconds, nanos) = since_1970(found.changed.max(found.written));
+        let millis = seconds
+            .saturating_mul(1_000)
+            .saturating_add(nanos / 1_000_000);
+        Ok(u64::try_from(millis).unwrap_or_default())
+    }
+
+    /// The names in the folder at a path with their file numbers, none for no folder. A name
+    /// that is not text keeps bytes that are no text either, which every other call refuses.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::below`].
+    pub fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
+        let Some(folder) = self.folder(&parts(path)?)? else {
+            return Ok(Vec::new());
+        };
+        let listed = private::listed(&folder)?.into_iter();
+        Ok(listed
+            .map(|entry| (entry.name.as_encoded_bytes().to_vec(), entry.number))
+            .collect())
+    }
+
+    /// The plain file at a path, open to read, none when there is none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::below`], [`Stopped`] while another program keeps the file to itself, or
+    /// [`ErrorKind::PermissionDenied`] for a file still in the cloud.
+    pub fn file(&self, path: &[u8]) -> io::Result<Option<File>> {
+        let access = LIST_OR_READ | READ_CONTROL;
+        let Some((file, found)) = self.patient(path, &[SHARED], || self.entry(path, access))?
+        else {
+            return Ok(None);
+        };
+        if is_link(&found) || is_folder(&found) {
+            return Ok(None);
+        }
+        if found.attributes & IN_THE_CLOUD != 0 {
+            let why = "a file is still in the cloud and not on this computer";
+            return Err(io::Error::new(ErrorKind::PermissionDenied, why));
+        }
+        Ok(Some(file))
+    }
+
+    /// What the link or junction at a path leads to, as the disk holds it, none when there is
+    /// neither.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::below`], or [`ErrorKind::InvalidData`] for a target that is not text.
+    pub fn link(&self, path: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        let Some((link, _)) = self.entry(path, 0)?.filter(|(_, found)| is_link(found)) else {
+            return Ok(None);
+        };
+        let target = private::link_of(&link)?;
+        target
+            .map(|units| String::from_utf16(&units).map(String::into_bytes))
+            .transpose()
+            .map_err(|_| ErrorKind::InvalidData.into())
+    }
+
+    /// Makes a new empty file at a path of the host's own, with the rights its folder gives.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create_private`].
+    pub fn create(&self, path: &[u8]) -> io::Result<File> {
+        self.create_by(path, |parent, leaf| {
+            private::create_at(parent, leaf, Kind::NotFolder)
+        })
+    }
+
+    /// Makes a new empty file at a path that only its owner has rights to.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::AlreadyExists`] for a taken path, [`ErrorKind::InvalidInput`] for a name
+    /// Windows would respell, [`ErrorKind::Unsupported`] for a disk that does not suit, or the
+    /// disk's own.
+    pub fn create_private(&self, path: &[u8]) -> io::Result<File> {
+        self.create_by(path, private::create_private_file_at)
+    }
+
+    fn create_by(
+        &self,
+        path: &[u8],
+        create: impl Fn(&File, &OsStr) -> io::Result<File>,
+    ) -> io::Result<File> {
+        let (parent, leaf) = entry_parts(path)?;
+        self.may_change()?;
+        let parent = self.folder(&parent)?.ok_or(ErrorKind::NotFound)?;
+        create(&parent, leaf)
+    }
+
+    /// The number the disk tells what stands at a path by, a link as itself.
+    pub(super) fn number(&self, path: &[u8]) -> io::Result<u64> {
+        let (_, found) = self.entry(path, 0)?.ok_or(ErrorKind::NotFound)?;
+        number(&found)
+    }
+
+    /// Makes each folder of a path that is absent. Inputs: the path and the mode each gets,
+    /// none for the usual one. One that leaves others no rights makes a folder only its owner has
+    /// rights to, and any other one with the rights of the folder it is in.
+    ///
+    /// # Errors
+    ///
+    /// When something else stands in the way, or as [`Self::create_private`].
+    pub fn make(&self, path: &[u8], mode: impl Fn(&[u8]) -> Option<u32>) -> io::Result<()> {
+        split(path)?;
+        let parts = parts(path)?;
+        self.may_change()?;
+        for (at, folder) in folders_of(path).chain([path]).enumerate() {
+            let parent = self.folder(&parts[..at])?;
+            let parent = parent.ok_or(ErrorKind::NotADirectory)?;
+            let made = if mode(folder).is_some_and(|mode| mode & OTHERS == 0) {
+                let list = private::list(&private::user_sid()?, true);
+                private::create_folder_at(&parent, parts[at], &list)
+            } else {
+                private::create_at(&parent, parts[at], Kind::Folder)
+            };
+            match made {
+                Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Windows has no modes, and [`Self::stood`] tells one that needs no change.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Unsupported`], always.
+    pub fn set_mode(&self, _path: &[u8], _mode: u32) -> io::Result<()> {
+        Err(ErrorKind::Unsupported.into())
+    }
+
+    /// Gives the owner every right to the folder at a path and to all in it, as far as the disk
+    /// lets it, so that it can be removed. What the owner may already remove stays as it is.
+    pub fn open_up(&self, path: &[u8]) {
+        let opened = || -> io::Result<Option<Level>> {
+            self.may_change()?;
+            let (parent, leaf) = entry_parts(path)?;
+            let Some(parent) = self.folder(&parent)? else {
+                return Ok(None);
+            };
+            opened_up(&parent, leaf).map(Some)
+        };
+        let Ok(Some(top)) = opened() else {
+            return;
+        };
+        let mut levels = vec![top];
+        let mut looked_at = 0;
+        while let Some(level) = levels.last_mut() {
+            let Some(next) = level.left.pop() else {
+                levels.pop();
+                continue;
+            };
+            looked_at += 1;
+            if looked_at > ENTRIES_MAX {
+                return;
+            }
+            if next.attributes & (IS_FOLDER | IS_LINK) != IS_FOLDER {
+                let file = private::open_at(&level.folder, &next.name, DELETE, Kind::Any);
+                if file.is_err_and(|error| error.raw_os_error() == Some(NOT_ALLOWED)) {
+                    let _ = private::open_up_at(&level.folder, &next.name);
+                }
+            } else if let Ok(inner) = opened_up(&level.folder, &next.name)
+                && levels.len() < PARTS_MAX
+            {
+                levels.push(inner);
+            }
+        }
+    }
+
+    /// Renames what stands at a path to a path below another folder, whose folders are
+    /// there, replacing nothing, in one step of the disk. A path is taken by a file whose name
+    /// differs in letter case too.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::AlreadyExists`] for a taken path, [`Stopped`] with nothing moved while another
+    /// program has the file, or a file in the folder, open, or as [`Self::create_private`].
+    pub fn rename(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
+        entry_parts(from)?;
+        let (into, new) = entry_parts(to)?;
+        self.may_change()?;
+        other.may_change()?;
+        if lacks(Step::RenameNew) {
+            return Err(unsupported());
+        }
+        let old = self.to_move(from)?;
+        let into = other.folder(&into)?.ok_or(ErrorKind::NotADirectory)?;
+        self.patient(from, &[NOT_ALLOWED, SHARED], || {
+            private::rename(&old, &into, new, Mode::NoReplace)
+        })
+    }
+
+    fn to_move(&self, path: &[u8]) -> io::Result<File> {
+        let opened = self.patient(path, &[NOT_ALLOWED, SHARED], || self.entry(path, DELETE))?;
+        let (opened, _) = opened.ok_or(ErrorKind::NotFound)?;
+        Ok(opened)
+    }
+
+    /// Renames a file over whatever file is at another path, in one step.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::IsADirectory`] for a folder there, [`Stopped`] with both files as they were
+    /// while another program has one open, or as [`Self::create_private`].
+    pub fn replace(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        entry_parts(from)?;
+        let (into, new) = entry_parts(to)?;
+        self.may_change()?;
+        let old = self.to_move(from)?;
+        let into = self.folder(&into)?.ok_or(ErrorKind::NotFound)?;
+        if let Stood::Folder(_) = self.stood(to)? {
+            return Err(ErrorKind::IsADirectory.into());
+        }
+        self.patient(to, &[NOT_ALLOWED, SHARED], || {
+            private::rename(&old, &into, new, Mode::Replace)
+        })
+    }
+
+    /// Gives a file that came from an agent's box the rights a new file in its folder gets, takes
+    /// the box's integrity label off it, and writes it to the disk, so that the box can no longer
+    /// change it. Nothing is lost by a stop part way, and the same call finishes it. A program of the
+    /// box that still runs and made the file can keep a right to change its list, so the box
+    /// has ended before this. Inputs: the path and the mark the file has.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] while another program could write to it, [`ErrorKind::PermissionDenied`] for a
+    /// link, for a file with a second name or when the rights did not hold,
+    /// [`ErrorKind::NotFound`] when another file stands there, or as [`Self::create_private`].
+    pub fn list_again(&self, path: &[u8], ours: Mark) -> io::Result<()> {
+        let (parent, leaf) = entry_parts(path)?;
+        self.may_change()?;
+        let (_, found) = self.entry(path, 0)?.ok_or(ErrorKind::NotFound)?;
+        if !mark(&found)?.one_file(&ours) {
+            return Err(ErrorKind::NotFound.into());
+        }
+        let parent = self.folder(&parent)?.ok_or(ErrorKind::NotFound)?;
+        self.patient(path, &[NOT_ALLOWED, SHARED], || {
+            private::list_again(&parent, leaf, (found.volume, found.id))
+        })
+    }
+
+    /// Removes the folder at a path when it is empty and a new one in its place would have the
+    /// same rights.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::DirectoryNotEmpty`], [`ErrorKind::PermissionDenied`] for a folder with rights
+    /// of its own that this host did not give it, which would be lost, [`Stopped`] while another
+    /// program has it open, or as [`Self::create_private`].
+    pub fn remove_empty(&self, path: &[u8]) -> io::Result<()> {
+        self.removed(path, |folder, found| {
+            if !is_folder(found) {
+                return Err(ErrorKind::NotADirectory.into());
+            }
+            if private::has_own_list(folder)? && !private::has_private_list(folder)? {
+                let why = "a folder with rights of its own stays";
+                return Err(io::Error::new(ErrorKind::PermissionDenied, why));
+            }
+            Ok(())
+        })
+    }
+
+    /// Removes the file or link at a path of the host's own, a read-only one too.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::IsADirectory`] for a folder, [`Stopped`] with the file as it was while another
+    /// program has it open, or as [`Self::create_private`].
+    pub fn remove_own(&self, path: &[u8]) -> io::Result<()> {
+        self.removed(path, |_, found| {
+            if is_folder(found) {
+                return Err(ErrorKind::IsADirectory.into());
+            }
+            Ok(())
+        })
+    }
+
+    /// Removes what stands at a path when `may` lets it, and waits until its name is gone.
+    fn removed(&self, path: &[u8], may: impl Fn(&File, &Stat) -> io::Result<()>) -> io::Result<()> {
+        entry_parts(path)?;
+        self.may_change()?;
+        let codes = [NOT_ALLOWED, SHARED];
+        let gone = self.patient(path, &codes, || {
+            let access = DELETE | READ_CONTROL;
+            let (opened, found) = self.entry(path, access)?.ok_or(ErrorKind::NotFound)?;
+            may(&opened, &found)?;
+            private::delete_read_only(&opened)?;
+            Ok((found.volume, found.id))
+        })?;
+        self.patient(path, &[NOT_ALLOWED, SHARED, LEAVING], || {
+            match self.entry(path, 0)? {
+                Some((_, found)) if (found.volume, found.id) == gone => {
+                    Err(io::Error::from_raw_os_error(SHARED))
+                }
+                _ => Ok(()),
+            }
+        })
+    }
+
+    /// Removes a folder of the host's own with everything in it, a link in it as itself.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidData`] for more folders in each other or more entries than one
+    /// removal goes through, [`Stopped`] while another program has a file in it open, or as
+    /// [`Self::create_private`].
+    pub fn remove_all_own(&self, path: &[u8]) -> io::Result<()> {
+        self.emptied(path, true)
+    }
+
+    /// Removes the folder at a path and those in it that hold no file, and no file.
+    pub fn remove_empty_all(&self, path: &[u8]) {
+        let _ = self.emptied(path, false);
+    }
+
+    /// Removes a folder of the host's own from the innermost folder out, with the files in it or
+    /// only as far as it holds none. Inputs: the path and whether files go too.
+    fn emptied(&self, path: &[u8], files: bool) -> io::Result<()> {
+        const TOO_MUCH: &str = "a folder holds more than one removal goes through";
+        let too_much = || io::Error::new(ErrorKind::InvalidData, TOO_MUCH);
+        let (parent, leaf) = entry_parts(path)?;
+        self.may_change()?;
+        let Some(parent) = self.folder(&parent)? else {
+            return Ok(());
+        };
+        let down = |inside: &[u8], folder: &File, name: &OsStr| {
+            self.patient(inside, &[SHARED], || level(folder, name, FOLDER | DELETE))
+        };
+        let top = match down(path, &parent, leaf) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            top => top?,
+        };
+        self.by_its_name(&top.folder, &[leaf])?;
+        let mut levels = vec![top];
+        let mut looked_at = 0;
+        while let Some(at) = levels.last_mut() {
+            let next = at.left.pop();
+            let Some(next) = next else {
+                let done = levels.pop().expect("the level just seen");
+                let inside = shown(path, &levels, &done.name);
+                let removed = self.patient(&inside, &[NOT_ALLOWED, SHARED], || {
+                    private::delete_read_only(&done.folder)
+                });
+                if files {
+                    removed?;
+                }
+                continue;
+            };
+            looked_at += 1;
+            let folder = next.attributes & (IS_FOLDER | IS_LINK) == IS_FOLDER;
+            if looked_at > ENTRIES_MAX || (folder && levels.len() == PARTS_MAX) {
+                return Err(too_much());
+            }
+            let inside = shown(path, &levels, &next.name);
+            let at = &levels.last().expect("the level just seen").folder;
+            if folder {
+                match down(&inside, at, &next.name) {
+                    Ok(inner) => levels.push(inner),
+                    Err(error) if files => return Err(error),
+                    Err(_) => {}
+                }
+            } else if files {
+                self.patient(&inside, &[NOT_ALLOWED, SHARED], || {
+                    let access = DELETE | READ_ATTRIBUTES;
+                    let file = private::open_at(at, &next.name, access, Kind::Any)?;
+                    if is_folder(&private::stat(&file)?) {
+                        return Err(ErrorKind::IsADirectory.into());
+                    }
+                    private::delete_read_only(&file)
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Opens a folder in a held one as itself and lists it.
+fn level(folder: &File, name: &OsStr, access: u32) -> io::Result<Level> {
+    let folder = private::open_at(folder, name, access, Kind::Folder)?;
+    if !is_real_folder(&folder)? {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    Ok(Level {
+        left: private::listed(&folder)?,
+        folder,
+        name: name.to_owned(),
+    })
+}
+
+/// Opens a folder with every right to it, which its owner gives itself first when it has not.
+fn opened_up(folder: &File, name: &OsStr) -> io::Result<Level> {
+    match level(folder, name, EVERY_RIGHT) {
+        Err(error) if error.raw_os_error() == Some(NOT_ALLOWED) => {
+            private::open_up_at(folder, name)?;
+            level(folder, name, EVERY_RIGHT)
+        }
+        opened => opened,
+    }
+}
+
+/// The path of an entry of a removal, for the owner to read. Inputs: the path the removal is of,
+/// the folders it is in now, the first of them that path's own, and the entry's name.
+fn shown(path: &[u8], levels: &[Level], name: &OsStr) -> Vec<u8> {
+    let mut shown = path.to_vec();
+    let inner = levels.iter().skip(1).map(|level| level.name.as_os_str());
+    let last = (!levels.is_empty()).then_some(name);
+    for name in inner.chain(last) {
+        shown.push(b'/');
+        shown.extend_from_slice(name.as_encoded_bytes());
+    }
+    shown
+}
