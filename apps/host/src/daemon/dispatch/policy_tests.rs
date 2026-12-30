@@ -2,12 +2,10 @@ use super::tests::over;
 use super::{Dispatch, Phase};
 use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use kernel_storage::fs_home::home;
-use sdk::launch::{Asked, Role};
 use serde_json::{Value, json};
 use std::fs;
 use std::sync::Arc;
 
-use crate::agents::desk::{Desk, HostDesk};
 use crate::gateway::bundled_grants;
 use crate::projects_served_tests::owner_confirmed;
 use crate::serving::Serving;
@@ -66,8 +64,12 @@ fn an_added_project_starts_on_its_own_branch_and_keeps_a_saved_choice() {
     assert_eq!(held(&dispatch).access, AgentAccess::Sandboxed);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_removed_projects_notes_go_with_it_also_while_memory_is_off() {
+    use crate::agents::desk::{Desk, HostDesk};
+    use sdk::launch::{Asked, Role};
+
     let root = tempfile::tempdir().unwrap();
     let projects = tempfile::tempdir().unwrap();
     let folder = projects.path().canonicalize().unwrap();

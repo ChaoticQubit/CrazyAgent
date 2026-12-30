@@ -1201,7 +1201,7 @@ fn opened_to_owner(
     };
     let found = fstat(&folder)?;
     if found.st_uid == rustix::process::geteuid().as_raw()
-        && u32::from(found.st_mode) & 0o700 != 0o700
+        && !Mode::from_raw_mode(found.st_mode).contains(Mode::RWXU)
     {
         fchmod(&folder, Mode::RWXU)?;
     }
