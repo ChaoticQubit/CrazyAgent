@@ -9,6 +9,8 @@ const HOME_MARK: char = '\u{1}';
 const SSH_FOLLOWED: &str = "bceilmopBDEFIJLOPQRSWw";
 /// The option by which git's own helper is told its file, which may be cut short.
 const FILE_OPTION: &str = "--file";
+/// The folder a command runs in, where a name without a slash is looked for.
+pub(super) const RUNS_IN: &str = "/";
 
 /// Why something a setting names is not used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +148,8 @@ pub(super) fn named_in(text: &str, home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The whole paths the words of a command may have a program open, and the programs they name.
+/// The whole paths the words of a command may have a program open, those of a word without a slash
+/// in the folder it runs in among them, and the programs they name.
 /// Inputs: the words and what is known of the owner.
 fn paths_of(words: &[String], trust: &Trust<'_>) -> Vec<PathBuf> {
     let named = |word: &String| named_in(word, &trust.home);
@@ -157,11 +160,15 @@ fn paths_of(words: &[String], trust: &Trust<'_>) -> Vec<PathBuf> {
         .collect();
     paths.extend(within);
     let helper = words.first().map(|name| format!("git-credential-{name}"));
-    let between = |mark: char| mark.is_whitespace() || "=\"'".contains(mark);
+    let between = |mark: char| mark.is_whitespace() || "=:\"'".contains(mark);
     let names = words.iter().flat_map(|word| word.split(between));
     let names = names.chain(helper.as_deref());
     let names = names.filter(|name| !name.is_empty() && !name.contains('/'));
-    paths.extend(names.flat_map(|name| trust.started(name)));
+    paths.extend(names.flat_map(|name| {
+        let mut files = trust.started(name);
+        files.push(Path::new(RUNS_IN).join(name));
+        files
+    }));
     paths
 }
 
