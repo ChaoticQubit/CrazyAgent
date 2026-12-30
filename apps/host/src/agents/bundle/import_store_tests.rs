@@ -62,6 +62,7 @@ fn picked(owner: &Owner, names: &[&str]) -> Vec<Value> {
         .zip(seen["output"].as_array().expect("looked"))
     {
         skill["digest"] = seen["digest"].clone();
+        skill["problem"] = seen["problem"].clone();
     }
     skills
 }
@@ -370,6 +371,15 @@ fn a_refused_import_leaves_the_same_copy_the_owner_picked() {
     let done = import(&owner, None, &skills);
     assert_eq!(problems(&done), [&json!("packs_skill_taken")], "{done}");
     assert!(stands(&owner, &open_pick), "its sheet is still open");
+}
+
+#[test]
+fn an_import_reports_why_the_host_could_not_read_a_skill() {
+    let (owner, home) = having(&["review"]);
+    let folder = home.path().join(".claude/skills/review");
+    std::os::unix::fs::symlink(folder.join("SKILL.md"), folder.join("again.md")).expect("linked");
+    let done = import(&owner, None, &picked(&owner, &["review"]));
+    assert_eq!(problems(&done), [&json!("folders_link")], "{done}");
 }
 
 #[test]
