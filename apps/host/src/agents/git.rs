@@ -15,7 +15,6 @@ use landing::diff::DIFF_BYTES_MAX;
 use landing::reads::{self, Tip};
 use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
-use super::land::below::{Below, folders_of};
 use super::land::list::{INDEX_LOCK, Lock, Noted};
 use super::land::settle::{INDEX_LEFT, UNSETTLED};
 use super::land::steps::{at, git_began, git_ended};
@@ -24,6 +23,7 @@ use crate::layout::{HostLayout, repo_sandbox};
 use crate::own_lock::{Same, tells_apart};
 use crate::plain_file;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
+use kernel_storage::folder::{Below, folders_of};
 
 /// The failure of a git run that could not start in its sandbox.
 pub(crate) const SANDBOX: &str = "agents_git_sandbox_refused";

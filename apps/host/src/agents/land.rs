@@ -16,14 +16,13 @@ use super::records::{Record, State};
 use super::repository::bounded;
 use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
 use crate::project_policy::caches;
-use below::Below;
 use ignored::{Ignored, NOT_KEPT};
 use in_the_way::Tracked;
+use kernel_storage::folder::Below;
 use list::{List, Noted};
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
 use steps::at;
 
-pub(super) mod below;
 pub(super) mod ignored;
 mod in_the_way;
 pub(super) mod list;
