@@ -124,7 +124,8 @@ pub fn server(
 }
 
 /// The variables that hand git its settings: where it stops looking, the config the host
-/// wrote in place of the owner's and the system's, and each fixed key by its number.
+/// wrote in place of the owner's and the system's, no transport to reach a remote with, and each
+/// fixed key by its number.
 fn confined(git: Git<'_>) -> Vec<(OsString, OsString)> {
     let unhooked = (!git.hooks).then_some(HOOKS);
     let keys: Vec<(&str, &str)> = GIT_KEYS.into_iter().chain(unhooked).collect();
@@ -138,6 +139,7 @@ fn confined(git: Git<'_>) -> Vec<(OsString, OsString)> {
         ("GIT_CEILING_DIRECTORIES".into(), git.ceiling.into()),
         ("GIT_CONFIG_GLOBAL".into(), git.config.into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_ALLOW_PROTOCOL".into(), "".into()),
         ("GIT_CONFIG_COUNT".into(), keys.len().to_string().into()),
     ];
     fixed.into_iter().chain(numbered).collect()
