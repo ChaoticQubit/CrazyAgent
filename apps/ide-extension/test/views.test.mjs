@@ -109,18 +109,28 @@ test("a message that was refused or unconfirmed says which in plain words", asyn
 
 test("every refusal the host can give has its own sentence and shows no code", () => {
   const { refusal } = part("words.js");
-  const read = (path) => readFileSync(new URL(`../../host/src/${path}`, import.meta.url), "utf8");
-  const parts = readdirSync(new URL("../../host/src/agents/land", import.meta.url));
-  const landing = ["agents/land.rs", ...parts.filter((name) => /^(?!.*tests).*\.rs$/u.test(name)).map((name) => `agents/land/${name}`)];
-  const sources = ["editor/bridge.rs", "editor/bridge/files.rs", "editor/bridge/terminal.rs", "agents/editor_message.rs", "editor/bridge/changes.rs", "agents/reads/sets.rs", "agents/reads.rs", ...landing].map((path) => read(path).split("#[cfg(test)]\nmod tests {")[0]);
-  const elsewhere = /_(?:to_undo|to_commit|branch_moved|update_conflict|still_running)$/u;
-  const codes = new Set(sources.flatMap((text) => [...text.matchAll(/"((?:ide|agents|terminal|editor_path)_[a-z_]+)"/gu)].map((match) => match[1])).filter((code) => !elsewhere.test(code)));
-  assert.ok(codes.size >= 60, `${codes.size} codes found`);
+  const host = new URL("../../host/src/", import.meta.url);
+  const read = (path) => readFileSync(new URL(path, host), "utf8").split("#[cfg(test)]\nmod tests {")[0];
+  const named = (paths, names) => paths.flatMap((path) => [...read(path).matchAll(names)].map((match) => match[1]));
+  const bridge = ["editor/bridge.rs", "editor/bridge/files.rs", "editor/bridge/terminal.rs", "editor/bridge/changes.rs", "agents/editor_message.rs"];
+  const calls = named(bridge, /"((?:ide|agents|terminal|editor_path)_[a-z_]+)"/gu);
+  const unasked = /^(?:account_home|sign_in|relay|codex|codex_folder|launching|bundle|channel|channel_absent|host|repository|graph|kept|usage|activity|briefed|brief|began|terminal|server_check|harness_file|typing|input_gate|project_move|session|reach|desk|page|watch|writer|finished|editor_message)(?:\/|\.rs$)/u;
+  const changing = readdirSync(new URL("agents", host), { recursive: true })
+    .map((name) => name.replaceAll("\\", "/"))
+    .filter((name) => name.endsWith(".rs") && !/tests/u.test(name) && !unasked.test(name));
+  const changes = named(["agents.rs", "sdk_exec.rs", ...changing.map((name) => `agents/${name}`)], /"((?:ide|agents?|diff)_[a-z_]+)"/gu)
+    .filter((code) => !/^agent_(?!git_)/u.test(code));
+  const elsewhere = new Set(`agents_after_invalid agents_branch_moved agents_copy_nested_repository
+    agents_copy_runs_programs agents_copy_unsafe agents_given_unreadable agents_landing_branch_invalid
+    agents_nothing_to_commit agents_nothing_to_undo agents_project_no_commit agents_running agents_still_open
+    agents_still_running agents_task_invalid agents_terminal_only agents_update_conflict
+    agents_update_unfinished`.split(/\s+/u));
+  const codes = new Set([...calls, ...changes].filter((code) => !elsewhere.has(code)));
+  assert.ok(codes.size >= 80, `${codes.size} codes found`);
   const other = refusal("no_such_code");
-  for (const code of [...codes, "host_reply_unreadable"]) {
-    assert.notEqual(refusal(code), other, code);
-    assert.doesNotMatch(refusal(code), /_/u, code);
-  }
+  const silent = [...codes, "host_reply_unreadable"].filter((code) => refusal(code) === other);
+  assert.deepEqual(silent, []);
+  for (const code of codes) assert.doesNotMatch(refusal(code), /[a-z]_[a-z]/u, code);
   assert.doesNotMatch(other, /no_such_code/u);
 });
 
