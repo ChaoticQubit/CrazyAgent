@@ -64,6 +64,7 @@ crazyagent-win-sandbox = { path = "../../crates/crazyagent-win-sandbox" }
 
 [dev-dependencies]
 crazyagent-host = { path = ".", features = ["test-support"] }
+crazyagent-kernel-storage = { path = "../../crates/kernel/storage", features = ["test-support"] }
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
 crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox", features = ["test-support"] }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["hooks"] }
