@@ -240,7 +240,8 @@ fn flag_values(words: &[OsString], flag: &str) -> Vec<PathBuf> {
 fn a_supervised_linked_worktree_launches_with_every_guarded_entry_held() {
     let (_temp, project, sandbox, worktree) = linked();
     let confined = sandbox.confine_to_worktree(&worktree).unwrap();
-    let mut guarded = Grants::of(&confined).unwrap().guarded.trees;
+    let grants = Grants::for_launch(&confined, true).unwrap();
+    let mut guarded = [grants.guarded.trees, grants.guarded.entries].concat();
     guarded.sort();
     let launch = supervised_launch(confined);
     let mut harness = Command::new("/bin/true");
@@ -292,7 +293,7 @@ fn a_supervised_clone_launches_with_its_store_held() {
     fs::create_dir(&clone).unwrap();
     git(&clone, &["init", "-q"]);
     let confined = sandbox.confine_to_clone(&clone).unwrap();
-    let guarded = Grants::of(&confined).unwrap().guarded;
+    let guarded = Grants::for_launch(&confined, true).unwrap().guarded;
     let launch = supervised_launch(confined);
     let mut harness = Command::new("/bin/true");
     harness.current_dir(&clone);
@@ -306,6 +307,7 @@ fn a_supervised_clone_launches_with_its_store_held() {
     assert_eq!(flag_values(&words, GUARD_HELD), guarded.entries);
     assert_eq!(flag_values(&words, GUARD_HELD_TREE), guarded.trees);
     assert_eq!(flag_values(&words, GUARD_HELD_STORE), guarded.stores);
+    assert_eq!(flag_values(&words, GUARD_HELD_OPENING), guarded.openings);
     assert!(
         flag_values(&words, OWN_TREE).contains(&clone),
         "the clone's own top-level .git is the agent's"
