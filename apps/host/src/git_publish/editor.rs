@@ -1,31 +1,93 @@
-//! The host's half of git in a project's editor.
+//! The host's half of git in a project's editor: what the editor's own git may not do inside
+//! its sandbox.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::Sandbox;
+use super::{GitPublish, OwnerGit, Sandbox};
 use crate::editor::git_shim::{Hold, OwnGit};
+use crate::sdk_install::{Installs, Task};
+
+/// The project's own index, held and changed for one command.
+pub(super) mod index;
+
+const STOPPING: &str = "CrazyAgent is closing. Run the command again once it is open.";
 
 /// What the host does for the git of the projects' editors.
-pub(crate) struct EditorGit {
-    sandbox: Sandbox<'static>,
+pub(crate) struct EditorGit(Arc<Host>);
+
+/// Names the folder of a project.
+type RootOf = dyn Fn(&str) -> Option<PathBuf> + Send + Sync;
+
+struct Host {
+    sandbox: fn() -> Option<(crate::layout::HostLayout, crate::sdk_exec::ExecCaps)>,
+    root_of: Box<RootOf>,
+    installs: Arc<Installs>,
 }
 
 impl EditorGit {
-    /// The host's own, over its layout and the places programs are found in.
-    pub(crate) fn host() -> Self {
-        Self {
-            sandbox: Box::new(super::installed),
-        }
+    /// The host's own, over its layout and the places programs are found in. Inputs: the state
+    /// root, whose records say where a project is, and the count of work a host stop asks about.
+    pub(crate) fn host(state_root: &Path, installs: Arc<Installs>) -> Self {
+        Self(Arc::new(Host {
+            sandbox: super::installed,
+            root_of: Box::new(super::saved_projects(state_root)),
+            installs,
+        }))
+    }
+}
+
+#[cfg(test)]
+impl EditorGit {
+    /// The host's half over one lookup of projects and a count of its own.
+    pub(crate) fn over(root_of: Box<RootOf>) -> Self {
+        Self(Arc::new(Host {
+            sandbox: super::installed,
+            root_of,
+            installs: Arc::default(),
+        }))
+    }
+}
+
+impl Host {
+    /// Runs one job over a provider of its own. Inputs: what says to stop, and the job.
+    fn with<T>(&self, stopping: &dyn Fn() -> bool, job: impl FnOnce(&GitPublish<'_>) -> T) -> T {
+        let sandbox: Sandbox<'_> = Box::new(self.sandbox);
+        job(&GitPublish {
+            root_of: &*self.root_of,
+            sandbox,
+            owner: OwnerGit::from_environment(),
+            installs: &self.installs,
+            stopping,
+            #[cfg(test)]
+            at: &|_| (),
+        })
     }
 }
 
 impl OwnGit for EditorGit {
     fn program(&self) -> Option<PathBuf> {
-        let (_, exec) = (self.sandbox)()?;
+        let (_, exec) = (self.0.sandbox)()?;
         exec.agent_git_ready().then(|| exec.git.clone()).flatten()
     }
 
-    fn hold(&self, _: &str) -> Result<Box<dyn Hold>, String> {
-        Err("The editor cannot stage in this project yet. Use your own terminal.".to_owned())
+    fn hold(&self, project: &str) -> Result<Box<dyn Hold>, String> {
+        let taken = self
+            .0
+            .with(&|| false, |publish| index::take(publish, project))?;
+        Ok(Box::new(Holding(Arc::clone(&self.0), taken)))
+    }
+}
+
+/// A held index and the host that changes it.
+struct Holding(Arc<Host>, index::Taken);
+
+impl Hold for Holding {
+    fn carry(self: Box<Self>, index: Vec<u8>) -> Result<(), String> {
+        let Self(host, taken) = *self;
+        let _running = host.installs.begin(Task::Pushes).ok_or(STOPPING)?;
+        host.with(&|| false, |publish| {
+            index::carry(publish, taken, &index).map_err(str::to_owned)
+        })
     }
 }

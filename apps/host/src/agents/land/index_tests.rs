@@ -12,6 +12,8 @@ use super::putback_tests::{accept, finished, on_disk, put};
 use super::settle_tests::{activity, leftovers, stopped_at};
 use super::steps::acting;
 use crate::agents::tests::{Case, PLUGIN, git};
+use crate::editor::git_shim::OwnGit as _;
+use crate::git_publish::editor::EditorGit;
 
 #[test]
 fn a_new_file_swapped_before_it_is_moved_in_stops_the_change() {
@@ -182,4 +184,36 @@ fn an_older_lock_on_head_stays() {
     let (mut case, _, lock) = with_head_lock("moved", "", hour);
     case.caps = case.restarted();
     assert!(lock.exists());
+}
+
+#[test]
+fn an_accept_and_a_commit_from_the_editor_wait_for_each_other() {
+    let case = Case::new();
+    let (agent, copy) = finished(&case);
+    put(&copy, "kept.txt", "the agent's\n");
+    let root = case.project.clone();
+    let editor = EditorGit::over(Box::new(move |_| Some(root.clone())));
+
+    let commit = editor.hold("p1").expect("held for the editor's commit");
+    let before = on_disk(&case.project);
+    assert_eq!(accept(&case, &agent), Err("agents_index_locked".into()));
+    assert_eq!(on_disk(&case.project), before);
+    drop(commit);
+
+    let during = EditorGit::over({
+        let root = case.project.clone();
+        Box::new(move |_| Some(root.clone()))
+    });
+    let (during, tried) = once("indexed", move || {
+        let busy = during
+            .hold("p1")
+            .map(|_| ())
+            .expect_err("the accept holds it");
+        assert!(busy.contains("Another git process seems to be running"));
+    });
+    acting(during, || accept(&case, &agent)).expect("accepted");
+    assert!(tried.get());
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+    drop(editor.hold("p1").expect("free again"));
+    assert!(!case.project.join(".git/index.lock").exists());
 }

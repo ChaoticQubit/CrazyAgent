@@ -5,7 +5,7 @@
 use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sdk::generated::git_publish::{Approved, Committed, Local, Scan};
@@ -39,7 +39,7 @@ pub(super) const STOPPED: &str = "github_publish_stopped";
 const LISTING_STUCK: Duration = Duration::from_secs(2);
 const LISTING_STUCK_MAX: Duration = Duration::from_secs(60);
 
-const INDEX_BYTES_MAX: u64 = 64 << 20;
+pub(super) const INDEX_BYTES_MAX: u64 = 64 << 20;
 const GITIGNORE_REPLY_MAX: u64 = 64 << 10;
 const REMOTE_BYTES_MAX: usize = 4096;
 const LOGIN_BYTES_MAX: usize = 39;
@@ -95,9 +95,10 @@ fn object_id(text: &[u8]) -> Result<String, &'static str> {
         .ok_or(FAILED)
 }
 
-/// Lets the borrowing git folder read the project's objects.
-fn borrow(work: &Work<'_>, project: &Project) -> Result<(), &'static str> {
-    let objects = project.path.join(".git/objects");
+/// Lets the borrowing git folder read the objects of a project. Inputs: the work and the
+/// project's folder.
+pub(super) fn borrow(work: &Work<'_>, project: &Path) -> Result<(), &'static str> {
+    let objects = project.join(".git/objects");
     let line = objects
         .to_str()
         .filter(|path| !path.contains('\n') && !path.starts_with(['"', '#']))
@@ -132,14 +133,14 @@ pub(super) fn has_history(
     let Some(head) = repository.and_then(|repository| repository.head.as_deref()) else {
         return Ok(false);
     };
-    borrow(work, project)?;
+    borrow(work, &project.path)?;
     Ok(!is_start(work, THEIRS, head)?)
 }
 
 /// Copies everything a commit of the project reaches into the store, where each object is
 /// checked against its name.
 fn copied(work: &Work<'_>, project: &Project, commit: &str) -> Result<(), &'static str> {
-    borrow(work, project)?;
+    borrow(work, &project.path)?;
     work.write(IDS, format!("{commit}\n").as_bytes())?;
     work.publish.reached("checked");
     let packing = ["pack-objects", "--revs", "--stdout", "-q"];

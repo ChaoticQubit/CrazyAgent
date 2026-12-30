@@ -133,7 +133,7 @@ impl<'a> GitPublish<'a> {
 /// The lookup of a project's folder in the host's saved records. Input: the state root.
 /// Output: the lookup.
 #[cfg(unix)]
-pub(crate) fn saved_projects(state_root: &Path) -> impl Fn(&str) -> Option<PathBuf> {
+pub(crate) fn saved_projects(state_root: &Path) -> impl Fn(&str) -> Option<PathBuf> + use<> {
     use crate::agents::Projects as _;
     let projects = crate::agents::host::HostProjects(state_root.to_path_buf());
     move |project| projects.root(project)
