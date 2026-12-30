@@ -190,6 +190,21 @@ impl agents::Provide for Seen {
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
         self.unit(format!("discard {id} {}", &tree[..4]))
     }
+    fn unkept(&self, _: &'static str, id: String) -> Result<agents::Unkept, Refusal> {
+        self.note(format!("unkept {id}"));
+        let files = vec!["logs/ (no permission to open or move it)".to_owned()];
+        Ok(agents::Unkept { files })
+    }
+    fn discard_without(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        files: Vec<String>,
+    ) -> Result<(), Refusal> {
+        let files = files.join(", ");
+        self.unit(format!("discard_without {id} {} {files}", &tree[..4]))
+    }
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("restore {id}"))
     }

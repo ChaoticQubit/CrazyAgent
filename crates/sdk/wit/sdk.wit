@@ -466,6 +466,10 @@ interface agents-types {
     unsent: bool,
   }
 
+  record unkept {
+    files: list<string>,
+  }
+
   record repository {
     state: string,
     files: u32,
@@ -494,6 +498,7 @@ interface agents {
     leftover-list,
     repository as agents-repository,
     sign-in as agents-sign-in,
+    unkept as agents-unkept,
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
@@ -525,6 +530,10 @@ interface agents {
   accept-unshown: func(id: string, tree: string, message: string) -> result<accepted, refusal>;
 
   discard: func(id: string, tree: string) -> result<_, refusal>;
+
+  unkept: func(id: string) -> result<agents-unkept, refusal>;
+
+  discard-without: func(id: string, tree: string, files: list<string>) -> result<_, refusal>;
 
   restore: func(id: string) -> result<_, refusal>;
 

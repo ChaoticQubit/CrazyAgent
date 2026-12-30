@@ -899,7 +899,25 @@ impl agents::Provide for AgentCaps {
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
-        self.discarded(&mut self.held(), &id, &tree)
+        self.discarded(&mut self.held(), &id, &tree, None)
+    }
+
+    fn unkept(&self, _: &'static str, id: String) -> Result<agents::Unkept, Refusal> {
+        let held = self.held();
+        Self::record(&held, &id)?;
+        let lines = held.unkept.get(&id).into_iter().flatten().cloned();
+        let files = repository::bounded(lines);
+        Ok(agents::Unkept { files })
+    }
+
+    fn discard_without(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        files: Vec<String>,
+    ) -> Result<(), Refusal> {
+        self.discarded(&mut self.held(), &id, &tree, Some(&files))
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {

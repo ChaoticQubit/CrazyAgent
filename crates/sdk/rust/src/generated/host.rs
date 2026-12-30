@@ -298,6 +298,17 @@ pub trait Host {
         tree: alloc::string::String,
     ) -> Result<(), Refusal>;
 
+    /// Calls agents.unkept (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_unkept(&self, id: alloc::string::String) -> Result<agents::Unkept, Refusal>;
+
+    /// Calls agents.discard_without (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_discard_without(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
     /// Calls agents.restore (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;
 

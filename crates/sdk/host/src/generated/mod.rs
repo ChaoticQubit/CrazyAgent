@@ -3324,6 +3324,42 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.unkept (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_unkept(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Unkept, Refusal> {
+        self.caller.call(
+            &agents::UNKEPT,
+            id,
+            |id| agents::check_unkept_input(id),
+            |id| self.providers.agents.unkept(self.caller.plugin(), id),
+            agents::check_unkept_output,
+        )
+    }
+
+    /// Calls agents.discard_without (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_discard_without(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::DISCARD_WITHOUT,
+            (id, tree, files),
+            |(id, tree, files)| agents::check_discard_without_input(id, tree, files),
+            |(id, tree, files)| {
+                self.providers
+                    .agents
+                    .discard_without(self.caller.plugin(), id, tree, files)
+            },
+            agents::check_discard_without_output,
+        )
+    }
+
     /// Calls agents.restore (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_restore(&self, id: alloc::string::String) -> Result<(), Refusal> {

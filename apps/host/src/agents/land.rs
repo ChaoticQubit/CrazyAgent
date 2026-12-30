@@ -11,6 +11,7 @@ use sdk::{LIST_ITEMS_MAX, Refusal};
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex, last_id};
 use super::records::{Record, State};
+use super::repository::bounded;
 use super::{AgentCaps, Held, failed, now_ms, rejected};
 use below::Below;
 use ignored::{Ignored, NOT_KEPT};
@@ -345,8 +346,16 @@ impl AgentCaps {
     /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores
     /// aside and removes its copy, refused unless its changes are the tree `shown`, the one
     /// the caller's diff was read at. While some of the ignored files cannot be set aside it
-    /// is refused with all of them back in the copy, and what cannot is held.
-    pub(super) fn discarded(&self, held: &mut Held, id: &str, shown: &str) -> Result<(), Refusal> {
+    /// is refused with all of them back in the copy, and what cannot is held. With `without`,
+    /// the lines the owner read of what is held, it goes on without those files, and is
+    /// refused when they are others now.
+    pub(super) fn discarded(
+        &self,
+        held: &mut Held,
+        id: &str,
+        shown: &str,
+        without: Option<&[String]>,
+    ) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
         open(&Self::record(held, id)?)?;
         self.halt_for(held, id, None)?;
@@ -358,7 +367,9 @@ impl AgentCaps {
         }
         let ignored = Ignored::open(&record).map_err(failed)?;
         let lost = ignored.set_aside(&git, &record);
-        if !lost.is_empty() {
+        let known = held.unkept.get(id).map_or(&[][..], Vec::as_slice);
+        let read = without.is_some_and(|files| files == bounded(known.iter().cloned()));
+        if !lost.is_empty() && !(read && lost.iter().all(|line| known.contains(line))) {
             self.back(&ignored, &record);
             held.unkept.insert(id.to_owned(), lost);
             return Err(failed(NOT_KEPT));

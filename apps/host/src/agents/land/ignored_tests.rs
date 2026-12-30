@@ -353,3 +353,64 @@ fn a_folder_with_too_many_files_to_look_through_is_named_once() {
     let line = "logs/ (too many files to look through, so not all of them are kept)";
     assert_eq!(lost.expect("what is not kept"), [line]);
 }
+
+/// An agent whose discard was refused because one folder holds too many files to look through.
+fn refused_for_too_many() -> (Case, Agent, PathBuf, String) {
+    let (case, agent, copy) = ignoring();
+    put(&copy, ".env", "KEY=mine\n");
+    fs::create_dir_all(copy.join("logs")).expect("a folder");
+    for number in 0..20_001 {
+        let file = copy.join(format!("logs/{number}"));
+        fs::write(file, "a longer line than the key\n").expect("a file");
+    }
+    discard(&case, &agent).expect_err("refused");
+    let tree = case.caps.diff(PLUGIN, agent.id.clone(), 0);
+    (case, agent, copy, tree.expect("a diff").tree)
+}
+
+#[test]
+fn a_discard_goes_on_without_the_files_the_owner_read_and_no_others() {
+    let (case, agent, copy, tree) = refused_for_too_many();
+    let unkept = |case: &Case| {
+        let unkept = case.caps.unkept(PLUGIN, agent.id.clone());
+        unkept.expect("a list").files
+    };
+    let without = |case: &Case, files: &[String]| {
+        let (id, files) = (agent.id.clone(), files.to_vec());
+        let done = case.caps.discard_without(PLUGIN, id, tree.clone(), files);
+        done.map_err(|refusal| format!("{refusal:?}"))
+    };
+    let read = unkept(&case);
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert!(read[0].starts_with("logs/ ("), "{read:?}");
+    for other in [vec![], vec!["logs/other".to_owned()]] {
+        let refused = without(&case, &other).expect_err("not what was read");
+        assert!(
+            refused.contains("agents_ignored_files_not_kept"),
+            "{refused}"
+        );
+        assert!(copy.join(".env").exists());
+    }
+    without(&case, &read).expect("discarded");
+    assert!(!copy.exists());
+    assert_eq!(unkept(&case), Vec::<String>::new());
+    restore(&case, &agent);
+    assert_eq!(on_disk(&copy)[Path::new(".env")], file("KEY=mine\n"));
+    assert!(copy.join("logs").exists());
+}
+
+#[test]
+fn a_restarted_host_shows_what_cannot_be_kept_again_before_it_goes_on() {
+    let (mut case, agent, copy, tree) = refused_for_too_many();
+    let read = case.caps.unkept(PLUGIN, agent.id.clone()).expect("a list");
+    case.caps = case.restarted();
+    let without = |case: &Case, tree: &str| {
+        let (id, files) = (agent.id.clone(), read.files.clone());
+        case.caps
+            .discard_without(PLUGIN, id, tree.to_owned(), files)
+    };
+    without(&case, &tree).expect_err("read before the restart");
+    assert!(copy.join(".env").exists());
+    without(&case, &tree).expect("read again");
+    assert!(!copy.exists());
+}

@@ -823,6 +823,20 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
+    fn unkept(&self, _: &'static str, _: String) -> Result<agents::Unkept, Refusal> {
+        Err(absent())
+    }
+
+    fn discard_without(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: Vec<String>,
+    ) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
     fn restore(&self, _: &'static str, _: String) -> Result<(), Refusal> {
         Err(absent())
     }

@@ -83,7 +83,8 @@ impl Plan {
     }
 }
 
-fn bounded(lines: impl Iterator<Item = String>) -> Vec<String> {
+/// The first lines of a list for the owner to read, and how many more there are.
+pub(super) fn bounded(lines: impl Iterator<Item = String>) -> Vec<String> {
     let mut all: Vec<String> = lines.collect();
     if all.len() > LINES_MAX {
         let rest = all.len() - LINES_MAX;

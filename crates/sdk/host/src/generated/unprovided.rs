@@ -141,6 +141,24 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn unkept(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Unkept, Refusal> {
+        Err(unprovided())
+    }
+
+    fn discard_without(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _tree: alloc::string::String,
+        _files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
     fn restore(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
         Err(unprovided())
     }

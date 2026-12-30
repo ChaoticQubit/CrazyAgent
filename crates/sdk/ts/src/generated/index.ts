@@ -128,6 +128,8 @@ export const CAPABILITIES: readonly Capability[] = [
   agents.ACCEPT,
   agents.ACCEPT_UNSHOWN,
   agents.DISCARD,
+  agents.UNKEPT,
+  agents.DISCARD_WITHOUT,
   agents.RESTORE,
   agents.UNDO,
   agents.UPDATE,
