@@ -195,6 +195,7 @@ export const CAPABILITIES: readonly Capability[] = [
   folders.FILES,
   folders.READ,
   folders.FOUND,
+  folders.LOOK_FOUND,
   folders.DROP,
   folders.SHIPPED,
   folders.KEEP_FOUND,

@@ -2,6 +2,7 @@ type FolderFile { path: text, bytes: u64, runs: bool }
 type FilePart { data: bytes, more: bool }
 type FoundFolder { folder: text, same: text, head: text, problem: option<text> }
 type FoundFolders { folders: list<FoundFolder>, next: option<u32> }
+type LookedFolder { digest: text, place: option<text> }
 type KeptFolder { id: text, left_out: list<text>, left_out_count: u32 }
 capability folders.files(id: text) -> list<FolderFile>
   tier: kernel
@@ -18,6 +19,11 @@ capability folders.found(tool: text, from: u32) -> FoundFolders
   needs: folders.write
   access: read
   words: "See which skills your other coding tools have"
+capability folders.look_found(tool: text, folder: text) -> LookedFolder
+  tier: kernel
+  needs: folders.write
+  access: read
+  words: "See what a copy of one skill of your other coding tools would hold and where it lies"
 capability folders.drop(id: text) -> bool
   tier: kernel
   needs: folders.write

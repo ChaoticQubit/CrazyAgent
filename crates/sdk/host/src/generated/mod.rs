@@ -4849,6 +4849,26 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls folders.look_found (folders.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_look_found(
+        &self,
+        tool: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<sdk::generated::folders::LookedFolder, Refusal> {
+        self.caller.call(
+            &folders::LOOK_FOUND,
+            (tool, folder),
+            |(tool, folder)| folders::check_look_found_input(tool, folder),
+            |(tool, folder)| {
+                self.providers
+                    .folders
+                    .look_found(self.caller.plugin(), tool, folder)
+            },
+            folders::check_look_found_output,
+        )
+    }
+
     /// Calls folders.drop (folders.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_drop(&self, id: alloc::string::String) -> Result<bool, Refusal> {

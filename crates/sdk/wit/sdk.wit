@@ -1002,6 +1002,11 @@ interface folders-types {
     next: option<u32>,
   }
 
+  record looked-folder {
+    digest: string,
+    place: option<string>,
+  }
+
   record kept-folder {
     id: string,
     left-out: list<string>,
@@ -1011,13 +1016,15 @@ interface folders-types {
 
 interface folders {
   use sdk-types.{refusal};
-  use folders-types.{file-part, folder-file, found-folders, kept-folder};
+  use folders-types.{file-part, folder-file, found-folders, kept-folder, looked-folder};
 
   files: func(id: string) -> result<list<folder-file>, refusal>;
 
   read: func(id: string, path: string, %from: u64) -> result<file-part, refusal>;
 
   found: func(tool: string, %from: u32) -> result<found-folders, refusal>;
+
+  look-found: func(tool: string, folder: string) -> result<looked-folder, refusal>;
 
   drop: func(id: string) -> result<bool, refusal>;
 

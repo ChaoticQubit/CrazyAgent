@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use kernel_sandbox::paths::{canonical, owner_secrets};
 use rustix::fs::{Dir, FileType, Mode, fstat, openat};
 use rustix::io::Errno;
-use sdk::generated::folders::{FoundFolder, FoundFolders};
+use sdk::generated::folders::{FoundFolder, FoundFolders, LookedFolder};
 use sha2::{Digest as _, Sha256};
 
 use super::walk::{HELD, held, kind, refusal};
@@ -161,6 +161,8 @@ fn head_in(folder: &Path) -> Result<Option<String>, &'static str> {
 pub(super) struct Tool {
     /// The real path of the folder, none when the tool has none.
     root: Option<PathBuf>,
+    /// Where the tool looks for the folder, whether links lead there or not.
+    own: PathBuf,
     home: PathBuf,
     state_root: PathBuf,
     closed: Vec<Closed>,
@@ -185,13 +187,15 @@ impl Tool {
             .ok_or("folders_unknown")?;
         let home = real(home.ok_or("folders_failed")?).map_err(|_| "folders_failed")?;
         let state_root = real(state_root).map_err(|_| "folders_failed")?;
-        let root = match real(&home.join(below)) {
+        let own = home.join(below);
+        let root = match real(&own) {
             Ok(root) => Some(root),
             Err("folders_gone") => None,
             Err(code) => return Err(code),
         };
         let tool = Self {
             root,
+            own,
             closed: Closed::all(&home, &state_root),
             home,
             state_root,
@@ -284,6 +288,42 @@ impl Tool {
         })
     }
 
+    /// The real path of the skill one plain folder name stands for.
+    fn named(&self, folder: &str) -> Result<PathBuf, &'static str> {
+        let mut parts = Path::new(folder).components();
+        let one = matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(name)), None) if name == folder
+        );
+        if !one || folder.starts_with('.') || !readable(folder) {
+            return Err("folders_unknown");
+        }
+        self.skill(OsStr::new(folder))
+    }
+
+    /// What a copy of one skill would hold and where the skill lies, copying nothing. Input:
+    /// its folder's name. Output: the id [`Self::keep`] would give the copy, and the folder's
+    /// real place, from `~` for one in the home folder, when a link leads there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::keep`].
+    pub(super) fn look(&self, folder: &str) -> Result<LookedFolder, &'static str> {
+        let real = self.named(folder)?;
+        let (tree, _) = super::wanted(&real, &|_| Ok(()))?;
+        let linked = real != self.own.join(folder);
+        Ok(LookedFolder {
+            digest: tree.id(),
+            place: linked.then(|| {
+                let text = match real.strip_prefix(&self.home) {
+                    Ok(below) => format!("~/{}", below.to_string_lossy()),
+                    Err(_) => real.to_string_lossy().into_owned(),
+                };
+                ui::visible_text(&text)
+            }),
+        })
+    }
+
     /// Keeps the app's own copy of one skill, as of a folder the owner picks. Input: its
     /// folder's name. Output: the copy.
     ///
@@ -293,14 +333,6 @@ impl Tool {
     /// nothing of that name is there, `folders_unsafe` for a link to the home folder, above it,
     /// to the app's data or to a place of keys, else what [`super::keep`] refuses.
     pub(super) fn keep(&self, folder: &str) -> Result<Kept, &'static str> {
-        let mut parts = Path::new(folder).components();
-        let one = matches!(
-            (parts.next(), parts.next()),
-            (Some(Component::Normal(name)), None) if name == folder
-        );
-        if !one || folder.starts_with('.') || !readable(folder) {
-            return Err("folders_unknown");
-        }
-        super::keep(&self.state_root, &self.skill(OsStr::new(folder))?)
+        super::keep(&self.state_root, &self.named(folder)?)
     }
 }

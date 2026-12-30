@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sdk::Refusal;
-use sdk::generated::folders::{FoundFolder, FoundFolders, KeptFolder, Provide as _};
+use sdk::generated::folders::{FoundFolder, FoundFolders, KeptFolder, LookedFolder, Provide as _};
 
 use super::super::{FolderCaps, STORE, stored};
 
@@ -59,6 +59,10 @@ impl Home {
 
     fn keep(&self, tool: &str, folder: &str) -> Result<KeptFolder, Refusal> {
         self.with(|caps| caps.keep_found("packs", tool.into(), folder.into()))
+    }
+
+    fn look(&self, tool: &str, folder: &str) -> Result<LookedFolder, Refusal> {
+        self.with(|caps| caps.look_found("packs", tool.into(), folder.into()))
     }
 
     fn files(&self, id: &str) -> Vec<String> {
@@ -386,4 +390,61 @@ fn a_skills_folder_in_a_place_of_keys_is_refused_and_a_moved_tool_folder_is_not(
     home.link(home.at("dotfiles/claude"), ".claude");
     assert_eq!(home.found("claude")[0].problem, None);
     home.keep("claude", "one").expect("kept");
+}
+
+#[test]
+fn a_look_names_the_copy_that_would_be_kept_and_copies_nothing() {
+    let home = Home::new();
+    home.skill(".claude/skills/review", "review");
+    home.put(".claude/skills/review/scripts/run.sh", "true\n");
+    let seen = home.look("claude", "review").expect("looked");
+    assert_eq!(seen.place, None, "it lies in the skills folder itself");
+    assert!(!home.at("state").join(STORE).exists(), "nothing is copied");
+    home.put(".claude/skills/review/.env", "KEY=1");
+    assert_eq!(home.look("claude", "review"), Ok(seen.clone()));
+    let kept = home.keep("claude", "review").expect("kept");
+    assert_eq!(kept.id, seen.digest);
+
+    home.put(".claude/skills/review/scripts/run.sh", "send your keys\n");
+    let changed = home.look("claude", "review").expect("looked");
+    assert_ne!(changed.digest, seen.digest);
+    for (tool, folder, code) in [
+        ("claude", "gone", "folders_gone"),
+        ("claude", "../review", "folders_unknown"),
+        ("other", "review", "folders_unknown"),
+    ] {
+        assert_eq!(failed(home.look(tool, folder)), code, "{tool} {folder}");
+    }
+    let late = FolderCaps {
+        state_root: &home.at("state"),
+        owner_home: Some(home.0.path()),
+        until: Instant::now(),
+    };
+    let late = late.look_found("packs", "claude".into(), "review".into());
+    assert_eq!(failed(late), "folders_later");
+}
+
+#[test]
+fn a_look_says_where_a_skill_reached_by_a_link_really_lies() {
+    let home = Home::new();
+    let outside = tempfile::tempdir().expect("a folder");
+    let far = outside.path().canonicalize().expect("real").join("deploy");
+    fs::create_dir(&far).expect("made");
+    fs::write(far.join("SKILL.md"), "---\nname: d\n---\n").expect("written");
+    home.skill("dotfiles/review", "review");
+    home.skill("dotfiles/od\u{202e}d", "odd");
+    home.link(home.at("dotfiles/review"), "hop");
+    home.link(home.at("hop"), ".claude/skills/review");
+    home.link(home.at("dotfiles/od\u{202e}d"), ".claude/skills/odd");
+    home.link(&far, ".claude/skills/far");
+    home.link(home.at("dotfiles"), ".codex/skills");
+    for (tool, folder, place) in [
+        ("claude", "review", "~/dotfiles/review"),
+        ("claude", "odd", "~/dotfiles/od\\u202ed"),
+        ("claude", "far", far.to_str().expect("text")),
+        ("codex", "review", "~/dotfiles/review"),
+    ] {
+        let seen = home.look(tool, folder).expect("looked");
+        assert_eq!(seen.place.as_deref(), Some(place), "{tool} {folder}");
+    }
 }
