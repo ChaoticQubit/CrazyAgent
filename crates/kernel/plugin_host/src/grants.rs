@@ -47,7 +47,7 @@ pub struct PluginGrants {
 
 /// The word a tier reads as in the listing. Input: the tier. Output: `kernel`, `t1`, `t2`
 /// or `t3`.
-fn tier_word(tier: Tier) -> &'static str {
+pub(crate) fn tier_word(tier: Tier) -> &'static str {
     match tier {
         Tier::Kernel => "kernel",
         Tier::T1 => "t1",

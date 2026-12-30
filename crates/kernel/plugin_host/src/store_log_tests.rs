@@ -384,3 +384,15 @@ fn forgetting_a_bundled_code_plugin_id_keeps_its_code_switch() {
         vec![vec![text(&format!("code:{QUIT}")), Value::Integer(0)]]
     );
 }
+
+/// Every kind that can name a plugin the owner added goes with it; only the removal itself and
+/// the kind that names bundled plugins alone stay.
+#[test]
+fn a_removal_redacts_every_kind_that_names_an_added_plugin() {
+    let stay = ["AppPluginForgotten", "AppPluginCodeSwitched"];
+    let goes: Vec<&str> = crate::store_log::KINDS
+        .into_iter()
+        .filter(|kind| !stay.contains(kind))
+        .collect();
+    assert_eq!(crate::store_log::REDACTED_ON_REMOVE.to_vec(), goes);
+}

@@ -114,3 +114,18 @@ fn a_taken_name_says_a_built_in_plugin_holds_it() {
         "A built-in plugin already has this name; give this plugin another name."
     );
 }
+
+#[test]
+fn the_sentences_about_an_added_plugins_bounds_name_the_bounds() {
+    use crate::sources::{APPROVED_MAX, MODULE_BYTES_MAX};
+    let past = Problem::new("plugin_code_past_cap", None, None).message;
+    assert!(past.contains(&format!("at most {APPROVED_MAX} plugins")));
+    let large = Problem::new("plugin_code_too_large", None, Some("dist/page.js")).message;
+    assert!(large.starts_with("dist/page.js: this file is too large"));
+    assert!(large.contains(&format!(
+        "page module may hold {} MiB",
+        MODULE_BYTES_MAX >> 20
+    )));
+    let text = crate::manifest::MANIFEST_BYTES_MAX >> 10;
+    assert!(large.contains(&format!("plugin.toml {text} KiB")));
+}
