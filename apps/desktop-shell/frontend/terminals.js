@@ -78,6 +78,7 @@ const RUN_REFUSED = Object.freeze({
   terminal_limit: "Too many terminals are open. Close one first.",
   agents_project_unknown: "The project's folder could not be found, so nothing ran.",
   agents_project_missing: "The project's folder is missing. Put it back, then try again.",
+  agents_places_closed: "The administrator step wasn't done on this computer, or part of it is missing, so nothing ran. Run the CrazyAgent installer again and choose Yes when it asks. The rest of CrazyAgent works without it.",
   agents_network_unavailable: NO_NETWORK,
   agents_proxy_unavailable: NO_NETWORK,
   agents_endpoint_refused: NO_NETWORK,
