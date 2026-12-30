@@ -10,7 +10,9 @@ use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
 
 use super::steps::acting;
-use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
+#[cfg(target_os = "macos")]
+use crate::agents::tests::git;
+use crate::agents::tests::{Case, PLUGIN, finished, shown};
 use crate::agents::{AgentCaps, SEQ, now_ms};
 
 /// Longer than a call that waits for nothing takes on a busy machine, and far shorter than one
@@ -120,6 +122,7 @@ fn a_pipe_in_place_of_a_file_in_an_accepted_copy_is_looked_at_once() {
 
 /// Puts a pipe at each name git opens in a copy: the ignore and attribute files of a folder and
 /// what names the commit of a repository in it.
+#[cfg(target_os = "macos")]
 fn pipes(copy: &Path) {
     for folder in ["sub", "inner/.git/objects", "inner/.git/refs"] {
         fs::create_dir_all(copy.join(folder)).expect("a folder");
