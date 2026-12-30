@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use kernel_sandbox::egress::{BODY_BYTES_MAX, ExchangeError, Reply, exchange};
 use kernel_security::secret::Piece::{Escaped, Plain};
@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::agents::{STORED_SIGN_IN, SignInRecord, UsageSignIn, sign_in_home, usage_sign_in};
 use crate::model_rows::POLLED;
 use crate::model_rows::record::{Reading, Span, observe};
+use crate::model_rows::spend_ledger::now_ms;
 use crate::serving::Serving;
 use crate::store;
 use crate::switches::HostSwitches;
@@ -414,15 +415,6 @@ fn claude_resets(body: &[u8], now_ms: u64) -> Option<spend::Resets> {
         soonest = soonest.into_iter().chain(ends_ms).min();
     }
     spend::held(count, soonest)
-}
-
-/// The wall clock in milliseconds since the epoch.
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 /// Stores what one ask got and when, for an account still signed in. A reading fills the polled

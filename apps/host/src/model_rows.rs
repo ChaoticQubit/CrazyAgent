@@ -11,6 +11,8 @@ mod prices;
 pub mod record;
 #[cfg(test)]
 mod record_tests;
+/// The stored ledger of free reset spends.
+pub(crate) mod spend_ledger;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -242,7 +244,7 @@ pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> Result<
         [account],
     )
     .map_err(failed)?;
-    crate::limits::spend::sign_in_over(&tx, account).map_err(failed)?;
+    spend_ledger::sign_in_over(&tx, account).map_err(failed)?;
     if !signed_in {
         tx.execute(
             "INSERT OR IGNORE INTO model_signed_out SELECT seq FROM model_accounts
