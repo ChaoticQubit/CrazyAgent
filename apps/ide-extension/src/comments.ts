@@ -6,6 +6,8 @@ import { refusal } from "./words.js";
 
 const ID = "crazyagent.comments";
 const TEXT_BYTES_MAX = 2048;
+/** How many characters of a commented line's start go with the comment. */
+const QUOTED_CHARS = 200;
 const TOO_LONG = "Not sent. Write a comment of up to 2048 bytes.";
 const UNSURE = "CrazyAgent could not confirm the agent got this comment. Check its terminal before you send it again.";
 
@@ -26,6 +28,14 @@ function placed(uri: vscode.Uri, { sets, worktrees }: Listing): { set: ChangeSet
   const file = set?.files?.find((one) => one.path === path);
   if (set === undefined || file === undefined || !file.named) return undefined;
   return file.kind === "text" && file.status !== "deleted" ? { set, file } : undefined;
+}
+
+/** The start of what a line of an open document reads, empty when it is not open. Inputs:
+ * the document's address and the line, counted from 1. */
+function reads(uri: vscode.Uri, line: number): string {
+  const open = vscode.workspace.textDocuments.find((one) => one.uri.toString() === uri.toString());
+  if (open === undefined || line > open.lineCount) return "";
+  return Array.from(open.lineAt(line - 1).text).slice(0, QUOTED_CHARS).join("");
 }
 
 /**
@@ -64,7 +74,9 @@ export function changeComments(call: Call, sets: ChangeSets): vscode.Disposable[
     }
     threads.set(thread, at.set.id);
     sending.add(thread);
-    const reply = await call("ide.change_comment", { id: at.set.id, path: at.file.path, line, text }).catch(() => undefined);
+    const { set: { id, head }, file: { path } } = at;
+    const asked = { id, head, path, line, quoted: reads(thread.uri, line), text };
+    const reply = await call("ide.change_comment", asked).catch(() => undefined);
     sending.delete(thread);
     show(thread, text, reply?.kind === "ok");
     if (reply?.kind === "ok") await showInformationMessage(`Sent to ${at.set.name} with its file and line.`);

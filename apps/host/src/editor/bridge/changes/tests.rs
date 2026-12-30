@@ -527,9 +527,10 @@ fn a_comment_reaches_its_agent_with_the_file_and_line_the_host_read() {
     let place = place();
     let (agent, copy) = place.agent();
     fs::write(copy.join("odd\u{202e}\nname"), "x\n").unwrap();
-    let (id, _) = place.only();
+    let (id, head) = place.only();
     let comment = |path: &str, line: u32, text: &str| {
-        let args = json!({ "id": id, "path": path, "line": line, "text": text });
+        let args = json!({ "id": id, "head": head, "path": path, "line": line, "quoted": "new",
+            "text": text });
         place.ask("ide.change_comment", args)
     };
     assert_eq!(comment("added.txt", 3, "why this?")["kind"], "ok");
@@ -554,6 +555,45 @@ fn a_comment_reaches_its_agent_with_the_file_and_line_the_host_read() {
 }
 
 #[test]
+fn a_comment_on_a_file_changed_since_names_where_its_line_is_now_or_says_it_moved() {
+    let place = place();
+    let (agent, copy) = place.agent();
+    let added = copy.join("added.txt");
+    fs::write(&added, "one\ntwo\n}\n}\n").unwrap();
+    let (id, head) = place.only();
+    fs::write(&added, "zero\n}\none\ntwo\n}\n").unwrap();
+    for (line, quoted, text) in [
+        (2, "two", "first"),
+        (3, "}", "second"),
+        (1, "gone", "third"),
+    ] {
+        let args = json!({ "id": id, "head": head, "path": "added.txt", "line": line,
+            "quoted": quoted, "text": text });
+        assert_eq!(
+            place.ask("ide.change_comment", args)["kind"],
+            "ok",
+            "{quoted}"
+        );
+    }
+    let mut printed = String::new();
+    assert!(
+        poll_until(Instant::now() + WAIT, || {
+            let out = place.caps.output(PLUGIN, agent.id.clone(), 0).unwrap();
+            printed = String::from_utf8_lossy(&out.data).into_owned();
+            printed.contains("third")
+        }),
+        "{printed}"
+    );
+    assert!(printed.contains("line 4 of your changes"), "{printed}");
+    assert!(!printed.contains("line 2 of your changes"), "{printed}");
+    assert_eq!(
+        printed.matches("has moved or changed").count(),
+        2,
+        "{printed}"
+    );
+}
+
+#[test]
 fn a_comment_needs_a_text_file_of_an_open_set_a_line_and_a_fit_text() {
     let place = place();
     let (agent, copy) = place.agent();
@@ -570,11 +610,13 @@ fn a_comment_needs_a_text_file_of_an_open_set_a_line_and_a_fit_text() {
         (&id, "added.txt", 1, " \n", "ide_message_invalid"),
         (&id, "added.txt", 1, &long, "ide_message_invalid"),
     ] {
-        let args = json!({ "id": id, "path": path, "line": line, "text": text });
+        let args = json!({ "id": id, "head": head, "path": path, "line": line, "quoted": "new",
+            "text": text });
         let reply = place.ask("ide.change_comment", args);
         assert_eq!(reply, refused(code), "{path} {line}");
     }
-    let args = json!({ "id": id, "path": "added.txt", "line": 1, "text": "hello" });
+    let args = json!({ "id": id, "head": head, "path": "added.txt", "line": 1, "quoted": "new",
+        "text": "hello" });
     place.caps.stop(PLUGIN, agent.id).unwrap();
     let stopped = place.ask("ide.change_comment", args.clone());
     assert_eq!(stopped, refused("agents_not_running"));
