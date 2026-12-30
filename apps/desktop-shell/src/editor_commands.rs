@@ -171,8 +171,11 @@ pub enum Action {
     Close,
     /// Names the editors that are open.
     Seats,
-    /// Whether the owner pressed the editor's button for the project's Changes page.
+    /// Whether the owner pressed the editor's button for the project's Changes page, and the
+    /// push that waits for the owner's answer.
     Page,
+    /// The owner's answer to the push of an id.
+    Push { id: String, approve: bool },
     /// What the owner is shown of one saved command before the editor's terminal runs it.
     Plan { version: u64, line: u32 },
     /// Runs the planned command in a new terminal the open editor shows.
@@ -210,7 +213,7 @@ pub async fn editor_ask(
         let reply = editor.ask(phase, body).await;
         let told = wanted::answer(&action, &reply.map_err(|lost| lost.code().to_owned())?)?;
         #[cfg(target_os = "macos")]
-        if told["changes"] == true {
+        if told["changes"] == true || told["push"]["fresh"] == true {
             editor.come_forward();
         }
         return Ok(told);
@@ -226,7 +229,11 @@ pub async fn editor_ask(
         Action::Close => return public(editor.close(project).await?),
         #[cfg(not(target_os = "macos"))]
         Action::Close => return Err("editor_platform_unqualified".to_owned()),
-        Action::Page | Action::Plan { .. } | Action::Run { .. } | Action::Reveal { .. } => {
+        Action::Page
+        | Action::Push { .. }
+        | Action::Plan { .. }
+        | Action::Run { .. }
+        | Action::Reveal { .. } => {
             return Err("editor_command_invalid".to_owned());
         }
     };

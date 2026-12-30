@@ -1,3 +1,4 @@
+import { createEditorPush } from "./editor-push.js";
 import { failure } from "./editor-words.js";
 import { isCovered, screenHeight } from "./terminal-box.js";
 
@@ -119,12 +120,13 @@ function draw(document, parts, said) {
 /** Shows a project's editor in the box of its IDE tab: it downloads and starts it with no
  * press, keeps the native view over the box, hides it under anything else and when the tab is
  * left, moves it to a window of its own and back or closes it when the owner asks, goes to the
- * project's Changes page when the owner asks for that in the editor, and says why when it cannot
- * be shown. Inputs: the window, its document and the shell's `invoke`. Output: `until(project)`, which resolves to `{open: true}` once that
+ * project's Changes page when the owner asks for that in the editor, asks the owner about a push
+ * the editor wants, and says why when it cannot be shown. Inputs: the window, its document, the
+ * shell's `invoke` and the frame's sheets as `asks`. Output: `until(project)`, which resolves to `{open: true}` once that
  * project's editor shows, `{code}` when it cannot, or `{left: true}` when the owner left or
  * another was waited for; and `tell(project, words, offer)`, which says words on that
  * project's tab, with `offer` as `{label, run}` for a button, until the tab is left. */
-export function createEditorBox({ window, document, invoke }) {
+export function createEditorBox({ window, document, invoke, asks }) {
   let visit = null;
   let parts = null;
   let queued = false;
@@ -156,6 +158,7 @@ export function createEditorBox({ window, document, invoke }) {
     if (visit?.project === project) draw(document, visit.parts, said);
   }
 
+  const pushes = createEditorPush({ invoke, asks, tell });
   const current = (at) => at === visit;
   const pause = () => new Promise((done) => window.setTimeout(done, POLL_MS));
   const ask = (at, action) => invoke("editor_ask", { project: at.project, action });
@@ -323,13 +326,14 @@ export function createEditorBox({ window, document, invoke }) {
     soon();
   }
 
-  /** Goes to a project's Changes page when the owner pressed that editor's button for it,
-   * whatever the app shows: an editor in its own window is used beside any page. */
+  /** Goes to a project's Changes page when the owner pressed that editor's button for it, and
+   * asks about its push, whatever the app shows: an editor in its own window is used beside any page. */
   async function follows(project) {
     if (asking.has(project)) return;
     asking.add(project);
     const told = await ask({ project }, "page").catch(() => null);
     asking.delete(project);
+    if (told !== null) pushes(project, told.push);
     if (told?.changes === true) window.location.hash = `#/project/${project}/changes`;
   }
 

@@ -381,6 +381,42 @@ fn the_page_is_told_only_whether_the_editor_asks_for_the_changes_page() {
 }
 
 #[test]
+fn a_push_is_told_whole_and_answered_by_its_id() {
+    let page = action(json!("page"));
+    let push = json!({
+        "id": "0123456789abcdef0123456789abcdef",
+        "fresh": true,
+        "sending": {
+            "address": "ssh://git@far.invalid/x", "branch": "main", "commit": "a", "subject": "s",
+            "commits": 1, "new": false, "lost": 0,
+        },
+    });
+    let told = json!({ "changes": false, "push": push });
+    assert_eq!(answer(&page, &told), Ok(told.clone()));
+    for (field, value) in [
+        ("id", json!("x")),
+        ("fresh", json!(1)),
+        ("sending", json!({ "address": "x" })),
+    ] {
+        let mut told = told.clone();
+        told["push"][field] = value;
+        let refused = answer(&page, &told);
+        assert_eq!(refused, Err("editor_reply_malformed".to_owned()), "{field}");
+    }
+    let yes = action(json!({ "push": { "id": push["id"], "approve": true } }));
+    let (phase, body) = request(&yes, "p1").unwrap().unwrap();
+    assert_eq!(phase, Phase::Act);
+    let wanted = json!({ "do": "push", "project": "p1", "id": push["id"], "approve": true });
+    assert_eq!(body, wanted);
+    let done = json!({ "answered": true });
+    assert_eq!(answer(&yes, &done), Ok(done.clone()));
+    let gone = json!({ "refused": "editor_push_gone" });
+    assert_eq!(answer(&yes, &gone), Err("editor_push_gone".to_owned()));
+    let odd = action(json!({ "push": { "id": "\"", "approve": true } }));
+    assert!(request(&odd, "p1").is_err());
+}
+
+#[test]
 fn a_file_is_shown_by_its_plain_path_and_an_agent_by_its_name() {
     let shown = action(json!({ "reveal": { "path": "src/a.ts", "agent": "a1", "line": 4 } }));
     let (phase, body) = request(&shown, "p1").unwrap().unwrap();
