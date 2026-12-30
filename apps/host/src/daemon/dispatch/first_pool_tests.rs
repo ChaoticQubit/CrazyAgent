@@ -137,6 +137,7 @@ fn an_account_from_before_gets_its_pool_at_the_next_start() {
     rig.db()
         .execute_batch(
             "UPDATE model_accounts SET signed_in=1;
+             PRAGMA user_version = 0;
              DROP TABLE model_first_pool; DROP TABLE model_signed_out;",
         )
         .unwrap();

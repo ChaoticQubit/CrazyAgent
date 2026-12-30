@@ -796,7 +796,8 @@ fn a_start_makes_the_pool_of_the_one_account_an_earlier_build_left() {
     store.busy_timeout(WAIT).unwrap();
     store
         .execute_batch(
-            "DROP TABLE model_first_pool; DROP TABLE model_signed_out;
+            "PRAGMA user_version = 0;
+             DROP TABLE model_first_pool; DROP TABLE model_signed_out;
              INSERT INTO model_accounts(provider,method,name,url,model,keyed,signed_in)
              VALUES('local','url','Here','http://127.0.0.1:9/v1','m',0,1);
              INSERT INTO plugin_records(plugin,key,value,put_seq)
