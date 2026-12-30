@@ -53,9 +53,18 @@ pub enum Picking {
     UseProjectFolder,
 }
 
+/// What a page may keep a copy of a picked folder for, each by the permission its write of
+/// that thing needs.
+const KEPT_FOR: [&str; 1] = ["memory.write"];
+
 impl Picking {
-    /// The permission the session's plugin must hold for this pick.
-    pub fn needs(self) -> &'static str {
+    /// Whether a plugin holding these permissions may make this pick.
+    pub fn allows(self, held: &[&str]) -> bool {
+        self.needs().iter().any(|needed| held.contains(needed))
+    }
+
+    /// The permissions of which the session's plugin must hold one for this pick.
+    fn needs(self) -> &'static [&'static str] {
         match self {
             Self::SetHome
             | Self::NewFolder
@@ -65,10 +74,10 @@ impl Picking {
             | Self::PlanProjectMove
             | Self::MoveProject
             | Self::PlanProjectFolder
-            | Self::UseProjectFolder => "projects.write",
-            Self::PlanTrash | Self::Trash => "projects.remove",
-            Self::MoveHome | Self::DropMove => "projects.move",
-            Self::KeepFolder => "folders.write",
+            | Self::UseProjectFolder => &["projects.write"],
+            Self::PlanTrash | Self::Trash => &["projects.remove"],
+            Self::MoveHome | Self::DropMove => &["projects.move"],
+            Self::KeepFolder => &KEPT_FOR,
         }
     }
 }
