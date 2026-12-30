@@ -339,6 +339,7 @@ fn a_folder_missing_from_the_listing_opens_only_when_git_tracks_it_or_it_is_pick
     let hooks = crate::access::AccessHooks {
         untracked: missed,
         tracked: source,
+        state_folder: |root| root.join(".stand-in-state"),
         ..ACCESS
     };
     let root = tempfile::tempdir().unwrap();
