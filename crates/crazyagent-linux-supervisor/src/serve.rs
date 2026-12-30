@@ -200,22 +200,25 @@ fn chain_of(folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
 }
 
 /// The chain [`HeldNodes::holds`], [`HeldNodes::late`] and [`HeldNodes::stored`] need for a
-/// folder: the whole walk when a held tree or store, or the folder one is made in, sits on the
-/// folder's device, else the folder alone, since an agent under Landlock mounts nothing into any. Inputs: the nodes and the folder.
-/// Output: the chain.
+/// folder: the whole walk when something held sits on the folder's device, else the folder alone,
+/// since an agent under Landlock mounts nothing into any. Inputs: the nodes and the folder.
+/// Output: the chain; `EACCES` for a folder on such a device that does not lead up to the root this
+/// process sees ([`HeldNodes::leads_up`]), where nothing tells what lies above it.
 fn chain_for(nodes: &HeldNodes, folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
     let own = node_of(&rustix::fs::fstat(folder)?);
-    if reaches(nodes, own) {
-        return chain_of(folder);
+    if !reaches(nodes, own) {
+        return Ok(vec![own]);
     }
-    Ok(vec![own])
+    let chain = chain_of(folder)?;
+    let up = nodes.leads_up(&chain);
+    up.then_some(chain).ok_or(Errno::ACCESS)
 }
 
-/// Tells whether a held tree or store, or the folder a held tree is made in, sits on a node's
-/// device. Inputs: the nodes and the node.
+/// Tells whether a held tree or store, or the folder of a held name, sits on a node's device.
+/// Inputs: the nodes and the node.
 fn reaches(nodes: &HeldNodes, own: Node) -> bool {
-    let made = nodes.grown.iter().map(|(folder, _)| folder);
-    let mut held = nodes.trees.iter().chain(&nodes.stores).chain(made);
+    let folders = nodes.names.iter().map(|(folder, _)| folder);
+    let mut held = nodes.trees.iter().chain(&nodes.stores).chain(folders);
     held.any(|held| held.0 == own.0)
 }
 
@@ -237,6 +240,13 @@ fn seen_above(folder: BorrowedFd<'_>, up: usize, name: &OsStr) -> Result<Option<
 fn writes(asked: OFlags) -> bool {
     asked.bits() & filter::O_WRITES != 0
 }
+/// Tells whether a file with more than one name is what a held path names now ([`Held::linked`]).
+/// Inputs: the held places and the file's stat. Output: false for anything else than such a file.
+fn linked(held: &Held, stat: &rustix::fs::Stat) -> bool {
+    let file = FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile;
+    file && stat.st_nlink > 1 && held.linked(node_of(stat), node_at_path)
+}
+
 
 /// Tells whether a name is there, a link itself and not what it points at.
 fn exists(place: &Place) -> bool {
@@ -794,11 +804,13 @@ impl Job<'_> {
         Ok(nodes.stored(&chain))
     }
 
-    /// Refuses a target the held guard keeps (DEC-185 S2a): by its name first, then by
-    /// what the kernel knows of it and of its folders, those a held name has come to be since
-    /// the start included, so no spelling reaches a held entry. A held entry never gains or
-    /// changes a name, so the target judged is the one acted on. Inputs: the place and whether the target is moved away or removed. Output: Ok,
-    /// or `EACCES`.
+    /// Refuses a target the held guard keeps (DEC-185 S2a): by its path, by its folder and its
+    /// name there, whether or not anything has the name yet ([`HeldNodes::named`]), then by what
+    /// the kernel knows of it and of its folders, those a held name has come to be since the start
+    /// included, so no spelling and no other view of a folder reaches a held entry. A file with
+    /// another name that a held one is now ([`linked`]) is not written either, but that name may
+    /// go. A held entry never gains or changes a name, so the target judged is the one acted on.
+    /// Inputs: the place and whether the target is moved away or removed. Output: Ok, or `EACCES`.
     fn kept(&self, place: &Place, moves: bool) -> Result<(), Errno> {
         let (Some(held), Some(nodes)) = (&self.server.config.held, &self.server.nodes) else {
             return Ok(());
@@ -809,12 +821,13 @@ impl Job<'_> {
         } else {
             held.holds(&entry)
         };
-        let target =
-            match rustix::fs::statat(&place.folder, place.name(), AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => Some(node_of(&stat)),
-                Err(Errno::NOENT) => None,
-                Err(errno) => return Err(errno),
-            };
+        let found = match rustix::fs::statat(&place.folder, place.name(), AtFlags::SYMLINK_NOFOLLOW)
+        {
+            Ok(stat) => Some(stat),
+            Err(Errno::NOENT) => None,
+            Err(errno) => return Err(errno),
+        };
+        let target = found.as_ref().map(node_of);
         let chain = chain_for(nodes, place.folder.as_fd())?;
         let entered = nodes.entered(&chain, &entry);
         let known = if moves {
@@ -836,6 +849,9 @@ impl Job<'_> {
     fn kept_pin(&self, pin: BorrowedFd<'_>) -> Result<(), Errno> {
         let (Some(held), Some(nodes)) = (&self.server.config.held, &self.server.nodes) else {
             return Ok(());
+        let named = named
+            || nodes.named(chain[0], place.name())
+            || (!moves && found.is_some_and(|stat| linked(held, &stat)));
         };
         let stat = rustix::fs::fstat(pin)?;
         let kind = FileType::from_raw_mode(stat.st_mode);
@@ -844,11 +860,10 @@ impl Job<'_> {
         }
         let node = node_of(&stat);
         let real = real_of(pin)?;
-        if held.holds(&real) || nodes.holds(Some(node), &[]) {
+        if held.holds(&real) || nodes.holds(Some(node), &[]) || linked(held, &stat) {
             return Err(Errno::ACCESS);
         }
-        let named = nodes.names.iter().any(|(folder, _)| folder.0 == node.0);
-        if !named && !reaches(nodes, node) {
+        if !reaches(nodes, node) {
             return Ok(());
         }
         let (Some(folder), Some(name)) = (real.parent(), real.file_name()) else {
