@@ -104,7 +104,7 @@ fn is_day(name: &[u8]) -> bool {
     name.len() == 10 && name.iter().enumerate().all(fits)
 }
 
-/// How deep the tool's own folders go, and the most entries of them one start removes.
+/// How deep the tool's own folders go, and the most entries one start looks at.
 const DEPTH_MAX: usize = 16;
 const ENTRIES_MAX: usize = 20_000;
 
@@ -290,24 +290,30 @@ fn filled(kept: &Below, graph: &File, worktree: &impl std::os::fd::AsFd) -> io::
 /// worktree, then the folder once it is empty. Nothing is reached but through the two open
 /// folders, no link is followed and no folder is removed for a file. Inputs: the worktree, the
 /// folder and which files stay, by their paths in it. Output: no other is there, or why one is,
-/// which more than [`ENTRIES_MAX`] entries give too, with that many of them gone.
+/// which more than [`ENTRIES_MAX`] entries give too, each looked at counted whether it goes or
+/// stays, with what was looked at by then gone.
 pub(super) fn emptied(
     worktree: &Below,
     folder: &Below,
     stays: &dyn Fn(&[u8]) -> bool,
 ) -> io::Result<()> {
     let mut left = ENTRIES_MAX;
-    for (name, _) in folder.names(b"")? {
+    for (name, _) in folder.names_up_to(b"", left + 1)? {
+        looked(&mut left)?;
         if is_leftover(&name) {
-            taken_out(folder, &name, DEPTH_MAX, &mut left, stays)?;
+            taken_out(folder, &name, &name, DEPTH_MAX, &mut left, stays)?;
         }
-        if !is_day(&name) || !matches!(folder.stood(&name)?, Stood::Folder(_)) {
+        if !is_day(&name) {
             continue;
         }
-        for (inner, _) in folder.names(&name)? {
+        let Some(day) = folder.below(&name)? else {
+            continue;
+        };
+        for (inner, _) in day.names_up_to(b"", left + 1)? {
+            looked(&mut left)?;
             if is_leftover(&inner) || FILES.iter().any(|file| file.as_bytes() == inner) {
                 let path = [&name[..], b"/", &inner].concat();
-                taken_out(folder, &path, DEPTH_MAX, &mut left, stays)?;
+                taken_out(&day, &inner, &path, DEPTH_MAX, &mut left, stays)?;
             }
         }
         emptied_out(folder, &name)?;
@@ -315,28 +321,39 @@ pub(super) fn emptied(
     without_files(worktree, folder, stays)
 }
 
-/// Removes what stands at a path below an open folder but the files that stay and the folders
-/// they are in. Inputs: the folder, the path, how many folders deep it may go, how many entries
-/// may still go and which files stay. Output: done, or the error, `QuotaExceeded` past a bound.
+/// Counts one more entry. Input: how many may still be looked at. Output: `QuotaExceeded` for
+/// none.
+fn looked(left: &mut usize) -> io::Result<()> {
+    *left = left.checked_sub(1).ok_or(ErrorKind::QuotaExceeded)?;
+    Ok(())
+}
+
+/// Removes what stands by a name in an open folder but the files that stay and the folders they
+/// are in. Inputs: the folder, the name, its path in the graph's folder, how many folders deep it
+/// may go, how many entries may still be looked at and which files stay. Output: done, or the
+/// error, `QuotaExceeded` past a bound.
 fn taken_out(
     folder: &Below,
+    name: &[u8],
     path: &[u8],
     depth: usize,
     left: &mut usize,
     stays: &dyn Fn(&[u8]) -> bool,
 ) -> io::Result<()> {
-    *left = left.checked_sub(1).ok_or(ErrorKind::QuotaExceeded)?;
-    match folder.stood(path)? {
+    match folder.stood(name)? {
         Stood::Nothing => return Ok(()),
         Stood::Thing(_) if stays(path) => return Ok(()),
-        Stood::Thing(_) => return folder.remove_own(path),
+        Stood::Thing(_) => return folder.remove_own(name),
         Stood::Folder(_) => {}
     }
     let depth = depth.checked_sub(1).ok_or(ErrorKind::QuotaExceeded)?;
-    for (name, _) in folder.names(path)? {
-        taken_out(folder, &[path, b"/", &name].concat(), depth, left, stays)?;
+    let inside = folder.below(name)?.ok_or(ErrorKind::NotADirectory)?;
+    for (inner, _) in inside.names_up_to(b"", *left + 1)? {
+        looked(left)?;
+        let path = [path, b"/", &inner].concat();
+        taken_out(&inside, &inner, &path, depth, left, stays)?;
     }
-    emptied_out(folder, path)
+    emptied_out(folder, name)
 }
 
 /// Removes the folder at a path unless something is still in it.

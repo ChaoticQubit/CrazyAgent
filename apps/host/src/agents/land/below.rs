@@ -162,6 +162,12 @@ impl Below {
 
     /// The names in the folder at a path with their file numbers, none for no folder.
     pub(crate) fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
+        self.names_up_to(path, usize::MAX)
+    }
+
+    /// The first names in the folder at a path as [`Self::names`] gives them. Inputs: the path
+    /// and how many names are read at most.
+    pub(crate) fn names_up_to(&self, path: &[u8], most: usize) -> io::Result<Vec<(Vec<u8>, u64)>> {
         let Some(folder) = self.folder(path)? else {
             return Ok(Vec::new());
         };
@@ -169,9 +175,13 @@ impl Below {
         for entry in Dir::read_from(&folder)? {
             let entry = entry?;
             let name = entry.file_name().to_bytes();
-            if !matches!(name, b"." | b"..") {
-                names.push((name.to_vec(), entry.ino()));
+            if matches!(name, b"." | b"..") {
+                continue;
             }
+            if names.len() == most {
+                break;
+            }
+            names.push((name.to_vec(), entry.ino()));
         }
         Ok(names)
     }

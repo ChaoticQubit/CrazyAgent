@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 
 use kernel_sandbox::policy::AgentAccess;
 
-use super::LOOKED;
 use super::hidden_tests::{
     again, committed, graphed_at, hidden_since, listed, rebuild, refusal, started, untrack,
 };
+use super::{LOOKED, store};
+use crate::agents::land::below::Below;
 use crate::agents::land::steps::acting;
 use crate::agents::tests::{Case, git};
 
@@ -287,4 +288,47 @@ fn leftovers_deeper_than_the_tool_makes_refuse_the_start() {
     fs::remove_dir_all(cache).expect("removed");
     again(&case, &agent);
     assert!(listed(&case, &agent).is_some());
+}
+
+/// The files a start may look at in a graph's folder.
+const LOOKED_AT_MAX: usize = 20_000;
+
+#[test]
+fn a_graph_folder_with_more_entries_than_one_start_looks_at_is_refused_whatever_they_are() {
+    for place in ["", "2026-12-30"] {
+        let held = tempfile::tempdir().expect("a folder");
+        let folder = held.path().join("graphify-out");
+        fs::create_dir_all(folder.join(place)).expect("folders");
+        for at in 0..=LOOKED_AT_MAX {
+            fs::File::create(folder.join(place).join(format!("own-{at}"))).expect("a file");
+        }
+        let open = |at: &Path| Below::open(at).expect("a folder");
+        let emptied = || store::emptied(&open(held.path()), &open(&folder), &|_| false);
+        let refused = emptied().expect_err("too many").kind();
+        assert_eq!(refused, std::io::ErrorKind::QuotaExceeded, "{place}");
+        for at in 0..2 {
+            fs::remove_file(folder.join(place).join(format!("own-{at}"))).expect("removed");
+        }
+        emptied().expect("as many as may be looked at");
+        let own = fs::read_dir(folder.join(place)).expect("a folder").count();
+        assert_eq!(own, LOOKED_AT_MAX - 1, "{place}");
+    }
+}
+
+#[test]
+fn more_leftovers_than_one_start_removes_go_over_two_starts() {
+    let held = tempfile::tempdir().expect("a folder");
+    let folder = held.path().join("graphify-out");
+    fs::create_dir_all(folder.join("cache")).expect("folders");
+    for at in 0..LOOKED_AT_MAX + 10 {
+        fs::File::create(folder.join(format!("cache/{at}"))).expect("a file");
+    }
+    let open = |at: &Path| Below::open(at).expect("a folder");
+    let emptied = || store::emptied(&open(held.path()), &open(&folder), &|_| false);
+    let refused = emptied().expect_err("too many").kind();
+    assert_eq!(refused, std::io::ErrorKind::QuotaExceeded);
+    let left = fs::read_dir(folder.join("cache")).expect("a folder");
+    assert_eq!(left.count(), 11);
+    emptied().expect("the rest");
+    assert!(!folder.exists());
 }

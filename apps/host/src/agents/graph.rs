@@ -1,7 +1,7 @@
 //! The code graph of a project: built by the app's own graphify from the committed files of
 //! the branch agents start from, kept in the host's folder and copied into new worktrees.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
@@ -512,13 +512,16 @@ impl AgentCaps {
                 any_case,
             })
             .map_err(std::io::Error::other)?;
-        let tracked = |name: &[u8]| {
-            let path = [FOLDER.as_bytes(), b"/", name].concat();
-            listed.split(|byte| *byte == 0).any(|entry| match any_case {
-                true => entry.eq_ignore_ascii_case(&path),
-                false => entry == path,
-            })
+        let folded = |mut path: Vec<u8>| {
+            if any_case {
+                path.make_ascii_lowercase();
+            }
+            path
         };
+        let listed = listed.split(|byte| *byte == 0);
+        let listed: HashSet<Vec<u8>> = listed.map(|path| folded(path.to_vec())).collect();
+        let tracked =
+            |name: &[u8]| listed.contains(&folded([FOLDER.as_bytes(), b"/", name].concat()));
         at(LOOKED);
         store::emptied(&worktree, &copy, &tracked)
     }
