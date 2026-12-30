@@ -346,10 +346,11 @@ fn an_engine_that_gives_no_answer_is_not_said_to_run() {
     installed(&service);
     let played = Played::serving(0);
     *played.engine.borrow_mut() = Some(Engine::default());
-    for word in ["start", "install"] {
-        let said = act(word, true, &service, &played).unwrap_err();
-        says(&said, &["doesn't answer yet"]);
-    }
+    let said = act("start", true, &service, &played).unwrap_err();
+    says(&said, &["doesn't answer yet"]);
+    let said = act("install", true, &service, &played).unwrap();
+    assert_eq!(played.did(), ["stop", "install"]);
+    says(&said, &["it runs now"]);
 }
 
 /// The words look for the lock where a real host of the same environment takes it.
@@ -391,9 +392,28 @@ fn install_keeps_the_service_of_another_copy_until_told_to_replace_it() {
     says(&said, &[other.to_str().unwrap()]);
     says(&said, &["3 pieces of work", "install --replace"]);
     assert!(played.did().is_empty());
-    act("install", true, &service, &played).unwrap();
-    assert_eq!(played.did(), ["install"]);
+    let said = act("install", true, &service, &played).unwrap();
+    assert_eq!(played.did(), ["stop", "install"]);
+    says(&said, &["it runs now", "It ended 3 pieces of work"]);
     assert!(!service.runs_another_program());
+}
+
+#[test]
+fn install_replace_installs_nothing_beside_a_service_that_does_not_stop() {
+    let (folder, service) = service();
+    let other = folder.path().join("other-copy");
+    std::fs::write(&other, "").unwrap();
+    installed_by(&service, &other);
+    let played = Played {
+        idle: true,
+        ..Played::serving(0)
+    };
+    for says_why in ["still holds the data folder", "still runs"] {
+        let said = act("install", true, &service, &played).unwrap_err();
+        says(&said, &[says_why, "nothing was installed"]);
+        *played.engine.borrow_mut() = None;
+    }
+    assert_eq!(played.did(), ["stop", "stop"]);
 }
 
 #[cfg(not(windows))]

@@ -240,11 +240,18 @@ fn install(
         return Err(ServiceError(refused));
     }
     service.installable()?;
+    if now.status.running {
+        control.stop(service)?;
+    }
     if let Some(engine) = now.others() {
         control.end(service, engine)?;
     }
-    if !now.status.running {
-        let_go(service, control, "nothing was installed")?;
+    let_go(service, control, "nothing was installed")?;
+    if !settled(service, control, false)? {
+        return Err(ServiceError(format!(
+            "{name} was asked to stop and still runs, so nothing was installed. Look again: \
+             crazyagent service status"
+        )));
     }
     control.install(service)?;
     let file = service.definition.display();
