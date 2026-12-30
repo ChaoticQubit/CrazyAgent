@@ -166,6 +166,30 @@ fn a_change_of_a_copy_waits_for_the_read_of_it_and_no_read_starts_meanwhile() {
 }
 
 #[test]
+fn a_change_waits_for_a_long_read_of_its_own_copy_and_not_for_one_of_another() {
+    let (mut case, agent) = ready();
+    let reads = Arc::get_mut(&mut case.caps.reads).expect("no read runs");
+    reads.others_within = SOON;
+    let file = fs::File::create(case.worktree(&agent).join("endless.bin")).expect("a file");
+    file.set_len(1 << 40).expect("longer than git reads");
+    let caps = &case.caps;
+    let soon = || std::time::Instant::now() + Duration::from_secs(2);
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| caps.change_files(&agent.id).is_ok());
+        let said = || super::lock(&caps.reads.doors).of.contains(&agent.id);
+        assert!(poll_until(soon() + Duration::from_secs(30), said));
+        assert!(caps.reads.changing(Some("another")).is_ok());
+        assert!(caps.reads.changing(None).is_err(), "a read is open");
+        let own = scope.spawn(|| caps.reads.changing(Some(&agent.id)).is_ok());
+        assert!(!poll_until(soon(), || own.is_finished()));
+        assert!(caps.reads.changing(Some("another")).is_ok());
+        file.set_len(0).expect("an end");
+        assert!(own.join().expect("the change went on"));
+        assert!(!read.join().expect("the read ended"));
+    });
+}
+
+#[test]
 fn a_change_is_staged_as_one_pack_until_the_project_has_many() {
     let (case, agent) = ready();
     let objects = case.project.join(".git/objects");
