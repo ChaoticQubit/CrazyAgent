@@ -473,7 +473,9 @@ impl ProjectSandbox {
     /// The Seatbelt rule that keeps a process with the whole project writable, such as a project
     /// terminal, out of the git folders of the agents' copies: nothing at or below the project's
     /// `.git/worktrees` is written, made, removed or hard linked, in any letter case, so no rebase,
-    /// cherry-pick, index or `HEAD` it leaves there is taken up by an agent. A copy's own git
+    /// cherry-pick, index or `HEAD` it leaves there is taken up by an agent. The same holds for
+    /// each `.git/crazyagent-*`, where the host sets aside what it reads back, but for the `kept`
+    /// folder of a `.git/crazyagent-kept-*`, whose files are the owner's to take. A copy's own git
     /// folder is kept by [`Self::nested_git_denies`]. A confined agent writes only its own of these
     /// folders and gets no rule, nor does a profile that adds worktrees. Input: the policy.
     /// Output: the rule text, empty when there is none.
@@ -481,13 +483,23 @@ impl ProjectSandbox {
         if self.confinements() > 0 || self.adds_worktrees {
             return String::new();
         }
-        let admins = at_or_below(&format!(
-            "{}/{}/{}",
+        let git = format!(
+            "{}/{}",
             seatbelt_pattern(&self.project_root),
-            any_case(".git"),
-            any_case("worktrees")
+            any_case(".git")
+        );
+        let admins = at_or_below(&format!("{git}/{}", any_case("worktrees")));
+        let aside = at_or_below(&format!("{git}/{}[^/]*", any_case("crazyagent-")));
+        let kept = at_or_below(&format!(
+            "{git}/{}[^/]*/{}",
+            any_case("crazyagent-kept-"),
+            any_case("kept")
         ));
-        format!("(deny file-write* file-link\n  {admins})\n")
+        let text = format!(
+            "(deny file-write* file-link\n  {admins}\n  (require-all {aside} (require-not {kept})))\n"
+        );
+        assert_eq!(text.matches("(regex #\"^/").count(), 3);
+        text
     }
 
     /// The Seatbelt rule that keeps the submodule store out of agent hands. Git keeps a
