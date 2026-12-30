@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::VoidListener;
@@ -189,7 +190,8 @@ fn a_terminal_is_asked_how_it_draws_and_no_answer_counts_as_uneven() {
     let asked = |answers: &[Option<(u16, u16)>]| {
         let mut left = answers.iter();
         let mut out = Vec::new();
-        let draws = ask_draws(&mut out, || {
+        let nothing = || Ok(());
+        let draws = ask_draws(&mut out, nothing, || {
             let answer = left.next().expect("no more questions than answers");
             answer.ok_or_else(|| io::ErrorKind::TimedOut.into())
         });
@@ -203,4 +205,52 @@ fn a_terminal_is_asked_how_it_draws_and_no_answer_counts_as_uneven() {
     assert_eq!(asked(&[Some((6, 0)), Some((6, 0))]), (true, false));
     assert_eq!(asked(&[Some((2, 1)), Some((4, 1))]), (false, false));
     assert_eq!(asked(&[None]), (false, false));
+}
+
+#[test]
+fn a_reply_that_waited_before_the_first_question_is_no_answer() {
+    let waiting = RefCell::new(VecDeque::from([(1, 5), (1, 5)]));
+    let mut answers = [(6, 0), (8, 0)].into_iter();
+    let drop_waiting = || {
+        waiting.borrow_mut().clear();
+        Ok(())
+    };
+    let cursor = || {
+        let mut waiting = waiting.borrow_mut();
+        waiting.extend(answers.next());
+        Ok(waiting.pop_front().expect("an answer"))
+    };
+    let draws = ask_draws(&mut Vec::new(), drop_waiting, cursor).unwrap();
+    assert_eq!(draws, Draws::AS_COUNTED);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_waits_in_a_terminals_input_is_dropped_and_what_comes_later_is_read() {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
+
+    let far = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&far).unwrap();
+    unlockpt(&far).unwrap();
+    let name = ptsname(&far, Vec::new()).unwrap().into_string().unwrap();
+    let mut near = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(name)
+        .unwrap();
+    let mut raw = tcgetattr(&near).unwrap();
+    raw.make_raw();
+    tcsetattr(&near, OptionalActions::Now, &raw).unwrap();
+    let mut far = std::fs::File::from(far);
+    far.write_all(b"\x1b[5;1R\x1b[5;1R").unwrap();
+    drop_waiting_in(&near).unwrap();
+    far.write_all(b"\x1b[1;7R").unwrap();
+    let mut read = [0; 32];
+    let count = near.read(&mut read).unwrap();
+    assert_eq!(&read[..count], b"\x1b[1;7R");
 }

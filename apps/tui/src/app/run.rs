@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::LocalSet;
 
-use super::paint::{Painter, ask_draws};
+use super::paint::{Painter, ask_draws, drop_waiting};
 use super::places::Places;
 use super::{App, Effect, screen};
 use crate::glyphs::{self, Glyphs};
@@ -309,7 +309,7 @@ pub fn run(session: Session, kept_in: Option<PathBuf>) -> io::Result<()> {
         .enable_all()
         .build()?;
     drop(ratatui::try_init()?);
-    let draws = ask_draws(&mut io::stdout(), crossterm::cursor::position)
+    let draws = ask_draws(&mut io::stdout(), drop_waiting, crossterm::cursor::position)
         .inspect_err(|_| ratatui::restore())?;
     draws_as(draws);
     let glyphs = if draws.narrow {

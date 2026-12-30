@@ -136,11 +136,36 @@ impl<W: Write> Backend for Painter<W> {
     }
 }
 
+/// Drops what waits in this terminal's input, such as the replies to a program that ran before.
+/// Output: none, or why the terminal could not be opened or asked.
+pub(super) fn drop_waiting() -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::IsTerminal as _;
+        let stdin = io::stdin();
+        match stdin.is_terminal() {
+            true => drop_waiting_in(&stdin),
+            false => drop_waiting_in(&std::fs::File::open("/dev/tty")?),
+        }
+    }
+    #[cfg(not(unix))]
+    Ok(())
+}
+
+#[cfg(unix)]
+fn drop_waiting_in(terminal: &impl std::os::fd::AsFd) -> io::Result<()> {
+    use rustix::termios::{QueueSelector, tcflush};
+    Ok(tcflush(terminal, QueueSelector::IFlush)?)
+}
+
 /// Finds out how this terminal draws what terminals differ on, by drawing a little of it on an
-/// empty screen and asking where the cursor went. Inputs: the terminal and the question for
-/// the cursor's column and row. Output: the answer; one that does not come counts as uneven.
+/// empty screen and asking where the cursor went. Inputs: the terminal, what drops the input
+/// that waits before the first question and the question for the cursor's column and row.
+/// Output: the answer; one that does not come, or that input that
+/// could not be dropped may stand before, counts as uneven.
 pub(super) fn ask_draws(
     out: &mut impl Write,
+    drop_waiting: impl FnOnce() -> io::Result<()>,
     mut cursor: impl FnMut() -> io::Result<(u16, u16)>,
 ) -> io::Result<Draws> {
     const NARROW: &str = "α─•→…é";
@@ -157,7 +182,10 @@ pub(super) fn ask_draws(
         let found = cursor().ok();
         Ok(found.map(|(x, y)| y == 0 && usize::from(x) == width(text)))
     };
-    let narrow = fits(NARROW)?;
+    let narrow = match drop_waiting() {
+        Ok(()) => fits(NARROW)?,
+        Err(_) => None,
+    };
     let joined = match narrow {
         None => None,
         Some(_) => fits(&JOINED.concat())?,
