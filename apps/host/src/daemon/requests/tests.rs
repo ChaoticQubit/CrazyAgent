@@ -830,3 +830,54 @@ fn a_folder_of_more_files_than_one_reply_lists_is_refused_by_name() {
     let more = preview(sdk::LIST_ITEMS_MAX + 1);
     assert_eq!(more["refusal"]["code"], "memory_folder_files", "{more}");
 }
+
+#[test]
+fn a_picked_copy_goes_after_its_import_or_cancel_unless_a_pack_names_it() {
+    let mut rig = rig();
+    let session = rig.session_of("memory-ui");
+    let picked = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(picked.path()).unwrap();
+    let kept = |rig: &Rig, words: &str| {
+        fs::write(folder.join("style.md"), words).unwrap();
+        let reply = rig.ask(&json!({
+            "op":"pick","session":session,"picking":"keep_folder","value":folder
+        }));
+        reply["folder"].as_str().expect("a copy").to_owned()
+    };
+    let call = |rig: &Rig, capability: &str, input: Value| {
+        let input = input.to_string();
+        let reply = rig.ask(&json!({
+            "op":"call","session":session,"capability":capability,"phase":"act","input":input
+        }));
+        assert!(reply.get("output").is_some(), "{capability}: {reply}");
+    };
+    let held = |rig: &Rig, id: &str| {
+        rig._state
+            .path()
+            .join(crate::sdk_folders::STORE)
+            .join(id)
+            .exists()
+    };
+
+    let imported = kept(&rig, "Imported.");
+    assert!(held(&rig, &imported));
+    let done = json!({"project": "p1", "folder": imported});
+    call(&rig, "memory.import_folder", done);
+    assert!(!held(&rig, &imported), "the copy of an import stayed");
+
+    let cancelled = kept(&rig, "Cancelled.");
+    call(&rig, "memory.drop_folder", json!({"folder": cancelled}));
+    assert!(!held(&rig, &cancelled), "the copy of a cancel stayed");
+
+    let used = kept(&rig, "A skill's.");
+    let tx = rig.writer.transaction().unwrap();
+    {
+        let log = crate::serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = crate::sdk_storage::StorageCaps::new(&log, 1);
+        let record = format!(r#"{{"folder":"{used}"}}"#).into_bytes();
+        sdk::generated::storage::Provide::put(&storage, "packs", "skill.a".into(), record).unwrap();
+    }
+    tx.commit().unwrap();
+    call(&rig, "memory.drop_folder", json!({"folder": used}));
+    assert!(held(&rig, &used), "a pack's copy was dropped");
+}

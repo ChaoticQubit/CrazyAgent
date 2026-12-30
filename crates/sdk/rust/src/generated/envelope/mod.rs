@@ -1311,6 +1311,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(memory::PreviewFolderOutput::from),
             )
         }
+        "memory.drop_folder" => {
+            let (p0,) = crate::wire::call_input::<memory::DropFolderInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.memory_drop_folder(p0)
+                    .map(memory::DropFolderOutput::from),
+            )
+        }
         "memory.import_folder" => {
             let (p0, p1) =
                 crate::wire::call_input::<memory::ImportFolderInput>(input)?.into_parts();
@@ -2525,6 +2532,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "memory.save_unchecked" => Some(&super::memory::SAVE_UNCHECKED),
         "memory.recall" => Some(&super::memory::RECALL),
         "memory.preview_folder" => Some(&super::memory::PREVIEW_FOLDER),
+        "memory.drop_folder" => Some(&super::memory::DROP_FOLDER),
         "memory.import_folder" => Some(&super::memory::IMPORT_FOLDER),
         "message_rows.send" => Some(&super::message_rows::SEND),
         "message_rows.reply" => Some(&super::message_rows::REPLY),

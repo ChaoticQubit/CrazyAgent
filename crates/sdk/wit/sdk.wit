@@ -1803,6 +1803,8 @@ interface memory {
 
   preview-folder: func(project: string, folder: string) -> result<imported, refusal>;
 
+  drop-folder: func(folder: string) -> result<_, refusal>;
+
   import-folder: func(project: string, folder: string) -> result<imported, refusal>;
 }
 

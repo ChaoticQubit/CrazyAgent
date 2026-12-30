@@ -228,6 +228,11 @@ impl Serve for Memory {
         import::preview(&Live(host), &project, &Picked(host, folder))
     }
 
+    /// Serves memory.drop_folder, whose copy the host throws away once this has answered.
+    fn drop_folder(&self, _: &dyn sdk::Host, _: &'static str, _: String) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     /// Serves memory.import_folder.
     fn import_folder(
         &self,

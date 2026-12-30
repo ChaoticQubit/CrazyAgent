@@ -1544,6 +1544,17 @@ impl memory::Serve for Unserved {
         })
     }
 
+    fn drop_folder(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _folder: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn import_folder(
         &self,
         _host: &dyn sdk::Host,
@@ -7075,6 +7086,27 @@ impl sdk::Host for Bound<'_, '_> {
                     .preview_folder(&host, self.caller.plugin(), project, folder)
             },
             memory::check_preview_folder_output,
+        )
+    }
+
+    /// Calls memory.drop_folder (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_drop_folder(&self, folder: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &memory::DROP_FOLDER,
+            folder,
+            |folder| memory::check_drop_folder_input(folder),
+            |provider, folder| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .drop_folder(&host, self.caller.plugin(), folder)
+            },
+            memory::check_drop_folder_output,
         )
     }
 

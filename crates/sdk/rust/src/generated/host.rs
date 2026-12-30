@@ -1187,6 +1187,9 @@ pub trait Host {
         folder: alloc::string::String,
     ) -> Result<memory::Imported, Refusal>;
 
+    /// Calls memory.drop_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_drop_folder(&self, folder: alloc::string::String) -> Result<(), Refusal>;
+
     /// Calls memory.import_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn memory_import_folder(
         &self,
