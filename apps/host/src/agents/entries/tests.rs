@@ -7,7 +7,9 @@ use sdk::generated::agents::{Agent, Provide};
 use super::ENTRIES_MAX;
 use crate::agents::land::putback_tests::{accept, code, finished};
 use crate::agents::land::settle_tests::stopped_at;
+use crate::agents::tests::policy::under;
 use crate::agents::tests::{Case, PLUGIN, git};
+use crate::project_policy::new_project_policy;
 
 fn entry(case: &Case, name: &str) -> PathBuf {
     case.project.join(".git/worktrees").join(name)
@@ -33,18 +35,31 @@ fn owners(case: &Case, place: &Path) -> PathBuf {
     entry(case, place.rsplit('/').next().expect("a name"))
 }
 
+/// Runs a row on a project whose agents share its git folder and on one whose agents have
+/// their own.
+fn each_kind(row: impl Fn(Case)) {
+    row(Case::new());
+    row(under(new_project_policy()).0);
+}
+
 #[test]
 fn an_agents_entry_goes_with_its_copy() {
-    let case = Case::new();
-    let (agent, copy) = done(&case);
-    assert!(entry(&case, &agent.id).exists());
-    discard(&case, &agent);
-    assert!(!copy.exists() && !entry(&case, &agent.id).exists());
+    each_kind(|case| entry_goes(&case));
+}
+
+fn entry_goes(case: &Case) {
+    let (agent, copy) = done(case);
+    assert!(entry(case, &agent.id).exists());
+    discard(case, &agent);
+    assert!(!copy.exists() && !entry(case, &agent.id).exists());
 }
 
 #[test]
 fn the_next_start_removes_the_entries_of_copies_that_are_gone() {
-    let mut case = Case::new();
+    each_kind(next_start_removes);
+}
+
+fn next_start_removes(mut case: Case) {
     let [(accepted, first), (discarded, _), (lost, last)] = [(); 3].map(|()| done(&case));
     accept(&case, &accepted).expect("accepted");
     fs::remove_dir_all(&first).expect("deleted by hand");

@@ -237,6 +237,10 @@ fn a_conflict_changes_nothing_until_the_agent_has_merged_the_branch_itself() {
         put(&copy, "both.txt", "agent\ntwo\nthree\n");
         run(&copy, &["add", "-A"]);
         run(&copy, &["commit", "-qm", "both"]);
+        put(&copy, "staged.txt", "staged later\n");
+        run(&copy, &["add", "staged.txt"]);
+        put(&copy, "kept.txt", "not staged either\n");
+        put(&copy, "loose.txt", "loose\n");
         let main = owner_step(case, "both.txt", "owner\ntwo\nthree\n");
         let before = copy_state(&copy);
         let refused = Err("agents_update_conflict".to_owned());
@@ -244,13 +248,20 @@ fn a_conflict_changes_nothing_until_the_agent_has_merged_the_branch_itself() {
         assert_eq!(copy_state(&copy), before, "{what}");
         let conflicts = Err("agents_accept_conflict".to_owned());
         assert_eq!(accept(case, &agent), conflicts, "{what}");
+        assert_eq!(copy_state(&copy), before, "{what}");
+        run(&copy, &["add", "-A"]);
+        run(&copy, &["commit", "-qm", "all"]);
 
         let ours = ["merge", "-q", "--no-edit", "-X", "ours", &main];
         run(&copy, &ours);
         put(&copy, "both.txt", "agent and owner\ntwo\nthree\n");
         owner_step(case, "owner.txt", "theirs\n");
         update(case, &agent).expect(what);
-        holds_work(&copy, &own, what);
+        let commits = run(&copy, &["rev-list", "HEAD"]);
+        assert!(commits.contains(&own), "{what}");
+        assert_eq!(text(&copy, "staged.txt"), "staged later\n", "{what}");
+        assert_eq!(text(&copy, "kept.txt"), "not staged either\n", "{what}");
+        assert_eq!(text(&copy, "loose.txt"), "loose\n", "{what}");
         let wanted = "agent and owner\ntwo\nthree\n";
         assert_eq!(text(&copy, "both.txt"), wanted, "{what}");
         assert_eq!(text(&copy, "owner.txt"), "theirs\n", "{what}");
@@ -385,6 +396,28 @@ fn an_update_from_commits_the_owner_took_back_brings_in_none_of_them() {
         let history = git(&case.project, &["rev-list", "HEAD"]);
         assert!(!history.contains(&first), "{what}");
     });
+}
+
+#[test]
+fn an_update_of_a_copy_that_is_off_its_branch_leaves_its_commits_there() {
+    for args in [
+        &["checkout", "-q", "--detach"][..],
+        &["checkout", "-q", "-b", "mine"],
+    ] {
+        each_under(&MODES[..1], |case, _, _, what| {
+            let what = &format!("{what} {args:?}");
+            let (agent, copy, own) = worked(case);
+            run(&copy, args);
+            let off = own_step(&copy, "off.txt");
+            owner_step(case, "owner.txt", "theirs\n");
+            update(case, &agent).expect(what);
+            assert_eq!(run(&copy, &["rev-parse", "HEAD"]), off, "{what}");
+            holds_work(&copy, &own, what);
+            assert_eq!(text(&copy, "off.txt"), "mine\n", "{what}");
+            assert_eq!(text(&copy, "owner.txt"), "theirs\n", "{what}");
+            lands_what_was_shown(case, &agent, &copy, what);
+        });
+    }
 }
 
 #[test]

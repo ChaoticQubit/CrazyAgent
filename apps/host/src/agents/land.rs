@@ -408,8 +408,8 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Input: the record, still
-    /// discarded, and the commit of the changes.
+    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Input:
+    /// the record, still discarded, and the commit of the changes.
     fn copy_again(&self, record: &Record, kept: &str) -> Result<(), &'static str> {
         let git = self.git(&record.root);
         self.checkout(record, &Self::worktree(record))?;

@@ -259,6 +259,11 @@ fn has_all_again(case: &Case, agent: &Agent, commits: &str) {
     case.caps
         .restore(PLUGIN, agent.id.clone())
         .expect("restored");
+    has_all(case, agent, commits);
+}
+
+/// Compares the commits and files of an agent's copy with what it had.
+fn has_all(case: &Case, agent: &Agent, commits: &str) {
     let copy = case.worktree(agent);
     assert_eq!(git(&copy, &["log", "--format=%H"]), commits);
     assert_eq!(
@@ -288,6 +293,26 @@ fn a_restored_copy_in_the_projects_git_has_its_commits_and_files() {
     has_all_again(&case, &agent, &commits);
     discarded(&case, &agent.id);
     has_all_again(&case, &agent, &commits);
+}
+
+#[test]
+fn a_restore_stopped_at_any_point_gives_packed_commits_back_when_tried_again() {
+    let mut case = Case::new();
+    let (agent, commits) = committed(&case);
+    git(&case.project, &["pack-refs", "--all"]);
+    discarded(&case, &agent.id);
+    let restore = |case: &Case| case.caps.restore(PLUGIN, agent.id.clone()).map(drop);
+    let (points, _) = stopped_at(usize::MAX, || restore(&case));
+    assert!(points.iter().any(|point| point == "restored"), "{points:?}");
+    for number in 1..=points.len() {
+        git(&case.project, &["pack-refs", "--all"]);
+        discarded(&case, &agent.id);
+        stopped_at(number, || restore(&case));
+        case.caps = case.restarted();
+        let again = restore(&case).is_ok();
+        assert_eq!(again, number <= 2, "{number}");
+        has_all(&case, &agent, &commits);
+    }
 }
 
 #[test]
@@ -321,6 +346,7 @@ fn a_merge_of_another_branch_is_still_seen_after_a_discard_and_a_restore() {
     let (agent, _) = committed(&case);
     let copy = case.worktree(&agent);
     git(&copy, &["merge", "-q", "--no-ff", "--no-edit", "side"]);
+    git(&case.project, &["pack-refs", "--all"]);
     let refused = Err("agents_merged_other_work".to_owned());
     assert_eq!(accept(&case, &agent), refused);
     discarded(&case, &agent.id);
