@@ -10,7 +10,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(test, windows))]
-mod windows_tests;
+pub(crate) mod windows_tests;
 
 #[cfg(unix)]
 pub use unix::{Below, told};
