@@ -99,6 +99,7 @@ impl AgentCaps {
         file: &Path,
     ) -> Result<(), &'static str> {
         own_branch::quarantine(quarantine, &record.root)?;
+        own_branch::cut_short(quarantine, &record.root)?;
         let lease = Lease {
             gitdir: quarantine.to_path_buf(),
             path: worktree.to_path_buf(),

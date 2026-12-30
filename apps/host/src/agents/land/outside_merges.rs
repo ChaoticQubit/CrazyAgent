@@ -138,6 +138,7 @@ pub(super) fn beside_own<T>(
         path: copy.clone(),
     };
     let done = own_branch::staging(&folder, &record.root, &copy, &record.branch, commit)
+        .and_then(|()| own_branch::cut_short(&folder, &record.root))
         .and_then(|()| run(lease));
     let _ = fs::remove_dir_all(&folder);
     done

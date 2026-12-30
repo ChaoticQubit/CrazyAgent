@@ -200,15 +200,41 @@ fn message(text: String) -> Result<Command, &'static str> {
         .ok_or("terminal_message_invalid")
 }
 
-/// Types the message the owner sent from the box into the view's program, then Enter.
+/// Which terminal's host types a message sent beside a view, none for a shell, which the view
+/// types into itself. Input: what [`Terminals::behind`] says of the view.
 ///
 /// # Errors
 ///
-/// `terminal_message_invalid`, else the view's own code.
+/// `native_terminal_view_unknown` for a view that shows no terminal.
+fn typed_by_host(behind: Option<(String, bool)>) -> Result<Option<String>, &'static str> {
+    let (terminal, shell) = behind.ok_or("native_terminal_view_unknown")?;
+    Ok((!shell).then_some(terminal))
+}
+
+/// Types the message the owner sent from the box into the view's program, then Enter. Into
+/// an agent's terminal the host types it, and only where no question can be hidden.
+///
+/// # Errors
+///
+/// `terminal_message_invalid`, the view's own code, or a code of
+/// [`terminals::message_host`].
 #[tauri::command]
-pub async fn terminal_send(window: Webview, view: u64, text: String) -> Result<(), String> {
+pub async fn terminal_send(
+    window: Webview,
+    terminals: State<'_, Arc<Terminals>>,
+    session: State<'_, Session>,
+    view: u64,
+    text: String,
+) -> Result<(), String> {
     let call = message(text)?;
-    apply(window.app_handle(), window.label(), view, vec![call]).await
+    let app = window.app_handle();
+    match (typed_by_host(terminals.behind(view))?, call) {
+        (Some(terminal), Command::Send(text)) => {
+            apply(app, window.label(), view, vec![Command::Ready]).await?;
+            terminals::message_host(&session, &terminal, &text).await
+        }
+        (_, call) => apply(app, window.label(), view, vec![call]).await,
+    }
 }
 
 /// Ends what runs in a terminal the shell opened and takes its view away.
@@ -268,6 +294,14 @@ mod tests {
             assert_eq!(message(wrong).err(), Some("terminal_message_invalid"));
         }
         assert!(calls_for("send").is_none());
+    }
+
+    #[test]
+    fn the_host_types_into_an_agents_terminal_and_the_view_into_a_shell() {
+        let behind = |shell| Some(("t1".to_owned(), shell));
+        assert_eq!(typed_by_host(behind(false)), Ok(Some("t1".to_owned())));
+        assert_eq!(typed_by_host(behind(true)), Ok(None));
+        assert_eq!(typed_by_host(None), Err("native_terminal_view_unknown"));
     }
 
     #[test]

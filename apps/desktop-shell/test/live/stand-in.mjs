@@ -35,9 +35,11 @@ function streamed(tool) {
 
 /** Answers on the loopback as a model provider that lists one model and refuses every prompt.
  * Input: a tool to call once instead when a prompt offers it, or null. Output: its base URL,
- * the requests it was sent and the close. */
+ * the requests it was sent, `after`, which sets how many milliseconds a prompt waits for its
+ * refusal, and the close. */
 export async function standIn(tool = null) {
   const sent = [];
+  let wait = 0;
   const server = createServer((request, response) => {
     let body = "";
     request.on("data", (part) => { body += part; });
@@ -50,9 +52,11 @@ export async function standIn(tool = null) {
         response.end(streamed(calling ? tool : null));
         return;
       }
-      response.writeHead(listing ? 200 : 400, { "content-type": "application/json" });
-      response.end(JSON.stringify(listing ? { data: [{ id: MODEL }] }
-        : { type: "error", error: { type: "invalid_request_error", message: REFUSAL } }));
+      setTimeout(() => {
+        response.writeHead(listing ? 200 : 400, { "content-type": "application/json" });
+        response.end(JSON.stringify(listing ? { data: [{ id: MODEL }] }
+          : { type: "error", error: { type: "invalid_request_error", message: REFUSAL } }));
+      }, listing ? 0 : wait);
     });
   });
   await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
@@ -60,7 +64,7 @@ export async function standIn(tool = null) {
     server.close();
     server.closeAllConnections();
   };
-  return { url: `http://127.0.0.1:${server.address().port}/v1`, sent, close };
+  return { url: `http://127.0.0.1:${server.address().port}/v1`, sent, after: (ms) => { wait = ms; }, close };
 }
 
 /** Fails on a request a harness has no reason to make of its model. Input: the requests. */

@@ -191,13 +191,13 @@ impl AgentCaps {
                     .get(&record.id)
                     .is_some_and(|last| last.terminal);
                 let typed = screen.is_some() && !continued && last_had_one && !record.is_session();
-                if let Some(keys) = typed.then(|| typing::paste(&record.task)).flatten() {
+                if typed {
                     typing::Typing {
                         runs: Arc::clone(&self.runs),
                         owner,
                         run,
                         codex: record.harness == "codex",
-                        keys,
+                        task: record.task.clone(),
                         note,
                         within: self.ready_within,
                     }

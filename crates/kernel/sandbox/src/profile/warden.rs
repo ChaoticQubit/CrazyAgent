@@ -47,10 +47,9 @@ pub struct Warden {
 }
 
 /// No warden exists off macOS: Bubblewrap's PID namespace and the Windows job end a run's processes
-/// themselves. Under the Linux Landlock helper alone the control group [`contained`] gives a run
-/// ends them. Where this process may make no such group, a process in a session of its own can
-/// outlive the run, so the engine trusts no path below a folder such a run could write: an agent
-/// home's reset walks it through handles.
+/// themselves. Under the Linux Landlock helper a process that starts its own session leaves the
+/// process group that stopping the run signals and can outlive the run, so the engine trusts no
+/// path below a folder such a run could write: an agent home's reset walks it through handles.
 #[cfg(not(target_os = "macos"))]
 #[derive(Debug)]
 pub enum Warden {}
@@ -288,18 +287,7 @@ impl kernel_processes::exec::Containment for Warden {
 }
 
 /// [`spawn`] as a process table's [`kernel_processes::exec::Spawn`]: ending the run then
-/// fires its warden, or on Linux ends the control group of a run under the Landlock helper alone.
-/// Input: the command. Output: the child and what ends its run, or none.
-#[cfg(target_os = "linux")]
-pub fn contained(
-    command: &mut Command,
-) -> io::Result<(Child, Option<Box<dyn kernel_processes::exec::Containment>>)> {
-    crate::linux::cgroup::contained(command)
-}
-
-/// [`spawn`] as a process table's [`kernel_processes::exec::Spawn`]: ending the run then
 /// fires its warden. Input: the command. Output: the child and its warden, or none.
-#[cfg(not(target_os = "linux"))]
 pub fn contained(
     command: &mut Command,
 ) -> io::Result<(Child, Option<Box<dyn kernel_processes::exec::Containment>>)> {

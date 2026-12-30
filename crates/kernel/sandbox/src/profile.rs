@@ -6,9 +6,6 @@ pub mod command;
 pub mod consts;
 /// The names that tell an agent's own lineage: the lineage variable and token.
 pub mod env;
-/// The names of an agent home that its next launch reads, which neither the Seatbelt profile nor
-/// the Linux call supervisor lets the agent change.
-pub(crate) mod home_names;
 /// The installed boundary every launch takes: the profile on disk and the platform launch.
 pub mod installed;
 

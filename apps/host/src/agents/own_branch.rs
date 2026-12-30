@@ -135,6 +135,14 @@ pub(super) fn checked_out(git: &Path) -> Option<On> {
     }
 }
 
+/// The commits a merge that is not committed yet brings in, read as a file with no git run.
+/// Input: the folder the copy's `HEAD` is in. Output: them, none when no merge is under way.
+pub(super) fn merging(git: &Path) -> Vec<String> {
+    let text = inside(git, "MERGE_HEAD").unwrap_or_default();
+    let commits = text.lines().filter(|line| is_commit(line));
+    commits.map(str::to_owned).collect()
+}
+
 /// Makes the repository the host packs an agent's commits from: its own files only, which
 /// borrow the objects of the agent and of the project, so no setting of the agent's is read.
 /// Inputs: the folder to make, the project root, the worktree, the branch and its commit.
@@ -167,6 +175,16 @@ pub(super) fn staging(
     fs::write(folder.join("objects/info/alternates"), alternates).map_err(failed)?;
     fs::write(name, format!("{head}\n")).map_err(failed)?;
     fs::write(folder.join("HEAD"), format!("ref: refs/heads/{branch}\n")).map_err(failed)
+}
+
+/// Tells a repository made by [`staging`] where the project's history is cut short, so a read of
+/// the commits both hold does not ask for older ones. Inputs: its folder and the project root.
+/// Output: done, or `agents_own_branch_failed`.
+pub(super) fn cut_short(folder: &Path, root: &Path) -> Result<(), &'static str> {
+    match inside(&root.join(".git"), "shallow") {
+        Some(text) => fs::write(folder.join("shallow"), text).map_err(|_| FAILED),
+        None => Ok(()),
+    }
 }
 
 /// Writes an empty repository of the host's own that reads the project's objects and none of

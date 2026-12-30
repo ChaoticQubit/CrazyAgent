@@ -13,7 +13,7 @@ use crate::project_policy::new_project_policy;
 
 const MODES: [LandingMode; 2] = [LandingMode::Squash, LandingMode::Merge];
 
-fn save(case: &Case, branch: Option<&str>, mode: LandingMode) {
+pub(super) fn save(case: &Case, branch: Option<&str>, mode: LandingMode) {
     let branch = branch.map(str::to_owned);
     let landing = Landing { branch, mode };
     let saved = case.caps.save_landing(PLUGIN, "p1".into(), landing);
@@ -75,12 +75,12 @@ fn how_long_a_start_and_an_update_take() {
 }
 
 /// Runs git in a copy as an agent that calls it by its full path.
-fn run(copy: &Path, args: &[&str]) -> String {
+pub(super) fn run(copy: &Path, args: &[&str]) -> String {
     let named = ["-c", "user.name=Agent", "-c", "user.email=a@x.invalid"];
     git(copy, &[&named[..], args].concat())
 }
 
-fn own_step(copy: &Path, file: &str) -> String {
+pub(super) fn own_step(copy: &Path, file: &str) -> String {
     put(copy, file, "mine\n");
     run(copy, &["add", "--", file]);
     run(copy, &["commit", "-qm", &format!("own step {file}")]);
@@ -89,12 +89,12 @@ fn own_step(copy: &Path, file: &str) -> String {
 
 /// Every kind of copy an agent has, one that shares the project's git folder and one with its
 /// own, under every kind of commit the owner can choose.
-fn each(row: impl Fn(&mut Case, LandingMode, bool, &str)) {
+pub(super) fn each(row: impl Fn(&mut Case, LandingMode, bool, &str)) {
     each_under(&MODES, row);
 }
 
 /// [`each`] under some kinds of commit alone.
-fn each_under(modes: &[LandingMode], row: impl Fn(&mut Case, LandingMode, bool, &str)) {
+pub(super) fn each_under(modes: &[LandingMode], row: impl Fn(&mut Case, LandingMode, bool, &str)) {
     for own in [false, true] {
         for &mode in modes {
             let mut case = match own {
@@ -122,18 +122,18 @@ fn worked(case: &Case) -> (Agent, PathBuf, String) {
     (agent, copy, own)
 }
 
-fn owner_step(case: &Case, file: &str, text: &str) -> String {
+pub(super) fn owner_step(case: &Case, file: &str, text: &str) -> String {
     put(&case.project, file, text);
     commit(case);
     git(&case.project, &["rev-parse", "HEAD"])
 }
 
-fn update(case: &Case, agent: &Agent) -> Result<(), String> {
+pub(super) fn update(case: &Case, agent: &Agent) -> Result<(), String> {
     case.caps.update(PLUGIN, agent.id.clone()).map_err(code)
 }
 
 /// The text of a file of a folder, empty when it is not there.
-fn text(folder: &Path, file: &str) -> String {
+pub(super) fn text(folder: &Path, file: &str) -> String {
     fs::read_to_string(folder.join(file)).unwrap_or_default()
 }
 
@@ -170,7 +170,7 @@ const WORK: [&str; 6] = [
 ];
 
 /// Accepts and compares the project with the copy, whose files the owner was shown.
-fn lands_what_was_shown(case: &Case, agent: &Agent, copy: &Path, what: &str) {
+pub(super) fn lands_what_was_shown(case: &Case, agent: &Agent, copy: &Path, what: &str) {
     let shown = case.caps.diff(PLUGIN, agent.id.clone(), 0);
     let shown = shown.expect("a diff").tree;
     let files = on_disk(copy);
@@ -222,7 +222,7 @@ fn an_update_after_an_update_keeps_every_commit_between_them() {
 }
 
 /// Everything of a copy a refused update must leave: its files, its commit and its branch.
-fn copy_state(copy: &Path) -> (String, String, String) {
+pub(super) fn copy_state(copy: &Path) -> (String, String, String) {
     (
         format!("{:?}", on_disk(copy)),
         run(copy, &["rev-parse", "HEAD"]),
@@ -438,6 +438,7 @@ fn an_update_starts_no_more_git_runs_than_it_needs() {
     commits.extend([
         ("Commit", 2),
         ("IsAncestor", 2),
+        ("MergeBase", 1),
         ("MergeTree", 2),
         ("TreeOf", 1),
     ]);

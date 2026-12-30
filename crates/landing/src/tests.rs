@@ -916,17 +916,18 @@ fn the_whole_reads_write_to_a_named_file_and_take_no_option_as_a_value() {
     }
 }
 
-/// The best common commit is read in the leased repository when one is given, of full commits
-/// alone, and writes nothing.
+/// The best common commits are read in the leased repository when one is given, of full commits
+/// alone, at least two and not too many, and writes nothing.
 #[test]
-fn a_common_commit_is_asked_of_two_full_commits() {
-    let shared = |lease: Option<Lease>, ours: &str| Verb::MergeBase {
+fn common_commits_are_asked_of_full_commits() {
+    let among = |lease: Option<Lease>, commit: &str, others: usize| Verb::MergeBase {
         lease,
-        ours: ours.to_owned(),
-        theirs: OID.to_owned(),
+        commit: commit.to_owned(),
+        others: vec![OID.to_owned(); others],
     };
+    let shared = |lease: Option<Lease>, commit: &str| among(lease, commit, 2);
     let built = words(&prefix(), &shared(Some(lease()), OID)).unwrap();
-    let tail = ["merge-base", "--end-of-options", OID, OID].map(str::to_owned);
+    let tail = ["merge-base", "--all", "--end-of-options", OID, OID, OID].map(str::to_owned);
     assert_eq!(built[built.len() - tail.len()..], tail);
     assert!(
         built.contains(&native("/w/repo/.git/worktrees/lease")),
@@ -935,6 +936,29 @@ fn a_common_commit_is_asked_of_two_full_commits() {
     assert!(!shared(None, OID).writes());
     assert_eq!(words(&prefix(), &shared(None, "main")), Err(COMMIT_INVALID));
     assert_eq!(words(&prefix(), &shared(None, "-x")), Err(OPTION_SHAPED));
+    words(&prefix(), &among(None, OID, TIPS_MAX)).unwrap();
+    for others in [0, TIPS_MAX + 1] {
+        assert_eq!(words(&prefix(), &among(None, OID, others)), Err(TOO_MANY));
+    }
+}
+
+#[test]
+fn printed_commits_are_read_whole_or_refused() {
+    let line = format!("{OID}\n");
+    assert_eq!(object_ids(b""), Ok(Vec::new()));
+    assert_eq!(
+        object_ids(line.repeat(2).as_bytes()),
+        Ok(vec![OID.to_owned(); 2])
+    );
+    for bad in [
+        OID.to_owned(),
+        format!("{line}\n"),
+        format!("{line}short\n"),
+    ] {
+        assert_eq!(object_ids(bad.as_bytes()), Err(COMMIT_INVALID), "{bad:?}");
+    }
+    let many = line.repeat(TIPS_MAX + 1);
+    assert_eq!(object_ids(many.as_bytes()), Err(TOO_MANY));
 }
 
 /// Which commands write in a git folder: every one whose fixed words git writes for, and none
