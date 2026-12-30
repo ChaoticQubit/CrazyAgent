@@ -81,6 +81,7 @@ test("a message the agent could take as an answer is refused with what to do", a
     ["agents_terminal_unjudged", /can't tell whether the agent is asking something, so nothing was sent/u],
     ["agents_terminal_not_ready", /isn't ready for a message yet/u],
     ["agents_message_unconfirmed", /may be in the agent's terminal without having been sent/u],
+    ["agents_message_held", /pasted, but Enter was not pressed/u],
     ["terminal_unknown", /program ended/u],
     ["agents_not_running", /program ended/u],
   ];
@@ -93,7 +94,7 @@ test("a message the agent could take as an answer is refused with what to do", a
 });
 
 test("with Message box only, a refusal that asks for the terminal says how to type there", async () => {
-  for (const code of ["agents_terminal_asking", "agents_terminal_unjudged"]) {
+  for (const code of ["agents_terminal_asking", "agents_terminal_unjudged", "agents_message_held"]) {
     const app = await opened("box", code);
     await app.terminals.send("go");
     assert.match(app.state().message, /choose Both under Settings, Terminal, Typing/u, code);

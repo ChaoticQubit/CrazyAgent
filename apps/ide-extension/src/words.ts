@@ -12,6 +12,8 @@ const SENTENCES: Readonly<Record<string, string>> = {
     "CrazyAgent cannot tell whether you have something half typed in the agent's terminal. Type this message there.",
   agents_not_running: "The agent has stopped. Start it again in CrazyAgent.",
   agents_message_invalid: SHAPE,
+  agents_message_held:
+    "The text was pasted into the agent's terminal, but Enter was not pressed, because the agent may be asking something. Look there before you send it again.",
   agents_message_unconfirmed: "The text is in the agent's terminal, but it may not have been sent.",
   ide_message_invalid: SHAPE,
   ide_messages_too_many:

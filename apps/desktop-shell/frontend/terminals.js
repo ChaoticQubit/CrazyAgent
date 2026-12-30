@@ -119,12 +119,14 @@ const UNSENT = Object.freeze({
   agents_terminal_asking: "The agent is asking you to choose, so nothing was sent. Answer it in the terminal.",
   agents_terminal_unjudged: "CrazyAgent can't tell whether the agent is asking something, so nothing was sent. Answer or type in the terminal.",
   agents_terminal_not_ready: "The program isn't ready for a message yet, so nothing was sent.",
+  agents_message_held: "The message was pasted, but Enter was not pressed, because the agent may be asking something. Look at the terminal before you send it again.",
+  agents_message_invalid: "That message has nothing to type, so nothing was sent.",
   agents_message_unconfirmed: "The text may be in the agent's terminal without having been sent. Check it before you send it again.",
   agents_not_running: "The program ended, so nothing was sent.",
   terminal_unknown: "The program ended, so nothing was sent.",
 });
 /** The refusals whose words send the owner to the terminal. */
-const ANSWERED_THERE = new Set(["agents_terminal_asking", "agents_terminal_unjudged"]);
+const ANSWERED_THERE = new Set(["agents_terminal_asking", "agents_terminal_unjudged", "agents_message_held"]);
 const TYPE_THERE = " To type there, choose Both under Settings, Terminal, Typing.";
 const NOT_SENT = "The message wasn't sent. Try again.";
 

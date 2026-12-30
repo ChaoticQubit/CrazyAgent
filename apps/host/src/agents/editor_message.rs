@@ -1,7 +1,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kernel_processes::exec::{INPUT_FULL, KEPT_BYTES_MAX, Owner, RunId};
+use kernel_processes::exec::{INPUT_FULL, KEPT_BYTES_MAX, OUTPUT_MOVED, Owner, RunId};
 use sdk::Refusal;
 use sdk::generated::agents::Provide as _;
 
@@ -9,7 +9,7 @@ use super::{AgentCaps, Driver, failed, input_gate, rejected, typing};
 
 /// The caller name a headless agent's message goes in under.
 const CALLER: &str = "editor";
-/// How long Enter is offered to a terminal whose input is full.
+/// How long Enter is offered before the message is left unsent.
 const ENTER_WITHIN: Duration = Duration::from_secs(2);
 const ENTER_AGAIN: Duration = Duration::from_millis(50);
 /// The rows at the end of a screen that an open question's marked choice is named from.
@@ -42,13 +42,7 @@ fn keys(text: &str, codex: bool, printed: &[u8], cut: bool) -> Result<Vec<u8>, &
     }
     let contents = screen.contents();
     let rows: Vec<&str> = contents.lines().collect();
-    let open = if codex {
-        typing::codex_box(&rows)
-            || !(cut || scrolled || rows.iter().any(|row| marked(row).is_some()))
-    } else {
-        input_box(&contents).is_some()
-    };
-    if !open {
+    if !open(codex, &contents, cut || scrolled) {
         let end = rows.iter().rev().filter(|row| typing::shown(row));
         let asked = end
             .take(ASKED_LINES)
@@ -65,6 +59,51 @@ fn keys(text: &str, codex: bool, printed: &[u8], cut: bool) -> Result<Vec<u8>, &
         typing::one_line(text)
     };
     typed.ok_or("agents_message_invalid")
+}
+
+/// Whether a screen can hide no question: Claude Code's input box is seen, or Codex's box is,
+/// or none of Codex's screen is gone and no choice on it is marked. Inputs: whether the
+/// harness is Codex, what the screen holds and whether rows of it are gone.
+fn open(codex: bool, contents: &str, gone: bool) -> bool {
+    if !codex {
+        return input_box(contents).is_some();
+    }
+    let rows: Vec<&str> = contents.lines().collect();
+    typing::codex_box(&rows) || !(gone || rows.iter().any(|row| marked(row).is_some()))
+}
+
+/// The rows of a screen that hold a marked choice.
+fn marks(screen: &vt100::Screen) -> Vec<String> {
+    let contents = screen.contents();
+    let rows = contents.lines().filter(|row| marked(row).is_some());
+    rows.map(str::to_owned).collect()
+}
+
+/// Whether Enter may follow a message that was pasted. The screen has to show what [`open`]
+/// takes as hiding no question, except that Codex's box holding the paste need not be seen:
+/// then no choice may be marked that was not before the paste and is not the message's own
+/// first line. Inputs: whether the harness is Codex, the screen, the rows marked before the
+/// paste and the message.
+fn still_open(codex: bool, screen: &vt100::Screen, before: &[String], text: &str) -> bool {
+    let contents = screen.contents();
+    if !codex {
+        return open(false, &contents, true);
+    }
+    let rows: Vec<&str> = contents.lines().collect();
+    let first = text.trim_start().lines().next().unwrap_or_default();
+    let mut before: Vec<&String> = before.iter().collect();
+    typing::codex_box(&rows)
+        || marks(screen).iter().all(|row| {
+            if let Some(at) = before.iter().position(|seen| *seen == row) {
+                before.swap_remove(at);
+                return true;
+            }
+            let held = row.trim_start_matches([' ', '\t', '\u{2502}', '|']);
+            let held = held
+                .trim_start_matches(['\u{276f}', '\u{203a}', '>'])
+                .trim();
+            first.trim().starts_with(held)
+        })
 }
 
 /// Whether a message may go in without joining something the owner half typed. Inputs: how
@@ -205,14 +244,16 @@ impl AgentCaps {
     }
 
     /// Types one message into an agent's terminal and then Enter, after a rest without which
-    /// Enter would count as part of it. The caller waits that long, and so do the owner's keys
-    /// for that terminal. Inputs: the hold on the terminal's input, the agent's id, where it
+    /// Enter would count as part of it. The screen is looked at before the paste and again
+    /// before Enter, which is queued only if nothing more was printed since that look. The
+    /// caller waits that long, and so do the owner's keys for that terminal. Inputs: the hold on the terminal's input, the agent's id, where it
     /// runs, the text and what else the printed output has to pass.
     ///
     /// # Errors
     ///
-    /// The codes of [`keys`] and `more`, `agents_message_unconfirmed` when the text went in
-    /// and its Enter did not, or a code of the run.
+    /// The codes of [`keys`] and `more`, `agents_message_held` when the text went in and the
+    /// screen then could hide a question, `agents_message_unconfirmed` when the text went in
+    /// and Enter could not follow, or a code of the run.
     fn type_message(
         &self,
         typed: &mut input_gate::Typed,
@@ -221,21 +262,31 @@ impl AgentCaps {
         text: &str,
         more: impl FnOnce(&[u8]) -> Result<(), &'static str>,
     ) -> Result<(), Refusal> {
-        let (printed, cut) = self.printed(owner, run)?;
+        let (printed, cut, next) = self.printed(owner, run, 0)?;
         let keys = keys(text, codex, &printed, cut).map_err(rejected)?;
         more(&printed).map_err(rejected)?;
+        let screen = typing::drawn(&printed);
+        let before = marks(screen.screen());
         Self::typed_in(&mut self.held(), id)?;
         self.runs.write(owner, run, &keys).map_err(failed)?;
         thread::sleep(typing::SETTLE);
-        self.entered(owner, run).map_err(|_| {
-            typed.owner(run, Instant::now());
-            failed("agents_message_unconfirmed")
-        })
+        let still = |screen: &vt100::Screen| still_open(codex, screen, &before, text);
+        self.entered((owner, run), screen, next, still)
+            .map_err(|code| {
+                typed.owner(run, Instant::now());
+                failed(code)
+            })
     }
 
-    /// What a terminal has printed that is still kept, and whether older output is gone.
-    fn printed(&self, owner: Owner, run: RunId) -> Result<(Vec<u8>, bool), Refusal> {
-        let (mut printed, mut from, mut cut) = (Vec::new(), 0, false);
+    /// What a terminal has printed from a position that is still kept, whether older output
+    /// is gone, and the position after it.
+    fn printed(
+        &self,
+        owner: Owner,
+        run: RunId,
+        mut from: u64,
+    ) -> Result<(Vec<u8>, bool, u64), Refusal> {
+        let (mut printed, mut cut) = (Vec::new(), false);
         while printed.len() <= KEPT_BYTES_MAX {
             let read = self.runs.read(owner, run, from).map_err(failed)?;
             if read.data.is_empty() {
@@ -245,16 +296,37 @@ impl AgentCaps {
             from = read.next;
             printed.extend(read.data);
         }
-        Ok((printed, cut))
+        Ok((printed, cut, from))
     }
 
-    fn entered(&self, owner: Owner, run: RunId) -> Result<(), &'static str> {
+    /// Types Enter once the screen, drawn on from `next`, passes `still` and nothing was
+    /// printed past what was looked at. Inputs: the run, the screen so far, the position
+    /// after it and the test.
+    fn entered(
+        &self,
+        (owner, run): (Owner, RunId),
+        mut screen: vt100::Parser,
+        mut next: u64,
+        still: impl Fn(&vt100::Screen) -> bool,
+    ) -> Result<(), &'static str> {
+        const UNSENT: &str = "agents_message_unconfirmed";
         let deadline = Instant::now() + ENTER_WITHIN;
         loop {
-            match self.runs.write(owner, run, typing::ENTER) {
-                Err(INPUT_FULL) if Instant::now() < deadline => thread::sleep(ENTER_AGAIN),
-                entered => return entered,
+            let (more, _, to) = self.printed(owner, run, next).map_err(|_| UNSENT)?;
+            screen.process(&more);
+            next = to;
+            let late = Instant::now() >= deadline;
+            if still(screen.screen()) {
+                match self.runs.write_if_unmoved(owner, run, next, typing::ENTER) {
+                    Ok(()) => return Ok(()),
+                    Err(OUTPUT_MOVED) if !late => continue,
+                    Err(INPUT_FULL) if !late => {}
+                    Err(_) => return Err(UNSENT),
+                }
+            } else if late {
+                return Err("agents_message_held");
             }
+            thread::sleep(ENTER_AGAIN);
         }
     }
 }
@@ -511,5 +583,37 @@ mod tests {
                 assert_eq!(seen, Ok(()), "codex {is_codex}, cut {cut}: {screen}");
             }
         }
+    }
+
+    #[test]
+    fn after_the_paste_only_a_new_marked_choice_holds_codex_back() {
+        let seen = |printed: &str| {
+            let screen = typing::drawn(printed.as_bytes());
+            marks(screen.screen())
+        };
+        let entered = |before: &str, after: &str, text: &str| {
+            let after = typing::drawn(after.as_bytes());
+            still_open(true, after.screen(), &seen(before), text)
+        };
+        let history = "> 1. an earlier list\r\n\u{203a} \r\n";
+        let pasted = "> 1. an earlier list\r\n\u{203a} 2. do this next\r\n  100% context left\r\n";
+        assert!(entered(history, pasted, "2. do this next\nand that"));
+        let asking = "> 1. an earlier list\r\n\u{203a} 1. Yes, proceed\r\n  2. No\r\n";
+        assert!(!entered(history, asking, "2. do this next"));
+        assert!(!entered(
+            "\u{203a} \r\n",
+            "\u{203a} 1. Yes, proceed\r\n",
+            "go on"
+        ));
+    }
+
+    #[test]
+    fn after_the_paste_claude_code_needs_its_box() {
+        let still = |printed: &str| {
+            let screen = typing::drawn(printed.as_bytes());
+            still_open(false, screen.screen(), &[], "go on")
+        };
+        assert!(still(&boxed("\u{276f} go on")));
+        assert!(!still("\u{276f} 1. Yes\r\n  2. No\r\n"));
     }
 }

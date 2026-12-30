@@ -201,6 +201,24 @@ fn the_box_beside_a_terminal_types_nothing_into_a_question_and_a_message_elsewhe
 }
 
 #[test]
+fn a_question_that_opens_after_the_paste_gets_no_enter() {
+    let asks =
+        r#"syswrite(STDOUT, "\x1b[2J\x1b[H\xe2\x9d\xaf 1. Yes\r\n  2. No\r\n") if !$asked++;"#;
+    let program = KEEPS
+        .replace("SCREEN", BOXED)
+        .replace("printf $out", &format!("{asks} printf $out"));
+    let real = Real::new(&program);
+    let id = real.terminal("bypass permissions on");
+    assert_eq!(
+        real.boxed(&id, "go on"),
+        json!({"refused": "agents_message_held"})
+    );
+    let got = real.reads(&id).expect("kept");
+    let all: Vec<u8> = got.iter().flat_map(|(_, bytes)| bytes.clone()).collect();
+    assert_eq!(String::from_utf8_lossy(&all), "\x1b[200~go on\x1b[201~");
+}
+
+#[test]
 fn a_headless_agent_gets_an_editors_message_in_its_own_protocol() {
     let real = Real::new(
         "#!/bin/sh\nread -r task\necho ready\nwhile read -r line; do printf '%s\\n' \"$line\" >> got; done\n",
