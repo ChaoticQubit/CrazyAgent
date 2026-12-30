@@ -7,6 +7,8 @@ const PLAIN = "\x07\b\t\n\v\f\r\x0e\x0f";
 /** What follows the escape of a text for the terminal itself, such as a title or a clipboard write. */
 const STRINGS = "]PX^_";
 const SEQUENCE_MAX = 512;
+/** One key that can neither end a paste nor run what was pasted: a control key other than Tab, Enter and Escape, or a cursor or function key. */
+const KEY = /^(?:[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]|\x1b(?:\[(?!20[01]~)[0-9;]*[A-HP-S~]|O[A-HP-S]))$/;
 
 /**
  * What a program draws, made safe to show. Text, colours, cursor moves, modes and the fixed
@@ -65,24 +67,37 @@ export class Screen {
 
 /**
  * What the owner types and pastes. A wrapped paste keeps its tabs and line ends and loses every
- * other control character, so nothing in it can end its own wrapping and press keys.
+ * other control character, so nothing in it can end its own wrapping and press keys. It ends
+ * only with a part that ends in the end mark. Until then a single key goes as it is, except
+ * Escape, which could be the start of that mark.
  */
 export class Typed {
   #pasting = false;
+  #held = "";
 
   /** The text to send. Input: the next text of the editor, one key or a part of a paste. */
   sent(text: string): string {
     let before = "";
-    let rest = text;
+    let rest = this.#held + text;
     if (!this.#pasting) {
       const at = text.indexOf(PASTE);
       if (at < 0) return text;
       before = text.slice(0, at) + PASTE;
       rest = text.slice(at + PASTE.length);
+    } else if (KEY.test(text)) {
+      return text;
     }
-    const end = this.#pasting && !rest.endsWith(PASTE_OVER) ? -1 : rest.lastIndexOf(PASTE_OVER);
-    this.#pasting = end < 0;
-    const pasted = end < 0 ? rest : rest.slice(0, end);
-    return before + pasted.replace(/[^\P{Cc}\t\r\n]/gu, "") + (end < 0 ? "" : rest.slice(end));
+    this.#pasting = !rest.endsWith(PASTE_OVER);
+    const end = rest.length - (this.#pasting ? markBegun(rest) : PASTE_OVER.length);
+    this.#held = this.#pasting ? rest.slice(end) : "";
+    const pasted = rest.slice(0, end).replace(/[^\P{Cc}\t\r\n]/gu, "");
+    return before + pasted + (this.#pasting ? "" : PASTE_OVER);
   }
+}
+
+/** How many characters at the end of a text may be the start of the end mark. */
+function markBegun(text: string): number {
+  for (let length = PASTE_OVER.length - 1; length > 0; length -= 1)
+    if (text.endsWith(PASTE_OVER.slice(0, length))) return length;
+  return 0;
 }
