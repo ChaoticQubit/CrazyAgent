@@ -130,3 +130,24 @@ test("an open form and a search do not follow to another project", async () => {
   assert.ok(!other.page.nodes.some((node) => node.component.kind === "field" && node.component.id === "note"));
   assert.equal(plugin.calls.filter(([name]) => name === "memory.notes").at(-1)[1].search, null);
 });
+
+test("a search too long to send is said and not kept", async () => {
+  const plugin = await served([note()]);
+  await plugin.render(settings);
+  await plugin.act("search", { q: "\u00e9".repeat(51) });
+  const reply = await plugin.render(settings);
+  assert.ok(texts(reply.page).includes("Search with fewer words."));
+  assert.equal(plugin.calls.filter(([name]) => name === "memory.notes").at(-1)[1].search, null);
+});
+
+test("the add form draws with more projects than one list holds", async () => {
+  const items = Array.from({ length: 70 }, (_, at) => ({ id: `p${at}`, name: `Project ${at}` }));
+  const plugin = await served([], { "projects.list": (input) => {
+    const from = input.after === null ? 0 : Number(input.after.slice(1)) + 1;
+    return ok({ items: items.slice(from, from + input.limit), more: from + input.limit < items.length });
+  } });
+  await plugin.render(settings);
+  await plugin.act("add");
+  const reply = await plugin.render(settings);
+  assert.equal(reply.page.nodes.find((node) => node.component.kind === "select").component.choices.length, 64);
+});

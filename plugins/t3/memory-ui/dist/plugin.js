@@ -711,6 +711,96 @@ return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, e
 })();
 
 const __m4 = (() => {
+const PART_BYTES_MAX = 8_192;
+
+const TEXT_BYTES_MAX = 65_536;
+
+function refused(point        )          {
+  return (point < 0x20 && point !== 0x0a) || (point >= 0x7f && point <= 0x9f) || point === 0x061c
+    || point === 0x200e || point === 0x200f || (point >= 0x202a && point <= 0x202e)
+    || (point >= 0x2066 && point <= 0x2069);
+}
+
+function shown(value        )         {
+  let out = "";
+  for (const char of value.replace(/\r\n/gu, "\n").replace(/\t/gu, "    ")) {
+    out += refused(char.codePointAt(0) ?? 0) ? " " : char;
+  }
+  return out;
+}
+
+function width(point        )         {
+  if (point < 0x80) return 1;
+  if (point < 0x800) return 2;
+  return point < 0x10000 ? 3 : 4;
+}
+
+function bytes(value        )         {
+  let count = 0;
+  for (const char of value) count += width(char.codePointAt(0) ?? 0);
+  return count;
+}
+
+function size(count        )         {
+  return count < 1_024 ? `${count} bytes` : `${Math.round(count / 1_024)} KB`;
+}
+
+function parts(value        )           {
+  const found           = [];
+  let open = "";
+  let size = 0;
+  for (const line of value.split(/(?<=\n)/u)) {
+    const length = bytes(line);
+    if (size + length > PART_BYTES_MAX && open !== "") {
+      found.push(open);
+      open = "";
+      size = 0;
+    }
+    if (length <= PART_BYTES_MAX) {
+      open += line;
+      size += length;
+      continue;
+    }
+    for (const char of line) {
+      const step = bytes(char);
+      if (size + step > PART_BYTES_MAX) {
+        found.push(open);
+        open = "";
+        size = 0;
+      }
+      open += char;
+      size += step;
+    }
+  }
+  if (open !== "") found.push(open);
+  return found;
+}
+
+const WORDS                                   = {
+  process_text_too_large: "This is too long. Instructions can be up to 64 KB.",
+  process_text_invalid: "This text holds a character that cannot be saved.",
+  context_item_id: "Use a name of at most 57 bytes with no slash.",
+  context_item_missing: "It is no longer there.",
+  context_items_full: "This project has as many context items as it can hold.",
+  project_unknown: "This project is not in your projects folder.",
+  project_folder_missing: "This project's folder is gone.",
+  process_import_outside: "It links to a file outside the project.",
+  process_import_unsafe: "It is not a plain file of yours.",
+  process_import_unreadable: "It could not be read.",
+};
+
+function failure(tried        , refusal         )         {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return `${tried} ${words(code)}`;
+}
+
+function words(code        )         {
+  return WORDS[code] ?? `The app answered ${code}.`;
+}
+return { PART_BYTES_MAX, TEXT_BYTES_MAX, shown, bytes, size, parts, failure, words };
+})();
+
+const __m5 = (() => {
 const { actionable, button, row, stack, text } = __m0;
 const SECTIONS                                         = [
   ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
@@ -727,12 +817,14 @@ function underSections(input                                        , tab       
 return { underSections };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { button, clean, el, heading, row, stack, text } = __m0;
+const CHOICES_MAX = 64;
+
 function offered(here               , places        )                   {
   if (here !== null) return [["This project", here], ["Every project", null]];
   const each = [...places].map(([id, name])        => [name, id]);
-  return [["Every project", null], ...each];
+  return [["Every project", null], ...each.slice(0, CHOICES_MAX - 1)];
 }
 
 const select = (choices                  , selected        )       =>
@@ -771,7 +863,7 @@ function formTree(form      , places                  , said                 )  
 return { offered, formTree };
 })();
 
-const __m6 = (() => {
+const __m7 = (() => {
 const { button, clean, el, heading, row, stack, text } = __m0;
 function shown(words        )         {
   return words.replace(/\t/gu, "    ");
@@ -827,13 +919,15 @@ return { shown, groups };
 const { button, el, heading, reply, row, stack, text } = __m0;
 const { add, approve, notes, place, remove } = __m2;
 const { list: projects } = __m3;
-const { underSections } = __m4;
-const { formTree, offered } = __m5;
-const { groups, shown } = __m6;
+const { bytes } = __m4;
+const { underSections } = __m5;
+const { formTree, offered } = __m6;
+const { groups, shown } = __m7;
 
 const KINDS = ["memory.MemoryChanged"];
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
+const SEARCH_BYTES_MAX = 100;
 const SENTENCES                                   = {
   memory_note_blank: "Write the note first.",
   memory_note_too_long: "A note can be up to 2,000 bytes. Shorten it or split it.",
@@ -841,7 +935,6 @@ const SENTENCES                                   = {
   memory_duplicate: "You already have this note there.",
   memory_full: "There is no room for more: 200 notes in one place, 2,000 in all. Delete some first.",
   memory_note_missing: "This note was deleted.",
-  memory_search_long: "Search with fewer words.",
   plugin_off: "Memory is turned off under App plugins.",
 };
 
@@ -961,6 +1054,15 @@ async function saving(host      , open      , inputs                            
   if (chosen !== undefined && report(await add(host, chosen[1], words))) form = null;
 }
 
+function searchFor(words        )       {
+  if (bytes(words) > SEARCH_BYTES_MAX) {
+    problem = "Search with fewer words.";
+    return;
+  }
+  search = words;
+  after = null;
+}
+
 async function act(host      , press                                                                             )                {
   const inputs = press.inputs ?? {};
   const [verb, id = "", where = ""] = press.id.split(":");
@@ -985,10 +1087,7 @@ async function act(host      , press                                            
     deleting = null;
     report(await remove(host, id));
   }
-  if (verb === "search") {
-    search = (inputs["q"] ?? "").trim();
-    after = null;
-  }
+  if (verb === "search") searchFor((inputs["q"] ?? "").trim());
   if (verb === "all") {
     search = "";
     after = null;

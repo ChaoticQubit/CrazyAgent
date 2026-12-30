@@ -10,13 +10,16 @@ export type Form =
   | { readonly kind: "edit"; readonly id: string; readonly typed: string }
   | { readonly kind: "move"; readonly id: string };
 
+/** The most choices one list of a page holds. */
+const CHOICES_MAX = 64;
+
 /** The places offered. Inputs: the project looked at, null for every project, and the names
  * of the projects. Output: for a project it and every project, else every project and then
  * each project. */
 export function offered(here: string | null, places: Places): readonly Place[] {
   if (here !== null) return [["This project", here], ["Every project", null]];
   const each = [...places].map(([id, name]): Place => [name, id]);
-  return [["Every project", null], ...each];
+  return [["Every project", null], ...each.slice(0, CHOICES_MAX - 1)];
 }
 
 const select = (choices: readonly Place[], selected: number): Tree =>
