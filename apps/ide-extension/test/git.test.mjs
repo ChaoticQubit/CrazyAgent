@@ -128,6 +128,21 @@ test("a hold without a whole path to its index runs nothing and removes nothing"
   }
 });
 
+test("a fetch whose folder has no whole path takes nothing over and removes nothing", async (t) => {
+  for (const folder of [undefined, "came", 7, ""]) {
+    const app = place(t, (name) => ok(name === "ide.git_wait" ? { done: true, left: { code: 0, folder } } : { job: "j" }));
+    for (const name of ["came", "undefined", "7"]) {
+      mkdirSync(join(app.project, name));
+      writeFileSync(join(app.project, name, "refs"), `${app.git("rev-parse", "HEAD")} refs/remotes/origin/new\n`);
+    }
+    const { code, said } = await app.run(["fetch"], told("remote"));
+    assert.equal(code, 128);
+    assert.match(said, /did not say where it left what came/);
+    for (const name of ["came", "undefined", "7"]) assert.ok(existsSync(join(app.project, name, "refs")), "the project is as it was");
+    assert.equal(app.git("for-each-ref", "refs/remotes"), "");
+  }
+});
+
 test("a refusal of the host is what git says, and a commit that ran says so", async (t) => {
   let refuse = "ide.git_begin";
   const app = place(t, (name, args, at) => (name === refuse ? ok({ refused: "Not now." }) : holding(name, args, at)));

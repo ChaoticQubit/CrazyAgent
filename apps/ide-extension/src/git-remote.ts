@@ -1,5 +1,5 @@
 import { closeSync, openSync, readFileSync, readSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { staged } from "./git-index.js";
 import { Refused, waited, type Desk } from "./git-run.js";
 
@@ -7,6 +7,7 @@ const HAVE_MAX = 1000;
 /** The one setting the editor puts before a verb that may be left out here. */
 const HARMLESS = "user.useConfigOnly=true";
 const REBASE = "Your branch and the remote one both have new commits, and the editor cannot rebase. Use your own terminal.";
+const NOWHERE = "CrazyAgent did not say where it left what came from the remote, so nothing was taken over. Try again.";
 
 /**
  * Runs `fetch`, `pull` or `push`. The host reaches the remote; git here takes over what came
@@ -27,11 +28,13 @@ export async function reached(desk: Desk, lead: string[], args: string[], stoppe
   const { job } = await desk.ask("git_run", { args: pull?.words ?? words, folder, have });
   stopped.push(() => void desk.ask("git_stop", { job }).catch(() => undefined));
   const left = await waited(desk, job);
+  const { folder: came } = left;
+  if (typeof came !== "string" || !isAbsolute(came)) throw new Refused(NOWHERE);
   try {
     if (typeof left.said === "string" && left.said !== "") process.stderr.write(`${left.said}\n`);
-    taken(desk, at, String(left.folder), words.includes("--prune") || words.includes("-p"));
+    taken(desk, at, came, words.includes("--prune") || words.includes("-p"));
   } finally {
-    rmSync(String(left.folder), { recursive: true, force: true });
+    rmSync(came, { recursive: true, force: true });
   }
   const code = Number(left.code);
   if (code !== 0 || pull === undefined) return code;
