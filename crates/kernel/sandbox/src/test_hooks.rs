@@ -166,7 +166,9 @@ static TOOLCHAIN: ToolchainHooks = ToolchainHooks {
     remove_agent_tree: tree_removed,
 };
 
-pub(crate) static STAND_IN: ProfileHooks = ProfileHooks {
+/// The stand-in profile hooks: no owner git or harness folders, stand-in names, and on
+/// Windows the boundary helper beside the test binary.
+pub static STAND_IN: ProfileHooks = ProfileHooks {
     access: &ACCESS,
     toolchain: &TOOLCHAIN,
     linked_prefix: "stand-in/",
