@@ -46,6 +46,8 @@ export interface Listing {
   /** The folder that holds the agents' copies, each under its agent's id. */
   worktrees: string;
   more: boolean;
+  /** Whether the host still reads what the list may lack. */
+  reading: boolean;
   trouble?: string;
 }
 
@@ -79,7 +81,7 @@ async function filesOf(call: Call, { id, head }: Row): Promise<ChangedFile[] | u
  */
 export function changeSets(call: Call): ChangeSets {
   const changed = new vscode.EventEmitter<void>();
-  let listing: Listing = { sets: [], worktrees: "", more: false };
+  let listing: Listing = { sets: [], worktrees: "", more: false, reading: true };
   let shown = "";
   let work: Promise<void> | undefined;
   let again = false;
@@ -96,10 +98,10 @@ export function changeSets(call: Call): ChangeSets {
   const read = async (anew: boolean): Promise<void> => {
     const reply = await call("ide.changes", { anew });
     if (reply.kind !== "ok") {
-      if (reply.code !== "ide_changes_too_many") take({ ...listing, sets: [], more: false, trouble: refusal(reply.code) });
+      if (reply.code !== "ide_changes_too_many") take({ ...listing, sets: [], more: false, reading: false, trouble: refusal(reply.code) });
       return;
     }
-    const { sets, worktrees, more } = reply.data as { sets: Row[]; worktrees: string; more: boolean };
+    const { sets, worktrees, more, reading } = reply.data as Omit<Listing, "sets"> & { sets: Row[] };
     const known = new Map(listing.sets.map((set) => [`${set.id} ${set.head}`, set.files]));
     const next: ChangeSet[] = [];
     for (const row of sets) {
@@ -107,7 +109,7 @@ export function changeSets(call: Call): ChangeSets {
       const files = readable ? (known.get(`${row.id} ${row.head}`) ?? (await filesOf(call, row))) : undefined;
       next.push({ ...row, name: plain(row.name) || row.id, target: plain(row.target), files });
     }
-    take({ sets: next, worktrees, more });
+    take({ sets: next, worktrees, more, reading: reading && next.length === 0 });
   };
 
   const refresh = (anew = false): Promise<void> => {
@@ -118,7 +120,7 @@ export function changeSets(call: Call): ChangeSets {
         while (again) {
           const now = look;
           again = look = false;
-          await read(now).catch(() => take({ ...listing, sets: [], more: false, trouble: UNREACHABLE }));
+          await read(now).catch(() => take({ ...listing, sets: [], more: false, reading: false, trouble: UNREACHABLE }));
         }
       } finally {
         work = undefined;

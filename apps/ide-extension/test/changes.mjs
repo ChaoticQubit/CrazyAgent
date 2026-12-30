@@ -15,9 +15,9 @@ export const no = (code) => ({ kind: "rejected", code });
 /** A project whose host holds these sets and their files, with answers of a row's own first. */
 export async function project(t, held, { answer = () => undefined, ...given } = {}) {
   t.mock.timers.enable({ apis: ["setInterval"] });
-  const at = { sets: [set()], files: [file()], more: false, ...held };
+  const at = { sets: [set()], files: [file()], more: false, reading: false, ...held };
   const peer = await host(t, (call) => answer(call) ?? {
-    "ide.changes": () => ok({ sets: at.sets, worktrees: "/p/.crazyagent/worktrees", reading: false, more: at.more }),
+    "ide.changes": () => ok({ sets: at.sets, worktrees: "/p/.crazyagent/worktrees", reading: at.reading, more: at.more }),
     "ide.change_files": () => ok({ files: at.files, next: null }),
   }[call.name]?.());
   const stand = editor(given);

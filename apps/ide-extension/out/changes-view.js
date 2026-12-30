@@ -45,7 +45,7 @@ function row(set) {
 function shown(sets) {
     if (sets === undefined)
         return { nodes: [], message: "Open this editor from CrazyAgent to see the agents' changes." };
-    const { sets: all, more, trouble, worktrees } = sets.listing();
+    const { sets: all, more, reading, trouble } = sets.listing();
     const groups = [
         ["Open", all.filter((set) => set.open)],
         ["Can restore", all.filter((set) => !set.open)],
@@ -53,8 +53,7 @@ function shown(sets) {
     const nodes = groups
         .filter(([, members]) => members.length > 0)
         .map(([label, members]) => ({ id: `group:${label}`, label, children: members.map(row) }));
-    const read = worktrees !== "";
-    const none = read && nodes.length === 0 ? "No change sets waiting." : undefined;
+    const none = reading ? "Reading the changes." : nodes.length === 0 ? "No change sets waiting." : undefined;
     return { nodes, message: trouble ?? (more ? "More are on the Changes page." : none) };
 }
 function changesView(sets) {

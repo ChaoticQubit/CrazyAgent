@@ -55,7 +55,7 @@ async function filesOf(call, { id, head }) {
 }
 function changeSets(call) {
     const changed = new vscode.EventEmitter();
-    let listing = { sets: [], worktrees: "", more: false };
+    let listing = { sets: [], worktrees: "", more: false, reading: true };
     let shown = "";
     let work;
     let again = false;
@@ -72,10 +72,10 @@ function changeSets(call) {
         const reply = await call("ide.changes", { anew });
         if (reply.kind !== "ok") {
             if (reply.code !== "ide_changes_too_many")
-                take({ ...listing, sets: [], more: false, trouble: (0, words_js_1.refusal)(reply.code) });
+                take({ ...listing, sets: [], more: false, reading: false, trouble: (0, words_js_1.refusal)(reply.code) });
             return;
         }
-        const { sets, worktrees, more } = reply.data;
+        const { sets, worktrees, more, reading } = reply.data;
         const known = new Map(listing.sets.map((set) => [`${set.id} ${set.head}`, set.files]));
         const next = [];
         for (const row of sets) {
@@ -83,7 +83,7 @@ function changeSets(call) {
             const files = readable ? (known.get(`${row.id} ${row.head}`) ?? (await filesOf(call, row))) : undefined;
             next.push({ ...row, name: (0, panel_js_1.plain)(row.name) || row.id, target: (0, panel_js_1.plain)(row.target), files });
         }
-        take({ sets: next, worktrees, more });
+        take({ sets: next, worktrees, more, reading: reading && next.length === 0 });
     };
     const refresh = (anew = false) => {
         again = true;
@@ -93,7 +93,7 @@ function changeSets(call) {
                 while (again) {
                     const now = look;
                     again = look = false;
-                    await read(now).catch(() => take({ ...listing, sets: [], more: false, trouble: UNREACHABLE }));
+                    await read(now).catch(() => take({ ...listing, sets: [], more: false, reading: false, trouble: UNREACHABLE }));
                 }
             }
             finally {

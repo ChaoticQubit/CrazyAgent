@@ -60,8 +60,11 @@ test("the side bar lists the same sets, and a press shows them in Source Control
   assert.deepEqual(aside, [["Fix the parser", "1 file", "workbench.view.scm"]]);
   assert.equal(view.message, undefined);
   at.sets = [];
-  const next = view.next();
-  await refresh();
-  await next;
-  assert.deepEqual([view.rows(), view.message], [[], "No change sets waiting."]);
+  for (const [reading, line] of [[true, "Reading the changes."], [false, "No change sets waiting."]]) {
+    at.reading = reading;
+    const next = view.next();
+    await refresh();
+    await next;
+    assert.deepEqual([view.rows(), view.message], [[], line]);
+  }
 });
