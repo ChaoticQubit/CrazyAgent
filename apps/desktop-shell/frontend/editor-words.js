@@ -55,6 +55,8 @@ const SENTENCES = Object.freeze({
   editor_view_failed: "The editor could not be shown in this window.",
   editor_view_crashed: "The editor's page stopped working more than once. Text that was not saved may be gone.",
   editor_view_missing: "The editor's view was closed.",
+  editor_apart_failed: "The editor could not open in its own window. Try again.",
+  editor_apart_hidden: "The editor's window could not be brought forward. Try again.",
   editor_open_left: "The editor was set aside while it was starting.",
   editor_window_missing: "The window to show the editor in was not found.",
   editor_rect_invalid: "The editor could not be fitted into this window. Try another window size.",
