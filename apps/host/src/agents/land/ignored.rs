@@ -3,10 +3,11 @@ use std::path::PathBuf;
 
 use landing::Verb;
 
-use super::super::AgentCaps;
 use super::super::git::Git;
 use super::super::records::Record;
+use super::super::{AgentCaps, Held};
 use super::below::{Below, Stood, folders_of};
+use super::steps::at;
 
 /// The refusal when a copy's ignored files could not be set aside.
 const NOT_KEPT: &str = "agents_ignored_files_not_kept";
@@ -112,6 +113,25 @@ fn chosen(git: &Git<'_>, record: &Record, copy: &Below) -> Result<Vec<Vec<u8>>, 
     Ok(within.map(|(_, path)| path).collect())
 }
 
+impl AgentCaps {
+    /// Moves the ignored files a discard cut short had set aside into the copies again, of
+    /// every agent that is still open. Input: what is held.
+    pub(super) fn ignored_back(held: &Held) {
+        for record in held
+            .records
+            .all()
+            .filter(|record| super::open(record).is_ok())
+        {
+            let set = record.root.join(".git").join(place(&record.id));
+            if set.exists()
+                && let Ok(ignored) = Ignored::open(record)
+            {
+                ignored.put_back();
+            }
+        }
+    }
+}
+
 /// An agent's ignored files outside its copy.
 pub(super) struct Ignored {
     git: Below,
@@ -148,6 +168,7 @@ impl Ignored {
                 self.put_back();
                 return Err(NOT_KEPT);
             }
+            at("ignored file out");
         }
         Ok(())
     }

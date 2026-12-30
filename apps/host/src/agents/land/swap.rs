@@ -610,24 +610,25 @@ impl<'a> Swap<'a> {
     /// Whether the change can have moved its branch, from what it left on the disk. The next
     /// index is written after the last file is switched and before the branch moves, so a
     /// lock without it says no. A list that does not say how far the change is says yes only
-    /// with that index there and no file taken back.
-    pub(super) fn may_have_moved(&self) -> bool {
+    /// with that index there and no file taken back. Output: the answer, or the error of a
+    /// lock that cannot be read.
+    pub(super) fn may_have_moved(&self) -> io::Result<bool> {
         let Some(lock) = self.list.lock else {
-            return true;
+            return Ok(true);
         };
-        if self.lock_ours() && !self.lock_filled().unwrap_or(false) {
-            return false;
+        if self.lock_ours() && !self.lock_filled()? {
+            return Ok(false);
         }
         if self.list.stage != Stage::Open || lock.is(&self.git, b"index") {
-            return true;
+            return Ok(true);
         }
         let waiting = self.waiting(|_, _| {});
         let mut entries = self.list.entries.iter();
-        self.lock_ours()
+        Ok(self.lock_ours()
             && self.place("out").is_none()
             && entries.all(|entry| {
                 !matches!(entry.was, Was::Thing(..)) || waiting.contains(entry.path.0.as_slice())
-            })
+            }))
     }
 
     /// Puts the index in the lock in place of the owner's when the lock is the change's own

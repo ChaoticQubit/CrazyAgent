@@ -71,7 +71,11 @@ fn not_moved(git: &Git<'_>, list: &List) -> &'static str {
 /// Whether a stopped change moved its branch. A branch that is where the change was to move
 /// it counts only when the change had come that far, since the owner may have moved it.
 fn went_through(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
-    if list.stage == Stage::Back || !Swap::open(list)?.may_have_moved() {
+    if list.stage == Stage::Back {
+        return Ok(false);
+    }
+    let swap = Swap::open(list)?;
+    if !swap.may_have_moved().map_err(|_| UNSETTLED)? {
         return Ok(false);
     }
     Ok(matches!(list.stage, Stage::Moved | Stage::Saved) || moved(git, list)?)
@@ -372,6 +376,9 @@ impl AgentCaps {
         root: Option<&Path>,
     ) -> Result<(), Refusal> {
         let mut all = Ok(());
+        if root.is_none() {
+            Self::ignored_back(held);
+        }
         for noted in Noted::all(self.layout.state_root()) {
             if root.is_some_and(|root| root != noted.list.root) {
                 continue;

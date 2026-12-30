@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use sdk::generated::agents::{Agent, Provide};
 
 use super::putback_tests::{Thing, commit, file, finished, on_disk, put};
-use super::settle_tests::{activity, leftovers};
+use super::settle_tests::{activity, leftovers, stopped_at};
 use crate::agents::tests::{Case, PLUGIN};
 
 const IGNORES: &str = ".env\nlogs/\nnode_modules/\ntarget/\nlink\n*.bin\n";
@@ -123,4 +123,21 @@ fn an_ignored_file_whose_place_is_taken_at_a_restore_is_named() {
         .iter()
         .any(|(kind, text)| kind == "files_left" && text.contains(&place));
     assert!(told, "{rows:?}");
+}
+
+#[test]
+fn a_discard_stopped_part_way_leaves_the_agent_open_with_its_ignored_files() {
+    let (mut case, agent, copy) = ignoring();
+    put(&copy, ".env", "KEY=mine\n");
+    put(&copy, "logs/one.log", "a log\n");
+    let had = on_disk(&copy);
+    let (_, ended) = stopped_at(1, || discard(&case, &agent));
+    assert!(ended.is_none());
+    assert_ne!(on_disk(&copy), had);
+    case.caps = case.restarted();
+    assert_eq!(on_disk(&copy), had);
+    assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
+    discard(&case, &agent).expect("the agent is still open");
+    restore(&case, &agent);
+    assert_eq!(on_disk(&copy), had);
 }
