@@ -56,6 +56,9 @@ const OWNERS: u32 = 0o700;
 /// What git says of a folder it cannot open, before the paths it lists.
 const UNOPENED: &[u8] = b"warning: could not open directory '";
 
+/// The failure of a list of ignored files that can be read in more than one way.
+const UNCLEAR: &str = "agents_ignored_files_unclear";
+
 /// The most bytes read of a note of modes.
 const NOTE_BYTES_MAX: u64 = 16 * 1024 * 1024;
 
@@ -78,29 +81,53 @@ fn made(path: &[u8]) -> bool {
     MADE.contains(&name)
 }
 
+/// The paths in what git says before its first NUL: the folders of the copy it could not open,
+/// each on a line of its own, and then the first path. A line of git's ends with a newline, so
+/// text without one is a path whatever it begins with. Inputs: the copy and the text. Output:
+/// the paths, none when the text can be read in more than one way or says anything else.
+fn first_told(copy: &Below, told: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let there = |path: &[u8]| {
+        let stood = copy.stood(path.strip_suffix(b"/").unwrap_or(path));
+        stood.is_ok_and(|stood| stood != Stood::Nothing)
+    };
+    if !told.contains(&b'\n') {
+        return Some(vec![told.to_vec()]);
+    }
+    let whole = there(told);
+    if !told.starts_with(UNOPENED) {
+        let line = told.split(|byte| *byte == b'\n').next()?;
+        let as_git_says = line.windows(2).any(|pair| pair == b": ");
+        return (whole && !as_git_says).then(|| vec![told.to_vec()]);
+    }
+    let (mut rest, mut paths) = (told, Vec::new());
+    while let Some(after) = rest.strip_prefix(UNOPENED) {
+        let end = after.iter().position(|byte| *byte == b'\n')?;
+        let line = &after[..end];
+        let folder = line[..line.iter().rposition(|byte| *byte == b'\'')?].strip_suffix(b"/")?;
+        if !matches!(copy.stood(folder), Ok(Stood::Folder(_))) || copy.names(folder).is_ok() {
+            return None;
+        }
+        paths.push([folder, b"/"].concat());
+        rest = &after[end + 1..];
+    }
+    paths.push(rest.to_vec());
+    (!whole && !rest.contains(&b'\n')).then_some(paths)
+}
+
 /// The paths git ignores in a copy, a folder with a slash at its end, and the folders git
-/// could not open, which it names before them.
-fn listed(git: &Git<'_>, record: &Record) -> Result<Vec<Vec<u8>>, &'static str> {
+/// could not open. Output: the paths, or the failure, also when what git printed does not say
+/// for certain which they are.
+fn listed(git: &Git<'_>, record: &Record, copy: &Below) -> Result<Vec<Vec<u8>>, &'static str> {
     let lease = AgentCaps::lease(record);
     let out = git.output(&Verb::Ignored { lease })?;
-    let (mut rest, mut paths) = (out.as_slice(), Vec::new());
-    while let Some(told) = rest.strip_prefix(UNOPENED) {
-        let end = told.iter().position(|byte| *byte == b'\n');
-        let (line, after) = told.split_at(end.unwrap_or(told.len()));
-        if let Some(quote) = line.iter().rposition(|byte| *byte == b'\'') {
-            paths.push([line[..quote].trim_ascii_end(), b"/"].concat());
-        }
-        rest = after.strip_prefix(b"\n").unwrap_or(after);
+    let mut told = out.split(|byte| *byte == 0);
+    let first = told.next().unwrap_or_default();
+    let mut paths = first_told(copy, first).ok_or(UNCLEAR)?;
+    paths.extend(told.map(<[u8]>::to_vec));
+    if out.contains(&0) && paths.pop().is_some_and(|last| !last.is_empty()) {
+        return Err(UNCLEAR);
     }
-    for path in &mut paths {
-        while path.ends_with(b"//") {
-            path.pop();
-        }
-    }
-    let ignored = rest
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty());
-    paths.extend(ignored.map(<[u8]>::to_vec));
+    paths.retain(|path| !path.is_empty());
     paths.sort();
     paths.dedup();
     Ok(paths)
@@ -226,8 +253,10 @@ impl<'a> Walk<'a> {
 /// tools make again do not count, and what cannot be looked at does. Inputs: the git, the
 /// agent's record and the moment in milliseconds since the epoch.
 pub(in super::super) fn ignored_since(git: &Git<'_>, record: &Record, moment: u64) -> bool {
-    let copy = Below::open(&AgentCaps::worktree(record));
-    let (Ok(mut paths), Ok(copy)) = (listed(git, record), copy) else {
+    let Ok(copy) = Below::open(&AgentCaps::worktree(record)) else {
+        return true;
+    };
+    let Ok(mut paths) = listed(git, record, &copy) else {
         return true;
     };
     paths.retain(|path| !path.strip_suffix(b"/").is_some_and(made));
@@ -354,7 +383,7 @@ impl Ignored {
     /// closed to its owner is opened for the move and has its mode again once its files are
     /// back. Output: what could not be moved, each path with why, sorted.
     pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Vec<String> {
-        let Ok(mut paths) = listed(git, record) else {
+        let Ok(mut paths) = listed(git, record, &self.copy) else {
             return vec!["Every file Git ignores (Git could not list them)".to_owned()];
         };
         paths.retain(|path| !path.strip_suffix(b"/").is_some_and(made));

@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 
 use sdk::generated::agents::{Agent, Provide};
 
+use super::ignored::ignored_since;
 use super::putback_tests::{Thing, commit, file, finished, on_disk, put};
 use super::settle_tests::{activity, leftovers, stopped_at};
 use super::steps::acting;
+use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN};
 
-const IGNORES: &str = ".env\nlogs/\nnode_modules/\ntarget/\nlink\n*.bin\n";
+const IGNORES: &str = ".env\nlogs/\nnode_modules/\ntarget/\nlink\n*.bin\nwarning*\n";
 
 /// A project that ignores some files, and an agent that changed one git tracks.
 fn ignoring() -> (Case, Agent, PathBuf) {
@@ -451,4 +453,67 @@ fn a_restarted_host_shows_what_cannot_be_kept_again_before_it_goes_on() {
     assert!(copy.join(".env").exists());
     without(&case, &tree).expect("read again");
     assert!(!copy.exists());
+}
+
+/// What git says first when it cannot open a folder of a copy.
+const SAID: &str = "warning: could not open directory '";
+
+#[test]
+fn an_ignored_file_named_as_git_warns_hides_no_other() {
+    for first in [SAID, "a\nb.bin"] {
+        let (case, agent, copy) = ignoring();
+        for name in [first, SAID, "z.bin"] {
+            put(&copy, name, "named so\n");
+        }
+        let had = on_disk(&copy);
+        let record = AgentCaps::record(&case.caps.held(), &agent.id).expect("a record");
+        let later = crate::agents::now_ms() + 60_000;
+        for (moment, changed) in [(0, true), (later, false)] {
+            let git = case.caps.git(&case.project);
+            assert_eq!(ignored_since(&git, &record, moment), changed, "{first:?}");
+        }
+        discard(&case, &agent).expect("discarded");
+        restore(&case, &agent);
+        assert_eq!(on_disk(&copy), had, "{first:?}");
+    }
+}
+
+#[test]
+fn a_listing_that_can_be_read_two_ways_keeps_the_copy() {
+    let denied = "': Permission denied\n";
+    let shut = |copy: &Path, folder: &str| {
+        put(copy, &format!("{folder}/one.bin"), "closed\n");
+        give(&copy.join(folder), 0o000);
+        copy.join(folder)
+    };
+    let whole = format!("{SAID}shut/{denied}logs/one.bin");
+    let ends_early = format!("shut/{denied}logs");
+    let as_two = format!("plain/{denied}{SAID}other");
+    let cases: [(&[&str], &[&str]); 5] = [
+        (&["a\u{1b}b"], &[]),
+        (&["a\nb"], &[]),
+        (&[&ends_early], &[]),
+        (&[&as_two, "other"], &[]),
+        (&["shut"], &[&whole]),
+    ];
+    for (folders, names) in cases {
+        let (case, agent, copy) = ignoring();
+        put(&copy, "logs/one.log", "a log\n");
+        put(&copy, "z.bin", "after it\n");
+        for name in names {
+            put(&copy, name, "named so\n");
+        }
+        let shut: Vec<_> = folders.iter().map(|folder| shut(&copy, folder)).collect();
+        let refused = discard(&case, &agent);
+        assert!(copy.exists(), "{folders:?} {names:?} the copy is gone");
+        for folder in shut.iter().rev() {
+            give(folder, 0o755);
+        }
+        let refused = refused.expect_err("refused");
+        assert!(
+            refused.contains("agents_ignored_files_not_kept"),
+            "{folders:?} {names:?} {refused}"
+        );
+        assert!(copy.join("z.bin").exists() && copy.join("logs/one.log").exists());
+    }
 }
