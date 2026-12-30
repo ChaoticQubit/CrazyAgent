@@ -5,7 +5,9 @@ use alloc::vec::Vec;
 
 use sdk::Refusal;
 use sdk::json::{self, Json};
-use sdk::launch::{Asked, FolderId, Hook as Given, hook_event, runs_hook, takes_matcher};
+use sdk::launch::{
+    Asked, FolderId, Hook as Given, hook_event, hook_fault, runs_hook, takes_matcher,
+};
 use sdk::text::plain;
 
 use crate::skills::{
@@ -23,10 +25,6 @@ const MANIFEST: &str = ".claude-plugin/plugin.json";
 const HOOKS_FILE: &str = "hooks/hooks.json";
 const FILE_BYTES_MAX: usize = 128 * 1024;
 const NAME_BYTES_MAX: usize = 64;
-const MATCHER_BYTES_MAX: usize = 256;
-const COMMAND_BYTES_MAX: usize = 4096;
-/// The most seconds a hook may ask for.
-const TIMEOUT_MAX: u64 = 600;
 /// The most hooks of one group, which one reply lists.
 const GROUP_MAX: usize = 64;
 /// The most hooks of all groups together, which one launch takes.
@@ -45,9 +43,6 @@ const SHOWN_BYTES_MAX: usize = 200;
 pub(crate) const CUT_HERE: &str = " (longer, cut here)";
 /// The ways a command names the folder its files are in.
 const ROOTS: [&str; 2] = ["${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT"];
-/// What Claude Code fills in inside a command before it runs, so the command would not run as
-/// it was approved.
-const FILLED_IN: [&str; 2] = ["CLAUDE_PLUGIN_DATA", "${user_config"];
 
 /// One hook as its folder writes it and the owner approves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +93,19 @@ pub(crate) struct Record {
 /// none for every one.
 type Off = (Option<u32>, Option<String>);
 
-/// One group as the owner's pages list it.
+impl Hook {
+    /// Why it may not run, none when it may.
+    pub(crate) fn fault(&self) -> Option<Problem> {
+        let matcher = self.matcher.as_deref();
+        let (what, name) = hook_fault(&self.event, matcher, &self.command, self.timeout)?;
+        Some(Problem {
+            what,
+            name: named_there(name),
+        })
+    }
+}
+
+/// One group as the owner's pages list it, with no hook when its record cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Listed {
     pub(crate) name: String,
@@ -224,28 +231,16 @@ fn entry(
     if kind != "command" {
         return out.problem("type", kind);
     }
-    let timeout = match hook.field("timeout") {
-        None => None,
-        Some(value) => match value
-            .as_unsigned()
-            .filter(|n| (1..=TIMEOUT_MAX).contains(n))
-        {
-            Some(seconds) => u32::try_from(seconds).ok(),
-            None => return out.problem("timeout", event),
-        },
-    };
+    let seconds = hook.field("timeout").map(|value| {
+        let whole = value.as_unsigned().and_then(|n| u32::try_from(n).ok());
+        whole.unwrap_or(0)
+    });
     let command = hook.field("command").and_then(Json::as_text).unwrap_or("");
-    if command.trim().is_empty() {
-        return out.problem("no_command", event);
-    }
-    if command.len() > COMMAND_BYTES_MAX || matcher.is_some_and(|m| m.len() > MATCHER_BYTES_MAX) {
-        return out.problem("long", event);
-    }
-    if !plain(command) || !matcher.is_none_or(plain) {
-        return out.problem("hidden", event);
-    }
-    for word in FILLED_IN.iter().filter(|word| command.contains(**word)) {
-        out.problem("variable", word);
+    if let Some((what, name)) = hook_fault(event, matcher, command, seconds) {
+        out.problem(what, name);
+        if what != "variable" {
+            return;
+        }
     }
     for path in named_files(command) {
         let under = format!("{path}/");
@@ -261,7 +256,7 @@ fn entry(
         event: event.into(),
         matcher: matcher.map(String::from),
         command: command.into(),
-        timeout,
+        timeout: seconds,
     });
 }
 
@@ -444,7 +439,7 @@ fn parsed(name: &str, bytes: &[u8]) -> Option<Record> {
             timeout: number_or_null(hook, "timeout")?,
         })
     };
-    Some(Record {
+    let record = Record {
         name: name.into(),
         project: text_or_null(&value, "project")?,
         folder: value.field("folder")?.as_text()?.into(),
@@ -455,17 +450,29 @@ fn parsed(name: &str, bytes: &[u8]) -> Option<Record> {
             .collect::<Option<_>>()?,
         entries: value.field("entries")?.as_unsigned()?,
         bytes: value.field("bytes")?.as_unsigned()?,
-    })
+    };
+    (1..=GROUP_MAX)
+        .contains(&record.hooks.len())
+        .then_some(record)
+}
+
+/// Every stored group in name order, by its name, none for a damaged record.
+fn stored(store: &dyn Store) -> Result<Vec<(String, Option<Record>)>, Refusal> {
+    let mut stored: Vec<_> = names_under(store, KEY)?
+        .into_iter()
+        .map(|(name, bytes)| {
+            let record = parsed(&name, &bytes);
+            (name, record)
+        })
+        .collect();
+    stored.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(stored)
 }
 
 /// Every group that can be read, in name order; a damaged record is left out.
 pub(crate) fn records(store: &dyn Store) -> Result<Vec<Record>, Refusal> {
-    let mut records = Vec::new();
-    for (name, bytes) in names_under(store, KEY)? {
-        records.extend(parsed(&name, &bytes));
-    }
-    records.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(records)
+    let stored = stored(store)?.into_iter();
+    Ok(stored.filter_map(|(_, record)| record).collect())
 }
 
 fn record(store: &dyn Store, name: &str) -> Result<Record, Refusal> {
@@ -498,10 +505,21 @@ fn placed(hooks: Vec<Hook>) -> impl Iterator<Item = (u32, Hook)> {
     (0..).zip(hooks)
 }
 
-/// The groups a project's page or, with no project, the settings page lists.
+/// The groups a project's page or, with no project, the settings page lists. A damaged one is
+/// on every page, off and with no hook.
 pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Listed>, Refusal> {
     let mut listed = Vec::new();
-    for record in records(store)? {
+    for (name, record) in stored(store)? {
+        let Some(record) = record else {
+            listed.push(Listed {
+                name,
+                project: None,
+                on: false,
+                on_here: false,
+                hooks: Vec::new(),
+            });
+            continue;
+        };
         if !shown_in(record.project.as_deref(), project) {
             continue;
         }
@@ -633,17 +651,20 @@ pub(crate) fn switch(
     store.put(&format!("{OFF_KEY}{name}"), written)
 }
 
-/// Removes a group and the app's copy of its folder.
+/// Removes a group and the app's copy of its folder, which a damaged record does not name.
 pub(crate) fn remove(store: &mut dyn Store, name: &str) -> Result<(), Refusal> {
-    let record = record(store, name)?;
+    let bytes = store.get(&format!("{KEY}{name}"))?;
+    let record = parsed(name, &bytes.ok_or_else(|| refused("hooks_missing"))?);
     store.remove(&format!("{KEY}{name}"))?;
     store.remove(&format!("{OFF_KEY}{name}"))?;
-    let_go(store, &record.folder);
+    if let Some(record) = record {
+        let_go(store, &record.folder);
+    }
     Ok(())
 }
 
 /// The approved hooks one launch is given: those on, and on in the launch's project, whose
-/// event the launch's harness has.
+/// event the launch's harness has and which may still run as they are stored.
 pub(crate) fn given(store: &dyn Store, asked: &Asked<'_>) -> Result<Vec<Given>, Refusal> {
     let mut given = Vec::new();
     for record in records(store)? {
@@ -661,7 +682,9 @@ pub(crate) fn given(store: &dyn Store, asked: &Asked<'_>) -> Result<Vec<Given>, 
         }
         given.extend(
             placed(record.hooks)
-                .filter(|(at, hook)| on(Some(*at)) && runs_hook(asked.harness, &hook.event))
+                .filter(|(at, hook)| {
+                    on(Some(*at)) && runs_hook(asked.harness, &hook.event) && hook.fault().is_none()
+                })
                 .map(|(_, hook)| Given {
                     event: hook.event,
                     matcher: hook.matcher,

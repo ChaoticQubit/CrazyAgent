@@ -919,7 +919,7 @@ const PROBLEMS                                                     = {
   timeout: (name) => `A hook on ${name} needs a timeout of 1 to 600 whole seconds.`,
   no_command: (name) => `A hook on ${name} has no command.`,
   long: (name) => `A hook on ${name} is too long. A command can have 4096 bytes and a matcher 256.`,
-  hidden: (name) => `A hook on ${name} has a line break, a hidden or right-to-left character, or a blank that is not a plain space.`,
+  hidden: (name) => `A hook on ${name} has a line break, a hidden or right-to-left character, a blank that is not a plain space, or too many marks on one letter.`,
   matcher: (name) => `A hook on ${name} has a matcher. Claude Code ignores a matcher there, so remove it.`,
   variable: (name) => `A command uses ${name}, which would change it after you approve it.`,
   file: (name) => `${name} is named but is not in the app's copy.`,
@@ -988,8 +988,16 @@ function toggle(group           , at        , said        , state               
 
 function groupCard(group           , here               , name         )       {
   if (!actionable(group.name)) return text("Hooks with an unreadable name are stored.", "warning");
+  const remove = row(button("Remove", `hooks-remove:${group.name}`, [], { look: "quiet" }));
+  if (group.hooks.length === 0) {
+    return el({ kind: "card" }, stack(
+      row(icon("plug"), heading(group.name), el({ kind: "status_chip", text: "Can't be read", tone: "danger" })),
+      text(`What was saved of these hooks can't be read, so none of them runs. Remove them${here === null ? "" : " in Settings"} and add them again.`, "warning"),
+      ...(here === null ? [remove] : []),
+    ));
+  }
   const runs = (state                                                     )          => state.on && state.on_here;
-  const running = runs(group) ? group.hooks.filter(runs).length : 0;
+  const running = runs(group) ? group.hooks.filter((hook) => runs(hook) && hook.problem === null).length : 0;
   const [word, tone] = running === 0 ? ["Turned off", "muted"]
     : running < group.hooks.length ? ["Partly on", "warning"]          : ["On", "success"]         ;
   const place = group.project === null ? "Every project" : here === null ? name ?? "One project" : "This project";
@@ -999,10 +1007,12 @@ function groupCard(group           , here               , name         )       {
       row(icon("plug"), heading(group.name), el({ kind: "status_chip", text: word, tone })),
       el({ kind: "kv", rows: [{ key: "For", value: clean(place), tone: "normal" }] }),
       toggle(group, "all", "All on", group, here),
-      ...group.hooks.map((hook, at) => stack(...facts(hook), toggle(group, String(at), "On", hook, here))),
+      ...group.hooks.map((hook, at) => stack(...facts(hook), hook.problem === null
+        ? toggle(group, String(at), "On", hook, here)
+        : text(`This hook does not run. ${refusedLine(hook.problem)} Remove these hooks and add them again.`, "warning"))),
       ...codexLines(group.hooks, group.claude_only),
       ...(here === null || group.project === here
-        ? [row(button("Remove", `hooks-remove:${group.name}`, [], { look: "quiet" }))] : []),
+        ? [remove] : []),
     ),
   );
 }
@@ -1024,7 +1034,7 @@ const WHY                                   = {
   folders_unsafe: "it leads to your home folder or the app's data",
   packs_skill_description: "SKILL.md has no description, or one that can't be used",
   packs_skill_header: "SKILL.md has no header between two --- lines at its top",
-  packs_skill_hidden: "SKILL.md has hidden or right-to-left characters",
+  packs_skill_hidden: "SKILL.md has hidden or right-to-left characters, or too many marks on one letter",
   packs_skill_name: "the name in SKILL.md can't be used",
   packs_skill_taken: "already added",
   packs_skill_twice: "another skill above has the same name",
@@ -1185,7 +1195,7 @@ const SENTENCES                                   = {
   packs_skill_file_too_large: "SKILL.md can be up to 128 KB.",
   packs_skill_files: "A skill can have up to 64 files.",
   packs_skill_header: "SKILL.md needs a header between two --- lines at its top.",
-  packs_skill_hidden: "SKILL.md has hidden or right-to-left characters, so nothing was added.",
+  packs_skill_hidden: "SKILL.md has hidden or right-to-left characters, or too many marks on one letter, so nothing was added.",
   packs_skill_limit: "You can add up to 64 skills.",
   packs_skill_missing: "This skill was removed.",
   packs_skill_name: "The name in SKILL.md must be 1 to 64 lowercase letters, digits or -, with no - at either end and no ---.",

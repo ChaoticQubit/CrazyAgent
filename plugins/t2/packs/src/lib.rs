@@ -102,6 +102,13 @@ fn told<T>(host: &dyn sdk::Host, done: Result<T, Refusal>) -> Result<T, Refusal>
     Ok(done)
 }
 
+fn told_as(problem: hooks::Problem) -> HookProblem {
+    HookProblem {
+        what: problem.what.into(),
+        name: problem.name,
+    }
+}
+
 impl Serve for Packs {
     /// Serves packs.skills.
     fn skills(
@@ -222,6 +229,7 @@ impl Serve for Packs {
                     .hooks
                     .into_iter()
                     .map(|(hook, on, on_here)| ListedHook {
+                        problem: hook.fault().map(told_as),
                         event: hook.event,
                         matcher: hook.matcher,
                         command: hook.command,
@@ -256,14 +264,7 @@ impl Serve for Packs {
                     timeout: hook.timeout,
                 })
                 .collect(),
-            refused: found
-                .problems
-                .into_iter()
-                .map(|problem| HookProblem {
-                    what: problem.what.into(),
-                    name: problem.name,
-                })
-                .collect(),
+            refused: found.problems.into_iter().map(told_as).collect(),
         })
     }
 
