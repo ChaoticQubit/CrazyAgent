@@ -169,11 +169,6 @@ pub enum Verb {
     IndexInfo {
         lease: Lease,
     },
-    /// Writes the file the index of a working copy holds at a path into the copy, over nothing.
-    StagedOut {
-        lease: Lease,
-        path: String,
-    },
     Refresh {
         lease: Lease,
     },
@@ -374,7 +369,6 @@ impl Verb {
             | Verb::Add { .. }
             | Verb::ReadTree { .. }
             | Verb::SkipWorktree { .. }
-            | Verb::StagedOut { .. }
             | Verb::IndexInfo { .. }
             | Verb::Refresh { .. }
             | Verb::MergeTree { .. }
@@ -440,7 +434,6 @@ impl Verb {
         match self {
             Verb::ReadTree { lease, .. }
             | Verb::SkipWorktree { lease, .. }
-            | Verb::StagedOut { lease, .. }
             | Verb::IndexInfo { lease }
             | Verb::Refresh { lease }
             | Verb::MaySwitch { lease, .. }
@@ -570,12 +563,6 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
         Verb::IndexInfo { lease } => {
             words.extend(scoped(lease)?);
             fixed(&["update-index", "-z", "--index-info"])
-        }
-        Verb::StagedOut { lease, path } => {
-            words.extend(scoped(lease)?);
-            let mut tail = fixed(&["checkout-index", "-q", "--"]);
-            tail.push(inside(path)?.to_owned());
-            tail
         }
         Verb::Refresh { lease } => {
             words.extend(scoped(lease)?);
@@ -942,10 +929,6 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         Verb::SkipWorktree { lease: held, paths } => {
             all.extend(lease(held));
             all.extend(paths.iter().map(String::as_bytes));
-        }
-        Verb::StagedOut { lease: held, path } => {
-            all.extend(lease(held));
-            all.push(path.as_bytes());
         }
         Verb::Refresh { lease: held }
         | Verb::DiffFiles { lease: held }
