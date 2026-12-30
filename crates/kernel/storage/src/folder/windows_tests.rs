@@ -3,6 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -68,6 +69,20 @@ fn ran(program: &str, args: &[&str]) -> String {
 
 fn text(path: &Path) -> &str {
     path.to_str().expect("text")
+}
+
+/// The short name the disk gave a file or folder with a longer one.
+fn short(path: &Path) -> String {
+    let mut asked = Command::new("cmd");
+    asked.raw_arg(format!(
+        "/d /c for %I in (\"{}\") do @echo %~snxI",
+        text(path)
+    ));
+    let told = asked.output().expect("cmd runs");
+    let name = String::from_utf8(told.stdout).expect("text");
+    let name = name.trim().to_owned();
+    assert!(name.contains('~'), "{path:?} has no short name: {name:?}");
+    name
 }
 
 /// Another program that has a file open and lets others only read it, until it is dropped.
@@ -420,21 +435,13 @@ fn a_name_in_another_case_is_the_same_file_under_the_disks_name() {
 fn a_short_name_is_refused_and_its_file_stays() {
     let case = Case::new();
     let long = case.write("a long folder/a long name.txt", "long");
-    ran(
-        "fsutil",
-        &["file", "setshortname", text(&long), "SHORTN~9.TXT"],
-    );
-    let folder = case.at("a long folder");
-    ran(
-        "fsutil",
-        &["file", "setshortname", text(&folder), "SHORTF~9"],
-    );
-    assert_eq!(case.text("SHORTF~9/SHORTN~9.TXT"), "long");
+    let (file, folder) = (short(&long), short(&case.at("a long folder")));
+    assert_eq!(case.text(&format!("{folder}/{file}")), "long");
     let below = &case.below;
     for path in [
-        "a long folder/SHORTN~9.TXT",
-        "SHORTF~9/a long name.txt",
-        "shortf~9/shortn~9.txt",
+        format!("a long folder/{file}"),
+        format!("{folder}/a long name.txt"),
+        format!("{folder}/{file}").to_lowercase(),
     ] {
         let path = path.as_bytes();
         assert_eq!(kind(below.stood(path)), ErrorKind::InvalidInput);
@@ -445,8 +452,12 @@ fn a_short_name_is_refused_and_its_file_stays() {
             ErrorKind::InvalidInput
         );
     }
-    assert_eq!(kind(below.names(b"SHORTF~9")), ErrorKind::InvalidInput);
-    assert_eq!(kind(below.create(b"SHORTF~9/new")), ErrorKind::InvalidInput);
+    let new = format!("{folder}/new");
+    assert_eq!(
+        kind(below.names(folder.as_bytes())),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(kind(below.create(new.as_bytes())), ErrorKind::InvalidInput);
     assert_eq!(case.text("a long folder/a long name.txt"), "long");
     assert!(case.nothing("moved"));
 }
@@ -760,14 +771,12 @@ fn a_folder_with_rights_of_its_own_stays() {
 #[test]
 fn a_folder_closed_to_its_owner_is_opened_up_to_be_removed() {
     let case = Case::new();
-    case.write("copy/closed/in/a.txt", "a");
-    let closed = case.at("copy/closed");
-    ran(
-        "fsutil",
-        &["file", "setshortname", text(&closed), "SHORTC~9"],
-    );
+    case.write("copy/a closed folder/in/a.txt", "a");
+    let closed = case.at("copy/a closed folder");
+    let other_name = format!("copy/{}", short(&closed));
     ran("icacls", &[text(&closed), "/deny", "*S-1-1-0:(OI)(CI)F"]);
-    case.below.open_up(b"copy/SHORTC~9");
+    fs::read_dir(&closed).expect_err("closed");
+    case.below.open_up(other_name.as_bytes());
     fs::read_dir(&closed).expect_err("a short name opens nothing up");
     fs::remove_dir_all(case.at("copy")).expect_err("closed");
     case.below.open_up(b"copy");
@@ -853,12 +862,9 @@ impl Disk {
             made.status.success() && disk.root().exists(),
             "{kind}: {said}"
         );
-        let told = ran("fsutil", &["fsinfo", "volumeinfo", text(&disk.root())]);
-        let told = told.to_lowercase();
-        assert!(
-            told.contains(&format!("file system name : {kind}")),
-            "{told}"
-        );
+        let asked = format!("[IO.DriveInfo]::new('{letter}').DriveFormat");
+        let told = ran("powershell", &["-NoProfile", "-Command", &asked]);
+        assert_eq!(told.trim().to_lowercase(), kind, "{said}");
         disk
     }
 
