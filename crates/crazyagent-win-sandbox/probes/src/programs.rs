@@ -596,9 +596,23 @@ pub fn all(helper: &str, tools: &str) {
     let read = tools.read();
     let mut roots: Vec<String> = read.iter().map(|path| text(path)).collect();
     roots.push(GIT.into());
-    let [case, other] = ["ordinary", "ordinary-other"].map(|name| Case::new(name, &roots));
-    for (name, case) in [("box", &case), ("other-box", &other)] {
-        println!("PROBE 11.{name} {}", case.warm(helper, LIMIT * 5).line());
+    let make = |name: &str, label: &str| {
+        let case = Case::new(name, &roots);
+        let first = case.warm(helper, LIMIT * 5);
+        println!("PROBE 11.{label} {}", first.line());
+        if first.code == Some(0) {
+            return case;
+        }
+        let case = Case::new(name, &roots[..roots.len() - 1]);
+        println!(
+            "PROBE 11.{label}-without-git {}",
+            case.warm(helper, LIMIT * 5).line()
+        );
+        case
+    };
+    let [case, other] = [("ordinary", "box"), ("ordinary-other", "other-box")]
+        .map(|(name, label)| make(name, label));
+    for case in [&case, &other] {
         case.place_probe();
     }
     let held = [own_places(&case, &read), own_places(&other, &read)].concat();
