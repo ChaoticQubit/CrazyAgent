@@ -182,16 +182,16 @@ impl AgentCaps {
         Ok((head, None))
     }
 
-    /// The commit a merge commit takes as its second parent: the agent's own last commit,
-    /// or one over it holding what the agent left uncommitted. Refused unless both that
-    /// commit and the target descend from where the agent started, so no history the
-    /// owner's diff left out comes in.
+    /// The agent's own last commit, and the commit a merge commit takes as its second parent:
+    /// that one, or one over it holding what the agent left uncommitted. Refused unless both
+    /// the agent's commit and the target descend from where the agent started, so no history
+    /// the owner's diff left out comes in.
     pub(super) fn own_commits(
         git: &Git<'_>,
         record: &Record,
         old: &str,
         tree: String,
-    ) -> Result<String, &'static str> {
+    ) -> Result<(String, String), &'static str> {
         let started = record.started_from.as_ref().unwrap_or(&record.base);
         let (head, known) = Self::agent_head(git, record, started)?;
         for newer in [head.as_str(), old] {
@@ -208,13 +208,14 @@ impl AgentCaps {
         }
         let committed = known.map_or_else(|| git.tree_of(&head), Ok)?;
         if committed == tree {
-            return Ok(head);
+            return Ok((head.clone(), head));
         }
-        git.id(&Verb::Commit {
+        let kept = git.id(&Verb::Commit {
             tree,
-            parents: vec![head],
+            parents: vec![head.clone()],
             identity: git.owner_identity()?,
             message: super::land::subject(&record.task),
-        })
+        })?;
+        Ok((head, kept))
     }
 }
