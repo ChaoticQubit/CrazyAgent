@@ -12,6 +12,9 @@ use crate::profile::consts::{
 };
 #[cfg(target_os = "macos")]
 use crate::profile::consts::{MACH_SERVICES, METADATA_LITERALS, SYSTEM_READ_ROOTS};
+use crate::profile::home_names::{
+    AGENT_CONFIG, CONFIG_PARENTS, SKILLS, launch_files, launch_folders,
+};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -572,34 +575,15 @@ fn listed_master_folder(_hooks: &ProfileHooks, _engine: &Path, _home: &Path) -> 
 /// profile hooks and the home. Output: the rule text.
 pub fn launch_denies(hooks: &ProfileHooks, home: &Path) -> String {
     let home = seatbelt_pattern(home);
-    let skills = format!("{home}/{}", any_case("skills"));
-    let folders = [
-        hooks.launch_state,
-        hooks.relay_plugin_folder,
-        "agents",
-        "commands",
-        "output-styles",
-        "rules",
-        ".agents",
-        "Library/Keychains",
-    ];
-    let files = [
-        hooks.claude_instruction_file,
-        hooks.codex_instruction_file,
-        "AGENTS.override.md",
-        "config.toml",
-        "settings.json",
-        "Library/Preferences/com.apple.security.plist",
-        hooks.launch_lock,
-    ];
+    let skills = format!("{home}/{}", any_case(SKILLS));
     let mut text = String::from("(deny file-write*\n");
-    for folder in folders {
+    for folder in launch_folders(hooks) {
         text.push_str(&format!(
             "  {}\n",
             at_or_below(&format!("{home}/{}", any_case(folder)))
         ));
     }
-    for file in files {
+    for file in launch_files(hooks) {
         text.push_str(&format!("  (regex #\"^{home}/{}$\")\n", any_case(file)));
     }
     text.push_str(&format!(
@@ -633,26 +617,6 @@ pub fn launch_denies(hooks: &ProfileHooks, home: &Path) -> String {
     assert_eq!(text.matches("(regex #\"^/").count(), 20 + 2 * walked.len());
     text
 }
-
-/// The names [`agent_config_denies`] keeps a confined agent from writing in its own home,
-/// each with all it holds: cargo's config and subcommands, git's global config in both
-/// places it reads one, and npm's and yarn's user config.
-const AGENT_CONFIG: [&str; 8] = [
-    ".cargo/config",
-    ".cargo/config.toml",
-    ".cargo/bin",
-    ".config/git",
-    ".gitconfig",
-    ".npmrc",
-    ".yarnrc",
-    ".yarnrc.yml",
-];
-
-/// The folders of an agent home an [`AGENT_CONFIG`] name lies in. Each is made by
-/// [`ProjectSandbox::install`] in a home the engine made and kept by every launch, and an agent may
-/// neither make, move nor remove one, so no folder built elsewhere is moved in with config past the
-/// names.
-const CONFIG_PARENTS: [&str; 2] = [".cargo", ".config"];
 
 /// Makes each [`CONFIG_PARENTS`] folder of an agent home a real 0700 folder where nothing holds its
 /// name, since the agent's profile keeps it from making one. With `clear`, for a home strictly

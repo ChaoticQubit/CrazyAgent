@@ -9,12 +9,21 @@ import { fileURLToPath } from "node:url";
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const SCRIPT = join(REPO, "scripts/ci/farm-rust-shard.sh");
 
+function recorded(path) {
+  try {
+    return readFileSync(path, "utf8").replace(/\n$/, "").split("\n");
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Runs farm-rust-shard.sh with a fake cargo that records its argv, the native-auth host and
- * the farm real-store flag. Inputs: the script arguments and extra environment. Output:
- * { status, stderr, args, host, store }.
+ * the farm real-store flag. Inputs: the script arguments, extra environment and more fake
+ * programs by name, each a script that finds the record's folder in "$RECORDS". Output:
+ * { status, stderr, args, host, store, calls }, the calls being what the fakes recorded.
  */
-function shard(args, extra = {}) {
+function shard(args, extra = {}, programs = {}) {
   const root = mkdtempSync(join(tmpdir(), "farm-shard-"));
   try {
     const bin = join(root, "bin");
@@ -22,12 +31,17 @@ function shard(args, extra = {}) {
     const record = join(root, "record");
     writeFileSync(join(bin, "cargo"), `printf '%s\\n' "$@" > "${record}"\nprintf '%s\\n' "$CRAZYAGENT_FARM_REAL_STORE" >> "${record}"\n`);
     chmodSync(join(bin, "cargo"), 0o755);
+    for (const [name, body] of Object.entries(programs)) {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(bin, name), 0o755);
+    }
     const archive = join(root, "farm-linux.tar.zst");
     writeFileSync(archive, "");
     const env = {
       PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
       GITHUB_WORKSPACE: "/work/repo",
       NEXTEST_PROFILE: "farm",
+      RECORDS: root,
       ...extra,
     };
     const run = spawnSync("bash", [SCRIPT, ...args.map((arg) => arg.replace("ARCHIVE", archive))], { cwd: REPO, env, encoding: "utf8" });
@@ -37,7 +51,7 @@ function shard(args, extra = {}) {
     } catch {
       lines = [];
     }
-    return { status: run.status, stderr: run.stderr + run.stdout, args: lines.slice(0, -1), store: lines.at(-1) };
+    return { status: run.status, stderr: run.stderr + run.stdout, args: lines.slice(0, -1), store: lines.at(-1), calls: recorded(join(root, "calls")) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -54,6 +68,27 @@ test("a shard extracts the archive over the checkout, runs every row of its slic
   assert.equal(flag("--partition"), "slice:2/4");
   assert.ok(!run.args.includes("-E"));
   assert.equal(run.store, "1");
+});
+
+test("a Linux shard runs its rows in a control group of this user's", () => {
+  const programs = {
+    sudo: 'printf "%s\\n" "$*" >> "$RECORDS/calls"\n[ "$1" != tee ] || printf "moved %s\\n" "$(cat)" >> "$RECORDS/calls"',
+    "dbus-run-session": 'shift\nprintf "rows of %s\\n" "$PPID" >> "$RECORDS/calls"\nexec "$@"',
+    "gnome-keyring-daemon": "cat >/dev/null",
+  };
+  const run = shard(["ARCHIVE", "1", "4"], { RUNNER_OS: "Linux" }, programs);
+  assert.equal(run.status, 0, run.stderr);
+  const group = "/sys/fs/cgroup/crazyagent-rows";
+  const moved = run.calls.at(-2).replace("moved ", "");
+  assert.match(moved, /^[1-9][0-9]*$/);
+  assert.deepEqual(run.calls, [
+    `mkdir -p ${group}`,
+    `chown ${process.getuid()} ${group} ${group}/cgroup.procs`,
+    `tee ${group}/cgroup.procs`,
+    `moved ${moved}`,
+    `rows of ${moved}`,
+  ]);
+  assert.deepEqual(run.args.slice(0, 2), ["nextest", "run"]);
 });
 
 test("a shard refuses a bad k/N, a missing archive or another nextest profile before running anything", () => {

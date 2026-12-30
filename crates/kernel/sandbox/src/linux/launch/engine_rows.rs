@@ -197,6 +197,25 @@ fn a_launch_whose_git_grant_covers_a_protected_path_nothing_holds_is_refused() {
     );
 }
 
+/// A confined launch with no call supervisor is refused for that alone, before anything of its
+/// folders is read: here they are gone.
+#[test]
+fn a_confined_launch_with_no_call_supervisor_is_refused_before_its_grants_are_read() {
+    let (_temp, project, sandbox, worktree) = linked();
+    let confined = sandbox.confine_to_worktree(&worktree).unwrap();
+    let backend = LinuxBackend::Landlock { helper: helper() };
+    let launch = LinuxSandbox::assembled(confined, backend, None, None);
+    fs::remove_dir_all(&project).unwrap();
+    let mut harness = Command::new("/bin/true");
+    harness.current_dir(&worktree);
+    let refused = launch.wrap(&harness).err();
+    assert!(
+        matches!(&refused, Some(SandboxError::Unavailable(reason))
+            if reason == CONFINED_UNAVAILABLE),
+        "{refused:?}"
+    );
+}
+
 /// Only the plain Landlock backend leaves a process in a session of its own running after a stop's
 /// group kill, so only its runs have their lineage checked; both bubblewrap backends end every
 /// process with their process namespace.
@@ -240,7 +259,8 @@ fn flag_values(words: &[OsString], flag: &str) -> Vec<PathBuf> {
 fn a_supervised_linked_worktree_launches_with_every_guarded_entry_held() {
     let (_temp, project, sandbox, worktree) = linked();
     let confined = sandbox.confine_to_worktree(&worktree).unwrap();
-    let mut guarded = Grants::of(&confined).unwrap().guarded.trees;
+    let grants = Grants::for_launch(&confined, true).unwrap();
+    let mut guarded = [grants.guarded.trees, grants.guarded.entries].concat();
     guarded.sort();
     let launch = supervised_launch(confined);
     let mut harness = Command::new("/bin/true");
@@ -292,7 +312,7 @@ fn a_supervised_clone_launches_with_its_store_held() {
     fs::create_dir(&clone).unwrap();
     git(&clone, &["init", "-q"]);
     let confined = sandbox.confine_to_clone(&clone).unwrap();
-    let guarded = Grants::of(&confined).unwrap().guarded;
+    let guarded = Grants::for_launch(&confined, true).unwrap().guarded;
     let launch = supervised_launch(confined);
     let mut harness = Command::new("/bin/true");
     harness.current_dir(&clone);
@@ -306,6 +326,7 @@ fn a_supervised_clone_launches_with_its_store_held() {
     assert_eq!(flag_values(&words, GUARD_HELD), guarded.entries);
     assert_eq!(flag_values(&words, GUARD_HELD_TREE), guarded.trees);
     assert_eq!(flag_values(&words, GUARD_HELD_STORE), guarded.stores);
+    assert_eq!(flag_values(&words, GUARD_HELD_OPENING), guarded.openings);
     assert!(
         flag_values(&words, OWN_TREE).contains(&clone),
         "the clone's own top-level .git is the agent's"
