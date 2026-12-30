@@ -77,7 +77,7 @@ fn unsaved<T>(case: &Case, step: impl FnOnce() -> T) -> T {
 }
 
 #[test]
-fn a_discard_or_restore_that_cannot_be_saved_loses_none_of_the_agents_commits() {
+fn a_discard_or_restore_that_fails_loses_none_of_the_agents_commits() {
     let Some(policy) = confined_own_branch() else {
         return;
     };
@@ -99,6 +99,13 @@ fn a_discard_or_restore_that_cannot_be_saved_loses_none_of_the_agents_commits() 
     assert_eq!(git(&copy, &["rev-parse", "HEAD"]), committed);
 
     discard().expect("discarded");
+    let aside = case.project.join(".git/crazyagent-discarded");
+    let mode = |mode| {
+        fs::set_permissions(&aside, Permissions::from_mode(mode)).expect("the folder's mode");
+    };
+    mode(0o000);
+    restore().expect_err("a restore that cannot look at what is aside");
+    mode(0o700);
     unsaved(&case, restore).expect_err("a restore that is not saved");
     restore().expect("restored");
     assert_eq!(git(&copy, &["rev-parse", "HEAD"]), committed);

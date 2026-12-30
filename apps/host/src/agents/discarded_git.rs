@@ -13,8 +13,14 @@ const FAILED: &str = "agents_own_branch_failed";
 /// The folder of a project, below its own, that holds what is set aside by agent.
 pub(super) const FOLDER: &str = ".git/crazyagent-discarded";
 
-fn is_folder(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
+/// Whether a folder is at a path. Input: the path. Output: the answer, or
+/// `agents_own_branch_failed` when it cannot be looked at.
+fn is_folder(path: &Path) -> Result<bool, &'static str> {
+    match fs::symlink_metadata(path) {
+        Ok(found) => Ok(found.is_dir()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(FAILED),
+    }
 }
 
 /// Where a record's git folder is set aside. Input: the record. Output: the place, or
@@ -23,6 +29,7 @@ fn place(record: &Record) -> Result<PathBuf, &'static str> {
     let folder = record.root.join(FOLDER);
     match fs::symlink_metadata(&folder) {
         Ok(found) if !found.is_dir() => Err(FAILED),
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(FAILED),
         _ => Ok(folder.join(&record.id)),
     }
 }
@@ -31,7 +38,7 @@ fn place(record: &Record) -> Result<PathBuf, &'static str> {
 /// is nothing, or `agents_own_branch_failed`.
 pub(super) fn forget(record: &Record) -> Result<(), &'static str> {
     let kept = place(record)?;
-    match is_folder(&kept) {
+    match is_folder(&kept)? {
         true => fs::remove_dir_all(kept).map_err(|_| FAILED),
         false => Ok(()),
     }
@@ -42,7 +49,7 @@ pub(super) fn forget(record: &Record) -> Result<(), &'static str> {
 /// done, or `agents_own_branch_failed` with the copy as it was.
 pub(super) fn keep(record: &Record, copy: &Path) -> Result<(), &'static str> {
     let git = copy.join(".git");
-    if !is_folder(&git) {
+    if !is_folder(&git)? {
         return Ok(());
     }
     forget(record)?;
@@ -56,7 +63,7 @@ pub(super) fn keep(record: &Record, copy: &Path) -> Result<(), &'static str> {
 /// was one, or `agents_own_branch_failed`.
 pub(super) fn give_back(record: &Record, copy: &Path) -> Result<bool, &'static str> {
     let kept = place(record)?;
-    if !is_folder(&kept) {
+    if !is_folder(&kept)? {
         return Ok(false);
     }
     let git = copy.join(".git");
@@ -72,7 +79,7 @@ pub(super) fn give_back(record: &Record, copy: &Path) -> Result<bool, &'static s
 /// removed. Nothing is moved while one is already aside, since that is the agent's. Inputs:
 /// the record and the copy. Output: done, or `agents_own_branch_failed`.
 pub(super) fn keep_left(record: &Record, copy: &Path) -> Result<(), &'static str> {
-    match is_folder(&place(record)?) {
+    match is_folder(&place(record)?)? {
         true => Ok(()),
         false => keep(record, copy),
     }

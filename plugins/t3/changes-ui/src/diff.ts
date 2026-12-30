@@ -117,7 +117,7 @@ function about(file: DiffFile): Tree[] {
 
 /** The line a diff's first change starts at in the file as it is now, 0 when none is named. */
 function firstLine(data: Uint8Array): number {
-  const found = /^@.[^\n]*?\+([0-9]{1,9})/mu.exec(new TextDecoder().decode(data));
+  const found = /^@.[^\n]*?\+([0-9]{1,9})/mu.exec(lossyUtf8(data));
   return found === null ? 0 : Number(found[1]);
 }
 

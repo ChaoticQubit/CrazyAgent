@@ -1322,7 +1322,7 @@ function about(file          )         {
 }
 
 function firstLine(data            )         {
-  const found = /^@.[^\n]*?\+([0-9]{1,9})/mu.exec(new TextDecoder().decode(data));
+  const found = /^@.[^\n]*?\+([0-9]{1,9})/mu.exec(lossyUtf8(data));
   return found === null ? 0 : Number(found[1]);
 }
 

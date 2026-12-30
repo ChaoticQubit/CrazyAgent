@@ -314,3 +314,46 @@ fn a_list_that_is_damaged_holds_back_the_next_change() {
     fs::write(&stopped.list, text).expect("whole again");
     stopped.taken_back("the list");
 }
+
+#[test]
+fn a_moved_branch_that_cannot_be_read_is_not_one_that_stayed() {
+    for undoing in [false, true] {
+        for folder in [false, true] {
+            let mut stopped = stopped(undoing, "moved");
+            stopped.says(Some("Ready"));
+            let project = stopped.case.project.clone();
+            let (done, on) = (on_disk(&project), head(&stopped.case));
+            let branch = project
+                .join(".git")
+                .join(git(&project, &["symbolic-ref", "HEAD"]));
+            let shuts = if folder {
+                branch.parent().expect("a folder")
+            } else {
+                &branch
+            };
+            let told = format!("undoing {undoing} folder {folder}");
+            let open = shut(shuts);
+            stopped.case.caps = stopped.case.restarted();
+            open();
+            assert_eq!(on_disk(&project), done, "{told}");
+            assert!(stopped.list.exists(), "{told}");
+            stopped.case.caps = stopped.case.restarted();
+            assert_eq!(on_disk(&project), done, "{told}");
+            assert_eq!(head(&stopped.case), on, "{told}");
+            assert_eq!(leftovers(&stopped.case), Vec::<PathBuf>::new(), "{told}");
+        }
+    }
+}
+
+#[test]
+fn a_change_whose_agents_record_cannot_be_read_is_saved_once_it_can() {
+    let mut stopped = stopped(false, "moved");
+    let records = stopped.case.caps.held().records.folder().to_owned();
+    let open = shut(&records.join(format!("{}.json", stopped.agent.id)));
+    stopped.case.caps = stopped.case.restarted();
+    open();
+    assert!(stopped.list.exists(), "the change's record is only there");
+    stopped.case.caps = stopped.case.restarted();
+    assert_eq!(undo(&stopped.case, &stopped.agent), Ok(()));
+    assert_eq!(on_disk(&stopped.case.project), stopped.before);
+}

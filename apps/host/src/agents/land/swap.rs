@@ -685,6 +685,14 @@ impl<'a> Swap<'a> {
         Ok((text.trim_ascii_end() == new.as_bytes()).then_some(file))
     }
 
+    /// Whether the change's branch is seen not to be there. Output: whether it is absent, or
+    /// the error when its file or the packed branches cannot be looked at.
+    pub(super) fn no_branch(&self) -> io::Result<bool> {
+        self.git.file(b"packed-refs")?;
+        let name = format!("refs/heads/{}", self.list.branch);
+        Ok(self.git.file(name.as_bytes())?.is_none())
+    }
+
     /// Removes a lock on HEAD that looks like the one the change's git left when it was ended
     /// with the host while it moved the branch, since no git can commit while it is there. It
     /// is empty, as git makes it, and was made within [`ONE_MOVE`] of the branch's own lock,

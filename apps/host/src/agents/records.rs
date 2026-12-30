@@ -238,6 +238,15 @@ impl Records {
         self.held.get(id)
     }
 
+    /// Whether an agent is seen to have no record: none is held and its file is not there. One
+    /// that cannot be looked at or read is not absent. Input: the agent's id.
+    pub(crate) fn is_absent(&self, id: &str) -> bool {
+        let file = self.folder.join(format!("{id}.json"));
+        !self.held.contains_key(id)
+            && fs::symlink_metadata(file)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    }
+
     /// Forgets a record. Input: the id of one held. Output: nothing, or the disk error.
     pub(crate) fn remove(&mut self, id: &str) -> io::Result<()> {
         if self.held.contains_key(id) {

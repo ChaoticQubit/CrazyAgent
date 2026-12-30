@@ -81,7 +81,8 @@ fn went_through(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
     Ok(matches!(list.stage, Stage::Moved | Stage::Saved) || moved(git, list)?)
 }
 
-/// Whether a change's branch holds what the change set out to do.
+/// Whether a change's branch holds what the change set out to do. Git says nothing of a branch
+/// it cannot read, so none counts only when its files are seen to be absent.
 fn moved(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
     let Some(new) = &list.new else {
         return Ok(false);
@@ -93,7 +94,10 @@ fn moved(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
         })?
         .is_empty()
     {
-        return Ok(false);
+        return match Swap::open(list)?.no_branch() {
+            Ok(true) => Ok(false),
+            _ => Err(UNSETTLED),
+        };
     }
     let now = git.id(&Verb::BranchCommit { branch })?;
     if now == *new || list.old.as_ref() == Some(&now) {
@@ -286,16 +290,20 @@ impl AgentCaps {
         let mut saved = true;
         if let Some(record) = &list.record
             && list.stage != Stage::Saved
-            && let Some(stored) = held.records.get(&record.id)
         {
-            let mut record = record.clone();
-            record.writer = stored.writer.clone();
-            if let (State::Discarded, Some(kept)) = (record.state, &record.kept) {
-                saved = Self::kept_again(git, &record.id, kept);
-            }
-            if Self::put(held, record.clone()).is_err() {
-                held.records.hold(record);
-                saved = false;
+            let stored = held.records.get(&record.id);
+            if let Some(writer) = stored.map(|stored| stored.writer.clone()) {
+                let mut record = record.clone();
+                record.writer = writer;
+                if let (State::Discarded, Some(kept)) = (record.state, &record.kept) {
+                    saved = Self::kept_again(git, &record.id, kept);
+                }
+                if Self::put(held, record.clone()).is_err() {
+                    held.records.hold(record);
+                    saved = false;
+                }
+            } else {
+                saved = held.records.is_absent(&record.id);
             }
         }
         at("saved");

@@ -15,3 +15,20 @@ fn a_shelf_is_never_made_for_a_name_the_host_did_not_make() {
         assert!(made.is_err(), "{id}");
     }
 }
+
+#[test]
+fn a_conversation_stays_while_its_agents_record_cannot_be_looked_at() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = tempfile::tempdir().expect("a folder");
+    let agents = state.path().join("agents");
+    let records = Records::open(&agents).expect("records");
+    let kept = Shelf::of(state.path(), "a1").kept;
+    fs::create_dir_all(&kept).expect("kept");
+    let mode = |mode| fs::set_permissions(&agents, fs::Permissions::from_mode(mode)).expect("mode");
+    mode(0o600);
+    sweep(state.path(), &records);
+    mode(0o700);
+    assert!(kept.exists());
+    sweep(state.path(), &records);
+    assert!(!kept.exists());
+}
