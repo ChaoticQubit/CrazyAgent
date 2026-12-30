@@ -28,6 +28,12 @@ pub(super) const FILES: &str = "Changed files";
 /// How long the read of what a large change holds may take.
 const READING: Duration = Duration::from_secs(20);
 
+/// The host's refusal while it still reads a change, on which it is asked again.
+const STILL_READ: &str = "agents_changes_reading";
+
+/// How long after such a refusal it is asked again.
+const ASKED_AGAIN: Duration = Duration::from_millis(100);
+
 /// A workflow start input that carries nothing, as it is on the wire.
 const NO_START_INPUT: &str = "AAAAAA==";
 
@@ -307,9 +313,10 @@ fn item<'a>(reply: &'a Value, id: &Value) -> Option<&'a Value> {
 }
 
 impl Session {
-    /// A read the shell makes for its own words. Inputs: when naming ends, the bundled screen
-    /// whose reads are used, the capability and its input. Output: the value, none when the
-    /// host refused or the time ran out.
+    /// A read the shell makes for its own words, asked again while the host still reads a
+    /// change. Inputs: when naming ends, the bundled screen whose reads are used, the
+    /// capability and its input. Output: the value, none when the host refused or the time ran
+    /// out.
     async fn held(
         &self,
         until: Instant,
@@ -317,13 +324,19 @@ impl Session {
         capability: &str,
         input: Value,
     ) -> Option<Value> {
-        if Instant::now() >= until {
-            return None;
+        loop {
+            if Instant::now() >= until {
+                return None;
+            }
+            let read = Box::pin(self.call(screen, Phase::Render, capability, &input));
+            let mut answer = tokio::time::timeout_at(until, read).await.ok()?;
+            if answer["reply"]["refused"]["code"] == STILL_READ {
+                tokio::time::sleep(ASKED_AGAIN).await;
+                continue;
+            }
+            let value = answer["reply"]["ok"].take();
+            return (!value.is_null()).then_some(value);
         }
-        let read = Box::pin(self.call(screen, Phase::Render, capability, &input));
-        let mut answer = tokio::time::timeout_at(until, read).await.ok()?;
-        let value = answer["reply"]["ok"].take();
-        (!value.is_null()).then_some(value)
     }
 
     /// The host's projects as id and name, up to [`PROJECT_PAGES_MAX`] pages.
