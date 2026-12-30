@@ -20,7 +20,7 @@ const CLAUDE: &str = "#!/bin/sh\n\
     : > list; : > ran\n\
     for word in \"$@\"; do\n\
       [ \"$prev\" = --plugin-dir ] && [ -f \"$word/hooks/hooks.json\" ] &&\n\
-        /usr/bin/perl -MJSON::PP -e 'local $/; my $h = decode_json(<STDIN>)->{hooks};\n\
+        /usr/bin/perl -CO -MJSON::PP -e 'local $/; my $h = decode_json(<STDIN>)->{hooks};\n\
           for my $e (sort keys %$h) { for (@{$h->{$e}}) { print \"$e $_->{hooks}[0]{command}\\n\" } }' < \"$word/hooks/hooks.json\" > list\n\
       prev=$word\n\
     done\n\
@@ -121,8 +121,7 @@ fn given(owner: &Owner, harness: &str) -> (Vec<String>, String) {
         poll_until(until, || seen.exists()),
         "{harness}: not started"
     );
-    let list = fs::read(seen).expect("seen");
-    let list = String::from_utf8_lossy(&list);
+    let list = fs::read_to_string(seen).expect("seen");
     let ran = fs::read_to_string(worktree.join("ran")).expect("ran");
     caps.stop(PLUGIN, agent.id).expect("stopped");
     (list.lines().map(str::to_owned).collect(), ran)
@@ -134,6 +133,24 @@ fn overwrite(owner: &Owner, folder: &Value, name: &str, text: &str) {
     let file = copy.join(folder.as_str().expect("an id")).join(name);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).expect("mode");
     fs::write(file, text).expect("changed");
+}
+
+/// The commands of a start as the owner approved them: without the folder variables put
+/// before them, and with the plugin's folder named as in the plugin.
+fn as_approved(harness: &str, list: &[String]) -> Vec<String> {
+    let commands = list.iter().map(|line| {
+        let line = line.strip_prefix("SessionStart export CLAUDE_PLUGIN_ROOT=");
+        let (root, rest) = line
+            .and_then(|line| line.split_once("; "))
+            .expect("the folder");
+        let rest = match harness {
+            "codex" => rest.strip_prefix("export CLAUDE_PROJECT_DIR=\"$PWD\"; "),
+            _ => Some(rest),
+        };
+        let rest = rest.expect("the project's folder");
+        rest.replace(root, "${CLAUDE_PLUGIN_ROOT}")
+    });
+    commands.collect()
 }
 
 #[test]
@@ -199,6 +216,20 @@ fn approved_hooks_run_as_shown_in_every_new_agent_until_they_are_off_or_removed(
     switch(Value::Null, Value::Null, false);
     assert_eq!(given(&owner, "codex").1, "", "off everywhere");
     switch(Value::Null, Value::Null, true);
+    let app = |on: bool| {
+        let input = json!({ "id": "packs", "on": on, "stop_runs": false });
+        let reply = owner.call("settings-ui", "app_settings.switch_plugin", &input, true);
+        assert!(reply.get("output").is_some(), "{reply}");
+    };
+    app(false);
+    for harness in HARNESSES {
+        assert_eq!(
+            given(&owner, harness),
+            (vec![], String::new()),
+            "{harness}: app plugin off"
+        );
+    }
+    app(true);
     assert_eq!(given(&owner, "codex").1, whole, "on again");
     page(&owner, "packs.remove_hooks", json!({ "name": "guard" }));
     for harness in HARNESSES {
@@ -288,6 +319,7 @@ fn the_most_hooks_that_can_be_added_never_stop_a_start() {
     let matcher = format!("start\"up\\{}", "|x".repeat(120));
     let hooks = json!({ "hooks": { "SessionStart": [{ "matcher": matcher, "hooks": [entry, entry, entry] }] } });
     let mut added = 0;
+    let approved = vec![command.clone(); 3];
     let refused = loop {
         let picked = Picked::new();
         let named = json!({ "name": format!("g{added}") }).to_string();
@@ -307,6 +339,10 @@ fn the_most_hooks_that_can_be_added_never_stop_a_start() {
     );
     assert!(added > 1, "{added}");
     for harness in HARNESSES {
-        assert_eq!(given(&owner, harness).0.len(), added * 3, "{harness}");
+        let list = given(&owner, harness).0;
+        assert_eq!(list.len(), added * 3, "{harness}");
+        for group in list.chunks(3) {
+            assert_eq!(as_approved(harness, group), approved, "{harness}");
+        }
     }
 }
