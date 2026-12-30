@@ -8,9 +8,9 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::super::land::below::Below;
 use super::{FILE_BYTES_MAX, FILES, FOLDER, GRAPH};
 use crate::layout::private_dirs;
+use kernel_storage::folder::Below;
 
 /// The folder of every project's graph, under the host's own.
 pub(super) const GRAPHS: &str = "graphs";
