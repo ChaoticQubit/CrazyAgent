@@ -207,6 +207,7 @@ fn each_none_provider_answers_provider_absent() {
         seen(Provide::drop(folders, "plugin", String::new()).map(drop));
         seen(Provide::shipped(folders, "plugin", String::new()).map(drop));
         seen(Provide::keep_found(folders, "plugin", String::new(), String::new()).map(drop));
+        seen(Provide::look_found(folders, "plugin", String::new(), String::new()).map(drop));
     }
     project_policy_absent::calls(&none, &seen);
     seen(
@@ -668,5 +669,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 167);
+    assert_eq!(kernel, 168);
 }
