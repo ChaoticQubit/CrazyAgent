@@ -1,4 +1,5 @@
 use super::acl::Local;
+use super::bounded::bounded;
 use super::final_name;
 use super::private::{
     Call, Kind, Planned, Security, code, copied, info, nt_create, nt_open, refused, security,
@@ -6,7 +7,7 @@ use super::private::{
 };
 use super::{Words, last_error};
 use crate::dacl::{explicit, label, list_from};
-use crate::name::link_target;
+use crate::name::{link_target, same_in_any_case};
 use crate::private::{list, uninherited};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -254,27 +255,30 @@ pub fn has_own_list(object: &File, above: &File) -> io::Result<bool> {
 
 /// Deletes what a held handle names, never by a path, a read-only one too and without changing
 /// its attributes, which another name of the file would share. Its name goes when the handle is
-/// closed. Input: the handle, opened with delete access. Output: Ok, or the Windows error.
+/// closed. Input: the handle, opened with delete access. Output: Ok, or the Windows error, a
+/// sharing violation when another program does not give back its lock in time.
 pub fn delete_read_only(object: &File) -> io::Result<()> {
     let disposition = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE
             | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
             | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     };
-    // SAFETY: the handle stays open for the call, which reads one whole record from
-    // `disposition`.
-    let marked = unsafe {
-        SetFileInformationByHandle(
-            object.as_raw_handle(),
-            FileDispositionInfoEx,
-            std::ptr::from_ref(&disposition).cast(),
-            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-        )
-    };
-    if marked == 0 {
-        return Err(code(last_error()));
-    }
-    Ok(())
+    bounded(|| {
+        // SAFETY: the handle stays open for the call, which reads one whole record from
+        // `disposition`.
+        let marked = unsafe {
+            SetFileInformationByHandle(
+                object.as_raw_handle(),
+                FileDispositionInfoEx,
+                std::ptr::from_ref(&disposition).cast(),
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
+        if marked == 0 {
+            return Err(code(last_error()));
+        }
+        Ok(())
+    })
 }
 
 /// Gives the file `name` in a held folder the list a new file there gets, and takes its integrity
@@ -354,8 +358,9 @@ pub fn list_again(folder: &File, name: &OsStr, id: (u64, [u8; 16])) -> io::Resul
 
 /// Gives the entry `name` in a held folder the private list, whatever rights to it there are, so
 /// its owner can remove it. Inputs: the folder and one plain name. Output: Ok,
-/// `PermissionDenied` for a file with a second name, which would lose its rights too, or the
-/// Windows error.
+/// `PermissionDenied` with nothing changed for a name that is not the disk's own for the entry,
+/// such as a short one, and for a file with a second name, which would lose its rights too, or
+/// the Windows error.
 pub fn open_up_at(folder: &File, name: &OsStr) -> io::Result<()> {
     let call = Call {
         access: READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
@@ -363,7 +368,13 @@ pub fn open_up_at(folder: &File, name: &OsStr) -> io::Result<()> {
         disposition: FILE_OPEN,
         options: FILE_OPEN_NO_RECALL,
     };
-    let opened = nt_create(folder, &segment(name)?, &call, None)?;
+    let units = segment(name)?;
+    let opened = nt_create(folder, &units, &call, None)?;
+    let place = final_name(&opened)?;
+    let own = place.rsplit(|unit| *unit == u16::from(b'\\')).next();
+    if !own.is_some_and(|own| same_in_any_case(own, &units)) {
+        return Err(refused("the disk lists this entry under another name"));
+    }
     let folder = is_folder(&opened)?;
     let standard: FILE_STANDARD_INFO = info(&opened, FileStandardInfo)?;
     if !folder && standard.NumberOfLinks != 1 {
@@ -534,10 +545,12 @@ fn set_security(
     part: OBJECT_SECURITY_INFORMATION,
     descriptor: PSECURITY_DESCRIPTOR,
 ) -> io::Result<()> {
-    // SAFETY: the handle stays open for the call, and both callers pass a descriptor that is
-    // whole and outlives it.
-    if unsafe { SetKernelObjectSecurity(object.as_raw_handle(), part, descriptor) } == 0 {
-        return Err(code(last_error()));
-    }
-    Ok(())
+    bounded(|| {
+        // SAFETY: the handle stays open for the call, and both callers pass a descriptor that is
+        // whole and outlives it.
+        if unsafe { SetKernelObjectSecurity(object.as_raw_handle(), part, descriptor) } == 0 {
+            return Err(code(last_error()));
+        }
+        Ok(())
+    })
 }

@@ -1,4 +1,5 @@
 use super::acl::{ACL_BYTES_MAX, Local};
+use super::bounded::{ANSWER_WAIT, BETWEEN};
 use super::owner::{sid_bytes, user_sid as token_user};
 use super::{Words, final_name, last_error};
 use crate::dacl::{inherited_label, label, trusted_owner};
@@ -12,18 +13,19 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
+use std::time::Instant;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-    FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT,
+    FILE_COMPLETE_IF_OPLOCKED, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
+    FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT,
     FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS,
     FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformationEx, NtCreateFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_HANDLE_EOF, ERROR_LOCK_VIOLATION, ERROR_MORE_DATA,
-    ERROR_NO_MORE_FILES, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-    OBJ_CASE_INSENSITIVE, UNICODE_STRING,
+    ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE,
+    INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
@@ -680,7 +682,9 @@ pub(super) struct Call {
 
 /// Opens or creates the entry named by `units` relative to the held folder, the folder itself
 /// for no units, a reparse point always as itself. Inputs: the folder, the checked name, what
-/// is asked for and the descriptor a create gives, if any. Output: the handle, or the error.
+/// is asked for and the descriptor a create gives, if any. Output: the handle, or the error, a
+/// sharing violation when another program has a lock on the entry and does not answer within
+/// [`ANSWER_WAIT`] that it gives it back.
 pub(super) fn nt_create(
     folder: &File,
     units: &[u16],
@@ -703,21 +707,49 @@ pub(super) fn nt_create(
         }),
         SecurityQualityOfService: std::ptr::null(),
     };
+    let began = Instant::now();
+    loop {
+        // SAFETY: the name, the root folder and the descriptor in the attributes outlive the loop.
+        let (opened, answered) = unsafe { nt_create_once(&attributes, call) }?;
+        if answered {
+            return Ok(opened);
+        }
+        drop(opened);
+        if began.elapsed() >= ANSWER_WAIT {
+            return Err(code(ERROR_SHARING_VIOLATION));
+        }
+        std::thread::sleep(BETWEEN);
+    }
+}
+
+/// One try of [`nt_create`], which never waits for another program. Inputs: the attributes and
+/// what is asked for. Output: the handle and whether it may be used, which one to an entry
+/// another program still has a lock on may not, or the error. An entry made by this call may,
+/// since a lock is on the folder it is in then.
+///
+/// # Safety
+///
+/// The name, the root handle and the descriptor in the attributes must be alive for the call.
+unsafe fn nt_create_once(attributes: &OBJECT_ATTRIBUTES, call: &Call) -> io::Result<(File, bool)> {
+    const MADE: usize = 2;
     let mut handle = std::ptr::null_mut();
     let mut status_block = IO_STATUS_BLOCK::default();
-    // SAFETY: the name, the attributes, the descriptor and both out places outlive the call, and
-    // the root handle stays open for it.
+    // SAFETY: the caller keeps what the attributes name alive, and both out places outlive the
+    // call.
     let status = unsafe {
         NtCreateFile(
             &mut handle,
             call.access,
-            &attributes,
+            attributes,
             &mut status_block,
             std::ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
             call.share,
             call.disposition,
-            call.options | FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
+            call.options
+                | FILE_OPEN_REPARSE_POINT
+                | FILE_OPEN_FOR_BACKUP_INTENT
+                | FILE_COMPLETE_IF_OPLOCKED,
             std::ptr::null(),
             0,
         )
@@ -728,7 +760,9 @@ pub(super) fn nt_create(
     }
     assert!(!handle.is_null() && handle != INVALID_HANDLE_VALUE);
     // SAFETY: the call above gave this handle, and nothing else owns it.
-    Ok(unsafe { File::from_raw_handle(handle) })
+    let opened = unsafe { File::from_raw_handle(handle) };
+    let answered = status != STATUS_OPLOCK_BREAK_IN_PROGRESS || status_block.Information == MADE;
+    Ok((opened, answered))
 }
 
 /// Opens the entry `name` in the held folder `folder` as itself, never by a path and never
