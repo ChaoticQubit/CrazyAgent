@@ -3,7 +3,7 @@ enum NoteState { waiting, approved }
 type Note { id: text, project: option<text>, text: text, state: NoteState, left_out: bool, from: option<text> }
 type NotePage { notes: list<Note>, next: option<text>, left_out: u32 }
 type MemorySettings { ask_first: bool, this_project_only: bool }
-type Proposed { id: text, everywhere: bool }
+type Proposed { id: text, text: text, everywhere: bool }
 type Recalled { notes: list<text>, left_out: u32 }
 capability memory.notes(project: option<text>, search: option<text>, after: option<text>) -> NotePage
   tier: t2

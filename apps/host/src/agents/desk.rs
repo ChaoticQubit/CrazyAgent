@@ -9,6 +9,7 @@ use kernel_storage::questions::{self, ClosedBy, NewQuestion, Status};
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::context_rows::{self, Edits};
+use sdk::generated::memory::{self, MemorySettings, Recalled, Serve as _};
 use sdk::launch::{Asked, Bundle, Runs, Server};
 use sdk_host::{Bound, Providers};
 
@@ -16,11 +17,16 @@ use super::bundle;
 use crate::context_rows::ContextRows;
 use crate::daemon::dispatch::SavedKeys;
 use crate::gateway::{bundled_grants, host_refusals};
+use crate::sdk_emit::HostEmits;
 use crate::sdk_questions::{agent_ask, agent_close};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use crate::store;
 use crate::switches::HostSwitches;
+
+/// The plugin agents' notes are kept by, and the caller the host names to it.
+const MEMORY: &str = "memory";
+const HOST_CALLER: &str = "host";
 
 /// The plugin the owner's instructions are read as.
 const CONTEXT: &str = "context";
@@ -43,6 +49,15 @@ pub(crate) struct Briefing {
     pub(crate) edits: Edits,
 }
 
+/// How a note an agent suggested is kept.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) struct Remembered {
+    /// Whether it waits for the owner.
+    pub(crate) waiting: bool,
+    /// Whether it is for every project.
+    pub(crate) everywhere: bool,
+}
+
 /// What an agent's launch and its questions need from the host's store.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) trait Desk: Send + Sync {
@@ -60,6 +75,21 @@ pub(crate) trait Desk: Send + Sync {
     /// refusal, on which no agent starts.
     fn bundle(&self, _: &Asked<'_>) -> Result<Bundle, Refusal> {
         Ok(Bundle::default())
+    }
+
+    /// Keeps a note an agent suggests, waiting unless the owner chose to save directly.
+    /// Inputs: the agent's project and name, both the host's own, whether it asks for every
+    /// project and the words. Output: how it is kept, or the refusal.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn remember(&self, _: &str, _: &str, _: bool, _: &str) -> Result<Remembered, Refusal> {
+        Err(unreadable())
+    }
+
+    /// The approved notes an agent finds. Inputs: the agent's project and the words it looks
+    /// for. Output: them, or the refusal.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn recall(&self, _: &str, _: &str) -> Result<Recalled, Refusal> {
+        Err(unreadable())
     }
 
     /// Logs a question for one agent. Inputs: the agent id and the question. Output: its
@@ -216,6 +246,73 @@ impl Desk for HostDesk {
             }
         }
         bundle::joined(parts)
+    }
+
+    fn remember(
+        &self,
+        project: &str,
+        from: &str,
+        everywhere: bool,
+        text: &str,
+    ) -> Result<Remembered, Refusal> {
+        self.write(|log, at_ms| {
+            let switches = HostSwitches::load(log.tx());
+            let storage = StorageCaps::new(log, at_ms);
+            let emits = HostEmits::bundled(log, at_ms);
+            let gateway =
+                Gateway::new(bundled_grants(), host_refusals(), &switches).with_emits(&emits);
+            let providers = Providers {
+                storage: &storage,
+                ..Providers::NONE
+            };
+            let notes = &crazyagent_plugin_memory::MEMORY;
+            let chosen: MemorySettings = gateway.bind_for(MEMORY, &memory::SETTINGS, |caller| {
+                notes.settings(&Bound::new(caller, &providers), HOST_CALLER)
+            })?;
+            let kept = gateway.bind_for(MEMORY, &memory::PROPOSE, |caller| {
+                let host = Bound::new(caller, &providers);
+                notes.propose(
+                    &host,
+                    HOST_CALLER,
+                    project.to_owned(),
+                    from.to_owned(),
+                    everywhere,
+                    text.to_owned(),
+                )
+            })?;
+            if !chosen.ask_first {
+                gateway.bind_for(MEMORY, &memory::APPROVE, |caller| {
+                    let host = Bound::new(caller, &providers);
+                    notes.approve(&host, HOST_CALLER, kept.id.clone(), kept.text.clone(), None)
+                })?;
+            }
+            Ok(Remembered {
+                waiting: chosen.ask_first,
+                everywhere: kept.everywhere,
+            })
+        })
+    }
+
+    fn recall(&self, project: &str, query: &str) -> Result<Recalled, Refusal> {
+        let mut db = store::reader(&self.state_root).map_err(|_| unreadable())?;
+        let switches = HostSwitches::load(&db);
+        let tx = db.transaction().map_err(|_| unreadable())?;
+        let log = HostLog::reading(&tx);
+        let storage = StorageCaps::new(&log, 0);
+        let providers = Providers {
+            storage: &storage,
+            ..Providers::NONE
+        };
+        let gateway = Gateway::new(bundled_grants(), host_refusals(), &switches);
+        gateway.bind_for(MEMORY, &memory::RECALL, |caller| {
+            let host = Bound::new(caller, &providers);
+            crazyagent_plugin_memory::MEMORY.recall(
+                &host,
+                HOST_CALLER,
+                project.to_owned(),
+                query.to_owned(),
+            )
+        })
     }
 
     fn ask(&self, agent: &str, question: &NewQuestion) -> Result<u64, Refusal> {

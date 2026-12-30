@@ -341,6 +341,25 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
     }
 }
 
+/// The harness's name as the owner reads it.
+fn harness_name(record: &Record) -> &str {
+    match record.harness.as_str() {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        other => other,
+    }
+}
+
+/// An agent as the owner knows it: its harness and, when it has one, the first line of its
+/// task.
+pub(super) fn who(record: &Record) -> String {
+    let (name, goal) = (harness_name(record), goal(&record.task));
+    match goal.is_empty() {
+        true => name.to_owned(),
+        false => format!("{name}: {goal}"),
+    }
+}
+
 /// Adds a row to its project's file. Inputs: the host's state folder, the agent's record,
 /// what it did and when. A row that cannot be written is reported and left out.
 pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64) {
@@ -350,11 +369,7 @@ pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64)
     if matches!(event, Event::Accepted) {
         note_accepted(state_root, &record.project, at_ms);
     }
-    let name = match record.harness.as_str() {
-        "claude-code" => "Claude Code",
-        "codex" => "Codex",
-        other => other,
-    };
+    let name = harness_name(record);
     let goal = goal(&record.task);
     let row = Row {
         at_ms,
