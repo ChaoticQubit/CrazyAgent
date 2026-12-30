@@ -7,20 +7,11 @@ export const KEY_BYTES_MAX = 1024;
 const UNSAFE = /(?![\n ])[\p{Cc}\p{Cf}\p{Z}\u{2065}\u{e0000}-\u{e001f}]/gu;
 /** What else is drawn as nothing; the selector of an emoji stays. */
 const UNDRAWN = /(?![\u{fe0e}\u{fe0f}])[\p{DI}\u{2800}\u{fff9}-\u{fffc}\u{13430}-\u{13442}\u{16fe4}\u{1d159}]|(?<!\p{Extended_Pictographic})[\u{fe0e}\u{fe0f}](?!\u{20e3})/gu;
-const MARKS = /\p{M}{4,}/gu;
-/** Marks drawn one on top of the other, as accents are. */
-const STACKED = /[\u{0300}-\u{058f}\u{0600}-\u{08ff}\u{1ab0}-\u{1aff}\u{1dc0}-\u{a7ff}\u{fe20}-\u{fe2f}]/gu;
-/** The most marks of a letter, which no script passes, and the most of them that stack and stay
- * off the next line. */
-const MARKS_MAX = 8;
-const STACKED_MAX = 3;
+/** More marks on one letter than any script writes. */
+const MARKS = /\p{M}{9,}/gu;
 
 function code(marks) {
   return [...marks].map((mark) => `\\u{${mark.codePointAt(0).toString(16)}}`).join("");
-}
-
-function piled(marks) {
-  return [...marks].length > MARKS_MAX || (marks.match(STACKED) ?? []).length > STACKED_MAX;
 }
 
 /** Text safe to show the owner: every control, format and direction character, every blank that
@@ -28,8 +19,7 @@ function piled(marks) {
  * nothing in a value reorders, hides or covers what the sheet says. Input: any text. Output:
  * the shown text. */
 export function shown(text) {
-  return String(text).replace(UNSAFE, code).replace(UNDRAWN, code)
-    .replace(MARKS, (marks) => piled(marks) ? code(marks) : marks);
+  return String(text).replace(UNSAFE, code).replace(UNDRAWN, code).replace(MARKS, code);
 }
 
 /** Text safe to show on one line: as `shown`, line ends written out too. Input: any text.

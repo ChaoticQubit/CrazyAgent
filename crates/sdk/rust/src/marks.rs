@@ -1,9 +1,6 @@
 /// The most marks in a row a line may put on one letter. No script writes more.
 const MARKS_MAX: usize = 8;
 
-/// The most of them that are drawn one on top of the other, so they stay off the next line.
-const STACKED_MAX: usize = 3;
-
 /// The combining marks of Unicode 18, the first and the last of each run of them.
 const MARKS: [u32; 666] = [
     0x0300, 0x036f, 0x0483, 0x0489, 0x0591, 0x05bd, 0x05bf, 0x05bf, 0x05c1, 0x05c2, 0x05c4, 0x05c5,
@@ -74,36 +71,18 @@ fn is_mark(letter: char) -> bool {
     at % 2 == 1 || MARKS.get(at) == Some(&u32::from(letter))
 }
 
-/// Whether a mark is drawn on top of the ones before it, as accents are. Those of Hebrew and
-/// the scripts of India and Southeast Asia have places of their own.
-fn stacks(mark: char) -> bool {
-    matches!(
-        mark,
-        '\u{0300}'..='\u{058f}'
-            | '\u{0600}'..='\u{08ff}'
-            | '\u{1ab0}'..='\u{1aff}'
-            | '\u{1dc0}'..='\u{a7ff}'
-            | '\u{fe20}'..='\u{fe2f}'
-    )
-}
-
 /// Whether a text puts so many marks on one letter that they are drawn over what is around it.
 pub fn piled(text: &str) -> bool {
-    let (mut row, mut stacked) = (0, 0);
+    let mut row = 0;
     text.chars().any(|letter| {
-        if !is_mark(letter) {
-            (row, stacked) = (0, 0);
-            return false;
-        }
-        row += 1;
-        stacked += usize::from(stacks(letter));
-        row > MARKS_MAX || stacked > STACKED_MAX
+        row = if is_mark(letter) { row + 1 } else { 0 };
+        row > MARKS_MAX
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::{String, ToString};
+    use alloc::string::String;
 
     use super::*;
 
@@ -122,20 +101,18 @@ mod tests {
         ] {
             assert!(!piled(written), "{written:?}");
         }
-        for (mark, most) in [
-            ('\u{320}', STACKED_MAX),
-            ('\u{64e}', STACKED_MAX),
-            ('\u{20dd}', STACKED_MAX),
-            ('\u{5b8}', MARKS_MAX),
-            ('\u{94d}', MARKS_MAX),
-            ('\u{93e}', MARKS_MAX),
-            ('\u{1e94a}', MARKS_MAX),
+        for mark in [
+            '\u{320}',
+            '\u{64e}',
+            '\u{94d}',
+            '\u{93e}',
+            '\u{20dd}',
+            '\u{1e94a}',
         ] {
             let row = |many: usize| String::from("x") + &String::from(mark).repeat(many) + "y";
-            assert!(!piled(&row(most)), "{mark:?}");
-            assert!(piled(&row(most + 1)), "{mark:?}");
+            assert!(!piled(&row(MARKS_MAX)), "{mark:?}");
+            assert!(piled(&row(MARKS_MAX + 1)), "{mark:?}");
         }
-        assert!(piled(&("x".to_string() + &"\u{320}\u{94d}".repeat(4))));
         assert!(!piled(&"e\u{301}".repeat(500)));
     }
 

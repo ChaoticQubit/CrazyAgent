@@ -105,11 +105,10 @@ test("every character the sdk calls unseen is written out, and the selector of a
 });
 
 test("a letter with more marks than a script writes shows them as codes, others stay", () => {
-  for (const [mark, most] of [["\u0320", 3], ["\u064e", 3], ["\u20dd", 3], ["\u05b8", 8], ["\u094d", 8], ["\u093e", 8]]) {
-    assert.equal(shown(`x${mark.repeat(most + 1)}y`), `x${`\\u{${mark.codePointAt(0).toString(16)}}`.repeat(most + 1)}y`);
-    assert.equal(shown(`x${mark.repeat(most)}y`), `x${mark.repeat(most)}y`);
+  for (const mark of ["\u0320", "\u064e", "\u094d", "\u093e", "\u20dd"]) {
+    assert.equal(shown(`x${mark.repeat(9)}y`), `x${`\\u{${mark.codePointAt(0).toString(16)}}`.repeat(9)}y`);
+    assert.equal(shown(`x${mark.repeat(8)}y`), `x${mark.repeat(8)}y`);
   }
-  assert.ok(!/\p{M}/u.test(shown(`x${"\u0320\u094d".repeat(4)}`)), "marks between do not start the count anew");
   for (const kept of ["cafe\u0301", "\u0915\u094d\u0937\u093f", "\ud55c\uae00", "\u0628\u0651\u064e", "\u0f67\u0f90\u0fb5\u0fa8\u0fb3\u0fba\u0fbc\u0fbb\u0f82"]) {
     assert.equal(shown(kept), kept);
   }
@@ -117,12 +116,7 @@ test("a letter with more marks than a script writes shows them as codes, others 
 
 test("the sdk's marks are those of the page", () => {
   const rust = readFileSync(new URL("../../../crates/sdk/rust/src/marks.rs", import.meta.url), "utf8");
-  const page = readFileSync(new URL("ask.js", FRONTEND), "utf8");
-  for (const name of ["MARKS_MAX", "STACKED_MAX"]) {
-    assert.equal(new RegExp(`${name}: usize = (\\d+);`, "u").exec(rust)[1], new RegExp(`${name} = (\\d+);`, "u").exec(page)[1], name);
-  }
-  const stacks = [.../fn stacks\(mark: char\).*?\{(.*?)\n\}/su.exec(rust)[1].matchAll(/'\\u\{(\w+)\}'\.\.='\\u\{(\w+)\}'/gu)];
-  assert.equal(stacks.map(([, from, to]) => `\\u{${from}}-\\u{${to}}`).join(""), /const STACKED = \/\[(.*?)\]\/gu;/u.exec(page)[1]);
+  assert.match(rust, /MARKS_MAX: usize = 8;/u);
   const edges = [.../const MARKS: \[u32; \d+\] = \[(.*?)\];/su.exec(rust)[1].matchAll(/0x(\w+)/gu)].map(([, code]) => parseInt(code, 16));
   const wrong = [];
   for (let point = 0, at = 0; point <= 0x10ffff; point += 1) {
@@ -145,6 +139,7 @@ test("no column of a sheet grows with what it holds", () => {
   const columns = rules.filter(([names]) => names.includes(".ask-")).flatMap(([, body]) => body.match(/grid-template-columns:[^;]*/gu) ?? []);
   assert.ok(columns.every((each) => /^grid-template-columns: (?:fit-content\(40%\) )?minmax\(0, 1fr\)$/u.test(each)), `${columns}`);
   for (const name of [".ask-value", ".ask-detail", ".ask-words"]) assert.ok(has(name, "white-space: break-spaces"), name);
+  for (const name of [".ask-value", ".ask-detail"]) assert.ok(has(name, "font: 12px/17px var(--mono)"), name);
 });
 
 test("only a trusted press after the sheet has been up for a moment confirms", async () => {
