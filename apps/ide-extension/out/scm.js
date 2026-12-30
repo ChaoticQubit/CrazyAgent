@@ -142,14 +142,16 @@ function problem(text) {
     const fits = text.trim() !== "" && Buffer.byteLength(text) <= MESSAGE_BYTES_MAX;
     return fits && !text.startsWith("-") && !/[^\P{Cc}\n\t]/u.test(text) ? undefined : INVALID;
 }
-function sourceControl(call, sets) {
+function sourceControl(call, sets, state) {
     const control = vscode.scm.createSourceControl("crazyagent", "CrazyAgent changes");
     control.inputBox.visible = false;
     let groups = [];
     let shown = new Map();
     const busy = new Set();
-    const read = (0, read_js_1.readState)();
+    const read = (0, read_js_1.readState)(state);
     const old = (0, read_js_1.oldDiffs)();
+    const served = (0, read_js_1.servedSides)();
+    const asked = new Set();
     const row = (set, file) => ({
         resourceUri: vscode.Uri.file(`${sets.listing().worktrees}/${set.id}/${(0, panel_js_1.shownPath)(file.path)}`),
         command: { command: "crazyagent.changes.file", title: "Open", arguments: [set.id, set.head, file.path] },
@@ -159,9 +161,18 @@ function sourceControl(call, sets) {
             iconPath: new vscode.ThemeIcon(STATUS[file.status][1]),
         },
     });
+    const follow = () => {
+        const { sets: all, whole, trouble } = sets.listing();
+        old.follow(all, whole && trouble === undefined);
+    };
     const draw = () => {
-        const { sets: all, more, trouble } = sets.listing();
-        old.follow(all, trouble === undefined && !more);
+        const { sets: all, more, whole, trouble } = sets.listing();
+        follow();
+        if (whole && trouble === undefined)
+            read.only(new Set(all.map((set) => set.id)));
+        for (const set of all)
+            if (!set.open)
+                read.forget(set.id);
         const label = (set) => {
             if (stateOf(set) !== "open" || !read.newer(set))
                 return labelOf(set);
@@ -189,9 +200,10 @@ function sourceControl(call, sets) {
     const openPage = async () => {
         const reply = await call("ide.open_changes", {}).catch(() => undefined);
         if (reply?.kind === "ok")
-            return;
+            return true;
         const line = reply === undefined ? UNSURE : (0, words_js_1.refusal)(reply.code);
         await vscode.window.showWarningMessage(line);
+        return false;
     };
     const refused = async (code) => {
         const { showWarningMessage } = vscode.window;
@@ -228,17 +240,16 @@ function sourceControl(call, sets) {
         const names = [...files.map((file) => name(file.path)), ...gone.map((path) => `${name(path)} (no longer changed)`)];
         const rest = names.length > NAMED_MAX ? ` and ${names.length - NAMED_MAX} more` : "";
         const list = names.length === 0 ? "" : ` Changed since you read them: ${names.slice(0, NAMED_MAX).join(", ")}${rest}.`;
-        const button = set.files === undefined ? PAGE : OPEN_THEM;
+        const button = set.files === undefined || files.length > OPENED_MAX ? PAGE : OPEN_THEM;
         const line = `Newer changes of ${set.name} are waiting. ${outcome}${list}`;
         const chosen = await vscode.window.showWarningMessage(line, button);
-        if (set.files === undefined) {
-            read.forget(set.id);
-            if (chosen === PAGE)
-                await openPage();
+        if (chosen === PAGE) {
+            if (await openPage())
+                read.forget(set.id);
         }
         else if (chosen === OPEN_THEM) {
-            read.told(set, gone);
-            for (const file of files.slice(0, OPENED_MAX))
+            read.told(set, gone.slice(0, Math.max(0, NAMED_MAX - files.length)));
+            for (const file of files)
                 await openFile(set.id, set.head, file.path, { preview: false });
         }
         draw();
@@ -277,7 +288,10 @@ function sourceControl(call, sets) {
             return "Discarded. You can restore these changes.";
         });
     };
-    const restore = (set) => decide(set, "ide.restore", {}, () => "Restored. The changes are ready to review again.");
+    const restore = (set) => decide(set, "ide.restore", {}, () => {
+        read.forget(set.id);
+        return "Restored. The changes are ready to review again.";
+    });
     const openFile = async (id, head, path, ...how) => {
         const set = sets.listing().sets.find((one) => one.id === id && one.head === head);
         const file = set?.files?.find((one) => one.path === path);
@@ -286,9 +300,20 @@ function sourceControl(call, sets) {
             await vscode.window.showInformationMessage(GONE);
             return;
         }
-        read.opened(set, file);
-        draw();
+        const take = () => {
+            read.opened(set, file);
+            draw();
+        };
+        const openSides = async (run, sides, ...rest) => {
+            for (const side of sides)
+                asked.add(side.toString());
+            old.add(sides[sides.length - 1]);
+            served.when(sides, take);
+            await executeCommand(run, ...sides, ...rest, ...how);
+        };
         const why = withoutText(set, file);
+        if (why !== undefined || file.kind === "binary")
+            take();
         if (why !== undefined) {
             void vscode.window.showInformationMessage(why);
         }
@@ -296,16 +321,12 @@ function sourceControl(call, sets) {
             await executeCommand("vscode.open", vscode.Uri.file(`${sets.listing().worktrees}/${id}/${path}`), ...how);
         }
         else if (file.status === "deleted" || file.status === "added") {
-            const side = (0, sides_js_1.sideOf)(file.status === "added" ? sides_js_1.AFTER : sides_js_1.BEFORE, set, file);
-            old.add(side);
-            await executeCommand("vscode.open", side, ...how);
+            await openSides("vscode.open", [(0, sides_js_1.sideOf)(file.status === "added" ? sides_js_1.AFTER : sides_js_1.BEFORE, set, file)]);
         }
         else {
             const unseen = file.marks.filter((mark) => UNSEEN.includes(mark)).map((mark) => ` - ${MARKS[mark]}`);
             const title = `${(0, panel_js_1.shownPath)(path)} (${set.name})${unseen.join("")}`;
-            const after = (0, sides_js_1.sideOf)(sides_js_1.AFTER, set, file);
-            old.add(after);
-            await executeCommand("vscode.diff", (0, sides_js_1.sideOf)(sides_js_1.BEFORE, set, file), after, title, ...how);
+            await openSides("vscode.diff", [(0, sides_js_1.sideOf)(sides_js_1.BEFORE, set, file), (0, sides_js_1.sideOf)(sides_js_1.AFTER, set, file)], title);
         }
     };
     const onSet = (name, states, act) => vscode.commands.registerCommand(name, async (group) => {
@@ -314,9 +335,16 @@ function sourceControl(call, sets) {
             await act(set);
     });
     draw();
+    const documents = (0, sides_js_1.sideDocuments)(call, (uri) => {
+        if (!asked.has(uri.toString()))
+            old.add(uri);
+        follow();
+        served.took(uri);
+    });
     return [
         control,
         old,
+        ...documents,
         sets.onDidChange(draw),
         onSet("crazyagent.changes.accept", ["open"], accept),
         onSet("crazyagent.changes.discard", ["open", "large"], discard),

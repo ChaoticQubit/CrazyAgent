@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { file, HEAD, ok, project, set } from "./changes.mjs";
+import { file, HEAD, no, ok, project, set } from "./changes.mjs";
 
 const NEXT = "cd".repeat(20);
+const LAST = "ef".repeat(20);
+const WAITING = "Fix the parser (newer changes are waiting)";
 const answer = ({ name }) => (name === "ide.accept" ? ok({ commit: NEXT, branch: "main" }) : name === "ide.discard" ? ok({}) : undefined);
 
 /** The agent writes once more: another content of `src/a.ts` and a new file. */
@@ -132,4 +134,129 @@ test("the note of an old diff goes when its set leaves the list", async (t) => {
   page.at.sets = [];
   await page.refresh();
   assert.deepEqual(page.stand.threads(), []);
+});
+
+test("closing the warning of a set whose files cannot be shown keeps what was read", async (t) => {
+  const page = await read(t);
+  page.at.sets = [set({ head: NEXT, problem: "too_large" })];
+  await page.refresh();
+  await page.act("discard");
+  page.at.sets = [set({ head: NEXT })];
+  page.at.files = [file({ content: "c2" })];
+  await page.refresh();
+  await page.act("accept");
+  assert.deepEqual(page.sent("ide.accept"), []);
+  assert.equal(page.control.groups[0].label, WAITING);
+});
+
+test("what was read outlives a reload of the editor", async (t) => {
+  const page = await read(t);
+  await wrote(page);
+  const after = await page.reload();
+  assert.equal(after.control.groups[0].label, WAITING);
+  await after.act("accept");
+  assert.deepEqual(after.sent("ide.accept"), []);
+});
+
+test("a diff the editor restores says that it is old when its set has moved on", async (t) => {
+  const page = await read(t);
+  const [, , restored] = page.stand.ran[0];
+  await wrote(page);
+  const after = await page.reload();
+  const [, before] = page.stand.ran[0];
+  await after.stand.readers.get("crazyagent-before")(before);
+  await after.stand.readers.get("crazyagent-after")(restored);
+  assert.deepEqual(after.stand.threads().map((thread) => thread.uri), [restored]);
+});
+
+test("a set with more files than are kept is still newer after a reload", async (t) => {
+  const many = Array.from({ length: 4000 }, (_, at) => file({ path: `src/${"long-name-".repeat(8)}${at}.ts` }));
+  let files = many;
+  const paged = ({ name, args }) =>
+    name === "ide.change_files"
+      ? ok({ files: files.slice(args.after, args.after + 150), next: args.after + 150 < files.length ? args.after + 150 : null })
+      : answer({ name });
+  const page = await read(t, {}, { answer: paged });
+  assert.ok([...page.state.held.values()].join("").length < 300_000);
+  page.at.sets = [set({ head: NEXT })];
+  files = [...many, file()];
+  const after = await page.reload();
+  await after.act("accept");
+  assert.deepEqual(after.sent("ide.accept"), []);
+});
+
+test("what was read of a set that is gone is dropped", async (t) => {
+  const page = await read(t);
+  assert.match([...page.state.held.values()].join(""), /ag-1-1/u);
+  page.at.sets = [];
+  page.at.reading = true;
+  await page.refresh();
+  assert.match([...page.state.held.values()].join(""), /ag-1-1/u);
+  page.at.reading = false;
+  await page.refresh();
+  assert.doesNotMatch([...page.state.held.values()].join(""), /ag-1-1/u);
+});
+
+test("a file whose text was not served does not count as read", async (t) => {
+  let refused = false;
+  const served = ({ name, args }) =>
+    refused && name === "ide.change_text" && args.side === "after" ? no("ide_change_unread") : answer({ name });
+  const page = await read(t, {}, { answer: served });
+  page.at.sets = [set({ head: NEXT })];
+  page.at.files = [file({ content: "c2" })];
+  await page.refresh();
+  refused = true;
+  await page.press(page.control.groups[0].resourceStates[0]);
+  assert.equal(page.control.groups[0].label, WAITING);
+  refused = false;
+  page.at.sets = [set({ head: LAST })];
+  await page.refresh();
+  await page.press(page.control.groups[0].resourceStates[0]);
+  assert.equal(page.control.groups[0].label, "Fix the parser");
+});
+
+test("Open Them takes only the named files that left as told", async (t) => {
+  const left = Array.from({ length: 7 }, (_, at) => file({ path: `gone-${at}` }));
+  const page = await read(t, { files: [file(), ...left] }, { chosen: "Open Them" });
+  page.at.sets = [set({ head: NEXT })];
+  page.at.files = [file()];
+  await page.refresh();
+  await page.act("accept");
+  assert.match(page.stand.said[0][1], /gone-4 \(no longer changed\) and 2 more\.$/u);
+  await page.act("accept");
+  assert.match(page.stand.said[1][1], /gone-5 \(no longer changed\), gone-6 \(no longer changed\)\.$/u);
+  assert.deepEqual(page.sent("ide.accept"), []);
+});
+
+test("a set with too many changed files sends the owner to the Changes page", async (t) => {
+  const page = await read(t, {}, { chosen: "Open Changes" });
+  page.at.sets = [set({ head: NEXT, total: 21 })];
+  page.at.files = Array.from({ length: 21 }, (_, at) => file({ path: `f-${at}`, content: "c2" }));
+  await page.refresh();
+  page.stand.ran.length = 0;
+  await page.act("accept");
+  assert.equal(page.stand.said[0].at(-1), "Open Changes");
+  assert.deepEqual(page.stand.ran, []);
+  assert.equal(page.sent("ide.open_changes").length, 1);
+});
+
+test("a set that was restored starts unread", async (t) => {
+  const page = await read(t);
+  page.at.sets = [set({ head: NEXT, open: false })];
+  await page.refresh();
+  page.at.sets = [set({ head: LAST })];
+  await page.refresh();
+  assert.equal(page.control.groups[0].label, "Fix the parser");
+});
+
+test("Restore in the editor leaves the set unread", async (t) => {
+  const restored = ({ name }) => (name === "ide.restore" ? ok({}) : answer({ name }));
+  const page = await read(t, {}, { answer: restored });
+  page.at.sets = [set({ head: NEXT, open: false })];
+  const later = page.control.groups[0];
+  await page.refresh();
+  await page.act("restore", later);
+  page.at.sets = [set({ head: LAST })];
+  await page.refresh();
+  assert.equal(page.control.groups[0].label, "Fix the parser");
 });
