@@ -50,6 +50,33 @@ pub(super) struct Ended {
     pub(super) code: Option<String>,
 }
 
+/// Why a copy was not made, and whether some of it is still there.
+#[derive(Debug)]
+pub(super) struct Unplaced {
+    pub(super) error: io::Error,
+    pub(super) stays: bool,
+}
+
+impl From<io::Error> for Unplaced {
+    fn from(error: io::Error) -> Self {
+        Self {
+            error,
+            stays: false,
+        }
+    }
+}
+
+impl From<rustix::io::Errno> for Unplaced {
+    fn from(error: rustix::io::Errno) -> Self {
+        io::Error::from(error).into()
+    }
+}
+
+const OPEN: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
 /// One project's folder of the graphs.
 pub(super) struct Store(PathBuf);
 
@@ -160,8 +187,9 @@ impl Store {
     /// Copies the kept graph into a new worktree. The folder is made here or nothing is
     /// written, so a folder, file or link of that name in the project's own files is never
     /// followed, filled or replaced. Inputs: the worktree and the digest of the folders its
-    /// agent is kept out of, which must be the graph's. Output: whether a copy was made.
-    pub(super) fn place(&self, worktree: &Path, hidden: &str) -> io::Result<bool> {
+    /// agent is kept out of, which must be the graph's. Output: whether a copy was made. A
+    /// copy cut short by an error or by a change of the kept graph is removed.
+    pub(super) fn place(&self, worktree: &Path, hidden: &str) -> Result<bool, Unplaced> {
         let before = self.built().filter(|built| built.basis.hidden == hidden);
         if !self.is_on() || before.is_none() {
             return Ok(false);
@@ -170,34 +198,50 @@ impl Store {
         let Some(graph) = kept.file(GRAPH.as_bytes())? else {
             return Ok(false);
         };
-        const OPEN: OFlags = OFlags::RDONLY
-            .union(OFlags::DIRECTORY)
-            .union(OFlags::NOFOLLOW)
-            .union(OFlags::CLOEXEC);
         let worktree = rustix::fs::open(worktree, OPEN, Mode::empty())?;
         match rustix::fs::mkdirat(&worktree, FOLDER, Mode::from_raw_mode(0o755)) {
             Err(rustix::io::Errno::EXIST) => return Ok(false),
             made => made?,
         }
-        let folder = rustix::fs::openat(&worktree, FOLDER, OPEN, Mode::empty())?;
-        if let Err(error) = copied(&graph, &folder, GRAPH) {
-            let _ = rustix::fs::unlinkat(&worktree, FOLDER, AtFlags::REMOVEDIR);
-            return Err(error);
+        let filled = filled(&kept, &graph, &worktree).map(|()| self.built() == before);
+        if matches!(filled, Ok(true)) {
+            return Ok(true);
         }
-        for name in FILES.into_iter().filter(|name| *name != GRAPH) {
-            if let Some(file) = kept.file(name.as_bytes())? {
-                copied(&file, &folder, name)?;
-            }
+        let stays = emptied(&worktree).is_err();
+        match filled {
+            Err(error) => Err(Unplaced { error, stays }),
+            Ok(_) if stays => Err(Unplaced {
+                error: ErrorKind::Other.into(),
+                stays,
+            }),
+            Ok(_) => Ok(false),
         }
-        if self.built() != before {
-            FILES.into_iter().for_each(|name| {
-                let _ = rustix::fs::unlinkat(&folder, name, AtFlags::empty());
-            });
-            let _ = rustix::fs::unlinkat(&worktree, FOLDER, AtFlags::REMOVEDIR);
-            return Ok(false);
-        }
-        Ok(true)
     }
+}
+
+/// Copies the kept files into the folder just made in a worktree. Inputs: the kept folder, its
+/// graph and the open worktree.
+fn filled(kept: &Below, graph: &File, worktree: &impl std::os::fd::AsFd) -> io::Result<()> {
+    let folder = rustix::fs::openat(worktree, FOLDER, OPEN, Mode::empty())?;
+    copied(graph, &folder, GRAPH)?;
+    for name in FILES.into_iter().filter(|name| *name != GRAPH) {
+        if let Some(file) = kept.file(name.as_bytes())? {
+            copied(&file, &folder, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes the graph's files and then their folder from a worktree. Input: the open worktree.
+fn emptied(worktree: &impl std::os::fd::AsFd) -> io::Result<()> {
+    let folder = rustix::fs::openat(worktree, FOLDER, OPEN, Mode::empty())?;
+    for name in FILES {
+        match rustix::fs::unlinkat(&folder, name, AtFlags::empty()) {
+            Err(rustix::io::Errno::NOENT) => {}
+            done => done?,
+        }
+    }
+    Ok(rustix::fs::unlinkat(worktree, FOLDER, AtFlags::REMOVEDIR)?)
 }
 
 /// Puts a note in place through a new file renamed over the old one.
