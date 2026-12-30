@@ -1,5 +1,5 @@
 import { copyFileSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { Refused, waited, type Desk } from "./git-run.js";
 
 const KEEP_MS = 5000;
@@ -25,9 +25,13 @@ export async function staged(desk: Desk, lead: string[], args: string[], stopped
   if (!top) return desk.run(args);
   const own = desk.told([...lead, "rev-parse", "--git-path", "index"])?.trimEnd() ?? "";
   const begun = await desk.ask("git_begin", { folder: top });
-  const [hold, index] = [begun.hold, String(begun.index)];
+  const { hold, index } = begun;
   let gone = false;
   const drop = async (): Promise<void> => void await desk.ask("git_drop", { hold }).catch(() => undefined);
+  if (typeof index !== "string" || !isAbsolute(index)) {
+    await drop();
+    throw new Refused("CrazyAgent did not say where to stage, so nothing was run. Try again.");
+  }
   stopped.push(() => void drop());
   const keeping = setInterval(() => {
     desk.ask("git_keep", { hold }).catch((error: unknown) => {

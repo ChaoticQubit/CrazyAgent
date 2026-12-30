@@ -76,6 +76,44 @@ fn what_a_command_staged_reaches_the_projects_index_and_nothing_else_does() {
 }
 
 #[test]
+fn what_is_staged_reaches_an_index_that_git_keeps_in_two_files() {
+    for ours in ["true", "false"] {
+        let case = project();
+        case.git(&["config", "core.splitIndex", "true"]);
+        case.write("own.txt", "staged by the owner\n");
+        case.git(&["add", "own.txt"]);
+        case.git(&["update-index", "--split-index"]);
+        case.write("own.txt", "staged again\n");
+        case.git(&["add", "own.txt"]);
+        let split = || {
+            let index = fs::read(case.index()).unwrap();
+            index.windows(4).any(|part| part == b"link")
+        };
+        assert!(split());
+        case.write("a.txt", "two\n");
+        let setting = format!("core.splitIndex={ours}");
+        let private = case.privately(&[&["-c", &setting, "add", "a.txt"]]);
+
+        case.carried(&private).unwrap();
+
+        assert!(!split());
+        for file in fs::read_dir(case.project.join(".git")).unwrap().flatten() {
+            if file
+                .file_name()
+                .to_string_lossy()
+                .starts_with("sharedindex.")
+            {
+                fs::remove_file(file.path()).unwrap();
+            }
+        }
+        let staged = case.git(&["diff", "--cached", "--name-status"]);
+        assert_eq!(staged, "M\ta.txt\nA\town.txt");
+        assert_eq!(case.git(&["show", ":own.txt"]), "staged again");
+        assert_eq!(case.git(&["show", ":a.txt"]), "two");
+    }
+}
+
+#[test]
 fn a_commit_leaves_the_index_that_goes_with_it() {
     let case = project();
     case.write("a.txt", "two\n");

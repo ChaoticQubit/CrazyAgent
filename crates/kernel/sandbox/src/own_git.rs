@@ -2,6 +2,7 @@ use crate::error::SandboxError;
 use crate::profile::ProjectSandbox;
 use crate::profile::consts::{
     ADMIN_LINKS, ADMIN_STATE, ADMIN_WRITES, GIT_STATE_FILES, GIT_STATE_TREES, MULTI_PACK_INDEX,
+    SHARED_INDEX,
 };
 use std::fs;
 use std::io::ErrorKind;
@@ -37,6 +38,7 @@ pub(crate) fn opened(sandbox: &ProjectSandbox) -> Result<Option<OwnGit>, Sandbox
     }
     let mut entries: Vec<PathBuf> = GIT_STATE_FILES.map(|name| git.join(name)).into();
     entries.push(git.join("shallow"));
+    entries.extend(shared_indexes(&git)?);
     let mut trees: Vec<PathBuf> = GIT_STATE_TREES.map(|name| git.join(name)).into();
     trees.extend([git.join(MODULES), git.join("info")]);
     let objects = git.join("objects");
@@ -72,6 +74,21 @@ pub(crate) fn opened(sandbox: &ProjectSandbox) -> Result<Option<OwnGit>, Sandbox
         trees,
         links: copies(sandbox.project_root())?,
     }))
+}
+
+/// The second files of the indexes in a git folder ([`SHARED_INDEX`]). One that is made later is
+/// read by no index, since each names its own and none of those here can be changed. Input: the
+/// folder. Output: the paths, or the error of the read.
+pub(crate) fn shared_indexes(git: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(git)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.as_encoded_bytes().starts_with(SHARED_INDEX.as_bytes()) {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
 }
 
 /// The `.git` of each copy in the project's worktrees folder, of which git makes one only for a

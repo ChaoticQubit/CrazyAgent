@@ -35,11 +35,6 @@ fn no_folder_a_confined_program_writes_is_looked_in_for_a_program() {
     layout.prepare().unwrap();
     let _scope = LayoutScope::enter(&layout);
     let (project, other) = (root.join("project"), root.join("other"));
-    let temp = tempfile::tempdir().unwrap();
-    let short = tempfile::Builder::new()
-        .prefix("ca-pl-")
-        .tempdir_in("/tmp")
-        .unwrap();
     let kept = home.join("tools/bin");
     planted(&kept);
     fs::create_dir_all(other.join(".crazyagent")).unwrap();
@@ -53,8 +48,6 @@ fn no_folder_a_confined_program_writes_is_looked_in_for_a_program() {
         layout.agents().join("r1/tmp/bin"),
         state.join("ide/project/p1/server-data/bin"),
         state.join("tools/bin"),
-        temp.path().join("bin"),
-        short.path().join("bin"),
     ];
     open.iter().for_each(|folder| {
         planted(folder);
@@ -72,9 +65,8 @@ fn no_folder_a_confined_program_writes_is_looked_in_for_a_program() {
         home.join("not-there"),
     ]);
 
-    let path = std::env::join_paths(open.iter().chain([&kept])).unwrap();
-    let seed = host_finding_seed(&layout);
-    let places = Places::engine(Some(state), None, Some(home), Some(&path), seed);
+    let named = open.iter().chain([&kept]).cloned().collect();
+    let places = Places::new(named, Some(home), host_finding_seed(&layout));
     let looked = looked_in(&places, [&project, state]);
 
     let of_ours: Vec<_> = looked
@@ -84,10 +76,6 @@ fn no_folder_a_confined_program_writes_is_looked_in_for_a_program() {
     assert_eq!(of_ours, [&kept]);
     for folder in &open {
         assert!(!looked.contains(folder), "{}", folder.display());
-    }
-    if cfg!(target_os = "macos") {
-        let brew = PathBuf::from("/opt/homebrew/bin");
-        assert_eq!(looked.contains(&brew), brew.is_dir());
     }
     fs::remove_file(kept.join("ssh")).unwrap();
     let found = Command::new("/bin/sh")

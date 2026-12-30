@@ -193,6 +193,22 @@ fn a_missing_or_linked_folder_of_the_git_folder_is_held_whole() {
     assert!(!held(&own, &git.join("worktrees/ag-2")));
 }
 
+/// The second file of an index git keeps in two is held as the index is. The one of a worktree's own
+/// index stays open, as that index does.
+#[test]
+fn the_second_file_of_the_projects_index_is_held() {
+    let (_temp, git, sandbox) = repository();
+    let shared = "sharedindex.0123456789abcdef0123456789abcdef01234567";
+    let other = git.join("worktrees/ag-1").join(shared);
+    fs::write(git.join(shared), "").unwrap();
+    fs::write(&other, "").unwrap();
+    let own = opened(&sandbox.adding_worktrees())
+        .unwrap()
+        .expect("one grant");
+    assert!(held(&own, &git.join(shared)));
+    assert!(!held(&own, &other));
+}
+
 /// What the macOS profile keeps from every process in the project's git folder is held here too.
 #[test]
 fn every_protected_path_of_the_git_folder_is_held() {
