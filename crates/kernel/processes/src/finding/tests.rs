@@ -280,6 +280,52 @@ fn the_link_walk_trips_on_a_relative_path() {
     let _ = links::link_hops(Path::new("relative/x"));
 }
 
+/// [`links::steps`] names every place a path's resolution comes to, where it ends and what is
+/// not there among them, while [`links::link_hops`] names only the turns of a path that
+/// resolves.
+#[test]
+fn the_walk_of_a_path_names_each_place_where_it_really_sits() {
+    use links::{Part, link_hops, steps};
+    let (_folder, home) = scratch();
+    let link = std::os::unix::fs::symlink::<&str, PathBuf>;
+    std::fs::create_dir_all(home.join("real/deep")).unwrap();
+    std::fs::write(home.join("real/file"), "").unwrap();
+    link("real/deep", home.join("led")).unwrap();
+    link("led/../later", home.join("missing")).unwrap();
+    link("round", home.join("round")).unwrap();
+    let below = |path: &str| {
+        let steps = steps(&home.join(path))?.into_iter();
+        let named = steps.filter_map(|step| {
+            let name = step.at.strip_prefix(&home).ok()?.to_str()?.to_owned();
+            (!name.is_empty()).then_some((name, step.part))
+        });
+        Some(named.collect::<Vec<_>>())
+    };
+    let own = |name: &str, part| (name.to_owned(), part);
+    let through = [
+        own("led", Part::Turned),
+        own("real", Part::Passed),
+        own("real/deep", Part::Passed),
+        own("real/deep", Part::Turned),
+        own("real/file", Part::Reached),
+    ];
+    assert_eq!(below("led/../file").unwrap(), through);
+    assert_eq!(
+        link_hops(&home.join("led/../file")).unwrap(),
+        [home.join("led"), home.join("real/deep")]
+    );
+    let named = below("missing/x").unwrap();
+    assert_eq!(
+        named[named.len() - 2..],
+        [
+            own("real/later", Part::Reached),
+            own("real/later/x", Part::Reached)
+        ]
+    );
+    assert_eq!(link_hops(&home.join("missing/x")), None);
+    assert_eq!(below("round"), None);
+}
+
 /// R-M1: the engine's data folder holds the agents' HOMEs, worktrees and team state, which
 /// agents write. A PATH folder there is refused while the engine's own `setup/bin` is kept,
 /// and a file found in `setup/bin` whose real file sits in an agent's HOME is passed over.

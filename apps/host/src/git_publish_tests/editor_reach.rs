@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs::{self, File};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -8,7 +9,7 @@ use super::super::editor::address::address;
 use super::super::editor::allowed::Allowed;
 use super::super::editor::mirror::{COPIES, shown};
 use super::super::editor::reach::reach;
-use super::super::editor::sign_in::{Found, added_for, kept};
+use super::super::editor::sign_in::{Found, Trust, added_for, kept};
 use super::{Case, PROJECT};
 use crate::editor::git_shim::{Question, Reach, Reached};
 
@@ -132,6 +133,17 @@ impl Case {
         stop: &dyn Fn() -> bool,
         confirm: &dyn Fn(Question) -> bool,
     ) -> Left {
+        self.asks_while(line, stop, confirm, &|_| ())
+    }
+
+    /// Runs one command while `at` changes things at its named points.
+    pub(super) fn asks_while(
+        &self,
+        line: &str,
+        stop: &dyn Fn() -> bool,
+        confirm: &dyn Fn(Question) -> bool,
+        at: &dyn Fn(&str),
+    ) -> Left {
         let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
         let place = tempfile::tempdir_in(self.folder.path()).unwrap().keep();
         let folder = OwnedFd::from(File::open(&place).unwrap());
@@ -143,7 +155,7 @@ impl Case {
             stop,
             confirm,
         };
-        let left = self.with_stop(stop, |publish| reach(publish, PROJECT, &asked));
+        let left = self.with_steps(stop, at, |publish| reach(publish, PROJECT, &asked));
         (left, place)
     }
 
@@ -567,9 +579,18 @@ fn taken(key: &str, value: &str) -> Result<(), String> {
         key: key.into(),
         value: Some(value.into()),
     };
-    let open = |path: &Path| path.starts_with("/home/o/projects");
-    let theirs = [Path::new("/home/o/projects/p1")];
-    kept(vec![found], &theirs, &open, Path::new("/home/o")).map(|_| ())
+    kept(vec![found], &trust()).map(|_| ())
+}
+
+/// The owner whose home is `/home/o` when agents write below `/home/o/projects`.
+fn trust() -> Trust<'static> {
+    Trust {
+        theirs: vec!["/home/o/projects/p1".into()],
+        open: Box::new(|step| step.at.starts_with("/home/o/projects")),
+        home: "/home/o".into(),
+        looked_in: Vec::new(),
+        known: RefCell::default(),
+    }
 }
 
 #[test]
@@ -695,13 +716,7 @@ fn an_address_is_followed_where_the_owners_settings_lead() {
         ),
         one("http.extraheader", "a \"b\"\\\tc\nd"),
     ];
-    let signs = kept(
-        found,
-        &[Path::new("/home/o/project")],
-        &|_| false,
-        Path::new("/home/o"),
-    )
-    .unwrap();
+    let signs = kept(found, &trust()).unwrap();
     assert_eq!(
         signs.leads("https://a.invalid/x", false, false),
         "git@a.invalid:x"
