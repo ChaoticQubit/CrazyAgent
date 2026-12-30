@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kernel_processes::exec::Runs;
 use sdk::Refusal;
 
-use super::git::{FAILED, Git};
+use super::git::{FAILED, Git, WAIT_MAX};
 use super::records::Record;
 use super::{AgentCaps, failed};
 use crate::layout::HostLayout;
@@ -30,7 +30,11 @@ const SHARED_FOR: Duration = Duration::from_secs(2);
 /// How long a read that ended is given to an asker it kept waiting.
 const TOLD_FOR: Duration = Duration::from_secs(30);
 
-/// The most reads that run git at once.
+/// The longest a read or a change of one agent's copy waits for the reads of others, which take
+/// as long as what is in those copies has them take.
+const OTHERS_WITHIN: Duration = Duration::from_secs(5);
+
+/// The most reads that run git at once, unless one waited [`OTHERS_WITHIN`] for its turn.
 const AT_ONCE_MAX: usize = 2;
 
 /// The most ended reads kept, and the most bytes they hold, apart from the newest.
@@ -165,24 +169,55 @@ impl Drop for Ending {
 }
 
 /// How many reads are open, how many of them run git, and whether an agent's copy is being
-/// changed, which no read overlaps.
+/// changed, which no read of that copy overlaps.
 #[derive(Default)]
 struct Doors {
     open: usize,
+    /// The agents whose copies the open reads that have said so are of.
+    of: Vec<String>,
     at_git: usize,
     changing: bool,
 }
 
+impl Doors {
+    /// Whether no open read can be of the copy that changes. Input: its agent, none for all.
+    fn pass(&self, id: Option<&str>) -> bool {
+        let others = |id| self.of.len() == self.open && !self.of.iter().any(|of| of == id);
+        self.open == 0 || id.is_some_and(others)
+    }
+}
+
 /// Every agent's last read, and what keeps reads and changes of the copies apart.
-#[derive(Default)]
 pub(super) struct Reads {
+    /// The longest a read or a change of one agent's copy waits for the reads of others.
+    pub(super) others_within: Duration,
     kept: Mutex<VecDeque<(String, Arc<Reading>)>>,
     doors: Mutex<Doors>,
     freed: Condvar,
 }
 
-/// A read's leave to look at the copies, held until it ends.
-struct Open(Arc<Reads>);
+impl Default for Reads {
+    fn default() -> Self {
+        Self {
+            others_within: OTHERS_WITHIN,
+            kept: Mutex::default(),
+            doors: Mutex::default(),
+            freed: Condvar::new(),
+        }
+    }
+}
+
+/// A read's leave to look at the copies, held until it ends, and the agent whose copy it is of
+/// once it has said so.
+struct Open(Arc<Reads>, Option<String>);
+
+impl Open {
+    fn is_of(&mut self, id: &str) {
+        assert!(self.1.is_none(), "a read is of one copy");
+        self.1 = Some(id.to_owned());
+        self.0.leave(|doors| doors.of.push(id.to_owned()));
+    }
+}
 
 /// One of the turns to run git.
 pub(super) struct Turn<'a>(&'a Reads);
@@ -208,32 +243,58 @@ impl Reads {
             return None;
         }
         doors.open += 1;
-        Some(Open(Arc::clone(self)))
+        Some(Open(Arc::clone(self), None))
     }
 
-    /// Waits for one of the [`AT_ONCE_MAX`] turns. Output: the turn, given back on drop.
+    /// Waits for one of the [`AT_ONCE_MAX`] turns, at most `others_within`. Output: the turn,
+    /// given back on drop.
     pub(super) fn turn(&self) -> Turn<'_> {
-        let mut doors = self
+        let (mut doors, _) = self
             .freed
-            .wait_while(lock(&self.doors), |doors| doors.at_git == AT_ONCE_MAX)
+            .wait_timeout_while(lock(&self.doors), self.others_within, |doors| {
+                doors.at_git >= AT_ONCE_MAX
+            })
             .unwrap_or_else(PoisonError::into_inner);
         doors.at_git += 1;
         Turn(self)
     }
 
-    /// Waits until no read looks at a copy and lets none start. Input: the agent whose copy
-    /// changes, or none. Output: the hold; that agent is read anew after it.
-    pub(super) fn changing(&self, id: Option<&str>) -> Changing<'_> {
-        let mut doors = self
-            .freed
-            .wait_while(lock(&self.doors), |doors| doors.changing)
-            .unwrap_or_else(PoisonError::into_inner);
-        doors.changing = true;
-        let doors = self.freed.wait_while(doors, |doors| doors.open > 0);
-        drop(doors.unwrap_or_else(PoisonError::into_inner));
-        Changing {
-            reads: self,
-            id: id.map(str::to_owned),
+    /// Waits until no read looks at the copy that changes and lets none start. The reads of
+    /// other copies are waited for at most `others_within`, and the other agents go on while a
+    /// longer read of this one is waited for. A read that has not said whose copy it is of
+    /// counts as one of this. Input: the agent whose copy changes, or none for all of them.
+    /// Output: the hold, after which that agent is read anew, or [`READING`] when a read of the
+    /// copy has not ended within [`WAIT_MAX`], or any read for all of them within
+    /// `others_within`.
+    pub(super) fn changing(&self, id: Option<&str>) -> Result<Changing<'_>, Refusal> {
+        let until = Instant::now() + WAIT_MAX;
+        let mut doors = lock(&self.doors);
+        loop {
+            doors = self
+                .freed
+                .wait_while(doors, |doors| doors.changing)
+                .unwrap_or_else(PoisonError::into_inner);
+            doors.changing = true;
+            (doors, _) = self
+                .freed
+                .wait_timeout_while(doors, self.others_within, |doors| doors.open > 0)
+                .unwrap_or_else(PoisonError::into_inner);
+            if doors.pass(id) {
+                return Ok(Changing {
+                    reads: self,
+                    id: id.map(str::to_owned),
+                });
+            }
+            doors.changing = false;
+            self.freed.notify_all();
+            let left = until.saturating_duration_since(Instant::now());
+            if id.is_none() || left.is_zero() {
+                return Err(failed(READING));
+            }
+            (doors, _) = self
+                .freed
+                .wait_timeout_while(doors, left, |doors| !doors.pass(id))
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -272,7 +333,13 @@ impl Reads {
 
 impl Drop for Open {
     fn drop(&mut self) {
-        self.0.leave(|doors| doors.open -= 1);
+        let of = self.1.take();
+        self.0.leave(|doors| {
+            doors.open -= 1;
+            if let Some(at) = of.and_then(|id| doors.of.iter().position(|of| *of == id)) {
+                doors.of.swap_remove(at);
+            }
+        });
     }
 }
 
@@ -306,10 +373,11 @@ struct Reader {
 }
 
 impl Reader {
-    fn read(self, open: Open, reading: Arc<Reading>) {
+    fn read(self, mut open: Open, reading: Arc<Reading>) {
         #[cfg(test)]
         let _scope = crate::layout::LayoutScope::enter(&self.layout);
         let ending = Ending(reading);
+        open.is_of(&self.record.id);
         let turn = self.reads.turn();
         let git = Git::new(
             &self.layout,
