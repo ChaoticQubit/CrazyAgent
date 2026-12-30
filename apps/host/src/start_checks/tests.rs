@@ -1,6 +1,12 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use kernel_processes::finding::Places;
+use kernel_sandbox::paths::canonical;
 
 use super::{PROGRAM_REPLACEABLE, RunBy, each_passes, may_start, refused};
+use crate::git_remote::git_in;
+use crate::layout::{HostLayout, LayoutScope};
+use crate::sdk_exec::{PROGRAM_MISSING, program_words};
 
 #[test]
 fn only_the_owners_own_account_starts_the_host() {
@@ -33,6 +39,158 @@ fn windows_reports_an_administrator_exactly_at_the_high_level() {
     assert_eq!(super::reported(), want);
 }
 
+/// A folder of this user's with a program in it, and what a host needs to find it there.
+struct Case {
+    root: PathBuf,
+    folder: PathBuf,
+    program: PathBuf,
+    layout: HostLayout,
+    _root: tempfile::TempDir,
+}
+
+impl Case {
+    /// Makes a stand-in for a program below two folders. Input: the program's name. Output:
+    /// the case.
+    fn with(name: &str) -> Self {
+        let home = std::env::var_os("USERPROFILE").filter(|_| cfg!(windows));
+        let kept = tempfile::tempdir_in(home.map_or_else(std::env::temp_dir, PathBuf::from))
+            .expect("a folder");
+        let root = canonical(kept.path()).expect("real");
+        let folder = root.join("tools").join("bin");
+        std::fs::create_dir_all(&folder).expect("the program's folder");
+        let program = folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        stand_in(&program);
+        let layout = HostLayout::from_env(|name| {
+            ["HOME", "LOCALAPPDATA"]
+                .contains(&name)
+                .then(|| root.join("home").into_os_string())
+        })
+        .expect("the layout");
+        Self {
+            root,
+            folder,
+            program,
+            layout,
+            _root: kept,
+        }
+    }
+
+    /// The places that hold one folder. Input: the folder. Output: the places.
+    fn places(&self, folder: &Path) -> Places {
+        let seed = crate::layout::host_finding_seed(&self.layout);
+        Places::new(vec![folder.to_path_buf()], None, seed)
+    }
+}
+
+#[cfg(unix)]
+fn stand_in(program: &Path) {
+    std::fs::write(program, "#!/bin/sh\n").expect("a program");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(program, mode).expect("executable");
+}
+
+#[cfg(windows)]
+fn stand_in(program: &Path) {
+    let system = crazyagent_win_sandbox::system_folder().expect("the system folder");
+    std::fs::copy(system.join("where.exe"), program).expect("a program");
+}
+
+/// Lets every user of the computer change a file or folder, or takes that back.
+#[cfg(unix)]
+fn others_may_change(path: &Path, may: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = if may { 0o777 } else { 0o755 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("the mode");
+}
+
+/// Lets every user of the computer change a file or folder, or takes that back.
+#[cfg(windows)]
+fn others_may_change(path: &Path, may: bool) {
+    match may {
+        true => icacls(path, &["/grant", "*S-1-5-32-545:(M)"]),
+        false => icacls(path, &["/remove:g", "*S-1-5-32-545"]),
+    }
+}
+
+#[cfg(windows)]
+fn icacls(path: &Path, change: &[&str]) {
+    let done = std::process::Command::new("icacls")
+        .arg(path)
+        .args(change)
+        .output()
+        .expect("icacls runs");
+    assert!(done.status.success(), "{path:?} {change:?} {done:?}");
+}
+
+/// Makes a second way to a folder.
+#[cfg(unix)]
+fn link(from: &Path, to: &Path) {
+    std::os::unix::fs::symlink(to, from).expect("a link");
+}
+
+/// Makes a second way to a folder: a junction, which needs no right to make.
+#[cfg(windows)]
+fn link(from: &Path, to: &Path) {
+    let done = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([from, to])
+        .output()
+        .expect("mklink runs");
+    assert!(done.status.success(), "{done:?}");
+}
+
+/// Asserts that a program starts as its real file, for a clone and for a run alike.
+#[track_caller]
+fn starts(places: &Places, program: &Path) {
+    let git = git_in(places).expect("the git is ours");
+    assert_eq!(git, [program.as_os_str()]);
+    let (first, words) = program_words("git", places).expect("the program is ours");
+    assert_eq!((first.as_os_str(), words.len()), (program.as_os_str(), 0));
+}
+
+/// Asserts that a program is refused by name, for a clone and for a run alike.
+#[track_caller]
+fn is_refused(places: &Places, why: &str) {
+    assert_eq!(git_in(places), Err("github_git_replaceable"), "{why}");
+    let run = program_words("git", places).err();
+    assert_eq!(run, Some("exec_program_replaceable"), "{why}");
+}
+
+#[test]
+fn a_git_another_user_can_replace_is_refused() {
+    let case = Case::with("git");
+    let _scope = LayoutScope::enter(&case.layout);
+    let places = case.places(&case.folder);
+    starts(&places, &case.program);
+    for part in [&case.program, &case.folder, &case.root.join("tools")] {
+        others_may_change(part, true);
+        is_refused(&places, &format!("{part:?}"));
+        others_may_change(part, false);
+        starts(&places, &case.program);
+    }
+}
+
+#[test]
+fn a_git_behind_a_link_is_judged_where_it_really_is() {
+    let case = Case::with("git");
+    let _scope = LayoutScope::enter(&case.layout);
+    let through = case.root.join("through");
+    link(&through, &case.folder);
+    let places = case.places(&through);
+    starts(&places, &case.program);
+    others_may_change(&case.folder, true);
+    is_refused(&places, "the real folder");
+}
+
+#[test]
+fn a_missing_git_is_not_called_replaceable() {
+    let case = Case::with("other");
+    let _scope = LayoutScope::enter(&case.layout);
+    let places = case.places(&case.folder);
+    assert_eq!(git_in(&places), Err("github_git_missing"));
+    assert_eq!(program_words("git", &places).err(), Some(PROGRAM_MISSING));
+}
+
 #[test]
 fn a_file_that_cannot_be_read_is_refused_whichever_it_is() {
     let files = [Path::new("tool"), Path::new("node")];
@@ -44,4 +202,84 @@ fn a_file_that_cannot_be_read_is_refused_whichever_it_is() {
         };
         assert_eq!(each_passes(&files, check), Err(PROGRAM_REPLACEABLE));
     }
+}
+
+/// The finder reads access lists only, so this file is refused by the kernel's own check of a
+/// program.
+#[cfg(windows)]
+#[test]
+fn a_windows_git_a_lower_program_could_change_is_refused() {
+    let case = Case::with("git");
+    let _scope = LayoutScope::enter(&case.layout);
+    let places = case.places(&case.folder);
+    icacls(&case.program, &["/setintegritylevel", "L"]);
+    is_refused(&places, "a low label");
+    icacls(&case.program, &["/setintegritylevel", "M"]);
+    starts(&places, &case.program);
+}
+
+/// The git the computer has passes the check, and does what a clone needs with only its own
+/// folder and the system's to search: it clones, asks a helper through its shell, and starts
+/// the program that speaks https.
+#[cfg(windows)]
+#[test]
+fn the_installed_windows_git_works_without_the_owners_search_path() {
+    use crate::git_remote::command;
+    use std::process::Stdio;
+    let case = Case::with("other");
+    let _scope = LayoutScope::enter(&case.layout);
+    let files = std::env::var_os("ProgramFiles").expect("the programs folder");
+    let folder = Path::new(&files).join("Git").join("cmd");
+    let git = git_in(&case.places(&folder)).expect("the installed git passes");
+    let home = case.root.join("empty");
+    std::fs::create_dir(&home).expect("an empty home");
+    let system = crazyagent_win_sandbox::system_folder().expect("the system folder");
+    let made = command::git(&git, &home, "file");
+    let path = made
+        .get_envs()
+        .find_map(|(name, value)| (name == "PATH").then_some(value?));
+    let searched: Vec<PathBuf> = std::env::split_paths(path.expect("a search path")).collect();
+    assert_eq!(searched, [folder, system]);
+    let ran = |command: &mut std::process::Command, input: &str| {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = kernel_processes::spawn_gate::spawn(command).expect("git starts");
+        let mut to = child.stdin.take().expect("its input");
+        std::io::Write::write_all(&mut to, input.as_bytes()).expect("its input is read");
+        drop(to);
+        let done = child.wait_with_output().expect("git ends");
+        let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (
+            done.status.success(),
+            said(&done.stdout),
+            said(&done.stderr),
+        )
+    };
+
+    let origin = case.root.join("origin.git");
+    let mut init = command::git(&git, &home, "file");
+    let (ok, _, err) = ran(init.args(["init", "--quiet", "--bare"]).arg(&origin), "");
+    assert!(ok, "{err}");
+    let mut clone = command::git(&git, &home, "file");
+    command::reach(&mut clone, "", &home.join("none"), "file");
+    let from = format!("file:///{}", origin.display()).replace('\\', "/");
+    clone.args(["clone", "--quiet", "--template=", "--", &from]);
+    let (ok, _, err) = ran(clone.arg(case.root.join("copy")), "");
+    assert!(ok, "{err}");
+    assert!(case.root.join("copy").join(".git").is_dir());
+
+    let helper = "!f() { echo username=first; echo password=second; }; f";
+    let mut fill = command::git(&git, &home, "https");
+    command::reach(&mut fill, helper, &home.join("none"), "https");
+    fill.args(["credential", "fill"]);
+    let (ok, out, err) = ran(&mut fill, "protocol=https\nhost=example.test\n\n");
+    assert!(ok && out.contains("password=second"), "{out} {err}");
+
+    let mut list = command::git(&git, &home, "https");
+    command::reach(&mut list, "", &home.join("none"), "https");
+    list.args(["ls-remote", "https://127.0.0.1:1/first.git"]);
+    let (ok, _, err) = ran(&mut list, "");
+    assert!(!ok && err.contains("connect"), "{err}");
 }

@@ -44,21 +44,37 @@ pub(super) fn git(git: &[OsString], home: &Path, scheme: &str) -> Command {
         .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
         .env("GIT_ALLOW_PROTOCOL", scheme)
         .current_dir(home);
+    command.env("PATH", search(Path::new(program)));
     if cfg!(windows) {
-        inherit(&mut command, ["PATH", "SystemRoot"]);
-    } else {
-        command.env("PATH", "/usr/bin:/bin");
+        inherit(&mut command, &["SystemRoot"]);
     }
     if cfg!(target_os = "linux") {
-        inherit(&mut command, SESSION_BUS);
+        inherit(&mut command, &SESSION_BUS);
     }
     command
 }
 
+/// The folders a git finds programs in, never the owner's own list, which can name one that
+/// someone else fills: the git's own folder, which was checked with it, and the system's.
+/// Input: the git's file. Output: the search path.
+#[cfg(windows)]
+fn search(program: &Path) -> OsString {
+    assert!(program.is_absolute(), "git is started by its whole path");
+    let own = program.parent().map(Path::to_path_buf);
+    let system = crazyagent_win_sandbox::system_folder().ok();
+    std::env::join_paths(own.into_iter().chain(system)).unwrap_or_default()
+}
+
+/// The folders a git finds programs in: the system's. Output: the search path.
+#[cfg(not(windows))]
+fn search(_: &Path) -> OsString {
+    "/usr/bin:/bin".into()
+}
+
 /// Passes on those of the named variables the host has.
-fn inherit(command: &mut Command, names: [&str; 2]) {
+fn inherit(command: &mut Command, names: &[&str]) {
     let held = names
-        .into_iter()
+        .iter()
         .filter_map(|name| Some(name).zip(std::env::var_os(name)));
     command.envs(held);
 }
