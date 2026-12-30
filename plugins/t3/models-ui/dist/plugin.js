@@ -1907,7 +1907,7 @@ async function signedOut(host      , account         )                   {
   if (out.ok) return true;
   problem = why(out.refusal);
   const code = "code" in out.refusal ? out.refusal.code : "";
-  return code === "agents_sign_out_unconfirmed" || code === "exec_program_missing";
+  return ["agents_sign_out_unconfirmed", "exec_program_missing", "exec_program_replaceable"].includes(code);
 }
 
 async function onSignIn(host      , held         , id        , inputs                                   )                {
