@@ -70,6 +70,11 @@ impl<R: Runtime> OwnWindow<R> {
             .map_err(|_| "editor_apart_hidden")
     }
 
+    /// Whether the window has the keys; no when it does not say.
+    pub fn focused(&self) -> bool {
+        self.window.is_focused().unwrap_or(false)
+    }
+
     /// Where the window is, or was when that could last be read.
     pub fn frame(&self) -> Option<Frame> {
         note(&self.window, &self.last)
