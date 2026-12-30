@@ -469,7 +469,7 @@ impl Keeper {
         use std::process::Stdio;
         let held = tempfile::Builder::new()
             .prefix("ca-oi-")
-            .tempdir_in("/private/tmp")
+            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
             .expect("a short folder");
         let project = case.project.clone();
         let desk = crate::editor::git_shim::tests::Desk::around(held, project, |_, _| Vec::new());
