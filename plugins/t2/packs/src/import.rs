@@ -36,9 +36,9 @@ const NAMED_MAX: usize = 64;
 /// message to the host holds 64 KiB, its own frame included.
 const SENT_BYTES_MAX: usize = 60_000;
 
-/// The bytes one sent skill takes beside its texts: the names of its fields, its tool and the
-/// digest of its files, with a backslash before each quote.
-const SENT_FRAME_BYTES: usize = 152;
+/// The bytes one sent skill takes beside its texts: the names of its fields, its tool, the
+/// digest of its files and its empty reason, with a backslash before each quote.
+const SENT_FRAME_BYTES: usize = 169;
 
 /// Why one tool's skills cannot be read at all, which hides no other tool's.
 const UNREAD: [&str; 3] = ["folders_failed", "folders_too_many", "folders_unsafe"];
@@ -191,8 +191,8 @@ pub struct Copied {
 
 /// Copies the skills the owner confirmed and checks each copy, reading and writing nothing of
 /// what is added. One whose copy has another name or description than was shown, or another
-/// digest than was looked at, may not be added, and one nobody looked at is not copied. Output:
-/// what became of each, in order.
+/// digest than was looked at, may not be added, and one with no digest is not copied and keeps
+/// the reason its look gave. Output: what became of each, in order.
 pub(crate) fn copy(
     store: &dyn Store,
     tools: &mut dyn Tools,
@@ -207,7 +207,10 @@ pub(crate) fn copy(
             record: Err(code_of(refusal)),
         };
         let Some(seen) = &skill.digest else {
-            return nothing(skills::refused("skill_unlooked"));
+            return nothing(match &skill.problem {
+                Some(code) => Refusal::Failed { code: code.clone() },
+                None => skills::refused("skill_unlooked"),
+            });
         };
         let kept = match tools.keep(&skill.tool, &skill.folder) {
             Ok(kept) => kept,

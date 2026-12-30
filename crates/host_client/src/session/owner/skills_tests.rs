@@ -179,12 +179,15 @@ fn an_approved_import_is_bound_to_the_files_the_host_looked_at_whatever_the_page
         ];
         for skill in &mut skills {
             skill["digest"] = json!("c".repeat(64));
+            skill["problem"] = json!("folders_link");
         }
         let input = json!({ "project": null, "skills": skills });
         let import = session.call("packs-ui", Phase::Act, "packs.import_skills", &input);
         let ask = import.await["ask"].clone();
         skills[0]["digest"] = json!("a".repeat(64));
         skills[1]["digest"] = Value::Null;
+        skills[0]["problem"] = Value::Null;
+        skills[1]["problem"] = json!("folders_gone");
         let bound = json!({ "project": null, "skills": skills });
         let detail = ask["detail"].as_str().expect("what is sent");
         assert_eq!(serde_json::from_str::<Value>(detail).unwrap(), bound);
@@ -210,5 +213,6 @@ fn an_import_the_host_could_not_look_at_binds_to_nothing_and_says_so() {
         assert!(ask["rows"].as_array().expect("rows").contains(&row));
         let sent: Value = serde_json::from_str(ask["detail"].as_str().unwrap()).unwrap();
         assert_eq!(sent["skills"][0]["digest"], Value::Null);
+        assert_eq!(sent["skills"][0]["problem"], Value::Null);
     });
 }

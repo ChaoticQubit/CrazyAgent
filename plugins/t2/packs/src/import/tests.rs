@@ -99,6 +99,7 @@ fn wanted(folder: &str, name: &str, description: &str) -> WantedSkill {
         name: name.into(),
         description: description.into(),
         digest: Some(folder.into()),
+        problem: None,
     }
 }
 
@@ -307,7 +308,7 @@ fn message_bytes(found: &FoundSkills) -> usize {
         .iter()
         .map(|one| {
             format!(
-                "{{\"tool\":{},\"folder\":{},\"name\":{},\"description\":{},\"digest\":{}}}",
+                "{{\"tool\":{},\"folder\":{},\"name\":{},\"description\":{},\"digest\":{},\"problem\":null}}",
                 quoted("claude"),
                 quoted(&one.folder),
                 quoted(&one.name),
@@ -425,6 +426,21 @@ fn a_skill_nobody_looked_at_is_neither_copied_nor_added() {
     }];
     let done = import(&mut store, &mut tools, None, &picked);
     assert_eq!(done[0].problem.as_deref(), Some("packs_skill_unlooked"));
+    assert!(tools.asked.is_empty(), "nothing is copied");
+    assert!(list(&store, None).expect("listed").is_empty());
+}
+
+#[test]
+fn a_skill_the_look_refused_is_not_copied_and_keeps_the_looks_reason() {
+    let mut store = Kept::default();
+    let mut tools = Owned::default();
+    let refused = WantedSkill {
+        digest: None,
+        problem: Some("folders_too_large".into()),
+        ..wanted("review", "review", "Reviews.")
+    };
+    let done = import(&mut store, &mut tools, None, &[refused]);
+    assert_eq!(done[0].problem.as_deref(), Some("folders_too_large"));
     assert!(tools.asked.is_empty(), "nothing is copied");
     assert!(list(&store, None).expect("listed").is_empty());
 }
