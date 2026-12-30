@@ -71,6 +71,17 @@ fn a_missing_or_wrong_typed_field_is_none() -> Result<(), Refusal> {
 }
 
 #[test]
+fn an_object_lists_its_field_names_and_nothing_else_has_any() -> Result<(), Refusal> {
+    let value = read(br#"{"b":{"c":1},"a":[]}"#)?;
+    assert_eq!(value.names().collect::<Vec<_>>(), ["a", "b"]);
+    assert!(value.is_object());
+    let list = value.field("a").expect("there");
+    assert!(!list.is_object());
+    assert_eq!(list.names().count(), 0);
+    Ok(())
+}
+
+#[test]
 fn integers_keep_their_range() -> Result<(), Refusal> {
     let reply = read(
         b"[18446744073709551615, -1, 18446744073709551616, 1.0, -9223372036854775808, \"7\"]",
