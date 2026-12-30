@@ -28,6 +28,7 @@ crazyagent-kernel-processes = { path = "../../crates/kernel/processes" }
 crazyagent-kernel-security = { path = "../../crates/kernel/security" }
 crazyagent-ui = { path = "../../crates/sdk/ui" }
 crossterm = { version = "=0.28.1", default-features = false, features = ["events", "bracketed-paste"] }
+icu_properties = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 ratatui = { version = "=0.29.0", default-features = false, features = ["crossterm"] }
 rquickjs = { version = "=0.14.0", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }

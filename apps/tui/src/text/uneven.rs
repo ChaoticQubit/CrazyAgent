@@ -2,6 +2,9 @@
 
 use std::sync::OnceLock;
 
+use icu_properties::CodePointMapData;
+use icu_properties::props::GeneralCategory;
+
 use super::{char_width, width};
 
 /// What terminals draw in different ways by their settings and age.
@@ -53,21 +56,37 @@ pub(super) fn uneven(c: char, next: Option<char>, draws: Draws) -> bool {
     (wider && !next.is_some_and(|next| as_emoji(c, next))) || (part && !draws.joined)
 }
 
+/// Whether no character has this code point, so that each terminal draws it as it likes. Input:
+/// it. Output: the answer.
+pub(super) fn unassigned(c: char) -> bool {
+    CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Unassigned
+}
+
 /// Whether the character after a narrow one makes it an emoji of two cells everywhere.
 fn as_emoji(c: char, next: char) -> bool {
     matches!(next, '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}')
         && width(&String::from_iter([c, next])) == 2
 }
 
-/// The characters that terminals draw wider than this app counts them, or drop where no letter
-/// stands before them, as ranges in order.
-const UNEVEN: [(char, char); 79] = [
+/// The characters that terminals draw wider than this app counts them, on the letter before them
+/// or not at all where none stands there, as ranges in order.
+const UNEVEN: [(char, char); 92] = [
     ('\u{05c8}', '\u{05c9}'),
     ('\u{0600}', '\u{0604}'),
     ('\u{06dd}', '\u{06dd}'),
     ('\u{0897}', '\u{0897}'),
     ('\u{0b53}', '\u{0b54}'),
     ('\u{0d4e}', '\u{0d4e}'),
+    ('\u{102b}', '\u{102c}'),
+    ('\u{1038}', '\u{1038}'),
+    ('\u{1062}', '\u{1064}'),
+    ('\u{1067}', '\u{106d}'),
+    ('\u{1083}', '\u{1083}'),
+    ('\u{1087}', '\u{108c}'),
+    ('\u{108f}', '\u{108f}'),
+    ('\u{109a}', '\u{109c}'),
+    ('\u{1a61}', '\u{1a61}'),
+    ('\u{1a63}', '\u{1a64}'),
     ('\u{1acf}', '\u{1af0}'),
     ('\u{261d}', '\u{261d}'),
     ('\u{2630}', '\u{2637}'),
@@ -79,6 +98,8 @@ const UNEVEN: [(char, char); 79] = [
     ('\u{31e4}', '\u{31e5}'),
     ('\u{4dc0}', '\u{4dff}'),
     ('\u{a8fa}', '\u{a8fa}'),
+    ('\u{aa7b}', '\u{aa7b}'),
+    ('\u{aa7d}', '\u{aa7d}'),
     ('\u{d7b0}', '\u{d7c6}'),
     ('\u{d7cb}', '\u{d7fb}'),
     ('\u{ff9e}', '\u{ff9f}'),
@@ -93,6 +114,7 @@ const UNEVEN: [(char, char); 79] = [
     ('\u{113d0}', '\u{113d0}'),
     ('\u{113d2}', '\u{113d2}'),
     ('\u{113e1}', '\u{113e2}'),
+    ('\u{11720}', '\u{11721}'),
     ('\u{1193f}', '\u{1193f}'),
     ('\u{11941}', '\u{11941}'),
     ('\u{11a3a}', '\u{11a3a}'),

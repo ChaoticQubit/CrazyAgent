@@ -197,6 +197,43 @@ fn a_character_terminals_give_different_widths_is_written_as_its_code() {
 }
 
 #[test]
+fn a_sign_counted_one_cell_that_terminals_draw_on_the_letter_before_is_written_as_its_code() {
+    for (first, last) in [
+        ('\u{102b}', '\u{102c}'),
+        ('\u{1038}', '\u{1038}'),
+        ('\u{1062}', '\u{1064}'),
+        ('\u{1067}', '\u{106d}'),
+        ('\u{1083}', '\u{1083}'),
+        ('\u{1087}', '\u{108c}'),
+        ('\u{108f}', '\u{108f}'),
+        ('\u{109a}', '\u{109c}'),
+        ('\u{1a61}', '\u{1a61}'),
+        ('\u{1a63}', '\u{1a64}'),
+        ('\u{aa7b}', '\u{aa7b}'),
+        ('\u{aa7d}', '\u{aa7d}'),
+        ('\u{11720}', '\u{11721}'),
+    ] {
+        for sign in first..=last {
+            let shown = seen(&format!("\u{1000}{sign}x"));
+            assert_eq!(shown, format!("\u{1000}{}x", code(sign)));
+        }
+    }
+}
+
+#[test]
+fn a_code_point_no_character_has_is_written_as_its_code() {
+    for (text, wanted) in [
+        ("a\u{378}b", "a\\u0378b"),
+        ("\u{2fe0}", "\\u2fe0"),
+        ("\u{fdd0}", "\\ufdd0"),
+        ("漢\u{1fc00}", "漢\\u{1fc00}"),
+        ("\u{e0b0}", "\u{e0b0}"),
+    ] {
+        assert_eq!(seen(text), wanted, "{text:?}");
+    }
+}
+
+#[test]
 fn ordinary_languages_emoji_and_the_signs_of_our_own_pages_stay_readable() {
     let drawn_by_the_app = [
         UNICODE.active,
