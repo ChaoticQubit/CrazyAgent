@@ -6,11 +6,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { TAURI, hasTauri } from "./prerequisite.mjs";
 import { TARGETS, cliArchiveName, desktopLayout, signFile } from "./assets.mjs";
 import { writeManifests } from "./manifest.mjs";
 
 const REPO = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const TAURI = join(REPO, "apps/desktop-shell/node_modules/@tauri-apps/cli/tauri.js");
 const MANIFEST = join(REPO, "scripts/release/manifest.mjs");
 const VERSION = "0.2.0-dev.202610251607";
 const COMMIT = "5254fb1d0c1e7a1b2c3d4e5f60718293a4b5c6d7";
@@ -41,7 +41,8 @@ function sha256(text) {
   return createHash("sha256").update(text).digest("hex");
 }
 
-test("a full release gets both update manifests and checksums over every asset", async () => {
+test("a full release gets both update manifests and checksums over every asset", async (t) => {
+  if (!hasTauri(t)) return;
   const root = await mkdtemp(join(tmpdir(), "release-manifest-"));
   try {
     const { env, publicKey } = await keyPair(root);
@@ -84,11 +85,13 @@ test("a full release gets both update manifests and checksums over every asset",
   }
 });
 
-test("a release with a missing, foreign, unexpected or wrongly signed asset is refused", async () => {
+test("a release with a missing, foreign, unexpected or wrongly signed asset is refused", async (t) => {
+  if (!hasTauri(t)) return;
   const root = await mkdtemp(join(tmpdir(), "release-manifest-bad-"));
+  const second = await mkdtemp(join(tmpdir(), "release-manifest-other-"));
   try {
     const { env, publicKey } = await keyPair(root);
-    const other = await keyPair(await mkdtemp(join(tmpdir(), "release-manifest-other-")));
+    const other = await keyPair(second);
     const dir = await releaseDir(root, env, ["x86_64-pc-windows-msvc"]);
     const input = { dir, version: VERSION, channel: "dev", commit: COMMIT, baseUrl: BASE, notes: "", pubDate: PUB_DATE, publicKey, targets: ["x86_64-pc-windows-msvc"] };
     await assert.rejects(writeManifests({ ...input, targets: undefined }), /release_asset_missing:CrazyAgent_0\.2\.0-dev\.202610251607_aarch64\.app\.tar\.gz/);
@@ -107,11 +110,13 @@ test("a release with a missing, foreign, unexpected or wrongly signed asset is r
     await assert.rejects(writeManifests(input), /release_signature_version_mismatch/);
     assert.deepEqual((await readdir(dir)).filter((name) => /json$|SUMS$/.test(name)), []);
   } finally {
+    await rm(second, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("a stable release takes a plain version and the stable download base", async () => {
+test("a stable release takes a plain version and the stable download base", async (t) => {
+  if (!hasTauri(t)) return;
   const root = await mkdtemp(join(tmpdir(), "release-manifest-stable-"));
   try {
     const { env, publicKey } = await keyPair(root);
@@ -133,7 +138,8 @@ test("a stable release takes a plain version and the stable download base", asyn
   }
 });
 
-test("the manifest command covers only the targets it is given and refuses a target with no assets", async () => {
+test("the manifest command covers only the targets it is given and refuses a target with no assets", async (t) => {
+  if (!hasTauri(t)) return;
   const root = await mkdtemp(join(tmpdir(), "release-manifest-targets-"));
   try {
     const { env } = await keyPair(root);

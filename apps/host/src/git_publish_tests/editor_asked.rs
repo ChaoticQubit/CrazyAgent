@@ -168,7 +168,7 @@ fn a_program_of_the_editor_cannot_say_yes() {
     let case = Case::following();
     let held = tempfile::Builder::new()
         .prefix("ca-ea-")
-        .tempdir_in("/private/tmp")
+        .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
         .unwrap();
     let project = case.project.clone();
     let desk = crate::editor::git_shim::tests::Desk::around(held, project, |_, _| Vec::new());
