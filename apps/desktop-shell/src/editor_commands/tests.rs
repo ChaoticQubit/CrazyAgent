@@ -365,6 +365,22 @@ fn a_plan_of_any_level_reaches_the_owner_and_a_run_answers_without_the_terminal(
 }
 
 #[test]
+fn the_page_is_told_only_whether_the_editor_asks_for_the_changes_page() {
+    let page = action(json!("page"));
+    let (phase, body) = request(&page, "p1").unwrap().unwrap();
+    assert_eq!(phase, Phase::Render);
+    assert_eq!(body, json!({ "do": "page", "project": "p1" }));
+    let told = json!({ "changes": true, "project": "p2" });
+    assert_eq!(answer(&page, &told), Ok(json!({ "changes": true })));
+    for (reply, code) in [
+        (json!({ "refused": "editor_not_open" }), "editor_not_open"),
+        (json!({ "changes": "p2" }), "editor_reply_malformed"),
+    ] {
+        assert_eq!(answer(&page, &reply), Err(code.to_owned()));
+    }
+}
+
+#[test]
 fn a_file_is_shown_by_its_plain_path_and_an_agent_by_its_name() {
     let shown = action(json!({ "reveal": { "path": "src/a.ts", "agent": "a1", "line": 4 } }));
     let (phase, body) = request(&shown, "p1").unwrap().unwrap();

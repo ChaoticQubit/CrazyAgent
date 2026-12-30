@@ -54,7 +54,7 @@ pub(super) fn may_land(
 
 /// A patch that can be shown. Input: what git printed. Output: the patch, none for one too
 /// large to be shown whole, or the failure of one that is not well formed.
-fn shown_whole(out: &[u8]) -> Result<Option<Patch<'_>>, &'static str> {
+pub(super) fn shown_whole(out: &[u8]) -> Result<Option<Patch<'_>>, &'static str> {
     if out.len() > DIFF_BYTES_MAX {
         return Ok(None);
     }

@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use steps::{STEPS, Step};
+use steps::{Later, STEPS, Step};
 
 mod copy;
 mod shape;
@@ -77,8 +77,9 @@ fn or(code: &'static str) -> impl Fn(rusqlite::Error) -> StorageError {
 /// Opens the host's store in its state root for writing, with a write-ahead log and full sync.
 /// A store that is not there is made with every table and the `state` revision at 0. One an
 /// older 2.5 build made is changed to this build's version, all of it or nothing, with every
-/// row kept, after a whole copy of it is made in the `backups` folder beside it. A store this
-/// build cannot take is left as it is. Input: the state root. Output: the connection.
+/// row kept, after a whole copy of it is made in the `backups` folder beside it, and so are the
+/// rows an older build wrote into a store already changed. A store this build cannot take is
+/// left as it is. Input: the state root. Output: the connection.
 ///
 /// # Errors
 ///
@@ -121,7 +122,7 @@ fn prepare(db: &mut Connection, path: &Path, steps: &[Step]) -> Result<(), Stora
     if found > newest {
         return Err(refused(NEWER));
     }
-    if found < newest {
+    if found < newest || steps::is_owed(db).map_err(or(OPEN))? {
         if found == 0 && Shape::of(db).map_err(or(OPEN))?.is_empty() {
             keep_log(db)?;
         }
@@ -195,8 +196,9 @@ fn new_shape() -> Result<Shape, StorageError> {
     Shape::of(&db).map_err(or(SCHEMA))
 }
 
-/// Makes an empty store's tables, or copies an older store and runs every step it has not had,
-/// in one transaction with the version it reaches, so a stop at any moment leaves the store as
+/// Makes an empty store's tables, or copies an older store, runs every step it has not had and
+/// carries what an older build wrote into its old tables, in one transaction with the version
+/// it reaches, so a stop at any moment leaves the store as
 /// it was or at that version. The write lock is held from before the version is read again to
 /// the end, so of two hosts one does it and the other finds it done, and nothing is written
 /// between the copy and the first step. Inputs: the connection, the store's path, the steps
@@ -215,12 +217,12 @@ fn bring(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(or(OPEN))?;
     let from = version(&tx)?;
-    if from >= newest {
-        return if from == newest {
-            Ok(())
-        } else {
-            Err(refused(NEWER))
-        };
+    if from > newest {
+        return Err(refused(NEWER));
+    }
+    let owed = from >= 1 && steps::is_owed(&tx).map_err(or(OPEN))?;
+    if from == newest && !owed {
+        return Ok(());
     }
     let found = Shape::of(&tx).map_err(or(OPEN))?;
     if from == 0 && found.is_empty() {
@@ -241,6 +243,9 @@ fn bring(
         }
         ran.map_err(or(UPGRADE))?;
     }
+    if owed {
+        steps::carry(&tx, Later::Old).map_err(or(UPGRADE))?;
+    }
     let reached = Shape::of(&tx).map_err(or(UPGRADE))?;
     if !reached.holds(&new_shape()?) {
         return Err(refused(UNKNOWN));
@@ -254,9 +259,6 @@ fn bring(
         return Err(or(UPGRADE)(error));
     }
     copy.keep();
-    if let Err(error) = copy::drop_oldest(path) {
-        eprintln!("host_store_copies_not_dropped {error}");
-    }
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -29,7 +29,7 @@ async function started(t, stand, env) {
   };
   extension.activate(context);
   await Promise.all(first.values());
-  return { agents: stand.views.get("crazyagent.agents"), context: stand.views.get("crazyagent.context") };
+  return { agents: stand.views.get("crazyagent.agents"), changes: stand.views.get("crazyagent.changes"), context: stand.views.get("crazyagent.context") };
 }
 
 function project(t, files) {
@@ -110,9 +110,12 @@ test("a message that was refused or unconfirmed says which in plain words", asyn
 test("every refusal the host can give has its own sentence and shows no code", () => {
   const { refusal } = part("words.js");
   const read = (path) => readFileSync(new URL(`../../host/src/${path}`, import.meta.url), "utf8");
-  const sources = ["editor/bridge.rs", "editor/bridge/files.rs", "editor/bridge/terminal.rs", "agents/editor_message.rs"].map((path) => read(path).split("#[cfg(test)]\nmod tests {")[0]);
-  const codes = new Set(sources.flatMap((text) => [...text.matchAll(/"((?:ide|agents|terminal|editor_path)_[a-z_]+)"/gu)].map((match) => match[1])));
-  assert.ok(codes.size >= 21, `${codes.size} codes found`);
+  const parts = readdirSync(new URL("../../host/src/agents/land", import.meta.url));
+  const landing = ["agents/land.rs", ...parts.filter((name) => /^(?!.*tests).*\.rs$/u.test(name)).map((name) => `agents/land/${name}`)];
+  const sources = ["editor/bridge.rs", "editor/bridge/files.rs", "editor/bridge/terminal.rs", "agents/editor_message.rs", "editor/bridge/changes.rs", "agents/reads/sets.rs", "agents/reads.rs", ...landing].map((path) => read(path).split("#[cfg(test)]\nmod tests {")[0]);
+  const elsewhere = /_(?:to_undo|to_commit|branch_moved|update_conflict|still_running)$/u;
+  const codes = new Set(sources.flatMap((text) => [...text.matchAll(/"((?:ide|agents|terminal|editor_path)_[a-z_]+)"/gu)].map((match) => match[1])).filter((code) => !elsewhere.test(code)));
+  assert.ok(codes.size >= 60, `${codes.size} codes found`);
   const other = refusal("no_such_code");
   for (const code of [...codes, "host_reply_unreadable"]) {
     assert.notEqual(refusal(code), other, code);
@@ -235,8 +238,9 @@ test("a host that refuses or is gone is said above an empty list", async (t) => 
 });
 
 test("an editor CrazyAgent did not start says so", async (t) => {
-  const { agents } = await started(t, editor(), {});
+  const { agents, changes } = await started(t, editor(), {});
   assert.equal(agents.message, "Open this editor from CrazyAgent to see the project's agents.");
+  assert.equal(changes.message, "Open this editor from CrazyAgent to see the agents' changes.");
 });
 
 test("a key that was taken is said as an error", async (t) => {

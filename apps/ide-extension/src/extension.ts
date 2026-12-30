@@ -1,16 +1,36 @@
 import * as vscode from "vscode";
 import { agentsView } from "./agents.js";
 import { doAsked } from "./asked.js";
+import { changesView } from "./changes-view.js";
+import { changeComments } from "./comments.js";
 import { contextView } from "./context.js";
 import { editAnywayCommand } from "./readonly.js";
 import { reveal } from "./reveal.js";
-import { connectHost } from "./session.js";
+import { sourceControl } from "./scm.js";
+import { connectHost, type Call } from "./session.js";
+import { changeSets } from "./sets.js";
 import { keepSettings } from "./settings.js";
+import { sideDocuments } from "./sides.js";
 import { showTerminal, terminals } from "./terminal.js";
 import { reportUnsaved } from "./unsaved.js";
+import { settingsWarning } from "./warning.js";
 
 const LOST =
   "This editor is not connected to CrazyAgent, so its side panel cannot work. Press Close editor above it in CrazyAgent, then open it again.";
+
+/** Everything that shows the agents' change sets, over one read of them. */
+function changes(call: Call | undefined): vscode.Disposable[] {
+  if (!call) return changesView(undefined);
+  const sets = changeSets(call);
+  return [
+    sets,
+    ...changesView(sets),
+    ...sideDocuments(call),
+    ...sourceControl(call, sets),
+    ...changeComments(call, sets),
+    ...settingsWarning(sets),
+  ];
+}
 
 /**
  * Starts the extension. The host's one-time key is taken before anything else is registered.
@@ -25,6 +45,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ...contextView(),
     ...editAnywayCommand(call),
     ...terminals(call, process.env),
+    ...changes(call),
     ...(call ? doAsked(call, new Map([["reveal", reveal], ["terminal", showTerminal(call)]])) : []),
   );
 }

@@ -48,6 +48,9 @@ enum Action {
         policy: Option<String>,
     },
     Seats {},
+    Page {
+        project: String,
+    },
     Reveal {
         project: String,
         agent: Option<String>,
@@ -167,6 +170,10 @@ impl EditorHost {
                         self.servers.would_keep(&project, policy, &root)
                     });
                 Ok(json!({ "keeps": keeps }))
+            }
+            Action::Page { project } => {
+                let bridge = self.servers.bridge(&project).ok_or(NOT_OPEN)?;
+                Ok(json!({ "changes": bridge.page_wanted() }))
             }
             Action::Reveal {
                 project,

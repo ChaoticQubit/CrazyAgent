@@ -380,7 +380,8 @@ impl<'a> Git<'a> {
     }
 
     /// Installs a run's sandbox, in which no program but git starts. Inputs: the run's folders,
-    /// git and whether the run changes the project's git folder. Output: the sandbox, or [`SANDBOX`], or the code of [`unguarded`] for a run
+    /// git and whether the run changes the project's git folder. Output: the sandbox, or [`SANDBOX`], or
+    /// that the project has too many copies, or the code of [`unguarded`] for a run
     /// that changes what nothing would keep it from.
     fn installed(
         &self,
@@ -398,7 +399,11 @@ impl<'a> Git<'a> {
         )
         .map_err(|error| {
             eprintln!("{SANDBOX} {error}");
-            SANDBOX
+            if super::entries::full(self.root) {
+                super::entries::TOO_MANY
+            } else {
+                SANDBOX
+            }
         })?;
         match installed.git_gap().filter(|_| writes) {
             Some(gap) => Err(unguarded(gap)),

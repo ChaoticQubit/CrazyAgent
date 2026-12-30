@@ -66,6 +66,7 @@ crazyagent-win-sandbox = { path = "../../crates/crazyagent-win-sandbox" }
 crazyagent-host = { path = ".", features = ["test-support"] }
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
 crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox", features = ["test-support"] }
+rusqlite = { version = "=0.40.2", default-features = false, features = ["hooks"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.2", features = ["io-util"] }
 
