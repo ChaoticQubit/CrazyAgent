@@ -1,19 +1,22 @@
 use std::fs;
 use std::path::Path;
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant, SystemTime};
 
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_storage::fs_home::home;
 use rusqlite::{Connection, TransactionBehavior};
+use sdk::generated::storage::Provide as _;
 use serde_json::{Value, json};
 
 use super::mcp_tests::Owner;
 use super::skills_tests::owner;
-use crate::daemon::dispatch::{Dispatch, Phase};
+use crate::daemon::dispatch::{Dispatch, Phase, Picking};
 use crate::poll_support::poll_until;
 use crate::projects_served_tests::owner_confirmed;
 use crate::sdk_folders::{STORE, claims};
+use crate::sdk_storage::StorageCaps;
+use crate::serving::{self, Serving};
 use crate::store;
 
 const PAGE: &str = "packs-ui";
@@ -289,4 +292,92 @@ fn two_imports_of_one_skill_at_once_add_it_once_with_its_copy() {
     let detail = json!({ "name": "deploy", "from": "0" });
     let detail = owner.call(PAGE, "packs.skill", &detail, false);
     assert_eq!(detail["output"]["text"], "Do it.\n", "{detail}");
+}
+
+/// Picks a folder that holds one skill, as the owner does in the app's dialog. Output: the id
+/// of its copy.
+fn pick(owner: &Owner, name: &str) -> String {
+    let picked = tempfile::tempdir().expect("a folder");
+    let text = format!("---\nname: {name}\ndescription: Does {name}.\n---\nDo it.\n");
+    fs::write(picked.path().join("SKILL.md"), text).expect("written");
+    let folder = picked.path().canonicalize().expect("real");
+    let value = json!(["skill", folder.to_str().expect("text")]).to_string();
+    let kept = owner.dispatch.pick(Picking::KeepFolder, &value);
+    let kept: Value = serde_json::from_slice(&kept).expect("a reply");
+    kept["folder"].as_str().expect("an id").to_owned()
+}
+
+/// Makes a copy look as if it was made two days ago.
+fn aged(owner: &Owner, id: &str) {
+    let copy = owner.case.state_root().join(STORE).join(id);
+    let then = SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
+    let copy = fs::File::open(copy).expect("a copy");
+    copy.set_modified(then).expect("aged");
+}
+
+/// Puts a copy into the store that no pick and no import of this host made, as one that ended
+/// between the copy and its record leaves it. Output: its id.
+fn orphan(owner: &Owner, name: &str) -> String {
+    let store = owner.case.state_root().join(STORE);
+    fs::create_dir_all(&store).expect("the store");
+    let id = format!("{name:0>64}");
+    fs::create_dir(store.join(&id)).expect("a copy");
+    fs::write(store.join(&id).join("SKILL.md"), "left").expect("written");
+    id
+}
+
+fn stands(owner: &Owner, id: &str) -> bool {
+    owner.case.state_root().join(STORE).join(id).is_dir()
+}
+
+#[test]
+fn a_copy_left_without_a_record_goes_a_day_later_and_no_other_does() {
+    let (owner, _home) = having(&["review", "deploy"]);
+    import(&owner, None, &picked(&owner, &["review"]));
+    let recorded = picked(&owner, &["review"])[0]["digest"].clone();
+    let recorded = recorded.as_str().expect("an id").to_owned();
+    let open_pick = pick(&owner, "tidy");
+    let (left, young) = (orphan(&owner, "a"), orphan(&owner, "b"));
+    for id in [&recorded, &open_pick, &left] {
+        aged(&owner, id);
+    }
+    pick(&owner, "another");
+    assert!(!stands(&owner, &left), "a pick clears it");
+    for id in [&recorded, &open_pick, &young] {
+        assert!(stands(&owner, id), "{id}");
+    }
+
+    let left = orphan(&owner, "c");
+    aged(&owner, &left);
+    import(&owner, None, &picked(&owner, &["deploy"]));
+    assert!(!stands(&owner, &left), "an import clears it");
+    let add = json!({ "project": null, "folder": open_pick });
+    let added = owner.call(PAGE, "packs.add_skill", &add, false);
+    assert_eq!(added["output"], "tidy", "{added}");
+}
+
+#[test]
+fn no_copy_goes_while_a_record_cannot_be_read() {
+    let (owner, _home) = having(&[]);
+    let left = orphan(&owner, "a");
+    aged(&owner, &left);
+    let mut db = store::open(&owner.case.state_root()).expect("the store");
+    let mut put = |value: &str| {
+        let tx = db.transaction().expect("a write");
+        let log = serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = StorageCaps::new(&log, 1);
+        let put = storage.put("packs", "skill.x".to_owned(), value.into());
+        put.expect("put");
+        drop(log);
+        tx.commit().expect("stored");
+    };
+    put("damaged");
+    pick(&owner, "tidy");
+    assert!(stands(&owner, &left), "it may be the one the record names");
+    put(&json!({ "folder": left }).to_string());
+    pick(&owner, "tidy");
+    assert!(stands(&owner, &left), "a record names it");
+    put(&json!({ "folder": "another" }).to_string());
+    pick(&owner, "tidy");
+    assert!(!stands(&owner, &left));
 }

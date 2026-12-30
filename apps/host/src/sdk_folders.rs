@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use sdk::Refusal;
 use sdk::generated::folders::{
@@ -47,6 +47,12 @@ pub(crate) const LEFT_OUT_NAMED: usize = 32;
 /// How long one call goes on starting copies of the owner's skills, well inside the time its
 /// caller waits for the answer.
 pub(crate) const COPYING: Duration = Duration::from_secs(5);
+
+/// How long a copy nothing names stays, so that a page still open on it can add it.
+const UNNAMED_FOR: Duration = Duration::from_secs(24 * 3600);
+
+/// The most copies one sweep deletes, so that the call behind it answers in time.
+const SWEPT_MAX: usize = 64;
 
 /// The start of the name of a copy that is not yet, or no longer, a kept folder.
 const PARTIAL: &str = ".partial-";
@@ -336,7 +342,9 @@ fn keep_watched(
     let store = store_in(state_root).map_err(failed)?;
     claims::clear(&store).map_err(failed)?;
     let claim = Claim::of(store.join(&id));
-    if stored(state_root, &id).is_err() {
+    if stored(state_root, &id).is_ok() {
+        let _ = fs::File::open(claim.copy()).and_then(|copy| copy.set_modified(SystemTime::now()));
+    } else {
         let part = Part::new(&store);
         record(&tree, state_root, part, &id, claim.copy(), watch).map_err(failed)?;
         flush(&store).map_err(failed)?;
@@ -366,6 +374,38 @@ fn record(
         return Err(error);
     }
     claims::publish(part, copy, || stored(state_root, id).is_ok())
+}
+
+/// The copies nothing touched for as long as [`UNNAMED_FOR`]. Input: the state folder. Output:
+/// their paths, none when the store cannot be read.
+pub(crate) fn untouched(state_root: &Path) -> Vec<PathBuf> {
+    let Ok(root) = state_root.canonicalize() else {
+        return Vec::new();
+    };
+    let copies = fs::read_dir(root.join(STORE)).into_iter().flatten();
+    copies
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let touched = entry.metadata().ok()?.modified().ok()?;
+            let old = touched.elapsed().is_ok_and(|age| age >= UNNAMED_FOR);
+            (old && is_id(entry.file_name().to_str()?)).then(|| entry.path())
+        })
+        .collect()
+}
+
+/// Takes copies out of the store, but for those with these ids and those a pick or an import of
+/// this host holds. Inputs: the copies and the ids. Output: them, for the caller to delete.
+pub(crate) fn take_out_unnamed(copies: Vec<PathBuf>, held: &BTreeSet<String>) -> Vec<Part> {
+    let named = |copy: &Path| {
+        let id = copy.file_name().and_then(|name| name.to_str());
+        id.is_none_or(|id| held.contains(id))
+    };
+    copies
+        .iter()
+        .filter(|copy| !named(copy))
+        .filter_map(|copy| claims::take_out_unpicked(copy).ok().flatten())
+        .take(SWEPT_MAX)
+        .collect()
 }
 
 fn refused(code: &'static str) -> Refusal {

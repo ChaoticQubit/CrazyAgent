@@ -55,6 +55,7 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 use super::requests::refused;
 
+mod folder_sweep;
 #[cfg(unix)]
 mod mcp_check;
 mod mcp_keys;
