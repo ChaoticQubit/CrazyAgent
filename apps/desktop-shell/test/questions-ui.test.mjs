@@ -19,8 +19,12 @@ const choices = (shown) => shown.nodes.filter((node) => node.component.kind === 
   words: under(shown, node).map((kid) => kid.component.label), on: under(shown, node)[0].component.on,
 }));
 const switches = (shown) => components(shown, "switch");
+const group = (shown) => components(shown, "radio_group")[0];
+const button = (shown, label) => components(shown, "button").find((each) => each.label === label);
 /** The inputs an Answer press sends with the switches at these places on. */
 const turned = (shown, ...places) => Object.fromEntries(switches(shown).map((part, at) => [part.id, String(places.includes(at))]));
+/** The input an Answer press sends with the choice at this place picked, or none. */
+const picked = (shown, at = -1) => ({ [group(shown).id]: group(shown).choices[at]?.value ?? "" });
 const titles = (shown) => components(shown, "heading").map((heading) => heading.text).slice(1);
 
 test("a pending question shows who asked, its text, its context and its options", async () => {
@@ -30,16 +34,15 @@ test("a pending question shows who asked, its text, its context and its options"
     for (const words of ["Agent 7", "Which store for 5?", "Waiting for you", "line one\nline two"]) {
       assert.ok(texts(shown).includes(words), words);
     }
-    assert.deepEqual(choices(shown), [
-      { words: ["SQLite (recommended)"], on: false },
-      { words: ["Postgres"], on: false },
-    ]);
+    const { label, choices: offered, selected } = group(shown);
+    assert.deepEqual([label, offered.map((choice) => choice.label), selected], ["Pick one", ["SQLite (recommended)", "Postgres"], null]);
+    assert.deepEqual(switches(shown), [], "one answer is no row of switches");
   }
   assert.deepEqual(actions(desktop.page), ["comment:5.3", "answer:5:3", "dismiss:5:3"]);
-  const answer = components(desktop.page, "button").find((button) => button.label === "Answer");
-  assert.deepEqual(answer.action.inputs, switches(desktop.page).map((part) => part.id));
+  const answer = button(desktop.page, "Answer");
+  assert.deepEqual(answer.action.inputs, [group(desktop.page).id]);
   assert.deepEqual(components(desktop.page, "field"), []);
-  assert.equal(components(desktop.page, "button").find((button) => button.label === "Answer").look, "primary");
+  assert.equal(answer.look, "primary");
   assert.deepEqual(plugin.calls[0], ["questions.list", { project: "p1", after: null }]);
 });
 
@@ -50,9 +53,28 @@ test("Answer sends the pick and the typed comment at the version read", async ()
   const shown = await drawn(plugin);
   await plugin.act("comment:5.3");
   assert.equal(components(await drawn(plugin), "field")[0].label, "Your comment");
-  await plugin.act("answer:5:3", { ...turned(shown, 1), "note-5.3": "  because of scale  " });
+  await plugin.act("answer:5:3", { ...picked(shown, 1), "note-5.3": "  because of scale  " });
   assert.deepEqual(plugin.calls.at(-1), ["questions.answer", { id: "5", version: "3", picks: [1], comment: "because of scale" }]);
   assert.ok(texts(await drawn(plugin)).includes("Answered. The agent that asked gets your answer once."));
+});
+
+test("Answer waits for a pick or a comment, and says so in the words of the question", async () => {
+  const ways = [
+    [{}, "Pick one, or add a comment."],
+    [{ kind: "multi" }, "Pick at least one, or add a comment."],
+    [{ kind: "text", options: [], recommended: null }, "Write your answer first."],
+    [{ options: [] }, "Write your answer first."],
+  ];
+  for (const [extra, why] of ways) {
+    const plugin = await loadPlugin("questions-ui", { "questions.list": page([question(5, extra)]) });
+    const before = button(await drawn(plugin), "Answer");
+    assert.deepEqual(before.needs, { any: before.action.inputs, why });
+    if (extra.options !== undefined) continue;
+    await plugin.act("comment:5.3");
+    const after = button(await drawn(plugin), "Answer");
+    assert.deepEqual(after.needs, { any: [...before.action.inputs, "note-5.3"], why });
+    assert.deepEqual(after.action.inputs, after.needs.any);
+  }
 });
 
 test("a multi question sends every picked option in order", async () => {
@@ -69,11 +91,9 @@ test("a multi question sends every picked option in order", async () => {
 test("an empty or over-long answer is not sent", async () => {
   const plugin = await loadPlugin("questions-ui", { "questions.list": page([question(5)]) });
   const shown = await drawn(plugin);
-  await plugin.act("answer:5:3", { ...turned(shown), "note-5.3": "   " });
+  await plugin.act("answer:5:3", { ...picked(shown), "note-5.3": "   " });
   assert.ok(texts(await drawn(plugin)).some((words) => words.startsWith("Pick an option or add a comment.")));
-  await plugin.act("answer:5:3", { ...turned(shown, 0, 1) });
-  assert.ok(texts(await drawn(plugin)).includes("Turn on one option only. This question takes one."));
-  await plugin.act("answer:5:3", { ...turned(shown, 0), "note-5.3": "é".repeat(1025) });
+  await plugin.act("answer:5:3", { ...picked(shown, 0), "note-5.3": "é".repeat(1025) });
   assert.ok(texts(await drawn(plugin)).includes("Write at most 2048 bytes."));
   assert.ok(plugin.calls.every(([capability]) => capability === "questions.list"));
 });

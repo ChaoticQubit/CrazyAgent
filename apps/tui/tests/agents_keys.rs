@@ -79,7 +79,11 @@ fn the_waiting_question_is_answered_beside_the_agents_by_keys() {
         question: Some(5),
         ..Host::default()
     });
-    press_on(&mut client, "Postgres");
+    press_on(&mut client, "Answer");
+    assert!(client.app.prompt().is_none(), "nothing is picked yet");
+    focus_on(&mut client, "SQLite");
+    client.press(Key::Down);
+    client.press(Key::Char(' '));
     press_on(&mut client, "Answer");
     assert!(client.app.prompt().is_some(), "{}", client.text(100, 80));
     client.text(100, 80);
@@ -97,8 +101,8 @@ fn the_waiting_question_is_answered_beside_the_agents_by_keys() {
     let (capability, input) = confirmed.expect("the answer is confirmed");
     assert_eq!(capability, "questions.answer");
     assert_eq!(
-        (&input["id"], &input["version"]),
-        (&json!("5"), &json!("3")),
+        (&input["id"], &input["version"], &input["picks"]),
+        (&json!("5"), &json!("3"), &json!([1])),
         "{input}"
     );
 }
@@ -110,6 +114,7 @@ fn a_press_meant_for_one_question_never_settles_the_one_that_slid_into_its_place
             question: Some(5),
             ..Host::default()
         });
+        press_on(&mut client, "SQLite");
         focus_on(&mut client, control);
         let typed = Instant::now();
         client.host.question = Some(6);

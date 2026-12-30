@@ -3135,7 +3135,11 @@ const __m18 = (() => {
 const { clean } = __m3;
 const PICK_COMMENT_BYTES_MAX = 2048;
 const LONE_ANSWER_BYTES_MAX = 4096;
-const ONE_LINE = "Turn on one option only. This question takes one.";
+const WAITS = Object.freeze({
+  single: "Pick one, or add a comment.",
+  multi: "Pick at least one, or add a comment.",
+  text: "Write your answer first.",
+});
 const STALE_LINE = "This question changed. Review it again.";
 const EMPTY_LINE = `Pick an option or add a comment. A comment can be up to ${PICK_COMMENT_BYTES_MAX} bytes with a pick, ${LONE_ANSWER_BYTES_MAX} on its own.`;
 
@@ -3239,15 +3243,15 @@ function bulkDismissedLine(settled        , stale        , refused              
   if (refused.length > 0) parts.push(`${refused.length} could not be dismissed: ${refusalLine(refused[0] .code)}`);
   return parts.join(" ");
 }
-return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, ONE_LINE, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
+return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, WAITS, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
 })();
 
 const __m19 = (() => {
 const { list } = __m16;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m3;
-const { ago, askerTitle, codeOf, prose, refusalLine, statusChip } = __m18;
+const { WAITS, ago, askerTitle, codeOf, prose, refusalLine, statusChip } = __m18;
 const fresh = (project        )       => ({
-  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), single: new Set(), commenting: new Set(),
+  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), commenting: new Set(),
 });
 
 const view       = fresh("");
@@ -3267,22 +3271,26 @@ function mark(words        )         {
   return hash.toString(16).padStart(16, "0");
 }
 
-function choices(question          , key        )                                                           {
-  const ids = question.options.map((option, at) => `pick-${key}-${at}-${mark(option)}`);
-  const rows = question.options.map((option, at) => el(
-    { kind: "list_row", action: null },
-    el({ kind: "switch", id: ids[at] , label: option === question.recommended ? `${clean(option)} (recommended)` : clean(option), on: false }),
-  ));
-  return { ids, tree: el({ kind: "list", selectable: false }, ...rows) };
+function choices(question          , key        )          {
+  const options = question.options.map((option, at) => ({
+    value: `${at}-${mark(option)}`, label: option === question.recommended ? `${clean(option)} (recommended)` : clean(option),
+  }));
+  if (question.kind !== "multi") {
+    const id = `pick-${key}`;
+    return { ids: [id], trees: [el({ kind: "radio_group", id, label: "Pick one", choices: options, selected: null })] };
+  }
+  const ids = options.map(({ value }) => `pick-${key}-${value}`);
+  const rows = options.map(({ label }, at) => el({ kind: "list_row", action: null }, el({ kind: "switch", id: ids[at] , label, on: false })));
+  return { ids, trees: [text("Pick any", "muted"), el({ kind: "list", selectable: false }, ...rows)] };
 }
 
-function form(question          )                                                                       {
+const isTyped = (question          )          => question.kind === "text" || question.options.length === 0;
+
+function form(question          )          {
   const key = `${question.id}.${question.version}`;
-  const typing = question.kind === "text";
-  const trees         = [];
-  const offered = typing ? null : choices(question, key);
-  const ids = offered?.ids ?? [];
-  if (offered !== null) trees.push(text(question.kind === "multi" ? "Pick any" : "Pick one", "muted"), offered.tree);
+  const typing = isTyped(question);
+  const { ids, trees: offered } = typing ? { ids: [], trees: [] } : choices(question, key);
+  const trees         = [...offered];
   const suggestion = typing ? question.recommended : null;
   if (suggestion !== null) {
     trees.push(row(text(`Suggested: ${clean(suggestion)}`, "muted"), button("Use suggested answer", `suggest:${question.id}`)));
@@ -3314,7 +3322,8 @@ function card(question          , now        )       {
       body.push(text("Answer it in that agent's terminal. It is marked answered here when the question leaves the screen.", "muted"), row(dismissal));
     } else {
       const drawn = form(question);
-      body.push(...drawn.trees, row(button("Answer", `answer:${target}`, drawn.ids, { look: "primary" }), dismissal));
+      const needs = { any: drawn.ids, why: isTyped(question) ? WAITS.text : question.kind === "multi" ? WAITS.multi : WAITS.single };
+      body.push(...drawn.trees, row(button("Answer", `answer:${target}`, drawn.ids, { look: "primary", needs }), dismissal));
     }
   } else if (question.answer !== null) {
     body.push(text(`Answer: ${prose(question.answer)}`));
@@ -3324,7 +3333,6 @@ function card(question          , now        )       {
 
 function remember(items                     )       {
   view.askers = new Map(items.map((item) => [String(item.id), item.asker]));
-  view.single = new Set(items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
 }
 
 function body(page              , now        )         {
@@ -3370,12 +3378,15 @@ const __m20 = (() => {
 const { answer, dismiss, dismissMany } = __m16;
 const { utf8Bytes } = __m17;
 const { view } = __m19;
-const { EMPTY_LINE, LONE_ANSWER_BYTES_MAX, PICK_COMMENT_BYTES_MAX, ONE_LINE, STALE_LINE, bulkDismissedLine, codeOf, refusalLine, settledNote } = __m18;
+const { EMPTY_LINE, LONE_ANSWER_BYTES_MAX, PICK_COMMENT_BYTES_MAX, STALE_LINE, bulkDismissedLine, codeOf, refusalLine, settledNote } = __m18;
 function choice(key        , inputs        )                                                                {
-  const chosen = `pick-${key}-`;
-  const picks = Object.entries(inputs)
-    .filter(([id, value]) => id.startsWith(chosen) && value === "true")
-    .map(([id]) => Number(id.slice(chosen.length).split("-")[0]))
+  const group = `pick-${key}`;
+  const chosen = inputs[group] ?? "";
+  const on = Object.entries(inputs)
+    .filter(([id, value]) => id.startsWith(`${group}-`) && value === "true")
+    .map(([id]) => id.slice(group.length + 1));
+  const picks = [...(chosen === "" ? [] : [chosen]), ...on]
+    .map((option) => Number(option.split("-")[0]))
     .sort((left, right) => left - right);
   const words = (inputs[`note-${key}`] ?? "").trim();
   return { picks, comment: words === "" ? null : words };
@@ -3391,7 +3402,6 @@ async function answerOne(host      , id        , version        , inputs        
   const { picks, comment } = choice(`${id}.${version}`, inputs);
   const bytesMax = picks.length > 0 ? PICK_COMMENT_BYTES_MAX : LONE_ANSWER_BYTES_MAX;
   if (picks.length === 0 && comment === null) view.note = EMPTY_LINE;
-  else if (picks.length > 1 && view.single.has(`${id}.${version}`)) view.note = ONE_LINE;
   else if (comment !== null && utf8Bytes(comment) > bytesMax) view.note = `Write at most ${bytesMax} bytes.`;
   else {
     settle(await answer(host, BigInt(id), BigInt(version), picks, comment), "answered", id);

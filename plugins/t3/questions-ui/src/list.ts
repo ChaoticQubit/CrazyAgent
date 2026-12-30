@@ -4,7 +4,7 @@ import type { Question, QuestionPage, Read } from "../../../../crates/sdk/ts/src
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
-import { ago, askerTitle, codeOf, prose, refusalLine, statusChip } from "./words.ts";
+import { WAITS, ago, askerTitle, codeOf, prose, refusalLine, statusChip } from "./words.ts";
 
 type View = {
   project: string;
@@ -13,12 +13,11 @@ type View = {
   waiting: readonly Read[];
   askers: ReadonlyMap<string, string>;
   suggested: Set<string>;
-  single: ReadonlySet<string>;
   commenting: Set<string>;
 };
 
 const fresh = (project: string): View => ({
-  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), single: new Set(), commenting: new Set(),
+  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), commenting: new Set(),
 });
 
 export const view: View = fresh("");
@@ -42,24 +41,31 @@ function mark(words: string): string {
   return hash.toString(16).padStart(16, "0");
 }
 
-/** One switch per option, off until the owner turns it on. The client holds what is on, under
- * an id of the question, its version and the option's place and words. */
-function choices(question: Question, key: string): { readonly ids: readonly string[]; readonly tree: Tree } {
-  const ids = question.options.map((option, at) => `pick-${key}-${at}-${mark(option)}`);
-  const rows = question.options.map((option, at) => el(
-    { kind: "list_row", action: null },
-    el({ kind: "switch", id: ids[at]!, label: option === question.recommended ? `${clean(option)} (recommended)` : clean(option), on: false }),
-  ));
-  return { ids, tree: el({ kind: "list", selectable: false }, ...rows) };
+type Offered = { readonly ids: readonly string[]; readonly trees: readonly Tree[] };
+
+/** The options with none picked: one group for a question that takes one, a switch for each
+ * otherwise. The client holds the picks, under an id of the question and its version, and each
+ * option goes by its place and words. */
+function choices(question: Question, key: string): Offered {
+  const options = question.options.map((option, at) => ({
+    value: `${at}-${mark(option)}`, label: option === question.recommended ? `${clean(option)} (recommended)` : clean(option),
+  }));
+  if (question.kind !== "multi") {
+    const id = `pick-${key}`;
+    return { ids: [id], trees: [el({ kind: "radio_group", id, label: "Pick one", choices: options, selected: null })] };
+  }
+  const ids = options.map(({ value }) => `pick-${key}-${value}`);
+  const rows = options.map(({ label }, at) => el({ kind: "list_row", action: null }, el({ kind: "switch", id: ids[at]!, label, on: false })));
+  return { ids, trees: [text("Pick any", "muted"), el({ kind: "list", selectable: false }, ...rows)] };
 }
 
-function form(question: Question): { readonly ids: readonly string[]; readonly trees: readonly Tree[] } {
+const isTyped = (question: Question): boolean => question.kind === "text" || question.options.length === 0;
+
+function form(question: Question): Offered {
   const key = `${question.id}.${question.version}`;
-  const typing = question.kind === "text";
-  const trees: Tree[] = [];
-  const offered = typing ? null : choices(question, key);
-  const ids = offered?.ids ?? [];
-  if (offered !== null) trees.push(text(question.kind === "multi" ? "Pick any" : "Pick one", "muted"), offered.tree);
+  const typing = isTyped(question);
+  const { ids, trees: offered } = typing ? { ids: [], trees: [] } : choices(question, key);
+  const trees: Tree[] = [...offered];
   const suggestion = typing ? question.recommended : null;
   if (suggestion !== null) {
     trees.push(row(text(`Suggested: ${clean(suggestion)}`, "muted"), button("Use suggested answer", `suggest:${question.id}`)));
@@ -93,7 +99,8 @@ export function card(question: Question, now: number): Tree {
       body.push(text("Answer it in that agent's terminal. It is marked answered here when the question leaves the screen.", "muted"), row(dismissal));
     } else {
       const drawn = form(question);
-      body.push(...drawn.trees, row(button("Answer", `answer:${target}`, drawn.ids, { look: "primary" }), dismissal));
+      const needs = { any: drawn.ids, why: isTyped(question) ? WAITS.text : question.kind === "multi" ? WAITS.multi : WAITS.single };
+      body.push(...drawn.trees, row(button("Answer", `answer:${target}`, drawn.ids, { look: "primary", needs }), dismissal));
     }
   } else if (question.answer !== null) {
     body.push(text(`Answer: ${prose(question.answer)}`));
@@ -101,11 +108,9 @@ export function card(question: Question, now: number): Tree {
   return el({ kind: "card", action: null }, ...body);
 }
 
-/** Keeps what a press on these questions needs: who asked each, and which take one pick.
- * Input: the questions drawn. */
+/** Keeps what a press on these questions needs: who asked each. Input: the questions drawn. */
 export function remember(items: readonly Question[]): void {
   view.askers = new Map(items.map((item) => [String(item.id), item.asker]));
-  view.single = new Set(items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
 }
 
 function body(page: QuestionPage, now: number): Tree[] {
