@@ -13,6 +13,8 @@ mod tests;
 /// The names handled before the walk lets others have the disk and the processor for [`PAUSE`].
 const SLICE_NAMES: u64 = 1024;
 const PAUSE: Duration = Duration::from_millis(5);
+/// The pauses the walk waits for a host that has no file left to open.
+const SHORT_PAUSES: usize = 2000;
 
 /// Removes one name of an open folder with all it holds, however deep, with three folders open
 /// at most. Every folder found is moved up to the top one and emptied there in its turn, so no
@@ -99,7 +101,8 @@ impl Walk {
     /// last refusal of a name, if any, or why the folder cannot be read.
     fn pass(&mut self, folder: Option<&OwnedFd>) -> Result<Option<Errno>> {
         let mut refused = None;
-        for entry in Dir::read_from(folder.unwrap_or(&self.top))? {
+        let listed = folder.unwrap_or(&self.top);
+        for entry in with_a_file_free(|| Dir::read_from(listed))? {
             let entry = entry?;
             let name = entry.file_name();
             let own = folder.is_none() && name.to_bytes().starts_with(self.prefix.as_bytes());
@@ -145,11 +148,23 @@ impl Walk {
 /// Opens a folder as itself, never through a link, and refuses one on another disk.
 fn opened(parent: BorrowedFd<'_>, name: &CStr, disk: rustix::fs::Dev) -> Result<OwnedFd> {
     let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
-    let folder = opened_to_owner(parent, name, flags)?;
+    let folder = with_a_file_free(|| opened_to_owner(parent, name, flags))?;
     match fstat(&folder)?.st_dev == disk {
         true => Ok(folder),
         false => Err(Errno::XDEV),
     }
+}
+
+/// Opens something again, up to [`SHORT_PAUSES`] times, while the host has no file left to open.
+/// Input: what opens it. Output: what it gave last.
+fn with_a_file_free<T>(open: impl Fn() -> Result<T>) -> Result<T> {
+    for _ in 0..SHORT_PAUSES {
+        match open() {
+            Err(Errno::MFILE | Errno::NFILE) => std::thread::sleep(PAUSE),
+            opened => return opened,
+        }
+    }
+    open()
 }
 
 /// Removes one name; a name already gone is removed.
