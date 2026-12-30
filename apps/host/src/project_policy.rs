@@ -22,6 +22,9 @@ use sdk::Refusal;
 use sdk::generated::{project_policy, storage};
 use serde::{Deserialize, Serialize};
 
+#[cfg(all(test, target_os = "macos"))]
+mod cache_tests;
+pub(crate) mod caches;
 mod choices;
 mod files;
 #[cfg(all(test, target_os = "macos"))]
@@ -85,6 +88,7 @@ pub struct LaunchPaths {
     hidden: Vec<String>,
     asking: Option<PathBuf>,
     tool: Option<PythonTool>,
+    agent: Option<String>,
 }
 
 impl LaunchPaths {
@@ -126,6 +130,7 @@ impl LaunchPaths {
             hidden: Vec::new(),
             asking: None,
             tool: None,
+            agent: None,
         }
     }
 
@@ -219,6 +224,7 @@ impl LaunchPaths {
             hidden: listed(hidden),
             asking: None,
             tool: None,
+            agent: None,
         }
     }
 
@@ -242,6 +248,7 @@ impl LaunchPaths {
             hidden: vec![folder.to_owned()],
             asking: None,
             tool: None,
+            agent: None,
         }
     }
 
@@ -391,8 +398,7 @@ fn launch_policy(saved: Option<&str>) -> Result<AgentPolicy, Refusal> {
     let policy = match saved {
         None => AgentPolicy::default(),
         Some(text) => {
-            let mut policy =
-                serde_json::from_str::<AgentPolicy>(text).map_err(|_| failed(POLICY_INVALID))?;
+            let mut policy = caches::stored(text).map_err(|_| failed(POLICY_INVALID))?;
             if unscoped(text) {
                 policy.shared_folders.scope = SharedScope::None;
             }
@@ -427,6 +433,7 @@ pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<Lau
         hidden: held.hidden_paths,
         asking: None,
         tool: None,
+        agent: None,
     })
 }
 

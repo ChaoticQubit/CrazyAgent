@@ -10,6 +10,7 @@ use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
+use crate::project_policy::caches;
 use in_the_way::Tracked;
 use list::{List, Noted};
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
@@ -311,7 +312,8 @@ impl AgentCaps {
         self.remove_copy(&record).map_err(failed)
     }
 
-    /// Removes an agent's worktree, its admin folder and its branch. Each folder must be
+    /// Removes an agent's worktree, its admin folder, its branch and its own tool caches.
+    /// Each folder must be
     /// the real folder at its own path, so a link removes nothing outside the project.
     pub(super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
         let lease = Self::lease(record);
@@ -331,6 +333,7 @@ impl AgentCaps {
                 old,
             })?;
         }
+        caches::discard_agent(&self.layout, &record.root, &record.id);
         Ok(())
     }
 

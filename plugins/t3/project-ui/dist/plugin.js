@@ -3669,6 +3669,10 @@ const NETWORKS                   = [
   { value: "https", label: "Port 443 only", means: "Public web addresses on port 443, for programs that use the proxy CrazyAgent sets." },
   { value: "none", label: "None", means: "Only the model the agent runs on." },
 ];
+const CACHES                   = [
+  { value: "shared", label: "Shared by agents with the same access", means: "A package downloads once, but one agent can change what another installs." },
+  { value: "per_agent", label: "One per agent", means: "No agent sees what another downloaded, but each downloads its own packages." },
+];
 
 let shown               = null;
 let draft                                                                                                       = null;
@@ -3687,10 +3691,11 @@ const stored = (read               )         => ({
   access: read.access,
   network: read.network,
   allowed: new Set(read.toolchains.filter((each) => each.allowed).map((each) => each.id)),
+  cache: read.tool_cache,
 });
 
 const same = (a        , b        )          =>
-  a.access === b.access && a.network === b.network && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
+  a.access === b.access && a.network === b.network && a.cache === b.cache && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
 
 const cards = (group       , list                  , value        )         =>
   list.map((each) => option(each.label, each.means, each.value === value, `${group}:${each.value}`));
@@ -3712,6 +3717,16 @@ function toolchains(rows                         , allowed                     )
       }),
       text(usage(each), "muted"),
     ))),
+  ];
+}
+
+function toolCache(read               , picked        )         {
+  const title = titled("Tool cache for uv and pnpm", saved === "tool_cache");
+  if (read.tool_cache_unavailable !== "") return [title, text(clean(read.tool_cache_unavailable), "muted")];
+  return [
+    title,
+    ...(picked.access === "full" ? [text("Full access runs agents without a sandbox, so their tools use their own caches.", "muted")] : []),
+    ...cards("tool_cache", CACHES, picked.cache),
   ];
 }
 
@@ -3747,10 +3762,12 @@ async function accessSection(host      , project        )                {
     ...saving("network"),
     ...toolchains(read.value.toolchains, picked.allowed),
     ...saving("toolchains"),
+    ...toolCache(read.value, picked),
+    ...saving("tool_cache"),
     el(
       { kind: "fold", title: "What a change does to running agents", open: false },
       text("A change reaches each agent and shell when it next starts.", "muted"),
-      text("Lowering the level, narrowing the network or turning a toolchain off stops the agents and shells running with more. An agent with its own branch can't restart once the project is Sandboxed.", "muted"),
+      text("Lowering the level, narrowing the network or turning a toolchain off stops the agents and shells running with more. Choosing one tool cache per agent stops the agents that share one. An agent with its own branch can't restart once the project is Sandboxed.", "muted"),
     ),
     ...(full || levels.every((each) => each.value !== "full") ? [] : [el(
       { kind: "fold", title: "What Full access allows", open: false },
@@ -3766,7 +3783,8 @@ function composed({ held, read }       , picked        )         {
     .filter((each) => picked.allowed.has(each.id) !== each.allowed)
     .map((each) => ({ toolchain: each.id, allowed: !each.allowed }));
   const kept = (before.toolchains ?? []).filter((each) => changed.every((next) => next.toolchain !== each.toolchain));
-  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed] });
+  const cache = before.tool_cache !== undefined || picked.cache !== read.tool_cache ? { tool_cache: picked.cache } : {};
+  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed], ...cache });
 }
 
 function change({ held, read }       , group       , next                 )       {
@@ -3777,6 +3795,7 @@ function change({ held, read }       , group       , next                 )     
 function pick(at       , group                    , value        , inputs                                    )       {
   if (group === "access" && offered(at.read).some((each) => each.value === value)) change(at, "access", { access: value });
   if (group === "network" && NETWORKS.some((each) => each.value === value)) change(at, "network", { network: value });
+  if (group === "tool_cache" && at.read.tool_cache_unavailable === "" && CACHES.some((each) => each.value === value)) change(at, "tool_cache", { cache: value });
   if (group !== "toolchain" || at.read.toolchains.every((each) => each.id !== value)) return;
   const allowed = new Set((draft?.picked ?? stored(at.read)).allowed);
   if (inputs[`toolchain-${value}`] === "true") allowed.add(value);

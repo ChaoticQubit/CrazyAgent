@@ -2861,7 +2861,7 @@ pub const WORDS: [(&str, &str); 362] = [
     ("programs.pin", "See which tool versions the app installs"),
     (
         "project_policy.choices",
-        "Read your project's access level, network and toolchain choices",
+        "Read your project's access level, network, toolchain and tool cache choices",
     ),
     ("project_policy.files", "Find your project's files by name"),
     (

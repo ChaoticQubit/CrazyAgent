@@ -1,54 +1,9 @@
 use super::*;
 use std::process::Command;
 
-/// An agent's own tool cache goes only through the hooks' tree removal: when that removal
-/// refuses, removing the agent's caches fails with the hooks' code and the cache folder that
-/// stays, and the folder stays.
-#[test]
-fn an_agents_own_cache_goes_only_through_the_hooks_removal() {
-    fn unpin(_parent: std::os::fd::BorrowedFd<'_>, _name: &str) {}
-    fn kept(
-        _parent: std::os::fd::BorrowedFd<'_>,
-        _name: &str,
-        _otherwise: &'static str,
-    ) -> Result<(), &'static str> {
-        Err("kept by the stand-in")
-    }
-    fn priming(_folder: &Path, _uv: &Path) -> Command {
-        Command::new("/usr/bin/false")
-    }
-    let hooks = ToolCacheHooks {
-        unpin,
-        remove_agent_entry: kept,
-        priming_command: priming,
-    };
-    let runtime = tempfile::tempdir().unwrap();
-    let key = key(
-        ToolCacheScope::PerAgent,
-        AgentAccess::Sandboxed,
-        CacheShape::Worktree,
-        "mate",
-    )
-    .unwrap();
-    let cache = project_folder(runtime.path(), "project").join(key);
-    std::fs::create_dir_all(&cache).unwrap();
-    for folder in cache.ancestors().skip(1).take(2) {
-        std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .unwrap();
-    }
-    let refused = remove_agent(&hooks, runtime.path(), "project", "mate").unwrap_err();
-    assert_eq!(refused.to_string(), "kept by the stand-in");
-    assert_eq!(
-        refused
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<EntryRefused>()),
-        Some(&EntryRefused {
-            code: "kept by the stand-in",
-            folder: cache.clone(),
-        })
-    );
-    assert!(cache.is_dir());
-}
+#[path = "../../../../test_support/poll_support/mod.rs"]
+mod poll_support;
+use poll_support::poll_until;
 
 #[test]
 fn a_folder_name_from_uv_is_lowercase_letters_digits_and_dashes_only() {
@@ -134,52 +89,6 @@ fn a_bucket_name_or_count_out_of_bounds_refuses_the_cache() {
     assert_eq!(buckets_in(temp.path()), Err("tool_cache_bucket_refused"));
 }
 
-/// A link in place of a folder above the agent's cache, to a folder outside holding a cache
-/// of the same name with a decoy in it, makes removing the agent's caches fail and removes
-/// nothing there, whether the link stands for the tool cache folder or the project's.
-#[test]
-fn a_linked_folder_above_the_cache_removes_nothing_through_it() {
-    use std::os::unix::fs::PermissionsExt;
-    fn unpin(_parent: std::os::fd::BorrowedFd<'_>, _name: &str) {}
-    fn priming(_folder: &Path, _uv: &Path) -> Command {
-        Command::new("/usr/bin/false")
-    }
-    let hooks = ToolCacheHooks {
-        unpin,
-        remove_agent_entry: removed,
-        priming_command: priming,
-    };
-    let key = key(
-        ToolCacheScope::PerAgent,
-        AgentAccess::Sandboxed,
-        CacheShape::Worktree,
-        "mate",
-    )
-    .unwrap();
-    for linked_project in [false, true] {
-        let runtime = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let owned = project_folder(outside.path(), "project");
-        let decoy = owned.join(&key).join("decoy");
-        std::fs::create_dir_all(&decoy).unwrap();
-        for folder in [outside.path().join(FOLDER), owned.clone(), owned.join(&key)] {
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        if linked_project {
-            let tools = runtime.path().join(FOLDER);
-            std::fs::create_dir(&tools).unwrap();
-            std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let name = owned.file_name().unwrap();
-            std::os::unix::fs::symlink(&owned, tools.join(name)).unwrap();
-        } else {
-            std::os::unix::fs::symlink(outside.path().join(FOLDER), runtime.path().join(FOLDER))
-                .unwrap();
-        }
-        assert!(remove_agent(&hooks, runtime.path(), "project", "mate").is_err());
-        assert!(decoy.is_dir(), "linked project folder: {linked_project}");
-    }
-}
-
 /// A stand-in by-handle removal: empties the folder `name` of `parent` through handles,
 /// never following a link, then removes it; an entry that is no folder, a link included,
 /// is unlinked from `parent` as it is. Inputs: the open parent, the entry name and the
@@ -206,72 +115,6 @@ fn removed(
         removed(folder.as_fd(), entry, otherwise)?;
     }
     rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(|_| otherwise)
-}
-
-/// The project folder the swapping stand-in moves aside on its first call, and the folder
-/// the link it leaves in its place names.
-static SWAP: std::sync::Mutex<Option<(PathBuf, PathBuf)>> = std::sync::Mutex::new(None);
-
-/// A project folder swapped for a link after the folders above its caches were checked,
-/// once the first cache is gone, removes nothing through the link: the second cache goes
-/// from the folder that was checked, now moved aside, and the decoy the link names stays.
-#[test]
-fn a_project_folder_swapped_for_a_link_after_its_check_removes_nothing_through_it() {
-    use std::os::unix::fs::PermissionsExt;
-    fn unpin(_parent: std::os::fd::BorrowedFd<'_>, _name: &str) {}
-    fn swapping(
-        parent: std::os::fd::BorrowedFd<'_>,
-        name: &str,
-        otherwise: &'static str,
-    ) -> Result<(), &'static str> {
-        removed(parent, name, otherwise)?;
-        let swap = SWAP
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((project, outside)) = swap {
-            std::fs::rename(&project, project.with_extension("aside")).unwrap();
-            std::os::unix::fs::symlink(&outside, &project).unwrap();
-        }
-        Ok(())
-    }
-    fn priming(_folder: &Path, _uv: &Path) -> Command {
-        Command::new("/usr/bin/false")
-    }
-    let hooks = ToolCacheHooks {
-        unpin,
-        remove_agent_entry: swapping,
-        priming_command: priming,
-    };
-    let [own, mates] = ["mate", "mate-teammates"].map(|agent| {
-        key(
-            ToolCacheScope::PerAgent,
-            AgentAccess::Sandboxed,
-            CacheShape::Worktree,
-            agent,
-        )
-        .unwrap()
-    });
-    let runtime = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let project = project_folder(runtime.path(), "project");
-    for name in [&own, &mates] {
-        std::fs::create_dir_all(project.join(name)).unwrap();
-    }
-    std::fs::create_dir(outside.path().join(&mates)).unwrap();
-    for folder in [runtime.path().join(FOLDER), project.clone()] {
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    *SWAP
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some((project.clone(), outside.path().to_path_buf()));
-    let removal = remove_agent(&hooks, runtime.path(), "project", "mate");
-    assert!(removal.is_ok(), "{removal:?}");
-    assert!(outside.path().join(&mates).is_dir());
-    let aside = project.with_extension("aside");
-    assert!(!aside.join(&own).exists());
-    assert!(!aside.join(&mates).exists());
 }
 
 /// Opens a fresh folder the way `prepare` opens a project's folder. Output: the guard and
@@ -473,7 +316,13 @@ fn a_priming_sweeps_the_priming_folders_another_process_left() {
         std::fs::create_dir(folder.path().join(name)).unwrap();
     }
     let hooks = priming_hooks(noted, priming_fails);
-    let primed = prime(&hooks, &tools, folder.path(), Path::new("/usr/bin/true"));
+    let primed = prime(
+        &hooks,
+        &tools,
+        folder.path(),
+        Path::new("/usr/bin/true"),
+        &|| false,
+    );
     assert_eq!(primed, Err("tool_cache_priming_failed"));
     let mut expected: Vec<String> = kept.iter().map(|name| (*name).to_owned()).collect();
     expected.sort_unstable();
@@ -489,7 +338,13 @@ fn a_priming_goes_on_when_a_left_folder_cannot_be_removed() {
     let left = format!(".priming-{}-1", std::process::id().wrapping_add(1));
     std::fs::create_dir(folder.path().join(&left)).unwrap();
     let hooks = priming_hooks(noted_and_kept_unless_own, priming_empty);
-    let primed = prime(&hooks, &tools, folder.path(), Path::new("/usr/bin/true"));
+    let primed = prime(
+        &hooks,
+        &tools,
+        folder.path(),
+        Path::new("/usr/bin/true"),
+        &|| false,
+    );
     assert!(ASKED.with(|asked| asked.borrow().contains(&left)));
     assert_eq!(names_in(folder.path()), [left]);
     assert_eq!(primed, Ok(Vec::new()));
@@ -501,7 +356,13 @@ fn a_priming_goes_on_when_a_left_folder_cannot_be_removed() {
 fn a_priming_removes_its_own_folder_through_the_hooks() {
     let (folder, tools) = record_folder();
     let hooks = priming_hooks(noted, priming_empty);
-    let primed = prime(&hooks, &tools, folder.path(), Path::new("/usr/bin/true"));
+    let primed = prime(
+        &hooks,
+        &tools,
+        folder.path(),
+        Path::new("/usr/bin/true"),
+        &|| false,
+    );
     assert_eq!(primed, Ok(Vec::new()));
     assert_eq!(names_in(folder.path()), Vec::<String>::new());
     let own = format!(".priming-{}-", std::process::id());
@@ -510,7 +371,13 @@ fn a_priming_removes_its_own_folder_through_the_hooks() {
     assert!(asked[0].starts_with(&own));
     let (folder, tools) = record_folder();
     let hooks = priming_hooks(noted_and_kept, priming_empty);
-    let primed = prime(&hooks, &tools, folder.path(), Path::new("/usr/bin/true"));
+    let primed = prime(
+        &hooks,
+        &tools,
+        folder.path(),
+        Path::new("/usr/bin/true"),
+        &|| false,
+    );
     assert_eq!(primed, Err("tool_cache_priming_failed"));
 }
 
@@ -525,4 +392,206 @@ fn a_failed_rename_removes_the_staging_file() {
         Err("tool_cache_record_unwritten")
     );
     assert_eq!(names_in(folder.path()), ["k.primed"]);
+}
+
+/// A priming command that counts its runs beside the tool cache folder and ends once a
+/// `go` file is there. Inputs: the priming folder and uv. Output: the command.
+fn priming_held(folder: &Path, _uv: &Path) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(
+            "echo run >> \"$1/../../runs\"; \
+             while [ ! -e \"$1/../../go\" ]; do /bin/sleep 0.02; done; /bin/mkdir \"$1/cache\"",
+        )
+        .arg("priming")
+        .arg(folder);
+    command
+}
+
+/// Waits, at most a minute, for a file. Input: the file.
+fn appears(file: &Path) {
+    let until = Instant::now() + Duration::from_secs(60);
+    assert!(poll_until(until, || file.exists()), "{file:?}");
+}
+
+/// Two warmings at once run uv once, and a later one finds its record.
+#[test]
+fn warmings_at_once_prime_uv_once() {
+    let runtime = tempfile::tempdir().unwrap();
+    let hooks = priming_hooks(noted, priming_held);
+    let uv = Path::new("/usr/bin/true");
+    std::thread::scope(|scope| {
+        let both = [(); 2].map(|()| scope.spawn(|| warm(&hooks, runtime.path(), uv, &|| false)));
+        appears(&runtime.path().join("runs"));
+        std::fs::write(runtime.path().join("go"), "").unwrap();
+        for one in both {
+            assert_eq!(one.join().unwrap(), Ok(()));
+        }
+    });
+    assert_eq!(warm(&hooks, runtime.path(), uv, &|| false), Ok(()));
+    let runs = std::fs::read_to_string(runtime.path().join("runs")).unwrap();
+    assert_eq!(runs.lines().count(), 1);
+}
+
+/// A caller that gives up ends the priming and leaves no record and no priming folder.
+#[test]
+fn a_caller_that_gives_up_ends_the_priming() {
+    let runtime = tempfile::tempdir().unwrap();
+    let hooks = priming_hooks(noted, priming_held);
+    let uv = Path::new("/usr/bin/true");
+    let runs = runtime.path().join("runs");
+    let asked = Instant::now();
+    assert_eq!(
+        warm(&hooks, runtime.path(), uv, &|| runs.exists()),
+        Err("tool_cache_priming_failed")
+    );
+    assert!(asked.elapsed() < PRIMING_TIME);
+    assert_eq!(names_in(&runtime.path().join(FOLDER)), Vec::<String>::new());
+}
+
+/// A runtime folder holding one project's caches of the given names, each with a file inside.
+fn cached(runtime: &Path, project: &str, names: &[&str]) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let owned = project_folder(runtime, project);
+    std::fs::create_dir_all(&owned).unwrap();
+    for name in names {
+        std::fs::create_dir_all(owned.join(name).join("uv")).unwrap();
+        std::fs::write(owned.join(name).join("uv/kept"), "x").unwrap();
+    }
+    for folder in [runtime.join(FOLDER), owned.clone()] {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    owned
+}
+
+fn own(agent: &str) -> String {
+    let scope = ToolCacheScope::PerAgent;
+    key(scope, AgentAccess::Sandboxed, CacheShape::Worktree, agent).unwrap()
+}
+
+/// Setting an agent's caches aside moves only its own, a shut one included, and follows no link;
+/// the sweep then deletes them and keeps what a link named.
+#[test]
+fn an_agents_caches_are_set_aside_and_then_deleted_without_following_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let runtime = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("decoy"), "x").unwrap();
+    let [mine, theirs, writes] = [own("mine"), own("theirs"), own("mine+writes")];
+    let owned = cached(
+        runtime.path(),
+        "project",
+        &[&mine, &theirs, "sandboxed-root"],
+    );
+    std::os::unix::fs::symlink(outside.path(), owned.join(&writes)).unwrap();
+    std::os::unix::fs::symlink(outside.path(), owned.join(&mine).join("out")).unwrap();
+    std::fs::set_permissions(owned.join(&mine), std::fs::Permissions::from_mode(0o0)).unwrap();
+
+    let agents = ["mine", "mine+writes"];
+    assert_eq!(set_aside_agents(runtime.path(), "project", &agents), Ok(()));
+    let mut left = names_in(&owned);
+    left.sort();
+    let mut expected = vec![theirs, "sandboxed-root".to_owned()];
+    expected.sort();
+    assert_eq!(left, expected);
+
+    let hooks = priming_hooks(removed, priming_fails);
+    assert_eq!(sweep_removed(&hooks, runtime.path()), Ok(()));
+    let tools = names_in(&runtime.path().join(FOLDER));
+    assert_eq!(tools.len(), 1, "{tools:?}");
+    assert!(outside.path().join("decoy").is_file());
+}
+
+/// Only the caches of a project that is not kept are set aside.
+#[test]
+fn an_unlisted_projects_caches_are_set_aside() {
+    let runtime = tempfile::tempdir().unwrap();
+    let kept = cached(runtime.path(), "kept", &["sandboxed-root"]);
+    let gone = cached(runtime.path(), "gone", &["sandboxed-root"]);
+    std::fs::write(runtime.path().join(FOLDER).join(RECORD), "id\n").unwrap();
+    assert_eq!(
+        set_aside_projects(runtime.path(), &["kept".to_owned()]),
+        Ok(())
+    );
+    assert!(kept.is_dir() && !gone.exists());
+    assert!(runtime.path().join(FOLDER).join(RECORD).is_file());
+}
+
+/// A removal that was refused stays set aside and reports why, and a later sweep finishes it.
+#[test]
+fn a_removal_cut_short_is_finished_by_the_next_sweep() {
+    let runtime = tempfile::tempdir().unwrap();
+    cached(runtime.path(), "project", &[&own("mine")]);
+    assert_eq!(
+        set_aside_agents(runtime.path(), "project", &["mine"]),
+        Ok(())
+    );
+    let refusing = priming_hooks(noted_and_kept, priming_fails);
+    assert_eq!(
+        sweep_removed(&refusing, runtime.path()),
+        Err("kept by the stand-in")
+    );
+    let hooks = priming_hooks(removed, priming_fails);
+    assert_eq!(sweep_removed(&hooks, runtime.path()), Ok(()));
+    assert_eq!(names_in(&runtime.path().join(FOLDER)).len(), 1);
+}
+
+/// A link in place of a folder above the caches, to one outside holding a cache of the same
+/// name, moves nothing there.
+#[test]
+fn a_linked_folder_above_the_caches_moves_nothing_through_it() {
+    for linked_project in [false, true] {
+        let runtime = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let owned = cached(outside.path(), "project", &[&own("mine")]);
+        let tools = runtime.path().join(FOLDER);
+        if linked_project {
+            cached(runtime.path(), "other", &[]);
+            std::fs::create_dir_all(&tools).unwrap();
+            std::os::unix::fs::symlink(&owned, tools.join(owned.file_name().unwrap())).unwrap();
+        } else {
+            std::os::unix::fs::symlink(outside.path().join(FOLDER), &tools).unwrap();
+        }
+        assert!(set_aside_agents(runtime.path(), "project", &["mine"]).is_err());
+        assert!(owned.join(own("mine")).is_dir(), "{linked_project}");
+    }
+}
+
+/// Sets or clears the immutable flag an agent may put on its own file.
+#[cfg(target_os = "macos")]
+fn flagged(file: &Path, flag: &str) {
+    let mut command = Command::new("/usr/bin/chflags");
+    command.args([flag.as_ref(), file.as_os_str()]);
+    let mut child = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+/// A file pinned where a cache folder belongs leaves that cache alone: every later launch is
+/// given the same fresh one beside it, which goes with the agent's caches.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_pinned_file_in_the_way_gives_a_fresh_cache_beside_it() {
+    let runtime = tempfile::tempdir().unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let key = own("mine");
+    let prepared = || prepare(&hooks, runtime.path(), "project", &key, None);
+    let first = prepared().unwrap().root;
+    std::fs::remove_dir(first.join(PNPM)).unwrap();
+    std::fs::write(first.join(PNPM), "x").unwrap();
+    flagged(&first.join(PNPM), "uchg");
+
+    let fresh = prepared().map(|prepared| prepared.root);
+    let again = prepared().map(|prepared| prepared.root);
+    flagged(&first.join(PNPM), "nouchg");
+
+    let beside = first.with_file_name(format!("{key}-2"));
+    assert_eq!(fresh, Ok(beside.clone()));
+    assert_eq!(again, Ok(beside.clone()));
+    assert!(beside.join(PNPM).is_dir() && first.join(PNPM).is_file());
+    assert_eq!(
+        set_aside_agents(runtime.path(), "project", &["mine"]),
+        Ok(())
+    );
+    assert!(!first.exists() && !beside.exists());
 }

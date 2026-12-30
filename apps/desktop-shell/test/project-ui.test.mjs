@@ -24,7 +24,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "agent_desk.list": ok({ items: [], more: false }),
   "agent_desk.counts": ok({ items: [], more: false }),
   "questions.counts": ok({ counts: [], next: null }),
-  "project_policy.choices": ok({ access: "sandboxed", network: "open", levels: [], toolchains: [] }),
+  "project_policy.choices": ok({ access: "sandboxed", network: "open", levels: [], toolchains: [], tool_cache: "shared", tool_cache_unavailable: "" }),
   "model.pools": ok({ pools: [] }),
   "model.project_usage": ok({ rows: [], more: false }),
   "projects.list": LIST, "projects.setup": SETUP, "projects.overview": overviewOf({}), "projects.roadmap": roadmapOf(), "agent_desk.activity": ok({ items: [], more: false }), ...fixtures,

@@ -230,6 +230,7 @@ fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder(
         hidden: vec![text(&secret)],
         asking: None,
         tool: None,
+        agent: None,
     };
     let installed = build(&folders, &paths).unwrap();
     let profile = fs::read_to_string(installed.profile()).unwrap();
@@ -271,6 +272,7 @@ fn a_hidden_folder_outside_the_project_or_gone_refuses_the_launch() {
         hidden: vec![text(path)],
         asking: None,
         tool: None,
+        agent: None,
     };
     assert_eq!(
         invalid_code(build(&folders, &hidden(&outside))),
@@ -295,6 +297,7 @@ fn a_hidden_folder_with_tracked_files_refuses_the_launch() {
         hidden: vec![text(&folders.project.join("secret"))],
         asking: None,
         tool: None,
+        agent: None,
     };
     assert_eq!(invalid_code(build(&folders, &paths)), "hidden_path_tracked");
 }

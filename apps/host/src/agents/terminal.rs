@@ -517,7 +517,12 @@ impl AgentCaps {
     }
 
     fn agent_terminal(&self, id: String, size: Size) -> Result<Answer, Refusal> {
+        let project = Self::record(&self.held(), &id)?.project;
+        let waiting = self.warmed(&project, Some(&id));
         let mut held = self.held();
+        if waiting.given_up() {
+            return Err(rejected("agents_not_running"));
+        }
         self.reap(&mut held)?;
         let record = Self::record(&held, &id)?;
         if matches!(record.state, State::Accepted | State::Discarded) {
@@ -561,6 +566,7 @@ impl AgentCaps {
         size: Size,
     ) -> Result<Answer, Refusal> {
         let spec = known_harness(&harness).map_err(rejected)?;
+        let _waiting = self.warmed(&project, None);
         let root = self.project_root(&project)?;
         let mut held = self.held();
         self.reap(&mut held)?;

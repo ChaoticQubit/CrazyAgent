@@ -87,6 +87,7 @@ mod usage;
 pub(crate) mod watch;
 mod writer;
 
+use crate::project_policy::caches;
 use account_home::Credential;
 pub(crate) use account_home::{
     STORED_SIGN_IN, SignInRecord, UsageSignIn, sign_in_home, usage_sign_in,
@@ -254,6 +255,8 @@ pub struct AgentCaps {
     search: harness_file::Search,
     desk: Option<Arc<dyn Desk>>,
     held: Mutex<Held>,
+    /// The starts preparing a tool cache, none of which holds `held`.
+    warming: caches::Warming,
     inputs: input_gate::Gates,
     graphs: graph::Graphs,
     /// How long a started harness has to show its input box before its task stays untyped.
@@ -284,6 +287,7 @@ impl AgentCaps {
             accounts: accounts.into(),
             desk: None,
             graphs: graph::Graphs::default(),
+            warming: caches::Warming::default(),
             ready_within: typing::READY_WITHIN,
             inputs: input_gate::Gates::default(),
             answer_within: reads::ANSWER_WITHIN,
@@ -299,6 +303,7 @@ impl AgentCaps {
             }),
         };
         caps.settle_cut_off();
+        caps.discard_removed_caches();
         let _ = caps.settled(&mut caps.held(), None);
         Ok(caps)
     }
@@ -326,6 +331,36 @@ impl AgentCaps {
         self.held().records.all().any(|record| {
             record.project == project && !matches!(record.state, State::Accepted | State::Discarded)
         })
+    }
+
+    /// Removes the tool caches of the projects the host no longer lists, and finishes any
+    /// removal cut short. A project whose folder cannot be named, or a list that cannot be
+    /// read, removes no project's caches. A project with a running agent keeps its caches.
+    pub(crate) fn discard_removed_caches(&self) {
+        let held = self.held();
+        let kept = self.projects.all().and_then(|projects| {
+            let listed = projects.iter().filter(|id| !self.projects.removed(id));
+            let mut kept = listed
+                .map(|id| self.projects.root(id))
+                .collect::<Option<Vec<_>>>()?;
+            let running = held.live.keys().filter_map(|id| held.records.get(id));
+            kept.extend(running.map(|record| record.root.clone()));
+            Some(kept)
+        });
+        caches::discard_unlisted(&self.layout, kept.as_deref());
+    }
+
+    /// Prepares a project's tool cache for one start before the start takes what is held, so
+    /// that a stop is answered meanwhile. The launch reads the project's choices again. Inputs:
+    /// the project and the agent starting again, if any. Output: the start's place, which says
+    /// whether it was given up.
+    fn warmed(&self, project: &str, agent: Option<&str>) -> caches::Waiting<'_> {
+        let waiting = self.warming.enter(agent);
+        let asked = self.projects.launch_paths(project);
+        if let (Ok(root), Ok(paths)) = (self.project_root(project), asked) {
+            waiting.prepare(&self.layout, &root, &paths);
+        }
+        waiting
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -608,6 +643,7 @@ impl AgentCaps {
             return Err(failed(STOP_LAPSED));
         }
         held.closing = true;
+        self.warming.give_up(None);
         held.sign_ins = sign_in::SignIns::default();
         let mut ended = reaped;
         let shells: Vec<String> = held.shells.keys().cloned().collect();
@@ -911,6 +947,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn stop(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.warming.give_up(Some(&id));
         self.halt(&mut self.held(), &id)
     }
 
@@ -941,7 +978,13 @@ impl agents::Provide for AgentCaps {
     }
 
     fn restart(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.start_again(&mut self.held(), &id)
+        let project = Self::record(&self.held(), &id)?.project;
+        let waiting = self.warmed(&project, Some(&id));
+        let mut held = self.held();
+        if waiting.given_up() {
+            return Ok(());
+        }
+        self.start_again(&mut held, &id)
             .inspect_err(|refusal| start_refused("restart", refusal))
     }
 
@@ -1148,7 +1191,9 @@ impl agents::Provide for AgentCaps {
         name: String,
     ) -> Result<(), Refusal> {
         let root = self.project_root(&project)?;
-        self.removed_orphan(&self.held(), &root, &name)
+        self.removed_orphan(&self.held(), &root, &name)?;
+        caches::discard_agent(&self.layout, &root, &name);
+        Ok(())
     }
 }
 
@@ -1220,6 +1265,7 @@ impl AgentCaps {
             return Err(rejected("agents_task_invalid"));
         }
         let spec = known_harness(&harness).map_err(rejected)?;
+        let _waiting = self.warmed(&project, None);
         let root = self.project_root(&project)?;
         let mut held = self.held();
         self.reap(&mut held)?;
