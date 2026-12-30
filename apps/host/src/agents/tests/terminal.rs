@@ -355,7 +355,14 @@ fn a_shell_that_prints_faster_than_it_is_read_loses_nothing() {
         "seq -f 'number %08.0f' 200000; echo done-$((1+1))\r",
     );
     shown(&case, &id, "number 00000001");
-    std::thread::sleep(Duration::from_secs(1));
+    let lost = poll_until(Instant::now() + Duration::from_secs(1), || {
+        let read = case.caps.terminal(Action::Read {
+            id: id.clone(),
+            from: 0,
+        });
+        matches!(read, Ok(Answer::Output { dropped, .. }) if dropped > 0)
+    });
+    assert!(!lost, "output nobody read is dropped");
     let (mut all, mut from) = (Vec::new(), 0);
     let whole = poll_until(Instant::now() + Duration::from_secs(60), || {
         loop {
