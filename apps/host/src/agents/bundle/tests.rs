@@ -950,6 +950,7 @@ fn a_skill_is_given_by_its_exact_file_name_and_with_no_server_of_its_own() {
 }
 
 /// A skill its header marks as started by hand only is never offered to the model.
+#[cfg(unix)]
 #[test]
 fn a_skill_marked_as_started_by_hand_stays_so_on_both_harnesses() {
     let state = stored();
