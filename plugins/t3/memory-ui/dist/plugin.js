@@ -878,8 +878,14 @@ function offered(here               , places        )                   {
   return [["Every project", null], ...each.slice(0, CHOICES_MAX - 1)];
 }
 
-const select = (choices                  , selected        )       =>
-  el({ kind: "select", id: "place", label: "For", choices: choices.map(([name], at) => ({ value: String(at), label: clean(name) })), selected });
+function choice(project               )         {
+  return project === null ? "every" : `p:${project}`;
+}
+
+const select = (places                  , picked        )       => {
+  const choices = places.map(([name, project]) => ({ value: choice(project), label: clean(name) }));
+  return el({ kind: "select", id: "place", label: "For", choices, selected: Math.max(0, choices.findIndex((each) => each.value === picked)) });
+};
 
 function formTree(form      , places                  , said                 )       {
   const cancel = row(button("Cancel", "cancel", [], { look: "quiet" }));
@@ -889,7 +895,7 @@ function formTree(form      , places                  , said                 )  
       { kind: "card" },
       stack(
         heading("Move to a project"),
-        el({ kind: "form", id: "move", label: "Move", submit: { id: "moved", inputs: ["place"] } }, select(projects, 0)),
+        el({ kind: "form", id: "move", label: "Move", submit: { id: "moved", inputs: ["place"] } }, select(projects, "")),
         ...said,
         cancel,
       ),
@@ -911,7 +917,7 @@ function formTree(form      , places                  , said                 )  
     ),
   );
 }
-return { offered, formTree };
+return { offered, choice, formTree };
 })();
 
 const __m7 = (() => {
@@ -972,7 +978,7 @@ const { add, approve, notes, place, remove } = __m2;
 const { list: projects } = __m3;
 const { bytes } = __m4;
 const { underSections } = __m5;
-const { formTree, offered } = __m6;
+const { choice, formTree, offered } = __m6;
 const { groups, shown } = __m7;
 
 const KINDS = ["memory.MemoryChanged"];
@@ -1092,6 +1098,16 @@ function sentence(refusal         )         {
   return SENTENCES[code] ?? "That did not work. Try again.";
 }
 
+async function placed(host      , sent        )                                     {
+  names = await projectNames(host);
+  const found = offered(here, names).find(([, project]) => choice(project) === sent);
+  if (found === undefined || (found[1] !== null && !names.has(found[1]))) {
+    problem = "That project is gone. Pick another place.";
+    return undefined;
+  }
+  return found[1];
+}
+
 async function saving(host      , open      , inputs                                  )                {
   if (open.kind === "move") return;
   const words = inputs["note"] ?? "";
@@ -1100,10 +1116,10 @@ async function saving(host      , open      , inputs                            
     if (report(await approve(host, open.id, open.stored, words))) form = null;
     return;
   }
-  const picked = Number(inputs["place"] ?? "0");
+  const picked = inputs["place"] ?? "";
   form = { ...open, typed: words, picked };
-  const chosen = offered(here, names)[picked];
-  if (chosen !== undefined && report(await add(host, chosen[1], words))) form = null;
+  const project = await placed(host, picked);
+  if (project !== undefined && report(await add(host, project, words))) form = null;
 }
 
 function searchFor(words        )       {
@@ -1119,7 +1135,7 @@ async function act(host      , press                                            
   const inputs = press.inputs ?? {};
   const [verb, id = "", where = ""] = press.id.split(":");
   problem = "";
-  if (verb === "add") form = { kind: "add", typed: "", picked: 0 };
+  if (verb === "add") form = { kind: "add", typed: "", picked: "" };
   if (verb === "cancel") form = null;
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {
@@ -1133,8 +1149,8 @@ async function act(host      , press                                            
   }
   if (verb === "place") report(await place(host, id, where === "here" ? here : null));
   if (verb === "moved" && form?.kind === "move") {
-    const chosen = offered(here, names).filter(([, project]) => project !== null)[Number(inputs["place"] ?? "0")];
-    if (chosen !== undefined && report(await place(host, form.id, chosen[1]))) form = null;
+    const project = await placed(host, inputs["place"] ?? "");
+    if (project !== undefined && report(await place(host, form.id, project))) form = null;
   }
   if (verb === "delete") deleting = id;
   if (verb === "delete-no") deleting = null;

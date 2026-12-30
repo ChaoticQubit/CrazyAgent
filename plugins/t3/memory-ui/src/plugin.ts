@@ -7,7 +7,7 @@ import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.t
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { bytes } from "../../context-ui/src/text.ts";
 import { underSections } from "../../project-ui/src/sections.ts";
-import { formTree, offered } from "./forms.ts";
+import { choice, formTree, offered } from "./forms.ts";
 import type { Form } from "./forms.ts";
 import { groups, shown } from "./notes.ts";
 
@@ -131,6 +131,18 @@ function sentence(refusal: Refusal): string {
   return SENTENCES[code] ?? "That did not work. Try again.";
 }
 
+/** The place a list sent back, as the projects stand now. Inputs: the bound host and the
+ * choice. Output: the project, null for every project, undefined for one that is gone. */
+async function placed(host: Host, sent: string): Promise<string | null | undefined> {
+  names = await projectNames(host);
+  const found = offered(here, names).find(([, project]) => choice(project) === sent);
+  if (found === undefined || (found[1] !== null && !names.has(found[1]))) {
+    problem = "That project is gone. Pick another place.";
+    return undefined;
+  }
+  return found[1];
+}
+
 async function saving(host: Host, open: Form, inputs: Readonly<Record<string, string>>): Promise<void> {
   if (open.kind === "move") return;
   const words = inputs["note"] ?? "";
@@ -139,10 +151,10 @@ async function saving(host: Host, open: Form, inputs: Readonly<Record<string, st
     if (report(await approve(host, open.id, open.stored, words))) form = null;
     return;
   }
-  const picked = Number(inputs["place"] ?? "0");
+  const picked = inputs["place"] ?? "";
   form = { ...open, typed: words, picked };
-  const chosen = offered(here, names)[picked];
-  if (chosen !== undefined && report(await add(host, chosen[1], words))) form = null;
+  const project = await placed(host, picked);
+  if (project !== undefined && report(await add(host, project, words))) form = null;
 }
 
 function searchFor(words: string): void {
@@ -160,7 +172,7 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   const inputs = press.inputs ?? {};
   const [verb, id = "", where = ""] = press.id.split(":");
   problem = "";
-  if (verb === "add") form = { kind: "add", typed: "", picked: 0 };
+  if (verb === "add") form = { kind: "add", typed: "", picked: "" };
   if (verb === "cancel") form = null;
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {
@@ -174,8 +186,8 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   }
   if (verb === "place") report(await place(host, id, where === "here" ? here : null));
   if (verb === "moved" && form?.kind === "move") {
-    const chosen = offered(here, names).filter(([, project]) => project !== null)[Number(inputs["place"] ?? "0")];
-    if (chosen !== undefined && report(await place(host, form.id, chosen[1]))) form = null;
+    const project = await placed(host, inputs["place"] ?? "");
+    if (project !== undefined && report(await place(host, form.id, project))) form = null;
   }
   if (verb === "delete") deleting = id;
   if (verb === "delete-no") deleting = null;
