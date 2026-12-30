@@ -192,6 +192,8 @@ test("with no hooks the page says what they are, that none run on an API key and
     for (const line of [
       "Hooks are commands that agents run on their own at set moments. Add them from a Claude Code plugin folder.",
       "Claude Code running on an API key runs no hooks.",
+      "If Codex does not take a hook, the agent's page says so. In a terminal, Codex asks you there.",
+      "An agent can start another Claude Code or Codex of its own, and that one runs without these hooks. The app can't prevent that.",
       "Agents run hooks inside their sandbox. In a project with Full access there is no sandbox, so hooks run with your own permissions. Hooks never run in your own terminal.",
     ]) assert.ok(shown.includes(line), line);
     assert.ok(actions(reply.page).includes("add-hooks"));

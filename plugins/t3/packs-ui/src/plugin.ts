@@ -150,6 +150,8 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
       : [row(button("Add hooks", "add-hooks", [], { icon: "plus" }))]),
     text("Agents run hooks inside their sandbox. In a project with Full access there is no sandbox, so hooks run with your own permissions. Hooks never run in your own terminal.", "muted"),
     text("Claude Code running on an API key runs no hooks.", "muted"),
+    text("If Codex does not take a hook, the agent's page says so. In a terminal, Codex asks you there.", "muted"),
+    text("An agent can start another Claude Code or Codex of its own, and that one runs without these hooks. The app can't prevent that.", "muted"),
     text("Only the hooks of a plugin are used, not its skills, commands, agents or servers.", "muted"),
     ...groups.value.map((each) => groupCard(each, here, names.get(each.project ?? ""))),
     ...(removing === null ? [] : [removal(removing)]),
