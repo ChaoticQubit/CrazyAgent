@@ -112,9 +112,31 @@ fn a_skill_the_owner_adds_reaches_both_harnesses_until_it_is_off_or_removed() {
     assert_eq!(given(&owner, "codex"), "", "off everywhere");
     switch(Value::Null, true);
 
+    let app = |on: bool| {
+        let input = json!({ "id": "packs", "on": on, "stop_runs": false });
+        let reply = owner.call("settings-ui", "app_settings.switch_plugin", &input, true);
+        assert!(reply.get("output").is_some(), "{reply}");
+    };
+    app(false);
+    assert_eq!(given(&owner, "codex"), "", "skills switched off in the app");
+    app(true);
+    assert_eq!(given(&owner, "codex"), expected, "and on again");
+
     page(&owner, "packs.remove_skill", json!({ "name": "tidy" }));
     for harness in HARNESSES {
         assert_eq!(given(&owner, harness), "", "{harness} removed");
     }
     assert_eq!(fs::read_dir(&store).expect("the store").count(), 0);
+}
+
+/// One skill the launch refuses would stop every agent, so no character it refuses is saved.
+#[test]
+fn a_description_that_can_be_added_never_stops_a_launch() {
+    let refused: Vec<char> = ('\0'..=char::MAX)
+        .filter(|&mark| {
+            let line = format!("a{mark}b");
+            crazyagent_plugin_packs::line_kept(&line) && ui::hidden_text(&line)
+        })
+        .collect();
+    assert_eq!(refused, Vec::<char>::new());
 }

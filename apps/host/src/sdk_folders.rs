@@ -212,18 +212,22 @@ fn shown(name: &str) -> bool {
     })
 }
 
-/// Whether a picked folder's entry stays out of the app's copy: a hidden one, or one whose
-/// name marks a key or a password.
-fn private(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    if name.starts_with('.') {
-        return !MANIFEST_FOLDERS.contains(&path);
+/// Whether a picked folder's entry stays out of the app's copy: a hidden one but a manifest
+/// folder, or one whose name marks a key or a password.
+fn left_out(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.starts_with('.') {
+        true => !MANIFEST_FOLDERS.contains(&path),
+        false => marks_a_key(&name.to_lowercase()),
     }
-    KEY_ENDINGS.iter().any(|ending| name.ends_with(ending))
+}
+
+/// Whether a lower-case name ends or starts as a key file does, or holds a word for one.
+fn marks_a_key(name: &str) -> bool {
+    let mut words = name.split(|mark: char| !mark.is_alphanumeric());
+    words.any(|word| KEY_WORDS.contains(&word))
         || KEY_STARTS.iter().any(|start| name.starts_with(start))
-        || name
-            .split(|mark: char| !mark.is_alphanumeric())
-            .any(|word| KEY_WORDS.contains(&word))
+        || KEY_ENDINGS.iter().any(|ending| name.ends_with(ending))
 }
 
 /// The kept copy an id names, read whole and checked against the id.
@@ -272,7 +276,7 @@ fn keep_watched(
     if !cfg!(unix) {
         return Err("folders_unsupported");
     }
-    let tree = Tree::read_without(picked, private, watch)?;
+    let tree = Tree::read_without(picked, left_out, watch)?;
     if tree.0.iter().all(|entry| entry.file.is_none()) {
         return Err("folders_empty");
     }

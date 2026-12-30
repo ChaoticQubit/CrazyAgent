@@ -781,12 +781,11 @@ function written(value        )         {
 }
 
 function reading(skill             , later         )       {
-  const files = skill.files.map((file) => `${written(file.path)} (${file.bytes} bytes)`).join("\n");
   return el(
     { kind: "card" },
     stack(
       heading(written(skill.name)),
-      text(written(skill.header.join("\n")).slice(0, 2000), "muted"),
+      ...skill.header.map((line) => text(written(line), "muted")),
       text(written(skill.text)),
       row(
         ...(later ? [button("From the start", "more:0", [], { look: "quiet" })] : []),
@@ -794,7 +793,7 @@ function reading(skill             , later         )       {
         button("Close", "close", [], { look: "quiet" }),
       ),
       heading("Files"),
-      text(files.slice(0, 2000), "muted"),
+      ...skill.files.map((file) => text(`${written(file.path)} (${file.bytes} bytes)`, "muted")),
     ),
   );
 }
@@ -926,7 +925,9 @@ async function render(host      , input             )                       {
   const top = [heading("Skills"), text("Agents get this from their next start.", "muted")];
   const read = await skills(host, here);
   if (!read.ok) {
-    return paged(stack(...top, el({ kind: "load_error", text: "Couldn't load your skills." }), row(button("Try again", "retry"))));
+    const off = "code" in read.refusal ? read.refusal.code === "plugin_off" : read.refusal.kind === "plugin_off";
+    const said = off ? sentence(read.refusal) : "Couldn't load your skills.";
+    return paged(stack(...top, el({ kind: "load_error", text: said }), row(button("Try again", "retry"))));
   }
   if (open !== null) return paged(stack(...top, ...await opened(host)));
   const names = here === null ? await projectNames(host, read.value) : new Map                ();

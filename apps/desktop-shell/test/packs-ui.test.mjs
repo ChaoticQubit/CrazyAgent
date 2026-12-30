@@ -106,7 +106,7 @@ test("Read shows the header, the text as written and the files, then closes", as
   await plugin.act("read:tidy");
   for (const reply of Object.values(await plugin.renderBoth(settings))) {
     const shown = texts(reply.page);
-    assert.ok(shown.includes("name: tidy\nlicense: MIT"));
+    assert.ok(shown.includes("name: tidy") && shown.includes("license: MIT"));
     assert.ok(shown.includes("# Tidy\n\n First.\n<!-- a note -->"));
     assert.ok(shown.some((line) => line.includes("SKILL.md")));
     assert.ok(actions(reply.page).includes("more:8000") && actions(reply.page).includes("close"));
@@ -134,4 +134,24 @@ test("a refused read says it could not load and offers to try again", async () =
   const reply = await plugin.render(settings);
   assert.ok(texts(reply.page).includes("Couldn't load your skills."));
   assert.ok(actions(reply.page).includes("retry"));
+});
+
+test("a long header, a full part and many files are all drawn whole", async () => {
+  const header = Array.from({ length: 40 }, (_, at) => `field${at}: ${"v".repeat(200)}`);
+  const body = "é".repeat(4000);
+  const files = Array.from({ length: 64 }, (_, at) => ({ path: `${"d".repeat(60)}/file-${at}`, bytes: "1" }));
+  const plugin = await served([skill()], { "packs.skill": () => ok(detail({ header, text: body, files })) });
+  await plugin.render(settings);
+  await plugin.act("read:tidy");
+  for (const reply of Object.values(await plugin.renderBoth(settings))) {
+    const shown = texts(reply.page);
+    for (const line of [header[0], header[39], body]) assert.ok(shown.includes(line), line.slice(0, 20));
+    assert.ok(shown.some((each) => each.includes("file-63 (1 bytes)")));
+  }
+});
+
+test("with skills switched off the page says where to switch them on", async () => {
+  const plugin = await served([], { "packs.skills": refused("plugin_off") });
+  const reply = await plugin.render(settings);
+  assert.ok(texts(reply.page).includes("Skills are turned off under App plugins."));
 });
