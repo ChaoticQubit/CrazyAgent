@@ -17,8 +17,9 @@ use super::{AgentCaps, failed, rejected};
 /// The most files a first commit may hold.
 const FILES_MAX: usize = 20_000;
 
-/// The most lines each list of a plan holds; a longer one ends with a count of the rest.
-const LINES_MAX: usize = 100;
+/// The most lines each list of a plan holds, with room for the count of the rest a longer one ends
+/// with, so that one answer holds the list.
+const LINES_MAX: usize = sdk::LIST_ITEMS_MAX - 1;
 
 /// The bytes read from the start of a file to find a private key in it.
 const HEAD_BYTES: u64 = 4096;
@@ -83,7 +84,7 @@ impl Plan {
 }
 
 /// The first lines of a list for the owner to read, and how many more there are.
-pub(super) fn bounded(lines: impl Iterator<Item = String>) -> Vec<String> {
+fn bounded(lines: impl Iterator<Item = String>) -> Vec<String> {
     let mut all: Vec<String> = lines.collect();
     if all.len() > LINES_MAX {
         let rest = all.len() - LINES_MAX;
@@ -440,5 +441,23 @@ impl AgentCaps {
             self.taken_back(&root);
         }
         Ok(Accepted { commit: done? })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_of_any_length_fits_one_answer_and_counts_the_rest() {
+        let files = || (0..70).map(|at| format!("{at}.txt")).collect();
+        let plan = Plan {
+            committed: files(),
+            left_out: files(),
+        };
+        for lines in [plan.commit_lines(), plan.left_out_lines()] {
+            assert_eq!(lines.len(), sdk::LIST_ITEMS_MAX);
+            assert_eq!(lines.last().map(String::as_str), Some("and 7 more"));
+        }
     }
 }

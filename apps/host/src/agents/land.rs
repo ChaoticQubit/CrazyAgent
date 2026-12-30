@@ -12,9 +12,7 @@ use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
 use super::activity::{self, Told};
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
-use super::reads::READING;
 use super::records::{Record, State};
-use super::repository::bounded;
 use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
 use crate::project_policy::caches;
 use below::Below;
@@ -22,6 +20,7 @@ use ignored::{Ignored, NOT_KEPT};
 use in_the_way::Tracked;
 use large::Rest;
 use list::{List, Noted};
+use lost::{Lost, told};
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
 use steps::at;
 
@@ -31,6 +30,7 @@ mod in_the_way;
 pub(super) mod large;
 mod left_lock;
 pub(super) mod list;
+pub(super) mod lost;
 mod outside_merges;
 pub(super) mod settle;
 mod shared;
@@ -151,13 +151,23 @@ impl AgentCaps {
         message: String,
     ) -> Result<(String, String), &'static str> {
         let tree = Self::staged(git, lease)?;
-        let commit = git.id(&Verb::Commit {
-            tree: tree.clone(),
+        let commit = Self::committed(git, tree.clone(), parent, message)?;
+        Ok((commit, tree))
+    }
+
+    /// Commits a tree over `parent` as the owner without moving any branch. Output: the commit.
+    fn committed(
+        git: &Git<'_>,
+        tree: String,
+        parent: &str,
+        message: String,
+    ) -> Result<String, &'static str> {
+        git.id(&Verb::Commit {
+            tree,
             parents: vec![parent.to_owned()],
             identity: git.owner_identity()?,
             message,
-        })?;
-        Ok((commit, tree))
+        })
     }
 
     /// Stages everything in a working copy. Inputs: the git and the copy. Output: the tree, or
@@ -174,12 +184,24 @@ impl AgentCaps {
         staged().map_err(|code| large::of_index(git, code))
     }
 
-    /// The agent's last commit in a copy that shares the project's git folder, read with no git
-    /// run; none for a copy with its own or where no file says it plainly.
-    fn shared_head(record: &Record) -> Option<String> {
-        let git = record.root.join(".git");
-        let shares = !record.own_branch;
-        shares.then(|| own_branch::tip(&git, &record.branch))?
+    /// The agent's last commit in a copy that shares the project's git folder, which git is asked
+    /// for where no file says it plainly. Output: it, none for a copy with a git folder of its own
+    /// or an agent without a branch, or the failure when git cannot tell.
+    fn shared_head(git: &Git<'_>, record: &Record) -> Result<Option<String>, &'static str> {
+        if record.own_branch {
+            return Ok(None);
+        }
+        if let Some(tip) = own_branch::tip(&record.root.join(".git"), &record.branch) {
+            return Ok(Some(tip));
+        }
+        let branch = record.branch.clone();
+        let named = git.output(&Verb::BranchRefs {
+            branch: branch.clone(),
+        })?;
+        if named.is_empty() {
+            return Ok(None);
+        }
+        git.id(&Verb::BranchCommit { branch }).map(Some)
     }
 
     /// The agent's changes as a commit over its last one, or over its base where that is not in
@@ -189,8 +211,17 @@ impl AgentCaps {
         git: &Git<'_>,
         record: &Record,
     ) -> Result<(String, String), &'static str> {
-        let head = Self::shared_head(record);
-        let over = head.as_ref().unwrap_or(&record.base);
+        let head = Self::shared_head(git, record)?;
+        Self::snapshot_over(git, record, head.as_deref())
+    }
+
+    /// The agent's changes as [`AgentCaps::agent_snapshot`] gives them, over a commit already read.
+    fn snapshot_over(
+        git: &Git<'_>,
+        record: &Record,
+        head: Option<&str>,
+    ) -> Result<(String, String), &'static str> {
+        let over = head.unwrap_or(&record.base);
         let made = git.within(git.limits.copy_within, || {
             Self::snapshot(git, &Self::lease(record), over, subject(&record.task))
         });
@@ -277,8 +308,8 @@ impl AgentCaps {
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
         let git = self.git(&root);
-        let head = Self::shared_head(&record);
-        let made = Self::agent_snapshot(&git, &record);
+        let head = Self::shared_head(&git, &record).map_err(failed)?;
+        let made = Self::snapshot_over(&git, &record, head.as_deref());
         let (snapshot, tree) = made.map_err(|code| Self::unread(held, &record, code))?;
         may_land(&git, &record.base, &snapshot, &tree, shown, read)
             .map_err(|code| failed(if code == MOVED { moved } else { code }))?;
@@ -397,43 +428,59 @@ impl AgentCaps {
     /// the caller's diff was read at. While some of the ignored files cannot be set aside it
     /// is refused with all of them back in the copy, and what cannot is held. With `without`,
     /// the lines the owner read of what is held, it goes on without those files, and is
-    /// refused when they are others now. An empty `shown` is of changes the owner could not be
-    /// shown: what git cannot read of them counts as such files, and with none it is refused.
-    pub(super) fn discarded(
+    /// refused when they are others now.
+    fn discarded(
         &self,
         held: &mut Held,
         id: &str,
         shown: &str,
         without: Option<&[String]>,
     ) -> Result<(), Refusal> {
+        let moved = self.may_discard(held, id, shown)?;
+        let record = Self::record(held, id)?;
+        let git = self.git(&record.root);
+        let head = Self::shared_head(&git, &record).map_err(failed)?;
+        let ignored = Ignored::open(&record).map_err(failed)?;
+        let made = Self::snapshot_over(&git, &record, head.as_deref());
+        let (snapshot, tree) = made.map_err(|code| Self::unread(held, &record, code))?;
+        if tree != shown {
+            return Err(failed(moved));
+        }
+        let rest = Rest::whole(snapshot, head);
+        self.discard_rest(held, id, &ignored, &rest, without)
+            .inspect_err(|_| self.back(&ignored, &record))?
+    }
+
+    /// Stops an agent that may be discarded, as [`AgentCaps::halt_shown`] does.
+    fn may_discard(&self, held: &mut Held, id: &str, shown: &str) -> Result<&'static str, Refusal> {
         self.settled_for(held, id)?;
         let now = Self::record(held, id)?;
         open(&now)?;
         self.git(&now.root).may_write().map_err(failed)?;
-        let moved = self.halt_shown(held, id, shown)?;
+        self.halt_shown(held, id, shown)
+    }
+
+    /// Discards a stopped agent whose changes were read. Inputs: what is held, the agent, its
+    /// files outside the copy, what is kept of the changes and the lines the owner read. Output:
+    /// how the removal of the copy went, or the refusal with nothing deleted, after which the
+    /// caller puts the files outside the copy back.
+    fn discard_rest(
+        &self,
+        held: &mut Held,
+        id: &str,
+        ignored: &Ignored,
+        rest: &Rest,
+        without: Option<&[String]>,
+    ) -> Result<Result<(), Refusal>, Refusal> {
         let mut record = Self::record(held, id)?;
-        let git = self.git(&record.root);
-        let head = Self::shared_head(&record);
-        let ignored = Ignored::open(&record).map_err(failed)?;
-        let rest = if shown.is_empty() {
-            self.rest(&git, &record, &ignored).map_err(failed)?
-        } else {
-            let made = Self::agent_snapshot(&git, &record);
-            let (snapshot, tree) = made.map_err(|code| Self::unread(held, &record, code))?;
-            if tree != shown {
-                return Err(failed(moved));
-            }
-            Rest::whole(snapshot)
-        };
-        if shown.is_empty() && rest.lost.is_empty() {
-            return Err(failed(READING));
-        }
+        let root = record.root.clone();
+        let git = self.git(&root);
         let mut lost = git.within(git.limits.copy_within, || ignored.set_aside(&git, &record));
-        lost.extend(rest.lost);
-        let known = held.unkept.get(id).map_or(&[][..], Vec::as_slice);
-        let read = without.is_some_and(|files| files == bounded(known.iter().cloned()));
-        if !lost.is_empty() && !(read && lost.iter().all(|line| known.contains(line))) {
-            self.back(&ignored, &record);
+        lost.extend(rest.lost.iter().cloned());
+        let none = Lost::new();
+        let known = held.unkept.get(id).unwrap_or(&none);
+        let read = without.is_some_and(|files| files == told(known));
+        if !lost.is_empty() && !(read && lost.is_subset(known)) {
             held.unkept.insert(id.to_owned(), lost);
             return Err(failed(NOT_KEPT));
         }
@@ -444,8 +491,8 @@ impl AgentCaps {
             new: rest.snapshot.clone(),
         });
         record.state = State::Discarded;
-        record.kept = Some(rest.snapshot);
-        record.kept_head = head;
+        record.kept = Some(rest.snapshot.clone());
+        record.kept_head = rest.head.clone();
         let copy = Self::worktree(&record);
         let aside = match record.own_branch {
             true => kept.and_then(|_| discarded_git::keep(&record, &copy)),
@@ -456,10 +503,8 @@ impl AgentCaps {
             .and_then(|()| Self::put(held, record.clone()));
         saved.inspect_err(|_| {
             discarded_git::back_if_missing(&record, &copy);
-            drop(ignored.put_back());
         })?;
-        ignored.dropped(rest.part);
-        self.remove_copy(&record).map_err(failed)
+        Ok(self.remove_copy(&record).map_err(failed))
     }
 
     /// Removes an agent's worktree, its admin folder, its branch and its own tool caches.

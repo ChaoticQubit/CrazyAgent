@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
@@ -12,9 +11,9 @@ use super::super::discarded_git;
 use super::super::git::Git;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, now_ms};
-use super::below::{Below, Mark, Stood, folders_of};
-use super::large::{large, line};
+use super::below::{Below, Stood, folders_of};
 use super::list::Bytes;
+use super::lost::{self, Loss, Lost};
 use super::steps::at;
 
 /// The refusal when a copy's ignored files could not all be set aside.
@@ -52,6 +51,9 @@ const FILES_MAX: usize = 4_096;
 const LOOKED_AT_MAX: usize = 20_000;
 
 const TOO_MANY: &str = "too many files to look through, so not all of them are kept";
+const OVER: &str = "over the 64 MB or 4,096 files that are kept of what Git ignores";
+/// What stands for all ignored files.
+const EVERY: &str = "Every file Git ignores";
 
 /// The rights of its owner a folder needs for its files to be moved.
 const OWNERS: u32 = 0o700;
@@ -129,8 +131,7 @@ struct Walk<'a> {
     entered: BTreeSet<Vec<u8>>,
     looked_at: usize,
     found: Vec<(u64, Vec<u8>)>,
-    /// What cannot be kept, each path with why.
-    lost: Vec<String>,
+    lost: Lost,
 }
 
 impl<'a> Walk<'a> {
@@ -141,13 +142,12 @@ impl<'a> Walk<'a> {
             entered: BTreeSet::new(),
             looked_at: 0,
             found: Vec::new(),
-            lost: Vec::new(),
+            lost: Lost::new(),
         }
     }
 
-    fn loses(&mut self, path: &[u8], why: &str) {
-        let path = String::from_utf8_lossy(path);
-        self.lost.push(format!("{path} ({why})"));
+    fn loses(&mut self, path: &[u8], why: &'static str) {
+        self.lost.insert(Loss::file(path, why));
     }
 
     /// Makes sure a folder and those it is in can be read and changed.
@@ -193,13 +193,14 @@ impl<'a> Walk<'a> {
             let names = match names {
                 Ok(names) => names,
                 Err(error) => {
-                    self.loses(&shown, why(&error));
+                    self.lost.insert(Loss::folder(&folder, why(&error)));
                     continue;
                 }
             };
             for (name, _) in names {
                 if self.looked_at == LOOKED_AT_MAX {
-                    return self.loses(&[top, b"/"].concat(), TOO_MANY);
+                    self.lost.insert(Loss::folder(top, TOO_MANY));
+                    return;
                 }
                 self.looked_at += 1;
                 let path = [&shown[..], &name].concat();
@@ -223,16 +224,19 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The files that are kept, smallest first, within the bounds.
+    /// The files that are kept, smallest first, within the bounds. The others are lost.
     fn kept(&mut self) -> Vec<Vec<u8>> {
         let mut found = std::mem::take(&mut self.found);
         found.sort();
-        let mut bytes = 0;
-        let within = found.into_iter().take(FILES_MAX).take_while(|(size, _)| {
-            bytes += size;
+        let mut bytes = 0_u64;
+        let within = found.iter().take(FILES_MAX).take_while(|(size, _)| {
+            bytes = bytes.saturating_add(*size);
             bytes <= BYTES_MAX
         });
-        within.map(|(_, path)| path).collect()
+        let over = found.split_off(within.count());
+        let over = over.iter().map(|(_, path)| Loss::file(path, OVER));
+        lost::add(&mut self.lost, over);
+        found.into_iter().map(|(_, path)| path).collect()
     }
 }
 
@@ -321,10 +325,8 @@ impl AgentCaps {
 /// the folders of its files had.
 pub(super) struct Ignored {
     git: Below,
-    copy: Below,
+    pub(super) copy: Below,
     place: String,
-    /// The files put in the place of large ones, as they stood then.
-    placed: RefCell<Vec<(Vec<u8>, Mark)>>,
 }
 
 impl Ignored {
@@ -334,12 +336,7 @@ impl Ignored {
         let git = project.below(b".git").ok().flatten().ok_or(NOT_KEPT)?;
         let copy = Below::open(&AgentCaps::worktree(record)).map_err(|_| NOT_KEPT)?;
         let place = place(&record.id);
-        Ok(Self {
-            git,
-            copy,
-            place,
-            placed: RefCell::default(),
-        })
+        Ok(Self { git, copy, place })
     }
 
     /// The numbers of the parts there are.
@@ -376,14 +373,19 @@ impl Ignored {
     /// project's git folder, by renames, so they take no more room than before. What tools
     /// make again and the largest files past the bound stay in the copy. A folder that is
     /// closed to its owner is opened for the move and has its mode again once its files are
-    /// back. Output: what could not be moved, each path with why, sorted.
-    pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Vec<String> {
-        let Ok(mut paths) = listed(git, record, &self.copy) else {
-            return vec!["Every file Git ignores (Git could not list them)".to_owned()];
+    /// back. Output: what a discard then loses, the repositories in the copy among it.
+    pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Lost {
+        let paths = listed(git, record, &self.copy);
+        let mut lost = lost::repositories(&self.copy, paths.as_deref().unwrap_or_default(), || {
+            git.over()
+        });
+        let Ok(mut paths) = paths else {
+            lost.insert(Loss::everything(EVERY, "Git could not list them"));
+            return lost;
         };
         paths.retain(|path| !path.strip_suffix(b"/").is_some_and(made));
         if paths.is_empty() {
-            return Vec::new();
+            return lost;
         }
         let (_, part, note) = match self.next_part() {
             Ok(next) => next,
@@ -392,7 +394,8 @@ impl Ignored {
                     ErrorKind::StorageFull | ErrorKind::QuotaExceeded => why(&error),
                     _ => "the project's .git folder could not be written to",
                 };
-                return vec![format!("Every file Git ignores ({why})")];
+                lost.insert(Loss::everything(EVERY, why));
+                return lost;
             }
         };
         let mut walk = Walk::new(&self.copy, Some(note));
@@ -404,53 +407,45 @@ impl Ignored {
                 Err(error) => walk.loses(&path, why(&error)),
             }
         }
-        walk.lost.sort();
-        walk.lost
+        lost.append(&mut walk.lost);
+        lost
     }
 
-    /// Moves the large files of the copy out of it to a part of their own and puts what git
-    /// last read of each in its place, if git tracks it. Inputs: the git and the agent's record.
-    /// Output: the part, none when there is no such file or no room for a part, and the line of
-    /// each large file, moved or not.
-    pub(super) fn large_aside(&self, git: &Git<'_>, record: &Record) -> (Option<u32>, Vec<String>) {
-        let files = large(&self.copy);
-        let lines = files.iter().map(|path| line(path)).collect();
-        if files.is_empty() {
-            return (None, lines);
-        }
+    /// Moves files of the copy out of it to a part of their own, until the time for it is over.
+    /// Inputs: their paths and whether it is. Output: the part, none when there is no room for
+    /// one, and whether every file is out.
+    pub(super) fn moved_out(
+        &self,
+        files: &[Vec<u8>],
+        over: impl Fn() -> bool,
+    ) -> (Option<u32>, bool) {
         let Ok((number, part, note)) = self.next_part() else {
-            return (None, lines);
+            return (None, false);
         };
         let mut walk = Walk::new(&self.copy, Some(note));
-        for path in files {
-            let to = [&part[..], b"/", &path].concat();
-            let entered = folders_of(&path)
-                .last()
-                .map_or(Ok(()), |top| walk.enter(top));
-            let out =
-                entered.and_then(|()| moved(&self.copy, &path, &self.git, &to, |_| Some(OWNERS)));
-            match out {
-                Ok(()) => {
-                    at("large file out");
-                    self.last_read(git, record, path);
-                }
-                Err(error) => eprintln!("agents_large_file_stays {}", error.kind()),
+        let mut made = None;
+        let mut out = |path: &[u8]| {
+            let folder = folders_of(path).last();
+            if let Some(folder) = folder.filter(|_| made != folder.map(<[u8]>::to_vec)) {
+                walk.enter(folder)?;
+                let folder = [&part[..], b"/", folder].concat();
+                self.git.make(&folder, |_| Some(OWNERS))?;
             }
-        }
-        (Some(number), lines)
-    }
-
-    /// Puts what git last read of a file in its place, which is empty, and notes it. A file git
-    /// does not track gets none.
-    fn last_read(&self, git: &Git<'_>, record: &Record, path: Vec<u8>) {
-        let Ok(name) = String::from_utf8(path.clone()) else {
-            return;
+            made = folder.map(<[u8]>::to_vec);
+            let to = [&part[..], b"/", path].concat();
+            self.copy.rename(path, &self.git, &to)
         };
-        let lease = AgentCaps::lease(record);
-        let out = git.run(&Verb::StagedOut { lease, path: name });
-        if let (Ok(_), Ok(Stood::Thing(mark))) = (out, self.copy.stood(&path)) {
-            self.placed.borrow_mut().push((path, mark));
+        for path in files {
+            if over() {
+                return (Some(number), false);
+            }
+            if let Err(error) = out(path) {
+                eprintln!("agents_large_file_stays {}", error.kind());
+                return (Some(number), false);
+            }
+            at("large file out");
         }
+        (Some(number), true)
     }
 
     /// Deletes the files of a part for good. Input: the part, none for nothing to delete.
@@ -515,11 +510,6 @@ impl Ignored {
     /// its folders the modes they had. Output: the folder, from the project's, of those whose
     /// place is taken, none when all are back.
     pub(super) fn put_back(&self) -> Option<PathBuf> {
-        for (path, mark) in self.placed.take() {
-            if matches!(self.copy.stood(&path), Ok(Stood::Thing(now)) if now == mark) {
-                let _ = self.copy.remove_own(&path);
-            }
-        }
         if let Err(error) = self.parts_back() {
             eprintln!("agents_put_back_failed {}", error.kind());
         }

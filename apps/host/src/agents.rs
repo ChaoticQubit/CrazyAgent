@@ -245,7 +245,7 @@ struct Held {
     /// The changes a stopped host left whose lock on HEAD could not be looked at yet.
     heads: BTreeSet<String>,
     /// What the last refused discard of an agent could not set aside, by the agent's id.
-    unkept: HashMap<String, Vec<String>>,
+    unkept: HashMap<String, land::lost::Lost>,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -1029,15 +1029,14 @@ impl agents::Provide for AgentCaps {
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
-        let _still = self.reads.deciding(&id, &tree)?;
-        self.discarded(&mut self.held(), &id, &tree, None)
+        self.discard_of(&id, &tree, None)
     }
 
     fn unkept(&self, _: &'static str, id: String) -> Result<agents::Unkept, Refusal> {
         let held = self.held();
         Self::record(&held, &id)?;
-        let lines = held.unkept.get(&id).into_iter().flatten().cloned();
-        let files = repository::bounded(lines);
+        let files = held.unkept.get(&id).map(land::lost::told);
+        let files = files.unwrap_or_default();
         Ok(agents::Unkept { files })
     }
 
@@ -1048,8 +1047,7 @@ impl agents::Provide for AgentCaps {
         tree: String,
         files: Vec<String>,
     ) -> Result<(), Refusal> {
-        let _still = self.reads.deciding(&id, &tree)?;
-        self.discarded(&mut self.held(), &id, &tree, Some(&files))
+        self.discard_of(&id, &tree, Some(&files))
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {

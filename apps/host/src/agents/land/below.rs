@@ -176,6 +176,31 @@ impl Below {
         Ok(names)
     }
 
+    /// The names in the folder at a path and whether each is a folder, a link not one, none for no
+    /// folder.
+    pub(crate) fn entries(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, bool)>> {
+        let Some(folder) = self.folder(path)? else {
+            return Ok(Vec::new());
+        };
+        let mut entries = Vec::new();
+        for entry in Dir::read_from(&folder)? {
+            let entry = entry?;
+            let name = entry.file_name().to_bytes();
+            if matches!(name, b"." | b"..") {
+                continue;
+            }
+            let kind = match entry.file_type() {
+                FileType::Unknown => {
+                    let found = rustix::fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+                    FileType::from_raw_mode(found.st_mode)
+                }
+                kind => kind,
+            };
+            entries.push((name.to_vec(), kind == FileType::Directory));
+        }
+        Ok(entries)
+    }
+
     /// The plain file at a path, open to read, none when there is none.
     pub(crate) fn file(&self, path: &[u8]) -> io::Result<Option<File>> {
         let (parent, leaf) = split(path)?;
