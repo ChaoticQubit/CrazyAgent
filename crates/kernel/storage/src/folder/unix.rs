@@ -127,13 +127,17 @@ impl Below {
             .max(since(found.st_mtime as i64, found.st_mtime_nsec as i64)))
     }
 
-    /// The names in the folder at a path with their file numbers, none for no folder.
+    /// The names in the folder at a path with their file numbers, those in this folder itself
+    /// for an empty path, none for no folder.
     ///
     /// # Errors
     ///
     /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
     /// or the disk's own.
     pub fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
+        if !path.is_empty() {
+            split(path)?;
+        }
         let Some(folder) = self.folder(path)? else {
             return Ok(Vec::new());
         };

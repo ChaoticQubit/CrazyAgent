@@ -23,6 +23,26 @@ fn a_path_that_could_leave_the_folder_is_refused() {
 
 #[cfg(unix)]
 #[test]
+fn only_the_names_below_the_folder_are_listed() {
+    let outer = tempfile::tempdir().expect("a folder");
+    let held = outer.path().join("held");
+    std::fs::create_dir_all(held.join("a")).expect("made");
+    let below = Below::open(&held).expect("open");
+    let absolute = outer.path().to_str().expect("text");
+    for path in [
+        "..", "a/..", "a/../..", ".", absolute, "/", "a\0", "a//", "a/",
+    ] {
+        let refused = below.names(path.as_bytes()).expect_err(path);
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{path:?}");
+    }
+    let names = below.names(b"").expect("the folder itself");
+    let names: Vec<_> = names.into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, [b"a"]);
+    assert_eq!(below.names(b"a").expect("a folder below"), []);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_private_file_is_new_and_only_its_owner_has_rights_to_it() {
     use std::os::unix::fs::PermissionsExt;
 
