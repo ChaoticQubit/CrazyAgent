@@ -1,0 +1,268 @@
+use alloc::format;
+use alloc::string::ToString;
+use alloc::vec;
+
+use sdk::generated::folders::FoundFolder;
+
+use super::*;
+use crate::skills::tests::Kept;
+use crate::skills::{add, list};
+
+/// Tools whose skills are lists, and the copies asked of them.
+#[derive(Default)]
+struct Owned {
+    claude: Vec<FoundFolder>,
+    codex: Vec<FoundFolder>,
+    refuses: Option<(&'static str, &'static str)>,
+    asked: Vec<String>,
+}
+
+fn failed(code: &str) -> Refusal {
+    Refusal::Failed { code: code.into() }
+}
+
+fn folder(folder: &str, same: &str, name: &str, description: &str) -> FoundFolder {
+    FoundFolder {
+        folder: folder.into(),
+        same: same.into(),
+        head: format!("---\nname: {name}\ndescription: {description}\n---\n"),
+        problem: None,
+    }
+}
+
+impl Tools for Owned {
+    fn found(&self, tool: &str, from: u32) -> Result<FoundFolders, Refusal> {
+        if let Some((refused, code)) = self.refuses
+            && refused == tool
+        {
+            return Err(failed(code));
+        }
+        let all = match tool {
+            "claude" => &self.claude,
+            _ => &self.codex,
+        };
+        let from = from as usize;
+        let end = all.len().min(from + 32);
+        Ok(FoundFolders {
+            folders: all[from..end].to_vec(),
+            next: (end < all.len()).then_some(end as u32),
+        })
+    }
+
+    /// The copy of a folder has the folder's name as its id.
+    fn keep(&mut self, tool: &str, folder: &str) -> Result<KeptFolder, Refusal> {
+        self.asked.push(format!("{tool}/{folder}"));
+        match folder {
+            "linked" => Err(failed("folders_link")),
+            _ => Ok(KeptFolder {
+                id: folder.into(),
+                left_out: vec![".env".into()],
+                left_out_count: 1,
+            }),
+        }
+    }
+}
+
+fn offered(found: &FoundSkills) -> Vec<(String, String)> {
+    let skills = found.skills.iter();
+    skills
+        .map(|skill| (skill.tools.join("+"), skill.name.clone()))
+        .collect()
+}
+
+fn left(found: &FoundSkills) -> Vec<(String, String, String)> {
+    let left = found.left.iter();
+    left.map(|one| (one.tool.clone(), one.folder.clone(), one.why.clone()))
+        .collect()
+}
+
+fn wanted(folder: &str, name: &str, description: &str) -> WantedSkill {
+    WantedSkill {
+        tool: "claude".into(),
+        folder: folder.into(),
+        name: name.into(),
+        description: description.into(),
+    }
+}
+
+fn pairs<const N: usize>(all: [(&str, &str); N]) -> Vec<(String, String)> {
+    let all = all.into_iter();
+    all.map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+fn threes<const N: usize>(all: [(&str, &str, &str); N]) -> Vec<(String, String, String)> {
+    let all = all.into_iter();
+    all.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
+        .collect()
+}
+
+#[test]
+fn a_skill_both_tools_have_at_one_place_is_offered_once() {
+    let tools = Owned {
+        claude: vec![folder("review", "1", "review", "Reviews.")],
+        codex: vec![
+            folder("deploy", "2", "deploy", "Deploys."),
+            folder("review", "1", "review", "Reviews."),
+        ],
+        ..Owned::default()
+    };
+    let found = find(&Kept::default(), &tools).expect("found");
+    assert_eq!(
+        offered(&found),
+        pairs([("claude+codex", "review"), ("codex", "deploy")])
+    );
+    assert_eq!(found.skills[0].description, "Reviews.");
+    assert!(found.left.is_empty() && found.more == 0 && found.left_more == 0);
+    assert!(tools.asked.is_empty(), "nothing is copied");
+}
+
+#[test]
+fn what_cannot_be_imported_is_named_with_why_and_hides_no_other() {
+    let mut store = Kept::default();
+    store.skill("here", "here", "Is here.");
+    add(&mut store, Some("p1".into()), "here").expect("added");
+    let unread = FoundFolder {
+        head: String::new(),
+        problem: Some("folders_link".into()),
+        ..folder("inside", "3", "x", "x")
+    };
+    let tools = Owned {
+        claude: vec![
+            folder("here", "1", "here", "Is here."),
+            folder("Loud", "2", "Loud", "Is loud."),
+            unread,
+            folder("review", "4", "review", "Reviews."),
+        ],
+        codex: vec![
+            folder("here", "1", "here", "Is here."),
+            folder("mine", "5", "review", "Reviews otherwise."),
+            folder("last", "6", "last", "Is last."),
+        ],
+        ..Owned::default()
+    };
+    let found = find(&store, &tools).expect("found");
+    assert_eq!(
+        offered(&found),
+        pairs([("claude", "review"), ("codex", "last")])
+    );
+    assert_eq!(
+        left(&found),
+        threes([
+            ("claude", "here", "packs_skill_taken"),
+            ("claude", "Loud", "packs_skill_name"),
+            ("claude", "inside", "folders_link"),
+            ("codex", "mine", "packs_skill_twice"),
+        ])
+    );
+}
+
+#[test]
+fn a_tool_whose_folder_cannot_be_read_does_not_hide_the_other() {
+    for code in ["folders_failed", "folders_too_many", "folders_unsafe"] {
+        let tools = Owned {
+            codex: vec![folder("review", "1", "review", "Reviews.")],
+            refuses: Some(("claude", code)),
+            ..Owned::default()
+        };
+        let found = find(&Kept::default(), &tools).expect("found");
+        assert_eq!(offered(&found), pairs([("codex", "review")]));
+        assert_eq!(left(&found), threes([("claude", "", code)]));
+    }
+    let tools = Owned {
+        refuses: Some(("claude", "folders_unsupported")),
+        ..Owned::default()
+    };
+    let refused = find(&Kept::default(), &tools).expect_err("refused");
+    assert_eq!(refused, failed("folders_unsupported"));
+}
+
+#[test]
+fn past_what_one_list_holds_the_rest_is_counted() {
+    let many = |kind: &str, name: fn(usize) -> String| -> Vec<FoundFolder> {
+        let all = 0..70;
+        all.map(|at| {
+            folder(
+                &format!("{kind}{at}"),
+                &format!("{kind}{at}"),
+                &name(at),
+                "Is.",
+            )
+        })
+        .collect()
+    };
+    let tools = Owned {
+        claude: many("good", |at| format!("s{at}")),
+        codex: many("bad", |at| format!("S{at}")),
+        ..Owned::default()
+    };
+    let found = find(&Kept::default(), &tools).expect("found");
+    assert_eq!((found.skills.len(), found.more), (64, 6));
+    assert_eq!((found.left.len(), found.left_more), (64, 6));
+}
+
+#[test]
+fn each_picked_skill_is_copied_and_added_and_one_refused_stops_no_other() {
+    let mut store = Kept::default();
+    store.skill("review", "review", "Reviews.");
+    store.skill("deploy", "deploy", "Deploys.");
+    let mut tools = Owned::default();
+    let picked = [
+        wanted("linked", "linked", "Links."),
+        wanted("review", "review", "Reviews."),
+        wanted("deploy", "deploy", "Deploys."),
+    ];
+    let done = import(&mut store, &mut tools, Some("p1"), &picked).expect("done");
+    let said: Vec<(&str, Option<&str>)> = done
+        .iter()
+        .map(|one| (one.name.as_str(), one.problem.as_deref()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("linked", Some("folders_link")),
+            ("review", None),
+            ("deploy", None)
+        ]
+    );
+    assert_eq!(done[1].left_out, [".env"]);
+    assert_eq!((done[0].left_out_count, done[1].left_out_count), (0, 1));
+    assert_eq!(
+        tools.asked,
+        ["claude/linked", "claude/review", "claude/deploy"]
+    );
+    let listed = list(&store, None).expect("listed");
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed
+            .iter()
+            .all(|one| one.project.as_deref() == Some("p1"))
+    );
+}
+
+#[test]
+fn a_skill_that_is_not_the_one_shown_is_not_added_and_its_copy_goes() {
+    for (name, description) in [("review", "Reviews."), ("other", "Reviews now.")] {
+        let mut store = Kept::default();
+        store.skill("review", name, "Reviews now.");
+        let picked = [wanted("review", "review", description)];
+        let done = import(&mut store, &mut Owned::default(), None, &picked).expect("done");
+        assert_eq!(done[0].problem.as_deref(), Some("packs_skill_differs"));
+        assert!(done[0].left_out.is_empty());
+        assert_eq!(store.dropped, ["review"]);
+        assert!(list(&store, None).expect("listed").is_empty());
+    }
+}
+
+#[test]
+fn a_skill_already_there_is_refused_and_its_shared_copy_stays() {
+    let mut store = Kept::default();
+    store.skill("review", "review", "Reviews.");
+    let picked = [
+        wanted("review", "review", "Reviews."),
+        wanted("review", "review", "Reviews."),
+    ];
+    let done = import(&mut store, &mut Owned::default(), None, &picked).expect("done");
+    assert_eq!(done[0].problem, None);
+    assert_eq!(done[1].problem.as_deref(), Some("packs_skill_taken"));
+    assert!(store.dropped.is_empty());
+}

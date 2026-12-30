@@ -6,6 +6,7 @@ extern crate alloc;
 
 mod header;
 mod hooks;
+mod import;
 mod skills;
 
 use alloc::string::String;
@@ -13,8 +14,8 @@ use alloc::vec::Vec;
 
 use sdk::Refusal;
 use sdk::generated::packs::{
-    Hook, HookFolder, HookGroup, HookProblem, ListedHook, PacksChanged, Serve, Skill, SkillDetail,
-    SkillFile, emit_packs_changed,
+    FoundSkills, Hook, HookFolder, HookGroup, HookProblem, ImportedSkill, ListedHook, PacksChanged,
+    Serve, Skill, SkillDetail, SkillFile, WantedSkill, emit_packs_changed,
 };
 use sdk::generated::{folders, storage};
 use sdk::launch::{Asked, Bundle};
@@ -84,6 +85,16 @@ impl Store for Live<'_> {
     }
 }
 
+impl import::Tools for Live<'_> {
+    fn found(&self, tool: &str, from: u32) -> Result<folders::FoundFolders, Refusal> {
+        folders::found(self.0, tool.into(), from)
+    }
+
+    fn keep(&mut self, tool: &str, folder: &str) -> Result<folders::KeptFolder, Refusal> {
+        folders::keep_found(self.0, tool.into(), folder.into())
+    }
+}
+
 /// Tells the screens a skill or hook changed, once the change is stored.
 fn told<T>(host: &dyn sdk::Host, done: Result<T, Refusal>) -> Result<T, Refusal> {
     let done = done?;
@@ -144,6 +155,28 @@ impl Serve for Packs {
         folder: String,
     ) -> Result<String, Refusal> {
         told(host, skills::add(&mut Live(host), project, &folder))
+    }
+
+    /// Serves packs.find_skills.
+    fn find_skills(&self, host: &dyn sdk::Host, _: &'static str) -> Result<FoundSkills, Refusal> {
+        import::find(&Live(host), &Live(host))
+    }
+
+    /// Serves packs.import_skills.
+    fn import_skills(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: Option<String>,
+        wanted: Vec<WantedSkill>,
+    ) -> Result<Vec<ImportedSkill>, Refusal> {
+        let done = import::import(
+            &mut Live(host),
+            &mut Live(host),
+            project.as_deref(),
+            &wanted,
+        );
+        told(host, done)
     }
 
     /// Serves packs.switch_skill.

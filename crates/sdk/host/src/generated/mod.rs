@@ -1799,6 +1799,28 @@ impl packs::Serve for Unserved {
         })
     }
 
+    fn find_skills(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::packs::FoundSkills, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn import_skills(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+        _skills: alloc::vec::Vec<sdk::generated::packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::packs::ImportedSkill>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn switch_skill(
         &self,
         _host: &dyn sdk::Host,
@@ -8246,6 +8268,50 @@ impl sdk::Host for Bound<'_, '_> {
         body: &sdk::generated::packs::PacksChanged,
     ) -> Result<(), Refusal> {
         self.caller.emit("PacksChanged", &sdk::event_body(body))
+    }
+
+    /// Calls packs.find_skills (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_find_skills(&self) -> Result<sdk::generated::packs::FoundSkills, Refusal> {
+        self.caller.serve(
+            &packs::FIND_SKILLS,
+            (),
+            |_| packs::check_find_skills_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.packs.find_skills(&host, self.caller.plugin())
+            },
+            packs::check_find_skills_output,
+        )
+    }
+
+    /// Calls packs.import_skills (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_import_skills(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        skills: alloc::vec::Vec<sdk::generated::packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::packs::ImportedSkill>, Refusal> {
+        self.caller.serve(
+            &packs::IMPORT_SKILLS,
+            (project, skills),
+            |(project, skills)| packs::check_import_skills_input(project, skills),
+            |provider, (project, skills)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .import_skills(&host, self.caller.plugin(), project, skills)
+            },
+            |output| packs::check_import_skills_output(output),
+        )
     }
 
     /// Calls packs.switch_skill (packs.cap) through the gateway.

@@ -118,6 +118,7 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 10] = [
         "packs.write",
         &[
             "packs.add_skill",
+            "packs.find_skills",
             "packs.leave_folder",
             "packs.remove_hooks",
             "packs.remove_skill",
@@ -125,7 +126,8 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 10] = [
             "packs.switch_skill",
         ],
         "a skill's folder is picked in the app's own dialog and is read, not run; a hook runs only \
-         after the owner approved its command, and these switch or remove what was approved",
+         after the owner approved its command, and these switch or remove what was approved; \
+         looking for the owner's own skills copies none, and importing them asks",
     ),
     (
         "projects.write",

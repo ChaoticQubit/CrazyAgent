@@ -113,6 +113,9 @@ pub(super) const ACTIONS: &[Action] = actions![
         "Agents you start from now on run these commands on their own, at the moments named here. A command runs inside the agent's sandbox, or with your own permissions in a project with Full access, and reaches what the agent reaches. Where a command names the plugin's own folder, it gets the app's copy of it, which an agent in a sandbox can't change. With no project named, agents in every project run them."
         ["name" "Hooks of", "project" "Project", "hooks" "Hook",
          "folder" "Fingerprint of the app's copy"];
+    "packs.import_skills" "Import skills"
+        "The app keeps its own copy of each skill named below and gives it to the agents you start from now on. Hidden files and files that look like keys are left out. With no project named, agents in every project get them."
+        ["project" "Project", "skills" "Skill"];
     "github.clone" "Clone a GitHub repository"
         "The repository is copied from GitHub into your projects folder."
         ["full_name" "Repository"];
