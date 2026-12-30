@@ -11,7 +11,7 @@ const COUNT: &str = "WORDS";
 /// capabilities.
 const OWN_WORDS: usize = 5;
 /// The words of a request beside the agent's arguments, at most.
-const REQUEST_WORDS: usize = 6;
+const REQUEST_WORDS: usize = 7;
 const WORDS_MAX: usize = OWN_WORDS + REQUEST_WORDS + ARGS_MAX;
 /// The words are missing, damaged or not all there.
 pub const NOT_TOLD: &str = "the agent's helper was not told what to start";
@@ -149,6 +149,7 @@ mod tests {
             request: Request {
                 profile: PathBuf::from(r"C:\p\a.profile"),
                 terminal,
+                pipes_checked: true,
                 program: r"C:\bin\tool.exe".into(),
                 args,
             },

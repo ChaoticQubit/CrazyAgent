@@ -426,7 +426,7 @@ fn the_consoles_host_ends_with_the_helpers_job() {
     for whole in [true, false] {
         let mut run = case.plays("idle");
         run.shows("idle-ok");
-        let below = children(run.child.id());
+        let below = all_below(run.child.id());
         let hosts = below.iter().filter(|(_, name)| name == "conhost.exe");
         assert!(hosts.count() >= 1, "{below:?}");
         assert!(below.iter().any(|(_, name)| name == PROGRAM), "{below:?}");
@@ -477,7 +477,8 @@ fn what_the_consoles_host_does_for_a_contained_program() {
 /// A console's host reads the shortcut a program's start names as its title, as the user. A
 /// named pipe stands for the shortcut, so any look at it is seen, one from inside a container
 /// too. Two controls show that: the start with a window's console, and the program in the box
-/// that opens the pipe itself at its end.
+/// that opens the pipe itself at its end. The box is given the pipe's whole name, as a plain one
+/// leads a program there to the box's own pipes.
 #[test]
 fn a_terminals_host_opens_no_shortcut_a_program_names() {
     let case = Case::new("crazyagent.test.terminal.link");
@@ -508,7 +509,8 @@ fn a_terminals_host_opens_no_shortcut_a_program_names() {
         unsafe { ClosePseudoConsole(console) };
     });
     let boxed = looked("box", Some(PROGRAM), &|name| {
-        let mut run = case.plays_with("new-console", name);
+        let whole = name.replace(r"\\.\pipe", r"\\.\GLOBALROOT\Device\NamedPipe");
+        let mut run = case.plays_with("new-console", &whole);
         let code = run.ended();
         println!("MEASURE link box exit={code:?} {}", case.note().trim());
         assert_eq!(code, Some(0), "{:?}", run.text());
@@ -771,6 +773,18 @@ fn processes(parent: Option<u32>) -> Vec<(u32, String)> {
 
 fn children(parent: u32) -> Vec<(u32, String)> {
     processes(Some(parent))
+}
+
+/// The processes `parent` started, the ones those started, and so on.
+fn all_below(parent: u32) -> Vec<(u32, String)> {
+    let mut found = children(parent);
+    let mut at = 0;
+    while at < found.len() {
+        let next = children(found[at].0);
+        found.extend(next);
+        at += 1;
+    }
+    found
 }
 
 fn opened(pid: u32) -> OwnedHandle {

@@ -7,6 +7,8 @@ use std::process::{Command, Output, Stdio};
 use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, GetKernelObjectSecurity};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_crazyagent-win-boundary");
+/// Names another build of the helper, to compare the two.
+const OTHER_HELPER: &str = "CRAZYAGENT_TEST_HELPER";
 pub const GIT: &str = r"C:\Program Files\Git\cmd\git.exe";
 const ASK: &str = "CRAZYAGENT_TEST_ASK_PLACES";
 const BACKUP: u32 = 0x0200_0000;
@@ -103,7 +105,8 @@ impl Agent {
 
     pub fn command(&self, program: &str, args: &[&str]) -> Command {
         let tmp = self.root.join("tmp");
-        let mut command = Command::new(HELPER);
+        let helper = std::env::var_os(OTHER_HELPER).unwrap_or_else(|| HELPER.into());
+        let mut command = Command::new(helper);
         command
             .arg("--profile")
             .arg(&self.profile)

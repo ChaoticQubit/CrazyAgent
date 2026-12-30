@@ -154,7 +154,7 @@ fn really(folder: &File) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Read};
     use std::process::{Command, Stdio};
     use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_TRAVERSE};
 
@@ -288,7 +288,9 @@ mod tests {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let said = BufReader::new(holder.stdout.take().unwrap())
+            let mut spoken = BufReader::new(holder.stdout.take().unwrap());
+            let said = spoken
+                .by_ref()
                 .lines()
                 .find_map(|line| line.unwrap().strip_prefix("HOLDS ").map(str::to_owned));
             let shut = private::dir(&bare)
@@ -296,6 +298,7 @@ mod tests {
                 .and_then(|error| error.raw_os_error());
             let turn = take(home.path());
             drop(holder.stdin.take());
+            spoken.read_to_end(&mut Vec::new()).unwrap();
             assert!(holder.wait().unwrap().success());
             assert_eq!(said.as_deref(), Some(holds), "{folder:?}");
             let violation = (folder == bare).then_some(ERROR_SHARING_VIOLATION as i32);

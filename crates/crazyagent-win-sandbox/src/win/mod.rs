@@ -11,6 +11,7 @@ mod logon;
 mod name;
 mod owner;
 pub(crate) mod pipe;
+mod pipe_name;
 mod places;
 pub(crate) mod private;
 mod pty;
@@ -29,6 +30,7 @@ pub use owner::{
     administrators_only, changeable_part, elevated, elevated_on_request, owner_only,
     program_trusted, unreadable_drive_root, unreadable_read_root, unreadable_root,
 };
+pub use pipe_name::makes_a_pipe;
 pub use places::{Place, PlaceError, closed_to_agents, fixed_drives};
 pub use system::system_folder;
 pub use tree::ProcessTree;
@@ -188,15 +190,21 @@ fn confined(
     logon::start(&Handover::new(logon::number()?, folder, profile, request))
 }
 
-/// The second helper's work: takes what the first one told it out of its variables, then starts the
-/// program suspended in the container, in a job that kills what is left when this returns or this
+/// The second helper's work: takes what the first one told it out of its variables, leads the box's
+/// pipes into the box ([`pipe_name::led_into_the_box`]) until all in it has ended, has a program of
+/// ours make a pipe there unless the host says that was seen, then starts the program suspended in
+/// the container, in a job that kills what is left when this returns or this
 /// helper exits, and resumes it. A request with a terminal size runs it on a terminal of its own.
 /// Output: the agent's exit code, why nothing started, or why the boundary ended the agent.
 pub fn run_in_own_logon() -> Result<u32, BoundaryError> {
     let told = logon::told()?;
+    let _name = pipe_name::led_into_the_box()?;
     let container = container::sid(&told.container)?;
     let capabilities = container::capabilities(&told.capabilities)?;
     let job = job::Job::new(told.active_processes)?;
+    if !told.request.pipes_checked {
+        pipe_name::checked_in_the_box(&container, &capabilities, &job)?;
+    }
     match told.request.terminal {
         Some(size) => pty::start(&told.request, size, &container, &capabilities, job),
         None => launch::start(&told.request, &container, &capabilities, &job),
