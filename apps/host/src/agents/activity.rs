@@ -110,7 +110,7 @@ impl Event {
 
 /// What the owner can do about files that no other try of the host's deletes.
 const PART_LEFT_HELP: &str = if cfg!(target_os = "macos") {
-    "If they stay, eject any disk in that folder and turn off Locked in Finder's Get Info for each locked file there, then use Remove under Left over copies. Command-Shift-Period shows hidden folders in Finder"
+    "If they stay, press Command-Shift-Period in Finder to see that folder, eject any disk in it and turn off Locked in Get Info for its locked files, then use Remove under Left over copies"
 } else {
     "If they stay, unmount any disk in that folder and make sure you may delete the files there, then use Remove under Left over copies"
 };
