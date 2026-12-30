@@ -19,6 +19,8 @@ const SENTENCES: { readonly [code: string]: string } = {
   github_job_invalid: "The app couldn't run that request. Press it again.",
   github_input_too_large: "Something here is longer than GitHub takes. Shorten it and try again.",
   github_git_missing: "Git wasn't found on this computer. Install it, then try again.",
+  github_git_replaceable:
+    "Someone else who uses this computer could replace the git that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
   github_orgs_refused: "GitHub did not list your organizations. Allow this sign-in for them on GitHub, then reopen this form.",
   github_orgs_cut: "Only the first organizations are listed.",
   github_scope_missing_read_org: "This sign-in can't see your organizations. Sign in again to publish under one.",

@@ -3348,6 +3348,8 @@ const NO_ACCOUNT = "model_pick_none";
 
 const SENTENCES                                   = {
   exec_program_missing: "Claude Code wasn't found on this computer.",
+  exec_program_replaceable:
+    "Someone else who uses this computer could replace the program that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
   workflow_run_failed: "A step of this run failed.",
   workflow_graph_changed: "This build changed how that run works. Dismiss it and start again.",
   workflow_agent_refused: "The agent couldn't be started.",
@@ -3376,6 +3378,7 @@ const FIXES                                = {
   agents_account_key_missing: "accounts",
   agents_account_key_refused: "accounts",
   exec_program_missing: "harnesses",
+  exec_program_replaceable: "harnesses",
   agents_program_unreadable: "harnesses",
   agents_program_path_not_text: "harnesses",
   agent_access_unavailable: "settings-access",
@@ -3650,6 +3653,8 @@ const SENTENCES                                      = {
   github_job_invalid: "The app couldn't run that request. Press it again.",
   github_input_too_large: "Something here is longer than GitHub takes. Shorten it and try again.",
   github_git_missing: "Git wasn't found on this computer. Install it, then try again.",
+  github_git_replaceable:
+    "Someone else who uses this computer could replace the git that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
   github_orgs_refused: "GitHub did not list your organizations. Allow this sign-in for them on GitHub, then reopen this form.",
   github_orgs_cut: "Only the first organizations are listed.",
   github_scope_missing_read_org: "This sign-in can't see your organizations. Sign in again to publish under one.",

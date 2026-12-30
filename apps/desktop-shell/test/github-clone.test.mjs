@@ -160,7 +160,7 @@ const connector = [
 ].map((path) => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n");
 const CODES = [...new Set([
   ...[...connector.matchAll(/"((?:github|projects_home|clone)_[a-z_]+)"/gu)].map((match) => match[1]),
-  "cap_provider_absent", "github_git_missing", "github_job_invalid", "github_not_ready", "github_input_too_large",
+  "cap_provider_absent", "github_git_missing", "github_git_replaceable", "github_job_invalid", "github_not_ready", "github_input_too_large",
 ])].filter((code) => !["clone_status", "github_repo_name"].includes(code));
 
 test("every code the connector can answer has its own words with a next step, on each surface", async () => {
