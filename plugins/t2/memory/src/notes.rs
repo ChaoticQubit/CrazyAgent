@@ -7,6 +7,7 @@ use core::cmp::Reverse;
 use sdk::Refusal;
 use sdk::generated::memory::{Note, NotePage, NoteState};
 use sdk::json::{self, Json};
+pub(crate) use sdk::{hidden_char as hidden, hidden_text as hides};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -64,83 +65,6 @@ pub(crate) struct Given {
 
 pub(crate) fn refused(code: &str) -> Refusal {
     Refusal::Rejected { code: code.into() }
-}
-
-/// Controls other than a line feed and a tab, and the characters a reader cannot see or
-/// that reorder what is read.
-pub(crate) fn hidden(c: char) -> bool {
-    (c.is_control() && c != '\n' && c != '\t')
-        || matches!(
-            c,
-            '\u{00ad}'
-                | '\u{034f}'
-                | '\u{061c}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{17b4}'
-                | '\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fffb}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
-}
-
-/// The code points an emoji starts from.
-fn emoji_base(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00a9}'
-            | '\u{00ae}'
-            | '\u{203c}'
-            | '\u{2049}'
-            | '\u{2122}'
-            | '\u{2139}'
-            | '\u{2194}'..='\u{21aa}'
-            | '\u{231a}'..='\u{23ff}'
-            | '\u{24c2}'
-            | '\u{25aa}'..='\u{27bf}'
-            | '\u{2934}'
-            | '\u{2935}'
-            | '\u{2b05}'..='\u{2b55}'
-            | '\u{3030}'
-            | '\u{303d}'
-            | '\u{3297}'
-            | '\u{3299}'
-            | '\u{1f000}'..='\u{1faff}'
-    )
-}
-
-/// Whether a text holds a hidden character, the selector right after an emoji and the
-/// joiner between two aside.
-pub(crate) fn hides(text: &str) -> bool {
-    let base = |found: Option<char>| found.is_some_and(emoji_base);
-    let mut before = [None; 2];
-    let mut rest = text.chars().peekable();
-    while let Some(c) = rest.next() {
-        let [near, far] = before;
-        let after = rest.peek().copied();
-        let joins = match c {
-            '\u{fe0e}' | '\u{fe0f}' => {
-                base(near) && !matches!(after, Some('\u{fe00}'..='\u{fe0f}'))
-            }
-            '\u{200d}' => base(if near == Some('\u{fe0f}') { far } else { near }) && base(after),
-            _ => false,
-        };
-        if hidden(c) && !joins {
-            return true;
-        }
-        before = [Some(c), near];
-    }
-    false
 }
 
 /// A note's words as they are stored. Input: what was typed. Output: it with plain line

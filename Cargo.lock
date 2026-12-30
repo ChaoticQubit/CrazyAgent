@@ -1274,6 +1274,7 @@ dependencies = [
 name = "crazyagent-ui"
 version = "2.5.0"
 dependencies = [
+ "crazyagent-sdk",
  "serde",
  "serde_json",
 ]
