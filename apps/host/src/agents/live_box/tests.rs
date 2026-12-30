@@ -153,3 +153,22 @@ fn only_faint_words_are_the_programs_own() {
         assert_eq!(holds, Some(expected), "{row:?}");
     }
 }
+
+#[test]
+fn a_text_taller_than_claude_codes_box_is_text() {
+    let rule = "\u{2500}".repeat(8);
+    let tall = |above: &str| {
+        format!("{above}\r\n  the third line\r\n  the last\r\n{rule}\r\n  bypass permissions on")
+    };
+    let under = |words: &str| {
+        seen(
+            false,
+            tall(&format!("\u{2500}\u{2500} {words} {rule}")).as_bytes(),
+        )
+    };
+    assert_eq!(under("\u{2191} 12 more"), Some(Holds::Text));
+    for words in ["\u{2191} more", "\u{2193} 1 more", "\u{2191} 1 more choice"] {
+        assert_eq!(under(words), None, "{words}");
+    }
+    assert_eq!(seen(false, tall(&rule).as_bytes()), None);
+}

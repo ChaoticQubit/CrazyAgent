@@ -158,7 +158,8 @@ pub(super) fn started(codex: bool, screen: &vt100::Screen) -> bool {
 
 /// Claude Code's box: two rules that start at the edge of the screen, where no later line of a
 /// draft does, the mark of a message in the first row between them and one of the lines known
-/// to stand under it as the last on the screen.
+/// to stand under it as the last on the screen. A text taller than the box has its first rows
+/// and that mark out of sight, and the upper rule says so.
 fn claude_box(screen: &vt100::Screen, rows: &[&str], shell: bool) -> Option<Holds> {
     let last = rows.iter().rposition(|row| shown(row))?;
     let folded = rows[last].trim() == FOLDED_FOOTER;
@@ -170,6 +171,9 @@ fn claude_box(screen: &vt100::Screen, rows: &[&str], shell: bool) -> Option<Hold
     let first = within.first()?;
     if !ruled(rows[bottom]) || (folded && !within.iter().any(|row| row.contains(FOLDED))) {
         return None;
+    }
+    if scrolled(rows[top]) {
+        return Some(Holds::Text);
     }
     let sided = rows[top].starts_with('\u{256d}');
     let edge = |each: &char| *each == ' ' || (sided && *each == '\u{2502}');
@@ -250,6 +254,15 @@ fn ruled(row: &str) -> bool {
         && row
             .trim_end()
             .ends_with(['\u{2500}', '\u{256e}', '\u{256f}'])
+}
+
+/// Whether the upper rule of Claude Code's box says that rows of its text are above it.
+fn scrolled(rule: &str) -> bool {
+    let count = rule
+        .trim_matches(['\u{2500}', ' '])
+        .strip_prefix("\u{2191} ")
+        .and_then(|words| words.strip_suffix(" more"));
+    count.is_some_and(|count| !count.is_empty() && count.bytes().all(|each| each.is_ascii_digit()))
 }
 
 /// Where Claude Code's line under its input box starts: the last row that shows anything, when
