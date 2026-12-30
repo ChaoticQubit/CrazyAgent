@@ -2,12 +2,13 @@
 
 mod agent_windows;
 
-use agent_windows::{Agent, GIT, list};
+use agent_windows::{Agent, GIT, list, user_folder};
 use crazyagent_win_sandbox::dacl::DRIVE_ROOT_RIGHTS;
 use crazyagent_win_sandbox::places::{CAPABILITY, CAPABILITY_NAME, Kind, same_entries};
 use crazyagent_win_sandbox::profile::Capability;
 use crazyagent_win_sandbox::{Place, closed_to_agents, elevated, fixed_drives};
 use std::fs::File;
+use std::ops::Deref;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::Command;
 use windows_sys::Win32::Foundation::LocalFree;
@@ -62,6 +63,29 @@ impl Drop for Opened {
     }
 }
 
+/// An agent with a folder of its own directly below this user's, removed when dropped.
+struct Placed {
+    agent: Agent,
+    _top: tempfile::TempDir,
+}
+
+impl Placed {
+    fn new(container: &str, capabilities: Vec<Capability>) -> Self {
+        let top = user_folder();
+        let grants = top.path().join("grants");
+        let agent = Agent::below(container, capabilities, top.path(), &grants, &[]);
+        Self { agent, _top: top }
+    }
+}
+
+impl Deref for Placed {
+    type Target = Agent;
+
+    fn deref(&self) -> &Agent {
+        &self.agent
+    }
+}
+
 #[test]
 fn asked_from_inside() {
     agent_windows::answer();
@@ -102,15 +126,15 @@ fn the_capability_is_the_one_windows_derives() {
 fn git_makes_a_commit_in_a_project_under_the_users_folder_only_after_the_step() {
     let _alone = alone();
     let ours = || vec![Capability::AgentPlaces];
-    let (before, said) = Agent::new("crazyagent.test.places.before", ours()).commits();
+    let (before, said) = Placed::new("crazyagent.test.places.before", ours()).commits();
     assert!(!before, "{said}");
     let opened = Opened::new();
-    let (after, said) = Agent::new("crazyagent.test.places.after", ours()).commits();
+    let (after, said) = Placed::new("crazyagent.test.places.after", ours()).commits();
     assert!(after, "{said}");
-    let (without, said) = Agent::new("crazyagent.test.places.without", Vec::new()).commits();
+    let (without, said) = Placed::new("crazyagent.test.places.without", Vec::new()).commits();
     assert!(!without, "{said}");
     drop(opened);
-    let (closed, said) = Agent::new("crazyagent.test.places.closed", ours()).commits();
+    let (closed, said) = Placed::new("crazyagent.test.places.closed", ours()).commits();
     assert!(!closed, "{said}");
 }
 
@@ -121,9 +145,9 @@ fn git_makes_a_commit_in_a_project_under_the_users_folder_only_after_the_step() 
 #[ignore = "changes access lists of this computer and takes them back; needs an administrator"]
 fn an_entry_for_our_capability_lets_no_other_container_in() {
     let _alone = alone();
-    let ours = Agent::new("crazyagent.test.places.ours", vec![Capability::AgentPlaces]);
-    let bare = Agent::new("crazyagent.test.places.bare", Vec::new());
-    let other = Agent::new(
+    let ours = Placed::new("crazyagent.test.places.ours", vec![Capability::AgentPlaces]);
+    let bare = Placed::new("crazyagent.test.places.bare", Vec::new());
+    let other = Placed::new(
         "crazyagent.test.places.other",
         vec![Capability::InternetClient],
     );
@@ -235,7 +259,7 @@ fn git_told_its_repository_still_needs_the_null_device() {
     let _alone = alone();
     let opened = Opened::new();
     let tried = |name: &str| {
-        let agent = Agent::new(name, vec![Capability::AgentPlaces]);
+        let agent = Placed::new(name, vec![Capability::AgentPlaces]);
         let made = Command::new(GIT)
             .args(["init", "-q", "."])
             .current_dir(&agent.project)

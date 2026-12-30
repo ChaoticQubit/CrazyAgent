@@ -22,9 +22,9 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
   ROWS: >-
     binary(places_windows)
-    | (binary(ways_windows) - test(=git_makes_a_commit_two_folders_below_a_closed_one) - test(=the_cost_of_the_ways_of_a_start_is_measured))
+    | (binary(ways_windows) - test(=git_makes_a_commit_two_folders_below_a_closed_one) - test(=the_cost_of_the_ways_of_a_start_is_measured) - test(=a_folder_this_user_may_not_change_stops_the_start_and_is_named))
   EXPECTED_ROWS: "15"
-  EXPECTED_ORDINARY: "11"
+  EXPECTED_ORDINARY: "12"
   RED_BEFORE: >-
     egress::tests::a_redirect_is_answered_and_never_followed
   EXPECTED_WHOLE: "443"
@@ -90,6 +90,7 @@ jobs:
         run: cargo clippy --locked --keep-going --all-targets --message-format short -p crazyagent-win-sandbox -p crazyagent-win-setup -p crazyagent-kernel-sandbox -- -D warnings
 
       - name: Build the rows an ordinary user runs, with the helper as a release has it
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           mkdir -p C:/plain
@@ -102,6 +103,7 @@ jobs:
           ls -l C:/plain target/release/crazyagent-win-boundary.exe
 
       - name: The rows as an ordinary user after the administrator step
+        if: ${{ !cancelled() }}
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -123,7 +125,7 @@ jobs:
             'set HOME=',
             'if not exist "%TEMP%" mkdir "%TEMP%"',
             'if "%1"=="first" goto end',
-            'whoami /groups > groups.txt',
+            'whoami /all > groups.txt',
             'ways_windows.exe --include-ignored --test-threads=1 --nocapture > rows.txt 2>&1',
             ':end',
             'echo done > done-%1.txt'
@@ -144,11 +146,13 @@ jobs:
           & C:\plain\setup.exe place $user.SID.Value
           "place=$LASTEXITCODE"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Invoke-Plain rows 1200
-          & 'C:\Program Files\CrazyAgent Agent Access\crazyagent-agent-access.exe' withdraw $user.SID.Value
-          "withdraw=$LASTEXITCODE"
+          try { Invoke-Plain rows 1200 } finally {
+            & 'C:\Program Files\CrazyAgent Agent Access\crazyagent-agent-access.exe' withdraw $user.SID.Value
+            "withdraw=$LASTEXITCODE"
+          }
           Save-Lists 'after.txt'
           Copy-Item C:\plain\rows.txt, C:\plain\groups.txt $answers
+          Get-Content C:\plain\groups.txt | Select-String 'Privilege'
           Get-Content C:\plain\rows.txt -Encoding UTF8
           exit 0
       - name: Every ordinary row passed, the cost is said and every list is the one before

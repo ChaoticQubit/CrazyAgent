@@ -1,4 +1,3 @@
-use crazyagent_win_sandbox::container_sid;
 use crazyagent_win_sandbox::profile::{BoundaryProfile, Capability, check_path};
 use std::fs::{self, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
@@ -61,27 +60,15 @@ fn text(path: &Path) -> String {
     text
 }
 
-/// One agent's folders below this user's own folder, and its box.
+/// One agent's folders and its box.
 pub struct Agent {
-    _top: Option<tempfile::TempDir>,
     pub root: PathBuf,
-    pub sid: Vec<u8>,
     pub project: PathBuf,
     pub home: PathBuf,
     pub profile: PathBuf,
 }
 
 impl Agent {
-    /// An agent with a new folder of its own directly below this user's. Inputs: its container and
-    /// capabilities. Output: the agent.
-    pub fn new(container: &str, capabilities: Vec<Capability>) -> Self {
-        let top = user_folder();
-        let root = top.path().to_owned();
-        let mut agent = Self::below(container, capabilities, &root, &root.join("grants"), &[]);
-        agent._top = Some(top);
-        agent
-    }
-
     /// An agent in a folder the row made. Inputs: its container and capabilities, the folder for
     /// its own ones, the grants folder and the folders it only reads. Output: the agent.
     pub fn below(
@@ -107,9 +94,7 @@ impl Agent {
         };
         fs::write(&profile, words.encode().unwrap()).unwrap();
         Self {
-            _top: None,
             root: root.to_owned(),
-            sid: container_sid(container).unwrap(),
             project,
             home,
             profile,
@@ -191,16 +176,9 @@ impl Agent {
     }
 }
 
-/// A program of Windows. Input: its file name. Output: its path.
-pub fn system(program: &str) -> String {
-    format!(
-        r"{}\System32\{program}",
-        std::env::var("SystemRoot").unwrap()
-    )
-}
-
-/// The program [`Agent::asks`] starts in the box; without its variable it does nothing. Each test file has a row `asked_from_inside` that calls this. A
-/// refusal counts only as access denied, so an object that is missing is never one.
+/// The program [`Agent::asks`] starts in the box; without its variable it does nothing. Each test
+/// file has a row `asked_from_inside` that calls this. A refusal counts only as access denied, so
+/// an object that is missing is never one.
 pub fn answer() {
     let Ok(line) = std::env::var(ASK) else {
         return;
