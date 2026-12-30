@@ -12,6 +12,8 @@ use crate::sdk_install::{Installs, Task};
 pub(super) mod address;
 /// Which remotes the owner lets a project reach.
 pub(super) mod allowed;
+/// The commands the owner's settings name, and why one is not used.
+mod command;
 /// The project's own index, held and changed for one command.
 pub(super) mod index;
 /// The host's own copy of a remote, where its git signs in.
@@ -28,6 +30,8 @@ pub(super) mod reach;
 pub(super) mod remote;
 /// How the owner signs in.
 pub(super) mod sign_in;
+/// The files and commands a line of ssh's settings names.
+mod ssh_names;
 /// The files ssh takes the owner's settings from.
 mod ssh_settings;
 

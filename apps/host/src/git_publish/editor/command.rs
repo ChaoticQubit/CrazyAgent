@@ -1,0 +1,277 @@
+use std::path::{Path, PathBuf};
+
+use super::sign_in::Trust;
+use super::ssh_names::{self, CONTROL, IDENTITY, LIBRARY};
+
+/// Stands for the owner's home while a shell's words are taken apart.
+const HOME_MARK: char = '\u{1}';
+/// The options of ssh that something follows.
+const SSH_FOLLOWED: &str = "bceilmopBDEFIJLOPQRSWw";
+/// The option by which git's own helper is told its file, which may be cut short.
+const FILE_OPTION: &str = "--file";
+
+/// Why something a setting names is not used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Why {
+    /// An agent may change it.
+    Theirs,
+    /// Only a shell or ssh can say what it is.
+    Unclear,
+    /// It is looked for from the folder the program runs in.
+    Short,
+}
+
+impl Why {
+    /// The sentence for the owner. Input: what names it, as a sentence starts with it.
+    pub(super) fn said(self, what: &str) -> String {
+        match self {
+            Self::Theirs => format!(
+                "{what} is in a project's folder or a temp folder, or uses something there, where \
+                 an agent may change it. Use your own terminal."
+            ),
+            Self::Unclear => format!(
+                "{what} is more than one plain command or path, so the editor cannot be sure that \
+                 no agent may change what it uses. Use your own terminal."
+            ),
+            Self::Short => format!(
+                "{what} names a file or program without its whole path, so the editor cannot be \
+                 sure which one is used. Write the path from the first `/` on, or use your own \
+                 terminal."
+            ),
+        }
+    }
+}
+
+/// Who runs a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum By {
+    /// git, to reach a remote over ssh.
+    Ssh,
+    /// git, for a name and a password.
+    Helper,
+    /// ssh or another command, where a percent sign may stand for something else.
+    Another,
+}
+
+/// Whether a mark in a setting may stand between a path and what is before or after it.
+fn apart(mark: char) -> bool {
+    mark.is_whitespace() || "\"'!=:;,<>()".contains(mark)
+}
+
+/// The words a shell makes of one plain command, with the owner's home where the shell puts it for
+/// `$HOME` or `~`. Inputs: the text and the home. Output: the words, or none when the text holds a
+/// pattern, a second command, a way back up, a space that is none to a shell or anything else that
+/// the shell alone can work out.
+fn words_of(text: &str, home: &str) -> Option<Vec<String>> {
+    let unclear = |mark: char| {
+        "`\\*?[]{}();|&\n\r".contains(mark) || (mark.is_whitespace() && !" \t".contains(mark))
+    };
+    if text.contains(HOME_MARK) {
+        return None;
+    }
+    let mut parts = text.split('$');
+    let mut whole = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let named = part
+            .strip_prefix("HOME")
+            .filter(|rest| !rest.starts_with(|next: char| next == '_' || next.is_alphanumeric()));
+        match (
+            part.strip_prefix("{HOME}").or(named),
+            part.strip_prefix('@'),
+        ) {
+            (Some(rest), _) => {
+                whole.push(HOME_MARK);
+                whole.push_str(rest);
+            }
+            (None, Some(rest)) => whole.push_str(rest),
+            (None, None) => return None,
+        }
+    }
+    let of_another = whole
+        .split('~')
+        .skip(1)
+        .any(|rest| rest.starts_with(|next: char| !next.is_whitespace() && !"/\"'".contains(next)));
+    if whole.contains(unclear) || of_another {
+        return None;
+    }
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    let mut marks = whole.chars().peekable();
+    while let Some(mark) = marks.next() {
+        let ends = marks
+            .peek()
+            .is_none_or(|next| *next == '/' || next.is_whitespace());
+        match quote {
+            Some(open) if mark == open => quote = None,
+            Some('\'') if mark == HOME_MARK => return None,
+            None if mark == '"' || mark == '\'' => {
+                quote = Some(mark);
+                word.get_or_insert_default();
+            }
+            None if mark.is_whitespace() => words.extend(word.take()),
+            None if mark == '~' && word.is_none() && ends => word = Some(HOME_MARK.to_string()),
+            _ => word.get_or_insert_default().push(mark),
+        }
+    }
+    words.extend(word);
+    let back_up = |word: &String| {
+        let mut parts = word.split(|mark| mark == '/' || apart(mark));
+        parts.any(|part| part.ends_with(".."))
+    };
+    if quote.is_some() || words.iter().any(back_up) {
+        return None;
+    }
+    let words = words.iter().map(|word| word.replace(HOME_MARK, home));
+    Some(words.collect())
+}
+
+/// The paths a text may name. A path starts at the first slash after a space or a mark, or at the
+/// owner's home, and ends at the next space or mark, or goes on to the end of the text, since a
+/// folder's name may have spaces in it. Inputs: the text and the owner's home.
+pub(super) fn named_in(text: &str, home: &Path) -> Vec<PathBuf> {
+    let first = |at: &usize| {
+        let before = text[..*at].rsplit(apart).next();
+        text[*at..].starts_with("~/") || !before.unwrap_or_default().contains('/')
+    };
+    let starts = text.match_indices(['/', '~']).map(|(at, _)| at);
+    let paths = starts.filter(first).flat_map(|at| {
+        let whole = &text[at..];
+        [whole.split(apart).next().unwrap_or_default(), whole]
+    });
+    paths
+        .filter_map(|path| match path.strip_prefix('~') {
+            Some("") => Some(home.to_owned()),
+            Some(rest) => Some(home.join(rest.strip_prefix('/')?)),
+            None => Some(PathBuf::from(path)),
+        })
+        .collect()
+}
+
+/// The whole paths the words of a command may have a program open, and the programs they name.
+/// Inputs: the words and what is known of the owner.
+fn paths_of(words: &[String], trust: &Trust<'_>) -> Vec<PathBuf> {
+    let named = |word: &String| named_in(word, &trust.home);
+    let mut paths: Vec<_> = words.iter().flat_map(named).collect();
+    let within: Vec<_> = paths
+        .iter()
+        .flat_map(|folder| words.iter().map(|word| folder.join(word)))
+        .collect();
+    paths.extend(within);
+    let helper = words.first().map(|name| format!("git-credential-{name}"));
+    let between = |mark: char| mark.is_whitespace() || "=\"'".contains(mark);
+    let names = words.iter().flat_map(|word| word.split(between));
+    let names = names.chain(helper.as_deref());
+    let names = names.filter(|name| !name.is_empty() && !name.contains('/'));
+    paths.extend(names.flat_map(|name| trust.started(name)));
+    paths
+}
+
+/// A path that says where its file is by itself. Input: the name. Output: the path, or why a
+/// shorter name is not used.
+pub(super) fn whole(name: &str) -> Result<&Path, Why> {
+    let path = Path::new(name);
+    path.is_absolute().then_some(path).ok_or(Why::Short)
+}
+
+/// Judges a word that is no option of ssh: the files its parts name and those a shell writes to or
+/// reads from for it. Inputs: the word, the one after it and who runs the command.
+fn plain(word: &str, next: Option<&str>, by: By) -> Result<(), Why> {
+    let mut parts = word.split(['<', '>']);
+    let first = parts.next().unwrap_or_default();
+    let mut redirected = parts.peekable();
+    while let Some(part) = redirected.next() {
+        match (part, redirected.peek()) {
+            ("", Some(_)) => {}
+            ("", None) => _ = whole(next.unwrap_or_default())?,
+            (file, _) => _ = whole(file)?,
+        }
+    }
+    let (option, value) = match first.split_once('=') {
+        Some((option, value)) => (option, Some(value)),
+        None => (first, None),
+    };
+    if option.len() > 2 && FILE_OPTION.starts_with(option) {
+        whole(value.or(next).unwrap_or_default())?;
+    }
+    for part in first.split('=') {
+        let attached = part.starts_with('-') && part.get(2..).is_some_and(|at| at.starts_with('/'));
+        let elsewhere = part.contains("://");
+        if part.contains('/') && !elsewhere {
+            if !part.starts_with('/') && !attached {
+                return Err(Why::Short);
+            }
+            if by == By::Another && part.contains('%') {
+                return Err(Why::Unclear);
+            }
+        }
+        if part == "." {
+            return Err(Why::Short);
+        }
+    }
+    Ok(())
+}
+
+/// Judges what a command names. Inputs: the command, who runs it and what decides whether an agent
+/// can change something. Output: the files it has ssh take settings from, which are still to be
+/// judged, or why the command is not used.
+pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<Vec<PathBuf>, Why> {
+    let program = text.strip_prefix('!').filter(|_| by == By::Helper);
+    let by_name = by == By::Helper && program.is_none() && !text.starts_with('/');
+    let home = trust.home.to_str().ok_or(Why::Unclear)?;
+    let words = words_of(program.unwrap_or(text), home).ok_or(Why::Unclear)?;
+    if paths_of(&words, trust)
+        .iter()
+        .any(|path| trust.changeable(path))
+    {
+        return Err(Why::Theirs);
+    }
+    if by_name && words.first().is_some_and(|name| name.contains('/')) {
+        return Err(Why::Short);
+    }
+    let is_ssh = |word: &String| word == "ssh" || word.ends_with("/ssh");
+    let ssh = match by {
+        By::Ssh => Some(0),
+        By::Helper | By::Another => words.iter().position(is_ssh),
+    };
+    let mut files = Vec::new();
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        let next = words.get(at + 1).map(String::as_str);
+        let options = word
+            .strip_prefix('-')
+            .filter(|_| ssh.is_some_and(|ssh| ssh <= at));
+        let followed = options.and_then(|options| {
+            let end = options.find(|option| SSH_FOLLOWED.contains(option))?;
+            let option = options[end..].chars().next()?;
+            Some((option, &options[end + 1..]))
+        });
+        let before = at.checked_sub(1).and_then(|before| words.get(before));
+        at += 1;
+        if let Some((option, attached)) = followed {
+            let value = match attached {
+                "" => {
+                    at += 1;
+                    next.ok_or(Why::Short)?
+                }
+                attached => attached,
+            };
+            match option {
+                'F' if value.eq_ignore_ascii_case("none") => {}
+                'F' => files.push(whole(value)?.to_owned()),
+                'E' => _ = whole(value)?,
+                'i' => ssh_names::file(&IDENTITY, value, trust)?,
+                'S' => ssh_names::file(&CONTROL, value, trust)?,
+                'I' => ssh_names::file(&LIBRARY, value, trust)?,
+                'o' => files.extend(ssh_names::line(value, trust)?),
+                _ => plain(value, None, by)?,
+            }
+            continue;
+        }
+        let script = before.is_some_and(|word| word.starts_with('-') && word.ends_with('c'));
+        let several = word.contains([' ', '\t']) && !word.starts_with(['/', '-']);
+        match script || several {
+            true => files.extend(judged(word, By::Another, trust)?),
+            false => plain(word, next, by)?,
+        }
+    }
+    Ok(files)
+}
