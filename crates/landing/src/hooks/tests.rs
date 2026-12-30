@@ -304,6 +304,11 @@ impl Project {
             commit: made.clone(),
         });
         run(Verb::Refresh { lease: lease() });
+        fs::remove_file(self.lease.path.join("a.txt")).expect("removed");
+        run(Verb::StagedOut {
+            lease: lease(),
+            path: text("a.txt"),
+        });
         run(Verb::SkipWorktree {
             lease: lease(),
             paths: vec![text("a.txt")],

@@ -81,6 +81,10 @@ fn verbs() -> Vec<Verb> {
             lease: lease(),
             paths: vec!["docs/link".to_owned(), "a b/c".to_owned()],
         },
+        Verb::StagedOut {
+            lease: lease(),
+            path: "a b/c".to_owned(),
+        },
         Verb::Refresh { lease: lease() },
         Verb::DiffFiles { lease: lease() },
     ]
@@ -177,6 +181,13 @@ fn with_each_field(value: &str) -> Vec<(Prefix, Verb)> {
             },
         ),
         (
+            prefix(),
+            Verb::StagedOut {
+                lease: lease(),
+                path: text.clone(),
+            },
+        ),
+        (
             Prefix {
                 repo: path.clone(),
                 none: none(),
@@ -210,7 +221,7 @@ fn an_option_shaped_caller_value_is_refused_or_passed_after_the_separator() {
             refused += 1;
         }
     }
-    assert_eq!(refused, OPTION_SHAPED_VALUES.len() * 12);
+    assert_eq!(refused, OPTION_SHAPED_VALUES.len() * 13);
     for verb in verbs() {
         let built = words(&prefix(), &verb).unwrap();
         assert!(
@@ -508,6 +519,7 @@ fn every_verb_builds_its_fixed_words_then_the_separator() {
                 "a b/c",
             ],
         ),
+        (true, vec!["checkout-index", "-q", "--", "a b/c"]),
         (true, vec!["update-index", "-q", "--refresh"]),
         (true, vec!["diff-files", "--name-only", "-z"]),
     ]
@@ -631,7 +643,7 @@ fn no_verb_prunes_or_forces() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 14);
+    assert_eq!(checked, 15);
 }
 
 /// A commit that is not 40 or 64 lower-case hex is refused in every verb that takes one,
