@@ -78,6 +78,10 @@ pub mod python_tool;
 /// capability, read and checked against the artifacts it names before the engine admits a
 /// boundary as qualified.
 pub mod qualification;
+/// The control group one Linux run is ended whole with: where this process may make one, whether
+/// one still holds a process, and which commands start such a run.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod run_group;
 /// The owner's app-wide sandbox settings: the three Linux options and the stored value with
 /// the version of the read that showed it, as the engine saves them and every client reads
 /// them.

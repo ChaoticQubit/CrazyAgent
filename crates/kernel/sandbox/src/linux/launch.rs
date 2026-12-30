@@ -29,6 +29,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::linux::cgroup::RUN_GROUP;
 use crate::linux::helper::egress::SLIRP_PATHS;
 use crate::linux::helper::landlock::*;
 use crate::linux::helper::*;
@@ -535,8 +536,8 @@ impl LinuxSandbox {
 
     /// Whether stopping a run in this sandbox ends every process it started, those in a session of
     /// their own included: bubblewrap's process namespace ends with its outer process
-    /// ([`NEST_ARGS`]), while under the plain Landlock helper such a process leaves the group a
-    /// stop kills and outlives the run. Output: the answer.
+    /// ([`NEST_ARGS`]), while under the plain Landlock helper only the control group a contained
+    /// start gives the run ([`crate::linux::cgroup::contained`]) does. Output: the answer.
     pub(crate) fn ends_every_session(&self) -> bool {
         !matches!(self.backend, LinuxBackend::Landlock { .. })
     }
@@ -689,6 +690,9 @@ impl LinuxSandbox {
             .envs(env.iter().map(|(name, value)| (name, value)))
             .current_dir(cwd)
             .process_group(0);
+        if confined && matches!(self.backend, LinuxBackend::Landlock { .. }) {
+            command.env(RUN_GROUP, "");
+        }
         assert!(command.get_args().any(|arg| arg == "--"));
         Ok(command)
     }

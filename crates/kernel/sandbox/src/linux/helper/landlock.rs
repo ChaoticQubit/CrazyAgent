@@ -382,13 +382,32 @@ pub(super) fn refuse_sockets(tcp_only: bool, plain_tcp: bool) -> Result<(), Stri
         );
         rules.insert(X32_SYSCALL_BIT | libc::SYS_io_uring_setup, Vec::new());
     }
+    refuse(rules, libc::EACCES)
+}
+
+/// Installs the seccomp filter of a run in a control group of its own: `clone3` answers `ENOSYS`,
+/// as on a kernel without it, so programs start processes and threads by `clone`, which cannot
+/// name another control group for the child. Output: the installed filter, or the reason this
+/// kernel or architecture cannot hold it.
+pub(super) fn refuse_clone3() -> Result<(), String> {
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    rules.insert(libc::SYS_clone3, Vec::new());
+    #[cfg(target_arch = "x86_64")]
+    rules.insert(X32_SYSCALL_BIT | libc::SYS_clone3, Vec::new());
+    refuse(rules, libc::ENOSYS)
+}
+
+/// Installs a seccomp filter on this process and those it starts. Inputs: the calls it refuses by
+/// number, each with the arguments it refuses, none for all, and the error they get. Output: Ok, or
+/// the reason this kernel or architecture cannot hold it.
+fn refuse(rules: BTreeMap<i64, Vec<SeccompRule>>, error: i32) -> Result<(), String> {
     let arch: TargetArch = std::env::consts::ARCH
         .try_into()
         .map_err(|error| format!("seccomp: {error}"))?;
     let filter = SeccompFilter::new(
         rules,
         SeccompAction::Allow,
-        SeccompAction::Errno(libc::EACCES as u32),
+        SeccompAction::Errno(error.unsigned_abs()),
         arch,
     )
     .map_err(|error| format!("seccomp: {error}"))?;
