@@ -89,6 +89,8 @@ test("a message that was refused or unconfirmed says which in plain words", asyn
   const [row] = agents.rows(agents.rows()[0].node);
   const send = () => stand.commands.get("crazyagent.agents.message")(row.node);
   await send();
+  answer = { kind: "rejected", code: "agents_terminal_unjudged" };
+  await send();
   answer = { kind: "rejected", code: "agents_terminal_draft" };
   await send();
   answer = { kind: "rejected", code: "ide_messages_too_many" };
@@ -100,6 +102,7 @@ test("a message that was refused or unconfirmed says which in plain words", asyn
   const unsure = "CrazyAgent could not confirm the agent got this message. Check its terminal before you send it again.";
   assert.deepEqual(stand.said, [
     ["warning", "Not sent. The agent is waiting for a choice in its terminal. Answer that first."],
+    ["warning", "Not sent. CrazyAgent cannot tell whether the agent is asking something in its terminal. Answer or type there."],
     ["warning", "Not sent. The input box in the agent's terminal holds text, yours or a suggestion of the agent's. Send or clear yours first, or type this message there."],
     ["warning", "Not sent. That was many messages in a short time, and each can cost a turn. Wait half a minute and send it again."],
     ["warning", unsure],

@@ -5,6 +5,7 @@ const GONE = "This editor has lost CrazyAgent. Press Close editor above it in Cr
 const SHAPE = "The message has no text, or more than fits.";
 const SENTENCES = {
     agents_terminal_asking: "The agent is waiting for a choice in its terminal. Answer that first.",
+    agents_terminal_unjudged: "CrazyAgent cannot tell whether the agent is asking something in its terminal. Answer or type there.",
     agents_terminal_not_ready: "The agent is still starting. Try again in a moment.",
     agents_terminal_draft: "The input box in the agent's terminal holds text, yours or a suggestion of the agent's. Send or clear yours first, or type this message there.",
     agents_terminal_unread: "CrazyAgent cannot tell whether you have something half typed in the agent's terminal. Type this message there.",

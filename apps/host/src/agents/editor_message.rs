@@ -12,6 +12,8 @@ const CALLER: &str = "editor";
 /// How long Enter is offered to a terminal whose input is full.
 const ENTER_WITHIN: Duration = Duration::from_secs(2);
 const ENTER_AGAIN: Duration = Duration::from_millis(50);
+/// The rows at the end of a screen that an open question's marked choice is named from.
+const ASKED_LINES: usize = 16;
 /// How long the program is given to draw what the owner typed before its screen is believed.
 const ECHOED: Duration = Duration::from_secs(2);
 const PASTE_OFF: &[u8] = b"\x1b[?2004l";
@@ -24,9 +26,10 @@ const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 /// # Errors
 ///
 /// `agents_terminal_not_ready` for a program that has not shown it reads input,
-/// `agents_terminal_asking` for one that may wait for a choice, which Enter would make: Claude
-/// Code whose input box is not seen, or Codex whose box is not seen under a screen that holds a
-/// marked choice or is not whole, and
+/// `agents_terminal_asking` or `agents_terminal_unjudged` for one that may wait for a choice,
+/// which Enter would make: Claude Code whose input box is not seen, or Codex whose box is not
+/// seen under a screen that holds a marked choice or is not whole. The first code is for a
+/// harness's own mark on a choice at the end of the screen. And
 /// `agents_message_invalid` for a text that types nothing.
 fn keys(text: &str, codex: bool, printed: &[u8], cut: bool) -> Result<Vec<u8>, &'static str> {
     let mut drawn = typing::drawn(printed);
@@ -40,12 +43,21 @@ fn keys(text: &str, codex: bool, printed: &[u8], cut: bool) -> Result<Vec<u8>, &
     let contents = screen.contents();
     let rows: Vec<&str> = contents.lines().collect();
     let open = if codex {
-        typing::codex_box(&rows) || !(cut || scrolled || rows.iter().any(|row| marked(row)))
+        typing::codex_box(&rows)
+            || !(cut || scrolled || rows.iter().any(|row| marked(row).is_some()))
     } else {
         input_box(&contents).is_some()
     };
     if !open {
-        return Err("agents_terminal_asking");
+        let end = rows.iter().rev().filter(|row| typing::shown(row));
+        let asked = end
+            .take(ASKED_LINES)
+            .any(|row| matches!(marked(row), Some('\u{276f}' | '\u{203a}')));
+        return Err(if asked {
+            "agents_terminal_asking"
+        } else {
+            "agents_terminal_unjudged"
+        });
     }
     let typed = if pastes {
         typing::paste(text)
@@ -115,15 +127,16 @@ fn inside(row: &str) -> &str {
         .trim()
 }
 
-/// Whether a row holds a numbered choice with a mark on it.
-fn marked(row: &str) -> bool {
+/// The mark on a row that holds a numbered choice with one.
+fn marked(row: &str) -> Option<char> {
     let row = row.trim_start_matches([' ', '\t', '\u{2502}', '|']);
-    let Some(choice) = row.strip_prefix(['\u{276f}', '\u{203a}', '>']) else {
-        return false;
-    };
-    let choice = choice.trim_start();
+    let mark = row.chars().next()?;
+    let choice = row
+        .strip_prefix(['\u{276f}', '\u{203a}', '>'])?
+        .trim_start();
     let rest = choice.trim_start_matches(|each: char| each.is_ascii_digit());
-    rest.len() < choice.len() && rest.starts_with(['.', ')'])
+    let numbered = rest.len() < choice.len() && rest.starts_with(['.', ')']);
+    numbered.then_some(mark)
 }
 
 impl AgentCaps {
@@ -391,6 +404,23 @@ mod tests {
                     assert!(seen.is_err(), "codex {codex}, {rows} rows: {shown}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_screen_that_cannot_be_judged_is_not_called_a_question() {
+        let quoted = "> 1. first\r\n\r\nUpdate available";
+        let working = "> 1. first\r\n\r\n\u{2022} Working (3s \u{b7} esc to interrupt)";
+        for (codex, shown, code) in [
+            (false, quoted.to_owned(), "agents_terminal_unjudged"),
+            (true, working.to_owned(), "agents_terminal_unjudged"),
+            (false, "no box here".to_owned(), "agents_terminal_unjudged"),
+            (false, question("\u{276f}", 6), "agents_terminal_unjudged"),
+            (false, question("\u{276f}", 1), "agents_terminal_asking"),
+            (true, question("\u{203a}", 1), "agents_terminal_asking"),
+        ] {
+            let printed = format!("{ON}{shown}");
+            assert_eq!(sent(codex, &printed, false), Err(code), "{codex} {shown}");
         }
     }
 
