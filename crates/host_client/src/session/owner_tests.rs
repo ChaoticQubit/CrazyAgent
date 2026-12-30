@@ -557,7 +557,7 @@ fn every_action_that_reaches_the_sheet_has_words_of_its_own() {
     }
 }
 
-fn naming(request: &Value) -> Reply {
+pub(super) fn naming(request: &Value) -> Reply {
     let capability = request["capability"].as_str().unwrap_or_default();
     match (request["op"].as_str(), capability) {
         (Some("call"), "projects.list") if !request["input"].to_string().contains(":32}") => {
@@ -594,7 +594,7 @@ fn naming(request: &Value) -> Reply {
     }
 }
 
-async fn asked(capability: &str, input: Value) -> Value {
+pub(super) async fn asked(capability: &str, input: Value) -> Value {
     let stub = Stub::start(naming).await;
     let session = stub.session();
     let answer = session

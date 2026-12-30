@@ -1,4 +1,5 @@
 mod parts;
+mod skills;
 mod words;
 
 use super::{Phase, Session, Slot, Waiting, answer_of, code_of, failed, lock};
@@ -159,7 +160,7 @@ fn want(capability: &str, reply: &Value) -> Option<Want> {
 }
 
 /// One call held until the owner answers: the plugin, its slot and release count, the session
-/// that made it, and the capability and input exactly as the wire carries them.
+/// that made it, and the capability and input exactly as the wire will carry them.
 struct Held {
     plugin: String,
     slot: Arc<Slot>,
@@ -214,7 +215,8 @@ fn answered(reply: Value) -> Value {
 }
 
 impl Session {
-    /// Holds a call the host refused until the owner confirms it or types its key. Inputs: the call as sent,
+    /// Holds a call the host refused until the owner confirms it or types its key. An import of
+    /// skills is held with the digests of the files the host sees now. Inputs: the call as sent,
     /// its capability and input text and the host's reply. Output: the ask for the frame, or
     /// none when the reply asks nothing of the owner or too many calls already wait.
     pub(super) async fn ask_of(
@@ -232,11 +234,19 @@ impl Session {
             Want::Folder { .. } => return None,
         };
         let action = words::action_of(named)?;
-        let sent_input = serde_json::from_str::<Value>(input).ok()?;
-        let detail = serde_json::to_string_pretty(&sent_input).ok()?;
+        let mut sent_input = serde_json::from_str::<Value>(input).ok()?;
         if lock(&self.asks).held.len() >= ASKS_MAX {
             return None;
         }
+        let drawn = match capability {
+            skills::IMPORT => self.look_at_skills(&sent.plugin, &mut sent_input).await,
+            _ => sent_input.clone(),
+        };
+        let bound = match capability {
+            skills::IMPORT => sent_input.to_string(),
+            _ => input.to_owned(),
+        };
+        let detail = serde_json::to_string_pretty(&sent_input).ok()?;
         let sheet = match &want {
             Want::Key { asker, .. } => {
                 let label = if words::bundled(asker) {
@@ -254,7 +264,7 @@ impl Session {
                 sheet.rows.insert(0, (label, asker.clone()));
                 sheet
             }
-            Want::Confirm | Want::Folder { .. } => self.rows(action, &sent_input).await,
+            Want::Confirm | Want::Folder { .. } => self.rows(action, &drawn).await,
         };
         let mut sheet = sheet;
         if capability == RESTART_ENGINE
@@ -299,7 +309,7 @@ impl Session {
             generation: sent.generation,
             session: sent.session,
             capability: capability.to_owned(),
-            input: input.to_owned(),
+            input: bound,
             want,
         };
         asks.held.insert(ticket, held);

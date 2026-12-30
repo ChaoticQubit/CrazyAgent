@@ -6,19 +6,22 @@ extern crate alloc;
 
 mod header;
 mod hooks;
+mod import;
 mod skills;
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
 use sdk::generated::packs::{
-    Hook, HookFolder, HookGroup, HookProblem, ListedHook, PacksChanged, Serve, Skill, SkillDetail,
-    SkillFile, emit_packs_changed,
+    FoundSkills, Hook, HookFolder, HookGroup, HookProblem, ImportedSkill, ListedHook, LookedSkill,
+    PacksChanged, Serve, Skill, SkillDetail, SkillFile, WantedSkill, emit_packs_changed,
 };
 use sdk::generated::{folders, storage};
 use sdk::launch::{Asked, Bundle};
 
+pub use crate::import::Copied;
 use crate::skills::Store;
 
 /// The plugin's server for the `packs` stem.
@@ -31,6 +34,30 @@ pub static PACKS: Packs = Packs;
 /// the launch. Output: the skills and hooks that are on, or the store's refusal.
 pub fn launch(host: &dyn sdk::Host, asked: &Asked<'_>) -> Result<Bundle, Refusal> {
     skills::given(&Live(host), asked)
+}
+
+/// Copies and checks the skills of a confirmed import, which can take long, without reading or
+/// writing the plugin's store. Inputs: a host bound to this plugin and the skills. Output: them,
+/// for [`recorded`].
+pub fn copied(host: &dyn sdk::Host, wanted: &[WantedSkill]) -> Vec<Copied> {
+    import::copy(&Live(host), &mut Live(host), wanted)
+}
+
+/// Adds the copied skills to the plugin's store and tells the screens, reading none of their
+/// files. Inputs: a host acting for `packs.import_skills`, the one project they are for, none
+/// for every one, and the skills. Output: what became of each, in order, or the store's refusal.
+pub fn recorded(
+    host: &dyn sdk::Host,
+    project: Option<&str>,
+    copied: Vec<Copied>,
+) -> Result<Vec<ImportedSkill>, Refusal> {
+    told(host, import::add(&mut Live(host), project, copied))
+}
+
+/// The ids of the kept folders that a skill or hook of the owner names. Input: a host bound to
+/// this plugin. Output: them, or a refusal when any record cannot be read.
+pub fn held(host: &dyn sdk::Host) -> Result<BTreeSet<String>, Refusal> {
+    skills::held(&Live(host))
 }
 
 /// Whether a skill with this description can be added, as far as its characters go.
@@ -81,6 +108,20 @@ impl Store for Live<'_> {
 
     fn drop_folder(&mut self, folder: &str) -> Result<(), Refusal> {
         folders::drop(self.0, folder.into()).map(|_| ())
+    }
+}
+
+impl import::Tools for Live<'_> {
+    fn found(&self, tool: &str, from: u32) -> Result<folders::FoundFolders, Refusal> {
+        folders::found(self.0, tool.into(), from)
+    }
+
+    fn look(&self, tool: &str, folder: &str) -> Result<folders::LookedFolder, Refusal> {
+        folders::look_found(self.0, tool.into(), folder.into())
+    }
+
+    fn keep(&mut self, tool: &str, folder: &str) -> Result<folders::KeptFolder, Refusal> {
+        folders::keep_found(self.0, tool.into(), folder.into())
     }
 }
 
@@ -144,6 +185,33 @@ impl Serve for Packs {
         folder: String,
     ) -> Result<String, Refusal> {
         told(host, skills::add(&mut Live(host), project, &folder))
+    }
+
+    /// Serves packs.find_skills.
+    fn find_skills(&self, host: &dyn sdk::Host, _: &'static str) -> Result<FoundSkills, Refusal> {
+        import::find(&Live(host), &Live(host))
+    }
+
+    /// Serves packs.look_skills.
+    fn look_skills(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        picked: Vec<WantedSkill>,
+    ) -> Result<Vec<LookedSkill>, Refusal> {
+        Ok(import::look(&Live(host), &picked))
+    }
+
+    /// Serves packs.import_skills.
+    fn import_skills(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: Option<String>,
+        wanted: Vec<WantedSkill>,
+    ) -> Result<Vec<ImportedSkill>, Refusal> {
+        let copied = import::copy(&Live(host), &mut Live(host), &wanted);
+        recorded(host, project.as_deref(), copied)
     }
 
     /// Serves packs.switch_skill.

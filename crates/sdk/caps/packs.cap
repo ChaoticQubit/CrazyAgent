@@ -2,6 +2,12 @@ events "Follow your skills and hooks"
 type Skill { name: text, description: text, project: option<text>, on: bool, on_here: bool }
 type SkillFile { path: text, bytes: u64 }
 type SkillDetail { name: text, description: text, header: list<text>, text: text, next: option<u64>, files: list<SkillFile> }
+type FoundSkill { tools: list<text>, folder: text, name: text, description: text }
+type LeftSkill { tool: text, folder: text, why: text }
+type FoundSkills { skills: list<FoundSkill>, more: u32, left: list<LeftSkill>, left_more: u32 }
+type WantedSkill { tool: text, folder: text, name: text, description: text, digest: option<text>, problem: option<text> }
+type LookedSkill { digest: option<text>, place: option<text>, problem: option<text> }
+type ImportedSkill { name: text, problem: option<text>, left_out: list<text>, left_out_count: u32 }
 type Hook { event: text, matcher: option<text>, command: text, timeout: option<u32> }
 type HookProblem { what: text, name: text }
 type HookFolder { name: text, description: text, hooks: list<Hook>, claude_only: list<text>, refused: list<HookProblem> }
@@ -22,6 +28,23 @@ capability packs.add_skill(project: option<text>, folder: text) -> text
   needs: packs.write
   access: write
   words: "Add a skill from a folder you picked, for the agents you start"
+  emits: PacksChanged { changed: bool }
+capability packs.find_skills() -> FoundSkills
+  tier: t2
+  needs: packs.write
+  access: write
+  words: "Look for the skills of your own Claude Code and Codex"
+capability packs.look_skills(skills: list<WantedSkill>) -> list<LookedSkill>
+  tier: t2
+  needs: packs.write
+  access: write
+  words: "See what a copy of the skills picked from your own Claude Code or Codex would hold"
+capability packs.import_skills(project: option<text>, skills: list<WantedSkill>) -> list<ImportedSkill>
+  tier: t2
+  needs: packs.confirm
+  access: write
+  confirm: owner
+  words: "Copy the skills shown from your own Claude Code or Codex, for the agents you start"
   emits: PacksChanged { changed: bool }
 capability packs.switch_skill(name: text, project: option<text>, on: bool) -> unit
   tier: t2

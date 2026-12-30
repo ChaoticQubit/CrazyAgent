@@ -17,11 +17,15 @@ const group = (over = {}) => ({
   name: "guard", project: null, on: true, on_here: true, claude_only: [], hooks: [{ ...hook(), on: true, on_here: true }], ...over,
 });
 const COPY = "a".repeat(64);
+const own = (name, over = {}) => ({ tools: ["claude"], folder: `${name}-folder`, name, description: `Does ${name}.`, ...over });
+const mine = (over = {}) => ({ skills: [own("review"), own("deploy", { tools: ["codex"] })], more: 0, left: [], left_more: 0, ...over });
+const imported = (over = {}) => ({ name: "review", problem: null, left_out: [], left_out_count: 0, ...over });
 const served = (skills, more = {}) => loadPlugin("packs-ui", {
   "packs.skills": () => ok(skills), "packs.add_skill": ok("tidy"), "packs.switch_skill": ok(null),
   "packs.remove_skill": ok(null), "packs.skill": () => ok(detail()), "packs.hooks": () => ok([]),
   "packs.hooks_in": () => ok(found()), "packs.add_hooks": ok(null), "packs.switch_hook": ok(null),
   "packs.remove_hooks": ok(null), "packs.leave_folder": ok(null),
+  "packs.find_skills": () => ok(mine()), "packs.import_skills": ({ skills: asked }) => ok(asked.map(({ name }) => imported({ name }))),
   "owner.keep_folder": ok({ done: true, folder: "a".repeat(64) }),
   "projects.list": ok({ items: [{ id: "p1", name: "Shop" }], more: false }), ...more,
 });
@@ -322,4 +326,144 @@ test("the most skills and hooks there can be are all drawn", async () => {
     assert.ok(drawn.includes('"hook:two:35"') && drawn.includes('"read:s63"') && drawn.includes('"approve"'));
     assert.ok(reply.page.nodes.length <= 2048, `${reply.page.nodes.length} parts`);
   }
+});
+
+test("the owner's own skills are looked for only after the button is pressed", async () => {
+  for (const [input, scope] of [[settings, null], [project, "p1"]]) {
+    const plugin = await served([skill()]);
+    for (const reply of Object.values(await plugin.renderBoth(input))) assert.ok(actions(reply.page).includes("import"));
+    assert.deepEqual(writes(plugin), []);
+    await plugin.act("import");
+    assert.deepEqual(writes(plugin), [["packs.find_skills", {}]]);
+    for (const reply of Object.values(await plugin.renderBoth(input))) {
+      const shown = JSON.stringify(reply.page);
+      for (const line of ["review (Claude Code)", "deploy (Codex)", "Does review.", "Does deploy."]) assert.ok(shown.includes(line), line);
+      assert.ok(actions(reply.page).includes("import-go") && !actions(reply.page).includes("add"));
+      assert.ok(reply.page.nodes.filter(({ component }) => component.kind === "switch").every(({ component }) => component.on === false));
+    }
+    await plugin.act("import-go", { "pick-0": "false", "pick-1": "true" });
+    assert.deepEqual(writes(plugin).at(-1), ["packs.import_skills", {
+      project: scope, skills: [{ tool: "codex", folder: "deploy-folder", name: "deploy", description: "Does deploy." }],
+    }]);
+    const after = await plugin.render(input);
+    assert.ok(texts(after.page).includes("Imported deploy.") && actions(after.page).includes("add"));
+  }
+});
+
+test("an import with no skill picked says so, and a cancelled one keeps the list and the picks", async () => {
+  const plugin = await served([], { "packs.import_skills": refused("owner_declined") });
+  await plugin.render(settings);
+  await plugin.act("import");
+  await plugin.act("import-go", { "pick-0": "false", "pick-1": "false" });
+  assert.ok(texts((await plugin.render(settings)).page).includes("Pick at least one skill."));
+  assert.equal(writes(plugin).length, 1, "nothing is asked");
+  await plugin.act("import-go", { "pick-0": "true", "pick-1": "false" });
+  const { page } = await plugin.render(settings);
+  assert.deepEqual(page.nodes.filter(({ component }) => component.kind === "switch").map(({ component }) => component.on), [true, false]);
+  assert.ok(!texts(page).includes("Pick at least one skill."));
+  await plugin.act("import-leave");
+  assert.ok(actions((await plugin.render(settings)).page).includes("add"));
+});
+
+test("the list and the import both say which hidden files a copy keeps", async () => {
+  const hidden = "Files that look like keys are left out. So are hidden files, except the .claude-plugin and .codex-plugin folders at the top.";
+  const plugin = await served([]);
+  const says = async () => texts((await plugin.render(settings)).page).filter((line) => line.endsWith(hidden)).length;
+  assert.equal(await says(), 1);
+  await plugin.act("import");
+  assert.equal(await says(), 1);
+});
+
+test("each skill that was not imported says why beside what was and what was left out", async () => {
+  const cases = [
+    ["packs_skill_differs", "It is not the skill you were shown any more, so it was not added. Look again."],
+    ["packs_skill_taken", "A skill with this name is already added. Remove it first."],
+    ["packs_skill_unlooked", "The app had not looked at its files before you confirmed. Import it again."],
+    ["folders_gone", "It is no longer there."],
+    ["folders_later", "There was no time left for this one. Import it again."],
+    ["folders_link", "That folder holds a link or a second name of a file, so nothing was added."],
+    ["folders_unsafe", "It leads to your home folder, the app's data or a place with your keys or sign-ins."],
+    ["folders_unknown", "The app can't import it."],
+    ["packs_skill_failed", "The app can't import it."],
+  ];
+  const plugin = await served([], {
+    "packs.import_skills": ok([imported({ left_out: [".env"], left_out_count: 3 }),
+      ...cases.map(([problem], at) => imported({ name: `s${at}`, problem }))]),
+  });
+  await plugin.render(settings);
+  await plugin.act("import");
+  await plugin.act("import-go", { "pick-0": "true" });
+  for (const reply of Object.values(await plugin.renderBoth(settings))) {
+    const shown = texts(reply.page);
+    assert.ok(shown.includes("Imported review."));
+    assert.ok(shown.includes("review: .env") && shown.includes("review: and 2 more"));
+    cases.forEach(([, said], at) => assert.ok(shown.includes(`s${at} was not imported. ${said}`), said));
+  }
+});
+
+test("what can't be imported is listed with why and no box, and an empty find says where it looked", async () => {
+  const cases = [
+    ["packs_skill_taken", "one (Claude Code): already added"],
+    ["packs_skill_twice", "one (Claude Code): another skill above has the same name"],
+    ["packs_skill_header", "one (Claude Code): SKILL.md has no header between two --- lines at its top"],
+    ["packs_skill_name", "one (Claude Code): the name in SKILL.md can't be used"],
+    ["packs_skill_description", "one (Claude Code): SKILL.md has no description, or one that can't be used"],
+    ["packs_skill_hidden", "one (Claude Code): SKILL.md has hidden or right-to-left characters"],
+    ["folders_hidden", "one (Claude Code): SKILL.md has hidden or right-to-left characters"],
+    ["folders_link", "one (Claude Code): SKILL.md is a link"],
+    ["folders_special", "one (Claude Code): SKILL.md is not a file"],
+    ["folders_name", "one (Claude Code): the folder's name has hidden characters"],
+    ["folders_unsafe", "one (Claude Code): it leads to your home folder, the app's data or a place with your keys or sign-ins"],
+    ["folders_gone", "one (Claude Code): it leads to a folder that is not there"],
+    ["folders_failed", "one (Claude Code): it can't be read"],
+    ["something_else", "one (Claude Code): it can't be read"],
+  ];
+  const left = cases.map(([why]) => ({ tool: "claude", folder: "one", why }));
+  const whole = [["folders_failed", "Your Codex skills folder can't be read."],
+    ["folders_too_many", "Your Codex skills folder holds more than 1024 things, so it was not read."],
+    ["folders_unsafe", "Your Codex skills folder leads to your home folder, the app's data or a place with your keys or sign-ins, so it was not read."]];
+  left.push(...whole.map(([why]) => ({ tool: "codex", folder: "", why })));
+  const plugin = await served([], { "packs.find_skills": ok(mine({ skills: [], left, left_more: 5 })) });
+  await plugin.render(settings);
+  await plugin.act("import");
+  for (const reply of Object.values(await plugin.renderBoth(settings))) {
+    const shown = texts(reply.page);
+    for (const [, line] of [...cases, ...whole]) assert.ok(shown.includes(line), line);
+    assert.ok(shown.includes("None of your own skills can be imported.") && shown.includes("and 5 more"));
+    assert.ok(!actions(reply.page).includes("import-go") && actions(reply.page).includes("import-leave"));
+  }
+  const none = await served([], { "packs.find_skills": ok(mine({ skills: [] })) });
+  await none.render(settings);
+  await none.act("import");
+  assert.ok(texts((await none.render(settings)).page).includes("No skills found. Claude Code keeps yours in .claude/skills and Codex in .codex/skills, in your home folder."));
+});
+
+test("a refused look says why and stays on the page", async () => {
+  const plugin = await served([], { "packs.find_skills": refused("folders_unsupported") });
+  await plugin.render(settings);
+  await plugin.act("import");
+  const { page } = await plugin.render(settings);
+  assert.ok(texts(page).includes("Skills and hooks can't be added on Windows yet.") && actions(page).includes("add"));
+});
+
+test("the most skills there can be are all offered in one press, and a list opened elsewhere is not shown", async () => {
+  const skills = Array.from({ length: 64 }, (_, at) => own(`s${at}`, { tools: ["claude", "codex"], description: "y".repeat(1024) }));
+  const plugin = await served([], { "packs.find_skills": ok(mine({ skills, more: 7 })) });
+  await plugin.render(settings);
+  await plugin.act("import");
+  for (const reply of Object.values(await plugin.renderBoth(settings))) {
+    assert.ok(JSON.stringify(reply.page).includes("s63 (Claude Code and Codex)"));
+    assert.ok(texts(reply.page).includes("7 more are not shown. Import some of these first, then look again."));
+    assert.ok(reply.page.nodes.length <= 2048);
+  }
+  assert.ok(actions((await plugin.render(project)).page).includes("add"));
+});
+
+test("an import for a project removed meanwhile says that nothing was imported", async () => {
+  const plugin = await served([], { "packs.import_skills": refused("packs_project_gone") });
+  await plugin.render(settings);
+  await plugin.act("import");
+  await plugin.act("import-go", { "pick-0": "true" });
+  const shown = texts((await plugin.render(settings)).page);
+  assert.ok(shown.includes("This project was removed, so nothing was imported."), shown.join("|"));
 });

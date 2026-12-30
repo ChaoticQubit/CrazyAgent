@@ -40,8 +40,19 @@ const CODEX: &str = "#!/bin/sh\n\
     /bin/mv seen.part seen\n\
     while read -r line; do :; done\n";
 
+/// A host whose stand-in harnesses keep the skills they are given.
+pub(super) fn owner() -> Owner {
+    let owner = Owner::with([CLAUDE, CODEX], |desk, _| desk);
+    let store = owner.case.state_root().join(STORE);
+    let store = store.to_str().expect("text");
+    for (name, script) in [("claude", CLAUDE), ("codex", CODEX)] {
+        owner.case.fake(name, &script.replace("STORE", store));
+    }
+    owner
+}
+
 /// What one agent started in the project was given. Inputs: the host and the harness.
-fn given(owner: &Owner, harness: &str) -> String {
+pub(super) fn given(owner: &Owner, harness: &str) -> String {
     let caps = &owner.case.caps;
     let agent = caps
         .start(PLUGIN, "p1".into(), harness.into(), "do".into())
@@ -64,16 +75,8 @@ fn page(owner: &Owner, capability: &str, input: Value) -> Value {
 
 #[test]
 fn a_skill_the_owner_adds_reaches_both_harnesses_until_it_is_off_or_removed() {
-    let owner = Owner::with([CLAUDE, CODEX], |desk, _| desk);
+    let owner = owner();
     let store = owner.case.state_root().join(STORE);
-    let store_text = store.to_str().expect("text");
-    owner
-        .case
-        .fake("claude", &CLAUDE.replace("STORE", store_text));
-    owner
-        .case
-        .fake("codex", &CODEX.replace("STORE", store_text));
-
     let picked = tempfile::tempdir().expect("a folder");
     let source = picked.path().canonicalize().expect("real").join("SKILL.md");
     let text = |body: &str| format!("---\nname: tidy\ndescription: Tidies.\n---\n{body}\n");

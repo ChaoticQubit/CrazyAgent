@@ -29,6 +29,10 @@ mod guarded;
 mod guarded_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod hooks_tests;
+#[cfg(all(test, unix))]
+mod import_store_tests;
+#[cfg(all(test, unix))]
+mod import_tests;
 mod keys;
 #[cfg(all(test, unix))]
 mod keys_tests;

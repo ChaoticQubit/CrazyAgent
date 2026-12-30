@@ -105,8 +105,6 @@ pub(super) const ACTIONS: &[Action] = actions![
     "editor.approve_extension" "Approve an editor extension"
         "This project's editor gets this exact version. An extension reads and changes the files the editor can reach."
         ["project" "Project", "id" "Extension", "version" "Version"];
-    "folders.keep_found" "Copy skills from your other coding tools"
-        "The app keeps its own copy of each skill named below." ["names" "Skill"];
     "mcp.approve" "Approve an MCP server"
         "Agents you start from now on get this server. A command runs inside their sandbox, which can read the folder its program is in, or with your own permissions in a project with Full access. Agents can read the keys of a command, and never those of an address. Approving an address on this computer opens it to everything the agent runs. With no project named, every project gets it."
         ["id" "Server", "runs" "Command and arguments", "url" "Address", "keys" "Keys it is given",
@@ -115,6 +113,9 @@ pub(super) const ACTIONS: &[Action] = actions![
         "Agents you start from now on run these commands on their own, at the moments named here. A command runs inside the agent's sandbox, or with your own permissions in a project with Full access, and reaches what the agent reaches. Where a command names the plugin's own folder, it gets the app's copy of it, which an agent in a sandbox can't change. With no project named, agents in every project run them."
         ["name" "Hooks of", "project" "Project", "hooks" "Hook",
          "folder" "Fingerprint of the app's copy"];
+    "packs.import_skills" "Import skills"
+        "The app keeps its own copy of each skill named below and gives it to the agents you start from now on. Only the name and description of each skill are shown here. The rest of its files come along unread. Files that look like keys are left out. So are hidden files, except the .claude-plugin and .codex-plugin folders at the top."
+        ["project" "Project", "skills" "Skill"];
     "github.clone" "Clone a GitHub repository"
         "The repository is copied from GitHub into your projects folder."
         ["full_name" "Repository"];
@@ -261,6 +262,7 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
         ("landing", _) => parts::landing(sheet, value),
         ("settings", _) => parts::sandbox(sheet, value),
         ("hooks", _) => parts::hooks(sheet, label, value),
+        ("skills", _) => parts::skills(sheet, label, value),
         ("input", _) => sheet.unnamed |= value != NO_START_INPUT,
         ("field" | "value", Value::String(word)) if action.capability == "model.allow_spend" => {
             sheet.say(label, choice_words(word));
@@ -271,6 +273,9 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
                 let number = counted.map_or_else(|| pick.to_string(), |at| at.to_string());
                 sheet.say(label, number);
             }
+        }
+        ("project", Value::Null) if action.capability == super::skills::IMPORT => {
+            sheet.say(label, "Every project");
         }
         (_, Value::Null) => {}
         (_, Value::Bool(on)) => sheet.say(label, yes_no(action.capability, field, *on)),

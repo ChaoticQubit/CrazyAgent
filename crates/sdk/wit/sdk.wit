@@ -989,31 +989,46 @@ interface folders-types {
   }
 
   record found-folder {
-    name: string,
-    source: string,
+    folder: string,
+    same: string,
+    head: string,
+    problem: option<string>,
+  }
+
+  record found-folders {
+    folders: list<found-folder>,
+    next: option<u32>,
+  }
+
+  record looked-folder {
+    digest: string,
+    place: option<string>,
   }
 
   record kept-folder {
-    name: string,
     id: string,
+    left-out: list<string>,
+    left-out-count: u32,
   }
 }
 
 interface folders {
   use sdk-types.{refusal};
-  use folders-types.{file-part, folder-file, found-folder, kept-folder};
+  use folders-types.{file-part, folder-file, found-folders, kept-folder, looked-folder};
 
   files: func(id: string) -> result<list<folder-file>, refusal>;
 
   read: func(id: string, path: string, %from: u64) -> result<file-part, refusal>;
 
-  found: func() -> result<list<found-folder>, refusal>;
+  found: func(tool: string, %from: u32) -> result<found-folders, refusal>;
+
+  look-found: func(tool: string, folder: string) -> result<looked-folder, refusal>;
 
   drop: func(id: string) -> result<bool, refusal>;
 
   shipped: func(name: string) -> result<string, refusal>;
 
-  keep-found: func(names: list<string>) -> result<list<kept-folder>, refusal>;
+  keep-found: func(tool: string, folder: string) -> result<kept-folder, refusal>;
 }
 
 interface fs-types {
@@ -2528,6 +2543,48 @@ interface packs-types {
     files: list<skill-file>,
   }
 
+  record found-skill {
+    tools: list<string>,
+    folder: string,
+    name: string,
+    description: string,
+  }
+
+  record left-skill {
+    tool: string,
+    folder: string,
+    why: string,
+  }
+
+  record found-skills {
+    skills: list<found-skill>,
+    more: u32,
+    left: list<left-skill>,
+    left-more: u32,
+  }
+
+  record wanted-skill {
+    tool: string,
+    folder: string,
+    name: string,
+    description: string,
+    digest: option<string>,
+    problem: option<string>,
+  }
+
+  record looked-skill {
+    digest: option<string>,
+    place: option<string>,
+    problem: option<string>,
+  }
+
+  record imported-skill {
+    name: string,
+    problem: option<string>,
+    left-out: list<string>,
+    left-out-count: u32,
+  }
+
   record hook {
     event: string,
     matcher: option<string>,
@@ -2573,13 +2630,32 @@ interface packs-types {
 
 interface packs {
   use sdk-types.{refusal};
-  use packs-types.{hook, hook-folder, hook-group, skill as packs-skill, skill-detail};
+  use packs-types.{
+    found-skills,
+    hook,
+    hook-folder,
+    hook-group,
+    imported-skill,
+    looked-skill,
+    skill as packs-skill,
+    skill-detail,
+    wanted-skill,
+  };
 
   skills: func(project: option<string>) -> result<list<packs-skill>, refusal>;
 
   skill: func(name: string, %from: u64) -> result<skill-detail, refusal>;
 
   add-skill: func(project: option<string>, folder: string) -> result<string, refusal>;
+
+  find-skills: func() -> result<found-skills, refusal>;
+
+  look-skills: func(skills: list<wanted-skill>) -> result<list<looked-skill>, refusal>;
+
+  import-skills: func(
+    project: option<string>,
+    skills: list<wanted-skill>,
+  ) -> result<list<imported-skill>, refusal>;
 
   switch-skill: func(name: string, project: option<string>, on: bool) -> result<_, refusal>;
 
