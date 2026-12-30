@@ -67,6 +67,14 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// What an editor under it reaches, which its pages are held to as well.
+    fn reaches(self) -> SandboxNetwork {
+        match self.access {
+            AgentAccess::Full => SandboxNetwork::Open,
+            access => ide_network(access, self.network),
+        }
+    }
+
     /// The parts of a policy a running server was built on: its network matters only on an
     /// Own branch, and the two switches only while a sandbox holds it.
     fn binding(
@@ -116,6 +124,8 @@ pub struct Info {
     pub token_file: PathBuf,
     /// The workspace file the page opens.
     pub workspace: PathBuf,
+    /// Whether the project's network is open, so that nothing holds its pages.
+    pub network_open: bool,
 }
 
 /// How long an editor may idle, take to listen and take to leave.
@@ -931,6 +941,7 @@ impl Servers {
             port,
             token_file,
             workspace,
+            network_open: launch.policy.reaches() == SandboxNetwork::Open,
         };
         let mut running = Box::new(Running {
             child,
@@ -1069,10 +1080,7 @@ impl Running {
             token,
             workspace: self.info.workspace.to_str().ok_or(STATE)?.to_owned(),
             defaults: serde_json::Value::Object(lock::page_defaults()),
-            network: match self.policy.access {
-                AgentAccess::Full => SandboxNetwork::Open,
-                access => ide_network(access, self.policy.network),
-            },
+            network: self.policy.reaches(),
             served: Box::new(move || {
                 let holds = holder(upstream, group);
                 if holds.lost() {

@@ -150,6 +150,7 @@ impl EditorHost {
                         "webview_port": info.port,
                         "token_file": info.token_file,
                         "workspace": info.workspace,
+                        "network_open": info.network_open,
                     }),
                     Answer::Starting => json!({ "starting": true }),
                 })

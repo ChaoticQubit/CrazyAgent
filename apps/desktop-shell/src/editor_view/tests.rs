@@ -42,7 +42,13 @@ fn app_and_view() -> (App<MockRuntime>, As, EditorView<MockRuntime>) {
     let page = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
         .build()
         .unwrap();
-    let editor = open(app.handle(), url(&format!("{EDITOR_ORIGIN}/")), 41001).unwrap();
+    let editor = open(
+        app.handle(),
+        url(&format!("{EDITOR_ORIGIN}/")),
+        41001,
+        false,
+    )
+    .unwrap();
     let page = As(page.as_ref().clone());
     (app, page, editor)
 }
@@ -118,8 +124,8 @@ fn a_view_is_covered_placed_and_taken_out_and_each_has_its_own_label() {
         .build()
         .unwrap();
     let address = url(&format!("{EDITOR_ORIGIN}/"));
-    let first = open(app.handle(), address.clone(), 41001).unwrap();
-    let second = open(app.handle(), address, 41001).unwrap();
+    let first = open(app.handle(), address.clone(), 41001, false).unwrap();
+    let second = open(app.handle(), address, 41001, false).unwrap();
     let label = first.view.label().to_owned();
     assert_ne!(label, second.view.label());
     assert_eq!(first.place([f64::NAN; 4], 600.0, true), Ok(()));
@@ -131,6 +137,16 @@ fn a_view_is_covered_placed_and_taken_out_and_each_has_its_own_label() {
     assert_eq!(first.focus(), Ok(()));
     assert_eq!(first.close(), Ok(()));
     assert!(app.get_webview(&label).is_none());
+}
+
+#[test]
+fn a_view_whose_pages_cannot_be_held_to_a_closed_network_is_not_opened() {
+    let (app, _page, _editor) = app_with_an_editor();
+    let address = url(&format!("{EDITOR_ORIGIN}/"));
+    let before = app.webviews().len();
+    let refused = open(app.handle(), address, 41001, true).map(drop);
+    assert_eq!(refused, Err("editor_network_unheld"));
+    assert_eq!(app.webviews().len(), before);
 }
 
 #[test]
