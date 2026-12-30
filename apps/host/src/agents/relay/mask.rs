@@ -1,4 +1,4 @@
-use super::written::{WRITTEN_BYTES_MAX, written};
+use super::written::{WRITTEN_BYTES_MAX, overlong, written};
 use kernel_security::secret::{SecretString, Zeroizing};
 use std::io::{Read, Write};
 use std::ops::Range;
@@ -42,6 +42,7 @@ impl Mask {
         for key in &self.keys {
             written(key, bytes, &mut found);
         }
+        overlong(bytes, &mut found);
         found
     }
 

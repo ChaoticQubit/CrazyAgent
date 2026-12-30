@@ -357,8 +357,10 @@ fn a_server_that_never_answers_holds_up_no_other_and_a_caller_that_leaves_gives_
         .map(|_| ask(&relay, "POST /slow", &stuck, "", "{}"))
         .collect();
     until("every place taken", || slow.count() == SERVER_REQUESTS_MAX);
-    let turned = whole(ask(&relay, "POST /slow", &stuck, "", "{}"));
-    assert!(turned.starts_with("HTTP/1.1 503 "), "{turned}");
+    for _ in 0..2 {
+        let turned = whole(ask(&relay, "POST /slow", &stuck, "", "{}"));
+        assert!(turned.starts_with("HTTP/1.1 503 "), "{turned}");
+    }
     let other = whole(ask(&relay, "POST /quick", &fine, "", "{}"));
     assert!(other.ends_with("quick"), "{other}");
     drop(held.pop());

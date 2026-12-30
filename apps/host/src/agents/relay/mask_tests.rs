@@ -243,6 +243,24 @@ fn a_key_echoed_in_json_inside_json_is_covered() {
 }
 
 #[test]
+fn a_key_numbered_with_more_zeros_than_any_character_needs_is_covered() {
+    let numbers: [fn(char) -> String; 2] = [
+        |c| format!("&#{:09};", u32::from(c)),
+        |c| format!("&#x{:040X};", u32::from(c)),
+    ];
+    let mask = mask(KEYS[0]);
+    for number in numbers {
+        let written: String = KEYS[0].chars().map(number).collect();
+        let out = poured(&mask, &format!("data: {written} &#38;\n"));
+        assert!(!out.contains("00"), "{out}");
+        assert!(
+            out.starts_with("data: ") && out.ends_with(" &#38;\n"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
 fn a_run_of_backslashes_longer_than_any_escape_takes_is_passed_on() {
     let mask = mask(KEYS[0]);
     let body = format!("c2VjcmV0{}/a2V5+bWF0ZXJpYWw=\n", "\\".repeat(9));

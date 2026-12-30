@@ -248,7 +248,7 @@ impl<'a> Asking<'a> {
         asked
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, more)
             .is_ok()
-            .then_some(Self(asked))
+            .then(|| Self(asked))
     }
 }
 
