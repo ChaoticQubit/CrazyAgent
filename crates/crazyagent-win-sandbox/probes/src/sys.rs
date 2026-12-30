@@ -291,6 +291,8 @@ pub struct Launch<'a> {
     pub capability: Option<&'a [u8]>,
     pub console: HPCON,
     pub empty_handles: bool,
+    /// What is done to the program after it is in the job and before it runs.
+    pub before: Option<&'a dyn Fn(HANDLE) -> Result<(), u32>>,
 }
 
 /// Starts the program suspended with its console and container set in one call, puts it in the
@@ -389,6 +391,10 @@ pub fn launch(start: &Launch<'_>, job: &Handle) -> Result<(Handle, u32), (&'stat
     if let Err(code) = assign(job, process.0) {
         end(&process);
         return Err(("job", code));
+    }
+    if let Some(Err(code)) = start.before.map(|before| before(process.0)) {
+        end(&process);
+        return Err(("before", code));
     }
     // SAFETY: the thread handle is the live one the start returned.
     if unsafe { ResumeThread(thread.0) } == u32::MAX {

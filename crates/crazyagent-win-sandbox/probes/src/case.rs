@@ -99,7 +99,7 @@ fn collect(stream: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
 
 /// Runs a command with no console window and no input, stops it at `limit`, and waits a fixed
 /// time for its output, so a program that keeps a pipe open cannot hold the probe.
-pub fn bounded(mut command: Command, limit: Duration) -> Ran {
+pub fn bounded(command: &mut Command, limit: Duration) -> Ran {
     let started = Instant::now();
     let spawned = command
         .creation_flags(CREATE_NO_WINDOW)
@@ -200,7 +200,7 @@ impl Case {
     /// its access entries in place.
     pub fn warm(&self, helper: &str, limit: Duration) -> Ran {
         bounded(
-            self.command(helper, &system("cmd.exe"), &["/C", "exit", "0"]),
+            &mut self.command(helper, &system("cmd.exe"), &["/C", "exit", "0"]),
             limit,
         )
     }

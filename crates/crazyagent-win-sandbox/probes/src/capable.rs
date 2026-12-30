@@ -20,6 +20,7 @@ fn asked(container: &str, own: Option<&[u8]>, places: &[Place]) -> Result<Vec<St
         folder: &system(""),
         container: Some(&container),
         capability: own,
+        before: None,
         console: screen.console,
         empty_handles: true,
     };
@@ -41,7 +42,7 @@ pub fn all(helper: &str) {
     for (name, case) in [("box", &case), ("other-box", &other)] {
         println!("PROBE 9.{name} {}", case.warm(helper, LIMIT).line());
     }
-    let held = places(&case, &case.home, &own);
+    let held = places(&case, &[], &own);
     let ask = |name: &str, case: &Case, own: Option<&[u8]>| match asked(&case.container, own, &held)
     {
         Err(why) => println!("PROBE 9.{name} {why}"),

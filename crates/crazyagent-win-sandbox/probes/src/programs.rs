@@ -1,66 +1,66 @@
-use crate::case::{Case, bounded, text};
+use crate::case::{Case, bounded, exit, short, system, text};
+use crate::console::Screen;
 use crate::entries::{Place, add, drive_roots, folder, mount_manager, null_device, remove, shown};
+use crate::names::{Names, give_to_each, in_own_logon, lead_pipes};
+use crate::sys::{Launch, job, launch, wait};
 use crazyagent_win_sandbox::dacl::{ALL_APPLICATION_PACKAGES, DRIVE_ROOT_RIGHTS};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(30);
 const GIT: &str = r"C:\Program Files\Git";
-/// Every way a Node program starts another one, named by its first argument, and the two names
-/// a pipe may have. It prints how the way ended; a way that never ends is stopped from outside.
-const WAYS: &str = r#"
-const { execFileSync, execFile, spawnSync, fork } = require('child_process');
-const { openSync, readFileSync } = require('fs');
+/// Every way a Node program starts another one, named by its first argument. It prints how the
+/// way ended; a way that never ends is stopped from outside.
+const WAYS_JS: &str = r#"
+const { execFileSync, execFile, fork } = require('child_process');
 const way = process.argv[2];
 const git = ['git', ['--version']];
 const say = (error, out) =>
   console.log(way, error ? 'failed ' + (error.code || error.message) : 'ended', String(out ?? '').trim());
-const listen = (name) =>
-  require('net').createServer().on('error', say).listen(name, function () {
-    say(null, 'listening');
-    this.close();
-  });
-const quiet = (stdio) => {
-  const { error, status } = spawnSync(...git, { stdio });
-  return say(error, 'status ' + status);
-};
 const ways = {
   'pipes': () => say(null, execFileSync(...git)),
   'pipes-later': () => execFile(...git, say),
-  'inherit': () => quiet('inherit'),
-  'ignore': () => quiet('ignore'),
-  'files': () => {
-    const file = openSync('said.txt', 'w');
-    quiet(['ignore', file, file]);
-    say(null, readFileSync('said.txt'));
-  },
   'fork': () => fork(__filename, ['child']).on('message', (word) => say(null, word)),
   'child': () => process.send('word from the child', () => process.disconnect()),
-  'plain-pipe-name': () => listen('\\\\.\\pipe\\crazyagent-probe'),
-  'local-pipe-name': () => listen('\\\\.\\pipe\\LOCAL\\crazyagent-probe'),
 };
 ways[way]();
 "#;
+/// The same for Python: a run that reads the answer, a pool of processes, and asyncio.
+const WAYS_PY: &str = r#"
+import asyncio, multiprocessing, subprocess, sys
 
-/// One program and what it is started with.
-struct Start {
-    label: &'static str,
-    program: String,
-    args: Vec<String>,
-    extra: Vec<(&'static str, String)>,
-}
+def double(number):
+    return number * 2
 
-fn start(label: &'static str, program: &str, args: &[&str]) -> Start {
-    Start {
-        label,
-        program: program.to_owned(),
-        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        extra: Vec::new(),
-    }
-}
+async def later():
+    git = await asyncio.create_subprocess_exec('git', '--version', stdout=subprocess.PIPE)
+    out, _ = await git.communicate()
+    return out.decode().strip()
+
+if __name__ == '__main__':
+    way = sys.argv[1]
+    if way == 'run':
+        print(way, subprocess.run(['git', '--version'], capture_output=True, text=True).stdout)
+    elif way == 'pool':
+        with multiprocessing.Pool(2) as pool:
+            print(way, pool.map(double, [1, 2]))
+    else:
+        print(way, asyncio.run(later()))
+"#;
+/// The smallest server a harness can start and talk to over its input and output.
+const SERVER_JS: &str = r#"
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === 'initialize'
+    ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'probe', version: '1.0.0' } }
+    : { tools: [] };
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+});
+"#;
 
 /// The first program of this name on the search path.
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -110,48 +110,149 @@ fn variables(case: &Case, git: &Path) -> Vec<(String, String)> {
         ("NPM_CONFIG_USERCONFIG", "/dev/null".into()),
         ("DISABLE_AUTOUPDATER", "1".into()),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+        ("MCP_TIMEOUT", "10000".into()),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
     .collect()
 }
 
-/// Writes the files the starts use: the ways, one test and one npm script. Output: the ways.
-fn files(case: &Case) -> String {
-    let ways = case.home.join("ways.js");
-    let test = "import test from 'node:test';\ntest('one', () => {});\n";
-    let package = r#"{"name":"probe","scripts":{"hello":"node -p 1+1"}}"#;
-    for (file, content) in [
-        (ways.clone(), WAYS),
-        (case.project.join("one.test.mjs"), test),
-        (case.project.join("package.json"), package),
-    ] {
-        fs::write(file, content).expect("a file the starts use");
-    }
-    text(&ways)
+/// The programs the rows start, each where the workflow or the runner put it.
+struct Tools {
+    node: PathBuf,
+    newer: PathBuf,
+    python: PathBuf,
+    rust: PathBuf,
+    claude: PathBuf,
+    sample: PathBuf,
 }
 
-fn starts(node: &Path, ways: &str) -> Vec<Start> {
-    let program = text(node);
-    let folder = node.parent().expect("a folder of node.exe");
-    let npm = text(&folder.join(r"node_modules\npm\bin\npm-cli.js"));
-    let mut all: Vec<Start> = [
-        "pipes",
-        "pipes-later",
-        "inherit",
-        "ignore",
-        "files",
-        "fork",
-        "plain-pipe-name",
-        "local-pipe-name",
-    ]
-    .into_iter()
-    .map(|way| start(way, &program, &[ways, way]))
-    .collect();
-    all.push(start("test-runner", &program, &["--test", "one.test.mjs"]));
-    all.push(start("npm-run", &program, &[&npm, "run", "hello"]));
-    for start in &mut all {
-        start.extra = vec![("PATH", text(folder))];
+impl Tools {
+    fn find(folder: &Path) -> Self {
+        let parent = |program: &str| {
+            let program = on_path(program).expect("the program is on the search path");
+            program.parent().expect("a folder of a program").to_owned()
+        };
+        Self {
+            node: parent("node.exe"),
+            newer: folder.join("newer"),
+            python: parent("python.exe"),
+            rust: PathBuf::from(std::env::var_os("RUST_BIN").expect("RUST_BIN is set")),
+            claude: folder.join("harness"),
+            sample: folder.join("sample"),
+        }
+    }
+
+    /// The folders the box reads: each program's own, and all of the toolchain.
+    fn read(&self) -> Vec<PathBuf> {
+        let toolchain = self.rust.parent().expect("a folder of the toolchain");
+        [&self.node, &self.newer, &self.python, &self.claude]
+            .into_iter()
+            .cloned()
+            .chain([toolchain.to_owned()])
+            .collect()
+    }
+}
+
+/// The largest file of this name under a folder, since a package may also carry a small
+/// stand-in for the real program.
+fn largest(folder: &Path, name: &str, depth: usize) -> Option<(u64, PathBuf)> {
+    let found = fs::read_dir(folder).ok()?.flatten().filter_map(|entry| {
+        let kind = entry.file_type().ok()?;
+        if kind.is_dir() && depth > 0 {
+            return largest(&entry.path(), name, depth - 1);
+        }
+        let same = entry.file_name().eq_ignore_ascii_case(name);
+        (kind.is_file() && same).then(|| (entry.metadata().map_or(0, |of| of.len()), entry.path()))
+    });
+    found.max()
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("a folder of the copy");
+    for entry in fs::read_dir(from).expect("a folder to copy").flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("a file of the copy");
+        }
+    }
+}
+
+/// Writes what the rows use into the box's home: the ways, this program, the library Node
+/// loads, the server and the harness's note of it.
+fn files(case: &Case, tools: &Tools) {
+    let own = std::env::current_exe().expect("this program's path");
+    fs::copy(
+        own.with_file_name("pipes.dll"),
+        case.home.join("pipes.node"),
+    )
+    .expect("the library");
+    case.place_probe();
+    let slashes = |path: PathBuf| text(&path).replace('\\', "/");
+    let load = format!(
+        "process.dlopen({{ exports: {{}} }}, '{}');\n",
+        slashes(case.home.join("pipes.node"))
+    );
+    let servers = format!(
+        r#"{{"hasCompletedOnboarding":true,"mcpServers":{{"probe":{{"type":"stdio","command":"{}","args":["{}"]}}}}}}"#,
+        slashes(tools.node.join("node.exe")),
+        slashes(case.home.join("server.js"))
+    );
+    for (name, content) in [
+        ("ways.js", WAYS_JS),
+        ("ways.py", WAYS_PY),
+        ("server.js", SERVER_JS),
+        ("load.js", &load),
+        (".claude.json", &servers),
+    ] {
+        fs::write(case.home.join(name), content).expect("a file the rows use");
+    }
+}
+
+/// The rows: each a line of a command file run in a copy of the sample project. `others` adds
+/// those that do not depend on which Node runs.
+fn rows(case: &Case, tools: &Tools, node: &Path, others: bool) -> Vec<(&'static str, String)> {
+    let at = |folder: &Path, name: &str| format!("\"{}\"", text(&folder.join(name)));
+    let home = |name: &str| at(&case.home, name);
+    let (js, py) = (home("ways.js"), home("ways.py"));
+    let node_program = at(node, "node.exe");
+    let python = at(&tools.python, "python.exe");
+    let mut all = vec![
+        ("pipes", format!("{node_program} {js} pipes")),
+        ("pipes-later", format!("{node_program} {js} pipes-later")),
+        ("fork", format!("{node_program} {js} fork")),
+        ("test-runner", format!("{node_program} --test")),
+        ("npm-run", format!("call {} run hello", at(node, "npm.cmd"))),
+        ("npm-test", format!("call {} test", at(node, "npm.cmd"))),
+        (
+            "npx-tsc",
+            format!("call {} --no-install tsc --version", at(node, "npx.cmd")),
+        ),
+        (
+            "esbuild",
+            format!(
+                "{node_program} -p \"require('esbuild').transformSync('let a:number=1',{{loader:'ts'}}).code\""
+            ),
+        ),
+    ];
+    if others {
+        all.push(("python-run", format!("{python} {py} run")));
+        all.push(("python-pool", format!("{python} {py} pool")));
+        all.push(("python-asyncio", format!("{python} {py} asyncio")));
+        all.push((
+            "rust-output",
+            format!("{} child-output", home("win-probes.exe")),
+        ));
+        let cargo = at(&tools.rust, "cargo.exe");
+        all.push((
+            "cargo-check",
+            format!("{cargo} check --offline --manifest-path crate\\Cargo.toml"),
+        ));
+    }
+    if let Some((_, claude)) = largest(&tools.claude, "claude.exe", 12) {
+        all.push(("claude-mcp", format!("\"{}\" mcp list", text(&claude))));
     }
     all
 }
@@ -161,9 +262,10 @@ fn users() -> PathBuf {
     own.parent().expect("a folder of all users").to_owned()
 }
 
-/// The places that hold an entry: those only an administrator may change name `everyone`, the
-/// user's own folders above the box's name this one container.
-pub fn places(case: &Case, harness: &Path, everyone: &[u8]) -> Vec<Place> {
+/// The places that hold an entry: those only an administrator may change on every computer name
+/// `everyone`; each folder above the box's own folders and above every folder it reads names
+/// this one container.
+pub fn places(case: &Case, read: &[PathBuf], everyone: &[u8]) -> Vec<Place> {
     let users = users();
     let mut all: Vec<Place> = drive_roots()
         .into_iter()
@@ -174,14 +276,16 @@ pub fn places(case: &Case, harness: &Path, everyone: &[u8]) -> Vec<Place> {
         ])
         .map(|place| place.naming(everyone))
         .collect();
-    let own: BTreeSet<&Path> = [case.project.as_path(), case.home.as_path(), harness]
+    let above: BTreeSet<&Path> = [&case.project, &case.home]
         .into_iter()
+        .chain(read)
         .flat_map(|path| path.ancestors().skip(1))
-        .filter(|path| path.starts_with(&users) && *path != users)
+        .filter(|path| path.parent().is_some() && *path != users)
         .collect();
     let (sid, _) = case.sid();
     all.extend(
-        own.into_iter()
+        above
+            .into_iter()
             .map(|path| folder(&text(path), DRIVE_ROOT_RIGHTS, &sid)),
     );
     all
@@ -208,61 +312,177 @@ pub fn compare(number: &str, before: &[(String, String)]) {
     }
 }
 
-/// Starts every way once with one Node and prints a line for each. `helper` is none for the
-/// comparison outside the box.
-fn round(name: &str, helper: Option<&str>, node: &Path) {
-    let git = Path::new(GIT);
-    let folder = node.parent().expect("a folder of node.exe");
-    let case = Case::new(&format!("node-{name}"), &[text(git), text(folder)]);
-    let ways = files(&case);
-    let variables = variables(&case, git);
-    let held = helper.map_or_else(Vec::new, |_| {
-        places(&case, folder, &ALL_APPLICATION_PACKAGES)
-    });
-    for place in &held {
-        println!("PROBE 8.{name}.add.{} {}", place.path, add(place));
+/// How one set of rows is run: outside the box or in it, and what is done about pipe names.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Outside,
+    Plain,
+    TableOnce,
+    TableEach,
+    OwnLogon,
+    Library,
+    Newer,
+}
+
+const EVERY: [(Way, &str); 7] = [
+    (Way::Outside, "outside"),
+    (Way::Plain, "plain"),
+    (Way::TableOnce, "table-once"),
+    (Way::TableEach, "table-each"),
+    (Way::OwnLogon, "own-logon"),
+    (Way::Library, "library"),
+    (Way::Newer, "newer"),
+];
+
+/// Starts a command file in the container on a pseudo console, as `way` says, and writes how it
+/// ended beside it. This process carries the variables the container gets.
+pub fn run_one(words: &[&str]) {
+    let [way, file, project, name] = words else {
+        panic!("boxed-run takes a way, a file, a folder and a container");
+    };
+    let said = boxed(way, file, project, name).unwrap_or_else(|why| why);
+    fs::write(format!("{file}.said"), said).expect("the note of the run");
+}
+
+fn boxed(way: &str, file: &str, project: &str, name: &str) -> Result<String, String> {
+    if way == "own-logon" {
+        lead_pipes()?;
     }
-    if let Some(helper) = helper {
-        println!("PROBE 8.{name}.box {}", case.warm(helper, LIMIT * 5).line());
+    let container = crazyagent_win_sandbox::container_sid(name).expect("a container SID");
+    let screen = Screen::new()?;
+    let job = job().map_err(|code| format!("job=error-{code}"))?;
+    let table = way.starts_with("table").then(Names::new).transpose()?;
+    let give = |process| match table.as_ref().map(|table| table.give(process)) {
+        None | Some(0) => Ok(()),
+        Some(status) => Err(status as u32),
+    };
+    if way == "table-each" {
+        give_to_each(Names::new()?, &job)?;
     }
-    for start in starts(node, &ways) {
-        let args: Vec<&str> = start.args.iter().map(String::as_str).collect();
-        let mut command = match helper {
-            Some(helper) => case.command(helper, &start.program, &args),
-            None => {
-                let mut command = Command::new(&start.program);
-                command.args(&args).current_dir(&case.project);
+    let start = Launch {
+        program: &system("cmd.exe"),
+        args: &["/d", "/c", file],
+        folder: project,
+        container: Some(&container),
+        capability: None,
+        console: screen.console,
+        empty_handles: true,
+        before: Some(&give),
+    };
+    let (process, _) =
+        launch(&start, &job).map_err(|(step, code)| format!("{step}=error-0x{code:08X}"))?;
+    let ended = wait(process.0, LIMIT);
+    drop(job);
+    screen.close();
+    Ok(if ended { "ended" } else { "stopped-at-limit" }.into())
+}
+
+/// Runs every row of one way and prints a line for each.
+fn round(way: Way, name: &str, case: &Case, tools: &Tools) {
+    let node = if way == Way::Newer {
+        &tools.newer
+    } else {
+        &tools.node
+    };
+    let others = !matches!(way, Way::Library | Way::Newer);
+    let project = case.project.join(name);
+    copy(&tools.sample, &project);
+    let mut variables = variables(case, Path::new(GIT));
+    for (variable, value) in &mut variables {
+        if variable == "PATH" {
+            *value = format!("{};{value}", text(node));
+        }
+    }
+    variables.push(("RUSTC".into(), text(&tools.rust.join("rustc.exe"))));
+    if way == Way::Library {
+        let load = text(&case.home.join("load.js")).replace('\\', "/");
+        variables.push(("NODE_OPTIONS".into(), format!("--require \"{load}\"")));
+    }
+    for (label, line) in rows(case, tools, node, others) {
+        let file = case.home.join(format!("{name}-{label}.cmd"));
+        let (out, code) = (file.with_extension("txt"), file.with_extension("code"));
+        let script = format!(
+            "@echo off\r\n{line} >\"{}\" 2>&1\r\n>\"{}\" echo %errorlevel%\r\n",
+            text(&out),
+            text(&code)
+        );
+        fs::write(&file, script).expect("the command file");
+        let words = [
+            "boxed-run",
+            name,
+            &text(&file),
+            &text(&project),
+            &case.container,
+        ]
+        .map(str::to_owned);
+        let started = Instant::now();
+        let how = match way {
+            Way::OwnLogon => in_own_logon(&words, &variables, LIMIT * 2),
+            Way::Outside => {
+                let mut command = Command::new(system("cmd.exe"));
                 command
+                    .args(["/d", "/c", &text(&file)])
+                    .current_dir(&project);
+                exit(bounded(command.env_clear().envs(variables.iter().cloned()), LIMIT).code)
+            }
+            _ => {
+                let mut command = Command::new(std::env::current_exe().expect("this program"));
+                command
+                    .args(&words)
+                    .env_clear()
+                    .envs(variables.iter().cloned());
+                exit(bounded(&mut command, LIMIT * 2).code)
             }
         };
-        command.env_clear().envs(variables.iter().cloned());
-        for (variable, value) in &start.extra {
-            let before = variables.iter().find(|(name, _)| name == "PATH");
-            match (*variable, before) {
-                ("PATH", Some((_, path))) => command.env("PATH", format!("{value};{path}")),
-                _ => command.env(variable, value),
-            };
-        }
-        let ran = bounded(command, LIMIT);
-        println!("PROBE 8.{name}.{} {}", start.label, ran.said(300, 300));
-    }
-    if helper.is_some() {
-        println!("PROBE 8.{name}.box-after {}", case.release());
-    }
-    for place in &held {
-        println!("PROBE 8.{name}.remove.{} {}", place.path, remove(place));
+        let took = started.elapsed().as_millis();
+        let read = |path: &Path| {
+            short(
+                &String::from_utf8_lossy(&fs::read(path).unwrap_or_default()),
+                260,
+            )
+        };
+        println!(
+            "PROBE 10.{name}.{label} exit={} ms={took} run=\"{how} {}\" said=\"{}\"",
+            match read(&code) {
+                code if code.is_empty() => "none".to_owned(),
+                code => code,
+            },
+            read(&file.with_extension("cmd.said")),
+            read(&out)
+        );
     }
 }
 
-/// How a Node program may start another one in the box, with the Node on the search path and
-/// with a newer one, each outside the box too. Every entry is taken back.
-pub fn all(helper: &str, newer: &str) {
-    let node = on_path("node.exe").expect("node.exe is on the search path");
-    let newer = Path::new(newer).join("node.exe");
+/// Which programs that start another one work in the box, and which of four ways round the
+/// refused pipe name repairs those that do not, each beside the same rows outside the box.
+/// Every entry is taken back.
+pub fn all(helper: &str, tools: &str) {
+    let tools = Tools::find(Path::new(tools));
+    let read = tools.read();
+    let mut roots: Vec<String> = read.iter().map(|path| text(path)).collect();
+    roots.push(GIT.into());
+    let case = Case::new("around", &roots);
     let before = watched();
-    for (name, node) in [("path", &node), ("newer", &newer)] {
-        round(&format!("{name}-outside"), None, node);
-        round(&format!("{name}-box"), Some(helper), node);
+    println!("PROBE 10.box {}", case.warm(helper, LIMIT * 5).line());
+    files(&case, &tools);
+    let held = places(&case, &read, &ALL_APPLICATION_PACKAGES);
+    for place in &held {
+        println!("PROBE 10.add.{} {}", place.path, add(place));
     }
-    compare("8", &before);
+    for (way, name) in EVERY {
+        round(way, name, &case, &tools);
+    }
+    println!("PROBE 10.box-after {}", case.release());
+    for place in &held {
+        println!("PROBE 10.remove.{} {}", place.path, remove(place));
+    }
+    compare("10", &before);
+}
+
+/// Starts git and reads its answer through pipes, as Rust programs do.
+pub fn child_output() {
+    match Command::new("git").arg("--version").output() {
+        Ok(ran) => println!("ended {}", String::from_utf8_lossy(&ran.stdout).trim()),
+        Err(error) => println!("failed {error}"),
+    }
 }

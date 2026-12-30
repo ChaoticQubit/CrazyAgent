@@ -147,7 +147,7 @@ pub fn all(helper: &str) {
             &home,
             &case.container,
         ];
-        report(&format!("1.{variant}"), &bounded(own(&args), RUN));
+        report(&format!("1.{variant}"), &bounded(&mut own(&args), RUN));
     }
     for shape in SHAPES {
         hold(&case, shape, &probe);
@@ -189,6 +189,7 @@ pub fn run_one(words: &[&str]) {
         folder: project,
         container: container.as_deref(),
         capability: None,
+        before: None,
         console: screen.console,
         empty_handles: variant.ends_with("empty"),
     };
@@ -263,6 +264,7 @@ pub fn hold_one(words: &[&str]) {
         folder: project,
         container: container.as_deref(),
         capability: None,
+        before: None,
         console: screen.console,
         empty_handles: true,
     };
