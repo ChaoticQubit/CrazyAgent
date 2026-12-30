@@ -986,7 +986,7 @@ fn written(run: &Run, stdin: &mut ChildStdin, chunk: &[u8]) -> bool {
 /// output `DRAIN_TIME` to reach its end, then records how it ended. A leader someone else
 /// reaped has its group left alone, since the number may name another one by now. A run that
 /// ended without an exit code, and was not ended by its table, is named on stderr with its
-/// process number and age. Inputs: the run, the child and its armed watch. Output: none.
+/// process number, its age and, on macOS, the program that sent the signal. Inputs: the run, the child and its armed watch. Output: none.
 fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
     let began = Instant::now();
     let unseen = loop {
@@ -996,8 +996,15 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
             Err(error) => break Some(error.raw_os_error().unwrap_or_default()),
         }
     };
-    let (ending, ended_here) = {
+    let (ending, ended_here, reason) = {
         let mut life = locked(&run.life);
+        #[cfg(target_os = "macos")]
+        let reason = i32::try_from(child.id())
+            .ok()
+            .and_then(crazyagent_macos_fs::exit_reason)
+            .map_or_else(String::new, |reason| format!(" {reason}"));
+        #[cfg(not(target_os = "macos"))]
+        let reason = "";
         #[cfg(unix)]
         if watch.gone() {
             life.reaped = true;
@@ -1005,11 +1012,12 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         end_group(&mut life);
         let reaped = Ending::of(watch.reap(&mut child));
         life.reaped = true;
-        (unseen.map_or(reaped, Ending::WatchFailed), life.ended_here)
+        let ending = unseen.map_or(reaped, Ending::WatchFailed);
+        (ending, life.ended_here, reason)
     };
     if ending.code().is_none() && !ended_here {
         let (pid, age) = (child.id(), began.elapsed().as_millis());
-        eprintln!("exec_run_ended {ending} pid={pid} after_ms={age}");
+        eprintln!("exec_run_ended {ending} pid={pid} after_ms={age}{reason}");
     }
     run.exited.store(true, Ordering::Release);
     {
