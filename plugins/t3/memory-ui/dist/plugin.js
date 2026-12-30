@@ -228,8 +228,13 @@ const APPROVE             = {
   needs: "memory.write",
 };
 
-function approve(host      , id        , text               )                        {
-  return call(host, APPROVE, { id, text }, () => null);
+function approve(
+  host      ,
+  id        ,
+  shown        ,
+  text               ,
+)                        {
+  return call(host, APPROVE, { id, shown, text }, () => null);
 }
 
 const REMOVE             = {
@@ -252,6 +257,52 @@ function place(host      , id        , project               )                  
   return call(host, PLACE, { id, project }, () => null);
 }
 
+const SETTINGS             = {
+  name: "memory.settings",
+  tier: "t2",
+  needs: "memory.read",
+};
+
+function settings(host      )                                  {
+  return call(host, SETTINGS, {}, (value) => value                  );
+}
+
+const SAVE_SETTINGS             = {
+  name: "memory.save_settings",
+  tier: "t2",
+  needs: "memory.write",
+};
+
+function saveSettings(host      , settings                )                        {
+  return call(host, SAVE_SETTINGS, { settings }, () => null);
+}
+
+const PROPOSE             = {
+  name: "memory.propose",
+  tier: "t2",
+  needs: "memory.agent",
+};
+
+function propose(
+  host      ,
+  project        ,
+  agent        ,
+  everywhere         ,
+  text        ,
+)                            {
+  return call(host, PROPOSE, { project, agent, everywhere, text }, (value) => value            );
+}
+
+const RECALL             = {
+  name: "memory.recall",
+  tier: "t2",
+  needs: "memory.agent",
+};
+
+function recall(host      , project        , query        )                            {
+  return call(host, RECALL, { project, query }, (value) => value            );
+}
+
 const MEMORY_EVENT_KINDS = ["MemoryChanged"]         ;
 
 function decodeMemoryEvent(kind        , body      )                     {
@@ -262,7 +313,7 @@ function decodeMemoryEvent(kind        , body      )                     {
       return null;
   }
 }
-return { NOTES, notes, ADD, add, APPROVE, approve, REMOVE, remove, PLACE, place, MEMORY_EVENT_KINDS, decodeMemoryEvent };
+return { NOTES, notes, ADD, add, APPROVE, approve, REMOVE, remove, PLACE, place, SETTINGS, settings, SAVE_SETTINGS, saveSettings, PROPOSE, propose, RECALL, recall, MEMORY_EVENT_KINDS, decodeMemoryEvent };
 })();
 
 const __m3 = (() => {
@@ -935,6 +986,7 @@ const SENTENCES                                   = {
   memory_duplicate: "You already have this note there.",
   memory_full: "There is no room for more: 200 notes in one place, 2,000 in all. Delete some first.",
   memory_note_missing: "This note was deleted.",
+  memory_note_changed: "This note changed since you saw it. Read it again.",
   plugin_off: "Memory is turned off under App plugins.",
 };
 
@@ -1045,7 +1097,7 @@ async function saving(host      , open      , inputs                            
   const words = inputs["note"] ?? "";
   if (open.kind === "edit") {
     form = { ...open, typed: words };
-    if (report(await approve(host, open.id, words))) form = null;
+    if (report(await approve(host, open.id, open.stored, words))) form = null;
     return;
   }
   const picked = Number(inputs["place"] ?? "0");
@@ -1072,10 +1124,13 @@ async function act(host      , press                                            
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {
     const note = drawn.find((each) => each.id === id);
-    if (note !== undefined) form = { kind: "edit", id, typed: shown(note.text) };
+    if (note !== undefined) form = { kind: "edit", id, stored: note.text, typed: shown(note.text) };
   }
   if (verb === "save" && form !== null) await saving(host, form, inputs);
-  if (verb === "approve") report(await approve(host, id, null));
+  if (verb === "approve") {
+    const note = drawn.find((each) => each.id === id);
+    if (note !== undefined) report(await approve(host, id, note.text, null));
+  }
   if (verb === "place") report(await place(host, id, where === "here" ? here : null));
   if (verb === "moved" && form?.kind === "move") {
     const chosen = offered(here, names).filter(([, project]) => project !== null)[Number(inputs["place"] ?? "0")];

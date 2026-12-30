@@ -1738,7 +1738,7 @@ interface memory-types {
   }
 
   record proposed {
-    waiting: bool,
+    id: string,
     everywhere: bool,
   }
 
@@ -1764,7 +1764,7 @@ interface memory {
 
   add: func(project: option<string>, text: string) -> result<_, refusal>;
 
-  approve: func(id: string, text: option<string>) -> result<_, refusal>;
+  approve: func(id: string, shown: string, text: option<string>) -> result<_, refusal>;
 
   remove: func(id: string) -> result<_, refusal>;
 

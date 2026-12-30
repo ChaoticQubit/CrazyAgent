@@ -22,6 +22,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   memory_duplicate: "You already have this note there.",
   memory_full: "There is no room for more: 200 notes in one place, 2,000 in all. Delete some first.",
   memory_note_missing: "This note was deleted.",
+  memory_note_changed: "This note changed since you saw it. Read it again.",
   plugin_off: "Memory is turned off under App plugins.",
 };
 
@@ -135,7 +136,7 @@ async function saving(host: Host, open: Form, inputs: Readonly<Record<string, st
   const words = inputs["note"] ?? "";
   if (open.kind === "edit") {
     form = { ...open, typed: words };
-    if (report(await approve(host, open.id, words))) form = null;
+    if (report(await approve(host, open.id, open.stored, words))) form = null;
     return;
   }
   const picked = Number(inputs["place"] ?? "0");
@@ -164,10 +165,13 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {
     const note = drawn.find((each) => each.id === id);
-    if (note !== undefined) form = { kind: "edit", id, typed: shown(note.text) };
+    if (note !== undefined) form = { kind: "edit", id, stored: note.text, typed: shown(note.text) };
   }
   if (verb === "save" && form !== null) await saving(host, form, inputs);
-  if (verb === "approve") report(await approve(host, id, null));
+  if (verb === "approve") {
+    const note = drawn.find((each) => each.id === id);
+    if (note !== undefined) report(await approve(host, id, note.text, null));
+  }
   if (verb === "place") report(await place(host, id, where === "here" ? here : null));
   if (verb === "moved" && form?.kind === "move") {
     const chosen = offered(here, names).filter(([, project]) => project !== null)[Number(inputs["place"] ?? "0")];

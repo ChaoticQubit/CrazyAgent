@@ -1,4 +1,4 @@
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use sdk::Refusal;
@@ -59,10 +59,10 @@ fn name(agent: &str) -> String {
     }
 }
 
-/// Keeps a note an agent suggests, where and how the owner chose. Inputs: the store, the
-/// agent's project and name, whether it asks for every project and the words. Output: how
-/// the note is kept, the same for one already there, or the refusal of the words or of a
-/// full list.
+/// Keeps a note an agent suggests, waiting for the owner, whatever the owner chose about
+/// saving. Inputs: the store, the agent's project and name, whether it asks for every
+/// project and the words. Output: the note and where it is, the one already there for the
+/// same words, or the refusal of the words or of a full list.
 pub(crate) fn propose(
     store: &mut dyn Store,
     project: &str,
@@ -73,16 +73,15 @@ pub(crate) fn propose(
     let chosen = settings(store)?;
     let everywhere = everywhere && !chosen.this_project_only;
     let place = (!everywhere).then(|| String::from(project));
-    let kept = Proposed {
-        waiting: chosen.ask_first,
+    let kept = |number: u64| Proposed {
+        id: number.to_string(),
         everywhere,
     };
     let records = notes::records(store)?;
     let there = || records.iter().filter(|record| record.project == place);
-    if let Ok(text) = notes::words(typed)
-        && there().any(|record| record.text == text)
-    {
-        return Ok(kept);
+    let text = notes::words(typed)?;
+    if let Some(same) = there().find(|record| record.text == text) {
+        return Ok(kept(same.number));
     }
     if records.len() >= AGENT_NOTES_MAX || there().count() >= AGENT_PLACE_MAX {
         return Err(refused("memory_full"));
@@ -91,12 +90,9 @@ pub(crate) fn propose(
     if chosen.ask_first && waiting.count() >= WAITING_MAX {
         return Err(refused("memory_waiting_full"));
     }
-    let state = match chosen.ask_first {
-        true => NoteState::Waiting,
-        false => NoteState::Approved,
-    };
-    notes::keep(store, place, typed, state, Some(name(agent)))?;
-    Ok(kept)
+    let state = NoteState::Waiting;
+    let number = notes::keep(store, place, &text, state, Some(name(agent)))?;
+    Ok(kept(number))
 }
 
 /// The approved notes an agent finds. Inputs: the store, the agent's project and the words

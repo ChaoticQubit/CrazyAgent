@@ -25,7 +25,7 @@ test("a waiting note offers Save, Edit first and Dismiss", async () => {
   }
   await plugin.act("approve:2");
   await plugin.act("remove:2");
-  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", text: null }], ["memory.remove", { id: "2" }]]);
+  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", shown: "Tests need\nDocker.", text: null }], ["memory.remove", { id: "2" }]]);
 });
 
 test("Edit first saves the owner's words, which approves the note", async () => {
@@ -34,7 +34,15 @@ test("Edit first saves the owner's words, which approves the note", async () => 
   await plugin.act("edit:2");
   await plugin.render(project);
   await plugin.act("save", { note: "Tests need OrbStack." });
-  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", text: "Tests need OrbStack." }]]);
+  assert.deepEqual(writes(plugin), [["memory.approve", { id: "2", shown: "Tests need\nDocker.", text: "Tests need OrbStack." }]]);
+});
+
+test("a note that changed since it was drawn is not saved, and the page says so", async () => {
+  const plugin = await served([waiting()], { "memory.approve": refused("memory_note_changed") });
+  await plugin.render(project);
+  await plugin.act("approve:2");
+  const { page } = await plugin.render(project);
+  assert.ok(texts(page).includes("This note changed since you saw it. Read it again."));
 });
 
 test("an empty page says what a note is for and offers to add one", async () => {

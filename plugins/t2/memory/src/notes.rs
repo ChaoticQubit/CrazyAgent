@@ -38,7 +38,7 @@ pub(crate) trait Store {
 /// One note as stored.
 #[derive(Debug, Clone)]
 pub(crate) struct Record {
-    number: u64,
+    pub(crate) number: u64,
     /// The one project it is for, none for every project.
     pub(crate) project: Option<String>,
     pub(crate) text: String,
@@ -318,15 +318,15 @@ fn room(records: &[Record], note: &Record) -> Result<(), Refusal> {
 }
 
 /// Stores a new note. Inputs: the store, the project, the words, whether it waits for the
-/// owner and the agent that suggested it. Output: nothing, or the refusal of the words, the
-/// project or a full place.
+/// owner and the agent that suggested it. Output: the note's number, or the refusal of the
+/// words, the project or a full place.
 pub(crate) fn keep(
     store: &mut dyn Store,
     project: Option<String>,
     typed: &str,
     state: NoteState,
     from: Option<String>,
-) -> Result<(), Refusal> {
+) -> Result<u64, Refusal> {
     place_of(project.as_deref())?;
     let last = store
         .get(LAST)?
@@ -346,7 +346,8 @@ pub(crate) fn keep(
     room(&records, &note)?;
     let number = i64::try_from(note.number).map_err(|_| refused("memory_full"))?;
     store.put(LAST, Json::number(number).write())?;
-    store.put(&key(note.number), written(&note))
+    store.put(&key(note.number), written(&note))?;
+    Ok(note.number)
 }
 
 /// Stores a note the owner wrote, which needs no approval.
@@ -355,12 +356,22 @@ pub(crate) fn add(
     project: Option<String>,
     typed: &str,
 ) -> Result<(), Refusal> {
-    keep(store, project, typed, NoteState::Approved, None)
+    keep(store, project, typed, NoteState::Approved, None).map(drop)
 }
 
-/// Approves a note, with the owner's words for it when given.
-pub(crate) fn approve(store: &mut dyn Store, id: &str, typed: Option<&str>) -> Result<(), Refusal> {
+/// Approves a note, with the owner's words for it when given. Inputs: the store, the note,
+/// the words the owner was shown and the new ones. Output: nothing, or the refusal, one of
+/// them for a note whose stored words are no longer those shown.
+pub(crate) fn approve(
+    store: &mut dyn Store,
+    id: &str,
+    shown: &str,
+    typed: Option<&str>,
+) -> Result<(), Refusal> {
     let mut note = record(store, id)?;
+    if note.text != shown {
+        return Err(refused("memory_note_changed"));
+    }
     if let Some(typed) = typed {
         note.text = words(typed)?;
         room(&records(store)?, &note)?;
