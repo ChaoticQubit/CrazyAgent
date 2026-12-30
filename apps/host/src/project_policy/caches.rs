@@ -1,7 +1,9 @@
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kernel_sandbox::policy::{AgentPolicy, HomeCaches, ToolCacheScope};
@@ -9,7 +11,9 @@ use kernel_sandbox::profile::ProjectSandbox;
 use serde::Deserialize;
 
 use super::LaunchPaths;
-use crate::layout::{Checkout, HostLayout};
+use crate::layout::Checkout;
+#[cfg(unix)]
+use crate::layout::HostLayout;
 
 /// Reads a saved policy, taking a cache choice this app does not know as the stricter
 /// one. Input: the saved JSON. Output: the policy, or why it does not read.
@@ -81,9 +85,11 @@ impl LaunchPaths {
 
 /// The starts preparing a tool cache: each one's flag to give up, under the agent it starts
 /// again, if any.
+#[cfg(unix)]
 #[derive(Default)]
 pub(crate) struct Warming(Mutex<Vec<(Option<String>, Arc<AtomicBool>)>>);
 
+#[cfg(unix)]
 impl Warming {
     fn places(&self) -> MutexGuard<'_, Vec<(Option<String>, Arc<AtomicBool>)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -91,7 +97,6 @@ impl Warming {
 
     /// Adds a start. Input: the agent it starts again, if any. Output: its place, which leaves
     /// when dropped.
-    #[cfg(any(unix, test))]
     pub(crate) fn enter(&self, agent: Option<&str>) -> Waiting<'_> {
         let given_up = Arc::new(AtomicBool::new(false));
         let place = (agent.map(str::to_owned), Arc::clone(&given_up));
@@ -113,11 +118,13 @@ impl Warming {
 }
 
 /// One start's place among the starts preparing a tool cache.
+#[cfg(unix)]
 pub(crate) struct Waiting<'a> {
     all: &'a Warming,
     given_up: Arc<AtomicBool>,
 }
 
+#[cfg(unix)]
 impl Waiting<'_> {
     /// Whether the agent was stopped, or the host began to close, since this start entered.
     pub(crate) fn given_up(&self) -> bool {
@@ -135,6 +142,7 @@ impl Waiting<'_> {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         let mut places = self.all.places();

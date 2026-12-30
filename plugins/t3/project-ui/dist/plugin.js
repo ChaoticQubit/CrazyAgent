@@ -4361,6 +4361,7 @@ const { moveState, placedOutside } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
 const UNFINISHED = "projects_move_unfinished";
+const UNLINKED = "projects_move_unlinked";
 const DONE = "This project is in your projects folder now.";
 const WORDS                                   = {
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
@@ -4370,6 +4371,7 @@ const WORDS                                   = {
   projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   projects_move_finished: DONE,
   projects_move_inside: DONE,
+  [UNLINKED]: "The project uses its new folder now, but Git may not work in some agent copies or other worktrees inside it, because their links to the project could not be changed. Activity names the agents.",
   [UNFINISHED]: "The folder is in its new place, but CrazyAgent couldn't finish switching the project to it. Try again.",
   projects_move_stopped: "CrazyAgent closed before the folder was moved or copied, so the project stays where it was.",
   projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
@@ -4435,7 +4437,8 @@ async function moveSection(host      , project        )                {
   const [placed, state] = await Promise.all([placedOutside(host, project), moveState(host, project)]);
   const outside = placed.ok && placed.value;
   const code = state.ok ? state.value : null;
-  const line = note?.project === project ? note : code === null ? null : said(code, "ended");
+  const own = note?.project === project && !(code === UNLINKED && note.tone === "success") ? note : null;
+  const line = own !== null ? own : code === null ? null : said(code, "ended");
   const unfinished = code === UNFINISHED;
   if (!placed.ok && line === null && codeOf(placed.refusal) === "fs_home_unset") {
     return stack(heading("Move into your projects folder"), text(NO_HOME, "muted"));

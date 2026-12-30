@@ -147,6 +147,26 @@ test("what a move said stays with its project, and a done one is no warning", as
   assert.ok(!texts(other).includes(said));
 });
 
+test("a move that left an agent copy with its old git link says so in place of a plain success", async () => {
+  let state = null;
+  let outside = ok(true);
+  const plugin = await open({ "project_policy.move_state": () => ok(state), "project_policy.placed_outside": () => outside });
+  await page(plugin);
+  state = "projects_move_unlinked";
+  outside = ok(false);
+  await plugin.act("move-project");
+  const drawn = JSON.stringify(await page(plugin));
+  assert.match(drawn, /but Git may not work in some agent copies.*Activity/u);
+  assert.doesNotMatch(drawn, /Moved into your projects folder\.|projects_move_unlinked|"tone":"success"/u);
+});
+
+test("a refusal after such a move is still shown", async () => {
+  const plugin = await open({ "project_policy.move_state": ok("projects_move_unlinked"), "owner.move_project": refused("projects_move_terminals") });
+  await page(plugin);
+  await plugin.act("move-project");
+  assert.ok(texts(await page(plugin)).includes("Close this project's terminals first, those in its editor too."));
+});
+
 test("a move that cannot go on says what stands in the way and offers no dead button", async () => {
   const said = {
     projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",

@@ -627,6 +627,7 @@ pub(crate) enum Checkout {
     /// A linked worktree, whose history only the host writes.
     Linked,
     /// A worktree with a git folder of its own, where the agent has full git.
+    #[cfg(unix)]
     Own,
 }
 
@@ -751,6 +752,7 @@ pub(crate) fn agent_sandbox_running(
     sandbox = sandbox.guard_retained(layout.hooks_root())?;
     let sandbox = match checkout {
         Checkout::Linked => sandbox.confine_to_worktree(worktree)?,
+        #[cfg(unix)]
         Checkout::Own => sandbox.confine_to_clone(worktree)?,
     };
     kernel_sandbox::toolchains::prepare_cargo_home(

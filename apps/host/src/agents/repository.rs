@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use super::git::{Git, OwnerIndex};
 use super::land::list::{List, Noted};
 use super::land::settle::UNSETTLED;
+use super::land::steps::at;
 use super::{AgentCaps, failed, rejected};
 
 /// The branch a repository the host makes starts on.
@@ -289,6 +290,7 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
         .and_then(|parent| fs::create_dir_all(parent).map_err(drop))
         .and_then(|()| fs::write(&head, format!("{commit}\n")).map_err(drop));
     written.map_err(|()| failed("agents_repository_failed"))?;
+    at("moved");
     let installed = index.install();
     noted.keep = installed == Err(UNSETTLED);
     installed.map_err(failed)?;
@@ -319,7 +321,8 @@ impl AgentCaps {
 
     /// Makes a folder that holds nothing yet a repository with one empty commit, so agents
     /// can work in it at once. A folder that already is or lies in a repository is left as
-    /// it is, and a repository made here is removed again when the commit fails.
+    /// it is, and a repository made here is removed again when the commit fails, but for one
+    /// that is settled later.
     ///
     /// # Errors
     ///
@@ -341,14 +344,23 @@ impl AgentCaps {
         init(root).map_err(failed)?;
         let done = commit(&git, root, &plan);
         if done.is_err() {
-            let _ = fs::remove_dir_all(root.join(".git"));
+            self.taken_back(root);
         }
         done.map(drop)
     }
 
+    /// Removes a repository made here whose first commit failed, unless a change of it may
+    /// still have to be settled, which needs the repository. Input: the folder.
+    fn taken_back(&self, root: &Path) {
+        let (lists, whole) = Noted::all(self.layout.state_root());
+        if whole && lists.iter().all(|noted| noted.list.root != root) {
+            let _ = fs::remove_dir_all(root.join(".git"));
+        }
+    }
+
     /// Makes the folder a repository with its first commit, as the owner confirmed it: the
     /// lists and the digest must still be those of the folder. A repository made here is
-    /// removed again when the commit fails.
+    /// removed again when the commit fails, but for one that is settled later.
     pub(super) fn created_repository(
         &self,
         project: &str,
@@ -376,7 +388,7 @@ impl AgentCaps {
         }
         let done = commit(&git, &root, &plan);
         if done.is_err() && made {
-            let _ = fs::remove_dir_all(root.join(".git"));
+            self.taken_back(&root);
         }
         Ok(Accepted { commit: done? })
     }

@@ -144,6 +144,24 @@ fn a_linked_checkout_is_not_copied() {
     assert!(!case.home.join("Tree").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_checkout_whose_git_entry_is_a_link_is_not_copied() {
+    let case = case();
+    let outside = case.base.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(outside.join("folder")).unwrap();
+    fs::write(outside.join("file"), "gitdir: /somewhere\n").unwrap();
+    for to in ["file", "folder", "gone"] {
+        let source = case.folder(&format!("elsewhere/{to}"));
+        std::os::unix::fs::symlink(outside.join(to), source.join(".git")).unwrap();
+        let checked = check(&case.home, &case.data, source.to_str().unwrap()).unwrap();
+        let refused = copy_in(&case.home, &checked).map_err(|refusal| refusal.0);
+        assert_eq!(refused, Err("home_copy_linked_checkout".into()), "{to}");
+        assert!(!case.home.join(to).exists(), "{to}");
+    }
+}
+
 #[test]
 fn a_folder_kept_where_it_is_stands_only_while_it_is_that_folder() {
     let case = case();

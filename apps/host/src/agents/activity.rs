@@ -118,6 +118,8 @@ pub(super) enum Told<'a> {
     /// The agent's copy was written to since its accept, or not all of it can be looked at, so
     /// it is not removed.
     CopyStays,
+    /// The project moved, and a git link of the agent's copy still names its old folder.
+    Unlinked,
 }
 
 /// The folders of a row, in words.
@@ -135,7 +137,7 @@ impl Told<'_> {
             Self::Settled { done: true, .. } => "landing_finished",
             Self::Settled { done: false, .. } => "landing_undone",
             Self::Kept(_) | Self::CopyStays => "files_kept",
-            Self::Left(_) => "files_left",
+            Self::Left(_) | Self::Unlinked => "files_left",
             Self::OldIndex => "index_left",
         }
     }
@@ -165,6 +167,10 @@ impl Told<'_> {
             ),
             Self::CopyStays => format!(
                 "Files in the agent's copy for \"{goal}\" changed after you accepted it, or could not all be checked, so the copy was kept. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::Unlinked => format!(
+                "Your project's folder moved, but the agent's copy for \"{goal}\" could not be pointed to the new place, so Git may not work in it. It is in {}/worktrees/{agent} in the project's folder",
                 kernel_common::names::CRAZYAGENT_DIRECTORY
             ),
             Self::Left(places) => format!(
@@ -292,7 +298,7 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
         text: told.words(&goal, &record.id),
         goal,
     };
-    let names_a_folder = matches!(told, Told::Kept(_) | Told::Left(_));
+    let names_a_folder = matches!(told, Told::Kept(_) | Told::Left(_) | Told::Unlinked);
     if names_a_folder && holds(&file, row.agent, row.kind, Some(&row.text)) {
         return;
     }

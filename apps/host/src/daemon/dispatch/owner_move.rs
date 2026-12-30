@@ -5,9 +5,8 @@
 
 use super::Dispatch;
 use crate::agents::AgentCaps;
-use crate::agents::project_move::relink;
 use crate::daemon::requests::refused;
-use crate::project_policy::unseen_code;
+use crate::project_policy::{UNLINKED, unseen_code};
 use crate::sdk_install::{HOST_STOPPING, Task};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
@@ -48,12 +47,13 @@ fn store_failed(_: StorageError) -> &'static str {
     crate::session::STORE_FAILED
 }
 
-/// How a move on record was settled: its folder had landed and it is finished, the folder
-/// had not and the project stays where it was, or the folder cannot be seen and the move
-/// stays on record for the code given.
+/// How a move on record was settled: its folder had landed and it is finished, `unlinked` when
+/// a git link of an agent's copy could not be changed, the folder had not and the project
+/// stays where it was, or the folder cannot be seen and the move stays on record for the code
+/// given.
 #[derive(Debug, PartialEq, Eq)]
 enum Settled {
-    Finished,
+    Finished { unlinked: bool },
     Stayed,
     Away(&'static str),
 }
@@ -132,14 +132,15 @@ pub(super) fn land(db: &Connection, home: &Path, pending: &ProjectPending) -> Re
     })
 }
 
-/// Runs one finishing step of a landed move.
+/// Runs one finishing step of a landed move. Output: whether it left a git link of an agent's
+/// copy that names the old folder.
 pub(super) fn step(
     step: Step,
     db: &mut Connection,
     agents: &AgentCaps,
     serving: &Arc<Serving>,
     pending: &ProjectPending,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let ProjectPending {
         project,
         origin,
@@ -148,8 +149,8 @@ pub(super) fn step(
         ..
     } = pending;
     match step {
-        Step::Records => agents.repoint(project, origin, target),
-        Step::Links => relink(origin, target),
+        Step::Records => agents.repoint(project, origin, target).map(|()| false),
+        Step::Links => agents.relinked(project, origin, target),
         Step::Policy | Step::Record => {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -165,7 +166,8 @@ pub(super) fn step(
                 home::clear_project_pending(&tx, *exchange)
                     .map_err(|_| crate::session::STORE_FAILED)?;
             }
-            tx.commit().map_err(|_| crate::session::STORE_FAILED)
+            tx.commit().map_err(|_| crate::session::STORE_FAILED)?;
+            Ok(false)
         }
     }
 }
@@ -199,13 +201,14 @@ fn settle(
         clear(db, pending)?;
         return Ok(Settled::Stayed);
     }
+    let mut unlinked = false;
     for next in Step::ALL {
-        step(next, db, agents, serving, pending).map_err(|code| {
+        unlinked |= step(next, db, agents, serving, pending).map_err(|code| {
             eprintln!("projects_move_step_failed step={next:?} code={code}");
             UNFINISHED
         })?;
     }
-    Ok(Settled::Finished)
+    Ok(Settled::Finished { unlinked })
 }
 
 /// Settles every move on record. No copy may be running.
@@ -232,7 +235,7 @@ fn keep_ends<'e>(
     let mut any = false;
     for (pending, end) in ends {
         let code = match end {
-            Ok(Settled::Finished) => None,
+            Ok(Settled::Finished { unlinked }) => unlinked.then_some(UNLINKED),
             Ok(Settled::Stayed) => Some("projects_move_stopped"),
             Ok(Settled::Away(_)) | Err(_) => continue,
         };
@@ -243,14 +246,15 @@ fn keep_ends<'e>(
 }
 
 /// Carries out a move on record. A refusal leaves the project where it was and nothing on
-/// record, but for [`UNFINISHED`], when the folder landed and a finishing step failed.
+/// record, but for [`UNFINISHED`], when the folder landed and a finishing step failed. Output:
+/// whether a git link of an agent's copy could not be changed.
 fn carry_out(
     db: &mut Connection,
     agents: &AgentCaps,
     serving: &Arc<Serving>,
     home: &Path,
     pending: &ProjectPending,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let done = land(db, home, pending);
     let there = landed(db, pending).map_err(|_| match done {
         Ok(()) => UNFINISHED,
@@ -263,8 +267,8 @@ fn carry_out(
         clear(db, pending)?;
         return Err(done.err().unwrap_or_else(|| "projects_move_failed".into()));
     }
-    settle(db, agents, serving, pending)?;
-    Ok(())
+    let settled = settle(db, agents, serving, pending)?;
+    Ok(settled == Settled::Finished { unlinked: true })
 }
 
 /// Tells open pages that a project is somewhere else, or that a move of one ended.
@@ -357,7 +361,8 @@ fn outside_worktrees(origin: &Path) -> usize {
         .count()
 }
 
-/// Whose git data a checkout with a git link in place of a git folder uses.
+/// Whose git data a checkout uses: its own, or, with a git link or a link to one or to a git
+/// folder in place of its git folder, that of another place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shares {
     Nobody,
@@ -367,8 +372,14 @@ enum Shares {
 }
 
 fn shares(origin: &Path) -> Shares {
-    let Some(text) = link_text(&origin.join(".git")) else {
+    let git = origin.join(".git");
+    let found = std::fs::symlink_metadata(&git);
+    if !found.is_ok_and(|found| found.is_file() || found.is_symlink()) {
         return Shares::Nobody;
+    }
+    let real = git.canonicalize().ok();
+    let Some(text) = real.and_then(|real| link_text(&real)) else {
+        return Shares::Elsewhere;
     };
     let link = Path::new(text.trim_end().trim_start_matches("gitdir:").trim());
     let named = |name: &str| link.components().any(|part| part.as_os_str() == name);
@@ -406,7 +417,7 @@ impl Dispatch {
         let asked = |held: &ProjectPending| held.project == project;
         let told = ends
             .iter()
-            .filter(|(held, end)| !asked(held) || matches!(end, Ok(Settled::Finished)));
+            .filter(|(held, end)| !asked(held) || matches!(end, Ok(Settled::Finished { .. })));
         if keep_ends(db, told) {
             tell(db, &self.switches, &self.serving);
         }
@@ -497,7 +508,8 @@ impl Dispatch {
     }
 
     /// Carries out [`Self::move_project`]. A copy that outlasts `wait` goes on by itself, and
-    /// how it ends is kept for the project's page. Output: whether one does.
+    /// how it ends is kept for the project's page, as it is when a git link of an agent's copy
+    /// could not be changed. Output: whether one does.
     pub(super) fn start_move(&self, value: &str, wait: Duration) -> Result<bool, String> {
         let (project, source, target, way) =
             serde_json::from_str::<(String, PathBuf, PathBuf, String)>(value)
@@ -523,8 +535,11 @@ impl Dispatch {
         if mode == MoveMode::Move {
             let pending = record(&mut db, &project, plan.origin, plan.target, mode)?;
             let moved = carry_out(&mut db, &agents, &self.serving, &plan.home, &pending);
+            if moved == Ok(true) {
+                keep_end(&db, &project, Some(UNLINKED));
+            }
             tell(&mut db, &self.switches, &self.serving);
-            return moved.map(|()| false);
+            return moved.map(|_| false);
         }
         let mut own = crate::store::open(&self.state_root).map_err(|refusal| refusal.0)?;
         let pending = record(&mut db, &project, plan.origin, plan.target, mode)?;
@@ -543,23 +558,25 @@ impl Dispatch {
                 return;
             };
             let copied = carry_out(&mut own, &agents, &serving, &plan.home, &pending);
-            if let Err(code) = &copied {
-                eprintln!("projects_copy_refused code={code}");
-            }
-            keep_end(
-                &own,
-                &pending.project,
-                copied.as_ref().err().map(String::as_str),
-            );
+            let code = match &copied {
+                Ok(unlinked) => unlinked.then_some(UNLINKED),
+                Err(code) => {
+                    eprintln!("projects_copy_refused code={code}");
+                    Some(code.as_str())
+                }
+            };
+            keep_end(&own, &pending.project, code);
             drop(running);
             tell(&mut own, &switches, &serving);
             let _ = done.send(copied);
         });
         match waiting.recv_timeout(wait) {
             Ok(copied) => {
-                let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-                let _ = landing::forget_end(&db, &project);
-                copied.map(|()| false)
+                if copied != Ok(true) {
+                    let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+                    let _ = landing::forget_end(&db, &project);
+                }
+                copied.map(|_| false)
             }
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(true),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err("projects_move_failed".into()),
