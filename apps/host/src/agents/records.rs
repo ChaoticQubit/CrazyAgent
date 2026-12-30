@@ -230,7 +230,7 @@ impl Records {
     /// from it, or empty while it holds no copy and is owed one. Inputs: the id and that.
     /// Output: done, or the disk error.
     pub(crate) fn note_graph(&self, id: &str, made_for: &str) -> io::Result<()> {
-        fs::write(self.folder.join(graph_copy(id)), made_for)
+        self.placed(&graph_copy(id), made_for.as_bytes())
     }
 
     /// What was last kept of an agent's graph copy, none for an agent that was never to have
@@ -332,18 +332,24 @@ impl Records {
             "a record id is a host-made name"
         );
         let bytes = serde_json::to_vec(&record)?;
-        let next = self.folder.join(format!("{}.next", record.id));
+        self.placed(&format!("{}.json", record.id), &bytes)?;
+        self.held.insert(record.id.clone(), record);
+        Ok(())
+    }
+
+    /// Puts a file in place of the last one of its name, which stays whole until the new one
+    /// is on disk. Inputs: the name and the bytes. Output: done, or the disk error.
+    fn placed(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let next = self.folder.join(format!("{name}.next"));
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
             .open(&next)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
-        fs::rename(&next, self.folder.join(format!("{}.json", record.id)))?;
-        self.held.insert(record.id.clone(), record);
-        Ok(())
+        fs::rename(&next, self.folder.join(name))
     }
 }
 

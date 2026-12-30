@@ -102,3 +102,22 @@ fn a_workflow_start_is_kept_as_an_empty_file_of_the_owners_alone() {
     records.note_workflow("ag-1").expect("noted again");
     assert_eq!(std::fs::read(&file).expect("read"), b"");
 }
+
+#[test]
+fn a_new_graph_note_takes_the_last_ones_place_whole_and_is_the_owners_alone() {
+    use std::io::Read as _;
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().expect("a folder");
+    let records = Records::open(folder.path()).expect("opens");
+    records.note_graph("ag-1", "first").expect("noted");
+    let file = folder.path().join("ag-1.graph");
+    let mut last = fs::File::open(&file).expect("the note");
+    records.note_graph("ag-1", "").expect("noted again");
+    let mut text = String::new();
+    last.read_to_string(&mut text).expect("read");
+    assert_eq!(text, "first");
+    let note = records.graph_note("ag-1").expect("read");
+    assert_eq!(note.as_deref(), Some(""));
+    let mode = fs::metadata(&file).expect("made").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
