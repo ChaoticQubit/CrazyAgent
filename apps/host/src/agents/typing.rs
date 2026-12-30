@@ -28,7 +28,7 @@ pub(super) const UNSENT: &str = "The task was not typed, because the program did
 
 /// The screen the output is drawn on to be read, larger than any view, so a view's own size
 /// wraps nothing on it.
-const ROWS: u16 = 200;
+pub(super) const ROWS: u16 = 200;
 const COLS: u16 = 500;
 
 const LOOK: Duration = Duration::from_millis(100);
@@ -39,6 +39,11 @@ pub(super) const SETTLE: Duration = Duration::from_millis(500);
 /// The rows at the end of a screen that hold Codex's lines under its input box, a long model
 /// and folder line wrapped.
 const CODEX_FOOT_ROWS: usize = 4;
+/// Claude Code's line under its input box, idle and at work, without its spaces.
+const BROKEN_FOOTERS: [&str; 2] = [
+    "bypasspermissionson(shift+tabtocycle)",
+    "bypasspermissionson(shift+tabtocycle)\u{b7}esctointerrupt",
+];
 
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
@@ -87,9 +92,17 @@ pub(super) fn one_line(text: &str) -> Option<Vec<u8>> {
 
 /// A terminal's output drawn on a screen to be read. Input: the output.
 pub(super) fn drawn(output: &[u8]) -> vt100::Parser {
-    let mut screen = vt100::Parser::new(ROWS, COLS, 0);
+    let mut screen = vt100::Parser::new(ROWS, COLS, 1);
     screen.process(output);
     screen
+}
+
+/// Whether rows have left the top of a drawn screen. Input: the screen.
+pub(super) fn scrolled(screen: &mut vt100::Parser) -> bool {
+    screen.set_scrollback(1);
+    let gone = screen.screen().scrollback() > 0;
+    screen.set_scrollback(0);
+    gone
 }
 
 /// Whether a row of a screen shows anything.
@@ -97,15 +110,25 @@ pub(super) fn shown(row: &&str) -> bool {
     !row.trim().is_empty()
 }
 
-/// Where Claude Code's line under its input box stands: the last row that shows anything, when
-/// it says permissions are bypassed. The same words higher up are only words. Input: the rows
-/// of a screen.
+/// Where Claude Code's line under its input box starts: the last row that shows anything, when
+/// it says permissions are bypassed, or the row a narrow terminal broke that exact line at. The
+/// same words higher up are only words. Input: the rows of a screen.
 pub(super) fn footer(rows: &[&str]) -> Option<usize> {
     let last = rows.iter().rposition(shown)?;
-    rows[last]
+    let words = |row: &&str| {
+        let row = row.trim_start_matches(|each: char| !each.is_alphanumeric());
+        row.starts_with("bypass permissions on")
+    };
+    if words(&rows[last]) {
+        return Some(last);
+    }
+    let first = rows[..last].iter().rposition(words)?;
+    let line: String = rows[first..=last].concat();
+    let line: String = line
         .trim_start_matches(|each: char| !each.is_alphanumeric())
-        .starts_with("bypass permissions on")
-        .then_some(last)
+        .split_whitespace()
+        .collect();
+    BROKEN_FOOTERS.contains(&line.as_str()).then_some(first)
 }
 
 /// Whether a screen takes a task: its program turned bracketed paste on and the lines under its
@@ -119,9 +142,15 @@ pub(super) fn ready(codex: bool, screen: &vt100::Screen) -> bool {
     }
     let text = screen.contents();
     let rows: Vec<&str> = text.lines().collect();
-    if !codex {
-        return footer(&rows).is_some();
+    if codex {
+        codex_box(&rows)
+    } else {
+        footer(&rows).is_some()
     }
+}
+
+/// Whether the lines under Codex's input box end a screen. Input: the rows of the screen.
+pub(super) fn codex_box(rows: &[&str]) -> bool {
     let foot = || {
         rows.iter()
             .rev()

@@ -12,8 +12,6 @@ const CALLER: &str = "editor";
 /// How long Enter is offered to a terminal whose input is full.
 const ENTER_WITHIN: Duration = Duration::from_secs(2);
 const ENTER_AGAIN: Duration = Duration::from_millis(50);
-/// The lines above the end of a screen that a question may stand in.
-const ASKED_LINES: usize = 16;
 /// How long the program is given to draw what the owner typed before its screen is believed.
 const ECHOED: Duration = Duration::from_secs(2);
 const PASTE_OFF: &[u8] = b"\x1b[?2004l";
@@ -26,19 +24,27 @@ const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 /// # Errors
 ///
 /// `agents_terminal_not_ready` for a program that has not shown it reads input,
-/// `agents_terminal_asking` for one that waits for a choice, which Enter would make, and
+/// `agents_terminal_asking` for one that may wait for a choice, which Enter would make: Claude
+/// Code whose input box is not seen, or Codex whose box is not seen under a screen that holds a
+/// marked choice or is not whole, and
 /// `agents_message_invalid` for a text that types nothing.
 fn keys(text: &str, codex: bool, printed: &[u8], cut: bool) -> Result<Vec<u8>, &'static str> {
-    let screen = typing::drawn(printed);
-    let screen = screen.screen();
+    let mut drawn = typing::drawn(printed);
+    let scrolled = typing::scrolled(&mut drawn);
+    let screen = drawn.screen();
     let pastes = screen.bracketed_paste();
     let turned_off = || printed.windows(PASTE_OFF.len()).any(|at| at == PASTE_OFF);
     if !pastes && !cut && !turned_off() {
         return Err("agents_terminal_not_ready");
     }
     let contents = screen.contents();
-    let open = typing::ready(codex, screen) && (codex || input_box(&contents).is_some());
-    if !open && asks(&contents) {
+    let rows: Vec<&str> = contents.lines().collect();
+    let open = if codex {
+        typing::codex_box(&rows) || !(cut || scrolled || rows.iter().any(|row| marked(row)))
+    } else {
+        input_box(&contents).is_some()
+    };
+    if !open {
         return Err("agents_terminal_asking");
     }
     let typed = if pastes {
@@ -109,19 +115,15 @@ fn inside(row: &str) -> &str {
         .trim()
 }
 
-/// Whether a screen ends in a numbered choice with a mark on one of its lines.
-fn asks(screen: &str) -> bool {
-    let marked = |line: &str| {
-        let line = line.trim_start_matches([' ', '\t', '\u{2502}', '|']);
-        let Some(choice) = line.strip_prefix(['\u{276f}', '\u{203a}', '>']) else {
-            return false;
-        };
-        let choice = choice.trim_start();
-        let rest = choice.trim_start_matches(|each: char| each.is_ascii_digit());
-        rest.len() < choice.len() && rest.starts_with(['.', ')'])
+/// Whether a row holds a numbered choice with a mark on it.
+fn marked(row: &str) -> bool {
+    let row = row.trim_start_matches([' ', '\t', '\u{2502}', '|']);
+    let Some(choice) = row.strip_prefix(['\u{276f}', '\u{203a}', '>']) else {
+        return false;
     };
-    let shown = screen.lines().rev().filter(typing::shown);
-    shown.take(ASKED_LINES).any(marked)
+    let choice = choice.trim_start();
+    let rest = choice.trim_start_matches(|each: char| each.is_ascii_digit());
+    rest.len() < choice.len() && rest.starts_with(['.', ')'])
 }
 
 impl AgentCaps {
@@ -200,6 +202,9 @@ mod tests {
     const OFF: &str = "\x1b[?2004l";
     const TEXT: &str = "a line\n> b\x1b[201~\tc\r\nd";
 
+    const BOX: &str =
+        "\u{2500}\u{2500}\r\n\u{276f} \r\n\u{2500}\u{2500}\r\nbypass permissions on\r\n";
+
     fn typed(printed: &str, cut: bool) -> Result<String, &'static str> {
         keys(TEXT, false, printed.as_bytes(), cut).map(|keys| String::from_utf8(keys).unwrap())
     }
@@ -208,10 +213,11 @@ mod tests {
     fn a_message_is_a_paste_only_while_the_program_takes_one() {
         let paste = "\x1b[200~a line\r> b[201~\tc\rd\x1b[201~";
         let line = "a line > b [201~ c d";
-        assert_eq!(typed(ON, false).as_deref(), Ok(paste));
-        assert_eq!(typed(ON, true).as_deref(), Ok(paste));
-        assert_eq!(typed(&format!("{ON}{OFF}"), false).as_deref(), Ok(line));
-        assert_eq!(typed("", true).as_deref(), Ok(line));
+        let on = format!("{ON}{BOX}");
+        assert_eq!(typed(&on, false).as_deref(), Ok(paste));
+        assert_eq!(typed(&on, true).as_deref(), Ok(paste));
+        assert_eq!(typed(&format!("{on}{OFF}"), false).as_deref(), Ok(line));
+        assert_eq!(typed(BOX, true).as_deref(), Ok(line));
         assert_eq!(typed("$ ", false), Err("agents_terminal_not_ready"));
     }
 
@@ -332,16 +338,96 @@ mod tests {
         for choice in [
             "Run this?\r\n \u{276f} 1. Yes\r\n   2. No",
             "\u{2502} \u{203a} 2) No \u{2502}\r\n\r\n",
+            "\u{276f} \r\n  working",
+            "\u{276f} 3 files",
         ] {
-            assert_eq!(asked(choice), Err("agents_terminal_asking"), "{choice}");
+            assert!(asked(choice).is_err(), "{choice}");
         }
-        let box_of =
-            |inside: &str| format!("{RULE}\r\n{inside}\r\n{RULE}\r\n  bypass permissions on");
-        let own = box_of("\u{276f} 1. my own words");
-        for open in [own.as_str(), "\u{276f} \r\n  working", "\u{276f} 3 files"] {
-            assert!(asked(open).is_ok(), "{open}");
+        let own =
+            format!("{RULE}\r\n\u{276f} 1. my own words\r\n{RULE}\r\n  bypass permissions on");
+        assert!(asked(&own).is_ok());
+    }
+
+    /// A question of four choices, the marked one first, each with so many rows under it.
+    fn question(mark: &str, rows: usize) -> String {
+        let choices: String = (1..=4)
+            .map(|each| {
+                let mark = if each == 1 { mark } else { " " };
+                let under = "     what this choice does\r\n".repeat(rows);
+                format!("{mark} {each}. Choice {each}\r\n{under}")
+            })
+            .collect();
+        format!(
+            " Which way?\r\n\r\n{choices}  5. Type something.\r\n{RULE}\r\n  6. Chat about this\
+             \r\n\r\nEnter to select \u{b7} Esc to cancel"
+        )
+    }
+
+    /// Every row of a screen broken at a width, as a harness lays it out in a narrow terminal.
+    fn narrow(screen: &str, width: usize) -> String {
+        let broken = screen.split("\r\n").map(|row| {
+            let row: Vec<char> = row.chars().collect();
+            let parts = row.chunks(width).map(String::from_iter);
+            parts.collect::<Vec<_>>().join("\r\n")
+        });
+        broken.collect::<Vec<_>>().join("\r\n")
+    }
+
+    fn sent(codex: bool, printed: &str, cut: bool) -> Result<(), &'static str> {
+        keys("go", codex, printed.as_bytes(), cut).map(|_| ())
+    }
+
+    const CLAUDE_FOOT: &str = "  \u{23f5}\u{23f5} bypass permissions on (shift+tab to cycle)";
+    const CODEX_FOOT: &str = "  model default \u{b7} /copy\r\n  ? for shortcuts";
+
+    #[test]
+    fn a_question_of_any_length_or_width_is_never_answered_by_a_message() {
+        for (codex, mark) in [(false, "\u{276f}"), (true, "\u{203a}")] {
+            for rows in [1, 2, 3, 6] {
+                let asked = question(mark, rows);
+                for shown in [narrow(&asked, 24), asked] {
+                    let printed = format!("{ON}{shown}");
+                    let seen = sent(codex, &printed, false);
+                    assert!(seen.is_err(), "codex {codex}, {rows} rows: {shown}");
+                }
+            }
         }
-        let above = format!("> 1. old{}", "\r\nmore".repeat(ASKED_LINES));
-        assert!(asked(&above).is_ok());
+    }
+
+    #[test]
+    fn a_screen_whose_top_is_gone_proves_no_question_absent() {
+        let under = "     more of the choice\r\n".repeat(usize::from(typing::ROWS));
+        for codex in [false, true] {
+            let tall = format!("{ON}Run it?\r\n\u{203a} 1. Yes\r\n{under}  2. No");
+            assert!(sent(codex, &tall, false).is_err(), "{codex} scrolled");
+            let rest = format!("{ON}     the rest of a choice\r\n  2. No");
+            assert!(sent(codex, &rest, true).is_err(), "{codex} cut");
+        }
+    }
+
+    #[test]
+    fn a_message_reaches_a_harness_that_shows_its_live_box_idle_or_at_work() {
+        let claude = |above: &str, foot: &str| {
+            format!("{above}\r\n\r\n{RULE}\r\n\u{276f} \r\n{RULE}\r\n{foot}")
+        };
+        let codex = |above: &str| format!("{above}\r\n\r\n\u{203a} Ask Codex\r\n\r\n{CODEX_FOOT}");
+        let answer = "an answer\r\n".repeat(usize::from(typing::ROWS));
+        let at_work = format!("{CLAUDE_FOOT} \u{b7} esc to interrupt");
+        for (is_codex, screen) in [
+            (false, claude("> an earlier ask", CLAUDE_FOOT)),
+            (false, claude("\u{2733} Working", &at_work)),
+            (false, claude(&answer, CLAUDE_FOOT)),
+            (false, narrow(&claude("> an earlier ask", CLAUDE_FOOT), 30)),
+            (false, narrow(&claude("\u{2733} Working", &at_work), 30)),
+            (true, codex("> an earlier ask")),
+            (true, codex("\u{2022} Working (3s \u{b7} esc to interrupt)")),
+            (true, codex(&answer)),
+            (true, narrow(&codex("> an earlier ask"), 30)),
+        ] {
+            for (printed, cut) in [(format!("{ON}{screen}"), false), (screen.clone(), true)] {
+                let seen = sent(is_codex, &printed, cut);
+                assert_eq!(seen, Ok(()), "codex {is_codex}, cut {cut}: {screen}");
+            }
+        }
     }
 }
