@@ -21,6 +21,7 @@ fn the_workspace_file_holds_every_key_above_a_folders_own_and_drops_what_the_edi
                 "workbench.settings.showAISearchToggle": false,
                 "extensions.ignoreRecommendations": true,
                 "workbench.startupEditor": "none",
+                "diffEditor.ignoreTrimWhitespace": false,
                 "git.detectSubmodules": false,
                 "git.autoRepositoryDetection": false,
                 "files.readonlyInclude": {},

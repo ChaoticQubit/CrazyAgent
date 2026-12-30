@@ -44,7 +44,13 @@ const MARKS: Readonly<Record<string, string>> = {
   attributes: ".gitattributes",
   modules: ".gitmodules",
   settings: "IDE settings",
+  encoding: "Not UTF-8, so changed bytes can look the same",
+  endings: "Line endings changed, which looks the same",
+  bom: "Byte order mark changed, which looks the same",
 };
+
+/** The marks of a file whose two sides can look equal though they are not. */
+const UNSEEN: readonly string[] = ["encoding", "endings", "bom"];
 
 /** What the owner can do with a set in Source Control: the group's state in the menus. */
 function stateOf(set: ChangeSet): "open" | "large" | "unread" | "aside" {
@@ -227,7 +233,8 @@ export function sourceControl(call: Call, sets: ChangeSets): vscode.Disposable[]
       old.add(side);
       await executeCommand("vscode.open", side, ...how);
     } else {
-      const title = `${shownPath(path)} (${set.name})`;
+      const unseen = file.marks.filter((mark) => UNSEEN.includes(mark)).map((mark) => ` - ${MARKS[mark]}`);
+      const title = `${shownPath(path)} (${set.name})${unseen.join("")}`;
       const after = sideOf(AFTER, set, file);
       old.add(after);
       await executeCommand("vscode.diff", sideOf(BEFORE, set, file), after, title, ...how);

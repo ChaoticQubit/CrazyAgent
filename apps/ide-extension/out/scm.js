@@ -71,7 +71,11 @@ const MARKS = {
     attributes: ".gitattributes",
     modules: ".gitmodules",
     settings: "IDE settings",
+    encoding: "Not UTF-8, so changed bytes can look the same",
+    endings: "Line endings changed, which looks the same",
+    bom: "Byte order mark changed, which looks the same",
 };
+const UNSEEN = ["encoding", "endings", "bom"];
 function stateOf(set) {
     if (!set.open)
         return "aside";
@@ -254,7 +258,8 @@ function sourceControl(call, sets) {
             await executeCommand("vscode.open", side, ...how);
         }
         else {
-            const title = `${(0, panel_js_1.shownPath)(path)} (${set.name})`;
+            const unseen = file.marks.filter((mark) => UNSEEN.includes(mark)).map((mark) => ` - ${MARKS[mark]}`);
+            const title = `${(0, panel_js_1.shownPath)(path)} (${set.name})${unseen.join("")}`;
             const after = (0, sides_js_1.sideOf)(sides_js_1.AFTER, set, file);
             old.add(after);
             await executeCommand("vscode.diff", (0, sides_js_1.sideOf)(sides_js_1.BEFORE, set, file), after, title, ...how);

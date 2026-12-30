@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -140,6 +141,52 @@ fn listed(change: &RawChange<'_>, binary: bool) -> SetFile {
     }
 }
 
+/// What each file of a patch changes that an editor can draw as two equal sides, or not at
+/// all: `encoding` for lines that are not UTF-8, `endings` and `bom` for lines that differ
+/// only in how they end or begin. Input: what git printed, whose lines are read whole.
+/// Output: the marks of each file, in the patch's order.
+fn unseen(out: &[u8]) -> Vec<[Option<&'static str>; 3]> {
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+    let mut files = Vec::new();
+    let mut removed = HashSet::new();
+    let mut body = false;
+    for line in out.split(|byte| *byte == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            files.push([None; 3]);
+            removed.clear();
+            body = false;
+            continue;
+        }
+        body |= line.starts_with(b"@@");
+        let (Some((mark, text)), Some(found), true) =
+            (line.split_first(), files.last_mut(), body)
+        else {
+            continue;
+        };
+        if !matches!(mark, b' ' | b'-' | b'+') {
+            continue;
+        }
+        if std::str::from_utf8(text).is_err() {
+            found[0] = Some("encoding");
+        }
+        let bare = text.strip_prefix(BOM).unwrap_or(text);
+        let bom = bare.len() != text.len();
+        let core = bare.strip_suffix(b"\r").unwrap_or(bare);
+        let cr = core.len() != bare.len();
+        if *mark == b'-' {
+            removed.insert((core, bom, cr));
+        } else if *mark == b'+' {
+            if removed.contains(&(core, bom, !cr)) || removed.contains(&(core, !bom, !cr)) {
+                found[1] = Some("endings");
+            }
+            if removed.contains(&(core, !bom, cr)) || removed.contains(&(core, !bom, !cr)) {
+                found[2] = Some("bom");
+            }
+        }
+    }
+    files
+}
+
 /// Adds what tells every entry below an open folder from itself after a write to `told`, the
 /// entries of a folder by their names. No link is followed. Inputs: the folder, how deep it is,
 /// how many entries are left to look at and the digest. Output: none when a folder cannot be
@@ -259,15 +306,22 @@ impl AgentCaps {
         if all.len() > FILES_MAX || bytes > PATHS_BYTES_MAX {
             return Ok(too_large());
         }
-        let binary: std::collections::HashSet<&[u8]> = patch
-            .files
-            .iter()
-            .filter(|file| file.binary)
-            .filter_map(|file| file.new_path.as_deref().or(file.old_path.as_deref()))
-            .collect();
-        let files = all
-            .iter()
-            .map(|change| listed(change, binary.contains(change.path)));
+        let mut binary = HashSet::new();
+        let mut hidden: HashMap<&[u8], Vec<&'static str>> = HashMap::new();
+        for (file, found) in patch.files.iter().zip(unseen(&out)) {
+            let Some(path) = file.new_path.as_deref().or(file.old_path.as_deref()) else {
+                continue;
+            };
+            if file.binary {
+                binary.insert(path);
+            }
+            hidden.entry(path).or_default().extend(found.into_iter().flatten());
+        }
+        let files = all.iter().map(|change| {
+            let mut file = listed(change, binary.contains(change.path));
+            file.marks.extend(hidden.get(change.path).into_iter().flatten());
+            file
+        });
         Ok(SetFiles {
             head: found.files.to.clone(),
             whole: true,

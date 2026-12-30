@@ -32,6 +32,13 @@ fn settings_an_earlier_server_left_cannot_turn_ai_on_or_add_an_extension() {
 }
 
 #[test]
+fn a_change_of_white_space_alone_shows_in_every_diff() {
+    let key = "diffEditor.ignoreTrimWhitespace";
+    assert_eq!(workspace_keys().get(key), Some(&json!(false)));
+    assert_eq!(locked().get(key), Some(&json!(false)));
+}
+
+#[test]
 fn a_linked_settings_folder_is_refused() {
     let held = tempfile::tempdir().unwrap();
     let folder = held.path().join("project");

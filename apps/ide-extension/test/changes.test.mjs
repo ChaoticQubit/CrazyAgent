@@ -196,6 +196,14 @@ test("a changed file opens as a diff, an added or deleted one as its only side",
   ]);
 });
 
+test("a diff whose sides can look equal says why in its title", async (t) => {
+  const files = [file({ marks: ["endings", "encoding"] })];
+  const { control, stand, press } = await project(t, { files });
+  await press(control.groups[0].resourceStates[0]);
+  assert.equal(stand.ran[0][3],
+    "src/a.ts (Fix the parser) - Line endings changed, which looks the same - Not UTF-8, so changed bytes can look the same");
+});
+
 test("a change with no text opens nothing and says so", async (t) => {
   const files = [
     file({ path: "bad\ufffd", named: false }),

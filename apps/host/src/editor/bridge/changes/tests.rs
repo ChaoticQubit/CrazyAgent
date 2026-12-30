@@ -164,6 +164,42 @@ fn the_editor_lists_the_sets_the_page_lists_with_the_tree_an_accept_takes() {
 }
 
 #[test]
+fn a_change_whose_two_sides_can_look_equal_is_marked() {
+    let place = place();
+    let (agent, copy) = place.stopped();
+    let base = fs::read_to_string(place.case.project.join("kept.txt")).unwrap();
+    assert!(base.contains('\n'), "{base:?}");
+    fs::write(copy.join("kept.txt"), base.replace('\n', "\r\n")).unwrap();
+    fs::write(copy.join("latin.txt"), b"caf\xe9\n").unwrap();
+    let mut long = vec![b'a'; 64 * 1024];
+    long.extend_from_slice(b"\xff\n");
+    fs::write(copy.join("long.txt"), long).unwrap();
+    let (id, head) = place.only();
+    let files = place.data(
+        "ide.change_files",
+        json!({ "id": id, "head": head, "after": 0 }),
+    );
+    assert_eq!(id, agent.id);
+    let marks: Vec<_> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| (word(&file["path"]), file["marks"].clone()))
+        .collect();
+    for (path, found) in [
+        ("added.txt", json!([])),
+        ("kept.txt", json!(["endings"])),
+        ("latin.txt", json!(["encoding"])),
+        ("long.txt", json!(["encoding"])),
+    ] {
+        assert!(
+            marks.contains(&(path.to_owned(), found)),
+            "{path}: {marks:?}"
+        );
+    }
+}
+
+#[test]
 fn a_list_of_what_did_not_change_starts_no_git_however_many_sets_there_are() {
     for (stopped, running) in [(0, 1), (16, 4)] {
         let place = place();
