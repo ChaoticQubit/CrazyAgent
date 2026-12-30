@@ -203,6 +203,63 @@ fn what_is_not_taken_is_named_and_nothing_of_it_can_be_added() {
     }
 }
 
+/// The events whose matcher Claude Code ignores.
+const UNMATCHED: [&str; 10] = [
+    "CwdChanged",
+    "MessageDisplay",
+    "PostToolBatch",
+    "Stop",
+    "TaskCompleted",
+    "TaskCreated",
+    "TeammateIdle",
+    "UserPromptSubmit",
+    "WorktreeCreate",
+    "WorktreeRemove",
+];
+
+#[test]
+fn a_matcher_on_an_event_that_takes_none_is_refused_once_and_an_empty_one_is_none() {
+    let file = |event: &str, matcher: &str| {
+        format!(
+            r#"{{"hooks":{{"{event}":[{{"matcher":"{matcher}","hooks":[
+                {{"type":"command","command":"a"}},{{"type":"command","command":"b"}}]}}]}}}}"#
+        )
+    };
+    for (event, _, _) in sdk::launch::HOOK_EVENTS {
+        for matcher in ["Bash", "*"] {
+            let mut store = Kept::default();
+            plugin(&mut store, "f", "guard", &file(event, matcher));
+            let hooks = look(&store, "f").expect("read").hooks;
+            if UNMATCHED.contains(&event) {
+                assert_eq!(problems(&store, "f"), [("matcher", event.to_string())]);
+                assert!(hooks.iter().all(|hook| hook.matcher.is_none()), "{event}");
+                let refused = code(approved(&mut store, None, "f"));
+                assert_eq!(refused, "packs_hooks_refused", "{event}");
+            } else {
+                assert_eq!(problems(&store, "f"), [], "{event}");
+                assert_eq!(hooks[1].matcher.as_deref(), Some(matcher), "{event}");
+            }
+        }
+        let mut store = Kept::default();
+        plugin(&mut store, "f", "guard", &file(event, ""));
+        approved(&mut store, None, "f").expect("no matcher");
+    }
+}
+
+#[test]
+fn a_stored_matcher_its_event_does_not_take_is_left_out() {
+    let mut store = Kept::default();
+    plugin(&mut store, "f", "guard", &one("Stop", "a"));
+    approved(&mut store, None, "f").expect("added");
+    let row = store.rows.get_mut("hooks.guard").expect("stored");
+    let text = String::from_utf8(row.clone()).expect("text");
+    let with = text.replace("\"matcher\":null", "\"matcher\":\"Bash\"");
+    assert_ne!(with, text);
+    *row = with.into_bytes();
+    let listed = list(&store, None).expect("listed");
+    assert_eq!(listed[0].hooks[0].0, hook("Stop", None, "a", None));
+}
+
 #[test]
 fn files_a_command_names_or_works_out_are_told_apart() {
     for command in [

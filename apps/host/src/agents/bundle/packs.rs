@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sdk::launch::{FolderId, Hook, Skill, hook_event};
+use sdk::launch::{FolderId, Hook, Skill, hook_event, takes_matcher};
 use serde_json::{Map, Value, json};
 
 use super::{Unapplied, codex_hooks, private};
@@ -66,7 +66,8 @@ impl Packs {
     /// [`HostLayout::hook_folder`]. Inputs: the bundle's skills and hooks, whether it is
     /// Codex, whether Claude Code starts `--bare`, the agent's home and the layout. Output:
     /// what was given and what was left out by rule, or why the launch is refused. A skill's
-    /// header is written anew from its name and line, so it can name no hook or tool.
+    /// header is written anew from its name and line, so it can name no hook or tool. A matcher
+    /// the harness ignores on its event is dropped.
     pub(crate) fn place(
         skills: &[Skill],
         hooks: &[Hook],
@@ -107,6 +108,14 @@ impl Packs {
             });
         }
         for hook in hooks {
+            let matched = match codex {
+                true => codex_hooks::takes_matcher(&hook.event),
+                false => takes_matcher(&hook.event),
+            };
+            let hook = &Hook {
+                matcher: hook.matcher.clone().filter(|_| matched),
+                ..hook.clone()
+            };
             let named = match &hook.matcher {
                 Some(matcher) => format!("- hook on {} ({matcher})", hook.event),
                 None => format!("- hook on {}", hook.event),
