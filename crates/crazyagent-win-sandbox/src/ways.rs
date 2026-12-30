@@ -13,13 +13,19 @@ const WELL_KNOWN_PARTS: u8 = 2;
 const APPLIES_BELOW_ONLY: u8 = 0x08;
 const WRITE_DAC: u32 = 0x0004_0000;
 
+/// Whether every packaged program passes a folder already, so no container needs an entry of its own
+/// there. Input: the folder's list.
+pub fn everyones(list: &[u8]) -> bool {
+    holds_allow(list, &ALL_APPLICATION_PACKAGES, WAY_RIGHTS)
+}
+
 /// The list with the one entry that lets a container pass through a folder, on the folder itself
 /// and inherited by nothing. Inputs: the folder's list and the container's SID. Output: the new
 /// list, none when every packaged program or this container passes already, or why the list
 /// cannot be read or take the entry.
 pub fn opened(list: &[u8], container: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     assert!(one_container(container), "a way is for one container");
-    if holds_allow(list, &ALL_APPLICATION_PACKAGES, WAY_RIGHTS) {
+    if everyones(list) {
         return Ok(None);
     }
     with_allow(list, container, WAY_RIGHTS)
@@ -144,6 +150,9 @@ mod tests {
     fn a_folder_every_packaged_program_passes_needs_no_entry() {
         let programs = list(&[(&ALL_APPLICATION_PACKAGES, 0, READ)]);
         assert_eq!(opened(&programs, &AGENT), Ok(None));
+        assert!(everyones(&programs));
+        let ours = opened(&folder(), &AGENT).unwrap().unwrap();
+        assert!(!everyones(&ours), "one container's way is to be closed");
         let below = list(&[(&ALL_APPLICATION_PACKAGES, 0x0B, READ)]);
         assert!(opened(&below, &AGENT).unwrap().is_some());
     }

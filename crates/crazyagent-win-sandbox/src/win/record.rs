@@ -85,8 +85,9 @@ impl Record {
     }
 
     /// Marks that this helper runs the agent, for as long as the mark is kept or until the helper
-    /// is killed. Output: the mark, or the refusal.
+    /// is killed, after it looked whether another one does. Output: the mark, or the refusal.
     pub(super) fn begin(&self) -> Result<Run, BoundaryError> {
+        let beside = self.runs(AT_ONCE);
         let mark = OpenOptions::new()
             .read(true)
             .write(true)
@@ -99,6 +100,7 @@ impl Record {
             folder: self.folder.clone(),
             container: self.container.clone(),
             mark,
+            beside,
         })
     }
 
@@ -141,30 +143,47 @@ impl Record {
     }
 
     /// Takes back what the recorded profile granted and the plan does not, opens the ways, then
-    /// applies the plan in its order, guarded paths first (DEC-193 D1). The record first lists
-    /// both, so a launch interrupted at any step still knows every path to withdraw, and lists only
-    /// the plan once every entry is in place. Guarded paths change under the shared lock. Inputs:
-    /// the container SID, the plan, the ways and the queue. Output: Ok, or the refusal or failed
-    /// step, with the record kept for the next launch.
+    /// applies the plan in its order, guarded paths first (DEC-193 D1). Beside another run of the
+    /// agent it closes no way; the end of the last run does. Every folder on the way is looked at
+    /// before anything changes, and only those not open to every packaged program count as ways. The
+    /// record first lists both plans, so a launch interrupted at any step still knows every path to
+    /// withdraw, and lists only the new one once every entry is in place. Guarded paths change under
+    /// the shared lock. Inputs: the container SID, the plan, the folders on the way, this run and the
+    /// queue. Output: Ok, or the refusal or failed step, with the record kept for the next launch.
     pub(super) fn reconcile(
         mut self,
         container: &Words,
         aces: &[Ace],
         ways: &[Ace],
+        run: &Run,
         queue: &Queue,
     ) -> Result<(), BoundaryError> {
-        let mut planned = [aces, ways].concat();
+        let mut shared = Shared::open(&self.folder, queue)?;
+        let mut walk = Walk::new(container);
+        let mut opening = Vec::new();
+        for way in ways {
+            if let Some(held) = walk.needs(&way.path)? {
+                opening.push((way, held));
+            }
+        }
+        let mut planned = aces.to_vec();
+        planned.extend(opening.iter().map(|(way, _)| (*way).clone()));
         let before = self.entries.clone();
         self.save(grants::union(&before, &planned))?;
-        let mut shared = Shared::open(&self.folder, queue)?;
         let others = Others::read(&self.folder, &self.path);
         for path in grants::withdrawn(&before, &planned) {
             shared.withdraw(container, path, others.guard(path))?;
         }
-        let mut walk = Walk::new(container);
-        let left = close(&mut walk, &grants::passed(&before, &planned));
-        for way in ways {
-            walk.open(&way.path)?;
+        let left = if run.beside {
+            grants::left_to_others(&before, &planned)
+        } else {
+            close(&mut walk, &grants::passed(&before, &planned))
+        };
+        for (way, held) in &opening {
+            walk.open(&way.path, held)?;
+        }
+        if run.beside {
+            keep_open(&mut walk, &left);
         }
         for ace in aces {
             shared.apply(container, ace)?;
@@ -172,7 +191,7 @@ impl Record {
         drop(shared);
         planned.extend(left);
         self.save(planned)?;
-        assert!(self.entries.len() >= aces.len() + ways.len());
+        assert!(self.entries.len() >= aces.len() + opening.len());
         Ok(())
     }
 
@@ -200,8 +219,12 @@ impl Record {
         }
     }
 
-    /// Replaces the record with `entries` in one step.
+    /// Replaces the record with `entries` in one step; the ones it holds already are not written
+    /// again.
     fn save(&mut self, entries: Vec<Ace>) -> Result<(), BoundaryError> {
+        if entries == self.entries {
+            return Ok(());
+        }
         let text = grants::encode(&entries).map_err(BoundaryError::Refused)?;
         if !replace(&self.path, "grants-new", &text) {
             return Err(BoundaryError::Refused(
@@ -214,10 +237,12 @@ impl Record {
 }
 
 /// One helper's run of an agent. While it lives, no other helper takes the agent's ways back.
+/// `beside` says that another run of the same agent was there when this one began.
 pub(super) struct Run {
     folder: PathBuf,
     container: String,
     mark: File,
+    beside: bool,
 }
 
 impl Run {
@@ -280,6 +305,23 @@ fn close(walk: &mut Walk, paths: &[&str]) -> Vec<Ace> {
     }
     assert!(left.len() <= paths.len());
     left
+}
+
+/// Opens again the ways of the runs beside this one, which taking back a grant on the same folder
+/// may have closed. One that cannot be opened is named in the helper's log and stops nothing.
+/// Inputs: the walk and the ways.
+fn keep_open(walk: &mut Walk, ways: &[Ace]) {
+    for Ace { path, .. } in ways {
+        let opened = walk
+            .needs(path)
+            .and_then(|held| held.map_or(Ok(()), |held| walk.open(path, &held)));
+        if let Err(error) = opened {
+            eprintln!(
+                "crazyagent-win-boundary: another run of this agent may no longer pass {path} \
+                 ({error:?})"
+            );
+        }
+    }
 }
 
 /// The snapshots of guarded paths every container on the machine shares, read and written

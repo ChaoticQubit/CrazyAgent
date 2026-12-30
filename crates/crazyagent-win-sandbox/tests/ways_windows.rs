@@ -486,6 +486,48 @@ fn a_killed_helpers_entries_go_at_the_next_start_and_a_running_agents_stay() {
     as_before(top.path(), &before);
 }
 
+/// The same agent runs twice, the second time with another tool: each run passes to its own tool
+/// until both have ended, whichever ends first.
+#[test]
+fn two_runs_of_one_agent_keep_each_others_ways() {
+    for first_ends_first in [true, false] {
+        let top = user_folder();
+        let [left, right] = ["left", "right"].map(|tool| top.path().join("tools").join(tool));
+        for tool in [&left, &right] {
+            fs::create_dir_all(tool.join("bin")).unwrap();
+        }
+        let with = |tool: &Path| {
+            Agent::below(
+                "crazyagent.test.ways.twice",
+                vec![Capability::AgentPlaces],
+                &top.path().join("shop"),
+                &top.path().join("grants"),
+                &[tool.join("bin")],
+            )
+        };
+        let agent = with(&left);
+        let above = [top.path(), &left, &right];
+        let before = above.map(read);
+        let counts = || above.map(|folder| ways(folder, &agent));
+
+        let first = Live::new(&agent);
+        assert_eq!(counts(), [1, 1, 0]);
+        let second = Live::new(&with(&right));
+        assert_eq!(counts(), [1, 1, 1], "the second start closes nothing");
+        let (one, other) = if first_ends_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        one.ends();
+        assert_eq!(counts(), [1, 1, 1], "{first_ends_first}");
+        other.ends();
+        for (folder, before) in above.iter().zip(&before) {
+            as_before(folder, before);
+        }
+    }
+}
+
 /// The app keeps agents' folders inside its own private one, which it opens again and again.
 #[test]
 fn a_private_folder_an_agent_passes_through_still_opens_as_private() {
@@ -761,15 +803,47 @@ fn another_account_can_open_nothing_of_the_lock() {
 
 /// How long a start and end take in milliseconds: the middle one and the longest.
 fn cost(agent: &Agent) -> (u128, u128) {
+    let (middle, longest) = times(|| exits(agent));
+    (middle.as_millis(), longest.as_millis())
+}
+
+fn times(what: impl Fn()) -> (Duration, Duration) {
     let mut taken: Vec<Duration> = (0..STARTS)
         .map(|_| {
             let begun = Instant::now();
-            exits(agent);
+            what();
             begun.elapsed()
         })
         .collect();
     taken.sort();
-    (taken[STARTS / 2].as_millis(), taken[STARTS - 1].as_millis())
+    (taken[STARTS / 2], taken[STARTS - 1])
+}
+
+/// Prints what single parts of a start take, to compare with the whole. Inputs: when, a folder to
+/// write in, the folders on the way and an agent without any.
+fn parts(when: &str, work: &Path, above: &[PathBuf], plain: &Agent) {
+    let flush = || {
+        let new = work.join("part.new");
+        let mut file = File::create(&new).unwrap();
+        file.write_all(&[b'x'; 4096]).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        fs::rename(&new, work.join("part")).unwrap();
+    };
+    let program = || {
+        let done = Command::new(system("cmd.exe"))
+            .args(["/d", "/c", "exit 0"])
+            .status();
+        assert!(done.unwrap().success());
+    };
+    let lists = || above.iter().for_each(|folder| drop(read(folder)));
+    let print = |what: &str, (middle, longest): (Duration, Duration)| {
+        println!("PART {when}: {what}: middle {middle:?}, longest {longest:?}");
+    };
+    print("a program with no box", times(program));
+    print("a box with no folder on the way", times(|| exits(plain)));
+    print("one record written and flushed", times(flush));
+    print("every list read once", times(lists));
 }
 
 /// Prints what the ways cost: a project eight folders deep with twenty read folders, against the
@@ -825,6 +899,13 @@ fn the_cost_of_the_ways_of_a_start_is_measured() {
     let live = Live::new(&closed.1);
     assert!(closed.2.iter().all(|folder| ways(folder, &closed.1) == 1));
     live.ends();
+    let owners = Agent::below(
+        "crazyagent.test.ways.cost.plain",
+        vec![Capability::InternetClient],
+        &closed.0.path().join("plain"),
+        &closed.0.path().join("grants"),
+        &[],
+    );
     let print = |when: &str| {
         for (what, agent) in [("opened", &closed.1), ("open already", &open.1)] {
             let (middle, longest) = cost(agent);
@@ -833,6 +914,7 @@ fn the_cost_of_the_ways_of_a_start_is_measured() {
                 closed.2.len()
             );
         }
+        parts(when, closed.0.path(), &closed.2, &owners);
     };
     println!();
     print("quiet");
