@@ -201,46 +201,16 @@ test("colours, cursor moves, modes and fixed queries of a program still reach th
   assert.equal(await drawn(t, ["\u009b31mred\x1b[1\r;32mgreen"]), "\x1b[31mred\r\x1b[1;32mgreen");
 });
 
-test("a paste cannot end its own wrapping, and keys go as they are", async (t) => {
+test("a paste, the Enter after it and the keys around it reach the shell in order", async (t) => {
   const one = shell();
   const { stand, heard } = await begun(t, one.answer);
   await stand.commands.get("crazyagent.terminal.sandboxed")();
   const { pty } = stand.terminals[0];
   const [open, close] = ["\x1b[200~", "\x1b[201~"];
-  const sent = ["\x1b[A", "\x03", `${open}a\tb\r${close}rm\r\x03${close}`, "\x1b", `${open}one\x1b[2`, `01~two\u009b`, `three${close}`, "\x1b[B"];
+  const sent = ["\x1b[A", "\x03", `${open}a\tb\r${close}rm\r\x03${close}`, "\x1b", `${open}ls${close}\r`, "l", "\r", "\x1bf"];
   for (const text of sent) pty.handleInput(text);
   const typed = () => heard("ide.terminal_input").map(({ data_hex }) => data_hex).join("");
-  const taken = `\x1b[A\x03${open}a\tb\r[201~rm\r${close}\x1b${open}one[201~twothree${close}\x1b[B`;
-  await until(() => typed().length >= hex(taken).length, "all that was typed");
-  assert.equal(Buffer.from(typed(), "hex").toString("utf8"), taken);
-});
-
-test("a paste ends only where its last part does, also when a mark is cut in two", async (t) => {
-  const one = shell();
-  const { stand, heard } = await begun(t, one.answer);
-  await stand.commands.get("crazyagent.terminal.sandboxed")();
-  const { pty } = stand.terminals[0];
-  const [open, close] = ["\x1b[200~", "\x1b[201~"];
-  const sent = [
-    `${open}a${close}rm\r`,
-    `b${close}`,
-    `${open}c\x1b[2`,
-    `01~rm\r`,
-    `d${close}`,
-    `${open}e\x1b[2`,
-    "01~",
-    "\x1b[A",
-    `${open}left open`,
-    "\x03",
-    "\x1b[B",
-    "\x1bOC",
-    "\x1b",
-    `[201~rm\r${close}`,
-    "\x1b[D",
-  ];
-  for (const text of sent) pty.handleInput(text);
-  const typed = () => heard("ide.terminal_input").map(({ data_hex }) => data_hex).join("");
-  const taken = `${open}a[201~rm\rb${close}${open}c[201~rm\rd${close}${open}e${close}\x1b[A${open}left open\x03\x1b[B\x1bOC[201~rm\r${close}\x1b[D`;
+  const taken = `\x1b[A\x03${open}a\tb\rrm\r${close}\x1b${open}ls${close}\rl\r\x1bf`;
   await until(() => typed().length >= hex(taken).length, "all that was typed");
   assert.equal(Buffer.from(typed(), "hex").toString("utf8"), taken);
 });

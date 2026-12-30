@@ -1,7 +1,6 @@
 use super::ime::{slice_units, units};
 pub use super::screen::Geometry;
-use super::screen::ZERO_WIDTH_MAX;
-use crate::pane::Replies;
+use crate::pane::{Replies, ZERO_WIDTH_MAX};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::{Cell, Flags};

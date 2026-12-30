@@ -107,6 +107,14 @@ jobs:
           set -o pipefail
           trap 'grep -E "Summary|FAIL" "$ANSWERS/others.log" | sort -u | sed "s/^/OTHERS /"' EXIT
           cargo nextest run --profile farm --locked -p crazyagent-kernel-processes -E 'not test(/^exec::/)' 2>&1 | tee "$ANSWERS/others.log"
+      - name: Run the rows of the native terminal
+        id: terminal
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: |
+          set -o pipefail
+          trap 'grep -E "Summary|FAIL" "$ANSWERS/terminal.log" | sort -u | sed "s/^/TERMINAL /"' EXIT
+          cargo nextest run --profile farm --locked --no-fail-fast -p crazyagent-native-terminal 2>&1 | tee "$ANSWERS/terminal.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
@@ -122,6 +130,7 @@ jobs:
           COUNT: ${{ steps.count.outcome }}
           AGAIN: ${{ steps.again.outcome }}
           OTHERS: ${{ steps.others.outcome }}
+          TERMINAL: ${{ steps.terminal.outcome }}
         run: |
-          echo "lint=$LINT helper=$HELPER rows=$ROWS count=$COUNT again=$AGAIN others=$OTHERS"
-          for outcome in "$LINT" "$HELPER" "$ROWS" "$COUNT" "$AGAIN" "$OTHERS"; do [ "$outcome" = success ] || exit 1; done
+          echo "lint=$LINT helper=$HELPER rows=$ROWS count=$COUNT again=$AGAIN others=$OTHERS terminal=$TERMINAL"
+          for outcome in "$LINT" "$HELPER" "$ROWS" "$COUNT" "$AGAIN" "$OTHERS" "$TERMINAL"; do [ "$outcome" = success ] || exit 1; done

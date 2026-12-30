@@ -9,6 +9,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use bound::Bounded;
+pub use bound::ZERO_WIDTH_MAX;
 use kernel_processes::terminal::paste_keys;
 use kernel_processes::terminal::{INPUT_BYTES_MAX, PASTE_BYTES_MAX, SIZE_MAX, SIZE_MIN};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -164,8 +165,8 @@ const WINDOW_ANSWER: char = 't';
 
 /// The terminal's listener. It keeps only the answers to the queries a program asks of its
 /// terminal (cursor position, device attributes, modes). A program's requests to write or
-/// read the clipboard, set the title, open a link, or change or read the window are dropped
-/// here.
+/// read the clipboard, or to change or read the window, are dropped here. Its titles and
+/// links are dropped before the terminal.
 #[derive(Clone, Debug, Default)]
 pub struct Replies(Arc<Mutex<Vec<u8>>>);
 
