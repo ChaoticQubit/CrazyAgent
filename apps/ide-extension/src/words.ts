@@ -79,6 +79,10 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_branch_held:
     "Git could not move your branch, so your project is as it was. Another git command may be using it. Try again in a moment.",
   agents_index_locked: "Another git command is using this project. Wait until it ends, then try again.",
+  agents_update_unfinished: "Your branch's changes are in the agent's copy, but the agent's own Git branch couldn't be moved. Nothing was lost. Check that nothing still works in that copy, then update again.",
+  agents_merges_unreadable: "The agent's commits couldn't be read to check what it merged, so nothing was changed. Try again. If it stays, copy the files you need out of the agent's copy and start a new agent.",
+  agents_merges_too_many: "This agent's work has too many commits to check what it merged, so nothing was changed. Ask a new agent to make the changes in fewer commits.",
+  agents_merged_other_work: "This agent merged another branch into its work, so nothing was changed. The project's Activity names the merge. If you want that branch's work, merge it into yours first, then accept. If not, ask the agent to make its changes again without it.",
   agents_index_left_old:
     "The change is on your branch, but Git's list of the project's files could not be updated. Run git reset in the project's folder before you commit.",
   agents_index_write_failed: "Git's list of the project's files could not be written. Check that the disk has room, then try again.",
