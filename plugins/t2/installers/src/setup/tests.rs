@@ -2,7 +2,7 @@ use super::*;
 use crate::install::tests::{Memory, drain_one};
 use alloc::format;
 use alloc::vec;
-use sdk::generated::process::Installer;
+use sdk::generated::process::{InstallVerb, Installer};
 
 fn failed(code: &str) -> Refusal {
     Refusal::Failed {
@@ -31,6 +31,7 @@ fn the_status_names_what_is_found_and_what_the_app_can_install() {
             ("node", None, true),
             ("graphify", None, true),
             ("headroom", None, true),
+            ("context-mode", None, true),
             ("git", Some("/usr/bin/git"), false),
         ]
     );
@@ -83,6 +84,30 @@ fn a_python_tool_is_named_by_package_and_pinned_version_only() {
 }
 
 #[test]
+fn the_npm_tool_is_named_by_package_and_pinned_version_only() {
+    let mut memory = pinned();
+    start(&mut memory, "context-mode").unwrap();
+    assert_eq!(drain_one(&mut memory).id, "context-mode");
+    let recipe = memory.started.pop().expect("one install ran");
+    assert_eq!(
+        (
+            recipe.installer,
+            recipe.name.as_str(),
+            recipe.verb,
+            recipe.version.as_deref()
+        ),
+        (
+            Installer::NpmGlobal,
+            "context-mode",
+            Some(InstallVerb::Install),
+            Some("context-mode-1")
+        )
+    );
+    let others = [&recipe.python, &recipe.lock, &recipe.target, &recipe.sha256];
+    assert!(others.iter().all(|field| field.is_none()));
+}
+
+#[test]
 fn a_tool_with_no_pin_ends_unavailable_and_git_is_never_queued() {
     let mut memory = Memory::default();
     start(&mut memory, "uv").unwrap();
@@ -94,6 +119,35 @@ fn a_tool_with_no_pin_ends_unavailable_and_git_is_never_queued() {
         start(&mut memory, "codex"),
         Err(failed("installer_unknown"))
     );
+}
+
+#[test]
+fn only_a_tool_the_app_keeps_for_itself_is_removed_by_its_package() {
+    let mut memory = pinned();
+    for id in ["uv", "node", "git", "codex", "nothing"] {
+        assert!(remove(&mut memory, id).is_err(), "{id}");
+    }
+    let wanted = [
+        ("graphify", Installer::UvTool, "graphifyy"),
+        ("headroom", Installer::UvTool, "headroom-ai"),
+        ("context-mode", Installer::NpmGlobal, "context-mode"),
+    ];
+    for (id, installer, package) in wanted {
+        remove(&mut memory, id).expect(id);
+        assert_eq!(start(&mut memory, id), Err(failed("installer_queued")));
+        assert!(drain_one(&mut memory).ok);
+        let recipe = memory.started.last().expect("ran");
+        assert_eq!(
+            (recipe.installer, recipe.name.as_str()),
+            (installer, package)
+        );
+        assert_eq!(
+            (recipe.verb, &recipe.version),
+            (Some(InstallVerb::Remove), &None)
+        );
+        start(&mut memory, id).expect("installed again");
+        drain_one(&mut memory);
+    }
 }
 
 #[test]

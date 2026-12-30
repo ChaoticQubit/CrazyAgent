@@ -6,7 +6,7 @@ use sdk::generated::agent_desk;
 use sdk::generated::agents::{
     self, Accepted, Activity, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
     ChangeList, CleanupMode, CleanupSettings, Diff, DiffFile, DiffLarge, DiffLink, DiffStatus,
-    GivenText, Landing, LandingMode, LeftoverList,
+    GivenText, Graph, GraphState, Landing, LandingMode, LeftoverList,
 };
 use sdk::{Refusal, Tier};
 use sdk_host::Bound;
@@ -238,6 +238,18 @@ impl agents::Provide for Seen {
     fn save_landing(&self, _: &'static str, p: String, l: Landing) -> Result<(), Refusal> {
         self.unit(format!("save_landing {p} {:?} {:?}", l.branch, l.mode))
     }
+    fn graph(&self, _: &'static str, p: String) -> Result<Graph, Refusal> {
+        self.note(format!("graph {p}"));
+        Ok(Graph {
+            state: GraphState::Failed,
+            built_ms: Some(5),
+            commit: Some("abc".to_owned()),
+            reason: Some("graph_build_failed".to_owned()),
+        })
+    }
+    fn save_graph(&self, _: &'static str, p: String, on: bool) -> Result<(), Refusal> {
+        self.unit(format!("save_graph {p} {on}"))
+    }
     fn cleanup(&self, _: &'static str) -> Result<CleanupSettings, Refusal> {
         self.note("cleanup".to_owned());
         Ok(CleanupSettings {
@@ -359,6 +371,11 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
         let done = agent_desk::activity(h, p(), 3).expect("reads");
         assert_eq!((done.items[0].kind.as_str(), done.more), ("started", true));
         let _ = agent_desk::landing(h, p()).expect("reads");
+        let graph = agent_desk::graph(h, p()).expect("reads");
+        assert_eq!(graph.state, agent_desk::GraphState::Failed);
+        assert_eq!((graph.built_ms, graph.commit), (Some(5), Some(text("abc"))));
+        assert_eq!(graph.reason, Some(text("graph_build_failed")));
+        let _ = agent_desk::save_graph(h, p(), false);
         let saved = agent_desk::cleanup(h).expect("reads");
         assert_eq!(saved.days, 3);
         let _ = agent_desk::save_cleanup(h, saved);
@@ -387,6 +404,8 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             "finished p1 2",
             "activity p1 3",
             "landing p1",
+            "graph p1",
+            "save_graph p1 false",
             "cleanup",
             "save_cleanup Manual 3",
             "leftovers p1 5",

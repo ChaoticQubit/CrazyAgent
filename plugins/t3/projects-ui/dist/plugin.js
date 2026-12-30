@@ -1526,6 +1526,28 @@ function decodeAgentList(value      )            {
   };
 }
 
+function encodeGraph(value       )       {
+  return {
+    state: value.state,
+    built_ms: value.built_ms === null ? null : encodeU64(value.built_ms),
+    commit: value.commit,
+    reason: value.reason,
+  };
+}
+
+function decodeGraph(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_graph");
+  }
+  const record = value                                    ;
+  return {
+    state: record.state              ,
+    built_ms: record.built_ms === null ? null : decodeU64(record.built_ms),
+    commit: record.commit                 ,
+    reason: record.reason                 ,
+  };
+}
+
 function encodeAgentOutput(value             )       {
   return {
     data: encodeBytes(value.data),
@@ -1878,6 +1900,26 @@ function saveLanding(host      , project        , landing         )             
   return call(host, SAVE_LANDING, { project, landing }, () => null);
 }
 
+const GRAPH             = {
+  name: "agent_desk.graph",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function graph(host      , project        )                         {
+  return call(host, GRAPH, { project }, decodeGraph);
+}
+
+const SAVE_GRAPH             = {
+  name: "agent_desk.save_graph",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function saveGraph(host      , project        , on         )                        {
+  return call(host, SAVE_GRAPH, { project, on }, () => null);
+}
+
 const CLEANUP             = {
   name: "agent_desk.cleanup",
   tier: "t2",
@@ -1946,7 +1988,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m6 = (() => {
@@ -3133,6 +3175,7 @@ const WORDS                                      = {
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
   agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
   agent_policy_invalid: "The project's saved access can't be read. Save it again under Agent access in the project's Settings.",
+  agents_graph_write_failed: "Your choice couldn't be saved. Check that the disk has room, then try again.",
   agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
   agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",

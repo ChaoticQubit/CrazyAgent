@@ -365,6 +365,29 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn graph(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Graph, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn save_graph(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _on: bool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn cleanup(
         &self,
         _host: &dyn sdk::Host,
@@ -2030,6 +2053,17 @@ impl setup::Serve for Unserved {
         })
     }
 
+    fn remove(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn skipped(
         &self,
         _host: &dyn sdk::Host,
@@ -2868,6 +2902,55 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agent_desk.graph (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_graph(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Graph, Refusal> {
+        self.caller.serve(
+            &agent_desk::GRAPH,
+            project,
+            |project| agent_desk::check_graph_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .graph(&host, self.caller.plugin(), project)
+            },
+            agent_desk::check_graph_output,
+        )
+    }
+
+    /// Calls agent_desk.save_graph (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_save_graph(
+        &self,
+        project: alloc::string::String,
+        on: bool,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &agent_desk::SAVE_GRAPH,
+            (project, on),
+            |(project, on)| agent_desk::check_save_graph_input(project, on),
+            |provider, (project, on)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .save_graph(&host, self.caller.plugin(), project, on)
+            },
+            agent_desk::check_save_graph_output,
+        )
+    }
+
     /// Calls agent_desk.cleanup (agent_desk.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_cleanup(&self) -> Result<sdk::generated::agent_desk::CleanupSettings, Refusal> {
@@ -3427,6 +3510,37 @@ impl sdk::Host for Bound<'_, '_> {
                     .save_landing(self.caller.plugin(), project, landing)
             },
             agents::check_save_landing_output,
+        )
+    }
+
+    /// Calls agents.graph (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_graph(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Graph, Refusal> {
+        self.caller.call(
+            &agents::GRAPH,
+            project,
+            |project| agents::check_graph_input(project),
+            |project| self.providers.agents.graph(self.caller.plugin(), project),
+            agents::check_graph_output,
+        )
+    }
+
+    /// Calls agents.save_graph (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_graph(&self, project: alloc::string::String, on: bool) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::SAVE_GRAPH,
+            (project, on),
+            |(project, on)| agents::check_save_graph_input(project, on),
+            |(project, on)| {
+                self.providers
+                    .agents
+                    .save_graph(self.caller.plugin(), project, on)
+            },
+            agents::check_save_graph_output,
         )
     }
 
@@ -9345,6 +9459,25 @@ impl sdk::Host for Bound<'_, '_> {
         body: &sdk::generated::setup::SetupQueued,
     ) -> Result<(), Refusal> {
         self.caller.emit("SetupQueued", &sdk::event_body(body))
+    }
+
+    /// Calls setup.remove (setup.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_remove(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &setup::REMOVE,
+            id,
+            |id| setup::check_remove_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.setup.remove(&host, self.caller.plugin(), id)
+            },
+            setup::check_remove_output,
+        )
     }
 
     /// Calls setup.skipped (setup.cap) through the gateway.

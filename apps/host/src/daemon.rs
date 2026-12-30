@@ -17,6 +17,8 @@ use tokio::sync::oneshot;
 use crate::agents::AgentCaps;
 #[cfg(unix)]
 use crate::agents::desk::HostDesk;
+#[cfg(unix)]
+use crate::agents::graph;
 use crate::agents::host::{HostAccounts, HostProjects};
 #[cfg(unix)]
 use crate::agents::watch;
@@ -308,6 +310,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             watch::spawn(layout.state_root(), Arc::clone(agents), &running, &switches)
         });
         #[cfg(unix)]
+        let graphing = agents
+            .as_ref()
+            .and_then(|agents| graph::spawn(Arc::clone(agents), &running));
+        #[cfg(unix)]
         let closing = agents.clone();
         #[cfg(unix)]
         let working = agents.and_then(|agents| {
@@ -362,6 +368,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         #[cfg(unix)]
         if let Some(polling) = polling {
             let _ = polling.join();
+        }
+        #[cfg(unix)]
+        if let Some(graphing) = graphing {
+            let _ = graphing.join();
         }
         #[cfg(unix)]
         if let Some(watching) = watching {

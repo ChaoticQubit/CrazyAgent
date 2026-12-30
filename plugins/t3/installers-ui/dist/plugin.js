@@ -688,6 +688,16 @@ function run(host      , id        )                        {
   return call(host, RUN, { id }, () => null);
 }
 
+const REMOVE             = {
+  name: "setup.remove",
+  tier: "t3",
+  needs: "setup.write",
+};
+
+function remove(host      , id        )                        {
+  return call(host, REMOVE, { id }, () => null);
+}
+
 const SKIPPED             = {
   name: "setup.skipped",
   tier: "t2",
@@ -720,16 +730,17 @@ function decodeSetupEvent(kind        , body      )                    {
       return null;
   }
 }
-return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
+return { STATUS, status, RUN, run, REMOVE, remove, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
 const __m7 = (() => {
 const { last, queued } = __m3;
-const { run, status } = __m6;
+const { remove, run, status } = __m6;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { job, jobLines, refusalWords } = __m4;
-const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
+const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"]]);
 const STATUS_ONLY = "git";
+const REMOVABLE                      = new Set(["graphify", "headroom", "context-mode"]);
 
 const toolName = (id        )         => NAMES.get(id) ?? clean(id);
 
@@ -738,9 +749,13 @@ const ALREADY_UNDER_WAY = "installer_queued";
 const CAUSES                              = new Map([
   ["install_uv_missing", " because uv isn't installed"],
   ["install_installer_missing", " because Node.js isn't installed"],
+  ["install_node_missing", " because Node.js isn't installed"],
+  ["install_tarball_mismatch", " because the download isn't the release CrazyAgent checked"],
+  ["install_program_mismatch", " because the download isn't the release CrazyAgent checked"],
 ]);
 
 const asked = new Map                ();
+const leaving = new Map                ();
 let recalled = false;
 let progressed = Date.now();
 let drawing = false;
@@ -811,7 +826,26 @@ function stallLines(names                   , onward        )         {
   return [text(`${first} is taking longer than usual${onward}.`, "warning")];
 }
 
-async function card(host      , one      , waiting                          )                 {
+function removalLine(id        , found     )                {
+  if (found.state === "waiting") return "Waiting to be removed.";
+  if (leaving.get(id) === endedAt(found.ended)) return "Removing now.";
+  leaving.delete(id);
+  return null;
+}
+
+function removal(id        , found     )         {
+  const line = removalLine(id, found);
+  if (line !== null) {
+    keepDrawing();
+    return [text(line, "muted")];
+  }
+  return [
+    ...(found.ended?.ok === false ? [text(`Couldn't remove ${toolName(id)}.`, "danger")] : []),
+    row(button("Remove", `remove:${id}`)),
+  ];
+}
+
+async function card(host      , one      , waiting                          , each         )                 {
   const present = one.path !== null;
   const found = one.id === STATUS_ONLY ? null : follow(one.id, await job(host, one.id, waiting ?? []), present);
   const busy = !present && found !== null && found.state !== "idle";
@@ -828,20 +862,22 @@ async function card(host      , one      , waiting                          )   
         { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
       ] })]
       : []),
+    ...(present && each && found !== null && REMOVABLE.has(one.id) ? removal(one.id, found) : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
     ...(busy ? jobLines(found) : []),
     ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
+    ...(missing && each && waiting !== null && !busy ? [row(button("Install", `tool:${one.id}`))] : []),
   );
   return { tree, busy: busy ? toolName(one.id) : null, missing, failed };
 }
 
-async function toolSection(host      , onward = "")                {
+async function toolSection(host      , onward = "", each = false)                {
   const read = await status(host);
   if (!read.ok) return stack(heading("Tools"), text("Couldn't check tools.", "danger"));
   const waiting = await queued(host);
   const cards          = [];
   for (const one of read.value.filter((tool) => actionable(tool.id))) {
-    cards.push(await card(host, one, waiting.ok ? waiting.value : null));
+    cards.push(await card(host, one, waiting.ok ? waiting.value : null, each));
   }
   const busy = cards.flatMap((one) => (one.busy === null ? [] : [one.busy]));
   if (busy.length > 0) keepDrawing();
@@ -853,22 +889,31 @@ async function toolSection(host      , onward = "")                {
   );
 }
 
-async function installTool(host      , _id        )                  {
+async function installTool(host      , id        )                  {
   const read = await status(host);
   if (!read.ok) return "Couldn't check tools.";
   const ids = read.value
-    .filter((one) => one.installable && one.path === null && one.id !== STATUS_ONLY && actionable(one.id))
+    .filter((one) => (id === "all" || one.id === id) && one.installable && one.path === null && one.id !== STATUS_ONLY && actionable(one.id))
     .map((one) => one.id);
   const accepted = await ask(host, ids);
   let note = "";
-  for (const id of ids) {
-    const done = await run(host, id);
-    if (done.ok || ("code" in done.refusal && done.refusal.code === ALREADY_UNDER_WAY)) accepted(id);
+  for (const each of ids) {
+    const done = await run(host, each);
+    if (done.ok || ("code" in done.refusal && done.refusal.code === ALREADY_UNDER_WAY)) accepted(each);
     else note ||= refusalWords(done.refusal);
   }
   return note;
 }
-return { toolName, recall, held, forgetInstalls, keepDrawing, installing, ask, follow, failedWords, stallLines, toolSection, installTool };
+
+async function removeTool(host      , id        )                  {
+  if (!REMOVABLE.has(id)) return "";
+  const read = await last(host, id);
+  const done = await remove(host, id);
+  if (!done.ok) return refusalWords(done.refusal);
+  leaving.set(id, endedAt(read.ok ? read.value : null));
+  return "";
+}
+return { toolName, recall, held, forgetInstalls, keepDrawing, installing, ask, follow, failedWords, stallLines, toolSection, installTool, removeTool };
 })();
 
 const __m8 = (() => {
@@ -914,7 +959,7 @@ return { updateSection, save };
 
 const { button, clean, heading, reply, row, stack, text } = __m0;
 const { harnessAct, harnessSection } = __m5;
-const { installTool, toolSection } = __m7;
+const { installTool, removeTool, toolSection } = __m7;
 const { save, updateSection } = __m8;
 
 const KINDS = [
@@ -933,7 +978,7 @@ async function render(host      , _input             )                       {
     row(heading("Harnesses"), button("Check again", "check", [], { icon: "refresh-cw" })),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     await harnessSection(host),
-    await toolSection(host),
+    await toolSection(host, "", true),
     await updateSection(host),
   ), KINDS);
 }
@@ -942,6 +987,7 @@ async function act(host      , action                                           
   const inputs = action.inputs ?? {};
   if (action.id.startsWith("save:")) await save(host, inputs);
   else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
+  else if (action.id.startsWith("remove:")) note = await removeTool(host, action.id.slice("remove:".length));
   else note = await harnessAct(host, action.id, inputs);
 }
 

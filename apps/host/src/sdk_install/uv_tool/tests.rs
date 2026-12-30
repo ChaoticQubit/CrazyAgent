@@ -1,6 +1,6 @@
 use crate::layout::{HostLayout, LayoutScope, SetupFolders};
 use crate::sdk_install::native::HOST_TARGET;
-use crate::sdk_install::pinned::run_on;
+use crate::sdk_install::pinned::{remove_on, run_on};
 use crate::sdk_install::programs::HostPrograms;
 use kernel_processes::install::{InstallRecipe as Recipe, Verb};
 use sdk::generated::programs::Provide as _;
@@ -338,4 +338,65 @@ fn a_new_environment_leaves_files_and_links_beside_the_old_ones() {
     assert!(tool_home.join("pointer").is_symlink());
     assert!(outside.join("inner").is_dir());
     assert!(!first.exists());
+}
+
+#[test]
+fn a_removed_tool_is_found_no_more_and_the_others_and_uv_stay() {
+    let case = Case::new();
+    let headroom = pinned_tool(installers::Installer::Headroom);
+    case.run(&graphify()).expect("graphify");
+    case.run(&headroom).expect("headroom");
+    let outside = case.owner.join("kept");
+    fs::create_dir_all(&outside).expect("a folder");
+    fs::write(outside.join("file"), "mine").expect("a file");
+    let [environment] = case.environments("graphifyy").try_into().expect("one");
+    symlink(&outside, environment.join("out")).expect("a link");
+    let removed = |package: &str| remove_on(&case.layout, package).map(|ran| ran.code);
+    for other in ["uv", "../uv", "node", "@openai/codex", ""] {
+        assert_eq!(removed(other), Err("installer_unpinned"), "{other}");
+    }
+    assert_eq!(removed("graphifyy"), Ok(0));
+    let found = |id: &str| {
+        let programs = HostPrograms::new(case.layout.clone());
+        programs
+            .find("test", id.to_owned())
+            .expect("a search")
+            .len()
+    };
+    assert_eq!((found("graphify"), found("headroom")), (0, 1));
+    assert!(case.environments("graphifyy").is_empty());
+    assert!(!case.link("graphify").is_symlink() && case.setup().uv.join("uv").is_file());
+    assert!(outside.join("file").is_file());
+    assert_eq!(removed("graphifyy"), Ok(0));
+    assert_eq!(case.run(&graphify()), Ok((0, "installed".to_owned())));
+    assert_eq!(found("graphify"), 1);
+}
+
+#[test]
+fn a_removal_names_a_package_and_nothing_else_and_is_never_run_as_an_install() {
+    use crate::sdk_install::{InstallCaps, kernel_recipe};
+    use sdk::process::{InstallRecipe, InstallVerb, Installer, Provide as _};
+    let case = Case::new();
+    case.run(&graphify()).expect("graphify");
+    let recipe = |name: &str, version: Option<&str>| InstallRecipe {
+        installer: Installer::UvTool,
+        name: name.to_owned(),
+        verb: Some(InstallVerb::Remove),
+        version: version.map(str::to_owned),
+        target: None,
+        python: None,
+        lock: None,
+        sha256: None,
+        manager: None,
+        args: Vec::new(),
+        flags: Vec::new(),
+    };
+    assert!(kernel_recipe(&recipe("graphifyy", None)).is_err());
+    let install = |recipe| InstallCaps::HOST.install("installers", recipe);
+    assert!(install(recipe("graphifyy", Some("1"))).is_err());
+    assert!(install(recipe("uv", None)).is_err());
+    assert_eq!(case.environments("graphifyy").len(), 1);
+    let ran = install(recipe("graphifyy", None)).expect("removed");
+    assert_eq!(ran.code, 0);
+    assert!(case.environments("graphifyy").is_empty());
 }

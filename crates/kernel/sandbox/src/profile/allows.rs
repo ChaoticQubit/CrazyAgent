@@ -74,6 +74,44 @@ impl ProjectSandbox {
         Ok(self)
     }
 
+    /// Lets the agent read and run one Python program from its own environment: the
+    /// environment and the Python it was made with become readable, never writable, and its
+    /// program folder goes last on PATH, so its `python3` hides no other. Input: the program.
+    /// Output: the sandbox and whether the program was granted; one the agent could write, or
+    /// that holds or sits in a secret path, is not, and the sandbox is as it was.
+    pub fn allow_python_tool(
+        mut self,
+        tool: &crate::python_tool::PythonTool,
+    ) -> Result<(Self, bool), SandboxError> {
+        let secrets = self.secret_paths();
+        let folders = tool.folders();
+        let writable = folders.iter().any(|folder| {
+            self.writable_roots()
+                .any(|root| folder.starts_with(root) || root.starts_with(folder))
+        });
+        let room = self.read_roots.len() + folders.len() <= READ_ROOTS_MAX
+            && self.links.len() < LINKS_MAX
+            && self.tool_bin.is_none();
+        if writable
+            || !room
+            || folders
+                .iter()
+                .any(|folder| self.kept.grant(folder, &secrets).is_err())
+        {
+            return Ok((self, false));
+        }
+        for folder in folders {
+            if !self.read_roots.contains(folder) {
+                self.read_roots.push(folder.clone());
+            }
+        }
+        if let Some(link) = tool.link() {
+            self = self.allow_read_link(link)?;
+        }
+        self.tool_bin = Some(tool.bin().to_path_buf());
+        Ok((self, true))
+    }
+
     /// Lets a script harness's interpreters run as the tool resolver found them
     /// ([`kernel_processes::finding::Resolved::grants`]), such as the `node` an npm-built Codex asks `env`
     /// for from nvm, volta or Homebrew: each interpreter's folder becomes readable as a

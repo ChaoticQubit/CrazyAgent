@@ -2563,6 +2563,16 @@ function run(host      , id        )                        {
   return call(host, RUN, { id }, () => null);
 }
 
+const REMOVE             = {
+  name: "setup.remove",
+  tier: "t3",
+  needs: "setup.write",
+};
+
+function remove(host      , id        )                        {
+  return call(host, REMOVE, { id }, () => null);
+}
+
 const SKIPPED             = {
   name: "setup.skipped",
   tier: "t2",
@@ -2595,7 +2605,7 @@ function decodeSetupEvent(kind        , body      )                    {
       return null;
   }
 }
-return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
+return { STATUS, status, RUN, run, REMOVE, remove, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
 const __m11 = (() => {

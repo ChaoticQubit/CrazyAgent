@@ -27,9 +27,10 @@ const EVERY: Duration = Duration::from_secs(1);
 /// untouched session and whether its running terminal was left without the task.
 type Seen = (String, State, u64, bool, bool);
 
-/// What the last look found, and whether pages are still to be told of it.
+/// What the last look found, with the count of changes to the projects' graphs, and whether
+/// pages are still to be told of it.
 struct Watcher {
-    seen: Vec<Seen>,
+    seen: (Vec<Seen>, u64),
     owed: bool,
 }
 
@@ -44,7 +45,7 @@ impl Watcher {
     }
 
     /// Records how each ended run ended and sends one `AgentsChanged` when an id, a state,
-    /// a start time or an untyped task differs from the last look. The agents lock is let go before the store is written.
+    /// a start time, an untyped task or a graph differs from the last look. The agents lock is let go before the store is written.
     /// Inputs: the agents, the store's writer, the switches and the serving flag.
     ///
     /// # Errors
@@ -79,9 +80,9 @@ impl Watcher {
     }
 }
 
-fn states(agents: &AgentCaps, held: &Held) -> Vec<Seen> {
+fn states(agents: &AgentCaps, held: &Held) -> (Vec<Seen>, u64) {
     let records = &held.records;
-    records
+    let seen = records
         .all()
         .map(|record| {
             let untouched = records.untouched(&record.id);
@@ -96,7 +97,8 @@ fn states(agents: &AgentCaps, held: &Held) -> Vec<Seen> {
                 unsent,
             )
         })
-        .collect()
+        .collect();
+    (seen, agents.graphs.changes())
 }
 
 /// Watches the agents on a blocking thread until the host stops. Inputs: the state folder,
@@ -305,6 +307,19 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_a_projects_graph_is_told_once() {
+        let case = harness(WAITS);
+        let observer = store::open(&case.state_root()).expect("the store");
+        let mut writer = Writer::new(&case);
+        let mut watcher = Watcher::new(&case.caps);
+        case.caps.graphs.changed();
+        for _ in 0..3 {
+            writer.pass(&mut watcher, &case.caps).expect("a look");
+            assert_eq!(told(&observer), 1);
+        }
+    }
+
+    #[test]
     fn a_stop_is_told_and_a_busy_store_only_delays_it() {
         let case = harness(WAITS);
         let mut other = store::open(&case.state_root()).expect("the store");
@@ -376,7 +391,7 @@ mod tests {
         let mut writer = Writer::new(&case);
         case.start().expect("started");
         let mut watcher = Watcher {
-            seen: Vec::new(),
+            seen: (Vec::new(), 0),
             owed: true,
         };
         thread::scope(|scope| {

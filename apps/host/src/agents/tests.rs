@@ -86,6 +86,10 @@ impl Projects for OneProject {
     fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
         Ok(LaunchPaths::default())
     }
+
+    fn all(&self) -> Option<Vec<String>> {
+        Some(vec!["p1".to_owned()])
+    }
 }
 
 #[derive(Clone, Default)]

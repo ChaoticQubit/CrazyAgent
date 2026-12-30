@@ -11,7 +11,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.rename": ok(null),
   "project_policy.placed_outside": ok(false),
   "project_policy.move_state": ok(null),
-  "agent_desk.landing": ok({ branch: null, mode: "squash" }),
+  "agent_desk.landing": ok({ branch: null, mode: "squash" }), "agent_desk.graph": ok({ state: "waiting", built_ms: null, commit: null, reason: null }),
   ...fixtures,
 });
 const page = async (plugin) => (await plugin.renderBoth(AT)).desktop.page;

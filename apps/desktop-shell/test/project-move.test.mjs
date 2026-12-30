@@ -6,7 +6,7 @@ const AT = { page: "settings", target: { kind: "project", id: "p1" } };
 const open = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false }),
   "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
-  "agent_desk.landing": ok({ branch: null, mode: "squash" }),
+  "agent_desk.landing": ok({ branch: null, mode: "squash" }), "agent_desk.graph": ok({ state: "waiting", built_ms: null, commit: null, reason: null }),
   "project_policy.placed_outside": ok(true),
   "project_policy.move_state": ok(null),
   "owner.move_project": ok({}),

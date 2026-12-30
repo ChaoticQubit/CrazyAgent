@@ -32,7 +32,7 @@ const STEPS: readonly { id: StepId; label: string; title: string; intro: string 
   },
   {
     id: "tools", label: "Tools", title: "Set up tools",
-    intro: "CrazyAgent installs uv, Node.js, graphify and headroom when they're missing, at pinned versions it checks before running.",
+    intro: "CrazyAgent installs uv, Node.js, graphify, headroom and context-mode when they're missing, at pinned versions it checks before running.",
   },
   {
     id: "harnesses", label: "Harnesses", title: "Choose your harnesses",

@@ -5,7 +5,7 @@ use crate::*;
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 348] = [
+const SHIPPED_ACCESS: [(&str, Access); 353] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.accept_unshown", Access::Write),
     ("agent_desk.activity", Access::Read),
@@ -19,6 +19,7 @@ const SHIPPED_ACCESS: [(&str, Access); 348] = [
     ("agent_desk.discard", Access::Write),
     ("agent_desk.finished", Access::Read),
     ("agent_desk.given", Access::Read),
+    ("agent_desk.graph", Access::Read),
     ("agent_desk.interrupt", Access::Write),
     ("agent_desk.landing", Access::Read),
     ("agent_desk.leftovers", Access::Read),
@@ -31,6 +32,7 @@ const SHIPPED_ACCESS: [(&str, Access); 348] = [
     ("agent_desk.restart", Access::Write),
     ("agent_desk.restore", Access::Write),
     ("agent_desk.save_cleanup", Access::Write),
+    ("agent_desk.save_graph", Access::Write),
     ("agent_desk.save_landing", Access::Write),
     ("agent_desk.send", Access::Write),
     ("agent_desk.start", Access::Write),
@@ -50,6 +52,7 @@ const SHIPPED_ACCESS: [(&str, Access); 348] = [
     ("agents.discard", Access::Write),
     ("agents.finished", Access::Read),
     ("agents.given", Access::Read),
+    ("agents.graph", Access::Read),
     ("agents.interrupt", Access::Write),
     ("agents.landing", Access::Read),
     ("agents.leftovers", Access::Read),
@@ -62,6 +65,7 @@ const SHIPPED_ACCESS: [(&str, Access); 348] = [
     ("agents.restart", Access::Write),
     ("agents.restore", Access::Write),
     ("agents.save_cleanup", Access::Write),
+    ("agents.save_graph", Access::Write),
     ("agents.save_landing", Access::Write),
     ("agents.send", Access::Write),
     ("agents.sign_in", Access::Write),
@@ -328,6 +332,7 @@ const SHIPPED_ACCESS: [(&str, Access); 348] = [
     ("settings.switch_plugin", Access::Write),
     ("settings.trust_plugin", Access::Write),
     ("settings.unlock_essential", Access::Write),
+    ("setup.remove", Access::Write),
     ("setup.run", Access::Write),
     ("setup.skip", Access::Write),
     ("setup.skipped", Access::Read),

@@ -224,6 +224,7 @@ impl AgentCaps {
         };
         let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
         let paths = self.projects.launch_paths(&record.project)?;
+        let paths = paths.running(self.graph_tool_for(&record.project));
         let access = paths.policy().access;
         let holds = cfg!(target_os = "macos") && access != AgentAccess::Full;
         let trust = match screen {

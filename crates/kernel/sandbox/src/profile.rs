@@ -311,6 +311,7 @@ pub struct ProjectSandbox {
     scratch_engine: Option<PathBuf>,
     open_tops: Option<Vec<String>>,
     node_bin: Option<PathBuf>,
+    tool_bin: Option<PathBuf>,
     owner_config: bool,
     job_folder: bool,
     #[cfg(unix)]
@@ -421,6 +422,7 @@ impl ProjectSandbox {
             shared_writes: Vec::new(),
             open_tops: None,
             node_bin: None,
+            tool_bin: None,
             owner_config: false,
             job_folder: false,
             #[cfg(unix)]

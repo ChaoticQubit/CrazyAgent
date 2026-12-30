@@ -88,6 +88,48 @@ pub(crate) fn pinned(recipe: &Recipe) -> Result<Ran, &'static str> {
     }
 }
 
+/// The remover behind `InstallCaps::HOST`: takes away one tool the app installed in a folder
+/// of its own, under the setup lock. Input: the tool's package. Output: what was done.
+///
+/// # Errors
+///
+/// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows,
+/// `installer_unpinned` for any other package, `install_setup_unsafe`, `install_lock_failed`,
+/// or `install_store_unavailable` when a file stayed.
+pub(crate) fn removed(package: &str) -> Result<Ran, &'static str> {
+    let layout = layout::installed_layout().ok_or(LAYOUT_UNRECORDED)?;
+    #[cfg(windows)]
+    {
+        let _ = (&layout, package);
+        Err(installers::UNAVAILABLE)
+    }
+    #[cfg(unix)]
+    {
+        remove_on(&layout, package)
+    }
+}
+
+/// Removes one tool with a given layout; [`removed`] passes the host's own.
+#[cfg(unix)]
+pub(super) fn remove_on(layout: &HostLayout, package: &str) -> Result<Ran, &'static str> {
+    let pin = installers::tool_pin(package);
+    if pin.is_none() && package != installers::CONTEXT_MODE.package {
+        return Err(UNPINNED);
+    }
+    let setup = layout.setup();
+    setup.prepare()?;
+    let _lock = PrefixLock::take(&setup.prefix_lock)?;
+    match pin {
+        Some(pin) => super::uv_tool::remove(&setup, pin)?,
+        None => super::context_mode::remove(&setup)?,
+    }
+    Ok(Ran {
+        code: 0,
+        output: b"removed".to_vec(),
+        env: Vec::new(),
+    })
+}
+
 /// Which CLI a recipe names and whether the pins give exactly this recipe on a target.
 /// Inputs: the recipe and the target triple. Output: the CLI and its package, or the
 /// refusal.
@@ -207,6 +249,26 @@ fn run_tool(
     super::uv_tool::install(&setup, pin, recipe)
 }
 
+/// Installs the pinned context-mode with the pinned Node's npm, under the setup lock. Inputs:
+/// the layout, the target triple and the recipe. Output: what ran, `installer_unpinned` for a
+/// recipe that is not the pin's, or the install's code.
+#[cfg(unix)]
+fn run_context_mode(
+    layout: &HostLayout,
+    target: &str,
+    recipe: &Recipe,
+) -> Result<Ran, &'static str> {
+    let tool = installers::Installer::ContextMode;
+    if installers::recipe(tool, Verb::Install, target)? != *recipe {
+        return Err(UNPINNED);
+    }
+    let setup = layout.setup();
+    setup.prepare()?;
+    let npm = pinned_npm(&setup)?;
+    let _lock = PrefixLock::take(&setup.prefix_lock)?;
+    super::context_mode::install(&setup, &npm, &installers::CONTEXT_MODE, &base_env(&setup))
+}
+
 /// Runs one recipe on a target with a given layout; [`pinned`] passes the host's own.
 /// Inputs: the layout, the target triple, whether the process is translated, the recipe.
 /// Output: what ran, or the refusal.
@@ -222,6 +284,10 @@ pub(super) fn run_on(
     }
     if let Recipe::UvTool { package, .. } = recipe {
         return run_tool(layout, target, package, recipe);
+    }
+    if matches!(recipe, Recipe::NpmGlobal { package, .. } if package == installers::CONTEXT_MODE.package)
+    {
+        return run_context_mode(layout, target, recipe);
     }
     let (cli, verb) = pinned_cli(recipe, target)?;
     let setup = layout.setup();
@@ -274,7 +340,8 @@ fn package_of(cli: installers::Installer) -> &'static str {
         installers::Installer::Uv
         | installers::Installer::Node
         | installers::Installer::Graphify
-        | installers::Installer::Headroom => {
+        | installers::Installer::Headroom
+        | installers::Installer::ContextMode => {
             unreachable!("only the two CLIs reach an npm run")
         }
     }
@@ -284,7 +351,7 @@ fn package_of(cli: installers::Installer) -> &'static str {
 /// fixed list built from the setup folders and never read from the host process.
 /// Input: the setup folders. Output: the pairs.
 #[cfg(unix)]
-fn base_env(setup: &SetupFolders) -> Vec<(&'static str, OsString)> {
+pub(super) fn base_env(setup: &SetupFolders) -> Vec<(&'static str, OsString)> {
     let mut path = setup.node.join("bin").into_os_string();
     path.push(":/usr/bin:/bin");
     vec![

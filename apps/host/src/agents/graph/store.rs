@@ -1,0 +1,231 @@
+//! The graphs the host keeps, one folder per project, and the copy an agent gets.
+
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{AtFlags, Mode, OFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::super::land::below::Below;
+use super::{FILE_BYTES_MAX, FILES, FOLDER, GRAPH};
+use crate::layout::private_dirs;
+
+/// The folder of every project's graph, under the host's own.
+pub(super) const GRAPHS: &str = "graphs";
+
+const BUILT: &str = "built";
+const FAILED: &str = "failed";
+/// The file that says the owner turned a project's graph off.
+const OFF: &str = "off";
+const NOTE_BYTES_MAX: u64 = 4096;
+
+/// What one graph is built from; a build is due when any of it changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Basis {
+    pub(super) tip: String,
+    /// The digest of the folders the agents are kept out of.
+    pub(super) hidden: String,
+    /// The tool's file.
+    pub(super) tool: String,
+}
+
+/// The digest of a list of folders. Input: the folders as saved. Output: it.
+pub(super) fn digest(folders: &[String]) -> String {
+    let mut hash = Sha256::new();
+    for folder in folders {
+        hash.update(folder.as_bytes());
+        hash.update([0]);
+    }
+    format!("{:x}", hash.finalize())
+}
+
+/// How a build ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Ended {
+    pub(super) basis: Basis,
+    pub(super) at_ms: u64,
+    /// Why there is no graph of this basis, none for a graph.
+    pub(super) code: Option<String>,
+}
+
+/// One project's folder of the graphs.
+pub(super) struct Store(PathBuf);
+
+impl Store {
+    /// The folder of a project's graph. Inputs: the state root and the project's id. Output:
+    /// it, or none for an id no project can have.
+    pub(super) fn of(state_root: &Path, project: &str) -> Option<Self> {
+        crazyagent_plugin_context::project_id(project).ok()?;
+        Some(Self(state_root.join(GRAPHS).join(project)))
+    }
+
+    fn opened(&self) -> io::Result<Below> {
+        private_dirs().recursive(true).create(&self.0)?;
+        Below::open(&self.0)
+    }
+
+    /// Whether the owner lets this project have a graph, which is the default.
+    pub(super) fn is_on(&self) -> bool {
+        fs::symlink_metadata(self.0.join(OFF))
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    }
+
+    /// Turns the project's graph on or off. Off removes the kept graph.
+    pub(super) fn turn(&self, on: bool) -> io::Result<()> {
+        let below = self.opened()?;
+        let removed = |name: &str| match below.remove_own(name.as_bytes()) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+        if on {
+            return removed(OFF);
+        }
+        match below.create(OFF.as_bytes()) {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        [BUILT, FAILED]
+            .into_iter()
+            .chain(FILES)
+            .try_for_each(removed)
+    }
+
+    fn note(&self, name: &str) -> Option<Ended> {
+        let file = Below::open(&self.0).ok()?.file(name.as_bytes()).ok()??;
+        let mut bytes = Vec::new();
+        file.take(NOTE_BYTES_MAX).read_to_end(&mut bytes).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// The graph that is kept: what it was built from and when, or none.
+    pub(super) fn built(&self) -> Option<Ended> {
+        self.note(BUILT)
+    }
+
+    /// The last build that gave no graph, or none.
+    pub(super) fn failed(&self) -> Option<Ended> {
+        self.note(FAILED)
+    }
+
+    /// Records a build that gave no graph; the kept graph stays.
+    pub(super) fn note_failure(&self, ended: &Ended) -> io::Result<()> {
+        assert!(ended.code.is_some());
+        put_note(&self.opened()?, FAILED, ended)
+    }
+
+    /// Keeps the graph a build made in place of the last one. Its files are read as the plain
+    /// files they are, through no link, and only their bytes are kept. Inputs: the folder the
+    /// tool's folder is in and how the build ended. Output: whether there was a graph to keep.
+    pub(super) fn keep(&self, from: &Path, ended: &Ended) -> io::Result<bool> {
+        assert!(ended.code.is_none());
+        let made = Below::open(from)?;
+        let below = self.opened()?;
+        for name in FILES {
+            let path = format!("{FOLDER}/{name}");
+            let next = format!("{name}.next");
+            let _ = below.remove_own(next.as_bytes());
+            let found = made.file(path.as_bytes())?;
+            let length = found
+                .as_ref()
+                .map_or(Ok(0), |file| file.metadata().map(|of| of.len()))?;
+            let Some(file) = found.filter(|_| (1..=FILE_BYTES_MAX).contains(&length)) else {
+                if name == GRAPH {
+                    return Ok(false);
+                }
+                let _ = below.remove_own(name.as_bytes());
+                continue;
+            };
+            let mut kept = below.create(next.as_bytes())?;
+            io::copy(&mut file.take(FILE_BYTES_MAX), &mut kept)?;
+            below.replace(next.as_bytes(), name.as_bytes())?;
+        }
+        put_note(&below, BUILT, ended)?;
+        let _ = below.remove_own(FAILED.as_bytes());
+        Ok(true)
+    }
+
+    /// Copies the kept graph into a new worktree. The folder is made here or nothing is
+    /// written, so a folder, file or link of that name in the project's own files is never
+    /// followed, filled or replaced. Inputs: the worktree and the digest of the folders its
+    /// agent is kept out of, which must be the graph's. Output: whether a copy was made.
+    pub(super) fn place(&self, worktree: &Path, hidden: &str) -> io::Result<bool> {
+        if !self.is_on()
+            || self
+                .built()
+                .is_none_or(|built| built.basis.hidden != hidden)
+        {
+            return Ok(false);
+        }
+        let kept = Below::open(&self.0)?;
+        let Some(graph) = kept.file(GRAPH.as_bytes())? else {
+            return Ok(false);
+        };
+        const OPEN: OFlags = OFlags::RDONLY
+            .union(OFlags::DIRECTORY)
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::CLOEXEC);
+        let worktree = rustix::fs::open(worktree, OPEN, Mode::empty())?;
+        match rustix::fs::mkdirat(&worktree, FOLDER, Mode::from_raw_mode(0o755)) {
+            Err(rustix::io::Errno::EXIST) => return Ok(false),
+            made => made?,
+        }
+        let folder = rustix::fs::openat(&worktree, FOLDER, OPEN, Mode::empty())?;
+        if let Err(error) = copied(&graph, &folder, GRAPH) {
+            let _ = rustix::fs::unlinkat(&worktree, FOLDER, AtFlags::REMOVEDIR);
+            return Err(error);
+        }
+        for name in FILES.into_iter().filter(|name| *name != GRAPH) {
+            if let Some(file) = kept.file(name.as_bytes())? {
+                copied(&file, &folder, name)?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Puts a note in place through a new file renamed over the old one.
+fn put_note(below: &Below, name: &str, ended: &Ended) -> io::Result<()> {
+    let next = format!("{name}.next");
+    let _ = below.remove_own(next.as_bytes());
+    let mut file = below.create(next.as_bytes())?;
+    file.write_all(&serde_json::to_vec(ended)?)?;
+    file.sync_all()?;
+    below.replace(next.as_bytes(), name.as_bytes())
+}
+
+/// Copies an open file to a new name in an open folder, sharing its blocks where the disk can.
+fn copied(from: &File, folder: &impl std::os::fd::AsFd, name: &str) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use rustix::fs::CloneFlags;
+        if rustix::fs::fclonefileat(from, folder, name, CloneFlags::NOFOLLOW).is_ok() {
+            return Ok(());
+        }
+    }
+    written(from, folder, name)
+}
+
+/// The largest file written out in full while an agent starts.
+pub(super) const WRITTEN_BYTES_MAX: u64 = 16 * 1024 * 1024;
+
+/// Writes an open file out in full under a new name in an open folder. Inputs: the file, the
+/// folder and the name. Output: done, or why not, a file over [`WRITTEN_BYTES_MAX`] included.
+pub(super) fn written(from: &File, folder: &impl std::os::fd::AsFd, name: &str) -> io::Result<()> {
+    if from.metadata()?.len() > WRITTEN_BYTES_MAX {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    const NEW: OFlags = OFlags::WRONLY
+        .union(OFlags::CREATE)
+        .union(OFlags::EXCL)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+    let mut to = File::from(rustix::fs::openat(
+        folder,
+        name,
+        NEW,
+        Mode::from_raw_mode(0o644),
+    )?);
+    io::copy(&mut from.take(WRITTEN_BYTES_MAX), &mut to).map(|_| ())
+}

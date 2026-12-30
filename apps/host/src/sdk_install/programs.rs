@@ -10,8 +10,15 @@ use crate::layout::{self, HostLayout};
 mod tests;
 
 /// The program names a plugin may ask for.
-pub const PROGRAMS: [&str; 7] = [
-    "claude", "codex", "node", "uv", "git", "graphify", "headroom",
+pub const PROGRAMS: [&str; 8] = [
+    "claude",
+    "codex",
+    "node",
+    "uv",
+    "git",
+    "graphify",
+    "headroom",
+    installers::CONTEXT_MODE.id,
 ];
 
 /// A name the host does not search for.
@@ -38,17 +45,37 @@ fn probed(program: &Path, seed: FindingSeed) -> Option<String> {
     finding::probe::version(program, || seed)
 }
 
+/// Where the app keeps its own copy of a tool it only ever runs itself. The installs start no
+/// other uv or Node, so a copy the owner installed is never listed as the one they need.
+/// Inputs: the layout and the program. Output: the folders, or none for a program that is
+/// looked for on the whole computer.
+fn own_folders(layout: &HostLayout, program: &str) -> Option<Vec<PathBuf>> {
+    let linked = installers::TOOL_PINS.iter().any(|pin| pin.id == program);
+    if !linked && !matches!(program, "uv" | "node") {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        let setup = layout.setup();
+        Some(vec![match program {
+            "uv" => setup.uv,
+            "node" => setup.node.join("bin"),
+            _ => setup.setup.join(super::uv_tool::PROGRAMS_FOLDER),
+        }])
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = layout;
+        linked.then(Vec::new)
+    }
+}
+
 impl Programs {
-    /// The search for one program. A tool the app installs with uv is looked for only
-    /// where the app links it, so a copy the owner installed is never listed or run.
+    /// The search for one program, only in [`own_folders`] for a tool that has them.
     fn of(layout: &HostLayout, program: &str) -> Self {
         let seed = layout::host_finding_seed(layout);
         let places = crate::search_places::places(layout);
-        if installers::TOOL_PINS.iter().any(|pin| pin.id == program) {
-            #[cfg(unix)]
-            let own = vec![layout.setup().setup.join(super::uv_tool::PROGRAMS_FOLDER)];
-            #[cfg(not(unix))]
-            let own = Vec::new();
+        if let Some(own) = own_folders(layout, program) {
             return Self::over(places, seed, own, probed);
         }
         #[cfg(unix)]
@@ -107,6 +134,22 @@ impl Programs {
     }
 }
 
+/// The app's own context-mode, when the installed one still passes the checks of its install.
+/// It is a script Node runs, so it is not looked for among the programs a host can start.
+#[cfg(unix)]
+fn own_context_mode(layout: &HostLayout) -> Vec<Program> {
+    let pin = &installers::CONTEXT_MODE;
+    let found = super::context_mode::installed(&layout.setup(), pin);
+    let path = found.as_deref().and_then(Path::to_str);
+    path.filter(|path| path.len() <= PATH_BYTES_MAX)
+        .map(|path| Program {
+            path: path.to_owned(),
+            version: Some(pin.version.to_owned()),
+        })
+        .into_iter()
+        .collect()
+}
+
 /// The `programs` provider of a running host: the harness prefix and the pinned tools
 /// first, then every folder program finding looks in, built again for each call so a
 /// program installed since the start is found.
@@ -121,7 +164,7 @@ impl HostPrograms {
 
 /// The release the app would install for a tool on this computer: none for a program the
 /// app does not install and on a target with no pin. A uv tool has no archive, so its hash
-/// is empty: its lock names each wheel's.
+/// is empty: its lock names each wheel's. So is context-mode's, whose pin names two others.
 fn pinned(program: &str) -> Option<Pin> {
     #[cfg(unix)]
     {
@@ -143,6 +186,13 @@ fn pinned(program: &str) -> Option<Pin> {
                 sha256,
             }),
             InstallRecipe::UvTool { version, .. } => Some(Pin {
+                version,
+                target: super::native::HOST_TARGET.to_owned(),
+                sha256: String::new(),
+            }),
+            InstallRecipe::NpmGlobal {
+                package, version, ..
+            } if package == installers::CONTEXT_MODE.package => Some(Pin {
                 version,
                 target: super::native::HOST_TARGET.to_owned(),
                 sha256: String::new(),
@@ -174,6 +224,10 @@ impl Provide for HostPrograms {
     }
 
     fn find(&self, caller: &'static str, program: String) -> Result<Vec<Program>, Refusal> {
+        #[cfg(unix)]
+        if program == installers::CONTEXT_MODE.id {
+            return Ok(own_context_mode(&self.0));
+        }
         Programs::of(&self.0, &program).find(caller, program)
     }
 }
