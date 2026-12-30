@@ -53,9 +53,6 @@ pub enum Picking {
     UseProjectFolder,
 }
 
-/// The most paths a pick names that are not in the copy.
-const LEFT_OUT_NAMED: usize = 32;
-
 /// What a page keeps a copy of a folder for, and the permission it must hold to.
 const KEPT_FOR: [(&str, &str); 2] = [("skill", "packs.write"), ("hooks", "packs.write")];
 
@@ -336,7 +333,7 @@ impl Dispatch {
             Ok(kept) => serde_json::json!({
                 "done": true,
                 "folder": kept.id,
-                "left_out": kept.left_out.iter().take(LEFT_OUT_NAMED).collect::<Vec<_>>(),
+                "left_out": kept.left_out.iter().take(sdk_folders::LEFT_OUT_NAMED).collect::<Vec<_>>(),
                 "left_out_count": kept.left_out.len(),
             })
             .to_string()

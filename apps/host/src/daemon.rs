@@ -227,7 +227,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             calls,
             Arc::clone(&running),
         )
-        .with_exec(exec_provider(layout));
+        .with_exec(exec_provider(layout))
+        .with_owner_home(std::env::var_os("HOME").map(PathBuf::from));
         #[cfg(unix)]
         let agents = agent_provider(layout, &running)
             .map(Arc::new)
