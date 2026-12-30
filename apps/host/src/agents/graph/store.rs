@@ -124,6 +124,13 @@ impl Store {
         Below::open(&self.0)
     }
 
+    /// Whether the folder holds a file the store makes, so it is not only a folder with a name a
+    /// project could have.
+    pub(super) fn is_made(&self) -> bool {
+        let mut own = [OFF, BUILT, FAILED].into_iter().chain(FILES);
+        own.any(|name| fs::symlink_metadata(self.0.join(name)).is_ok_and(|found| found.is_file()))
+    }
+
     /// Whether the owner lets this project have a graph, which is the default.
     pub(super) fn is_on(&self) -> bool {
         fs::symlink_metadata(self.0.join(OFF))

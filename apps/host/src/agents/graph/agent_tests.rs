@@ -223,9 +223,12 @@ fn a_project_with_no_commit_says_so_and_a_removed_projects_graph_is_removed() {
     git(&case.project, &["checkout", "-qf", "main"]);
     let gone = Store::of(&case.state_root(), "gone").expect("a store");
     gone.turn(false).expect("a folder");
-    let other = case.state_root().join("graphs/My notes");
-    fs::create_dir(&other).expect("a folder no project has the name of");
+    let others = ["My notes", "notes"].map(|name| case.state_root().join("graphs").join(name));
+    for other in &others {
+        fs::create_dir(other).expect("a folder of the owner's");
+        fs::write(other.join("list.txt"), "").expect("a file");
+    }
     let store = refreshed(&case);
     assert!(store.built().is_some() && gone.is_on());
-    assert!(other.exists());
+    assert!(others.iter().all(|other| other.join("list.txt").exists()));
 }

@@ -387,7 +387,8 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Removes the kept graph of every project the host no longer has. Input: those it has.
+    /// Removes the kept graph of every project the host no longer has. A folder with none of the
+    /// files of a graph stays. Input: the projects it has.
     fn forget_graphs(&self, projects: &[String]) {
         let gone = |project: &String| !projects.contains(project);
         let mut known = self.graphs.known();
@@ -398,7 +399,8 @@ impl AgentCaps {
         let folder = self.layout.state_root().join(store::GRAPHS);
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let project = entry.file_name().to_string_lossy().into_owned();
-            if Store::of(self.layout.state_root(), &project).is_none() {
+            let store = Store::of(self.layout.state_root(), &project);
+            if !store.is_some_and(|store| store.is_made()) {
                 continue;
             }
             let still_gone = || {

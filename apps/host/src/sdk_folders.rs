@@ -281,11 +281,17 @@ fn remove(store: &Path, id: &str) -> io::Result<()> {
     }
 }
 
-/// Removes what a copy or a removal that did not end left behind.
+/// Whether a name is one a copy has while it is written or taken out.
+fn is_partial(name: &str) -> bool {
+    name.strip_prefix(PARTIAL)
+        .is_some_and(|rest| is_id(rest.strip_prefix("old-").unwrap_or(rest)))
+}
+
+/// Removes what a copy or a removal that did not end left behind, and nothing of another name.
 fn sweep(store: &Path) -> io::Result<()> {
     for entry in fs::read_dir(store)? {
         let entry = entry?;
-        if !entry.file_name().to_string_lossy().starts_with(PARTIAL) {
+        if !is_partial(&entry.file_name().to_string_lossy()) {
             continue;
         }
         match entry.file_type()?.is_dir() {

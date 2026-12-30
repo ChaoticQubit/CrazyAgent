@@ -275,7 +275,13 @@ fn a_crash_between_the_copy_and_the_record_leaves_no_copy_and_the_next_keep_clea
     let left = case.store();
     assert_eq!(left.len(), 1);
     assert!(left[0].starts_with(".partial-"), "{left:?}");
+    let store = case.state().join(STORE);
+    let taken_out = format!(".partial-old-{}", "0".repeat(64));
+    fs::create_dir(store.join(taken_out)).expect("a copy half taken out");
+    let other = store.join(".partial-notes");
+    fs::create_dir(&other).expect("a folder of another name");
     let id = case.keep().expect("kept");
+    fs::remove_dir(other).expect("it stayed");
     assert_eq!(case.store(), [id]);
 }
 
