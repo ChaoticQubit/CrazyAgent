@@ -2,7 +2,7 @@ use bus_gateway::Caller;
 use sdk::Refusal;
 use sdk::generated::{
     agent_desk, agents, app_settings, context, context_rows, editor, events, exec, folders, fs,
-    git_publish, git_remote, github, harness, installer, landing, mcp, message_rows, model,
+    git_publish, git_remote, github, harness, installer, landing, mcp, memory, message_rows, model,
     model_rows, model_store, net, process, programs, project_policy, project_rows, projects,
     questions, sandbox, secrets, service, settings, setup, storage, update, workflow,
     workflow_graphs,
@@ -49,6 +49,7 @@ pub struct Served<'p> {
     pub harness: &'p dyn harness::Serve,
     pub installer: &'p dyn installer::Serve,
     pub mcp: &'p dyn mcp::Serve,
+    pub memory: &'p dyn memory::Serve,
     pub model: &'p dyn model::Serve,
     pub projects: &'p dyn projects::Serve,
     pub setup: &'p dyn setup::Serve,
@@ -1420,6 +1421,68 @@ impl mcp::Serve for Unserved {
     }
 }
 
+impl memory::Serve for Unserved {
+    fn notes(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+        _search: core::option::Option<alloc::string::String>,
+        _after: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::memory::NotePage, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn add(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+        _text: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn approve(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _text: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn remove(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn place(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _project: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+}
+
 impl model::Serve for Unserved {
     fn accounts(
         &self,
@@ -2224,6 +2287,7 @@ impl Served<'static> {
         harness: &Unserved,
         installer: &Unserved,
         mcp: &Unserved,
+        memory: &Unserved,
         model: &Unserved,
         projects: &Unserved,
         setup: &Unserved,
@@ -6657,6 +6721,154 @@ impl sdk::Host for Bound<'_, '_> {
                     .restore_tools(&host, self.caller.plugin(), server, project)
             },
             mcp::check_restore_tools_output,
+        )
+    }
+
+    /// Calls memory.notes (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_notes(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        search: core::option::Option<alloc::string::String>,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::memory::NotePage, Refusal> {
+        self.caller.serve(
+            &memory::NOTES,
+            (project, search, after),
+            |(project, search, after)| memory::check_notes_input(project, search, after),
+            |provider, (project, search, after)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .notes(&host, self.caller.plugin(), project, search, after)
+            },
+            memory::check_notes_output,
+        )
+    }
+
+    /// Emits a batch of memory.cap events through the gateway, all or none: each body is
+    /// encoded as closed JSON, then the gateway checks and appends the batch.
+    /// Inputs: the events. Output: nothing, or the refusal.
+    fn memory_emit_batch(&self, events: &[sdk::generated::memory::Emitted]) -> Result<(), Refusal> {
+        let encoded: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)> = events
+            .iter()
+            .map(|event| match event {
+                sdk::generated::memory::Emitted::MemoryChanged(body) => {
+                    ("MemoryChanged", sdk::event_body(body))
+                }
+            })
+            .collect();
+        let batch: alloc::vec::Vec<(&'static str, &[u8])> = encoded
+            .iter()
+            .map(|(kind, body)| (*kind, body.as_slice()))
+            .collect();
+        self.caller.emit_batch(&batch)
+    }
+
+    /// Calls memory.add (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_add(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &memory::ADD,
+            (project, text),
+            |(project, text)| memory::check_add_input(project, text),
+            |provider, (project, text)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .add(&host, self.caller.plugin(), project, text)
+            },
+            memory::check_add_output,
+        )
+    }
+
+    /// Emits MemoryChanged (memory.cap) through the gateway.
+    /// Inputs: the event body. Output: nothing, or the refusal.
+    fn memory_emit_memory_changed(
+        &self,
+        body: &sdk::generated::memory::MemoryChanged,
+    ) -> Result<(), Refusal> {
+        self.caller.emit("MemoryChanged", &sdk::event_body(body))
+    }
+
+    /// Calls memory.approve (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_approve(
+        &self,
+        id: alloc::string::String,
+        text: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &memory::APPROVE,
+            (id, text),
+            |(id, text)| memory::check_approve_input(id, text),
+            |provider, (id, text)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .approve(&host, self.caller.plugin(), id, text)
+            },
+            memory::check_approve_output,
+        )
+    }
+
+    /// Calls memory.remove (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_remove(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &memory::REMOVE,
+            id,
+            |id| memory::check_remove_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.memory.remove(&host, self.caller.plugin(), id)
+            },
+            memory::check_remove_output,
+        )
+    }
+
+    /// Calls memory.place (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_place(
+        &self,
+        id: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &memory::PLACE,
+            (id, project),
+            |(id, project)| memory::check_place_input(id, project),
+            |provider, (id, project)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .place(&host, self.caller.plugin(), id, project)
+            },
+            memory::check_place_output,
         )
     }
 

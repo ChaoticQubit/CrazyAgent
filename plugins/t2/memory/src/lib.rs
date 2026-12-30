@@ -1,3 +1,123 @@
 #![no_std]
 #![forbid(unsafe_code)]
 //! The owner's notes, kept for the agents they are given to.
+
+extern crate alloc;
+
+mod launch;
+mod notes;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use sdk::Refusal;
+use sdk::generated::memory::{MemoryChanged, NotePage, Serve, emit_memory_changed};
+use sdk::generated::storage;
+use sdk::launch::{Asked, Bundle};
+
+use crate::notes::Store;
+
+/// The plugin's server for the `memory` stem.
+pub struct Memory;
+
+/// The served provider the host's generated `served()` names for the `memory` stem.
+pub static MEMORY: Memory = Memory;
+
+/// What the plugin's `launch` gives one agent. Inputs: the host bound to this plugin and
+/// the launch. Output: the approved notes as one section, none when there is none, or the
+/// store's refusal.
+pub fn launch(host: &dyn sdk::Host, asked: &Asked<'_>) -> Result<Bundle, Refusal> {
+    launch::given(&Live(host), asked)
+}
+
+struct Live<'a>(&'a dyn sdk::Host);
+
+impl Store for Live<'_> {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Refusal> {
+        storage::get(self.0, key.into())
+    }
+
+    fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), Refusal> {
+        storage::put(self.0, key.into(), value)
+    }
+
+    fn remove(&mut self, key: &str) -> Result<(), Refusal> {
+        storage::remove(self.0, key.into()).map(drop)
+    }
+
+    fn keys(&self) -> Result<Vec<String>, Refusal> {
+        let mut all = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage::keys(self.0, after)?;
+            after = page.keys.last().cloned();
+            all.extend(page.keys);
+            if !page.more || after.is_none() {
+                return Ok(all);
+            }
+        }
+    }
+}
+
+/// Tells the screens the notes changed, once the change is stored.
+fn told(host: &dyn sdk::Host, done: Result<(), Refusal>) -> Result<(), Refusal> {
+    done?;
+    emit_memory_changed(host, &MemoryChanged { changed: true })
+}
+
+impl Serve for Memory {
+    /// Serves memory.notes.
+    fn notes(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: Option<String>,
+        search: Option<String>,
+        after: Option<String>,
+    ) -> Result<NotePage, Refusal> {
+        notes::page(
+            &Live(host),
+            project.as_deref(),
+            search.as_deref(),
+            after.as_deref(),
+        )
+    }
+
+    /// Serves memory.add.
+    fn add(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: Option<String>,
+        text: String,
+    ) -> Result<(), Refusal> {
+        told(host, notes::add(&mut Live(host), project, &text))
+    }
+
+    /// Serves memory.approve.
+    fn approve(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        text: Option<String>,
+    ) -> Result<(), Refusal> {
+        told(host, notes::approve(&mut Live(host), &id, text.as_deref()))
+    }
+
+    /// Serves memory.remove.
+    fn remove(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
+        told(host, notes::remove(&mut Live(host), &id))
+    }
+
+    /// Serves memory.place.
+    fn place(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        project: Option<String>,
+    ) -> Result<(), Refusal> {
+        told(host, notes::place(&mut Live(host), &id, project))
+    }
+}
