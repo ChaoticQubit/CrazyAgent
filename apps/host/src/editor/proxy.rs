@@ -23,6 +23,9 @@ mod tests;
 /// The folder of a build whose files every webview loads first.
 pub const PRE: &str = "out/vs/workbench/contrib/webview/browser/pre";
 
+/// The bytes of the half of its key a page asks for.
+pub const KEY_BYTES: usize = 32;
+
 /// What ends a head.
 const BLANK_LINE: &[u8] = b"\r\n\r\n";
 const HEAD_BYTES_MAX: u64 = 16 * 1024;
@@ -44,6 +47,9 @@ pub struct Site {
     pub pre: PathBuf,
     /// The launch's token.
     pub token: String,
+    /// The launch's half of the key the page seals its secrets with. It is only ever in memory,
+    /// so what a page of an ended launch sealed stays sealed.
+    pub sealing: [u8; KEY_BYTES],
     /// The only workspace the page may open.
     pub workspace: String,
     /// The settings the page starts from.
@@ -95,6 +101,10 @@ async fn answer(client: TcpStream, door: &Arc<(Site, Gate)>) -> io::Result<()> {
     };
     let bytes = match way {
         Way::SignIn => gate.sign_in().wire(false),
+        Way::Key => Reply::of("200 OK", site.sealing.to_vec())
+            .with("content-type", "application/octet-stream")
+            .with("cache-control", "no-store")
+            .wire(false),
         Way::Webview(file, kind) => webview_file(site, file, kind)
             .unwrap_or_else(|_| Reply::empty(gate::NOT_FOUND))
             .wire(head.method == "HEAD"),

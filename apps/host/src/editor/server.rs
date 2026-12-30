@@ -1073,7 +1073,10 @@ impl Running {
     ) -> Result<proxy::Site, &'static str> {
         let group = self.group();
         let taken = Arc::clone(&self.taken);
+        let mut sealing = [0_u8; proxy::KEY_BYTES];
+        getrandom::fill(&mut sealing).map_err(|_| STATE)?;
         Ok(proxy::Site {
+            sealing,
             port: self.info.port,
             upstream,
             pre: build.join(proxy::PRE),
