@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ::ui::{Action, Component, Page};
+use ::ui::{Action, Component, Needs, Page};
 
 use crate::keys::Key;
 use crate::widgets::TextField;
@@ -37,6 +37,7 @@ struct Held {
     editor: Option<TextField>,
     change: Option<Action>,
     pending: bool,
+    near: Option<usize>,
 }
 
 /// A fold or a menu as the owner left it.
@@ -101,6 +102,16 @@ fn input_of(component: &Component) -> Option<(&str, String)> {
         } => choices
             .get(usize::from(*selected))
             .map(|choice| (id.as_str(), choice.value.clone())),
+        Component::RadioGroup {
+            id,
+            choices,
+            selected,
+            ..
+        } => {
+            let picked = selected.and_then(|at| choices.get(usize::from(at)));
+            let value = picked.map(|choice| choice.value.clone());
+            Some((id, value.unwrap_or_default()))
+        }
         _ => None,
     }
 }
@@ -121,6 +132,7 @@ fn walk(page: &Page, at: u16, depth: usize, values: &Values, found: &mut Vec<Sto
         | Component::Field { .. }
         | Component::Select { .. }
         | Component::Segmented { .. }
+        | Component::RadioGroup { .. }
         | Component::Switch { .. }
         | Component::ListRow {
             action: Some(_), ..
@@ -180,6 +192,10 @@ impl Values {
                 Component::Select { choices, .. } | Component::Segmented { choices, .. } => {
                     old.first == first && choices.iter().any(|choice| choice.value == old.value)
                 }
+                Component::RadioGroup { choices, .. } => {
+                    let offered = choices.iter().any(|choice| choice.value == old.value);
+                    old.first == first && (offered || old.value == first)
+                }
                 _ => old.first == first,
             });
             let held = kept.unwrap_or_else(|| {
@@ -204,6 +220,7 @@ impl Values {
                     editor,
                     change: None,
                     pending: false,
+                    near: None,
                 }
             });
             next.insert(id.to_owned(), Held { change, ..held });
@@ -402,6 +419,72 @@ impl Values {
         true
     }
 
+    /// The choice of a radio group the cursor is on: where it was moved to, else the picked
+    /// one, else the first.
+    fn cursor(&self, component: &Component) -> Option<usize> {
+        let Component::RadioGroup { id, choices, .. } = component else {
+            return None;
+        };
+        let held = self.held.get(id)?;
+        let picked = || choices.iter().position(|choice| choice.value == held.value);
+        let moved = held.near.filter(|&at| at < choices.len());
+        Some(moved.or_else(picked).unwrap_or(0))
+    }
+
+    /// Moves the cursor of a radio group and picks nothing. Inputs: the page, the focused
+    /// stop, the step, 1 forward or -1 back, and whether it goes round at the ends. Output:
+    /// whether it moved.
+    pub fn rove(&mut self, page: &Page, stop: Stop, step: isize, round: bool) -> bool {
+        let Some(node) = page.nodes.get(usize::from(stop.node)) else {
+            return false;
+        };
+        let Some(at) = self.cursor(&node.component) else {
+            return false;
+        };
+        let Component::RadioGroup { id, choices, .. } = &node.component else {
+            return false;
+        };
+        let next = at as isize + step;
+        let count = choices.len() as isize;
+        if !round && !(0..count).contains(&next) {
+            return false;
+        }
+        if let Some(held) = self.held.get_mut(id) {
+            held.near = Some(next.rem_euclid(count) as usize);
+        }
+        true
+    }
+
+    /// Picks the choice of a radio group the cursor is on. Inputs: the page and the focused
+    /// stop. Output: whether it is a radio group.
+    pub fn pick(&mut self, page: &Page, stop: Stop) -> bool {
+        let Some(node) = page.nodes.get(usize::from(stop.node)) else {
+            return false;
+        };
+        let at = self.cursor(&node.component);
+        if let Component::RadioGroup { id, choices, .. } = &node.component
+            && let Some(choice) = at.and_then(|at| choices.get(at))
+            && let Some(held) = self.held.get_mut(id)
+        {
+            held.value.clone_from(&choice.value);
+            return true;
+        }
+        false
+    }
+
+    /// Whether a button may be pressed: it needs nothing, or one of the inputs it needs holds
+    /// more than blanks or is a switch that is on.
+    fn ready(&self, page: &Page, needs: Option<&Needs>) -> bool {
+        let given = |wanted: &String| {
+            page.nodes.iter().any(|node| match &node.component {
+                Component::Switch { id, .. } if id == wanted => self.value(id) == "true",
+                other => input_of(other)
+                    .is_some_and(|(id, _)| id == wanted && !self.value(id).trim().is_empty()),
+            })
+        };
+        needs.is_none_or(|needs| needs.any.iter().any(given))
+    }
+
     /// Edits the focused field. Inputs: the page, the focused stop and the key. Output:
     /// whether a field took the key.
     pub fn edit(&mut self, page: &Page, stop: Stop, key: &Key) -> bool {
@@ -435,11 +518,13 @@ impl Values {
     }
 
     /// The action of the focused control. Inputs: the page and the stop. Output: the action
-    /// with its inputs, none for a control that sends none.
+    /// with its inputs, none for a control that sends none or a button that still waits.
     pub fn press(&self, page: &Page, stop: Stop) -> Option<Activation> {
         let node = page.nodes.get(usize::from(stop.node))?;
         match &node.component {
-            Component::Button { action, .. } => Some(self.collect(action)),
+            Component::Button { action, needs, .. } => self
+                .ready(page, needs.as_ref())
+                .then(|| self.collect(action)),
             Component::ListRow { action, .. } | Component::Card { action } => {
                 action.as_ref().map(|action| self.collect(action))
             }
@@ -493,8 +578,11 @@ impl Values {
                 Component::Button {
                     key: Some(key),
                     action,
+                    needs,
                     ..
-                } if *key == typed => Some(self.collect(action)),
+                } if *key == typed && self.ready(page, needs.as_ref()) => {
+                    Some(self.collect(action))
+                }
                 _ => None,
             }
         })
@@ -506,6 +594,11 @@ impl Values {
     pub fn shown(&self, page: &Page, focus: Option<Stop>) -> Page {
         let mut shown = page.clone();
         for node in &mut shown.nodes {
+            if let Component::Button { needs, .. } = &mut node.component
+                && self.ready(page, needs.as_ref())
+            {
+                *needs = None;
+            }
             let Some((id, _)) = input_of(&node.component) else {
                 continue;
             };
@@ -533,6 +626,12 @@ impl Values {
                     if let Some(at) = at {
                         *selected = at as u16;
                     }
+                }
+                Component::RadioGroup {
+                    selected, choices, ..
+                } => {
+                    let at = choices.iter().position(|choice| choice.value == held.value);
+                    *selected = at.and_then(|at| u16::try_from(at).ok());
                 }
                 _ => {}
             }
@@ -562,7 +661,13 @@ impl Values {
             return;
         };
         let children = node.children.clone();
+        let cursor = self.cursor(&node.component);
         match &mut node.component {
+            Component::RadioGroup { choices, .. } => {
+                if let Some(choice) = cursor.and_then(|at| choices.get_mut(at)) {
+                    choice.label.insert(0, FOCUS_MARK);
+                }
+            }
             Component::Button { label, .. }
             | Component::Switch { label, .. }
             | Component::Select { label, .. }

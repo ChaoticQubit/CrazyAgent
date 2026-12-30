@@ -114,6 +114,24 @@ impl App {
         self.follow = true;
     }
 
+    /// Moves the cursor of the focused radio group. Inputs: the step and whether it goes
+    /// round at the ends. Output: whether it moved.
+    fn rove(&mut self, step: isize, round: bool) -> bool {
+        let Some(Item::Page { page: serial, stop }) = self.focused() else {
+            return false;
+        };
+        let Some(at) = self.page_of(serial) else {
+            return false;
+        };
+        let page = &mut self.pages[at];
+        let moved = page.values.rove(page.shown.page(), stop, step, round);
+        if moved {
+            self.focus = Some(Item::Page { page: serial, stop });
+            self.follow = true;
+        }
+        moved
+    }
+
     fn section(&mut self, step: isize, now: Instant) {
         let sections = self.sections();
         if sections.is_empty() {
@@ -230,7 +248,7 @@ impl App {
             self.commit(now);
             return;
         }
-        if page.values.toggle(stop) {
+        if page.values.toggle(stop) || page.values.pick(page.shown.page(), stop) {
             return;
         }
         let action = page.values.press(page.shown.page(), stop);
@@ -337,6 +355,8 @@ impl App {
             return;
         }
         match key {
+            Key::Down if self.rove(1, false) => return,
+            Key::Up if self.rove(-1, false) => return,
             Key::Tab | Key::Down => return self.step(1),
             Key::BackTab | Key::Up => return self.step(-1),
             Key::PageUp => {
@@ -371,6 +391,9 @@ impl App {
             Key::Char(']') => self.section(1, now),
             Key::Left | Key::Right => {
                 let step = if *key == Key::Left { -1 } else { 1 };
+                if self.rove(step, true) {
+                    return;
+                }
                 if let Some(Item::Choice(choice)) = focused {
                     self.turn_choice(choice, step);
                 } else if let Some(Item::Page { page, stop }) = focused
