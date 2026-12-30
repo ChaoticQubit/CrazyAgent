@@ -342,11 +342,12 @@ fn a_removal_handles_so_many_names_and_no_more() {
 /// does not have that file's mode changed.
 #[test]
 fn a_name_swapped_for_a_file_outside_changes_nothing_of_that_file() {
-    for mode in [0o000, 0o500] {
+    for (mode, theirs) in [(0o000, 0o400), (0o500, 0o400), (0o000, 0o000)] {
         let caches = caches();
         let outside = caches.folder.with_file_name("outside");
         fs::write(&outside, "value").expect("a file");
-        fs::set_permissions(&outside, fs::Permissions::from_mode(0o400)).expect("a mode");
+        let set = |mode| fs::set_permissions(&outside, fs::Permissions::from_mode(mode));
+        set(theirs).expect("a mode");
         let left = caches.folder.join("left");
         let [shut, away] = ["shut", "away"].map(|name| left.join(name));
         fs::create_dir_all(&shut).expect("folders");
@@ -359,15 +360,13 @@ fn a_name_swapped_for_a_file_outside_changes_nothing_of_that_file() {
             }
         };
         let remove = || remove_cache_entry(caches.open.as_fd(), "left", "no");
+        let theirs_now = || fs::metadata(&outside).expect("the file").mode() & 0o777;
         let _ = acting(swap, remove);
-        let found = fs::metadata(&outside).expect("the file");
-        assert_eq!(found.mode() & 0o777, 0o400, "{mode:o}");
+        assert_eq!(theirs_now(), theirs, "{mode:o}");
         assert_eq!(remove(), Ok(()), "{mode:o}");
+        assert_eq!(theirs_now(), theirs, "{mode:o}");
+        set(0o600).expect("a mode");
         assert_eq!(fs::read(&outside).expect("the file"), b"value");
-        assert_eq!(
-            fs::metadata(&outside).expect("the file").mode() & 0o777,
-            0o400
-        );
     }
 }
 
@@ -427,6 +426,107 @@ fn what_an_agent_locked_goes_but_a_file_with_another_name_keeps_its_lock() {
     ran("/usr/bin/chflags", &["nouchg"], &outside.join("kept"));
     assert_eq!((removed, kept.st_flags() & LOCKED), (Err("no"), LOCKED));
     assert!(!left.join("goes").exists() && left.join("second").exists());
+}
+
+/// What an access list can deny an agent's own user of a folder, and of a file.
+const FOLDER_DENIED: &str = "everyone deny list,search,add_file,add_subdirectory,delete_child,delete,readattr,writeattr,readextattr,writeextattr,readsecurity,writesecurity,chown";
+const FILE_DENIED: &str = "everyone deny read,write,append,execute,delete,readattr,writeattr,readextattr,writeextattr,readsecurity,writesecurity,chown";
+
+/// Gives an entry an access list, no mode and a lock, each where asked for, through a handle
+/// opened before, since each may refuse what comes after it.
+fn shut(path: &Path, list: Option<&str>, no_mode: bool, lock: bool) {
+    let open = fs::File::open(path).expect("a handle");
+    if let Some(list) = list {
+        ran("/bin/chmod", &["+a", list], path);
+    }
+    if no_mode {
+        fchmod(&open, Mode::empty()).expect("a mode");
+    }
+    if lock {
+        crazyagent_macos_fs::set_flags(open.as_fd(), 0x2).expect("a lock");
+    }
+}
+
+/// Files and folders with no mode, a list that denies some or all of it, a lock, or all of them
+/// go, as the folder that is removed and deep in it.
+#[test]
+fn what_an_agent_shut_goes_whatever_it_shut_it_with() {
+    let lists = [
+        (None, None),
+        (Some("everyone deny delete"), Some("everyone deny delete")),
+        (Some("everyone deny search"), Some("everyone deny read")),
+        (Some("everyone deny list,delete_child"), None),
+        (
+            Some("everyone deny readattr"),
+            Some("everyone deny readattr"),
+        ),
+        (Some(FOLDER_DENIED), Some(FILE_DENIED)),
+    ];
+    let mut stay = Vec::new();
+    for (folders, files) in lists {
+        for (no_mode, lock) in [(false, false), (true, false), (false, true), (true, true)] {
+            let caches = caches();
+            let left = caches.folder.join("left");
+            fs::create_dir_all(left.join("in/deep/er")).expect("folders");
+            for file in ["in/one", "in/two", "in/deep/three", "in/deep/er/four"] {
+                fs::write(left.join(file), "").expect("a file");
+                shut(&left.join(file), files, no_mode, lock);
+            }
+            for folder in ["in/deep/er", "in/deep", "in", ""] {
+                shut(&left.join(folder), folders, no_mode, lock);
+            }
+            let removed = remove_cache_entry(caches.open.as_fd(), "left", "no");
+            let gone = fs::read_dir(&caches.folder).expect("the caches").count() == 0;
+            if removed.is_err() || !gone {
+                stay.push(format!("{folders:?} {no_mode} {lock}"));
+            }
+        }
+    }
+    assert_eq!(stay, Vec::<String>::new());
+}
+
+/// A file with a second name outside keeps its list, its mode and its lock, whichever of them
+/// keep it from being removed, and what is beside it goes.
+#[test]
+fn a_shut_file_with_another_name_is_left_as_it_is() {
+    for list in ["everyone deny delete", FILE_DENIED] {
+        let caches = caches();
+        let left = caches.folder.join("left");
+        let outside = caches.folder.with_file_name("outside");
+        fs::create_dir(&left).expect("a folder");
+        fs::write(&outside, "value").expect("a file");
+        fs::hard_link(&outside, left.join("second")).expect("a second name");
+        fs::write(left.join("goes"), "").expect("a file");
+        shut(&left.join("goes"), Some(FILE_DENIED), true, true);
+        let theirs = fs::File::open(&outside).expect("a handle");
+        shut(&outside, Some(list), true, true);
+        let removed = remove_cache_entry(caches.open.as_fd(), "left", "no");
+        let now = theirs.metadata().expect("the file");
+        let read = fs::read(&outside);
+        crazyagent_macos_fs::set_flags(theirs.as_fd(), 0).expect("unlocked");
+        crazyagent_macos_fs::clear_acl(theirs.as_fd()).expect("no list");
+        fchmod(&theirs, Mode::RUSR | Mode::WUSR).expect("a mode");
+        assert_eq!(removed, Err("no"), "{list}");
+        assert_eq!(
+            (now.mode() & 0o777, now.st_flags() & 0x2),
+            (0, 0x2),
+            "{list}"
+        );
+        assert!(read.is_err(), "{list}");
+        assert_eq!(names(&left), ["second"], "{list}");
+        assert_eq!(
+            remove_cache_entry(caches.open.as_fd(), "left", "no"),
+            Ok(())
+        );
+    }
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let found = fs::read_dir(folder).expect("a folder");
+    let names = found.map(|entry| entry.expect("an entry").file_name());
+    names
+        .map(|name| name.into_string().expect("text"))
+        .collect()
 }
 
 #[test]

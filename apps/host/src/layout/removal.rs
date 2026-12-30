@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{AtFlags, Dev, Dir, FileType, Mode, OFlags, Stat};
+#[cfg(target_os = "macos")]
+use rustix::fs::{CWD, SeekFrom};
 use rustix::fs::{fchmod, fstat, openat, renameat, statat};
 use rustix::io::{Errno, Result};
 
@@ -53,7 +55,7 @@ fn remove_names(parent: BorrowedFd<'_>, name: &CStr, names_left: u64) -> Result<
         !matches!(plain, b"" | b"." | b"..") && !plain.contains(&b'/'),
         "one plain entry name"
     );
-    let found = match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+    let found = match looked_at(parent, name) {
         Err(Errno::NOENT) => return Ok(()),
         found => found?,
     };
@@ -73,6 +75,7 @@ fn remove_names(parent: BorrowedFd<'_>, name: &CStr, names_left: u64) -> Result<
         prefix: format!(".emptying-{nanos}-"),
         moved: 0,
         handled: 0,
+        hidden: false,
         names_left,
         removed: 0,
     };
@@ -112,7 +115,7 @@ pub(super) fn move_tree(
     into: BorrowedFd<'_>,
     to: &CStr,
 ) -> Result<()> {
-    let found = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    let found = looked_at(parent, name)?;
     if is_folder(&found) {
         let folder = opened(parent, name, &found)?;
         let at = handle_path(folder.as_fd()).map_err(|_| Errno::IO)?;
@@ -133,6 +136,8 @@ struct Walk {
     prefix: String,
     moved: u64,
     handled: u64,
+    /// Whether a name was found since that nobody may look at.
+    hidden: bool,
     names_left: u64,
     removed: u64,
 }
@@ -164,7 +169,8 @@ impl Walk {
         Err(Errno::BUSY)
     }
 
-    /// Goes once through the names of a folder, which may miss some that move while it reads.
+    /// Goes once through the names of a folder, which may miss some that move while it reads. Those
+    /// nobody may look at are opened up at the end, for the next time.
     /// Input: the folder, none for the top one, whose moved folders it passes over. Output: the
     /// last refusal of a name, if any, or why the folder cannot be read or no more names are
     /// handled.
@@ -188,6 +194,10 @@ impl Walk {
                 Err(error) => refused = Some(error),
             }
         }
+        if std::mem::take(&mut self.hidden) {
+            let folder = folder.unwrap_or(&self.top).as_fd();
+            self.removed += shown(folder, None).unwrap_or(0);
+        }
         Ok(refused)
     }
 
@@ -197,7 +207,7 @@ impl Walk {
         let folder = folder.unwrap_or(&self.top).as_fd();
         let found = match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
             Err(Errno::NOENT) => return Ok(()),
-            found => found?,
+            found => found.inspect_err(|error| self.hidden |= *error == Errno::ACCESS)?,
         };
         at_moment("looked");
         let moves = is_folder(&found);
@@ -253,11 +263,18 @@ fn is_shut(found: &Stat) -> bool {
 ///
 /// The system's, or `XDEV` for a folder on another disk than its parent.
 pub(super) fn opened_to_owner(parent: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd> {
-    opened(
-        parent,
-        name,
-        &statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?,
-    )
+    opened(parent, name, &looked_at(parent, name)?)
+}
+
+/// What is at a name of an open folder, a link as itself, once an access list of this user's that
+/// lets nobody look at it is off. Inputs: the folder and the name.
+fn looked_at(parent: BorrowedFd<'_>, name: &CStr) -> Result<Stat> {
+    match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::ACCESS) if shown(parent, Some(name))? > 0 => {
+            statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+        }
+        found => found,
+    }
 }
 
 /// [`opened_to_owner`] for a folder that was looked at. Inputs: the parent, the name and what was
@@ -271,7 +288,7 @@ fn opened(parent: BorrowedFd<'_>, name: &CStr, found: &Stat) -> Result<OwnedFd> 
     }
     let open = || with_a_file_free(|| openat(parent, name, FOLDER, Mode::empty()));
     let folder = match open() {
-        Err(Errno::ACCESS) if is_shut(found) => {
+        Err(Errno::ACCESS) if is_own(found) => {
             open_unopened(parent, name, found)?;
             open()?
         }
@@ -281,7 +298,8 @@ fn opened(parent: BorrowedFd<'_>, name: &CStr, found: &Stat) -> Result<OwnedFd> 
     if id(&now) != id(found) {
         return Err(Errno::STALE);
     }
-    if is_locked(&now) {
+    let itself = || statat(&folder, c".", AtFlags::SYMLINK_NOFOLLOW);
+    if is_own(&now) && (is_locked(&now) || itself() == Err(Errno::ACCESS)) {
         unlocked(folder.as_fd(), &now)?;
     }
     if is_shut(&now) {
@@ -290,19 +308,79 @@ fn opened(parent: BorrowedFd<'_>, name: &CStr, found: &Stat) -> Result<OwnedFd> 
     Ok(folder)
 }
 
-/// Gives the owner every right to a folder nobody may open, named by its number on its disk and
-/// not by the name it had. Input: what was found, a folder.
-#[cfg(not(target_os = "linux"))]
+/// The path that names an entry by its number on its disk, whatever its own names are by now.
+#[cfg(target_os = "macos")]
+fn by_number((disk, number): Id) -> CString {
+    CString::new(format!("/.vol/{disk}/{number}")).expect("a path of digits")
+}
+
+/// Takes the lock, then the access list off an entry that nobody may open and, of a folder, gives
+/// the owner every right. The entry is named by its number on its disk and not by the name it had,
+/// so nothing but what was looked at is changed, and only as [`may_change`] allows. Input: what
+/// was found.
+#[cfg(target_os = "macos")]
 fn open_unopened(_parent: BorrowedFd<'_>, _name: &CStr, found: &Stat) -> Result<()> {
-    let (disk, number) = id(found);
-    rustix::fs::chmod(format!("/.vol/{disk}/{number}"), Mode::RWXU)
+    let place = by_number(id(found));
+    let now = rustix::fs::lstat(&place)?;
+    if id(&now) != id(found) {
+        return Err(Errno::STALE);
+    }
+    if !may_change(now.st_uid, is_folder(&now), u64::from(now.st_nlink)) {
+        return Err(Errno::PERM);
+    }
+    unlocked_by_number(&place, now.st_flags)?;
+    if is_folder(&now) && is_shut(&now) {
+        rustix::fs::chmodat(CWD, &place, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn unlocked_by_number(place: &CStr, flags: u32) -> Result<()> {
+    if flags & LOCKS != 0 {
+        crazyagent_macos_fs::set_flags_at(CWD, place, flags & !LOCKS).map_err(errno)?;
+    }
+    crazyagent_macos_fs::clear_acl_at(CWD, place).map_err(errno)
+}
+
+/// Takes the lock and the access list off the entries of an open folder that nobody may look at,
+/// each as its folder tells of it, and only as [`may_change`] allows. Inputs: the folder, and the
+/// one name to look for, none for all. Output: how many were opened up.
+#[cfg(target_os = "macos")]
+fn shown(folder: BorrowedFd<'_>, only: Option<&CStr>) -> Result<u64> {
+    let disk = fstat(folder)?.st_dev;
+    let mut opened = 0;
+    rustix::fs::seek(folder, SeekFrom::Start(0))?;
+    crazyagent_macos_fs::each_listed(folder, |entry| {
+        let place = by_number((entry.disk, entry.number));
+        let asked = entry.disk == disk && only.is_none_or(|name| name == entry.name);
+        let names = entry.names.map_or(u64::MAX, u64::from);
+        if asked
+            && may_change(entry.owner, entry.is_folder, names)
+            && rustix::fs::lstat(&place) == Err(Errno::ACCESS)
+            && unlocked_by_number(&place, entry.flags).is_ok()
+        {
+            opened += 1;
+        }
+    })
+    .map_err(errno)?;
+    Ok(opened)
+}
+
+/// Only the owner of a folder decides who may look at what is in it.
+#[cfg(not(target_os = "macos"))]
+fn shown(_folder: BorrowedFd<'_>, _only: Option<&CStr>) -> Result<u64> {
+    Ok(0)
 }
 
 /// Gives the owner every right to a folder nobody may open, through a handle that is that very
 /// folder. Inputs: its parent, its name and what was found there.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn open_unopened(parent: BorrowedFd<'_>, name: &CStr, found: &Stat) -> Result<()> {
     use std::os::fd::AsRawFd as _;
+    if !is_shut(found) {
+        return Err(Errno::ACCESS);
+    }
     let held = with_a_file_free(|| openat(parent, name, FOLDER | OFlags::PATH, Mode::empty()))?;
     if id(&fstat(&held)?) != id(found) {
         return Err(Errno::STALE);
@@ -335,19 +413,30 @@ fn is_locked(found: &Stat) -> bool {
     found.st_flags & LOCKS != 0
 }
 
-/// Takes the locks and the access list off one open entry. Only this user's own folders and
-/// files of one name are changed, since another name of a file may be the owner's, elsewhere.
-/// Inputs: the entry and what it is.
+/// Whether an entry may be opened up: only this user's own folders and files of one name, since
+/// another name of a file may be the owner's, elsewhere. Inputs: its user, whether it is a folder
+/// and how many names it has.
+#[cfg(target_os = "macos")]
+fn may_change(user: u32, is_folder: bool, names: u64) -> bool {
+    user == rustix::process::geteuid().as_raw() && (is_folder || names == 1)
+}
+
+#[cfg(target_os = "macos")]
+fn errno(error: io::Error) -> Errno {
+    Errno::from_io_error(&error).unwrap_or(Errno::IO)
+}
+
+/// Takes the locks and the access list off one open entry, as [`may_change`] allows. Inputs: the
+/// entry and what it is.
 #[cfg(target_os = "macos")]
 fn unlocked(entry: BorrowedFd<'_>, now: &Stat) -> Result<()> {
-    if !is_own(now) || !(is_folder(now) || now.st_nlink == 1) {
+    if !may_change(now.st_uid, is_folder(now), u64::from(now.st_nlink)) {
         return Err(Errno::PERM);
     }
-    let error = |error: io::Error| Errno::from_io_error(&error).unwrap_or(Errno::IO);
     if is_locked(now) {
-        crazyagent_macos_fs::set_flags(entry, now.st_flags & !LOCKS).map_err(error)?;
+        crazyagent_macos_fs::set_flags(entry, now.st_flags & !LOCKS).map_err(errno)?;
     }
-    crazyagent_macos_fs::clear_acl(entry).map_err(error)
+    crazyagent_macos_fs::clear_acl(entry).map_err(errno)
 }
 
 /// [`unlocked`] for the entry that was found at a name, a link as itself, and nothing else.
@@ -355,7 +444,10 @@ fn unlocked(entry: BorrowedFd<'_>, now: &Stat) -> Result<()> {
 #[cfg(target_os = "macos")]
 fn unlocked_name(folder: BorrowedFd<'_>, name: &CStr, found: &Stat) -> Result<()> {
     let itself = OFlags::RDONLY | OFlags::SYMLINK | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let entry = with_a_file_free(|| openat(folder, name, itself, Mode::empty()))?;
+    let entry = match with_a_file_free(|| openat(folder, name, itself, Mode::empty())) {
+        Err(Errno::ACCESS) => return open_unopened(folder, name, found),
+        entry => entry?,
+    };
     let now = fstat(&entry)?;
     if id(&now) != id(found) {
         return Err(Errno::STALE);

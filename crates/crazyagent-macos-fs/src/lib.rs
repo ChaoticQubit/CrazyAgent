@@ -818,6 +818,11 @@ pub use held::{
 mod disks;
 #[cfg(target_os = "macos")]
 pub use disks::{mount_points, set_flags};
+/// What a folder tells of the entries in it, those nobody may look at too.
+#[cfg(target_os = "macos")]
+mod listing;
+#[cfg(target_os = "macos")]
+pub use listing::{Listed, each_listed};
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]

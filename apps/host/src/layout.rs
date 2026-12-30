@@ -1105,6 +1105,15 @@ pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
     fs::remove_dir_all(folder)
 }
 
+/// Gives this user a folder back that something else than the host shut against everyone, so that
+/// it can be looked at. Input: its path with no link in it.
+#[cfg(unix)]
+pub(crate) fn open_up(folder: &Path) -> io::Result<()> {
+    let (parent, name) = parent_of(folder)?;
+    removal::opened_to_owner(std::os::fd::AsFd::as_fd(&parent), &name)?;
+    Ok(())
+}
+
 /// Moves a folder something else than the host could write to, whole and in one step. Inputs:
 /// its path and the new one on the same disk, neither with a link in it. Output: done, or the
 /// error with everything where it was, `ResourceBusy` for a folder a disk is mounted in.
