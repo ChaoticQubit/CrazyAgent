@@ -23,6 +23,7 @@ use super::briefed;
 use super::briefed::Given;
 use super::bundle;
 use super::channel::{self, Channel};
+use super::home_caches::{self, Carried, Starting};
 use super::kept::{self, Restored};
 use super::records::Record;
 use super::writer::boot;
@@ -33,7 +34,7 @@ use super::{
 use super::{clone_git, codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
-use crate::sdk_exec::{Leaves, run_key, torn_down};
+use crate::sdk_exec::{Leaves, run_key};
 
 /// The endpoint a harness with its own sign-in or key and no address of its own reaches.
 const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
@@ -42,10 +43,10 @@ const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
 /// API.
 const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.com"];
 
-/// Why a harness did not start, and whether nothing its launch started may still run.
+/// Why a harness did not start, and what is known of everything its launch started.
 struct Unstarted {
     refusal: Refusal,
-    whole: bool,
+    end: End,
 }
 
 impl Unstarted {
@@ -53,7 +54,10 @@ impl Unstarted {
     fn of(code: &str) -> Self {
         Self {
             refusal: unstarted(code),
-            whole: code != CLEANUP_UNCONFIRMED,
+            end: match code {
+                CLEANUP_UNCONFIRMED => End::Unconfirmed,
+                _ => End::Whole,
+            },
         }
     }
 }
@@ -63,7 +67,7 @@ impl From<Refusal> for Unstarted {
     fn from(refusal: Refusal) -> Self {
         Self {
             refusal,
-            whole: true,
+            end: End::Whole,
         }
     }
 }
@@ -141,7 +145,9 @@ impl AgentCaps {
             true => Role::Workflow,
             false => Role::Agent,
         };
-        match self.spawn(record, picked, (start, role), paths, &leaves, screen) {
+        let mut carried = Carried::default();
+        let places = (&leaves, &mut carried);
+        match self.spawn(record, picked, (start, role), paths, places, screen) {
             Ok(Spawned {
                 run,
                 driver,
@@ -181,7 +187,7 @@ impl AgentCaps {
                     Err(code) => {
                         let end = self.end_run(owner, run);
                         drop(credential);
-                        torn_down(&leaves.folder, &leaves.profile);
+                        home_caches::leave(&self.layout, carried, end, &leaves);
                         Self::written_by(held, record, |writer| writer.ended(end == End::Whole))?;
                         return stopped(end).and(Err(failed(code)));
                     }
@@ -219,7 +225,7 @@ impl AgentCaps {
                         usage,
                         leaves,
                         _installed: installed,
-                        began,
+                        began: began.carrying(carried),
                         read_at: Instant::now(),
                         _proxy: proxy,
                         _relay: relay,
@@ -229,9 +235,9 @@ impl AgentCaps {
                 );
                 Ok(())
             }
-            Err(Unstarted { refusal, whole }) => {
-                torn_down(&leaves.folder, &leaves.profile);
-                Self::written_by(held, record, |writer| writer.ended(whole))?;
+            Err(Unstarted { refusal, end }) => {
+                home_caches::leave(&self.layout, carried, end, &leaves);
+                Self::written_by(held, record, |writer| writer.ended(end == End::Whole))?;
                 Err(refusal)
             }
         }
@@ -283,7 +289,7 @@ impl AgentCaps {
         picked: &Picked,
         (start, role): (Vec<String>, Role),
         paths: LaunchPaths,
-        leaves: &Leaves,
+        (leaves, carried): (&Leaves, &mut Carried),
         screen: Option<Size>,
     ) -> Result<Spawned, Unstarted> {
         let text = |path: &Path| {
@@ -478,6 +484,17 @@ impl AgentCaps {
             let state = self.layout.state_root();
             (kind, kept::restore(state, &record.id, kind, &leaves.home))
         });
+        *carried = home_caches::take_in(
+            &self.layout,
+            &Starting {
+                project: &record.root,
+                agent: &record.id,
+                access,
+                writes_checkout: worktree == record.root || writable,
+                choice: paths.policy().home_caches,
+                home: &leaves.home,
+            },
+        );
         let resume = matches!(memory, Some((_, Restored::Resume)));
         let memory = memory.map(|(kind, restored)| match restored {
             Restored::Lost(code) => (kind, Some(code)),
@@ -567,7 +584,7 @@ impl AgentCaps {
                 let end = self.end_run(leaves.owner, run);
                 Err(Unstarted {
                     refusal: stopped(end).err().unwrap_or_else(|| failed(code)),
-                    whole: end == End::Whole,
+                    end,
                 })
             }
         }
