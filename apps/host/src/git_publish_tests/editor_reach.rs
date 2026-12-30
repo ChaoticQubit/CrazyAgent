@@ -4,6 +4,8 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use super::super::editor::address::address;
+use super::super::editor::allowed::Allowed;
 use super::super::editor::mirror::{COPIES, shown};
 use super::super::editor::reach::reach;
 use super::super::editor::sign_in::{Found, added_for, kept};
@@ -38,8 +40,23 @@ tee -a "$(dirname "$0")/ssh.sent" | /usr/bin/git "${1#git-}" "$(dirname "$0")/fa
 pub(super) type Left = (Result<Reached, String>, PathBuf);
 
 impl Case {
-    /// A project with one commit that follows a made-up remote, which has it too.
+    /// A project with one commit that follows a made-up remote, which has it too and which the
+    /// owner lets the project reach.
     pub(super) fn following() -> Self {
+        let case = Self::new_to_its_remote();
+        case.allows(ADDRESS);
+        case
+    }
+
+    /// As the owner's yes to an address for this project leaves it.
+    pub(super) fn allows(&self, text: &str) {
+        let (state, address) = (self.layout.state_root(), address(text).unwrap());
+        Allowed::of(state, &self.project, &address).keep().unwrap();
+    }
+
+    /// A project with one commit that follows a made-up remote, which has it too and which the
+    /// project never reached.
+    pub(super) fn new_to_its_remote() -> Self {
         let case = Self::repository();
         case.write("a.txt", "one\n");
         case.git(&["add", "."]);
@@ -455,6 +472,7 @@ fn the_server_an_address_names_is_the_one_that_is_reached() {
     ] {
         let case = Case::following();
         case.git(&["config", "remote.origin.url", address]);
+        case.allows(address);
         assert_eq!(case.reaches("fetch").0.unwrap().code, 0, "{address}");
         let log = fs::read_to_string(case.home().join("ssh.log")).unwrap();
         assert!(log.lines().all(|line| line.contains(server)), "{log}");

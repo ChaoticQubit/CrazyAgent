@@ -217,6 +217,7 @@ fn a_push_goes_where_the_projects_own_settings_and_the_owners_lead() {
         "remote.origin.pushurl",
         "ssh://git@far.invalid/other.git",
     ]);
+    case.allows("ssh://git@far.invalid/other.git");
     let ((left, _), seen) = case.pushes("push");
     assert_eq!(left.unwrap().code, 0);
     assert_eq!(seen[0].address, "ssh://git@far.invalid/other.git");

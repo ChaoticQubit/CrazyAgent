@@ -89,6 +89,7 @@ fn a_server_that_sends_git_to_another_is_not_followed() {
             &format!("{address}/repo.git"),
         ]);
 
+        case.allows(&format!("{address}/repo.git"));
         let left = case.reaches_until("fetch", &|| came(&other)).0.unwrap();
 
         assert!(!came(&other), "{allowed}");

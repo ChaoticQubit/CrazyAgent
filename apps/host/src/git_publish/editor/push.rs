@@ -4,18 +4,18 @@
 use std::fs::File;
 use std::io::{Read as _, Seek as _};
 use std::os::fd::AsFd as _;
-use std::path::Path;
 
 use super::super::commit;
 use super::super::confined::{Call, STORE, THEIRS, Work};
 use super::super::files;
 use super::super::{GitPublish, kept};
-use super::address::{Address, address};
+use super::address::address;
+use super::allowed::{confirmed, may_reach, question};
 use super::mirror::{FAILED, FAR, Mirror, Signed, shown};
 use super::plan::Push;
 use super::reach::{Project, REFS, new_in};
 use super::remote;
-use crate::editor::git_shim::{Change, Question, Reach, Reached, Sending};
+use crate::editor::git_shim::{Change, Reach, Reached, Sending};
 use crate::git_remote::push::commit_plain;
 
 const NO_BRANCH: &str = "You are not currently on a branch.";
@@ -23,7 +23,6 @@ const UNPACKED: &str = "CrazyAgent could not read the commits of this push, or t
      large for the editor. Use your own terminal.";
 const UNFOLLOWED: &str = "The branch was pushed, but the project's git settings were busy, so it \
      does not follow the remote one yet.";
-const DECLINED: &str = "The push was not confirmed in CrazyAgent, so nothing was sent.";
 const UP_TO_DATE: &str = "Everything up-to-date";
 const SETTINGS_KEPT: &str = "The project's git settings are as they were, so the branch does not \
      follow the remote one.";
@@ -43,7 +42,7 @@ pub(super) fn push(
     wanted: &Push,
     asked: &Reach<'_>,
 ) -> Result<Reached, String> {
-    let project = Project::open(publish, id)?;
+    let mut project = Project::open(publish, id)?;
     let name = wanted.remote.clone().unwrap_or_else(|| project.usual());
     let (from, to) = match &wanted.branches {
         Some(both) => both.clone(),
@@ -73,6 +72,10 @@ pub(super) fn push(
         change: None,
     };
     let path = project.path.clone();
+    let now = may_reach(&signed, &path, &address, Some(sending.clone()), asked)?;
+    if now {
+        project.work = Work::new(publish, &path).map_err(|_| UNPACKED)?;
+    }
     let mirror = Mirror::open(&signed, &path, &address)?;
     let ran = mirror.fetch(false)?;
     if ran.code != 0 {
@@ -99,7 +102,7 @@ pub(super) fn push(
         follow: wanted.follow && !follows,
     };
     if was.as_ref() == Some(&tip) {
-        if !left.follow {
+        if !left.follow || now {
             return left.done(UP_TO_DATE);
         }
         sending.change = Some(Change {
@@ -136,16 +139,14 @@ pub(super) fn push(
         return rejected("non-fast-forward");
     }
     drop(project);
-    sending.change = Some(Change {
-        commits,
-        new: was.is_none(),
-        lost,
-    });
-    if !(asked.confirm)(question(&path, &address, Some(sending))) {
-        return Err(DECLINED.to_owned());
+    if !now || lost > 0 {
+        sending.change = Some(Change {
+            commits,
+            new: was.is_none(),
+            lost,
+        });
+        confirmed(&signed, question(&path, &address, Some(sending)), asked)?;
     }
-    signed.asked();
-    signed.goes_on()?;
     let ran = mirror.push(&tip, &to, was.as_deref())?;
     match ran.code {
         0 => left.done(&ran.said),
@@ -153,17 +154,6 @@ pub(super) fn push(
             code,
             said: ran.said,
         }),
-    }
-}
-
-/// What the owner is asked. Inputs: the project's folder, the address and the push that waits.
-fn question(project: &Path, address: &Address, push: Option<Sending>) -> Question {
-    let name = project.file_name().unwrap_or(project.as_os_str());
-    Question {
-        project: name.to_string_lossy().into_owned(),
-        server: address.server().to_owned(),
-        address: address.shown(),
-        push,
     }
 }
 

@@ -15,6 +15,7 @@ use super::super::confined::Work;
 use super::super::files;
 use super::super::ignores;
 use super::address::address;
+use super::allowed::may_reach;
 use super::mirror::{FAILED, FAR, Mirror, Signed};
 use super::plan::{Fetch, Plan, plan};
 use super::remote::{self, Remote};
@@ -171,6 +172,7 @@ fn one_remote(
     at: usize,
 ) -> Result<(Reached, String), String> {
     let address = address(&signed.sign_in.leads(&remote.from, false, false))?;
+    may_reach(signed, &project.path, &address, None, asked)?;
     let mirror = Mirror::open(signed, &project.path, &address)?;
     let only = only.clone().map(|branch| vec![branch]);
     let branches = only.as_deref().or(remote.branches.as_deref());

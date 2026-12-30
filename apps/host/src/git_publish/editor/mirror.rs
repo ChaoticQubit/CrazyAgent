@@ -88,6 +88,7 @@ pub(crate) struct Signed<'a> {
     path: OsString,
     folder: Making,
     since: Cell<Instant>,
+    pub(crate) state: PathBuf,
     pub(crate) sign_in: SignIn,
 }
 
@@ -112,6 +113,7 @@ impl<'a> Signed<'a> {
             path,
             folder,
             since: Cell::new(Instant::now()),
+            state: state.to_owned(),
             sign_in: SignIn::default(),
         };
         let mut found = signed.settings(&[])?;
