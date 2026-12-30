@@ -37,16 +37,12 @@ pub(super) fn made_up(folder: &Path) -> PathBuf {
     for (name, text) in [
         ("bin/codium-server", "#!/bin/sh\n".to_owned()),
         ("node", "#!/bin/sh\n".to_owned()),
-        ("out/server-main.js", "//\n".to_owned()),
-        (
-            crate::editor::hide::BUNDLE,
-            crate::editor::hide::tests::stand_in(),
-        ),
     ] {
         let path = tree.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
+    crate::editor::hide::tests::stand_ins(&tree);
     packed(folder, &tree)
 }
 

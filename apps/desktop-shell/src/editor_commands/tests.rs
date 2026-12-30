@@ -61,6 +61,25 @@ fn a_good_reply_opens_with_the_token_and_the_workspace() {
 }
 
 #[test]
+fn a_network_the_host_does_not_call_open_is_held_closed() {
+    let root = Root::new();
+    let held = |reply: &Value| {
+        let found = workbench(reply, &root.held.path().join("host"));
+        found.map(|found| found.held)
+    };
+    let mut reply = root.reply();
+    assert_eq!(held(&reply), Ok(true));
+    for (said, wanted) in [
+        (json!(false), true),
+        (json!("yes"), true),
+        (json!(true), false),
+    ] {
+        reply["network_open"] = said;
+        assert_eq!(held(&reply), Ok(wanted), "{reply}");
+    }
+}
+
+#[test]
 fn an_address_that_is_not_the_loopback_port_opens_nothing() {
     let root = Root::new();
     for address in [
