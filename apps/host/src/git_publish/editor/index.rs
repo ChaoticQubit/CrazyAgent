@@ -4,24 +4,17 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::os::fd::{AsFd as _, OwnedFd};
-use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
-
-use rustix::fs::RenameFlags;
-use rustix::io::Errno;
 
 use super::super::commit::{self, INDEX_BYTES_MAX};
 use super::super::confined::{Call, THEIRS, Work};
 use super::super::files;
-use super::super::held::{Held, Locked};
+use super::super::held::{Held, Locked, Refused};
 use super::super::{GitPublish, SCRATCH};
 
 const INDEX: &str = "index";
-const LOCK: &str = "index.lock";
-/// The lock before it has its name, so that it is on record before it locks anything.
-const NEXT: &str = "index.crazyagent-lock";
 /// The private lists of entries that change.
 const CHANGES: &str = "changes";
 const NEW: &str = "new-blobs";
@@ -42,26 +35,7 @@ const UNKNOWN_FILES: &str = "The staged files are not in the project's repositor
 pub(crate) struct Taken {
     git: OwnedFd,
     path: PathBuf,
-    lock: File,
-    _held: Held,
-}
-
-impl Taken {
-    /// Whether the lock's name is still this very file.
-    fn ours(&self) -> bool {
-        let own = self.lock.metadata().map(|found| (found.dev(), found.ino()));
-        let named = files::open_plain(self.git.as_fd(), LOCK).ok().flatten();
-        let named = named.and_then(|file| file.metadata().ok());
-        named.is_some_and(|found| own.is_ok_and(|own| own == (found.dev(), found.ino())))
-    }
-}
-
-impl Drop for Taken {
-    fn drop(&mut self) {
-        if self.ours() {
-            files::remove(self.git.as_fd(), LOCK);
-        }
-    }
+    held: Held,
 }
 
 /// Locks a project's own index the way git does. Inputs: the provider and the project. Output:
@@ -78,23 +52,13 @@ pub(crate) fn take(publish: &GitPublish<'_>, project: &str) -> Result<Taken, &'s
     let records = layout.state_root().join(SCRATCH);
     crate::editor::private(&records).map_err(|_| FAILED)?;
 
-    files::remove(git.as_fd(), NEXT);
-    let lock = files::new_file(git.as_fd(), NEXT).map_err(|_| BUSY)?;
-    let held = Held::new(&records, &path, "", Locked::Index, &lock).map_err(|_| FAILED);
-    let held = held.inspect_err(|_| files::remove(git.as_fd(), NEXT))?;
-    publish.reached("recorded");
-    let named = rustix::fs::renameat_with(&git, NEXT, &git, LOCK, RenameFlags::NOREPLACE);
-    if let Err(error) = named {
-        files::remove(git.as_fd(), NEXT);
-        return Err(if error == Errno::EXIST { BUSY } else { FAILED });
-    }
-    publish.reached("held");
-    Ok(Taken {
-        git,
-        path,
-        lock,
-        _held: held,
-    })
+    let place = (path.as_path(), git.as_fd());
+    let held = Held::take(publish, &records, place, "", Locked::Index);
+    let held = held.map_err(|refused| match refused {
+        Refused::Taken => BUSY,
+        Refused::Failed => FAILED,
+    })?;
+    Ok(Taken { git, path, held })
 }
 
 /// The entries of an index by path, each as its mode, id and stage.
@@ -157,7 +121,8 @@ fn difference(from: &Entries, to: &Entries) -> (Vec<u8>, Vec<u8>) {
 /// held, and lets go. The private index itself is only listed, in the sandbox: its entries go
 /// in by git, which checks each path, and only when the project holds the file they name. The
 /// copy git changes has the time of the project's own index, by which git knows which files may
-/// have changed in the second they were staged in.
+/// have changed in the second they were staged in, and git takes a file for one of them by its
+/// time and size alone, as the least careful settings of a project do.
 /// Inputs: the provider, the held index and the private one. Output: nothing, or the sentence
 /// that says why the project's own index is as it was.
 pub(crate) fn carry(
@@ -213,7 +178,13 @@ pub(crate) fn carry(
     {
         return Err(UNKNOWN_FILES);
     }
-    let staging = ["update-index", "-z", "--index-info"];
+    let mut staging = vec![
+        "-c",
+        "core.trustctime=false",
+        "-c",
+        "core.checkStat=minimal",
+    ];
+    staging.extend(["update-index", "-z", "--index-info"]);
     let mut staging = Call::new(THEIRS, &staging).reading(CHANGES);
     staging.over = true;
     work.read(staging).map_err(|_| FAILED)?;
@@ -228,18 +199,7 @@ pub(crate) fn carry(
         return Err(FAILED);
     }
     let whole = std::fs::read(&place).map_err(|_| FAILED)?;
-    if let Ok(Some(before)) = files::open_plain(taken.git.as_fd(), INDEX) {
-        let mode = before.metadata().map_err(|_| FAILED)?.permissions();
-        taken.lock.set_permissions(mode).map_err(|_| FAILED)?;
-    }
-    taken
-        .lock
-        .write_all(&whole)
-        .and_then(|()| taken.lock.sync_all())
-        .map_err(|_| FAILED)?;
+    taken.held.fill(&whole).map_err(|_| FAILED)?;
     publish.reached("filled");
-    if !taken.ours() {
-        return Err(FAILED);
-    }
-    files::rename(taken.git.as_fd(), LOCK, INDEX).map_err(|_| FAILED)
+    taken.held.put().map_err(|_| FAILED)
 }

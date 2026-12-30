@@ -8,9 +8,9 @@ use std::os::fd::{AsFd as _, BorrowedFd};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
-use super::commit::{Lock, Project, STOPPED};
+use super::commit::{Project, STOPPED};
 use super::confined::{Call, STORE, Work};
-use super::held::{Held, Locked};
+use super::held::{Held, Locked, Refused};
 use super::{FAILED, GitPublish, files, ignores};
 use crate::git_remote::plain;
 use crate::git_remote::push::{CONFIG, Making, PUSHES, branch_plain, commit_plain, store_of};
@@ -190,20 +190,18 @@ pub(super) fn changed(
     }
     work.publish.reached("computed");
     if changed != config {
-        let held;
-        let mut lock = Lock::take(git, Locked::Config.leaf(), LOCKED)?;
-        held = Held::new(work.beside(), path, branch, Locked::Config, &lock.file)?;
+        let place = (path, git);
+        let lock = Held::take(work.publish, work.beside(), place, branch, Locked::Config);
+        let mut lock = lock.map_err(|refused| match refused {
+            Refused::Taken => LOCKED,
+            Refused::Failed => FAILED,
+        })?;
         if read(git)?.unwrap_or_default() != config {
             return Err(LOCKED);
         }
-        if let Some(own) = files::open_plain(git, Locked::Config.leaf())? {
-            let mode = own.metadata().map_err(|_| FAILED)?.permissions();
-            lock.file.set_permissions(mode).map_err(|_| FAILED)?;
-        }
         lock.fill(&changed)?;
         work.publish.reached("attaching");
-        lock.put(Locked::Config.leaf())?;
-        std::mem::drop(held);
+        lock.put()?;
     }
     Ok(())
 }

@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::Command;
@@ -219,13 +220,14 @@ fn dated(file: &std::path::Path, at: std::time::SystemTime) {
 #[test]
 fn a_file_changed_in_the_second_it_was_staged_in_still_shows_as_changed() {
     let case = project();
-    case.git(&["config", "core.trustctime", "false"]);
+    case.git(&["config", "core.checkStat", "minimal"]);
     let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     let file = case.project.join("a.txt");
     dated(&file, then);
     case.git(&["add", "--renormalize", "a.txt"]);
     case.git(&["update-index", "--refresh"]);
     dated(&case.index(), then);
+    fs::remove_file(&file).unwrap();
     case.write("a.txt", "two\n");
     dated(&file, then);
     case.write("dir/b.txt", "changed\n");
@@ -237,58 +239,218 @@ fn a_file_changed_in_the_second_it_was_staged_in_still_shows_as_changed() {
     );
 }
 
-/// Ends the process at the named point of a carry, as a stop would, then starts the host again.
-fn stopped_at(point: &str) -> Case {
+/// Every step of a hold on the index and of what is put into it.
+const STEPS: [&str; 4] = ["noted", "made", "held", "filled"];
+
+/// Leaves the disk as it is when the host dies at a step of a carry, then starts the host
+/// again. `meanwhile` runs at that step.
+fn stopped_at(point: &str, meanwhile: &dyn Fn(&Case)) -> Case {
     let case = project();
     case.write("a.txt", "two\n");
     let private = case.privately(&[&["add", "a.txt"]]);
     let before = fs::read(case.index()).unwrap();
-    let at_first = fs::metadata(case.index()).unwrap().modified().unwrap();
     let records = case.layout.state_root().join(super::super::SCRATCH);
-    let left = case.folder.path().join("left");
+    let aside = tempfile::tempdir_in(case.folder.path()).unwrap();
+    let left = std::cell::RefCell::new(Vec::new());
     let at = |now: &str| {
-        if now == point {
-            let _ = fs::remove_dir_all(&left);
-            fs::create_dir(&left).unwrap();
-            let git = case.project.join(".git");
-            for name in ["index.lock", "index.crazyagent-lock"] {
-                let _not_there = fs::hard_link(git.join(name), left.join(name));
-            }
-            for entry in fs::read_dir(&records).unwrap().flatten() {
-                if entry.file_type().unwrap().is_file() {
-                    fs::copy(entry.path(), left.join(entry.file_name())).unwrap();
-                }
-            }
+        if now != point {
+            return;
         }
+        meanwhile(&case);
+        let git = fs::read_dir(case.project.join(".git")).unwrap().flatten();
+        let ours = git.filter(|entry| entry.file_name().to_string_lossy().starts_with("index."));
+        let noted = fs::read_dir(&records).unwrap().flatten();
+        let noted = noted.filter(|entry| entry.file_type().unwrap().is_file());
+        for (number, entry) in ours.chain(noted).enumerate() {
+            let copy = aside.path().join(number.to_string());
+            fs::rename(entry.path(), &copy).unwrap();
+            left.borrow_mut().push((copy, entry.path()));
+        }
+        std::panic::resume_unwind(Box::new("stopped"));
     };
-    case.with_steps(&|| false, &at, |publish| {
-        carry(publish, take(publish, PROJECT).unwrap(), &private).unwrap();
+    let stopped = std::panic::AssertUnwindSafe(|| {
+        case.with_steps(&|| false, &at, |publish| {
+            carry(publish, take(publish, PROJECT)?, &private)
+        })
     });
-    fs::remove_file(case.index()).unwrap();
+    assert!(std::panic::catch_unwind(stopped).is_err(), "{point}");
     fs::write(case.index(), &before).unwrap();
-    dated(&case.index(), at_first);
-    for entry in fs::read_dir(&left).unwrap().flatten() {
-        let name = entry.file_name();
-        let into = match name.to_str().unwrap().starts_with("index.") {
-            true => case.project.join(".git").join(&name),
-            false => records.join(&name),
-        };
-        fs::rename(entry.path(), into).unwrap();
+    for (copy, place) in left.into_inner() {
+        fs::rename(copy, place).unwrap();
     }
     sweep_at_start(case.layout.state_root());
     assert_eq!(fs::read(case.index()).unwrap(), before, "{point}");
     case
 }
 
+/// A second command that wants the index while the first is at some step, and what it is told.
+fn wants_it_too(case: &Case) {
+    let told = case.with(|publish| take(publish, PROJECT).map(drop));
+    if case.lock().exists() {
+        assert!(
+            told.unwrap_err()
+                .contains("Another git process seems to be running")
+        );
+    }
+}
+
 #[test]
 fn a_stop_at_any_step_leaves_the_index_whole_and_unlocked() {
-    for point in ["recorded", "held", "filled"] {
-        let case = stopped_at(point);
-        assert!(!case.lock().exists(), "{point}");
-        case.git(&["add", "a.txt"]);
-        assert_eq!(case.git(&["status", "--porcelain"]), "M  a.txt");
-        let private = case.privately(&[&["reset", "-q"]]);
-        case.carried(&private).unwrap();
-        assert_eq!(case.git(&["diff", "--cached", "--name-only"]), "");
+    let alone = |_: &Case| ();
+    for point in STEPS {
+        for meanwhile in [&alone as &dyn Fn(&Case), &wants_it_too] {
+            let case = stopped_at(point, meanwhile);
+            let git = fs::read_dir(case.project.join(".git")).unwrap().flatten();
+            let locks = git.filter(|entry| entry.file_name().to_string_lossy().contains("lock"));
+            assert_eq!(locks.count(), 0, "{point}");
+            case.write("a.txt", "three\n");
+            case.git(&["add", "a.txt"]);
+            assert_eq!(case.git(&["status", "--porcelain"]), "M  a.txt");
+            let private = case.privately(&[&["reset", "-q"]]);
+            case.carried(&private).unwrap();
+            assert_eq!(case.git(&["diff", "--cached", "--name-only"]), "");
+        }
     }
+}
+
+#[test]
+fn a_stop_before_the_lock_is_made_leaves_the_lock_another_git_makes() {
+    let theirs = |case: &Case| fs::write(case.lock(), "").unwrap();
+    let case = stopped_at("noted", &theirs);
+    assert!(case.lock().exists());
+}
+
+#[test]
+fn commands_at_once_take_turns_and_leave_no_lock() {
+    for point in STEPS {
+        let case = project();
+        case.write("a.txt", "two\n");
+        let private = case.privately(&[&["add", "a.txt"]]);
+        let at = |now: &str| {
+            if now == point {
+                wants_it_too(&case);
+            }
+        };
+        case.with_steps(&|| false, &at, |publish| {
+            carry(publish, take(publish, PROJECT)?, &private)
+        })
+        .unwrap();
+        assert!(!case.lock().exists(), "{point}");
+        case.with(|publish| take(publish, PROJECT).map(drop))
+            .unwrap();
+        assert_eq!(case.git(&["diff", "--cached", "--name-only"]), "a.txt");
+    }
+}
+
+/// What is done to a lock, and how.
+type Change<'c> = (&'c str, &'c dyn Fn(&Case));
+
+#[test]
+fn what_is_written_into_the_lock_or_linked_to_it_never_becomes_the_index() {
+    let changes: [Change; 3] = [
+        ("more bytes", &|case| {
+            let lock = fs::File::options().append(true).open(case.lock());
+            lock.unwrap().write_all(b"more").unwrap();
+        }),
+        ("another name", &|case| {
+            fs::hard_link(case.lock(), case.project.join("name")).unwrap();
+        }),
+        ("another file", &|case| {
+            fs::remove_file(case.lock()).unwrap();
+            fs::write(case.lock(), "theirs").unwrap();
+        }),
+    ];
+    for (what, change) in changes {
+        let case = project();
+        case.write("a.txt", "two\n");
+        let private = case.privately(&[&["add", "a.txt"]]);
+        let before = fs::read(case.index()).unwrap();
+        let at = |now: &str| {
+            if now == "filled" {
+                change(&case);
+            }
+        };
+        let done = case.with_steps(&|| false, &at, |publish| {
+            carry(publish, take(publish, PROJECT)?, &private)
+        });
+        assert!(done.is_err(), "{what}");
+        assert_eq!(fs::read(case.index()).unwrap(), before, "{what}");
+        assert_eq!(case.lock().exists(), what == "another file");
+    }
+}
+
+/// A program in the editor's sandbox that, whenever it is told to, keeps each new file of the
+/// git folder open and gives it one more name, and that at the end writes into what it kept.
+#[cfg(target_os = "macos")]
+const KEEPER: &str = r#"
+$| = 1;
+mkdir "kept";
+my @held;
+sub keep { open(my $each, ">>", $_[0]) or return; push(@held, $each); }
+my %seen = map { $_ => 1 } glob(".git/*");
+while (my $word = <STDIN>) {
+  if ($word eq "write\n") {
+    for my $name (glob("kept/*")) {
+      keep($name);
+    }
+    for my $each (@held) { syswrite($each, "more"); }
+    print scalar(@held), "\n";
+    exit;
+  }
+  for my $name (grep { !$seen{$_} } glob(".git/*")) {
+    link($name, "kept/" . rand());
+    keep($name);
+  }
+  print "done\n";
+}
+"#;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_program_of_the_editor_never_holds_the_file_that_becomes_the_index() {
+    use std::io::{BufRead as _, BufReader};
+    use std::process::Stdio;
+
+    let case = project();
+    case.write("a.txt", "two\n");
+    let private = case.privately(&[&["add", "a.txt"]]);
+    let held = tempfile::Builder::new()
+        .prefix("ca-ei-")
+        .tempdir_in("/private/tmp")
+        .unwrap();
+    let project = case.project.clone();
+    let desk = crate::editor::git_shim::tests::Desk::around(held, project, |_, _| Vec::new());
+    let mut command = desk.command(std::path::Path::new("/usr/bin/perl"), &[]);
+    command.args(["-e", KEEPER]);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut keeper = command.spawn().unwrap();
+    let mut answers = BufReader::new(keeper.stdout.take().unwrap()).lines();
+    let input = keeper.stdin.take().unwrap();
+    let mut tell = |word: &str| {
+        writeln!(&input, "{word}").unwrap();
+        answers.next().unwrap().unwrap()
+    };
+    assert_eq!(tell("look"), "done");
+    let tell = std::cell::RefCell::new(tell);
+    let steps = std::cell::Cell::new(0);
+    let at = |_: &str| {
+        steps.set(steps.get() + 1);
+        assert_eq!(tell.borrow_mut()("look"), "done");
+    };
+    case.with_steps(&|| false, &at, |publish| {
+        carry(publish, take(publish, PROJECT).unwrap(), &private).unwrap();
+    });
+    assert!(steps.get() >= 3);
+    let whole = fs::read(case.index()).unwrap();
+    fs::write(case.project.join(".git/plain"), "").unwrap();
+    assert_eq!(tell.borrow_mut()("look"), "done");
+    assert_eq!(
+        tell.borrow_mut()("write"),
+        "2",
+        "only the plain file and its other name"
+    );
+    assert!(keeper.wait().unwrap().success());
+    assert_ne!(fs::read(case.project.join(".git/plain")).unwrap(), b"");
+    assert_eq!(fs::read(case.index()).unwrap(), whole);
+    assert_eq!(case.git(&["status", "--porcelain"]), "M  a.txt\n?? kept/");
 }

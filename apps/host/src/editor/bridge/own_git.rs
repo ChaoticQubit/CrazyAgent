@@ -395,10 +395,12 @@ impl Served {
             since: now,
             asked: now,
         };
+        let mut kept = locked(&self.desk.held);
         if self.grant().ended {
             return Err(FAILED.to_owned());
         }
-        *locked(&self.desk.held) = Some(held);
+        *kept = Some(held);
+        drop(kept);
         Ok(json!({ "hold": id, "index": place.join(INDEX) }))
     }
 }

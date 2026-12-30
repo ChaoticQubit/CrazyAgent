@@ -1,21 +1,32 @@
-//! The record of a job that holds a project's index or config, kept beside the private folders
-//! while the lock is there, so a host that starts after one that died can finish what that
+//! git's own lock on a project's index or config while a job holds it, and the record of that
+//! beside the private folders, so a host that starts after one that died can finish what that
 //! one did or take its locks away.
 
-use std::fs::{File, Metadata};
-use std::io::Write as _;
-use std::os::fd::AsFd as _;
-use std::os::unix::fs::MetadataExt as _;
+use std::fs::{File, Metadata, Permissions};
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
-use super::{FAILED, files};
+use super::{FAILED, GitPublish, files};
 
 const END: &str = "held";
 const RECORD_BYTES_MAX: u64 = 64 << 10;
 const REF_BYTES_MAX: u64 = 4096;
+
+/// The mode of a lock this host has made and not yet recorded, its owner's alone and to run,
+/// which no git gives a file.
+const UNRECORDED: u32 = 0o700;
+const NEW: OFlags = OFlags::RDWR
+    .union(OFlags::CREATE)
+    .union(OFlags::EXCL)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 
 /// What tells one file from every other on this machine, a later one of its name included.
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +63,11 @@ impl Locked {
             Self::Config => "config",
         }
     }
+
+    /// The name of git's lock on it.
+    fn lock(self) -> String {
+        format!("{}.lock", self.leaf())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,54 +75,51 @@ struct Record {
     project: PathBuf,
     branch: String,
     locked: Locked,
-    lock: Same,
+    /// The lock, none until it is made.
+    lock: Option<Same>,
     /// The commit the branch goes to, once the index that goes with it is whole.
     commit: Option<String>,
 }
 
-/// The record of one held lock, removed when dropped.
+impl Record {
+    /// Whether a file at the lock's name is the lock this record is of.
+    fn names(&self, found: &Metadata) -> bool {
+        match &self.lock {
+            Some(lock) => Same::of(found) == *lock,
+            None => found.is_file() && found.len() == 0 && found.mode() & 0o777 == UNRECORDED,
+        }
+    }
+}
+
+/// Why a file was not locked.
+pub(super) enum Refused {
+    /// Another git holds it, or left its lock.
+    Taken,
+    Failed,
+}
+
+/// The lock on one file of a project's git folder, and its record. Both go when this is dropped.
 pub(super) struct Held {
+    git: OwnedFd,
+    file: File,
+    /// What the lock was filled with.
+    whole: Option<Vec<u8>>,
+    noted: Noted,
+}
+
+/// A record on disk, removed when dropped.
+struct Noted {
     place: PathBuf,
     record: Record,
 }
 
-impl Drop for Held {
+impl Drop for Noted {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.place);
     }
 }
 
-impl Held {
-    /// Records a lock a job took. Inputs: the folder records are in, the project, the branch,
-    /// the file that is locked and its lock. Output: the record, or the refusal.
-    pub(super) fn new(
-        folder: &Path,
-        project: &Path,
-        branch: &str,
-        locked: Locked,
-        lock: &File,
-    ) -> Result<Self, &'static str> {
-        let held = Self {
-            place: folder.join(format!("{}.{END}", files::random()?)),
-            record: Record {
-                project: project.to_path_buf(),
-                branch: branch.to_owned(),
-                locked,
-                lock: Same::of(&lock.metadata().map_err(|_| FAILED)?),
-                commit: None,
-            },
-        };
-        held.write()?;
-        Ok(held)
-    }
-
-    /// Records that the lock holds the whole index that goes with a commit.
-    pub(super) fn ready(&mut self, commit: &str) -> Result<(), &'static str> {
-        assert!(self.record.locked == Locked::Index);
-        self.record.commit = Some(commit.to_owned());
-        self.write()
-    }
-
+impl Noted {
     fn write(&self) -> Result<(), &'static str> {
         let bytes = serde_json::to_vec(&self.record).map_err(|_| FAILED)?;
         let next = self.place.with_extension("next");
@@ -114,6 +127,123 @@ impl Held {
             .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
             .and_then(|()| std::fs::rename(&next, &self.place))
             .map_err(|_| FAILED)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if self.named().is_some() {
+            files::remove(self.git.as_fd(), &self.noted.record.locked.lock());
+        }
+    }
+}
+
+impl Held {
+    /// Locks a file the way git does: its lock is a new file made under git's own name for it
+    /// and has no other name before or after. That it is about to be made is on record first.
+    /// Inputs: the provider, the folder records are in, the project and its git folder, the
+    /// branch and the file. Output: the lock, or why there is none.
+    pub(super) fn take(
+        publish: &GitPublish<'_>,
+        records: &Path,
+        (project, git): (&Path, BorrowedFd<'_>),
+        branch: &str,
+        locked: Locked,
+    ) -> Result<Self, Refused> {
+        let failed = |_| Refused::Failed;
+        let name = files::random().map_err(failed)?;
+        let noted = Noted {
+            place: records.join(format!("{name}.{END}")),
+            record: Record {
+                project: project.to_path_buf(),
+                branch: branch.to_owned(),
+                locked,
+                lock: None,
+                commit: None,
+            },
+        };
+        let owned = git.try_clone_to_owned().map_err(|_| Refused::Failed)?;
+        noted.write().map_err(failed)?;
+        publish.reached("noted");
+        let file = match rustix::fs::openat(git, locked.lock(), NEW, Mode::RWXU) {
+            Ok(file) => File::from(file),
+            Err(Errno::EXIST) => return Err(Refused::Taken),
+            Err(_) => return Err(Refused::Failed),
+        };
+        let mut held = Self {
+            git: owned,
+            file,
+            whole: None,
+            noted,
+        };
+        let about = held.file.metadata().map_err(|_| Refused::Failed)?;
+        held.noted.record.lock = Some(Same::of(&about));
+        publish.reached("made");
+        held.noted.write().map_err(failed)?;
+        publish.reached("held");
+        held.file
+            .set_permissions(Permissions::from_mode(0o600))
+            .map_err(|_| Refused::Failed)?;
+        Ok(held)
+    }
+
+    /// The file at the lock's name, open to read, when it is still this lock.
+    fn named(&self) -> Option<File> {
+        let record = &self.noted.record;
+        let found = files::open_plain(self.git.as_fd(), &record.locked.lock()).ok()??;
+        let ours = found.metadata().is_ok_and(|about| record.names(&about));
+        ours.then_some(found)
+    }
+
+    /// Writes what the locked file becomes, with the mode that file has, or, for one that is
+    /// not there yet, the mode git gave `HEAD`.
+    pub(super) fn fill(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        assert!(self.whole.is_none());
+        let mode = |name: &str| -> Result<Option<u32>, &'static str> {
+            let found = files::open_plain(self.git.as_fd(), name)?;
+            let found = found.map(|file| file.metadata()).transpose();
+            Ok(found.map_err(|_| FAILED)?.map(|about| about.mode()))
+        };
+        let mode = match mode(self.noted.record.locked.leaf())? {
+            Some(mode) => mode & 0o777,
+            None => mode("HEAD")?.unwrap_or(0o600) & 0o666,
+        };
+        self.file
+            .set_permissions(Permissions::from_mode(mode | 0o400))
+            .and_then(|()| self.file.write_all(bytes))
+            .and_then(|()| self.file.sync_all())
+            .map_err(|_| FAILED)?;
+        self.whole = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    /// Whether the lock is still this very file, has no other name and holds, byte for byte,
+    /// what it was filled with.
+    fn alone(&self) -> bool {
+        let (Some(whole), Some(found)) = (&self.whole, self.named()) else {
+            return false;
+        };
+        let one = found.metadata().is_ok_and(|about| about.nlink() == 1);
+        let mut bytes = Vec::new();
+        let read = found.take(whole.len() as u64 + 1).read_to_end(&mut bytes);
+        one && read.is_ok() && bytes == *whole
+    }
+
+    /// Records that the lock holds the whole index that goes with a commit.
+    pub(super) fn ready(&mut self, commit: &str) -> Result<(), &'static str> {
+        assert!(self.noted.record.locked == Locked::Index && self.whole.is_some());
+        self.noted.record.commit = Some(commit.to_owned());
+        self.noted.write()
+    }
+
+    /// Puts the filled lock in the place of the file it locks. Output: done, or the refusal,
+    /// with that file as it was, when anything but this host has written the lock.
+    pub(super) fn put(self) -> Result<(), &'static str> {
+        if !self.alone() {
+            return Err(FAILED);
+        }
+        let locked = self.noted.record.locked;
+        files::rename(self.git.as_fd(), &locked.lock(), locked.leaf())
     }
 }
 
@@ -157,7 +287,7 @@ fn settled(place: &Path) -> bool {
 
 /// Puts the index in place when the branch already moved, else removes the locks. Only the
 /// very lock the record names is touched, and only a branch lock that holds its commit.
-fn finished(record: &Record, git: std::os::fd::BorrowedFd<'_>) -> Result<(), &'static str> {
+fn finished(record: &Record, git: BorrowedFd<'_>) -> Result<(), &'static str> {
     let mut moved = false;
     if let Some(commit) = &record.commit
         && let Some((at, leaf)) = files::ref_place(git, &record.branch, false)?
@@ -174,12 +304,9 @@ fn finished(record: &Record, git: std::os::fd::BorrowedFd<'_>) -> Result<(), &'s
         }
     }
     let leaf = record.locked.leaf();
-    let name = format!("{leaf}.lock");
+    let name = record.locked.lock();
     let lock = files::open_plain(git, &name)?;
-    let ours = lock.is_some_and(|lock| {
-        lock.metadata()
-            .is_ok_and(|found| Same::of(&found) == record.lock)
-    });
+    let ours = lock.is_some_and(|lock| lock.metadata().is_ok_and(|found| record.names(&found)));
     match (ours, moved) {
         (true, true) => files::rename(git, &name, leaf),
         (true, false) => {
