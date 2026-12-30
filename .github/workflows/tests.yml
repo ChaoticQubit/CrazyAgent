@@ -35,6 +35,13 @@ jobs:
         (package(crazyagent-kernel-storage) & test(/^folder::/))
         | (package(crazyagent-win-sandbox) & (binary(name) | binary(bounded_windows)))
       EXPECTED_ROWS: "37"
+      ROWS_ADMINISTRATOR: >-
+        (package(crazyagent-kernel-storage)
+        & (test(a_disk_that_is_not_ntfs_is_refused_with_nothing_changed)
+        | test(a_network_drive_is_refused_with_nothing_changed)
+        | test(a_link_to_a_file_is_read_as_a_link_and_not_as_its_file)))
+        | (package(crazyagent-win-sandbox) & (binary(name) | binary(bounded_windows)))
+      EXPECTED_ADMINISTRATOR: "8"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -81,31 +88,8 @@ jobs:
           folder=$(mktemp -d)
           fsutil file setCaseSensitiveInfo "$(cygpath -w "$folder")" enable || true
           fsutil file queryCaseSensitiveInfo "$(cygpath -w "$folder")" || true
-          whoami.exe /groups | grep -E 'S-1-16-|S-1-5-32-544' || true
-      - name: Tell what rights a new folder gets and whether a held file keeps readers out
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        shell: powershell
-        run: |
-          $top = Join-Path $env:TEMP ("probe-" + [guid]::NewGuid())
-          $inner = Join-Path $top "inner"
-          New-Item -ItemType Directory $top | Out-Null
-          New-Item -ItemType Directory $inner | Out-Null
-          foreach ($folder in $env:TEMP, $top, $inner) {
-            $folder
-            (Get-Acl -LiteralPath $folder).Sddl
-            icacls $folder
-          }
-          icacls $inner /reset
-          (Get-Acl -LiteralPath $inner).Sddl
-          $file = Join-Path $top "alone.txt"
-          Set-Content -LiteralPath $file -Value "alone"
-          $held = [IO.File]::Open($file, 'Open', 'Read', 'None')
-          try { [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite, Delete').Close(); "a held file was opened again" }
-          catch { "a held file stayed closed: " + $_.Exception.InnerException.HResult.ToString("X8") }
-          $held.Close()
-          fltmc
-
+          "$SYSTEMROOT/System32/whoami.exe" /groups | grep -E 'S-1-16-|S-1-5-32-544' || true
+          "$SYSTEMROOT/System32/whoami.exe" /priv || true
       - name: Count the rows
         if: ${{ !cancelled() }}
         run: |
@@ -115,11 +99,68 @@ jobs:
           found=$(grep -c . "$RUNNER_TEMP/rows.txt")
           echo "rows found $found, expected $EXPECTED_ROWS"
           [ "$found" = "$EXPECTED_ROWS" ] || { echo "::error::$found rows, expected $EXPECTED_ROWS"; exit 1; }
-      - name: Run the rows
+      - name: Run the rows whose set-up needs an administrator
         if: ${{ !cancelled() }}
-        run: >-
-          cargo nextest run --profile farm --locked --no-fail-fast
-          -p crazyagent-kernel-storage -p crazyagent-win-sandbox -E "$ROWS"
+        run: |
+          set -uo pipefail
+          code=0
+          cargo nextest run --profile farm --locked --no-fail-fast -p crazyagent-kernel-storage -p crazyagent-win-sandbox -E "$ROWS_ADMINISTRATOR" 2>&1 | tee "$RUNNER_TEMP/administrator.txt" || code=$?
+          grep -qE "Summary .* $EXPECTED_ADMINISTRATOR tests run" "$RUNNER_TEMP/administrator.txt" || { echo "::error::not $EXPECTED_ADMINISTRATOR rows ran"; exit 1; }
+          exit "$code"
+      - name: Ready the rows for an ordinary user
+        id: ready
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          mkdir -p /c/plain
+          cargo nextest list --profile farm --locked -p crazyagent-kernel-storage -p crazyagent-win-sandbox --message-format json > "$RUNNER_TEMP/list.json"
+          rows=$(jq -er '."rust-suites"["crazyagent-kernel-storage"]."binary-path"' "$RUNNER_TEMP/list.json" | tr -d '\r')
+          bound=$(jq -er '."rust-suites"["crazyagent-win-sandbox::bounded_windows"]."binary-path"' "$RUNNER_TEMP/list.json" | tr -d '\r')
+          cp "$(cygpath -u "$rows")" /c/plain/rows.exe
+          cp "$(cygpath -u "$bound")" /c/plain/bound.exe
+      - name: Run the rows as an ordinary user of the computer
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $word = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'aA1!') -AsPlainText -Force
+          New-LocalUser -Name plain -Password $word | Out-Null
+          Add-LocalGroupMember -SID 'S-1-5-32-545' -Member plain
+          icacls C:\plain /grant 'plain:(OI)(CI)M' | Out-Null
+          $lines = @(
+            '@echo off',
+            'cd /d C:\plain',
+            'set USERNAME=plain',
+            'set USERPROFILE=C:\Users\plain',
+            'set APPDATA=C:\Users\plain\AppData\Roaming',
+            'set LOCALAPPDATA=C:\Users\plain\AppData\Local',
+            'set TEMP=C:\Users\plain\AppData\Local\Temp',
+            'set TMP=C:\Users\plain\AppData\Local\Temp',
+            'set HOME=',
+            'if not exist "%TEMP%" mkdir "%TEMP%"',
+            '%SystemRoot%\System32\whoami.exe /groups > who.txt 2>&1',
+            '%SystemRoot%\System32\whoami.exe /priv >> who.txt 2>&1',
+            'rows.exe folder:: --test-threads 4 --skip a_disk_that_is_not_ntfs --skip a_network_drive --skip a_link_to_a_file > rows.txt 2>&1',
+            'echo rows exit %errorlevel% >> rows.txt',
+            'bound.exe > bound.txt 2>&1',
+            'echo bound exit %errorlevel% >> bound.txt',
+            'echo done > done.txt'
+          )
+          Set-Content -Path C:\plain\run.cmd -Value $lines -Encoding Ascii
+          $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\plain", $word)
+          Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c C:\plain\run.cmd' -WorkingDirectory C:\plain -Credential $who -LoadUserProfile
+          foreach ($turn in 1..600) { if (Test-Path C:\plain\done.txt) { break }; Start-Sleep -Seconds 1 }
+          Write-Output '--- who this user is (S-1-16-8192 is an ordinary level)'
+          Get-Content C:\plain\who.txt
+          Write-Output '--- the folder rows as this user'
+          Get-Content C:\plain\rows.txt
+          Write-Output '--- the bound as this user'
+          Get-Content C:\plain\bound.txt
+          if (-not (Test-Path C:\plain\done.txt)) { Write-Output '::error::the rows did not end'; exit 1 }
+          if (-not (Select-String -Path C:\plain\who.txt -Pattern 'S-1-16-8192')) { Write-Output '::error::the user was not an ordinary one, so this step answers nothing'; exit 1 }
+          if (Select-String -Path C:\plain\who.txt -Pattern 'S-1-5-32-544|SeBackupPrivilege|SeRestorePrivilege') { Write-Output '::error::the user has rights an ordinary one has not'; exit 1 }
+          if (-not (Select-String -Path C:\plain\rows.txt -Pattern '^test result: ok\. 29 passed')) { Write-Output '::error::not all 29 folder rows passed for an ordinary user'; exit 1 }
+          if (-not (Select-String -Path C:\plain\bound.txt -Pattern '^test result: ok\. 2 passed')) { Write-Output '::error::the bound did not hold for an ordinary user'; exit 1 }
 
       - name: Run every row of the helper crate
         if: ${{ !cancelled() }}
