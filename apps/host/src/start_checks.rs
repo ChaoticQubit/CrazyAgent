@@ -17,14 +17,14 @@ pub(crate) const PROGRAM_REPLACEABLE: &str = "exec_program_replaceable";
 /// would reach it.
 pub(crate) const PROGRAM_SECOND_NAME: &str = "exec_program_second_name";
 
-/// The programs an installed Git for Windows hands its work to, below its own folder.
-const GIT_HANDS_TO: [&str; 5] = [
-    "ucrt64/bin/git.exe",
-    "mingw64/bin/git.exe",
-    "clangarm64/bin/git.exe",
-    "mingw32/bin/git.exe",
-    "usr/bin/sh.exe",
-];
+/// The folders an installed Git for Windows keeps its real programs in, one per build of it.
+const GIT_PREFIXES: [&str; 4] = ["ucrt64", "mingw64", "clangarm64", "mingw32"];
+
+/// The programs a git hands its work to below one of [`GIT_PREFIXES`].
+const GIT_HANDS_TO: [&str; 2] = ["bin/git.exe", "libexec/git-core/git-remote-https.exe"];
+
+/// The shell a git starts, below the folder it is installed in.
+const GIT_SHELL: &str = "usr/bin/sh.exe";
 
 /// Why a file does not pass: the code the start ends with and the reason for the log.
 type NotPassed = (&'static str, String);
@@ -168,25 +168,33 @@ pub(crate) fn only_ours(found: &Resolved) -> Result<(), &'static str> {
 }
 
 /// The programs a git started from its `cmd` or `bin` folder hands its work to, as Git for
-/// Windows lays them out: those of [`GIT_HANDS_TO`] that are there. One Windows does not say
-/// is missing counts as there. Input: the git's file. Output: the files, none for another
-/// program.
+/// Windows lays them out: those of [`GIT_HANDS_TO`] and [`GIT_SHELL`] that are there. One
+/// Windows does not say is missing counts as there. Input: the git's file. Output: the files,
+/// none for another program or folder.
 fn handed_to(program: &Path) -> Vec<PathBuf> {
-    let named = program
-        .file_stem()
-        .is_some_and(|name| name.eq_ignore_ascii_case("git"));
-    if !named {
+    let named = |part: Option<&std::ffi::OsStr>, names: &[&str]| {
+        part.is_some_and(|part| names.iter().any(|name| part.eq_ignore_ascii_case(name)))
+    };
+    let above = program
+        .parent()
+        .filter(|folder| named(folder.file_name(), &["cmd", "bin"]))
+        .and_then(Path::parent)
+        .filter(|_| named(program.file_stem(), &["git"]));
+    let Some(above) = above else {
         return Vec::new();
-    }
+    };
+    let root = match above.parent() {
+        Some(root) if named(above.file_name(), &GIT_PREFIXES) => root,
+        _ => above,
+    };
     let missing = |file: &PathBuf| {
         std::fs::symlink_metadata(file)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
-    program
-        .ancestors()
-        .skip(2)
-        .take(2)
-        .flat_map(|root| GIT_HANDS_TO.map(|file| root.join(file)))
+    GIT_PREFIXES
+        .iter()
+        .flat_map(|prefix| GIT_HANDS_TO.map(|file| root.join(prefix).join(file)))
+        .chain([root.join(GIT_SHELL)])
         .filter(|file| file != program && !missing(file))
         .collect()
 }

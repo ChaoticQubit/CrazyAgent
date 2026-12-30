@@ -588,18 +588,43 @@ fn program_names(name: &str, windows: bool) -> Vec<String> {
         .collect()
 }
 
-/// Finds a program by each of its file names in turn ([`program_names`]): the first the
-/// finder resolves, else the first miss that is more than not found (a refused file stays
-/// the answer when a later name is simply absent), else the first miss. Inputs: the name and
-/// the places. Output: the program, or why none was found.
+/// Finds a program wherever the places look, by each of its file names ([`by_file_names`]).
+/// Inputs: the name and the places. Output: the program, or why none was found.
 pub(crate) fn resolve_program(
     name: &str,
     places: &Places,
 ) -> Result<finding::Resolved, finding::Missing> {
     let places = places.current();
+    by_file_names(name, cfg!(windows), |file| finding::resolve(file, &places))
+}
+
+/// Finds a program in one folder, by each of its file names ([`by_file_names`]). Inputs: the
+/// folder, the name, the places that judge the file and whether this is Windows. Output: the
+/// program, whose entry is the file found, or why none was found.
+pub(crate) fn resolve_in(
+    folder: &Path,
+    name: &str,
+    places: &Places,
+    windows: bool,
+) -> Result<finding::Resolved, finding::Missing> {
+    by_file_names(name, windows, |file| {
+        finding::resolve_entry(&folder.join(file), places)
+    })
+}
+
+/// Asks for a program by each of its file names in turn ([`program_names`]): the first that
+/// resolves, else the first miss that is more than not found (a refused file stays the
+/// answer when a later name is simply absent), else the first miss. Inputs: the name,
+/// whether this is Windows and how one file name is resolved. Output: the program, or why
+/// none was found.
+fn by_file_names(
+    name: &str,
+    windows: bool,
+    resolve: impl Fn(&str) -> Result<finding::Resolved, finding::Missing>,
+) -> Result<finding::Resolved, finding::Missing> {
     let mut answer: Option<finding::Missing> = None;
-    for file in program_names(name, cfg!(windows)) {
-        match finding::resolve(&file, &places) {
+    for file in program_names(name, windows) {
+        match resolve(&file) {
             Ok(found) => return Ok(found),
             Err(missing) => {
                 let replaces = answer.as_ref().is_none_or(|kept| {

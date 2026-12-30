@@ -198,3 +198,12 @@ test("the settings page offers the clone page to a signed-in owner and loads the
   assert.deepEqual(loads(plugin), [1]);
   assert.equal((await account()).go, "go:clone");
 });
+
+test("a git with a second name is to be installed for all users, on each surface", async () => {
+  const code = "github_git_second_name";
+  const stopped = await open({ "github.clone_status": clone("stopped", { full_name: "octo/site", code }) });
+  const listed = await open({ "github.repos": pages(page([], { problem: code })) });
+  for (const shown of [words(stopped.desktop), words(listed.desktop)]) {
+    assert.match(shown, /Uninstall this Git\. Then install Git for all users: [^.]*"Run as administrator"/u);
+  }
+});

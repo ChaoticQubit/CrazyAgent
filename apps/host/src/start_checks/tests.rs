@@ -8,7 +8,7 @@ use super::{
 };
 use crate::git_remote::git_in;
 use crate::layout::{HostLayout, LayoutScope};
-use crate::sdk_exec::{PROGRAM_MISSING, program_words};
+use crate::sdk_exec::{PROGRAM_MISSING, program_words, resolve_in};
 use crate::sdk_install::programs::Programs;
 use sdk::generated::programs::Provide as _;
 
@@ -180,6 +180,56 @@ fn a_git_another_user_can_replace_is_refused() {
     }
 }
 
+/// A program is found in its folder under the file names Windows gives it, and under its bare
+/// name alone on another system.
+#[test]
+fn a_program_is_found_in_its_folder_by_the_file_names_of_the_system() {
+    let case = Case::with("other");
+    let _scope = LayoutScope::enter(&case.layout);
+    let places = case.places(&case.folder);
+    let file = case.folder.join("claude.exe");
+    stand_in(&file);
+    let found = |windows| resolve_in(&case.folder, "claude", &places, windows);
+    assert_eq!(found(true).expect("the program").entry, file);
+    assert!(found(false).is_err());
+}
+
+/// The search the Harnesses page reads lists a program by the file this system runs.
+#[test]
+fn the_program_search_lists_the_file_this_system_runs() {
+    let case = Case::with("claude");
+    let _scope = LayoutScope::enter(&case.layout);
+    let search = Programs::over_app_folders(&case.layout, case.places(&case.folder));
+    let listed: Vec<String> = search
+        .resolved("claude")
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(listed, [case.program.to_str().expect("a plain path")]);
+    assert!(search.resolved("codex").is_empty());
+}
+
+/// The `.cmd` npm 11 writes for Codex.
+#[cfg(windows)]
+const NPM_CODEX: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+
+/// A program npm installed on Windows is listed by the `.cmd` npm wrote for it.
+#[cfg(windows)]
+#[test]
+fn the_program_search_lists_a_program_npm_installed_on_windows() {
+    let case = Case::with("node");
+    let _scope = LayoutScope::enter(&case.layout);
+    let package = case.folder.join("node_modules\\@openai\\codex\\bin");
+    std::fs::create_dir_all(&package).expect("the package");
+    std::fs::write(package.join("codex.js"), "#!/usr/bin/env node\n").expect("the script");
+    let shim = case.folder.join("codex.cmd");
+    std::fs::write(&shim, NPM_CODEX).expect("the shim");
+    let search = Programs::over_app_folders(&case.layout, case.places(&case.folder));
+    let listed = search.resolved("codex");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(Some(listed[0].0.as_str()), shim.to_str());
+}
+
 /// The search names the file or folder another user can change, and names nothing for a
 /// program that starts or is not there.
 #[test]
@@ -237,14 +287,19 @@ fn a_file_that_cannot_be_read_is_refused_whichever_it_is() {
 }
 
 /// A git of Git for Windows is judged with the programs it hands its work to, those that are
-/// there, and no other program is.
+/// there, and no other program is, whatever stands beside the folder Git is installed in.
 #[test]
 fn a_git_is_judged_with_the_programs_it_hands_its_work_to() {
     let case = Case::with("other");
     let git = case.root.join("tools").join("cmd").join("git.exe");
     assert!(handed_to(&git).is_empty());
+    let beside = case.root.join("usr").join("bin").join("sh.exe");
+    std::fs::create_dir_all(beside.parent().expect("a folder")).expect("made");
+    std::fs::write(&beside, "").expect("another shell");
+    assert!(handed_to(&git).is_empty());
     let made: Vec<PathBuf> = [
         "ucrt64/bin/git.exe",
+        "ucrt64/libexec/git-core/git-remote-https.exe",
         "mingw64/bin/git.exe",
         "usr/bin/sh.exe",
     ]
@@ -269,7 +324,11 @@ fn a_windows_git_is_refused_for_the_git_and_the_shell_it_starts() {
     let case = Case::with("git");
     let _scope = LayoutScope::enter(&case.layout);
     let places = case.places(&case.folder);
-    for file in ["ucrt64\\bin\\git.exe", "usr\\bin\\sh.exe"] {
+    for file in [
+        "ucrt64\\bin\\git.exe",
+        "ucrt64\\libexec\\git-core\\git-remote-https.exe",
+        "usr\\bin\\sh.exe",
+    ] {
         let file = case.root.join("tools").join(file);
         std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
         stand_in(&file);

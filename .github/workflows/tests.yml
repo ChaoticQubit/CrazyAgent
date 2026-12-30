@@ -28,8 +28,8 @@ env:
     | test(a_windows_git_launch_is_refused_before_any_spawn)
     | test(a_windows_pipe_of_git_is_refused_before_any_spawn)))
     | (package(crazyagent-win-sandbox) & binary(program_windows))
-  EXPECTED_ROWS: "26"
-  EXPECTED_ALL: "852"
+  EXPECTED_ROWS: "29"
+  EXPECTED_ALL: "855"
   RED_BEFORE: >-
     daemon::dispatch::mcp_keys_tests::a_check_answers_at_once_and_records_why_the_server_could_not_start
     daemon::dispatch::tests::the_render_rule_follows_each_capabilitys_access
@@ -166,10 +166,9 @@ jobs:
             'echo done > updates-done.txt'
           )
           $probe = @(
-            '$search = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()',
-            '$count = $search.GetTotalHistoryCount()',
-            '"update history entries $count"',
-            'if ($count -gt 0) { $search.QueryHistory(0, [Math]::Min($count, 30)) | ForEach-Object { "history {0:o} result {1} categories {2}" -f $_.Date, $_.ResultCode, (($_.Categories | ForEach-Object { $_.CategoryID }) -join ",") } }',
+            'Get-HotFix | ForEach-Object { "parsed $($_.HotFixID) {0:yyyy-MM-dd}" -f $_.InstalledOn }',
+            '"culture $((Get-Culture).Name)"',
+            'Select-String -Path "$PSHOME\types.ps1xml" -Pattern InstalledOn -Context 0,14 | ForEach-Object { $_.Line; $_.Context.PostContext }',
             'Get-CimInstance Win32_QuickFixEngineering | ForEach-Object { "fix $($_.HotFixID) [$($_.Description)] installed on [$($_.CimInstanceProperties[''InstalledOn''].Value)]" }'
           )
           Set-Content -Path C:\plain\updates.ps1 -Value $probe -Encoding Ascii
@@ -191,7 +190,7 @@ jobs:
           Get-Content C:\plain\updates.txt -ErrorAction SilentlyContinue
           if (-not ($level -match 'S-1-16-8192')) { Write-Output '::error::the user was not an ordinary one, so this step answers nothing'; exit 1 }
           if (-not (Select-String -Path C:\plain\said.txt -Pattern '^host_serving ')) { Write-Output '::error::the host did not start for an ordinary user'; exit 1 }
-          if (-not (Select-String -Path C:\plain\rows.txt -Pattern '^test result: ok\. 13 passed')) { Write-Output '::error::a start check row failed for an ordinary user'; exit 1 }
+          if (-not (Select-String -Path C:\plain\rows.txt -Pattern '^test result: ok\. 16 passed')) { Write-Output '::error::a start check row failed for an ordinary user'; exit 1 }
 
       - name: Count every row of the touched crates
         if: ${{ !cancelled() }}
