@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import { join } from "node:path";
+import { marked, probeSwitches, steps } from "./editor-switch-probe.mjs";
 import { frontPid, until } from "./harness.mjs";
 
 const ROUNDS = 5;
-/** What a return may take. Other work on the computer makes some rounds longer, so every one is
- * printed with the load and the middle one is held to it. */
+const SWITCHES = 30;
+/** What a return may take. A closed window is held to it by the middle round, a switch back by
+ * every one. Each is printed with the load, a switch with its steps. */
 const BACK_MS_MAX = 50;
 const middle = (times) => times.toSorted((one, other) => one - other)[Math.floor(times.length / 2)];
 const PLACE = "{{120, 160}, {900, 620}}";
@@ -117,12 +119,15 @@ export async function editorWindow({ app, editor, first, second, go, press, aske
   assert.equal(kept(first, "loads"), loads, "it was never loaded again");
 
   const switches = [];
-  for (let round = 0; round < ROUNDS; round += 1) {
+  await probeSwitches(app);
+  for (let round = 0; round < SWITCHES; round += 1) {
     await go(`#/project/${first.id}/agents`);
     await until("the editor hidden", async () => !(await inTab()));
-    const ms = await app.send("back", `js location.hash = ${JSON.stringify(tab(first))}`);
+    const ms = await app.send("back", `js ${marked(tab(first))}`);
     assert.notEqual(ms, null, "the editor returned with its tab");
     switches.push(ms);
+    await until("the editor's place answered", async () => (await steps(app)).includes("editor_place<"));
+    console.log(`switch ${round + 1}: shown ${ms.toFixed(1)} ms; ${await steps(app)}`);
   }
   console.log(`another tab back to the editor: ${switches.map((ms) => ms.toFixed(1)).join(", ")} ms at load ${load()}`);
   assert.equal(kept(first, "loads"), loads);
@@ -140,5 +145,5 @@ export async function editorWindow({ app, editor, first, second, go, press, aske
   await go(tab(first));
   await until("the first editor in its tab", inTab);
   assert.ok(middle(closes) <= BACK_MS_MAX, "a closed window's editor is back in time");
-  assert.ok(middle(switches) <= BACK_MS_MAX, "a switch back is in time");
+  assert.ok(Math.max(...switches) <= BACK_MS_MAX, "every switch back is in time");
 }
