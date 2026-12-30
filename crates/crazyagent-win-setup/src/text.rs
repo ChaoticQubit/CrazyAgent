@@ -1,3 +1,5 @@
+use crate::steps::Drive;
+
 /// Names as the registry holds a list of them: each in UTF-16 with a closing zero, and one more
 /// zero at the end. Input: the names, none of them empty or holding a zero. Output: the units.
 pub fn to_units(names: &[String]) -> Vec<u16> {
@@ -41,6 +43,33 @@ pub fn account(sid: &[u8]) -> Option<String> {
     Some(text)
 }
 
+/// Whether this computer made an account itself, so that it alone knows whether the account is
+/// still there; a domain or a Microsoft directory may only be out of reach. Inputs: the
+/// account's identifier and the computer's own. Output: the answer.
+pub fn made_here(account: &str, computer: &str) -> bool {
+    computer.starts_with("S-1-5-21-")
+        && account
+            .strip_prefix(computer)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
+/// A drive as the record holds it, its last letter first. Input: the drive. Output: the line.
+pub fn to_line(drive: &Drive) -> String {
+    format!("{}:{}", drive.letter, drive.volume)
+}
+
+/// The drive a line of the record holds. Input: the line. Output: the drive, or none.
+pub fn from_line(line: &str) -> Option<Drive> {
+    let (letter, volume) = line.split_once(':')?;
+    let mut letters = letter.chars();
+    let letter = letters.next().filter(char::is_ascii_uppercase)?;
+    (letters.next().is_none() && !volume.is_empty()).then(|| Drive {
+        volume: volume.into(),
+        letter,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,5 +93,33 @@ mod tests {
         assert_eq!(account(&sid).as_deref(), Some("S-1-5-21-1-2-3-1001"));
         assert_eq!(account(&sid[..12]), None);
         assert_eq!(account(&[]), None);
+    }
+
+    #[test]
+    fn only_an_account_this_computer_made_itself_is_its_own() {
+        let computer = "S-1-5-21-1-2-3";
+        assert!(made_here("S-1-5-21-1-2-3-1001", computer));
+        for other in [
+            "S-1-5-21-1-2-4-1001",
+            "S-1-5-21-1-2-31-1001",
+            "S-1-12-1-1-2-3-4",
+            computer,
+        ] {
+            assert!(!made_here(other, computer), "{other}");
+        }
+        assert!(!made_here("-1001", ""));
+    }
+
+    #[test]
+    fn a_recorded_drive_reads_back_with_its_letter() {
+        let drive = Drive {
+            volume: "v".into(),
+            letter: 'D',
+        };
+        assert_eq!(to_line(&drive), "D:v");
+        assert_eq!(from_line("D:v"), Some(drive));
+        for bad in ["", "D", "d:v", "D:", "1:v", "v"] {
+            assert_eq!(from_line(bad), None, "{bad}");
+        }
     }
 }
