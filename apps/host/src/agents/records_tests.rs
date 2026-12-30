@@ -19,6 +19,7 @@ fn record(id: &str, project: &str, state: State) -> Record {
         started_ms: 1,
         own_branch: false,
         kept: None,
+        kept_head: None,
         accepted: None,
         accepted_at_ms: 0,
         copy_changed: false,

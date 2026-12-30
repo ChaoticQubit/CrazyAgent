@@ -116,17 +116,23 @@ impl AgentCaps {
         })
     }
 
-    /// The agent's changes as a commit over its base, and that commit's tree.
+    /// The agent's last commit in a copy that shares the project's git folder, read with no git
+    /// run; none for a copy with its own or where no file says it plainly.
+    fn shared_head(record: &Record) -> Option<String> {
+        let git = record.root.join(".git");
+        let shares = !record.own_branch;
+        shares.then(|| own_branch::tip(&git, &record.branch))?
+    }
+
+    /// The agent's changes as a commit over its last one, or over its base where that is not in
+    /// the project's git folder, and that commit's tree.
     pub(super) fn agent_snapshot(
         git: &Git<'_>,
         record: &Record,
     ) -> Result<(String, String), &'static str> {
-        Self::snapshot(
-            git,
-            &Self::lease(record),
-            &record.base,
-            subject(&record.task),
-        )
+        let head = Self::shared_head(record);
+        let over = head.as_ref().unwrap_or(&record.base);
+        Self::snapshot(git, &Self::lease(record), over, subject(&record.task))
     }
 
     /// The commit a branch is on, refused unless the project has that branch checked out.
@@ -205,6 +211,7 @@ impl AgentCaps {
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
         let git = self.git(&root);
+        let head = Self::shared_head(&record);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
         may_land(&git, &record.base, &snapshot, &tree, shown, read).map_err(failed)?;
         let landing = Self::landing_of(held, &record.project);
@@ -266,6 +273,7 @@ impl AgentCaps {
             .map_err(failed)?;
         record.state = State::Accepted;
         record.kept = Some(kept);
+        record.kept_head = head;
         record.landed_on = chosen.then(|| target.clone());
         record.accepted = Some((old.clone(), new.clone()));
         record.accepted_at_ms = now_ms();
@@ -304,6 +312,7 @@ impl AgentCaps {
         let copy = Self::worktree(&record).try_exists();
         if copy.map_err(|_| failed("agents_copy_unreadable"))? {
             record.kept = None;
+            record.kept_head = None;
             record.state = State::Stopped;
         } else {
             if record.kept.is_none() {
@@ -338,6 +347,7 @@ impl AgentCaps {
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
+        let head = Self::shared_head(&record);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
         if tree != shown {
             return Err(failed("agents_changes_moved"));
@@ -359,6 +369,7 @@ impl AgentCaps {
         });
         record.state = State::Discarded;
         record.kept = Some(snapshot);
+        record.kept_head = head;
         let copy = Self::worktree(&record);
         let aside = match record.own_branch {
             true => kept.and_then(|_| discarded_git::keep(&record, &copy)),
@@ -397,7 +408,7 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes in it. Input: the record, still
+    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Input: the record, still
     /// discarded, and the commit of the changes.
     fn copy_again(&self, record: &Record, kept: &str) -> Result<(), &'static str> {
         let git = self.git(&record.root);
@@ -411,6 +422,19 @@ impl AgentCaps {
         })?;
         if record.own_branch {
             self.own_git_again(record)?;
+        } else if let Some(head) = record
+            .kept_head
+            .as_ref()
+            .filter(|head| **head != record.base)
+        {
+            git.output(&Verb::MoveBranch {
+                branch: record.branch.clone(),
+                new: head.clone(),
+                old: record.base.clone(),
+                why: Why::Reset,
+                id: change_id(&record.id),
+                identity: landing::engine_identity(),
+            })?;
         }
         at("copy made");
         Ok(())
@@ -439,6 +463,7 @@ impl AgentCaps {
         let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
         record.state = State::Stopped;
         record.kept = None;
+        record.kept_head = None;
         record.writer = record
             .writer
             .begun(AgentAccess::Sandboxed, writer::boot())

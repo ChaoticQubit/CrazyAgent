@@ -1397,6 +1397,7 @@ impl AgentCaps {
             terminal: screen.is_some(),
             started_ms: now,
             kept: None,
+            kept_head: None,
             accepted: None,
             accepted_at_ms: 0,
             copy_changed: false,
