@@ -664,7 +664,8 @@ pub(crate) fn remove(store: &mut dyn Store, name: &str) -> Result<(), Refusal> {
 }
 
 /// The approved hooks one launch is given: those on, and on in the launch's project, whose
-/// event the launch's harness has and which may still run as they are stored.
+/// event the launch's harness has or none has. One that may not run as it is stored is among
+/// them, for the host to leave out and name to the owner.
 pub(crate) fn given(store: &dyn Store, asked: &Asked<'_>) -> Result<Vec<Given>, Refusal> {
     let mut given = Vec::new();
     for record in records(store)? {
@@ -683,7 +684,8 @@ pub(crate) fn given(store: &dyn Store, asked: &Asked<'_>) -> Result<Vec<Given>, 
         given.extend(
             placed(record.hooks)
                 .filter(|(at, hook)| {
-                    on(Some(*at)) && runs_hook(asked.harness, &hook.event) && hook.fault().is_none()
+                    let placed = runs_hook(asked.harness, &hook.event) || !hook_event(&hook.event);
+                    on(Some(*at)) && placed
                 })
                 .map(|(_, hook)| Given {
                     event: hook.event,
