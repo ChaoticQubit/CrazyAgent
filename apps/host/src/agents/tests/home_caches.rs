@@ -534,6 +534,20 @@ fn a_server_that_was_left_out_does_not_count_as_given() {
     case.printed(&agent, "NOTES_KEY");
 }
 
+/// Agents given a tool server share a cache only on the same account.
+#[test]
+fn a_shared_cache_of_runs_given_a_server_is_one_per_account() {
+    let notes = server("notes", program("/bin/echo", "a-word"), &["NOTES_KEY"]);
+    let (mut case, _, _) = serving(HomeCaches::default(), vec![notes]);
+    case.fake("claude", &format!("{STORE}{STAYS}"));
+    started(&case);
+    for (account, found) in [(8, NEITHER), (7, BOTH), (8, BOTH)] {
+        on(&mut case, account);
+        let other = case.start().expect("started");
+        assert_eq!(said(&case, &other), found, "{account}");
+    }
+}
+
 /// An agent's own cache is one per account; the shared one of runs given no server is one for all.
 #[test]
 fn an_agents_own_tool_cache_is_not_the_one_it_had_on_another_account() {
