@@ -63,6 +63,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
   const moved = emitter();
   const watched = emitter();
   const edited = emitter();
+  const closed = emitter();
   const tabs = [];
   const terminals = [];
   const profiles = new Map();
@@ -137,6 +138,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
       }
     },
     CommentMode: { Editing: 0, Preview: 1 },
+    CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
     MarkdownString: class {
       value = "";
       appendText(text) {
@@ -146,7 +148,12 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     },
     comments: {
       createCommentController(id, label) {
-        const made = { id, label, dispose() {} };
+        const made = { id, label, threads: [], dispose() {} };
+        made.createCommentThread = (uri, range, comments) => {
+          const thread = { uri, range, comments, dispose: () => made.threads.splice(made.threads.indexOf(thread), 1) };
+          made.threads.push(thread);
+          return thread;
+        };
         commenting.push(made);
         return made;
       },
@@ -211,7 +218,11 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
       textDocuments: documents,
       onDidChangeTextDocument: edited.event,
       onDidSaveTextDocument: edited.event,
-      onDidCloseTextDocument: edited.event,
+      onDidCloseTextDocument: (listener) => {
+        const other = { uri: { toString: () => "" } };
+        const heard = [edited.event(() => listener(other)), closed.event(listener)];
+        return { dispose: () => heard.forEach((one) => one.dispose()) };
+      },
       getWorkspaceFolder: (of) =>
         workspaceFolders
           .filter(({ uri: { fsPath } }) => of.fsPath === fsPath || of.fsPath.startsWith(`${fsPath}/`))
@@ -245,7 +256,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     user.set(key, value);
     configured.fire({ affectsConfiguration: (asked) => asked === key });
   };
-  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, readers, commenting, marking };
+  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, closed, readers, commenting, marking, threads: () => commenting.flatMap((one) => one.threads) };
 }
 
 /** Loads a fresh copy of the built extension over a stand-in. Input: the stand-in. */

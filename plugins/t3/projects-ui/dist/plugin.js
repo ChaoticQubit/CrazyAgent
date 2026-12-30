@@ -3307,6 +3307,8 @@ const WORDS                                      = {
   agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_moved_after_stop:
+    "The agent's files changed since you read them. The agent was stopped and nothing else was changed. Read the new diff, then decide.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
   agents_after_invalid: "That part of the diff is no longer there.",
   cap_input_too_large: "That text is too long. Use 8 KB or less.",

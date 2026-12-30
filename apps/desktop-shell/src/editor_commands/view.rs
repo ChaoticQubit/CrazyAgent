@@ -296,6 +296,12 @@ impl Window for Shell {
         let window = view.move_out(title, last, heard)?;
         Ok(Apart { window, file })
     }
+    fn keyed(&self, apart: Option<&Apart>) -> bool {
+        match apart {
+            Some(apart) => apart.window.focused(),
+            None => crate::notify::focused(&self.0) == Some(true),
+        }
+    }
     fn forward(&self, apart: &Apart, title: &str) -> Result<(), &'static str> {
         apart.window.forward(title)
     }

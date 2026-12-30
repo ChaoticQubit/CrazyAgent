@@ -52,6 +52,8 @@ pub(super) trait Window {
     ) -> Result<Self::Apart, &'static str>;
     /// Brings a window of its own forward. Inputs: the window and its title now.
     fn forward(&self, apart: &Self::Apart, title: &str) -> Result<(), &'static str>;
+    /// Whether the keys are in a window of its own, or with none named in the main window.
+    fn keyed(&self, apart: Option<&Self::Apart>) -> bool;
     /// Moves a view back into the main window, hidden.
     fn move_home(&self, view: &Self::View) -> Result<(), &'static str>;
     /// Keeps where a window of its own is for the next time. It never waits.
@@ -357,6 +359,19 @@ impl<W: Window> Keeper<W> {
         } else if let Some(at) = at {
             told(self.put(rooms, project, at));
         }
+    }
+
+    /// Whether a project's editor is in a window of its own, and whether the owner is using
+    /// it: that window has the keys, or the main window has them and shows the editor.
+    /// Input: the project. Output: the two answers, both no without an editor.
+    pub(super) fn used(&self, project: &str) -> (bool, bool) {
+        let rooms = self.rooms();
+        let Some(room) = rooms.held.get(project) else {
+            return (false, false);
+        };
+        let apart = room.apart.as_ref();
+        let seen = apart.is_some() || room.shown;
+        (apart.is_some(), seen && self.window.keyed(apart))
     }
 
     /// Keeps where every window of its own is, before the app ends. It never waits.

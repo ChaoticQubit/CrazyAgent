@@ -55,6 +55,8 @@ struct Panes {
     opened: Mutex<usize>,
     /// Why no window of its own can be made, if so.
     refuses: Mutex<Option<&'static str>>,
+    /// The window that has the keys: `Some(None)` the main one, none while another app has them.
+    keys: Mutex<Option<Option<String>>>,
 }
 
 impl Window for Panes {
@@ -83,6 +85,9 @@ impl Window for Panes {
     }
     fn forward(&self, apart: &String, title: &str) -> Result<(), &'static str> {
         self.did(format!("window {apart} forward as {title:?}"))
+    }
+    fn keyed(&self, apart: Option<&String>) -> bool {
+        *self.keys.lock().unwrap() == Some(apart.cloned())
     }
     fn move_home(&self, view: &View) -> Result<(), &'static str> {
         view.did("moved home")
@@ -586,4 +591,41 @@ fn a_page_that_stops_twice_in_its_own_window_ends_the_window_and_the_tab_says_so
     );
     assert_eq!(rig.show("a"), Err("editor_view_crashed"));
     assert_eq!(rig.keeper.move_out("a", "A"), Err("editor_view_crashed"));
+}
+
+#[test]
+fn an_editor_is_used_only_where_the_owner_has_the_keys_and_sees_it() {
+    let rig = Rig::new();
+    let keys = |to: Option<Option<&str>>| {
+        *rig.keeper.window.keys.lock().unwrap() = to.map(|window| window.map(str::to_owned));
+    };
+    keys(Some(None));
+    assert_eq!(rig.keeper.used("a"), (false, false), "no editor");
+    rig.open("a").unwrap();
+    assert_eq!(rig.keeper.used("a"), (false, false), "not shown yet");
+    rig.show("a").unwrap();
+    assert_eq!(rig.keeper.used("a"), (false, true));
+    keys(None);
+    assert_eq!(
+        rig.keeper.used("a"),
+        (false, false),
+        "another app has the keys"
+    );
+    keys(Some(None));
+    rig.keeper.leave();
+    assert_eq!(rig.keeper.used("a"), (false, false), "its tab was left");
+    rig.out("b");
+    assert_eq!(
+        rig.keeper.used("b"),
+        (true, false),
+        "the main window has the keys"
+    );
+    keys(Some(Some("b")));
+    assert_eq!(rig.keeper.used("b"), (true, true));
+    rig.keeper.come_home("b");
+    assert_eq!(
+        rig.keeper.used("b"),
+        (false, false),
+        "its window was closed"
+    );
 }

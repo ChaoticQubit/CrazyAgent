@@ -206,12 +206,25 @@ pub async fn editor_ask(
         return Err("editor_platform_unqualified".to_owned());
     }
     let project = named(&project)?;
+    #[cfg(target_os = "macos")]
+    let apart = matches!(action, Action::Page).then(|| editor.keeper.used(project));
+    #[cfg(target_os = "macos")]
+    if let Some((apart, false)) = apart {
+        return Ok(json!({ "changes": false, "apart": apart }));
+    }
     if let Some((phase, body)) = wanted::request(&action, project)? {
         let reply = editor.ask(phase, body).await;
-        let told = wanted::answer(&action, &reply.map_err(|lost| lost.code().to_owned())?)?;
+        let reply = reply.map_err(|lost| lost.code().to_owned())?;
         #[cfg(target_os = "macos")]
-        if told["changes"] == true {
-            editor.come_forward();
+        let mut told = wanted::answer(&action, &reply)?;
+        #[cfg(not(target_os = "macos"))]
+        let told = wanted::answer(&action, &reply)?;
+        #[cfg(target_os = "macos")]
+        if let Some((apart, _)) = apart {
+            told["apart"] = apart.into();
+            if told["changes"] == true {
+                editor.come_forward();
+            }
         }
         return Ok(told);
     }

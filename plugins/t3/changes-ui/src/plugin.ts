@@ -133,10 +133,11 @@ function settled(result: Result<unknown>, note: string): boolean {
   return result.ok;
 }
 
-/** Shows a set's newer changes and says why it was not discarded. */
-function movedSince(id: string): void {
+/** Shows a set's newer changes and says why it was not discarded. Inputs: the set and the
+ * sentence. */
+function movedSince(id: string, why = "The agent's files changed since you read them, so nothing was discarded. These are the new changes."): void {
   page.note = "";
-  page.problem = "The agent's files changed since you read them, so nothing was discarded. These are the new changes.";
+  page.problem = why;
   pick(id);
 }
 
@@ -155,6 +156,8 @@ async function discardChanges(host: Host, id: string, read: readonly string[] | 
     page.unkept = code === "agents_ignored_files_not_kept" ? await lost(host, id) : NOTHING;
     if (code === "agents_changes_moved") {
       movedSince(id);
+    } else if (!discarded.ok && code === "agents_changes_moved_after_stop") {
+      movedSince(id, words(discarded.refusal));
     } else if (settled(discarded, read === null
       ? "Discarded. You can restore these changes."
       : "Discarded without the files that were listed. You can restore the rest.")) {
@@ -187,7 +190,7 @@ async function acceptChanges(host: Host, id: string, message: string): Promise<v
   const land = page.shown.read?.cut === true ? acceptUnshown : accept;
   const accepted = await land(host, id, tree, message);
   const code = !accepted.ok && "code" in accepted.refusal ? accepted.refusal.code : "";
-  if (code === "agents_changes_moved") page.shown.newer = true;
+  if (code === "agents_changes_moved" || code === "agents_changes_moved_after_stop") page.shown.newer = true;
   const inTheWay = code === "agents_your_files_in_the_way";
   page.blocked = inTheWay ? { id, message } : { id: "", message: "" };
   if (inTheWay) page.draft.open = false;
@@ -199,8 +202,10 @@ async function acceptChanges(host: Host, id: string, message: string): Promise<v
     return;
   }
   page.note = "";
-  page.problem = "";
-  unaccepted(code === "agents_commit_message_invalid" ? INVALID : code === "agents_changes_moved" ? MOVED : words(accepted.refusal));
+  page.problem = !accepted.ok && code === "agents_changes_moved_after_stop" ? words(accepted.refusal) : "";
+  if (page.problem === "") {
+    unaccepted(code === "agents_commit_message_invalid" ? INVALID : code === "agents_changes_moved" ? MOVED : words(accepted.refusal));
+  }
 }
 
 /** Runs a press of the Accept dialog: keeps what was typed, then closes it, shows the newer
