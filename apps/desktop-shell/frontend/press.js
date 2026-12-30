@@ -9,12 +9,15 @@ function within(node, root) {
 /** Keeps the owner's presses while pages draw. A page is not drawn under the pointer while its
  * button is down, for at most POINTER_MS_MAX, and one press made while the page's plugin draws
  * waits for that draw, then is sent once if the page still offers the same control and it was
- * made at most HELD_MS_MAX ago. Inputs: the document, the timers, plugins, which lists the open
+ * made at most HELD_MS_MAX ago. It also notes, for each plugin, the press whose act just
+ * started. Inputs: the document, the timers, plugins, which lists the open
  * ones, show, which draws a state, now, and unsent, run for a press that got too old.
- * Output: began, late, wait, hold, send and drop. */
+ * Output: began, claim, takeOrigin, reset, late, wait, hold, send and drop. */
 export function createPresses({ document, timers, plugins, show, now, unsent }) {
   const waiting = new Map();
   const held = new Map();
+  const started = new WeakMap();
+  const origins = new WeakMap();
   let down = null;
 
   function release() {
@@ -56,12 +59,34 @@ export function createPresses({ document, timers, plugins, show, now, unsent }) 
   /** Notes the press whose act just started. Inputs: the plugin, the address it was made at
    * and when it was made. */
   function began(plugin, from, at) {
-    plugin.pressed = from;
-    plugin.press = { route: from, handle: plugin.handle, at };
+    origins.set(plugin, from);
+    started.set(plugin, { route: from, handle: plugin.handle, at });
   }
 
   return Object.freeze({
     began,
+
+    /** The press whose act just started, given once. Input: the plugin. Output: its route,
+     * handle and time, or null. */
+    claim(plugin) {
+      const press = started.get(plugin) ?? null;
+      started.delete(plugin);
+      return press;
+    },
+
+    /** The address the owner's last press was made at, given once. Input: the plugin. Output:
+     * the address, or null. */
+    takeOrigin(plugin) {
+      const from = origins.get(plugin) ?? null;
+      origins.delete(plugin);
+      return from;
+    },
+
+    /** Forgets the noted press of a plugin that starts over. Input: the plugin. */
+    reset(plugin) {
+      started.delete(plugin);
+      origins.delete(plugin);
+    },
 
     /** Whether the pointer was held so long that its page was drawn under it. Output: a boolean. */
     late: () => down !== null && down.late,
