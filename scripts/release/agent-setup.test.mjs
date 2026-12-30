@@ -38,11 +38,20 @@ test("the installer asks once, names the four places, and never asks in a silent
   }
 });
 
-test("removing the app takes the step back only when the owner removes it, not when a new version replaces it", async () => {
+test("the question tells what runs at each start and what a silent removal leaves", async () => {
+  const question = (await hooks()).match(/MessageBox MB_YESNO\|MB_ICONQUESTION "([^"]*)" IDNO agent_places_end/u)[1];
+  assert.match(question, /Windows itself runs a small task/u);
+  assert.match(question, /a silent removal leaves it/u);
+});
+
+test("each removal the owner sees takes the step back or says what stays and why", async () => {
   const text = await hooks();
-  const removal = text.slice(text.indexOf("!macro NSIS_HOOK_PREUNINSTALL"));
-  inOrder(removal, ["${IfNot} ${Silent}", "$UpdateMode <> 1", "$EXEDIR != $INSTDIR",
-    'nsExec::ExecToLog \'"${AGENT_ACCESS}" leave\'']);
+  const removal = text.slice(text.indexOf("!macro NSIS_HOOK_POSTUNINSTALL"));
+  assert.doesNotMatch(removal, /\$EXEDIR != \$INSTDIR/u, "a removal started by the installer is not passed over");
+  inOrder(removal, ["${IfNot} ${Silent}", "$UpdateMode <> 1", "$EXEDIR == $INSTDIR", "$PassiveMode == 1", "MB_YESNO",
+    "IDNO agent_leave_end", `nsExec::ExecToStack '"\${AGENT_ACCESS}" leave'`, "$0 == 5", "other Windows accounts",
+    '$0 == 6', '"$1"', "$0 != 0", "${AGENT_LEFT}"]);
+  assert.match(text, /!define AGENT_LEFT "[^"]*was not taken back whole/u);
   assert.match(text, /!define AGENT_ACCESS "\$PROGRAMFILES64\\CrazyAgent Agent Access\\crazyagent-agent-access\.exe"/u);
 });
 
