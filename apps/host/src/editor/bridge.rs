@@ -550,6 +550,9 @@ impl Served {
             "ide.changes" => self.change_list(read(call.args)?),
             "ide.change_files" => self.change_files(&read(call.args)?),
             "ide.change_text" => self.change_text(&read(call.args)?),
+            "ide.accept" => self.change_accept(read(call.args)?),
+            "ide.discard" => self.change_discard(&read(call.args)?),
+            "ide.restore" => self.change_restore(&read(call.args)?),
             "ide.next" => {
                 let Nothing {} = read(call.args)?;
                 Ok(self.asks.take(HOLD))

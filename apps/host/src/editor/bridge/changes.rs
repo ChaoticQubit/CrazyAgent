@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Allowance, Limit, Served, code, locked, titled};
+use sdk::generated::agents::Provide;
+
+use super::{Allowance, CALLER, Limit, Served, code, locked, titled};
 use crate::agents::AgentCaps;
 use crate::agents::reads::sets::{ChangeSet, FileKind, SetFile, SetFiles};
 
@@ -49,6 +51,12 @@ pub trait Sets: Send + Sync {
     fn files(&self, id: &str) -> Result<SetFiles, String>;
     /// What git keeps under the id of a file's content.
     fn content(&self, id: &str, content: &str) -> Result<Vec<u8>, String>;
+    /// Puts a set on its branch as one commit, exactly as its head names it. Output: the commit.
+    fn accept(&self, id: &str, head: &str, message: String) -> Result<String, String>;
+    /// Sets the changes of a set aside, exactly as its head names them.
+    fn discard(&self, id: &str, head: &str) -> Result<(), String>;
+    /// Brings changes set aside back.
+    fn restore(&self, id: &str) -> Result<(), String>;
 }
 
 impl Sets for AgentCaps {
@@ -66,6 +74,25 @@ impl Sets for AgentCaps {
 
     fn content(&self, id: &str, content: &str) -> Result<Vec<u8>, String> {
         self.change_content(id, content).map_err(code)
+    }
+
+    fn accept(&self, id: &str, head: &str, message: String) -> Result<String, String> {
+        #[cfg(test)]
+        let _scope = self.scoped();
+        let accepted = Provide::accept(self, CALLER, id.to_owned(), head.to_owned(), message);
+        accepted.map(|done| done.commit).map_err(code)
+    }
+
+    fn discard(&self, id: &str, head: &str) -> Result<(), String> {
+        #[cfg(test)]
+        let _scope = self.scoped();
+        Provide::discard(self, CALLER, id.to_owned(), head.to_owned()).map_err(code)
+    }
+
+    fn restore(&self, id: &str) -> Result<(), String> {
+        #[cfg(test)]
+        let _scope = self.scoped();
+        Provide::restore(self, CALLER, id.to_owned()).map_err(code)
     }
 }
 
@@ -94,6 +121,29 @@ pub(super) struct Text {
     path: String,
     side: Side,
     page: usize,
+}
+
+/// An accept of a set at the head the owner was shown.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Accept {
+    id: String,
+    head: String,
+    message: String,
+}
+
+/// A discard of a set at the head the owner was shown.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Discard {
+    id: String,
+    head: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Restore {
+    id: String,
 }
 
 /// The project's sets, with whether each copy is to be looked at again at once.
@@ -288,8 +338,8 @@ impl Served {
     }
 
     /// The project's change sets as last read, without their files. It starts a look at the
-    /// copies when none is under way and waits a moment for it; a set that was never read is
-    /// left out and `reading` says so.
+    /// copies when none is under way and waits a moment for it. `reading` says that
+    /// the look goes on or that a set is left out because it was never read.
     pub(super) fn change_list(self: &Arc<Self>, List { anew }: List) -> Result<Value, String> {
         self.may_ask()?;
         let (sets, more) = self.listed_sets()?;
@@ -311,7 +361,7 @@ impl Served {
             .looked
             .wait_timeout_while(locked(&self.changes.held), LOOK_WAIT, |held| held.looking)
             .unwrap_or_else(PoisonError::into_inner);
-        let mut reading = false;
+        let mut reading = held.looking;
         let mut rows = Vec::new();
         for set in &sets {
             let known = held.known.get(&set.id);
@@ -396,6 +446,36 @@ impl Served {
         let content = content.as_ref().ok_or(NO_FILE)?;
         let page = self.paged(&set.id, content)?.page(asked.page);
         page.ok_or_else(|| NO_FILE.to_owned())
+    }
+
+    /// Accepts a set as the owner was shown it. The agents check the head against the files as
+    /// they are now, so a set the editor could not show whole is refused here.
+    pub(super) fn change_accept(&self, asked: Accept) -> Result<Value, String> {
+        self.may_ask()?;
+        let (set, files) = self.shown(&asked.id, &asked.head)?;
+        if !files.whole {
+            return Err("agents_changes_too_large".to_owned());
+        }
+        let commit = self.sets()?.accept(&set.id, &asked.head, asked.message)?;
+        Ok(json!({ "commit": commit, "branch": set.target }))
+    }
+
+    /// Sets a set aside as the owner was shown it.
+    pub(super) fn change_discard(&self, asked: &Discard) -> Result<Value, String> {
+        self.may_ask()?;
+        let (set, _) = self.shown(&asked.id, &asked.head)?;
+        self.sets()?.discard(&set.id, &asked.head)?;
+        Ok(json!({}))
+    }
+
+    /// Brings a set of this project back that was set aside.
+    pub(super) fn change_restore(&self, asked: &Restore) -> Result<Value, String> {
+        self.may_ask()?;
+        let agents = self.sets()?;
+        let sets = agents.sets(&self.project)?;
+        let set = sets.iter().find(|set| set.id == asked.id).ok_or(UNKNOWN)?;
+        agents.restore(&set.id)?;
+        Ok(json!({}))
     }
 
     /// A content's text in pages, read once for as long as its pages are asked for.

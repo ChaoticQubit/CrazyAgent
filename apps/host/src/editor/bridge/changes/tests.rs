@@ -295,6 +295,146 @@ fn a_file_is_given_only_by_its_name_in_the_set_at_the_head_last_listed() {
     }
 }
 
+/// The commit a project's branch is on and what git says is not committed there.
+fn project(place: &Place) -> (String, String) {
+    let run = |args: &[&str]| {
+        let git = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&place.case.project)
+            .output();
+        String::from_utf8(git.expect("git").stdout).unwrap()
+    };
+    (
+        run(&["log", "--format=%H %s", "main"]),
+        run(&["status", "--porcelain", "--", "*.txt"]),
+    )
+}
+
+#[test]
+fn accept_puts_exactly_the_shown_files_on_the_branch_as_one_commit() {
+    let place = place();
+    place.stopped();
+    let (id, head) = place.only();
+    let args = json!({ "id": id, "head": head, "message": "feat: mine" });
+    let landed = place.data("ide.accept", args);
+    let commit = word(&landed["commit"]);
+    assert_eq!(landed, json!({ "commit": commit, "branch": "main" }));
+    let (log, dirty) = project(&place);
+    let first = log.lines().next().unwrap();
+    assert_eq!(
+        (first, dirty.as_str()),
+        (&*format!("{commit} feat: mine"), "")
+    );
+    assert_eq!(log.lines().count(), 2, "{log}");
+    let kept = fs::read_to_string(place.case.project.join("kept.txt")).unwrap();
+    assert_eq!(kept, "changed\n");
+    assert!(
+        place.listed(true).is_empty(),
+        "an accepted set is not listed"
+    );
+    let args = json!({ "id": id, "head": head, "message": "feat: mine" });
+    assert_eq!(
+        place.ask("ide.accept", args),
+        refused("ide_changes_unknown")
+    );
+}
+
+#[test]
+fn a_set_that_moved_since_it_was_listed_is_neither_accepted_nor_discarded() {
+    let place = place();
+    let (_, copy) = place.stopped();
+    let (id, head) = place.only();
+    let before = project(&place);
+    let zeros = "0".repeat(40);
+    fs::write(copy.join("late.txt"), "late\n").unwrap();
+    for (head, code) in [
+        (&head, "agents_changes_moved"),
+        (&zeros, "ide_changes_moved"),
+    ] {
+        let accept = json!({ "id": id, "head": head, "message": "feat: mine" });
+        assert_eq!(place.ask("ide.accept", accept), refused(code));
+        let discard = json!({ "id": id, "head": head });
+        assert_eq!(place.ask("ide.discard", discard), refused(code));
+    }
+    assert_eq!(project(&place), before);
+    assert!(copy.join("late.txt").is_file());
+    let (_, now) = place.only();
+    let args = json!({ "id": id, "head": head, "message": "feat: mine" });
+    assert_eq!(place.ask("ide.accept", args), refused("ide_changes_moved"));
+    let args = json!({ "id": id, "head": now, "message": "feat: mine" });
+    assert_eq!(place.ask("ide.accept", args)["kind"], "ok");
+}
+
+#[test]
+fn discarded_changes_stay_listed_with_their_text_and_come_back() {
+    let place = place();
+    let (_, copy) = place.stopped();
+    let (id, head) = place.only();
+    let restore = json!({ "id": id });
+    let nothing = place.ask("ide.restore", restore.clone());
+    assert_eq!(nothing, refused("agents_nothing_to_restore"));
+    let args = json!({ "id": id, "head": head });
+    assert_eq!(place.data("ide.discard", args), json!({}));
+    assert!(!copy.exists());
+    let sets = place.listed(true);
+    assert_eq!(
+        (&sets[0]["open"], &sets[0]["total"]),
+        (&json!(false), &json!(3))
+    );
+    let kept = word(&sets[0]["head"]);
+    let text = place.text(&id, &kept, "kept.txt", "after", 0);
+    assert_eq!(text["data"]["text"], "changed\n");
+    let args = json!({ "id": id, "head": kept, "message": "feat: mine" });
+    let closed = place.ask("ide.accept", args);
+    assert_eq!(closed, refused("agents_already_closed"));
+    assert_eq!(place.data("ide.restore", restore), json!({}));
+    let sets = place.listed(true);
+    let told = (&sets[0]["open"], &sets[0]["head"], &sets[0]["total"]);
+    assert_eq!(told, (&json!(true), &json!(head), &json!(3)));
+}
+
+#[test]
+fn a_decision_needs_a_set_of_this_project_a_whole_head_and_a_fit_message() {
+    let place = place();
+    let (_, copy) = place.stopped();
+    let (id, head) = place.only();
+    let before = project(&place);
+    let accept = |id: &str, message: &str| json!({ "id": id, "head": head, "message": message });
+    for (id, message, code) in [
+        ("ag-1-1", "feat: mine", "ide_changes_unknown"),
+        (&id, " ", "agents_commit_message_invalid"),
+        (&id, "--amend", "agents_commit_message_invalid"),
+        (&id, "feat: \u{202e}mine", "agents_commit_message_invalid"),
+    ] {
+        assert_eq!(place.ask("ide.accept", accept(id, message)), refused(code));
+    }
+    for (name, args) in [
+        ("ide.discard", json!({ "id": "ag-1-1", "head": head })),
+        ("ide.restore", json!({ "id": "../ag-1-1" })),
+    ] {
+        assert_eq!(place.ask(name, args), refused("ide_changes_unknown"));
+    }
+    for (name, args) in [
+        ("ide.accept", json!({ "id": id, "message": "feat: mine" })),
+        ("ide.discard", json!({ "id": id })),
+        (
+            "ide.discard",
+            json!({ "id": id, "head": head, "files": [] }),
+        ),
+        ("ide.restore", json!({ "id": id, "head": head })),
+    ] {
+        assert_eq!(place.ask(name, args), refused("ide_request_invalid"));
+    }
+    for at in 0..crate::agents::reads::sets::FILES_MAX {
+        fs::write(copy.join(format!("many-{at}")), "x").unwrap();
+    }
+    let (id, head) = place.only();
+    let args = json!({ "id": id, "head": head, "message": "feat: mine" });
+    let large = place.ask("ide.accept", args);
+    assert_eq!(large, refused("agents_changes_too_large"));
+    assert_eq!(project(&place), before);
+}
+
 #[test]
 fn a_set_of_another_project_is_unknown() {
     let place = place();
@@ -312,6 +452,9 @@ fn a_set_of_another_project_is_unknown() {
     let args = json!({ "id": agent.id, "head": head, "after": 0 });
     let files = ask(&other, &session, "ide.change_files", args);
     assert_eq!(files, refused("ide_changes_unknown"));
+    let args = json!({ "id": agent.id, "head": head });
+    let discarded = ask(&other, &session, "ide.discard", args);
+    assert_eq!(discarded, refused("ide_changes_unknown"));
 }
 
 #[test]

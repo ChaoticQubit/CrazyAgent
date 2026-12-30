@@ -280,7 +280,7 @@ impl AgentCaps {
     /// what is no file's content or is over [`TEXT_BYTES_MAX`].
     pub(crate) fn change_content(&self, id: &str, content: &str) -> Result<Vec<u8>, Refusal> {
         #[cfg(test)]
-        let _scope = crate::layout::LayoutScope::enter(&self.layout);
+        let _scope = self.scoped();
         let asked = format!("{content}\n");
         landing::object_id(asked.as_bytes()).map_err(failed)?;
         let root = Self::record(&self.held(), id)?.root;
@@ -291,6 +291,14 @@ impl AgentCaps {
             .ok();
         told.and_then(|told| blob(&told, content).map(<[u8]>::to_vec))
             .ok_or_else(|| failed(TEXT_UNREAD))
+    }
+}
+
+#[cfg(test)]
+impl AgentCaps {
+    /// Points the hooks of a call's own thread at a row's layout while the scope lives.
+    pub(crate) fn scoped(&self) -> crate::layout::LayoutScope {
+        crate::layout::LayoutScope::enter(&self.layout)
     }
 }
 
