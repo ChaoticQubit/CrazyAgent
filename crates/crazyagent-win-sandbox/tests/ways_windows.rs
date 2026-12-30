@@ -2,16 +2,16 @@
 
 mod agent_windows;
 
-use agent_windows::{Agent, list, system, user_folder};
+use agent_windows::{Agent, list, user_folder};
 use crazyagent_win_sandbox::dacl::{ALL_APPLICATION_PACKAGES, entries, holds_allow};
 use crazyagent_win_sandbox::grants::decode;
 use crazyagent_win_sandbox::places::same_entries;
 use crazyagent_win_sandbox::plan::Access;
 use crazyagent_win_sandbox::private::{self, Store};
-use crazyagent_win_sandbox::profile::Capability;
+use crazyagent_win_sandbox::profile::{BoundaryProfile, Capability};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
 use crazyagent_win_sandbox::ways::{WAY_RIGHTS, opened};
-use crazyagent_win_sandbox::{closed_to_agents, elevated, release};
+use crazyagent_win_sandbox::{closed_to_agents, container_sid, elevated, release};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -63,6 +63,19 @@ impl Live {
     }
 }
 
+/// A program of Windows. Input: its file name. Output: its path.
+fn system(program: &str) -> String {
+    format!(
+        r"{}\System32\{program}",
+        std::env::var("SystemRoot").unwrap()
+    )
+}
+
+fn sid(agent: &Agent) -> Vec<u8> {
+    let profile = BoundaryProfile::load(&agent.profile).unwrap();
+    container_sid(&profile.container).unwrap()
+}
+
 fn exits(agent: &Agent) {
     let done = agent.runs(&system("cmd.exe"), &["/d", "/c", "exit 0"]);
     assert!(done.status.success(), "{done:?}");
@@ -84,8 +97,9 @@ fn read(path: &Path) -> (u16, Vec<u8>) {
 /// How many entries a folder's list has for an agent's container, each of which must be the way.
 fn ways(path: &Path, agent: &Agent) -> usize {
     let (_, list) = read(path);
+    let sid = sid(agent);
     let entries = entries(&list).unwrap();
-    let ours = entries.iter().filter(|entry| entry.sid == agent.sid);
+    let ours = entries.iter().filter(|entry| entry.sid == sid);
     ours.inspect(|entry| {
         assert_eq!(
             (entry.allows, entry.flags, entry.mask),
@@ -231,7 +245,7 @@ fn a_release_leaves_the_list_as_it_was() {
     let live = Live::new(&agent);
     for (folder, (control, first)) in above.iter().zip(&before) {
         let now = read(folder);
-        let wanted = opened(first, &agent.sid).unwrap().unwrap();
+        let wanted = opened(first, &sid(&agent)).unwrap().unwrap();
         assert_eq!(now.0, *control);
         assert!(same_entries(&now.1, &wanted), "{folder:?}");
     }
@@ -261,10 +275,10 @@ fn a_release_leaves_the_list_as_it_was() {
     }
 }
 
-/// A folder of Windows stays as it is, also for an administrator, and so does one this user may
-/// not change; the start names it and takes back what it had opened by then.
+/// A folder of Windows stays as it is, also for an administrator; the start names it and takes
+/// back what it had opened by then.
 #[test]
-fn a_folder_this_user_may_not_change_stops_the_start_and_is_named() {
+fn a_folder_of_windows_stops_the_start_and_is_named() {
     let data = PathBuf::from(std::env::var_os("ProgramData").unwrap());
     let shelf = tempfile::tempdir_in(&data).unwrap();
     let tool = shelf.path().join("tool");
@@ -283,7 +297,17 @@ fn a_folder_this_user_may_not_change_stops_the_start_and_is_named() {
     stops_at(&agent, &data, why);
     as_before(&data, &before[0]);
     as_before(top.path(), &before[1]);
+}
 
+/// A folder whose list keeps even its owner from changing it stays as it is, and the start names
+/// it. An administrator who may restore files changes any list, so this row needs a user without
+/// that right.
+#[test]
+#[ignore = "needs an ordinary user, whom Windows holds to the folder's list"]
+fn a_folder_this_user_may_not_change_stops_the_start_and_is_named() {
+    assert!(!elevated().unwrap(), "this row is about an ordinary user");
+    let top = user_folder();
+    let grants = top.path().join("grants");
     let closed = top.path().join("closed");
     let agent = Agent::below(
         "crazyagent.test.ways.closed",
@@ -328,7 +352,8 @@ fn a_box_that_is_no_agents_opens_no_folder() {
 }
 
 /// A folder every container passes already, such as one of an installed program, stays as it is,
-/// though this user could not change it, and nothing is left to take back.
+/// and nothing is left to take back. Run by an ordinary user, the row also shows that the helper
+/// needs no right on the folder that this user lacks.
 #[test]
 fn a_program_folder_every_container_passes_is_left_alone() {
     let program = PathBuf::from(std::env::var_os("ProgramFiles").unwrap()).join("Git");
