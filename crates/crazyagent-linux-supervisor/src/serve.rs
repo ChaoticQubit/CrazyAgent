@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::acts;
 use crate::filter::{self, Call, Calls, Guards};
 use crate::rules::{self, Dest, GitOwn, Held, HeldNodes, Node, Reach, Stamps, Target};
 use crate::sys::{self, Notice};
@@ -36,6 +37,7 @@ const AT_FDCWD: i32 = -100;
 const F_OWNER_PID: i32 = 1;
 const F_OWNER_PGRP: i32 = 2;
 const CREAT_FLAGS: u64 = 0o1101;
+const CGROUP2_SUPER_MAGIC: rustix::fs::FsWord = 0x6367_7270;
 
 /// What one agent's supervisor holds: the ports it may reach and where, when its connects
 /// are guarded; its own git folders, when new entries are guarded; whether its signals
@@ -49,13 +51,15 @@ pub struct Supervised {
 }
 
 impl Supervised {
-    /// The guards the harness's filter carries for this agent. Output: one per rule set.
+    /// The guards the harness's filter carries for this agent. Output: one per rule set, and
+    /// always the one over the limits and priorities of other processes.
     pub fn guards(&self) -> Guards {
         Guards {
             connect: self.reach.is_some(),
             create: self.git.is_some(),
             signal: self.signals,
             held: self.held.is_some(),
+            steer: true,
         }
     }
 }
@@ -77,7 +81,7 @@ fn may_serve(euid: Uid) -> io::Result<()> {
 /// hold and the harness command. Output: its exit code, 128 plus its signal, or why not.
 pub fn run(config: Supervised, command: &mut Command) -> io::Result<i32> {
     let guards = config.guards();
-    assert!(guards != Guards::default());
+    assert!(config != Supervised::default());
     may_serve(rustix::process::geteuid())?;
     let calls = Calls::host().ok_or(io::ErrorKind::Unsupported)?;
     sys::sizes_fit()?;
@@ -200,22 +204,25 @@ fn chain_of(folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
 }
 
 /// The chain [`HeldNodes::holds`], [`HeldNodes::late`] and [`HeldNodes::stored`] need for a
-/// folder: the whole walk when a held tree or store, or the folder one is made in, sits on the
-/// folder's device, else the folder alone, since an agent under Landlock mounts nothing into any. Inputs: the nodes and the folder.
-/// Output: the chain.
+/// folder: the whole walk when something held sits on the folder's device, else the folder alone,
+/// since an agent under Landlock mounts nothing into any. Inputs: the nodes and the folder.
+/// Output: the chain; `EACCES` for a folder on such a device that does not lead up to the root this
+/// process sees ([`HeldNodes::leads_up`]), where nothing tells what lies above it.
 fn chain_for(nodes: &HeldNodes, folder: BorrowedFd<'_>) -> Result<Vec<Node>, Errno> {
     let own = node_of(&rustix::fs::fstat(folder)?);
-    if reaches(nodes, own) {
-        return chain_of(folder);
+    if !reaches(nodes, own) {
+        return Ok(vec![own]);
     }
-    Ok(vec![own])
+    let chain = chain_of(folder)?;
+    let up = nodes.leads_up(&chain);
+    up.then_some(chain).ok_or(Errno::ACCESS)
 }
 
-/// Tells whether a held tree or store, or the folder a held tree is made in, sits on a node's
-/// device. Inputs: the nodes and the node.
+/// Tells whether a held tree or store, or the folder of a held name, sits on a node's device.
+/// Inputs: the nodes and the node.
 fn reaches(nodes: &HeldNodes, own: Node) -> bool {
-    let made = nodes.grown.iter().map(|(folder, _)| folder);
-    let mut held = nodes.trees.iter().chain(&nodes.stores).chain(made);
+    let folders = nodes.names.iter().map(|(folder, _)| folder);
+    let mut held = nodes.trees.iter().chain(&nodes.stores).chain(folders);
     held.any(|held| held.0 == own.0)
 }
 
@@ -231,6 +238,13 @@ fn seen_above(folder: BorrowedFd<'_>, up: usize, name: &OsStr) -> Result<Option<
         Err(Errno::NOENT) => Ok(None),
         Err(errno) => Err(errno),
     }
+}
+
+/// Tells whether a file with more than one name is what a held path names now ([`Held::linked`]).
+/// Inputs: the held places and the file's stat. Output: false for anything else than such a file.
+fn linked(held: &Held, stat: &rustix::fs::Stat) -> bool {
+    let file = FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile;
+    file && stat.st_nlink > 1 && held.linked(node_of(stat), node_at_path)
 }
 
 /// Tells whether open flags may change a file: write, read and write, cut or create.
@@ -471,6 +485,7 @@ impl Server {
             Call::Connect => job.connect(),
             Call::Fcntl | Call::Ioctl => job.owner(call == Call::Fcntl),
             call if filter::SIGNALLING.contains(&call) => job.signal(call),
+            call if filter::STEERING.contains(&call) => job.steer(call),
             Call::Truncate => job.truncate(),
             call if filter::REMOVING.contains(&call) => job.remove(call),
             call if filter::CHANGING.contains(&call) => job.change(call),
@@ -601,6 +616,21 @@ impl Job<'_> {
         };
         let inside = self.inside(target);
         inside.then_some(Answer::Continue).ok_or(Errno::PERM)
+    }
+
+    /// Judges a call that changes how a process runs by its registers and lets the kernel run it
+    /// when it names the caller, a program the agent started or a process group one of them leads,
+    /// never the group this process is in. Input: which call. Output: continue, or `EPERM`.
+    fn steer(&self, call: Call) -> Result<Answer, Errno> {
+        let group = |pid: i32| place_of(pid).map(|stat| stat.group);
+        let target = match acts::steered(call, self.notice.args) {
+            None => return Ok(Answer::Continue),
+            Some(Target::OwnGroup) => Target::Group(group(self.caller.tid).ok_or(Errno::SRCH)?),
+            Some(target) => target,
+        };
+        let shared = |id: i32| group(self.server.own).is_none_or(|own| own == id);
+        let refused = matches!(target, Target::Group(id) if shared(id)) || !self.inside(target);
+        (!refused).then_some(Answer::Continue).ok_or(Errno::PERM)
     }
 
     /// Sends a signal through a process descriptor for the caller: the descriptor is
@@ -794,11 +824,13 @@ impl Job<'_> {
         Ok(nodes.stored(&chain))
     }
 
-    /// Refuses a target the held guard keeps (DEC-185 S2a): by its name first, then by
-    /// what the kernel knows of it and of its folders, those a held name has come to be since
-    /// the start included, so no spelling reaches a held entry. A held entry never gains or
-    /// changes a name, so the target judged is the one acted on. Inputs: the place and whether the target is moved away or removed. Output: Ok,
-    /// or `EACCES`.
+    /// Refuses a target the held guard keeps (DEC-185 S2a): by its path, by its folder and its
+    /// name there, whether or not anything has the name yet ([`HeldNodes::named`]), then by what
+    /// the kernel knows of it and of its folders, those a held name has come to be since the start
+    /// included, so no spelling and no other view of a folder reaches a held entry. A file with
+    /// another name that a held one is now ([`linked`]) is not written either, but that name may
+    /// go. A held entry never gains or changes a name, so the target judged is the one acted on.
+    /// Inputs: the place and whether the target is moved away or removed. Output: Ok, or `EACCES`.
     fn kept(&self, place: &Place, moves: bool) -> Result<(), Errno> {
         let (Some(held), Some(nodes)) = (&self.server.config.held, &self.server.nodes) else {
             return Ok(());
@@ -809,13 +841,17 @@ impl Job<'_> {
         } else {
             held.holds(&entry)
         };
-        let target =
-            match rustix::fs::statat(&place.folder, place.name(), AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => Some(node_of(&stat)),
-                Err(Errno::NOENT) => None,
-                Err(errno) => return Err(errno),
-            };
+        let found = match rustix::fs::statat(&place.folder, place.name(), AtFlags::SYMLINK_NOFOLLOW)
+        {
+            Ok(stat) => Some(stat),
+            Err(Errno::NOENT) => None,
+            Err(errno) => return Err(errno),
+        };
+        let target = found.as_ref().map(node_of);
         let chain = chain_for(nodes, place.folder.as_fd())?;
+        let named = named
+            || nodes.named(chain[0], place.name())
+            || (!moves && found.is_some_and(|stat| linked(held, &stat)));
         let entered = nodes.entered(&chain, &entry);
         let known = if moves {
             nodes.pins(target, &entered)
@@ -844,11 +880,10 @@ impl Job<'_> {
         }
         let node = node_of(&stat);
         let real = real_of(pin)?;
-        if held.holds(&real) || nodes.holds(Some(node), &[]) {
+        if held.holds(&real) || nodes.holds(Some(node), &[]) || linked(held, &stat) {
             return Err(Errno::ACCESS);
         }
-        let named = nodes.names.iter().any(|(folder, _)| folder.0 == node.0);
-        if !named && !reaches(nodes, node) {
+        if !reaches(nodes, node) {
             return Ok(());
         }
         let (Some(folder), Some(name)) = (real.parent(), real.file_name()) else {
@@ -974,6 +1009,7 @@ impl Job<'_> {
     /// path form pins the file its call names ([`Job::pinned`]), a descriptor form (`fchmod`,
     /// `fchown`, a null path on a time call) takes a copy of the caller's descriptor, refused
     /// for an `O_PATH` one, the pin is judged ([`Job::kept_pin`]) and the change is made on it.
+    /// Nothing of a control group is changed, which the engine ends the agent's run through.
     /// An owner or group of -1 stays as it is. Input: which call. Output: zero, or the error.
     fn change(&self, call: Call) -> Result<Answer, Errno> {
         let a = self.notice.args;
@@ -1028,6 +1064,9 @@ impl Job<'_> {
             _ => return Err(Errno::NOSYS),
         };
         self.kept_pin(pin.as_fd())?;
+        if rustix::fs::fstatfs(&pin)?.f_type == CGROUP2_SUPER_MAGIC {
+            return Err(Errno::ACCESS);
+        }
         let id = |raw: u64| Some(raw as u32).filter(|raw| *raw != u32::MAX);
         match change {
             Change::Mode(mode) => {

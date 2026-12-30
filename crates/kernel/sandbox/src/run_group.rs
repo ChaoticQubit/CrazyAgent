@@ -1,5 +1,8 @@
 use kernel_processes::exec::TERMINAL_SHIM;
 use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -98,9 +101,66 @@ pub(crate) fn populated(text: &str) -> Option<bool> {
     }
 }
 
+/// The file of a group that takes the processes moved into it.
+pub(crate) const MEMBERS: &str = "cgroup.procs";
+
+/// Gives this user its own rights back on a group and on each one above it, which any process of
+/// the user may take away and which making, joining and removing a group below them needs. A group
+/// of another user stays as it is. Inputs: the top of the tree, left as it is, and the group's
+/// folder below it. Output: done, or why a group cannot be read or changed.
+pub(crate) fn reopened(top: &Path, group: &Path) -> io::Result<()> {
+    let below = group.strip_prefix(top).ok().filter(|below| plain(below));
+    let below = below.ok_or(io::ErrorKind::InvalidInput)?;
+    let mut at = top.to_path_buf();
+    for part in below.components() {
+        at.push(part);
+        give_back(&at, 0o700)?;
+    }
+    give_back(&group.join(MEMBERS), 0o600)
+}
+
+/// Adds mode bits this user's own file or folder lacks. Inputs: its path and the bits. Output:
+/// done, also for another user's and a link, or why it cannot be read or changed.
+fn give_back(path: &Path, bits: u32) -> io::Result<()> {
+    let stat = fs::symlink_metadata(path)?;
+    let (own, mode) = (rustix::process::geteuid().as_raw(), stat.mode() & 0o7777);
+    if stat.is_symlink() || stat.uid() != own || mode & bits == bits {
+        return Ok(());
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode | bits))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_and_those_above_it_get_their_owners_rights_back_and_the_top_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path().join("top");
+        let [slice, scope] = ["slice", "slice/scope"].map(|name| top.join(name));
+        fs::create_dir_all(&scope).unwrap();
+        fs::write(scope.join(MEMBERS), "").unwrap();
+        let set = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o7777;
+        set(&scope.join(MEMBERS), 0o444);
+        set(&scope, 0);
+        set(&slice, 0o055);
+        set(&top, 0o555);
+        reopened(&top, &scope).unwrap();
+        assert_eq!(mode(&top), 0o555);
+        assert_eq!((mode(&slice), mode(&scope)), (0o755, 0o700));
+        assert_eq!(mode(&scope.join(MEMBERS)), 0o644);
+        fs::create_dir(scope.join("run")).unwrap();
+        fs::remove_dir(scope.join("run")).unwrap();
+        for astray in [temp.path().to_path_buf(), scope.join("../../..")] {
+            assert!(reopened(&top, &astray).is_err(), "{astray:?}");
+        }
+        assert!(reopened(&top, &top.join("gone")).is_err());
+        set(&top, 0o755);
+    }
 
     const HELPER: &str = "/opt/crazyagent/crazyagent-landlock";
 

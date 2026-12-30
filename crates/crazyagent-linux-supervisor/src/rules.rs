@@ -298,6 +298,14 @@ impl Held {
         self.holds(real) || self.entries.iter().chain(&self.trees).any(below)
     }
 
+    /// Tells whether an entry is what a held path names now, for an entry reached by another of its
+    /// names. Inputs: the entry's node and a stat that follows no link, giving none for a path that
+    /// is not there. Output: true also when a stat fails.
+    pub fn linked<E>(&self, entry: Node, now: impl Fn(&Path) -> Result<Option<Node>, E>) -> bool {
+        let mut paths = self.entries.iter().chain(&self.trees);
+        paths.any(|path| !matches!(now(path), Ok(seen) if seen != Some(entry)))
+    }
+
     /// Tells whether a path lies in a held store, where no symlink or folder may be put,
     /// each name compared as [`Held::holds`] compares it. Input: the real, absolute path of
     /// an entry. Output: true for a path in a store, and with any store held, for a path
@@ -329,7 +337,8 @@ pub type Node = (u64, u64);
 /// (DEC-185 S2a): the node of each held entry and tree that exists, the node of each held
 /// tree, the node of every folder above a held path, each held path's folder node with its
 /// last name, for a name that does not exist yet, those of the trees alone in `grown`, the node
-/// of each held store that exists (S2b), and for each opening the node of its tree with its name.
+/// of each held store that exists (S2b), for each opening the node of its tree with its name, and
+/// the node of the root every folder is reached from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HeldNodes {
     pub nodes: Vec<Node>,
@@ -339,6 +348,7 @@ pub struct HeldNodes {
     pub grown: Vec<(Node, OsString)>,
     pub stores: Vec<Node>,
     pub openings: Vec<(Node, OsString)>,
+    pub root: Node,
 }
 
 impl HeldNodes {
@@ -351,7 +361,11 @@ impl HeldNodes {
         held: &Held,
         stat: impl Fn(&Path) -> io::Result<Option<Node>>,
     ) -> io::Result<Self> {
-        let mut nodes = Self::default();
+        let root = stat(Path::new("/"))?.ok_or(io::ErrorKind::NotFound)?;
+        let mut nodes = Self {
+            root,
+            ..Self::default()
+        };
         let entries = held.entries.iter().map(|path| (path, false));
         for (path, tree) in entries.chain(held.trees.iter().map(|path| (path, true))) {
             let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
@@ -408,6 +422,22 @@ impl HeldNodes {
     pub fn holds(&self, target: Option<Node>, chain: &[Node]) -> bool {
         target.is_some_and(|node| self.nodes.contains(&node))
             || chain.iter().any(|folder| self.trees.contains(folder))
+    }
+
+    /// Tells whether a name in a folder is a held one, whether or not anything has it yet and
+    /// whatever path reached the folder. Inputs: the folder's node and the name. Output: true when
+    /// some folder reads the name as one held there.
+    pub fn named(&self, folder: Node, name: &OsStr) -> bool {
+        let name = folded(name);
+        let mut names = self.names.iter();
+        names.any(|(parent, held)| *parent == folder && folded(held) == name)
+    }
+
+    /// Tells whether a folder leads up to the root the held paths start at. Input: its node and
+    /// that of each folder above it, nearest first. Output: false for a folder of a mount that is
+    /// placed nowhere under that root, whose chain shows no held folder above it.
+    pub fn leads_up(&self, chain: &[Node]) -> bool {
+        chain.last() == Some(&self.root)
     }
 
     /// The chain of a target as [`HeldNodes::holds`] judges it: without a held tree that the

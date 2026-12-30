@@ -1,6 +1,8 @@
 use crate::linux::launch::HELPER_NAME;
 use crate::profile::warden::FIRE_TIME;
-use crate::run_group::{MOUNT, Start, is_run_group, name, own, populated, start_of};
+use crate::run_group::{
+    MEMBERS, MOUNT, Start, is_run_group, name, own, populated, reopened, start_of,
+};
 use kernel_processes::exec::Containment;
 use kernel_processes::{fd_wait, spawn_gate};
 use rustix::event::{PollFd, PollFlags};
@@ -25,8 +27,11 @@ pub(crate) const WATCHING: &[u8] = b"W";
 /// How long a start waits for its watcher's word.
 const WATCH_TIME: Duration = Duration::from_secs(2);
 
-/// How long a watcher tries to empty its run's group after the engine is gone.
+/// How long one try of a watcher to empty its run's group takes after the engine is gone.
 pub(crate) const LAST_TIME: Duration = Duration::from_secs(30);
+
+/// How long a watcher waits after a try that did not end its run's group.
+pub(crate) const AGAIN_TIME: Duration = Duration::from_millis(200);
 
 /// The most times one end kills a group that a process joined while it was removed.
 const ROUNDS_MAX: usize = 16;
@@ -44,10 +49,13 @@ static RUNS: AtomicU64 = AtomicU64::new(0);
 
 /// The control group of one run, held open, so a later group of the same name is never taken for
 /// it. The kernel ends every process in it and below it on one write, whatever session, parent or
-/// name the process has, and none outside it.
+/// name the process has, and none outside it. What ends it and what says it is empty are open from
+/// the start, so a later change of a file's mode or owner takes neither away.
 #[derive(Debug)]
 pub(crate) struct Group {
     folder: OwnedFd,
+    kill: File,
+    events: File,
     path: PathBuf,
 }
 
@@ -60,29 +68,28 @@ impl Group {
         }
         let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
         let folder = rustix::fs::open(path, flags, Mode::empty())?;
-        let group = Self {
-            folder,
-            path: path.to_path_buf(),
-        };
-        if rustix::fs::fstatfs(&group.folder)?.f_type != libc::CGROUP2_SUPER_MAGIC {
+        if rustix::fs::fstatfs(&folder)?.f_type != libc::CGROUP2_SUPER_MAGIC {
             return Err(io::Error::other("no unified control group tree"));
         }
-        Ok(group)
+        Ok(Self {
+            kill: file(&folder, "cgroup.kill", OFlags::WRONLY)?,
+            events: file(&folder, "cgroup.events", OFlags::RDONLY)?,
+            folder,
+            path: path.to_path_buf(),
+        })
     }
 
-    /// Makes an empty group for one run below another group. Input: that group's folder. Output:
-    /// the group, or why this process may not make, fill and end one there.
+    /// Makes an empty group for one run below another group, once this user has its own rights on
+    /// that one ([`reopened`]). Input: that group's folder. Output: the group, or why this process
+    /// may not make, fill and end one there.
     fn made(within: &Path) -> io::Result<Self> {
         let run = RUNS.fetch_add(1, Ordering::Relaxed);
         let path = within.join(name(std::process::id(), run));
         assert!(path.starts_with(MOUNT) && is_run_group(&path));
+        reopened(Path::new(MOUNT), within)?;
         rustix::fs::mkdir(&path, Mode::RWXU)?;
         let group = Self::opened(&path).and_then(|group| {
-            group.file("cgroup.kill", OFlags::WRONLY)?;
-            group.file("cgroup.events", OFlags::RDONLY)?;
-            let moves = File::options()
-                .write(true)
-                .open(within.join("cgroup.procs"))?;
+            let moves = File::options().write(true).open(within.join(MEMBERS))?;
             drop(moves);
             Ok(group)
         });
@@ -92,15 +99,10 @@ impl Group {
         group
     }
 
-    fn file(&self, name: &str, access: OFlags) -> rustix::io::Result<File> {
-        let flags = access | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-        rustix::fs::openat(&self.folder, name, flags, Mode::empty()).map(File::from)
-    }
-
     /// Moves this process, and with it every process it starts from now on, into the group.
     /// Output: Ok, or why not, as for a group its run's stop has removed.
     pub(crate) fn join(&self) -> io::Result<()> {
-        self.file("cgroup.procs", OFlags::WRONLY)?.write_all(b"0")
+        file(&self.folder, MEMBERS, OFlags::WRONLY)?.write_all(b"0")
     }
 
     /// Ends every process in the group and removes it, so no process can join it afterwards.
@@ -108,15 +110,19 @@ impl Group {
     pub(crate) fn end(&self, wait: Duration) -> Result<(), &'static str> {
         let until = Instant::now() + wait;
         for _ in 0..ROUNDS_MAX {
-            match self.file("cgroup.kill", OFlags::WRONLY) {
-                Ok(mut kill) => kill.write_all(b"1").map_err(|_| UNREADABLE)?,
-                Err(Errno::NOENT | Errno::NODEV) => return Ok(()),
+            match (&self.kill).write_all(b"1") {
+                Ok(()) => {}
+                Err(error) if removed(&error) => return Ok(()),
                 Err(_) => return Err(UNREADABLE),
             }
             self.emptied(until)?;
             match rustix::fs::unlinkat(rustix::fs::CWD, &self.path, AtFlags::REMOVEDIR) {
                 Ok(()) | Err(Errno::NOENT) => return Ok(()),
                 Err(Errno::BUSY) => {}
+                Err(Errno::ACCESS) => {
+                    let within = self.path.parent().ok_or(UNREADABLE)?;
+                    reopened(Path::new(MOUNT), within).map_err(|_| UNREADABLE)?;
+                }
                 Err(_) => return Err(UNREADABLE),
             }
         }
@@ -126,23 +132,19 @@ impl Group {
     /// Waits for the kernel's word that the group holds no process. Input: until when. Output: Ok,
     /// or the cause.
     fn emptied(&self, until: Instant) -> Result<(), &'static str> {
-        let mut events = match self.file("cgroup.events", OFlags::RDONLY) {
-            Ok(events) => events,
-            Err(Errno::NOENT | Errno::NODEV) => return Ok(()),
-            Err(_) => return Err(UNREADABLE),
-        };
+        let mut events = &self.events;
         loop {
             let mut text = String::new();
             events.rewind().map_err(|_| UNREADABLE)?;
             match events.read_to_string(&mut text) {
                 Ok(_) => {}
-                Err(error) if error.raw_os_error() == Some(libc::ENODEV) => return Ok(()),
+                Err(error) if removed(&error) => return Ok(()),
                 Err(_) => return Err(UNREADABLE),
             }
             if !populated(&text).ok_or(UNREADABLE)? {
                 return Ok(());
             }
-            let mut changed = [PollFd::new(&events, PollFlags::PRI)];
+            let mut changed = [PollFd::new(events, PollFlags::PRI)];
             match fd_wait::ready(&mut changed, Some(until)) {
                 Ok(0) => return Err(NOT_EMPTY),
                 Ok(_) => {}
@@ -152,12 +154,22 @@ impl Group {
     }
 }
 
+fn file(folder: &OwnedFd, name: &str, access: OFlags) -> io::Result<File> {
+    let flags = access | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    Ok(rustix::fs::openat(folder, name, flags, Mode::empty()).map(File::from)?)
+}
+
+/// Whether an error of an open control group file says that the group was removed.
+fn removed(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ENODEV | libc::ENOENT))
+}
+
 /// What ends one run whole: its control group, and a watcher outside it that ends the group when
-/// this process is gone without having done so.
+/// this process is gone, or gave up, without having done so.
 struct RunGroup {
     group: Group,
     watcher: Child,
-    _alive: UnixStream,
+    alive: UnixStream,
 }
 
 impl RunGroup {
@@ -191,7 +203,7 @@ impl RunGroup {
         let held = Self {
             group,
             watcher,
-            _alive: alive,
+            alive,
         };
         if said.is_ok() && word == *WATCHING {
             return Ok(held);
@@ -204,10 +216,22 @@ impl RunGroup {
 }
 
 impl Containment for RunGroup {
-    fn end(mut self: Box<Self>) -> Result<(), &'static str> {
-        let ended = self.group.end(FIRE_TIME);
-        let _ = self.watcher.kill();
-        let _ = self.watcher.wait();
+    /// Ends the group and then its watcher. Where the group's end is not confirmed the watcher
+    /// stays and goes on trying, and a thread waits for it. Output: Ok, or the cause.
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        let Self {
+            group,
+            mut watcher,
+            alive,
+        } = *self;
+        let ended = group.end(FIRE_TIME);
+        if ended.is_ok() {
+            let _ = watcher.kill();
+            let _ = watcher.wait();
+            return ended;
+        }
+        drop(alive);
+        let _ = std::thread::Builder::new().spawn(move || watcher.wait());
         ended
     }
 }
