@@ -8,7 +8,8 @@ use crate::dacl::{
 };
 use crate::plan::granted_read_roots;
 use crate::profile::BoundaryProfile;
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::OsString;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{
@@ -33,10 +34,12 @@ use windows_sys::Win32::System::SystemServices::{
     ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
 
 const TOKEN_USER_BYTES_MAX: usize = 256;
 const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
 const FOLDERS_MAX: usize = 128;
+const HOME_UNITS_MAX: usize = 32768;
 
 const _: () = assert!(
     FILE_CHANGES
@@ -353,12 +356,36 @@ fn security(path: &Path) -> Result<(Vec<u8>, Option<Vec<u8>>), u32> {
 /// The engine's own user SID, read from its process token. Output: the SID bytes, or the
 /// Windows error.
 pub(super) fn user_sid() -> Result<Vec<u8>, u32> {
+    token_user(&process_token()?)
+}
+
+/// This account's own folder, such as `C:\Users\mira`, from the list Windows keeps of its accounts
+/// and never from a variable, which another folder may be put in. Output: the folder, or the
+/// Windows error.
+pub(super) fn user_home() -> Result<PathBuf, u32> {
+    let token = process_token()?;
+    let mut units = vec![0_u16; HOME_UNITS_MAX];
+    let mut size = HOME_UNITS_MAX as u32;
+    // SAFETY: the token is open, and the buffer is writable for the size passed.
+    let found =
+        unsafe { GetUserProfileDirectoryW(token.as_raw_handle(), units.as_mut_ptr(), &mut size) };
+    if found == 0 {
+        return Err(last_error());
+    }
+    let end = units.iter().position(|unit| *unit == 0);
+    units.truncate(end.expect("the name ends in a zero"));
+    Ok(PathBuf::from(OsString::from_wide(&units)))
+}
+
+/// Opens this process's token to read it. Output: the token, or the Windows error.
+fn process_token() -> Result<OwnedHandle, u32> {
     let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `token` outlives the call, which writes one handle to it.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
         return Err(last_error());
     }
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
-    token_user(&token)
+    // SAFETY: the call above gave this handle, and nothing else owns it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
 /// Tells whether the engine runs with an elevated token, as an administrator who accepted
@@ -387,13 +414,7 @@ pub fn elevated_on_request() -> Result<bool, BoundaryError> {
 /// place. Output: nothing, or the Windows error.
 fn own_token<T>(class: TOKEN_INFORMATION_CLASS, value: &mut T) -> Result<(), u32> {
     let bytes = size_of::<T>() as u32;
-    let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: `token` outlives the call, which writes one handle to it.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return Err(last_error());
-    }
-    // SAFETY: the call above gave this handle, and nothing else owns it.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let token = process_token()?;
     let mut written = 0_u32;
     // SAFETY: `value` is writable for the `bytes` told, and both outlive the call.
     let read = unsafe {
