@@ -257,6 +257,22 @@ fn a_skill_that_is_not_the_one_shown_is_not_added_and_its_copy_goes() {
 }
 
 #[test]
+fn a_found_skill_shows_the_code_of_a_blank_that_is_no_space_and_is_added_as_shown() {
+    let tools = Owned {
+        claude: vec![folder("review", "1", "review", "Reviews\u{202f}all.")],
+        ..Owned::default()
+    };
+    let mut store = Kept::default();
+    store.skill("review", "review", "Reviews\u{202f}all.");
+    let found = find(&store, &tools).expect("found");
+    let shown = found.skills[0].description.as_str();
+    assert_eq!(shown, "Reviews\\u{202f}all.");
+    let picked = [wanted("review", "review", shown)];
+    let done = import(&mut store, &mut Owned::default(), None, &picked);
+    assert_eq!(done[0].problem, None);
+}
+
+#[test]
 fn a_skill_already_there_is_refused_and_its_shared_copy_stays() {
     let mut store = Kept::default();
     store.skill("review", "review", "Reviews.");
@@ -272,10 +288,19 @@ fn a_skill_already_there_is_refused_and_its_shared_copy_stays() {
 
 #[test]
 fn all_that_is_offered_can_be_sent_back_in_one_message() {
-    let long = format!("{}{}", "\\".repeat(512), "x".repeat(500));
+    for long in [
+        format!("{}{}", "\\".repeat(512), "x".repeat(500)),
+        format!("x{}{}", "\u{a0}".repeat(400), "x".repeat(200)),
+    ] {
+        sent_in_one_message(&long);
+    }
+}
+
+/// Offers 64 skills with this description and checks that those offered fit in one message.
+fn sent_in_one_message(long: &str) {
     let tools = Owned {
         claude: (0..64)
-            .map(|at| folder(&"f".repeat(255), &format!("{at}"), &format!("s{at}"), &long))
+            .map(|at| folder(&"f".repeat(255), &format!("{at}"), &format!("s{at}"), long))
             .collect(),
         ..Owned::default()
     };

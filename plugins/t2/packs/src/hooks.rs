@@ -41,6 +41,8 @@ const PATH_BYTES_MAX: usize = 1024;
 const OFF_MAX: usize = 256;
 const PROBLEMS_MAX: usize = 64;
 const SHOWN_BYTES_MAX: usize = 200;
+/// What ends a text that is not shown whole.
+pub(crate) const CUT_HERE: &str = " (longer, cut here)";
 /// The ways a command names the folder its files are in.
 const ROOTS: [&str; 2] = ["${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT"];
 /// What Claude Code fills in inside a command before it runs, so the command would not run as
@@ -113,7 +115,7 @@ fn named_there(name: &str) -> String {
     let mut shown = String::new();
     for mark in name.chars() {
         if shown.len() > SHOWN_BYTES_MAX {
-            return format!("{shown} (longer, cut here)");
+            return shown + CUT_HERE;
         }
         match plain(mark.encode_utf8(&mut [0; 4])) {
             true => shown.push(mark),
