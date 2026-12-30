@@ -22,6 +22,9 @@ const ARM_TIME: Duration = Duration::from_secs(2);
 const PROFILE_BYTES_MAX: u64 = 1024 * 1024;
 #[cfg(target_os = "macos")]
 const REPORT_BYTES_MAX: usize = 8;
+/// The shim's word that it began and the warden's first report.
+#[cfg(target_os = "macos")]
+const FIRST_REPORT_BYTES: usize = 2;
 #[cfg(target_os = "macos")]
 const CONFINED_SIGNALS: &str = "(allow signal (target same-sandbox))";
 
@@ -185,18 +188,21 @@ impl Warden {
     /// then reports as unconfirmed.
     fn reported(engine: std::os::unix::net::UnixStream, wait: Duration) -> Self {
         let mut report = Vec::new();
-        let mut first = [0_u8; 1];
-        if engine.set_nonblocking(true).is_ok()
-            && hear(&engine, &mut first, Instant::now() + wait) == Heard::Bytes(1)
-        {
-            report.push(first[0]);
+        let mut next = [0_u8; 1];
+        let deadline = Instant::now() + wait;
+        if engine.set_nonblocking(true).is_ok() {
+            while report.len() < FIRST_REPORT_BYTES
+                && hear(&engine, &mut next, deadline) == Heard::Bytes(1)
+            {
+                report.push(next[0]);
+            }
         }
-        assert!(report.len() <= 1);
+        assert!(report.len() <= FIRST_REPORT_BYTES);
         Self { engine, report }
     }
 
     /// Shuts the engine's end so the warden stops every process left in its run's sandbox,
-    /// then waits up to `wait` for its report: armed, then fired, then closed as the kill
+    /// then waits up to `wait` for its report: begun, armed, then fired, then closed as the kill
     /// reaches the warden too; a warden that already closed its end leaves its report to
     /// decide. Input: the wait. Output: Ok, `warden_unarmed` when the warden found signals
     /// not confined at start, or `warden_unconfirmed` otherwise.
@@ -222,8 +228,8 @@ impl Warden {
             }
         }
         match report.as_slice() {
-            b"AF" => Ok(()),
-            b"U" => Err("warden_unarmed"),
+            b"BAF" => Ok(()),
+            b"BU" => Err("warden_unarmed"),
             _ => Err("warden_unconfirmed"),
         }
     }

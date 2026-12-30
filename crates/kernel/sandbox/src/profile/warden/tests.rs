@@ -120,7 +120,7 @@ fn an_unarmed_warden_that_already_exited_is_still_reported_unarmed() {
     let run = DetachingRun::new(&STAND_IN);
     let (mut child, engine) = unarmed_run(&run);
     let warden = Warden::reported(engine, ARM_TIME);
-    assert_eq!(warden.report, b"U");
+    assert_eq!(warden.report, b"BU");
     assert_eq!(
         hear(
             &warden.engine,
