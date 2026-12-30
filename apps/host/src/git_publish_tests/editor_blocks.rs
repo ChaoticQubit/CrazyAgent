@@ -12,7 +12,7 @@ use super::super::editor::mirror::COPIES;
 use super::super::editor::sign_in::{Found, SignIn, Trust, kept};
 use super::Case;
 use super::editor_reach::Left;
-use crate::layout::host_finding_seed;
+use crate::layout::{LayoutScope, host_finding_seed};
 
 impl Case {
     /// Writes a program of the owner's in their home. Output: its path.
@@ -98,6 +98,7 @@ fn a_bare_name_that_leads_from_the_top_folder_to_a_temp_folder_is_not_used() {
         home: "/home/o".into(),
         looked_in: Vec::new(),
         known: RefCell::default(),
+        all_ssh: None,
     };
     for (key, value) in [
         ("core.sshcommand", "PATH=tmp connect"),
@@ -239,6 +240,61 @@ fn the_blocks_are_those_of_the_server_the_owners_git_settings_lead_to() {
     }
 }
 
+#[test]
+fn the_ssh_settings_of_the_whole_computer_lead_to_blocks_of_the_owner() {
+    let case = Case::following();
+    let all = case.home().join("all");
+    fs::create_dir_all(all.join("more")).unwrap();
+    fs::create_dir(case.home().join(".ssh")).unwrap();
+    let block = |server: &str| format!("Host {server}\n IdentityFile key\n");
+    let trust = Trust {
+        theirs: Vec::new(),
+        open: Box::new(|_| false),
+        home: case.home(),
+        looked_in: Vec::new(),
+        known: RefCell::default(),
+        all_ssh: Some(all.join("ssh_config")),
+    };
+    let judged = |own: &str, all_say: &str| {
+        fs::write(case.home().join(".ssh/config"), own).unwrap();
+        fs::write(all.join("more/1.conf"), all_say).unwrap();
+        fs::write(all.join("ssh_config"), "Host *\nInclude more/*\n").unwrap();
+        trust.unasked(
+            &address("git@github.com:o/x.git").unwrap(),
+            &SignIn::default(),
+        )
+    };
+    for all_say in [
+        "ProxyJump jump\n",
+        "Host github.com\n ProxyCommand ssh -W %h:%p jump\n",
+        "HostName jump\n",
+        "CanonicalizeHostname yes\n",
+        &block("github.com"),
+    ] {
+        let refused = judged(&block("jump"), all_say).expect_err(all_say);
+        assert!(refused.contains("without its whole path"), "{refused}");
+    }
+    assert_eq!(judged(&block("jump"), "SendEnv LANG\n"), Ok(()));
+    let other = "Host unix/*\n ProxyCommand ./connect\n";
+    assert_eq!(judged(&block("jump"), other), Ok(()));
+}
+
+#[test]
+fn a_jump_host_written_as_an_address_is_told_apart() {
+    let case = Case::following();
+    for (jump, server) in [
+        ("[fd00::1]:22", "fd00::1"),
+        ("o@fd00::1", "fd00::1"),
+        ("ssh://o@[fd00::1]:22", "fd00::1"),
+    ] {
+        let text =
+            format!("Host far.invalid\n ProxyJump {jump}\nHost {server}\n IdentityFile key\n");
+        let _none_yet = fs::remove_file(case.home().join("ssh.log"));
+        assert!(case.with_blocks(&text).is_some(), "{jump}");
+        assert!(!case.went_out(), "{jump}");
+    }
+}
+
 /// The keys among `below` that ssh would use for a server, without reaching it.
 fn used_by_ssh(case: &Case, settings: &Path, below: &Path, server: &str) -> BTreeSet<String> {
     let out = Command::new("/usr/bin/ssh")
@@ -341,6 +397,7 @@ fn every_block_ssh_uses_is_judged_and_none_for_other_servers() {
             home: case.home(),
             looked_in: Vec::new(),
             known: RefCell::default(),
+            all_ssh: None,
         };
         let found = Found {
             file: case.home().join(".gitconfig"),
@@ -367,14 +424,27 @@ fn every_block_ssh_uses_is_judged_and_none_for_other_servers() {
 #[test]
 fn a_connection_shared_in_the_temp_folder_is_refused_for_its_own_server_alone() {
     let case = Case::following();
-    let places = Places::from_environment(None, host_finding_seed(&case.layout));
+    let _scope = LayoutScope::enter(&case.layout);
+    let root = case.layout.state_root();
+    let places = Places::from_environment(Some(root), host_finding_seed(&case.layout));
+    let home = case.home();
     let trust = Trust {
         theirs: Vec::new(),
-        open: Box::new(move |step| step.at.starts_with("/tmp") && places.open_to_agents(step)),
+        open: Box::new(move |step| {
+            let made_here = step.at.starts_with(&home) || home.starts_with(&step.at);
+            !made_here && places.open_to_agents(step)
+        }),
         home: case.home(),
         looked_in: Vec::new(),
         known: RefCell::default(),
+        all_ssh: None,
     };
+    let bare = Found {
+        file: case.home().join(".gitconfig"),
+        key: "core.sshcommand".into(),
+        value: Some("ssh -o IdentitiesOnly=yes".into()),
+    };
+    kept(vec![bare], &trust).unwrap();
     fs::create_dir(case.home().join(".ssh")).unwrap();
     let judged = |host: &str| {
         let text = format!("Host {host}\n ControlPath /tmp/ssh-%r@%h:%p\n");

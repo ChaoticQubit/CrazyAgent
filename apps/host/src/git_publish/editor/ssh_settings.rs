@@ -31,6 +31,8 @@ struct Named {
     file: PathBuf,
     by: Option<Line>,
     deep: usize,
+    /// The folder ssh looks in for a file it includes by a short name.
+    beside: PathBuf,
     /// Whether the block it is included from may apply. When it does not, ssh runs the commands
     /// of the file's `Match` lines and uses nothing else of it.
     applies: bool,
@@ -196,12 +198,17 @@ pub(super) fn matching(
     Ok(found)
 }
 
-/// The files one included name leads to. Inputs: the name, its line and what decides. Output: the
-/// files as [`matching`] finds them, or the sentence.
-fn files_of(name: &str, line: &Line, trust: &Trust<'_>) -> Result<Vec<PathBuf>, String> {
+/// The files one included name leads to. Inputs: the name, the folder of a short one, its line and
+/// what decides. Output: the files as [`matching`] finds them, or the sentence.
+fn files_of(
+    name: &str,
+    beside: &Path,
+    line: &Line,
+    trust: &Trust<'_>,
+) -> Result<Vec<PathBuf>, String> {
     let from = match name.strip_prefix('~') {
         Some(rest) => trust.home.join(rest.trim_start_matches('/')),
-        None => trust.home.join(".ssh").join(name),
+        None => beside.join(name),
     };
     let from = from.to_str().ok_or_else(|| line.unclear())?;
     matching(from, trust).map_err(|(why, folder)| {
@@ -247,6 +254,14 @@ fn text_of(file: &Path) -> Option<Vec<u8>> {
     (text.len() as u64 <= FILE_BYTES_MAX).then_some(text)
 }
 
+/// The folder in which ssh looks for what a file of settings includes by a short name, when it is
+/// not itself included: its own for the settings of the whole computer, else the owner's.
+fn beside(file: &Path, trust: &Trust<'_>) -> PathBuf {
+    let all = trust.all_ssh.as_deref().filter(|all| *all == file);
+    let own = all.and_then(Path::parent).map(Path::to_owned);
+    own.unwrap_or_else(|| trust.home.join(".ssh"))
+}
+
 /// Judges files of ssh settings and every file they include: the files themselves and what is
 /// named in them by the blocks that may apply to a server. Inputs: the files, the servers and
 /// what decides whether an agent can change something. Output: nothing, or the sentence for the
@@ -272,6 +287,7 @@ fn judged_once(first: &[PathBuf], hosts: &mut Hosts, trust: &Trust<'_>) -> Resul
                 file: file.clone(),
                 by: None,
                 deep: 0,
+                beside: beside(file, trust),
                 applies: true,
             });
         }
@@ -280,6 +296,7 @@ fn judged_once(first: &[PathBuf], hosts: &mut Hosts, trust: &Trust<'_>) -> Resul
         file,
         by,
         deep,
+        beside: folder,
         applies: included_for,
     }) = waiting.pop_front()
     {
@@ -303,21 +320,29 @@ fn judged_once(first: &[PathBuf], hosts: &mut Hosts, trust: &Trust<'_>) -> Resul
             let more = named_on(&read, &mut applies, included_for, hosts, trust)
                 .map_err(|why| line.refused(why))?;
             hosts.add(&more);
-            let settings = more.settings.into_iter().map(|file| (file, 0, true));
+            let settings = more.settings.into_iter().map(|file| {
+                let folder = beside(&file, trust);
+                (file, 0, folder, true)
+            });
             let mut next: Vec<_> = settings.collect();
             let whole = !text.contains(&0);
             for include in included(&read, whole).map_err(|()| line.unclear())? {
-                let files = files_of(&include, &line, trust)?;
-                next.extend(files.into_iter().map(|file| (file, deep + 1, applies)));
+                let files = files_of(&include, &folder, &line, trust)?;
+                next.extend(
+                    files
+                        .into_iter()
+                        .map(|file| (file, deep + 1, folder.clone(), applies)),
+                );
             }
-            next.retain(|(file, _, applies)| seen.insert((file.clone(), *applies)));
+            next.retain(|(file, _, _, applies)| seen.insert((file.clone(), *applies)));
             if seen.len() > FILES_MAX {
                 return Err(too_many());
             }
-            waiting.extend(next.into_iter().map(|(file, deep, applies)| Named {
+            waiting.extend(next.into_iter().map(|(file, deep, beside, applies)| Named {
                 file,
                 by: Some(line.clone()),
                 deep,
+                beside,
                 applies,
             }));
         }

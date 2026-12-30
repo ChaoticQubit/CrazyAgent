@@ -54,6 +54,8 @@ pub(crate) struct Trust<'t> {
     pub looked_in: Vec<PathBuf>,
     /// What was found out of each place.
     pub known: RefCell<HashMap<Step, bool>>,
+    /// The file ssh takes settings for the whole computer from, when they count.
+    pub all_ssh: Option<PathBuf>,
 }
 
 impl Trust<'_> {
@@ -129,6 +131,7 @@ impl Trust<'_> {
         }
         let mut files = vec![self.home.join(".ssh/config")];
         files.extend_from_slice(&sign_in.ssh.settings);
+        files.extend(self.all_ssh.clone());
         let mut hosts = Hosts::of(address.server());
         hosts.add(&sign_in.ssh);
         ssh_settings::judged(&files, hosts, self)?;
