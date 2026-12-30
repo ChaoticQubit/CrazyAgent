@@ -15,6 +15,8 @@ const SETTINGS: &str = "settings";
 const NAME_CHARS_MAX: usize = 80;
 /// The most suggestions that wait in one place.
 const WAITING_MAX: usize = 64;
+/// The most of them one project's agents have waiting for every project.
+const SHARED_WAITING_MAX: usize = 16;
 /// The most notes of a place, and of all places, that still take one from an agent. The
 /// rest of each place's room is the owner's.
 const AGENT_PLACE_MAX: usize = 150;
@@ -87,12 +89,15 @@ pub(crate) fn propose(
     if records.len() >= AGENT_NOTES_MAX || there().count() >= AGENT_PLACE_MAX {
         return Err(refused("memory_full"));
     }
-    let waiting = there().filter(|record| record.state == NoteState::Waiting);
-    if chosen.ask_first && waiting.count() >= WAITING_MAX {
+    let waiting = || there().filter(|record| record.state == NoteState::Waiting);
+    let own = waiting().filter(|record| record.by.as_deref() == Some(project));
+    let shared_full = everywhere && own.count() >= SHARED_WAITING_MAX;
+    if chosen.ask_first && (waiting().count() >= WAITING_MAX || shared_full) {
         return Err(refused("memory_waiting_full"));
     }
     let state = NoteState::Waiting;
     let number = notes::keep(store, place, &text, state, Some(name(agent)))?;
+    notes::suggested_by(store, number, project)?;
     Ok(kept(number, text))
 }
 
