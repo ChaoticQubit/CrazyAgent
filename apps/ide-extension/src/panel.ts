@@ -11,6 +11,7 @@ export interface Node<T = unknown> {
   icon?: vscode.ThemeIcon;
   menu?: string;
   file?: vscode.Uri;
+  command?: vscode.Command;
   subject?: T;
   children?: Node<T>[];
 }
@@ -45,6 +46,7 @@ function item(node: Node): vscode.TreeItem {
   made.description = node.detail;
   made.iconPath = node.icon;
   made.contextValue = node.menu;
+  made.command = node.command;
   if (node.file) {
     made.resourceUri = node.file;
     made.command = { command: "vscode.open", title: "Open", arguments: [node.file] };

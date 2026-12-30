@@ -37,6 +37,7 @@ exports.activate = activate;
 const vscode = __importStar(require("vscode"));
 const agents_js_1 = require("./agents.js");
 const asked_js_1 = require("./asked.js");
+const changes_view_js_1 = require("./changes-view.js");
 const comments_js_1 = require("./comments.js");
 const context_js_1 = require("./context.js");
 const readonly_js_1 = require("./readonly.js");
@@ -48,12 +49,22 @@ const settings_js_1 = require("./settings.js");
 const sides_js_1 = require("./sides.js");
 const terminal_js_1 = require("./terminal.js");
 const unsaved_js_1 = require("./unsaved.js");
+const warning_js_1 = require("./warning.js");
 const LOST = "This editor is not connected to CrazyAgent, so its side panel cannot work. Press Close editor above it in CrazyAgent, then open it again.";
 function changes(call) {
+    if (!call)
+        return (0, changes_view_js_1.changesView)(undefined);
     const sets = (0, sets_js_1.changeSets)(call);
-    return [sets, ...(0, sides_js_1.sideDocuments)(call), ...(0, scm_js_1.sourceControl)(call, sets), ...(0, comments_js_1.changeComments)(call, sets)];
+    return [
+        sets,
+        ...(0, changes_view_js_1.changesView)(sets),
+        ...(0, sides_js_1.sideDocuments)(call),
+        ...(0, scm_js_1.sourceControl)(call, sets),
+        ...(0, comments_js_1.changeComments)(call, sets),
+        ...(0, warning_js_1.settingsWarning)(sets),
+    ];
 }
 function activate(context) {
     const call = (0, session_js_1.connectHost)(process.env, context.secrets, () => void vscode.window.showErrorMessage(LOST));
-    context.subscriptions.push(...(0, settings_js_1.keepSettings)(process.env), ...(0, unsaved_js_1.reportUnsaved)(call), ...(0, agents_js_1.agentsView)(call), ...(0, context_js_1.contextView)(), ...(0, readonly_js_1.editAnywayCommand)(call), ...(0, terminal_js_1.terminals)(call, process.env), ...(call ? changes(call) : []), ...(call ? (0, asked_js_1.doAsked)(call, new Map([["reveal", reveal_js_1.reveal], ["terminal", (0, terminal_js_1.showTerminal)(call)]])) : []));
+    context.subscriptions.push(...(0, settings_js_1.keepSettings)(process.env), ...(0, unsaved_js_1.reportUnsaved)(call), ...(0, agents_js_1.agentsView)(call), ...(0, context_js_1.contextView)(), ...(0, readonly_js_1.editAnywayCommand)(call), ...(0, terminal_js_1.terminals)(call, process.env), ...changes(call), ...(call ? (0, asked_js_1.doAsked)(call, new Map([["reveal", reveal_js_1.reveal], ["terminal", (0, terminal_js_1.showTerminal)(call)]])) : []));
 }

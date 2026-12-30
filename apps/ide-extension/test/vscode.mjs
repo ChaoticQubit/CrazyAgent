@@ -90,6 +90,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
   }
   const controls = [];
   const commenting = [];
+  const marking = [];
   const readers = new Map();
   const say = (level) => async (...told) => {
     said.push([level, ...told]);
@@ -123,6 +124,16 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
       constructor(...at) {
         this.at = at;
         this.start = { line: at[0], character: at[1] };
+      }
+    },
+    FileDecoration: class {
+      constructor(badge, tooltip, color) {
+        Object.assign(this, { badge, tooltip, color });
+      }
+    },
+    ThemeColor: class {
+      constructor(id) {
+        this.id = id;
       }
     },
     CommentMode: { Editing: 0, Preview: 1 },
@@ -162,6 +173,10 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
         treeDataProvider.onDidChangeTreeData(() => made.loaded.fire());
         views.set(id, made);
         return made;
+      },
+      registerFileDecorationProvider(provider) {
+        marking.push(provider);
+        return { dispose: () => marking.splice(marking.indexOf(provider), 1) };
       },
       showInputBox: async (options) => {
         asked.push(options);
@@ -230,7 +245,7 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
     user.set(key, value);
     configured.fire({ affectsConfiguration: (asked) => asked === key });
   };
-  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, readers, commenting };
+  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts, controls, readers, commenting, marking };
 }
 
 /** Loads a fresh copy of the built extension over a stand-in. Input: the stand-in. */

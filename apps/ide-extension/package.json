@@ -38,6 +38,10 @@
           "name": "Agents"
         },
         {
+          "id": "crazyagent.changes",
+          "name": "Change sets"
+        },
+        {
           "id": "crazyagent.context",
           "name": "Brief and documents"
         }
@@ -145,6 +149,11 @@
         {
           "command": "crazyagent.agents.refresh",
           "when": "view == crazyagent.agents",
+          "group": "navigation"
+        },
+        {
+          "command": "crazyagent.changes.refresh",
+          "when": "view == crazyagent.changes",
           "group": "navigation"
         },
         {

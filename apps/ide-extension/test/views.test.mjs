@@ -29,7 +29,7 @@ async function started(t, stand, env) {
   };
   extension.activate(context);
   await Promise.all(first.values());
-  return { agents: stand.views.get("crazyagent.agents"), context: stand.views.get("crazyagent.context") };
+  return { agents: stand.views.get("crazyagent.agents"), changes: stand.views.get("crazyagent.changes"), context: stand.views.get("crazyagent.context") };
 }
 
 function project(t, files) {
@@ -238,8 +238,9 @@ test("a host that refuses or is gone is said above an empty list", async (t) => 
 });
 
 test("an editor CrazyAgent did not start says so", async (t) => {
-  const { agents } = await started(t, editor(), {});
+  const { agents, changes } = await started(t, editor(), {});
   assert.equal(agents.message, "Open this editor from CrazyAgent to see the project's agents.");
+  assert.equal(changes.message, "Open this editor from CrazyAgent to see the agents' changes.");
 });
 
 test("a key that was taken is said as an error", async (t) => {

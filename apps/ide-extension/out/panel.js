@@ -53,6 +53,7 @@ function item(node) {
     made.description = node.detail;
     made.iconPath = node.icon;
     made.contextValue = node.menu;
+    made.command = node.command;
     if (node.file) {
         made.resourceUri = node.file;
         made.command = { command: "vscode.open", title: "Open", arguments: [node.file] };
