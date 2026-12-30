@@ -1055,7 +1055,29 @@ fn remove_agent_tree_in(layout: &HostLayout, folder: &Path) -> io::Result<()> {
     if !accepted {
         return Err(io::Error::other("host_agent_tree_outside"));
     }
-    fs::remove_dir_all(&found)
+    match fs::remove_dir_all(&found) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => remove_shut_tree(&found),
+        removed => removed,
+    }
+}
+
+/// Removes what is left of an accepted agent folder tree that holds folders shut against their
+/// owner. Input: the canonical folder. Output: done, or the error.
+#[cfg(unix)]
+fn remove_shut_tree(found: &Path) -> io::Result<()> {
+    use std::os::fd::AsFd as _;
+    let (Some(parent), Some(name)) = (found.parent(), found.file_name()) else {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    };
+    let name = name.to_str().ok_or(io::ErrorKind::PermissionDenied)?;
+    let parent = fs::File::open(parent)?;
+    remove_entry(parent.as_fd(), name, "host_agent_tree_shut").map_err(io::Error::other)
+}
+
+/// Windows keeps no owner mode that shuts a folder. Input: the folder. Output: the refusal.
+#[cfg(not(unix))]
+fn remove_shut_tree(_found: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::PermissionDenied.into())
 }
 
 /// Removes a run's agent folder tree, refusing when no layout is set. Input: the folder.
@@ -1142,9 +1164,9 @@ fn empty_folder(
     depth: usize,
     left: &mut usize,
 ) -> Result<(), Option<&'static str>> {
-    use rustix::fs::{Dir, Mode, OFlags, openat};
+    use rustix::fs::{Dir, OFlags};
     let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
-    let folder = openat(parent, name, flags, Mode::empty()).map_err(|_| None)?;
+    let folder = opened_to_owner(parent, name, flags).map_err(|_| None)?;
     let mut held = Vec::new();
     for listed in Dir::read_from(&folder).map_err(|_| None)? {
         let inner = listed.map_err(|_| None)?.file_name().to_owned();
@@ -1156,6 +1178,32 @@ fn empty_folder(
     let below = std::os::fd::AsFd::as_fd(&folder);
     held.iter()
         .try_for_each(|inner| remove_below(below, inner, depth + 1, left))
+}
+
+/// Opens a folder of an open parent, never through a link, and gives this user's own folder
+/// its owner's rwx back where it was taken away, so that what it holds can be removed. Inputs:
+/// the parent, the name and the flags to open with. Output: the open folder, or the error.
+#[cfg(unix)]
+fn opened_to_owner(
+    parent: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::CStr,
+    flags: rustix::fs::OFlags,
+) -> Result<std::os::fd::OwnedFd, rustix::io::Errno> {
+    use rustix::fs::{AtFlags, Mode, chmodat, fchmod, fstat, openat};
+    let folder = match openat(parent, name, flags, Mode::empty()) {
+        Err(rustix::io::Errno::ACCESS) => {
+            chmodat(parent, name, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)?;
+            openat(parent, name, flags, Mode::empty())?
+        }
+        opened => opened?,
+    };
+    let found = fstat(&folder)?;
+    if found.st_uid == rustix::process::geteuid().as_raw()
+        && u32::from(found.st_mode) & 0o700 != 0o700
+    {
+        fchmod(&folder, Mode::RWXU)?;
+    }
+    Ok(folder)
 }
 
 /// Removes one entry of an agent home inside the layout's agents folder, never following a
