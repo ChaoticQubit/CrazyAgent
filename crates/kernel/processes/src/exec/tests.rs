@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod framed;
+
 /// Names the mode a re-entered test binary runs as the child of an exec row.
 const CHILD: &str = "CRAZYAGENT_EXEC_CHILD";
 
@@ -822,7 +824,7 @@ fn stop_ends_an_escaped_descendant_while_the_leader_lives() {
 /// The child process of the exec rows: re-entered from this test binary with its mode in
 /// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
 /// more. Modes: `say`, `both:N`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
-/// `leave:LOCK`, `marker:PATH` and, on Unix, `escape:PATH`.
+/// `leave:LOCK`, `marker:PATH`, `framed` and, on Unix, `escape:PATH`.
 #[test]
 #[ignore = "run only by the exec rows as their child process"]
 fn child_process() {
@@ -922,6 +924,7 @@ fn child_process() {
                 std::thread::park();
             }
         }
+        "framed" => framed::stand_in(out),
         "marker" => {
             std::fs::write(arg, b"ran").unwrap();
             std::process::exit(0);
@@ -1209,6 +1212,7 @@ fn an_ending_is_named_in_plain_words() {
         (Ending::Signal(9), "signal=9"),
         (Ending::ReapFailed(10), "reap_failed errno=10"),
         (Ending::WatchFailed(22), "watch_failed errno=22"),
+        (Ending::Helper(125), "helper code=125"),
     ] {
         assert_eq!(ending.to_string(), words);
     }
