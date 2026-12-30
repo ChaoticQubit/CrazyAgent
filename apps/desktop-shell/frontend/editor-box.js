@@ -365,13 +365,22 @@ export function createEditorBox({ window, document, invoke }) {
     window.requestAnimationFrame(sync);
   }
 
+  /** Acts at once when the box arrives on the IDE tab or the tab is left, without waiting for
+   * a frame; any other change waits for the next one. */
+  function follow() {
+    const here = PROJECT_PAGE.test(window.location.hash);
+    if (visit === null ? here && document.querySelector(BOX) !== null : !here) sync();
+    else soon();
+  }
+
   function recheck() {
     if (visit !== null) visit.placed = "";
     soon();
   }
 
-  new window.MutationObserver(soon).observe(document.body, { subtree: true, childList: true, attributes: true });
-  for (const name of ["resize", "hashchange", "transitionend", "toggle", "scroll", "visibilitychange"]) {
+  new window.MutationObserver(follow).observe(document.body, { subtree: true, childList: true, attributes: true });
+  window.addEventListener("hashchange", follow, true);
+  for (const name of ["resize", "transitionend", "toggle", "scroll", "visibilitychange"]) {
     window.addEventListener(name, soon, true);
   }
   window.setInterval(soon, FOLLOW_MS);
