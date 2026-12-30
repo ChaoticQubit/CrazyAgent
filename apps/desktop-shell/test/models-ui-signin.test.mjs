@@ -120,6 +120,16 @@ test("an account whose sign-out is refused is not deleted", async () => {
   assert.ok((await shown(plugin)).includes("Not confirmed, so nothing changed."));
 });
 
+test("an account whose program is gone or not safe to start is still deleted", async () => {
+  for (const code of ["exec_program_missing", "exec_program_replaceable"]) {
+    const plugin = await open({ "harness.sign_out": refused(code) }, true);
+    await plugin.act("open:1");
+    await plugin.act("delete");
+    await plugin.act("delete-yes");
+    assert.equal(called(plugin, "model.remove").length, 1, code);
+  }
+});
+
 const WAITS = "clock.Tick";
 const drawn = async (plugin) => (await plugin.renderBoth({ page: "accounts" })).desktop;
 
