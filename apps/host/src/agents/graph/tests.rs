@@ -108,6 +108,10 @@ fn a_hidden_folders_names_are_not_in_the_graph() {
             ("deploy/server.key", "x"),
             ("deploy/passwords.txt", "x"),
             ("deploy/notes.txt", "-----BEGIN PRIVATE KEY-----"),
+            (
+                "deploy/credentials.py",
+                "KEY = '-----BEGIN PRIVATE KEY-----'",
+            ),
             ("Old", "a file where a hidden folder was"),
         ],
     );
