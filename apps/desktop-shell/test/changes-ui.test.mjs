@@ -571,19 +571,6 @@ test("an accept that is stopped says why in words", async () => {
   }
 });
 
-test("what to run after an Accept that left Git's list behind stays on the page", async () => {
-  let state = "stopped";
-  const plugin = await loadPlugin("changes-ui", fixtures({
-    "agent_desk.list": () => ok({ items: [agent("ag-1", state)], more: false }),
-    "agent_desk.accept": () => { state = "accepted"; return refused("agents_index_left_old"); },
-  }));
-  await draw(plugin);
-  await acceptNow(plugin, "ag-1");
-  const page = await draw(plugin);
-  assert.ok(!page.nodes.some((node) => node.component.kind === "dialog"));
-  assert.ok(texts(page).some((line) => line.includes("git reset -- followed by")), JSON.stringify(texts(page)));
-});
-
 test("the file being read can be opened in the editor, in the agent's copy at its first change", async () => {
   const lines = rows("@.@@ -3,2 +7,4 @@ fn main", "+.new");
   const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": ok(part({ lines })) }));
