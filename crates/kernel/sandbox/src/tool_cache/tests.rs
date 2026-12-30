@@ -515,23 +515,32 @@ fn an_unlisted_projects_caches_are_set_aside() {
     assert!(runtime.path().join(FOLDER).join(RECORD).is_file());
 }
 
-/// A removal that was refused stays set aside and reports why, and a later sweep finishes it.
+/// What a removal refused is reported once and left alone by the sweeps after it, which still
+/// delete what is set aside later.
 #[test]
-fn a_removal_cut_short_is_finished_by_the_next_sweep() {
+fn a_cache_that_cannot_be_removed_is_tried_and_reported_once() {
     let runtime = tempfile::tempdir().unwrap();
-    cached(runtime.path(), "project", &[&own("mine")]);
-    assert_eq!(
-        set_aside_agents(runtime.path(), "project", &["mine"]),
-        Ok(())
-    );
+    let set_aside = || {
+        cached(runtime.path(), "project", &[&own("mine")]);
+        assert_eq!(
+            set_aside_agents(runtime.path(), "project", &["mine"]),
+            Ok(())
+        );
+    };
+    let asked = || ASKED.with(|asked| asked.borrow().len());
+    set_aside();
     let refusing = priming_hooks(noted_and_kept, priming_fails);
     assert_eq!(
         sweep_removed(&refusing, runtime.path()),
         Err("kept by the stand-in")
     );
-    let hooks = priming_hooks(removed, priming_fails);
+    assert_eq!(sweep_removed(&refusing, runtime.path()), Ok(()));
+    assert_eq!(asked(), 1);
+    set_aside();
+    let hooks = priming_hooks(noted, priming_fails);
     assert_eq!(sweep_removed(&hooks, runtime.path()), Ok(()));
-    assert_eq!(names_in(&runtime.path().join(FOLDER)).len(), 1);
+    assert_eq!(asked(), 2);
+    assert_eq!(names_in(&runtime.path().join(FOLDER)).len(), 2);
 }
 
 /// A link in place of a folder above the caches, to one outside holding a cache of the same

@@ -2,6 +2,7 @@ use crate::policy::{AgentAccess, ToolCacheScope};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
@@ -191,12 +192,13 @@ pub fn set_aside_projects(runtime: &Path, kept: &[String]) -> Result<(), &'stati
 }
 
 /// Deletes everything set aside, through the hooks' removal, which opens what an agent shut and
-/// follows no link. What an earlier run did not finish goes too. One sweep runs at a time.
-/// Inputs: the hooks and the engine runtime folder. Output: Ok once nothing is left, else the
+/// follows no link. What an earlier run did not finish goes too. One sweep runs at a time. What
+/// is refused once is left alone until the host starts again. Inputs: the hooks and the engine
+/// runtime folder. Output: Ok once nothing is left but what an earlier sweep reported, else the
 /// last refusal's code, the other folders still deleted.
 pub fn sweep_removed(hooks: &ToolCacheHooks, runtime: &Path) -> Result<(), &'static str> {
-    static SWEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = SWEEPING
+    static REFUSED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+    let mut refused = REFUSED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(tools) = existing_tools(runtime)? else {
@@ -204,7 +206,8 @@ pub fn sweep_removed(hooks: &ToolCacheHooks, runtime: &Path) -> Result<(), &'sta
     };
     let mut ended = Ok(());
     for name in names(&tools)? {
-        if !name.starts_with(REMOVED) {
+        let place = runtime.join(FOLDER).join(&name);
+        if !name.starts_with(REMOVED) || refused.contains(&place) {
             continue;
         }
         let gone = match rustix::fs::statat(&tools, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
@@ -214,6 +217,9 @@ pub fn sweep_removed(hooks: &ToolCacheHooks, runtime: &Path) -> Result<(), &'sta
             _ => rustix::fs::unlinkat(&tools, name.as_str(), AtFlags::empty())
                 .map_err(|_| "tool_cache_removal_failed"),
         };
+        if gone.is_err() {
+            refused.insert(place);
+        }
         ended = gone.and(ended);
     }
     ended
