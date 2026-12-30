@@ -157,7 +157,7 @@ fn a_change_of_a_copy_waits_for_the_read_of_it_and_no_read_starts_meanwhile() {
     let busy: Vec<_> = (0..AT_ONCE_MAX).map(|_| caps.reads.turn()).collect();
     still_reading(diff(caps, &agent, 0));
     std::thread::scope(|scope| {
-        let removed = scope.spawn(|| caps.reads.changing(Some(&agent.id)).id.is_some());
+        let removed = scope.spawn(|| caps.reads.changing(Some(&agent.id)).is_ok());
         still_reading(diff(caps, &agent, 0));
         assert!(!removed.is_finished(), "the read is still open");
         drop(busy);
