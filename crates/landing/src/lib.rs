@@ -37,7 +37,7 @@ pub const PATH_BYTES_MAX: usize = 4096;
 /// The most paths one skip list names.
 pub const SKIP_PATHS_MAX: usize = 64;
 /// The most commits one walk over an agent's commits starts and stops at.
-pub const TIPS_MAX: usize = 8;
+pub const TIPS_MAX: usize = 16;
 /// The most bytes of a worktree listing.
 pub const LISTING_BYTES_MAX: usize = 8 * 1024 * 1024;
 /// The most entries of a worktree listing.
@@ -232,6 +232,13 @@ pub enum Verb {
         older: String,
         newer: String,
     },
+    /// The best commit two others both hold, read in the repository of the `lease` when one is
+    /// given. It ends with 1 when they share none.
+    MergeBase {
+        lease: Option<Lease>,
+        ours: String,
+        theirs: String,
+    },
     /// The commits the `tips` hold and no `known` commit does, for [`merges::outside`]. A
     /// `shallow` file is not heeded, so it hides no parent.
     OwnCommits {
@@ -378,6 +385,7 @@ impl Verb {
             | Verb::TreeFolder { .. }
             | Verb::StagedSame { .. }
             | Verb::IsAncestor { .. }
+            | Verb::MergeBase { .. }
             | Verb::OwnCommits { .. }
             | Verb::Subject { .. }
             | Verb::Parent { .. }
@@ -712,6 +720,18 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             tail.push("--".into());
             tail
         }
+        Verb::MergeBase {
+            lease,
+            ours,
+            theirs,
+        } => {
+            if let Some(lease) = lease {
+                words.extend(scoped(lease)?);
+            }
+            let mut tail = fixed(&["merge-base", "--end-of-options"]);
+            tail.extend([object(ours)?.to_owned(), object(theirs)?.to_owned()]);
+            tail
+        }
         Verb::DropBranch { branch, old } => {
             let reference = format!("refs/heads/{}", branch_name(branch)?);
             let mut tail = fixed(&["update-ref", "--no-deref", "-d", "--end-of-options"]);
@@ -801,6 +821,14 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         } => {
             all.extend(scope.iter().flat_map(&lease));
             all.extend(tips.iter().chain(known).map(String::as_bytes));
+        }
+        Verb::MergeBase {
+            lease: scope,
+            ours,
+            theirs,
+        } => {
+            all.extend(scope.iter().flat_map(&lease));
+            all.extend([ours.as_bytes(), theirs.as_bytes()]);
         }
         Verb::DropBranch { branch, old } => all.extend([branch.as_bytes(), old.as_bytes()]),
         Verb::BranchRefs { branch }
