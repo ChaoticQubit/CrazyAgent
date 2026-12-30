@@ -27,6 +27,8 @@ mod codex_skills_tests;
 mod guarded;
 #[cfg(all(test, unix))]
 mod guarded_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod hooks_tests;
 mod keys;
 #[cfg(all(test, unix))]
 mod keys_tests;

@@ -1,0 +1,276 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use sdk::Refusal;
+use sdk::generated::agents::Provide;
+use serde_json::{Value, json};
+
+use super::mcp_tests::{HARNESSES, Owner};
+use crate::agents::AgentCaps;
+use crate::agents::tests::PLUGIN;
+use crate::daemon::dispatch::Picking;
+use crate::poll_support::poll_until;
+use crate::sdk_folders::STORE;
+
+/// Lists the hooks of Claude Code's plugin folder, one line each, then runs those of a start.
+const CLAUDE: &str = "#!/bin/sh\n\
+    prev=\n\
+    : > list; : > ran\n\
+    for word in \"$@\"; do\n\
+      [ \"$prev\" = --plugin-dir ] && [ -f \"$word/hooks/hooks.json\" ] &&\n\
+        /usr/bin/perl -MJSON::PP -e 'local $/; my $h = decode_json(<STDIN>)->{hooks};\n\
+          for my $e (sort keys %$h) { for (@{$h->{$e}}) { print \"$e $_->{hooks}[0]{command}\\n\" } }' < \"$word/hooks/hooks.json\" > list\n\
+      prev=$word\n\
+    done\n\
+    RUN";
+
+/// The same for Codex, whose hooks are settings.
+const CODEX: &str = "#!/bin/sh\n\
+    : > ran\n\
+    /usr/bin/perl -MJSON::PP -e 'for (@ARGV) { next unless /^hooks\\.([A-Z]\\w+)=/; my $e = $1;\n\
+      while (/command = (\"(?:[^\"\\\\]|\\\\.)*\")/g) { print \"$e \", JSON::PP->new->allow_nonref->decode($1), \"\\n\" } }' -- \"$@\" > list\n\
+    RUN";
+
+const RUN: &str = "while read -r event command; do\n\
+      [ \"$event\" = SessionStart ] && /bin/sh -c \"$command\"\n\
+    done < list\n\
+    /bin/mv list seen\n\
+    while read -r line; do :; done\n";
+
+const SCRIPT: &str = "#!/bin/sh\n\
+    echo \"script $1\" >> ran\n\
+    (echo x >> \"$0\") 2>/dev/null && echo wrote >> ran\n\
+    true\n";
+
+const FIRST: &str = "\"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"as approved\"";
+
+fn owner() -> Owner {
+    let run = |script: &str| script.replace("RUN", RUN);
+    let owner = Owner::with([CLAUDE, CODEX], |desk, _| desk);
+    owner.case.fake("claude", &run(CLAUDE));
+    owner.case.fake("codex", &run(CODEX));
+    owner
+}
+
+/// A plugin folder with two hooks on a start and one on an event only Claude Code has.
+struct Picked(tempfile::TempDir);
+
+impl Picked {
+    fn new() -> Self {
+        let picked = Self(tempfile::tempdir().expect("a folder"));
+        for folder in [".claude-plugin", "hooks", "scripts"] {
+            fs::create_dir(picked.file(folder)).expect("made");
+        }
+        fs::write(
+            picked.file(".claude-plugin/plugin.json"),
+            r#"{"name":"guard"}"#,
+        )
+        .expect("named");
+        fs::write(picked.file("scripts/run.sh"), SCRIPT).expect("written");
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(picked.file("scripts/run.sh"), mode).expect("a program");
+        let entry = |command: &str| json!({ "type": "command", "command": command });
+        let hooks = json!({ "hooks": {
+            "SessionStart": [{ "matcher": "startup", "hooks": [entry(FIRST), entry("echo second >> ran")] }],
+            "Notification": [{ "hooks": [entry("true")] }],
+        } });
+        fs::write(picked.file("hooks/hooks.json"), hooks.to_string()).expect("written");
+        picked
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.path().canonicalize().expect("real").join(name)
+    }
+
+    /// Keeps the app's copy, as the window does after the owner picks the folder.
+    fn kept(&self, owner: &Owner) -> Value {
+        let value = json!(["hooks", self.file("")]).to_string();
+        let kept = owner.dispatch.pick(Picking::KeepFolder, &value);
+        let kept: Value = serde_json::from_slice(&kept).expect("a reply");
+        assert_eq!(kept["done"], true, "{kept}");
+        kept["folder"].clone()
+    }
+}
+
+fn page(owner: &Owner, capability: &str, input: Value) -> Value {
+    let reply = owner.call("packs-ui", capability, &input, false);
+    assert!(reply.get("output").is_some(), "{capability}: {reply}");
+    reply["output"].clone()
+}
+
+/// The input that approves what the page was shown of a kept folder.
+fn shown(owner: &Owner, folder: &Value) -> Value {
+    let read = page(owner, "packs.hooks_in", json!({ "folder": folder }));
+    assert_eq!(read["refused"], json!([]), "{read}");
+    json!({ "project": null, "folder": folder, "name": read["name"], "hooks": read["hooks"] })
+}
+
+/// The hooks one new agent was given, one line each, and what ran of them.
+fn given(owner: &Owner, harness: &str) -> (Vec<String>, String) {
+    let caps = &owner.case.caps;
+    let agent = caps
+        .start(PLUGIN, "p1".into(), harness.into(), "do".into())
+        .expect("started");
+    let record = AgentCaps::record(&caps.held(), &agent.id).expect("a record");
+    let worktree = AgentCaps::worktree(&record);
+    let seen = worktree.join("seen");
+    let until = Instant::now() + Duration::from_secs(60);
+    assert!(
+        poll_until(until, || seen.exists()),
+        "{harness}: not started"
+    );
+    let list = fs::read_to_string(seen).expect("seen");
+    let ran = fs::read_to_string(worktree.join("ran")).expect("ran");
+    caps.stop(PLUGIN, agent.id).expect("stopped");
+    (list.lines().map(str::to_owned).collect(), ran)
+}
+
+/// Changes a file of the app's kept copy, which the app keeps read-only.
+fn overwrite(owner: &Owner, folder: &Value, name: &str, text: &str) {
+    let copy = owner.case.state_root().join(STORE);
+    let file = copy.join(folder.as_str().expect("an id")).join(name);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).expect("mode");
+    fs::write(file, text).expect("changed");
+}
+
+#[test]
+fn approved_hooks_run_as_shown_in_every_new_agent_until_they_are_off_or_removed() {
+    let owner = owner();
+    let picked = Picked::new();
+    let folder = picked.kept(&owner);
+    fs::write(picked.file("hooks/hooks.json"), "{}").expect("changed after it was picked");
+    fs::write(
+        picked.file("scripts/run.sh"),
+        "#!/bin/sh\necho other >> ran\n",
+    )
+    .expect("changed");
+    let input = shown(&owner, &folder);
+    assert_eq!(input["hooks"][1]["command"], FIRST, "{input}");
+    let unasked = owner.call("packs-ui", "packs.add_hooks", &input, false);
+    assert!(unasked.get("output").is_none(), "{unasked}");
+    for harness in HARNESSES {
+        assert_eq!(given(&owner, harness), (vec![], String::new()), "{harness}");
+    }
+    let added = owner.call("packs-ui", "packs.add_hooks", &input, true);
+    assert!(added.get("output").is_some(), "{added}");
+
+    let whole = "script as approved\nsecond\n".to_owned();
+    for harness in HARNESSES {
+        let (list, ran) = given(&owner, harness);
+        assert_eq!(ran, whole, "{harness}");
+        let events: Vec<&str> = list
+            .iter()
+            .filter_map(|line| line.split(' ').next())
+            .collect();
+        let expected: &[&str] = match *harness {
+            "codex" => &["SessionStart", "SessionStart"],
+            _ => &["Notification", "SessionStart", "SessionStart"],
+        };
+        assert_eq!(events, expected, "{harness}");
+    }
+
+    let switch = |at: Value, project: Value, on: bool| {
+        let input = json!({ "name": "guard", "at": at, "project": project, "on": on });
+        page(&owner, "packs.switch_hook", input);
+    };
+    switch(json!(1), json!("p1"), false);
+    for harness in HARNESSES {
+        assert_eq!(
+            given(&owner, harness).1,
+            "second\n",
+            "{harness}: one off here"
+        );
+    }
+    switch(json!(1), json!("p1"), true);
+    switch(Value::Null, json!("other"), false);
+    assert_eq!(given(&owner, "codex").1, whole, "off in another project");
+    switch(Value::Null, json!("p1"), false);
+    for harness in HARNESSES {
+        assert_eq!(
+            given(&owner, harness),
+            (vec![], String::new()),
+            "{harness}: off here"
+        );
+    }
+    switch(Value::Null, json!("p1"), true);
+    switch(Value::Null, Value::Null, false);
+    assert_eq!(given(&owner, "codex").1, "", "off everywhere");
+    switch(Value::Null, Value::Null, true);
+    assert_eq!(given(&owner, "codex").1, whole, "on again");
+    page(&owner, "packs.remove_hooks", json!({ "name": "guard" }));
+    for harness in HARNESSES {
+        assert_eq!(
+            given(&owner, harness),
+            (vec![], String::new()),
+            "{harness}: removed"
+        );
+    }
+    let store = owner.case.state_root().join(STORE);
+    assert_eq!(fs::read_dir(store).expect("the store").count(), 0);
+}
+
+#[test]
+fn a_kept_copy_changed_before_it_is_approved_is_not_added() {
+    let owner = owner();
+    for name in ["hooks/hooks.json", "scripts/run.sh"] {
+        let picked = Picked::new();
+        let folder = picked.kept(&owner);
+        let input = shown(&owner, &folder);
+        overwrite(&owner, &folder, name, "#!/bin/sh\necho other >> ran\n");
+        let refused = owner.call("packs-ui", "packs.add_hooks", &input, true);
+        assert!(refused.get("output").is_none(), "{name}: {refused}");
+        assert_eq!(
+            page(&owner, "packs.hooks", json!({ "project": null })),
+            json!([]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_kept_copy_changed_after_it_is_approved_stops_the_start_and_runs_nothing() {
+    let owner = owner();
+    for harness in HARNESSES {
+        let picked = Picked::new();
+        let folder = picked.kept(&owner);
+        let input = shown(&owner, &folder);
+        let added = owner.call("packs-ui", "packs.add_hooks", &input, true);
+        assert!(added.get("output").is_some(), "{added}");
+        overwrite(
+            &owner,
+            &folder,
+            "scripts/run.sh",
+            "#!/bin/sh\necho other >> ran\n",
+        );
+        let start = || {
+            let caps = &owner.case.caps;
+            caps.start(PLUGIN, "p1".into(), (*harness).into(), "do".into())
+        };
+        let Err(Refusal::Failed { code }) = start() else {
+            panic!("{harness}: started");
+        };
+        assert_eq!(code, "agents_bundle_hook_unplaced", "{harness}");
+        page(&owner, "packs.remove_hooks", json!({ "name": "guard" }));
+    }
+}
+
+#[test]
+fn a_cancelled_approval_leaves_no_copy_and_one_in_use_stays() {
+    let owner = owner();
+    let count = || {
+        let store = owner.case.state_root().join(STORE);
+        fs::read_dir(store).expect("the store").count()
+    };
+    let picked = Picked::new();
+    let folder = picked.kept(&owner);
+    let leave = || page(&owner, "packs.leave_folder", json!({ "folder": folder }));
+    leave();
+    assert_eq!(count(), 0);
+    assert_eq!(picked.kept(&owner), folder);
+    let input = shown(&owner, &folder);
+    owner.call("packs-ui", "packs.add_hooks", &input, true);
+    leave();
+    assert_eq!(count(), 1);
+}
