@@ -91,13 +91,18 @@ pub(crate) struct Folder {
     pub(crate) had: Option<(Bytes, u32)>,
 }
 
-/// How far a change is. Once its branch has moved it is only ever finished, whatever the
-/// branch does afterwards.
+/// How far a change is. Once it is seen to have moved its branch it is only ever finished,
+/// and once it is being taken back it is only ever undone, whatever the branch does
+/// afterwards.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Stage {
-    /// Its branch has not been seen to have moved.
+    /// The list does not say; what the change left on the disk does.
     #[default]
     Open,
+    /// The project's files and next index are whole, and the branch is next.
+    Ready,
+    /// The change is being taken back.
+    Back,
     Moved,
     /// Its branch has moved and the agent's record is saved.
     Saved,

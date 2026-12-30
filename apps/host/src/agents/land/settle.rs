@@ -68,6 +68,15 @@ fn not_moved(git: &Git<'_>, list: &List) -> &'static str {
     }
 }
 
+/// Whether a stopped change moved its branch. A branch that is where the change was to move
+/// it counts only when the change had come that far, since the owner may have moved it.
+fn went_through(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
+    if list.stage == Stage::Back || !Swap::open(list)?.may_have_moved() {
+        return Ok(false);
+    }
+    Ok(matches!(list.stage, Stage::Moved | Stage::Saved) || moved(git, list)?)
+}
+
 /// Whether a change's branch holds what the change set out to do.
 fn moved(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
     let Some(new) = &list.new else {
@@ -155,6 +164,12 @@ impl AgentCaps {
             if noted.list.lock.is_some() && !Swap::open(&noted.list)?.lock_ours() {
                 return Err(LOCK_TAKEN);
             }
+            noted.list.stage = Stage::Ready;
+            if let Err(why) = noted.write() {
+                noted.list.stage = Stage::Open;
+                return Err(why);
+            }
+            at("ready");
             advanced(git, &noted.list, to.why, id)
         });
         match ran {
@@ -246,7 +261,7 @@ impl AgentCaps {
         mut noted: Noted,
     ) -> Result<bool, &'static str> {
         noted.keep = true;
-        if noted.list.stage == Stage::Open {
+        if !matches!(noted.list.stage, Stage::Moved | Stage::Saved) {
             noted.list.stage = Stage::Moved;
             let _ = noted.write();
         }
@@ -311,10 +326,16 @@ impl AgentCaps {
         .is_ok()
     }
 
-    /// Takes a change back whose branch has not moved. Inputs: its list and why it stopped.
-    /// Output: that reason, or the failure that says where files of the owner's are now.
+    /// Takes a change back that has not moved its branch. The list says so before the first
+    /// file is put back; one that said the change was ready and cannot be written leaves
+    /// everything for the next time. Inputs: its list and why it stopped. Output: that
+    /// reason, or the failure that says where files of the owner's are now.
     fn undone_change(&self, mut noted: Noted, why: &'static str) -> &'static str {
         noted.keep = true;
+        let said = std::mem::replace(&mut noted.list.stage, Stage::Back);
+        if said != Stage::Back && noted.write().is_err() && said == Stage::Ready {
+            return UNSETTLED;
+        }
         let list = &noted.list;
         let Ok(swap) = Swap::open(list) else {
             return UNSETTLED;
@@ -371,7 +392,7 @@ impl AgentCaps {
         let root = noted.list.root.clone();
         let git = self.git(&root);
         let record = noted.list.record.clone();
-        let done = noted.list.stage != Stage::Open || moved(&git, &noted.list)?;
+        let done = went_through(&git, &noted.list)?;
         let why = if done {
             self.finished_change(held, &git, noted)?;
             None
