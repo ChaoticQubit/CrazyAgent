@@ -390,7 +390,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "settings.js"
             || name == "theme.js"
             || name == "context-menu.js"
-            || name == "ask.js"
+            || name == "ask-seen.js"
             || name == "terminals.js"
             || name == "tag.js"
             || name == "dom.js"
@@ -401,6 +401,8 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &[]
         } else if name == "switched.js" {
             &["./route.js", "./settings.js"]
+        } else if name == "ask.js" {
+            &["./ask-seen.js"]
         } else if name == "answers.js" {
             &["./ask.js"]
         } else if name == "notices.js" {
