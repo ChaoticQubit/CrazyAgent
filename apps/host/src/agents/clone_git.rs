@@ -1,10 +1,11 @@
-use std::ffi::CStr;
-use std::fs;
+use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use files::Kind;
 use rustix::fs::RenameFlags;
+
+use crate::layout::remove_in;
 
 /// Folders and files of a copy an agent could write, reached from the unconfined host one
 /// open folder at a time, so no step follows a link.
@@ -101,10 +102,9 @@ impl Copy<'_> {
         let old = files::inside(copy.as_fd(), GIT)?.ok_or(UNSAFE)?;
         alone(copy.as_fd(), FOLDERS_MAX, Some(old.as_fd()))?;
         let admin = self.admin()?;
-        let above = self.root.join(".git/worktrees").join(self.id);
         for (name, _) in files::entries(admin.as_fd())? {
-            if let Some(name) = name.to_str().ok().filter(|name| name.starts_with(PLACE)) {
-                let _ = fs::remove_dir_all(above.join(name));
+            if name.to_bytes().starts_with(PLACE.as_bytes()) {
+                let _ = remove_in(admin.as_fd(), &name);
             }
         }
         let name = format!("{PLACE}{}", random()?);
@@ -122,7 +122,7 @@ impl Copy<'_> {
                 )
             });
         if done.is_err() && holds(place.as_fd(), new.as_fd()) {
-            let _ = fs::remove_dir_all(above.join(name));
+            let _ = CString::new(name).map(|name| remove_in(admin.as_fd(), &name));
         }
         done
     }
