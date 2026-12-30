@@ -269,26 +269,6 @@ impl Below {
         )?)
     }
 
-    /// Gives the owner every right to the folder at a path and to those in it, as far as the
-    /// disk lets it.
-    pub(crate) fn open_up(&self, path: &[u8]) {
-        let mut folders = vec![path.to_vec()];
-        while let Some(folder) = folders.pop() {
-            let Ok(Stood::Folder(mode)) = self.stood(&folder) else {
-                continue;
-            };
-            if mode & 0o700 != 0o700 {
-                let _ = self.set_mode(&folder, mode | 0o700);
-            }
-            let names = self.names(&folder).unwrap_or_default();
-            folders.extend(
-                names
-                    .iter()
-                    .map(|(name, _)| [&folder[..], b"/", name].concat()),
-            );
-        }
-    }
-
     /// Renames what stands at a path to a path below another folder, whose folders are
     /// there, replacing nothing. A disk that cannot do that in one step first gets an empty
     /// file at the new path, which no other program can then make, and the file goes over it.

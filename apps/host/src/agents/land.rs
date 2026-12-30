@@ -1,6 +1,3 @@
-use std::fs;
-use std::io::ErrorKind;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -14,9 +11,8 @@ use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::repository::bounded;
-use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
+use super::{AgentCaps, Held, aside, discarded_git, failed, now_ms, own_branch, rejected, writer};
 use crate::project_policy::caches;
-use below::Below;
 use ignored::{Ignored, NOT_KEPT};
 use in_the_way::Tracked;
 use list::{List, Noted};
@@ -360,8 +356,14 @@ impl AgentCaps {
         }
         record.accepted = None;
         record.landed_on = None;
-        let copy = Self::worktree(&record).try_exists();
-        if copy.map_err(|_| failed("agents_copy_unreadable"))? {
+        let copy = Self::worktree(&record);
+        if copy
+            .try_exists()
+            .map_err(|_| failed("agents_copy_unreadable"))?
+        {
+            if record.own_branch {
+                discarded_git::keep_whole(&record, &copy).map_err(failed)?;
+            }
             record.kept = None;
             record.kept_head = None;
             record.state = State::Stopped;
@@ -425,7 +427,7 @@ impl AgentCaps {
         record.kept_head = head;
         let copy = Self::worktree(&record);
         let aside = match record.own_branch {
-            true => kept.and_then(|_| discarded_git::keep(&record, &copy)),
+            true => kept.and_then(|_| discarded_git::keep(&record, &copy, &self.leaving)),
             false => kept.map(drop),
         };
         let saved = aside
@@ -438,17 +440,27 @@ impl AgentCaps {
         self.remove_copy(&record).map_err(failed)
     }
 
-    /// Removes an agent's worktree, its admin folder, its branch and its own tool caches.
-    /// Each folder must be
-    /// the real folder at its own path, so a link removes nothing outside the project. Nothing is
-    /// removed where git may not change the project ([`Git::may_change`]).
+    /// Removes an agent's copy as [`Self::copy_out`] does. Activity says so when it stays for a
+    /// disk that is mounted in it.
     pub(super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
+        self.copy_out(record).map_err(|code| {
+            if code != aside::HOLDS_DISK {
+                return code;
+            }
+            let state_root = self.layout.state_root();
+            activity::tell(state_root, record, Told::CopyHoldsDisk, now_ms());
+            aside::UNREMOVED
+        })
+    }
+
+    /// Removes an agent's worktree, its admin folder, its branch and its own tool caches. The
+    /// worktree goes out of its place whole or stays there whole, and is deleted meanwhile. Each
+    /// folder must be the real folder at its own path, so a link removes nothing outside the
+    /// project. Nothing is removed where git may not change the project ([`Git::may_change`]).
+    pub(super) fn copy_out(&self, record: &Record) -> Result<(), &'static str> {
         let git = self.git(&record.root);
         git.may_change()?;
-        let lease = Self::lease(record);
-        remove_real_folder(&lease.path)?;
-        at("copy removed");
-        remove_real_folder(&lease.gitdir)?;
+        self.set_copy_aside(record)?;
         let branch = git.run(&Verb::BranchCommit {
             branch: record.branch.clone(),
         })?;
@@ -510,7 +522,8 @@ impl AgentCaps {
         Self::room(held, &root)?;
         git.worktrees_folder().map_err(failed)?;
         if record.own_branch {
-            discarded_git::keep_left(&record, &Self::worktree(&record)).map_err(failed)?;
+            discarded_git::keep_left(&record, &Self::worktree(&record), &self.leaving)
+                .map_err(failed)?;
         }
         self.remove_copy(&record).map_err(failed)?;
         let made = self.copy_again(&git, &record, &kept).map_err(failed);
@@ -528,7 +541,8 @@ impl AgentCaps {
         });
         let ignored = saved.inspect_err(|_| {
             let copy = Self::worktree(&record);
-            if !record.own_branch || discarded_git::keep_left(&record, &copy).is_ok() {
+            if !record.own_branch || discarded_git::keep_left(&record, &copy, &self.leaving).is_ok()
+            {
                 let _ = self.remove_copy(&record);
             }
         })?;
@@ -597,29 +611,6 @@ impl AgentCaps {
     }
 }
 
-/// Removes a folder that is a real folder at exactly its path, with folders in it that are
-/// closed to their owner; an absent one is done.
-pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
-    const UNSAFE: &str = "agents_project_folder_unsafe";
-    const UNREMOVED: &str = "agents_copy_remove_failed";
-    match fs::symlink_metadata(folder) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        found => found.map_err(|_| UNREMOVED)?,
-    };
-    if kernel_sandbox::paths::canonical(folder).map_err(|_| UNSAFE)? != folder {
-        return Err(UNSAFE);
-    }
-    if fs::remove_dir_all(folder).is_ok() {
-        return Ok(());
-    }
-    if let (Some(parent), Some(name)) = (folder.parent(), folder.file_name())
-        && let Ok(parent) = Below::open(parent)
-    {
-        parent.open_up(name.as_bytes());
-    }
-    fs::remove_dir_all(folder).map_err(|_| UNREMOVED)
-}
-
 #[cfg(test)]
 #[path = "land/disk_tests.rs"]
 mod disk_tests;
@@ -663,6 +654,10 @@ pub(super) mod putback_tests;
 #[cfg(test)]
 #[path = "land/reads_tests.rs"]
 mod reads_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "land/removed_tests.rs"]
+mod removed_tests;
 
 #[cfg(test)]
 #[path = "land/runs_tests.rs"]

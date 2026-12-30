@@ -2,6 +2,7 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use landing::merges::Outside;
 use sdk::generated::agents::{Activity, ActivityList};
@@ -123,6 +124,13 @@ pub(super) enum Told<'a> {
     /// The agent's copy was written to since its accept, or not all of it can be looked at, so
     /// it is not removed.
     CopyStays,
+    /// The agent's copy could not be moved out of its place, so all of it is still there.
+    CopyUnremoved,
+    /// A disk is mounted in the agent's copy, so all of the copy is still there.
+    CopyHoldsDisk,
+    /// Some of what was made for the agent could not be deleted and is at this place, given from
+    /// the project's folder.
+    PartLeft(&'a Path),
     /// The agent merged these from outside the project's branch, so nothing was accepted.
     Merged(&'a [Outside]),
     /// The project moved, and a git link of the agent's copy still names its old folder.
@@ -162,8 +170,10 @@ impl Told<'_> {
         match self {
             Self::Settled { done: true, .. } => "landing_finished",
             Self::Settled { done: false, .. } => "landing_undone",
-            Self::Kept(_) | Self::CopyStays => "files_kept",
-            Self::Left(_) | Self::Unlinked => "files_left",
+            Self::Kept(_) | Self::CopyStays | Self::CopyUnremoved | Self::CopyHoldsDisk => {
+                "files_kept"
+            }
+            Self::Left(_) | Self::Unlinked | Self::PartLeft(_) => "files_left",
             Self::OldIndex => "index_left",
             Self::Merged(_) => "not_accepted",
         }
@@ -199,6 +209,18 @@ impl Told<'_> {
             Self::CopyStays => format!(
                 "Files in the agent's copy for \"{goal}\" changed after you accepted it, or could not all be checked, so the copy was kept. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
                 kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::CopyUnremoved => format!(
+                "The agent's copy for \"{goal}\" could not be deleted after you accepted it, so all of it is still there. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent tries again",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::CopyHoldsDisk => format!(
+                "A disk is mounted in the agent's copy for \"{goal}\", so the copy was not deleted. It is in {}/worktrees/{agent} in the project's folder. Eject the disk, then use Remove copy on the agent",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::PartLeft(place) => format!(
+                "Some files of the agent's copy for \"{goal}\" could not be deleted. They are in {} in the project's folder. CrazyAgent tries again when it starts",
+                place.display()
             ),
             Self::Unlinked => format!(
                 "Your project's folder moved, but the agent's copy for \"{goal}\" could not be pointed to the new place, so Git may not work in it. It is in {}/worktrees/{agent} in the project's folder",
@@ -427,7 +449,11 @@ fn tail(file: &Path) -> io::Result<(Vec<u8>, u64)> {
     Ok((bytes, length))
 }
 
+/// Held while a row is added, which may write the whole file again.
+static APPENDING: Mutex<()> = Mutex::new(());
+
 fn append(file: &Path, row: &Row<'_>) -> io::Result<()> {
+    let _alone = APPENDING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(folder) = file.parent() {
         DirBuilder::new()
             .recursive(true)
