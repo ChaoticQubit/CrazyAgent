@@ -8,8 +8,9 @@ const ARROW_PX = 40;
  * Input: the element.
  * Output: look, which measures it now and answers what is unseen: null for nothing, else whether
  * it starts above the view and whether the view is too low to read in; keep, which counts what
- * the last look measured as seen; forget; and to, which gives the place a key scrolls to, never
- * past the first unseen line. */
+ * the last look measured as seen; forget; to, which gives the place a key scrolls to, never past
+ * the first unseen line; and turned, which gives the place a wheel stops at when its own step
+ * would skip a line, else null. */
 export function createSeen(node) {
   let ranges = [];
   let laid = null;
@@ -51,7 +52,7 @@ export function createSeen(node) {
     ranges = ranges.map(([top, end]) => [top, Math.min(end, from)]).filter(([top, end]) => end > top);
     laid = now;
     const { scrollTop: top, clientHeight: view, scrollHeight: all } = node;
-    const low = !(all - view <= 1 || view > LINE_PX);
+    const low = !(all - view <= 1 || view >= 2 * LINE_PX);
     shown = low ? null : [top, all - view - top <= 1 ? all : top + view - LINE_PX];
     const at = gap(joined([...ranges, ...(shown === null ? [] : [shown])].map((range) => [...range])));
     return at === null ? null : { above: at < top, low };
@@ -67,14 +68,24 @@ export function createSeen(node) {
     shown = null;
   }
 
-  function to(key, back) {
+  /** The most one step scrolls, the last place, and where a step down or up ends. */
+  function steps() {
     const { scrollTop: top, clientHeight: view, scrollHeight: all } = node;
-    const page = Math.max(1, view - LINE_PX);
-    const arrow = Math.min(ARROW_PX, page);
     const end = Math.max(0, all - view);
     const unseen = gap(ranges);
     const down = (step) => Math.min(top + step, end, unseen !== null && unseen >= top ? unseen : end);
-    const up = (step) => Math.max(0, top - step);
+    return { page: Math.max(1, view - LINE_PX), end, unseen, down, up: (step) => Math.max(0, top - step) };
+  }
+
+  function turned(by) {
+    const { page, end, down, up } = steps();
+    const place = by > 0 ? down(Math.min(by, page)) : up(Math.min(-by, page));
+    return place === Math.max(0, Math.min(node.scrollTop + by, end)) ? null : place;
+  }
+
+  function to(key, back) {
+    const { page, end, unseen, down, up } = steps();
+    const arrow = Math.min(ARROW_PX, page);
     if (key === "ArrowDown") return down(arrow);
     if (key === "ArrowUp") return up(arrow);
     if (key === "PageDown" || (key === " " && !back)) return down(page);
@@ -83,5 +94,5 @@ export function createSeen(node) {
     return key === "End" ? Math.min(end, unseen ?? end) : null;
   }
 
-  return Object.freeze({ look, keep, forget, to });
+  return Object.freeze({ look, keep, forget, to, turned });
 }

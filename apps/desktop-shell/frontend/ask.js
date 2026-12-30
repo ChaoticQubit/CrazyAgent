@@ -1,15 +1,35 @@
+import { createFit } from "./ask-fit.js";
 import { createSeen } from "./ask-seen.js";
 
 export const ARM_MS = 500;
 export const ASK_MS_MAX = 300_000;
 export const KEY_BYTES_MAX = 1024;
 const UNSAFE = /(?![\n ])[\p{Cc}\p{Cf}\p{Z}\u{2065}\u{e0000}-\u{e001f}]/gu;
+/** What else is drawn as nothing; the selector of an emoji stays. */
+const UNDRAWN = /(?![\u{fe0e}\u{fe0f}])[\p{DI}\u{2800}\u{fff9}-\u{fffc}\u{13430}-\u{13442}\u{16fe4}\u{1d159}]|(?<!\p{Extended_Pictographic})[\u{fe0e}\u{fe0f}](?!\u{20e3})/gu;
+const MARKS = /\p{M}{4,}/gu;
+/** Marks drawn one on top of the other, as accents are. */
+const STACKED = /[\u{0300}-\u{058f}\u{0600}-\u{08ff}\u{1ab0}-\u{1aff}\u{1dc0}-\u{a7ff}\u{fe20}-\u{fe2f}]/gu;
+/** The most marks of a letter, which no script passes, and the most of them that stack and stay
+ * off the next line. */
+const MARKS_MAX = 8;
+const STACKED_MAX = 3;
 
-/** Text safe to show the owner: every control, format and direction character, and every blank
- * that only looks like a space, is written out as its code, so nothing in a value reorders or
- * hides what the sheet says. Input: any text. Output: the shown text. */
+function code(marks) {
+  return [...marks].map((mark) => `\\u{${mark.codePointAt(0).toString(16)}}`).join("");
+}
+
+function piled(marks) {
+  return [...marks].length > MARKS_MAX || (marks.match(STACKED) ?? []).length > STACKED_MAX;
+}
+
+/** Text safe to show the owner: every control, format and direction character, every blank that
+ * is no plain space and every long run of marks on one letter is written out as codes, so
+ * nothing in a value reorders, hides or covers what the sheet says. Input: any text. Output:
+ * the shown text. */
 export function shown(text) {
-  return String(text).replace(UNSAFE, (mark) => `\\u{${mark.codePointAt(0).toString(16)}}`);
+  return String(text).replace(UNSAFE, code).replace(UNDRAWN, code)
+    .replace(MARKS, (marks) => piled(marks) ? code(marks) : marks);
 }
 
 /** Text safe to show on one line: as `shown`, line ends written out too. Input: any text.
@@ -36,11 +56,13 @@ const CHANGED = "This changed since you confirmed it, so nothing ran. Check it a
 const UNTRUSTED = "An agent or this project wrote this line. CrazyAgent can't tell what it does. Run it only if you trust it.";
 const UNBOUNDED = "This project has Full access: the command runs with your user's permissions and no sandbox.";
 const CUT = "Make the window taller.";
+const NARROW = "Make the window wider.";
 const UNCONFIRMED = "Nothing is confirmed yet.";
 
 /** Why a sheet cannot be confirmed yet. Inputs: the label of the value that is not read to its
  * end, none for the sheet's own text, and where the unseen part is. Output: the sentence. */
-function unseenLine(label, { above, low }) {
+function unseenLine(label, { above, low, narrow = false }) {
+  if (narrow) return NARROW;
   if (low) return CUT;
   if (label === null) {
     return above ? "You have not seen all of this. Scroll up to the part you skipped, then you can confirm."
@@ -277,8 +299,17 @@ export function createAsk({ document: doc, root, timers, changed }) {
     let ready = false;
     let early = false;
     let pressed = false;
+    const fit = createFit(panel, [title, made.asker, pinned, body].filter(Boolean));
+    let inside = true;
+    /** The window's size at which a part was too low to read in. It is so until the window has
+     * another one: the shorter line that says it would else make room for the longer one. */
+    let lowAt = null;
     const unseen = () => {
       for (const part of scrolled) part.unread = part.seen.look();
+      if (!inside) return { label: null, unread: { narrow: true } };
+      const size = `${backdrop.clientWidth} ${backdrop.clientHeight}`;
+      if (scrolled.some(({ unread }) => unread?.low)) lowAt = size;
+      if (lowAt === size) return { label: null, unread: { low: true } };
       return scrolled.find((part) => part.unread !== null);
     };
     const say = (part) => {
@@ -293,6 +324,9 @@ export function createAsk({ document: doc, root, timers, changed }) {
      * screen, and so counts as seen. The reason takes room, so a look that shows or hides it is
      * done again. */
     const measure = (drawn) => {
+      const fitted = fit();
+      inside = fitted.inside;
+      if (fitted.changed) for (const { seen } of scrolled) seen.forget();
       const whole = pinned === null || pinned.scrollHeight - pinned.clientHeight <= 1;
       if (cut !== null) cut.hidden = whole;
       let part = unseen();
@@ -371,7 +405,15 @@ export function createAsk({ document: doc, root, timers, changed }) {
       armed = true;
       measure(true);
     }, ARM_MS);
-    for (const { node } of scrolled) node.addEventListener("scroll", () => measure(true));
+    for (const { node, seen } of scrolled) {
+      node.addEventListener("scroll", () => measure(true));
+      node.addEventListener("wheel", (event) => {
+        const top = event.ctrlKey ? null : seen.turned(event.deltaY);
+        if (top === null) return;
+        event.preventDefault();
+        node.scrollTop = top;
+      }, { passive: false });
+    }
     const Watch = doc.defaultView?.ResizeObserver;
     const watch = Watch === undefined ? null : new Watch(() => measure(true));
     const sized = [backdrop, ...(pinned === null ? [] : [pinned, ...pinned.childNodes]), ...long, body, ...body.childNodes];

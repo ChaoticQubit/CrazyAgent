@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { FRONTEND, GO, keyPress, page, place, recording, setup, texts, trusted, where } from "./frame-support.mjs";
 
@@ -88,6 +89,62 @@ test("Tab reaches the fold's own control, and a label is said once for its value
 test("characters that show as nothing are written out", () => {
   assert.equal(shown("a\u00a0b\u2003c\u202fd\u3000e f"), "a\\u{a0}b\\u{2003}c\\u{202f}d\\u{3000}e f");
   assert.equal(shown("a\u2065b\u{e0001}c\u00adz"), "a\\u{2065}b\\u{e0001}c\\u{ad}z");
+});
+
+test("every character the sdk calls unseen is written out, and the selector of an emoji stays", () => {
+  const rust = readFileSync(new URL("../../../crates/sdk/rust/src/text.rs", import.meta.url), "utf8");
+  const list = /fn unseen\(mark: char\) -> bool \{(.*?)\n\}/su.exec(rust)[1];
+  const unseen = [...list.matchAll(/'\\u\{(\w+)\}'(?:\.\.='\\u\{(\w+)\}')?/gu)];
+  assert.ok(unseen.length > 20, `${unseen.length}`);
+  for (const [, first, last = first] of unseen) {
+    for (let point = parseInt(first, 16); point <= parseInt(last, 16); point += 1) {
+      assert.equal(shown(`a${String.fromCodePoint(point)}b`), `a\\u{${point.toString(16)}}b`);
+    }
+  }
+  for (const kept of ["\u2764\ufe0f", "1\ufe0f\u20e3", "\u{1f600}\u{1f44d}\u{1f3fd}"]) assert.equal(shown(kept), kept);
+});
+
+test("a letter with more marks than a script writes shows them as codes, others stay", () => {
+  for (const [mark, most] of [["\u0320", 3], ["\u064e", 3], ["\u20dd", 3], ["\u05b8", 8], ["\u094d", 8], ["\u093e", 8]]) {
+    assert.equal(shown(`x${mark.repeat(most + 1)}y`), `x${`\\u{${mark.codePointAt(0).toString(16)}}`.repeat(most + 1)}y`);
+    assert.equal(shown(`x${mark.repeat(most)}y`), `x${mark.repeat(most)}y`);
+  }
+  assert.ok(!/\p{M}/u.test(shown(`x${"\u0320\u094d".repeat(4)}`)), "marks between do not start the count anew");
+  for (const kept of ["cafe\u0301", "\u0915\u094d\u0937\u093f", "\ud55c\uae00", "\u0628\u0651\u064e", "\u0f67\u0f90\u0fb5\u0fa8\u0fb3\u0fba\u0fbc\u0fbb\u0f82"]) {
+    assert.equal(shown(kept), kept);
+  }
+});
+
+test("the sdk's marks are those of the page", () => {
+  const rust = readFileSync(new URL("../../../crates/sdk/rust/src/marks.rs", import.meta.url), "utf8");
+  const page = readFileSync(new URL("ask.js", FRONTEND), "utf8");
+  for (const name of ["MARKS_MAX", "STACKED_MAX"]) {
+    assert.equal(new RegExp(`${name}: usize = (\\d+);`, "u").exec(rust)[1], new RegExp(`${name} = (\\d+);`, "u").exec(page)[1], name);
+  }
+  const stacks = [.../fn stacks\(mark: char\).*?\{(.*?)\n\}/su.exec(rust)[1].matchAll(/'\\u\{(\w+)\}'\.\.='\\u\{(\w+)\}'/gu)];
+  assert.equal(stacks.map(([, from, to]) => `\\u{${from}}-\\u{${to}}`).join(""), /const STACKED = \/\[(.*?)\]\/gu;/u.exec(page)[1]);
+  const edges = [.../const MARKS: \[u32; \d+\] = \[(.*?)\];/su.exec(rust)[1].matchAll(/0x(\w+)/gu)].map(([, code]) => parseInt(code, 16));
+  const wrong = [];
+  for (let point = 0, at = 0; point <= 0x10ffff; point += 1) {
+    while (at < edges.length && edges[at + 1] < point) at += 2;
+    const mark = at < edges.length && point >= edges[at];
+    if (point >= 0xd800 && point <= 0xdfff) continue;
+    const text = String.fromCodePoint(point);
+    if (mark !== /\p{M}/u.test(text) && !(mark && /\p{Cn}/u.test(text))) wrong.push(point.toString(16));
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("no column of a sheet grows with what it holds", () => {
+  const css = readFileSync(new URL("page.css", FRONTEND), "utf8");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map(([, names, body]) => [names, body]);
+  const has = (name, text) => rules.some(([names, body]) => names.split(",").some((each) => each.trim() === name) && body.includes(text));
+  for (const name of [".ask-body", ".ask-pinned", ".ask-rows"]) {
+    assert.ok(has(name, "display: grid") && has(name, "grid-template-columns: minmax(0, 1fr)"), name);
+  }
+  const columns = rules.filter(([names]) => names.includes(".ask-")).flatMap(([, body]) => body.match(/grid-template-columns:[^;]*/gu) ?? []);
+  assert.ok(columns.every((each) => /^grid-template-columns: (?:fit-content\(40%\) )?minmax\(0, 1fr\)$/u.test(each)), `${columns}`);
+  for (const name of [".ask-value", ".ask-detail", ".ask-words"]) assert.ok(has(name, "white-space: break-spaces"), name);
 });
 
 test("only a trusted press after the sheet has been up for a moment confirms", async () => {

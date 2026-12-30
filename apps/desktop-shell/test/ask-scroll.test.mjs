@@ -168,6 +168,53 @@ test("Page Down, Space, the arrows and End scroll from Cancel or the text and sk
   }
 });
 
+/** Turns the wheel over the body. Output: whether the sheet took the step over. */
+function wheel(sheet, deltaY, extra = {}) {
+  let taken = false;
+  sheet.body.listeners.get("wheel")({ deltaY, preventDefault: () => { taken = true; }, ...extra });
+  if (!taken && extra.ctrlKey !== true) sheet.scroll(sheet.body.scrollTop + deltaY);
+  else sheet.scroll(sheet.body.scrollTop);
+  return taken;
+}
+
+test("a wheel step longer than a low view stops at the next line, both ways, and reads it all", () => {
+  const sheet = sheetOf({ view: 45 });
+  sheet.arm();
+  for (let turns = 0; sheet.go.attrs.get("aria-disabled") === "true"; turns += 1) {
+    const before = sheet.body.scrollTop;
+    assert.equal(wheel(sheet, 100), before + 45 - LINE_PX < 1955);
+    assert.equal(sheet.body.scrollTop, Math.min(before + 45 - LINE_PX, 1955));
+    assert.ok(turns < 100);
+  }
+  assert.equal(sheet.body.scrollTop, 1955);
+  assert.equal(wheel(sheet, -100), true);
+  assert.equal(sheet.body.scrollTop, 1930);
+  assert.equal(wheel(sheet, 100, { ctrlKey: true }), false, "a pinch is not a scroll");
+});
+
+test("a wheel step a view can hold is left to the browser", () => {
+  const sheet = sheetOf();
+  sheet.arm();
+  assert.equal(wheel(sheet, 100), false);
+  assert.equal(sheet.body.scrollTop, 100);
+  assert.equal(wheel(sheet, 9999), true);
+  assert.equal(sheet.body.scrollTop, 100 + VIEW - LINE_PX);
+  sheet.scroll(1600);
+  assert.equal(wheel(sheet, 50), false, "at the end there is nothing to skip");
+});
+
+test("a window too low to read in says so until it has another size", () => {
+  const sheet = sheetOf({ view: LINE_PX });
+  const [backdrop] = where(sheet.root, (node) => node.className.includes("ask-backdrop"));
+  sheet.arm();
+  assert.deepEqual(waits(sheet), ["true", LOW]);
+  sheet.sized({ clientHeight: 60 });
+  assert.deepEqual(waits(sheet), ["true", LOW], "the shorter line made that room");
+  backdrop.clientHeight = 500;
+  sheet.sized({ clientHeight: 60 });
+  assert.deepEqual(waits(sheet), ["true", BELOW]);
+});
+
 test("two steps before the page is drawn go no further than one", () => {
   const sheet = sheetOf();
   sheet.arm();
