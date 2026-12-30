@@ -23,11 +23,19 @@ export interface Shown<T = unknown> {
 
 /**
  * One line of another's text, safe to show: control and direction characters become spaces,
- * a long line is cut and a link a notification would draw stays text. Input: the text. Output: the line.
+ * a long line is cut and a link or an icon the editor would draw stays text. Input: the text. Output: the line.
  */
 export function plain(text: string): string {
-  const line = text.replace(HIDDEN, " ").replace(/\s+/g, " ").replaceAll("](", "] (").trim();
+  const line = text.replace(HIDDEN, " ").replace(/\s+/g, " ").replaceAll("](", "] (").replaceAll("$(", "$ (").trim();
   return [...line].slice(0, CHARS_MAX).join("");
+}
+
+/**
+ * A path as it may be shown: every control and direction character is a sign that something
+ * is there, and nothing is cut. Input: the path. Output: the text.
+ */
+export function shownPath(path: string): string {
+  return path.replace(HIDDEN, "\u{fffd}");
 }
 
 function item(node: Node): vscode.TreeItem {

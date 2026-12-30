@@ -34,13 +34,17 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.plain = plain;
+exports.shownPath = shownPath;
 exports.panel = panel;
 const vscode = __importStar(require("vscode"));
 const CHARS_MAX = 80;
 const HIDDEN = /[\p{Cc}\p{Cf}\u{2028}\u{2029}]+/gu;
 function plain(text) {
-    const line = text.replace(HIDDEN, " ").replace(/\s+/g, " ").replaceAll("](", "] (").trim();
+    const line = text.replace(HIDDEN, " ").replace(/\s+/g, " ").replaceAll("](", "] (").replaceAll("$(", "$ (").trim();
     return [...line].slice(0, CHARS_MAX).join("");
+}
+function shownPath(path) {
+    return path.replace(HIDDEN, "\u{fffd}");
 }
 function item(node) {
     const { Expanded, None } = vscode.TreeItemCollapsibleState;
