@@ -4,6 +4,7 @@ use sdk::Refusal;
 use sdk::generated::agents::Provide;
 
 use super::{Case, PLUGIN, git};
+use crate::agents::land::steps::acting;
 
 /// The case's project with its repository taken away and some files in it.
 fn bare_folder() -> Case {
@@ -96,6 +97,47 @@ fn a_secret_the_ignore_file_takes_back_stops_the_commit() {
             .create_repository(PLUGIN, "p1".into(), seen.commit, seen.left_out, seen.digest);
     assert_eq!(code(made), "agents_repository_changed");
     assert!(!case.project.join(".git").exists());
+}
+
+#[test]
+fn a_first_commit_whose_index_cannot_be_put_in_place_is_finished_at_the_next_start() {
+    for empty in [false, true] {
+        let mut case = bare_folder();
+        let root = case.project.clone();
+        if empty {
+            fs::remove_dir_all(&root).expect("removed");
+            fs::create_dir(&root).expect("an empty folder");
+        }
+        let index = root.join(".git/index");
+        let in_the_way = {
+            let index = index.clone();
+            move |point: &str| {
+                if point == "moved" {
+                    fs::create_dir(&index).expect("in the way");
+                }
+            }
+        };
+        let made = acting(in_the_way, || {
+            if empty {
+                return case.caps.start_repository(&root);
+            }
+            let seen = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+            let (commit, left_out) = (seen.commit, seen.left_out);
+            let made =
+                case.caps
+                    .create_repository(PLUGIN, "p1".into(), commit, left_out, seen.digest);
+            made.map(drop)
+        });
+        assert_eq!(code(made), "agents_landing_unsettled", "empty {empty}");
+        fs::remove_dir(&index).unwrap_or_default();
+        case.caps = case.restarted();
+        let lists = fs::read_dir(case.state_root().join("landings")).expect("the lists");
+        assert_eq!(lists.count(), 0, "empty {empty}");
+        let now = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+        assert_eq!(now.state, "ready", "empty {empty}");
+        assert_eq!(git(&root, &["status", "--porcelain"]), "", "empty {empty}");
+        case.start().expect("an agent starts");
+    }
 }
 
 /// A git run that something ended before it could answer is a failure, never the answer that

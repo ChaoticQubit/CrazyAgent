@@ -128,7 +128,7 @@ fn another_users_folder_is_refused() {
     let theirs = if cfg!(target_os = "macos") {
         "/private/tmp"
     } else {
-        "/tmp"
+        "/var/tmp"
     };
     assert_eq!(case.refused(Path::new(theirs)), "home_source_owner");
 }
@@ -142,6 +142,24 @@ fn a_linked_checkout_is_not_copied() {
     let refusal = copy_in(&case.home, &checked).unwrap_err();
     assert_eq!(refusal.0, "home_copy_linked_checkout");
     assert!(!case.home.join("Tree").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_whose_git_entry_is_a_link_is_not_copied() {
+    let case = case();
+    let outside = case.base.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(outside.join("folder")).unwrap();
+    fs::write(outside.join("file"), "gitdir: /somewhere\n").unwrap();
+    for to in ["file", "folder", "gone"] {
+        let source = case.folder(&format!("elsewhere/{to}"));
+        std::os::unix::fs::symlink(outside.join(to), source.join(".git")).unwrap();
+        let checked = check(&case.home, &case.data, source.to_str().unwrap()).unwrap();
+        let refused = copy_in(&case.home, &checked).map_err(|refusal| refusal.0);
+        assert_eq!(refused, Err("home_copy_linked_checkout".into()), "{to}");
+        assert!(!case.home.join(to).exists(), "{to}");
+    }
 }
 
 #[test]

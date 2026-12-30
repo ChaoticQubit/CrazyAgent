@@ -593,6 +593,10 @@ pub(crate) fn project_folder(
 /// How long a project's page says that its move is done.
 const MOVED_MS: u64 = 60 * 60 * 1000;
 
+/// How a move ended that is done, but for a git link of an agent's copy that names the old
+/// folder and could not be changed.
+pub(crate) const UNLINKED: &str = "projects_move_unlinked";
+
 /// Why a move that cannot be seen to have ended cannot be settled yet. Input: the move.
 /// Output: `projects_copy_disk_away` for a copy, `projects_move_disk_away` when the folder
 /// around either place of a rename is gone too, else `projects_move_lost`.
@@ -614,8 +618,9 @@ pub(crate) fn unseen_code(pending: &ProjectPending) -> &'static str {
 /// `projects_copy_disk_away` for a copy whose projects folder is not there,
 /// `projects_move_disk_away` or `projects_move_lost` for a folder that cannot be seen,
 /// `projects_move_unfinished` for a folder that landed with steps left,
-/// `projects_move_finished` for an hour after a move that went on by itself, the code of why
-/// the last such move did not happen, or none.
+/// `projects_move_finished` for an hour after a move that went on by itself, [`UNLINKED`] as
+/// long after any move it says so of, the code of why the last one that went on by itself did
+/// not happen, or none.
 fn move_state(
     state: &Connection,
     copying: Option<&str>,
@@ -638,9 +643,9 @@ fn move_state(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
     let lately = now_ms.abs_diff(end.at_ms) <= MOVED_MS;
-    Ok(end
-        .code
-        .or_else(|| lately.then(|| "projects_move_finished".to_owned())))
+    let done = end.code.as_deref().is_none_or(|code| code == UNLINKED);
+    let code = end.code.unwrap_or_else(|| "projects_move_finished".into());
+    Ok((lately || !done).then_some(code))
 }
 
 /// Checks the folders to keep a project's agents out of: each an existing folder inside the

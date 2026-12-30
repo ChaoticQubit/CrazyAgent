@@ -248,8 +248,8 @@ pub fn check_found(
 
 /// Copies a checked folder into the projects folder under its own name, through a staging
 /// folder that is checked against the original before it takes that name. The original is
-/// only read. A checkout linked to a repository elsewhere is refused, as its copy would
-/// still share that repository.
+/// only read. A checkout linked to a repository elsewhere, by a git link file or by a `.git`
+/// that is a link itself, is refused, as its copy would still share that repository.
 ///
 /// Inputs: the projects folder and the checked folder.
 ///
@@ -315,7 +315,8 @@ fn copy_through(
     staging: &str,
     placing: Placing<'_>,
 ) -> Result<(), StorageError> {
-    if std::fs::symlink_metadata(source.path.join(".git")).is_ok_and(|found| found.is_file()) {
+    let git = std::fs::symlink_metadata(source.path.join(".git"));
+    if git.is_ok_and(|found| found.is_file() || found.is_symlink()) {
         return Err(refused("home_copy_linked_checkout"));
     }
     let parent = source

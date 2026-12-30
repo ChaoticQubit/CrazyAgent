@@ -113,9 +113,57 @@ fn a_link_that_may_not_be_written_is_passed_over_and_the_rest_are_rewritten() {
     mode(0o555);
     let done = relink(&from, &to);
     mode(0o755);
-    assert_eq!(done, Ok(()));
+    assert_eq!(done, Ok(["a2".into()].into()));
     let read = |at: usize| fs::read_to_string(notes[at].join("gitdir")).unwrap();
     let moved = format!("{}/x/.git\n", to.display());
     assert_eq!((read(0), read(2)), (moved.clone(), moved));
     assert_eq!(read(1), format!("{}/x/.git\n", from.display()));
+}
+
+#[test]
+fn a_link_is_changed_whatever_bytes_it_holds_and_one_that_cannot_be_is_named() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let (from, to) = (base.join("old"), base.join("new"));
+    let below = |root: &std::path::Path| {
+        let theirs = b"/elsewhere/\xff/objects\n";
+        let ours = root.join(".git/objects");
+        [&theirs[..], ours.as_os_str().as_bytes(), b"\n"].concat()
+    };
+    let copies = to.join(".crazyagent/worktrees");
+    let alternates = |name: &str| copies.join(name).join(".git/objects/info/alternates");
+    for name in ["bytes", "closed", "large"] {
+        fs::create_dir_all(alternates(name).parent().unwrap()).unwrap();
+        fs::write(alternates(name), below(&from)).unwrap();
+    }
+    let large = [below(&from), vec![b'x'; 64 * 1024]].concat();
+    fs::write(alternates("large"), &large).unwrap();
+    let mode = |bits| {
+        let closed = copies.join("closed");
+        fs::set_permissions(closed, fs::Permissions::from_mode(bits)).unwrap();
+    };
+    mode(0o000);
+    let done = relink(&from, &to);
+    mode(0o755);
+    assert_eq!(fs::read(alternates("bytes")).unwrap(), below(&to));
+    assert_eq!(fs::read(alternates("large")).unwrap(), large);
+    let left = ["closed", "large"].map(std::ffi::OsString::from);
+    assert_eq!(done, Ok(left.into()));
+}
+
+#[test]
+fn a_folder_of_links_that_cannot_be_read_does_not_stop_a_move() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let (from, to) = (base.join("old"), base.join("new"));
+    let notes = to.join(".git/worktrees");
+    fs::create_dir_all(notes.join("a1")).unwrap();
+    let mode = |bits| fs::set_permissions(&notes, fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o000);
+    let done = relink(&from, &to);
+    mode(0o755);
+    assert_eq!(done, Ok(["worktrees".into()].into()));
 }

@@ -184,6 +184,87 @@ fn a_refusing_port_turns_connects_away_and_stays_taken_while_held() {
     drop(held);
 }
 
+/// A listener kept rebindable shares its port with no bind while it listens, whatever that
+/// bind sets: none reaches its connections. Once it is gone a bind takes the port although a
+/// connection it served is still closing.
+#[cfg(unix)]
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn a_rebindable_listener_keeps_its_port_alone_and_gives_it_back_after() {
+    use nix::sys::socket::{
+        AddressFamily, Backlog, SockFlag, SockType, SockaddrIn, bind, listen, setsockopt, socket,
+        sockopt::{ReuseAddr, ReusePort},
+    };
+    use std::io::{ErrorKind, Read};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::os::fd::AsRawFd;
+    let port = super::free_low_tcp_port().unwrap();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let listener = super::bind_tcp_std_exclusive(address).unwrap();
+    super::keep_port_rebindable(&listener).unwrap();
+    for bound in [
+        super::bind_tcp_std_exclusive(address),
+        super::bind_tcp_std(address),
+    ] {
+        assert_eq!(bound.unwrap_err().kind(), ErrorKind::AddrInUse);
+    }
+    for reuse_port in [false, true] {
+        let second = super::guarded(|| {
+            socket(
+                AddressFamily::Inet,
+                SockType::Stream,
+                SockFlag::empty(),
+                None,
+            )
+        })
+        .unwrap();
+        match reuse_port {
+            true => setsockopt(&second, ReusePort, &true).unwrap(),
+            false => setsockopt(&second, ReuseAddr, &true).unwrap(),
+        }
+        let taken = bind(
+            second.as_raw_fd(),
+            &SockaddrIn::from(std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
+        )
+        .and_then(|()| listen(&second, Backlog::MAXCONN));
+        assert_eq!(
+            taken,
+            Err(nix::errno::Errno::EADDRINUSE),
+            "SO_REUSEPORT {reuse_port}"
+        );
+    }
+    let beside: Vec<_> = ["0.0.0.0", "::"]
+        .into_iter()
+        .map(|any| super::bind_tcp_std((any, port)))
+        .collect();
+    if cfg!(target_os = "linux") {
+        for bound in &beside {
+            assert!(bound.is_err(), "a wildcard listener beside: {bound:?}");
+        }
+    }
+    let mut near = super::connect_tcp_std(address).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let far = loop {
+        match super::accept_tcp_std(&listener) {
+            Ok((far, _)) => break far,
+            Err(error) => assert!(
+                error.kind() == ErrorKind::WouldBlock && std::time::Instant::now() < deadline,
+                "the connection went elsewhere: {error}"
+            ),
+        }
+        std::thread::yield_now();
+    };
+    drop(beside);
+    drop(far);
+    assert_eq!(near.read(&mut [0; 1]).unwrap(), 0, "closed by this end");
+    drop(near);
+    drop(listener);
+    let held = super::bind_tcp_std_exclusive(address).unwrap_err();
+    assert_eq!(held.kind(), ErrorKind::AddrInUse, "still closing: {held}");
+    super::bind_tcp_std(address).expect("a closing port is taken again");
+}
+
 /// 2.4.3 W10: a stream accepted from a non-blocking listener, as the model proxy's are, is
 /// blocking on every system, so a read with a timeout waits that long for the client
 /// instead of failing at once (Winsock hands the listener's mode to the accepted socket).

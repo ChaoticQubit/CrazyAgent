@@ -2,8 +2,8 @@
 //! the project from then on. No folder is moved or deleted.
 
 use super::{
-    Dispatch, Settled, StorageCaps, Task, hold, keep_ends, relink, settle, settle_all, step,
-    store_failed, tell,
+    Dispatch, Settled, StorageCaps, Task, UNLINKED, hold, keep_end, keep_ends, settle, settle_all,
+    step, store_failed, tell,
 };
 use super::{HOST_STOPPING, HostLog, Step};
 use crate::daemon::requests::refused;
@@ -162,6 +162,7 @@ impl Dispatch {
             folder,
             ..
         } = found;
+        let mut left = false;
         if folder != pending.origin && folder != pending.target {
             let back = ProjectPending {
                 origin: pending.target.clone(),
@@ -171,13 +172,18 @@ impl Dispatch {
             for next in [Step::Records, Step::Policy] {
                 step(next, &mut db, agents, &self.serving, &back)?;
             }
-            relink(&pending.target, &folder)?;
+            left = agents.relinked(project, &pending.target, &folder)?;
         }
         let ended = switch(&mut db, &pending, &name, &folder, &home)?;
         let done = settle(&mut db, agents, &self.serving, &ended);
+        if let Ok(Settled::Finished { unlinked }) = done
+            && (unlinked || left)
+        {
+            keep_end(&db, project, Some(UNLINKED));
+        }
         tell(&mut db, &self.switches, &self.serving);
         match done? {
-            Settled::Finished => Ok(()),
+            Settled::Finished { .. } => Ok(()),
             Settled::Away(code) => Err(code.into()),
             Settled::Stayed => Err("projects_move_changed".into()),
         }
