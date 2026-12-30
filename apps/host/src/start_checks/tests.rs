@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use kernel_processes::finding::Places;
 use kernel_sandbox::paths::canonical;
 
-use super::{PROGRAM_REPLACEABLE, RunBy, each_passes, may_start, refused};
+use super::{
+    PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME, RunBy, each_passes, handed_to, may_start, refused,
+};
 use crate::git_remote::git_in;
 use crate::layout::{HostLayout, LayoutScope};
 use crate::sdk_exec::{PROGRAM_MISSING, program_words};
@@ -203,11 +205,70 @@ fn a_file_that_cannot_be_read_is_refused_whichever_it_is() {
     assert_eq!(each_passes(&files, |_| Ok(())), Ok(()));
     for unread in files {
         let check = |file: &Path| match file == unread {
-            true => Err("could not read it".to_owned()),
+            true => Err((PROGRAM_REPLACEABLE, "could not read it".to_owned())),
             false => Ok(()),
         };
         assert_eq!(each_passes(&files, check), Err(PROGRAM_REPLACEABLE));
     }
+    let named = |_: &Path| Err((PROGRAM_SECOND_NAME, "a second name".to_owned()));
+    assert_eq!(each_passes(&files, named), Err(PROGRAM_SECOND_NAME));
+}
+
+/// A git of Git for Windows is judged with the programs it hands its work to, those that are
+/// there, and no other program is.
+#[test]
+fn a_git_is_judged_with_the_programs_it_hands_its_work_to() {
+    let case = Case::with("other");
+    let git = case.root.join("tools").join("cmd").join("git.exe");
+    assert!(handed_to(&git).is_empty());
+    let made: Vec<PathBuf> = [
+        "ucrt64/bin/git.exe",
+        "mingw64/bin/git.exe",
+        "usr/bin/sh.exe",
+    ]
+    .iter()
+    .map(|file| {
+        let file = case.root.join("tools").join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
+        std::fs::write(&file, "").expect("a program");
+        file
+    })
+    .collect();
+    assert_eq!(handed_to(&git), made);
+    assert_eq!(handed_to(&made[0]), made[1..]);
+    assert!(handed_to(&git.with_file_name("other.exe")).is_empty());
+}
+
+/// A git whose own file passes is refused while a lower program could change the one it hands
+/// its work to.
+#[cfg(windows)]
+#[test]
+fn a_windows_git_is_refused_for_the_git_and_the_shell_it_starts() {
+    let case = Case::with("git");
+    let _scope = LayoutScope::enter(&case.layout);
+    let places = case.places(&case.folder);
+    for file in ["ucrt64\\bin\\git.exe", "usr\\bin\\sh.exe"] {
+        let file = case.root.join("tools").join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
+        stand_in(&file);
+        starts(&places, &case.program);
+        icacls(&file, &["/setintegritylevel", "L"]);
+        is_refused(&places, &format!("{file:?}"));
+        icacls(&file, &["/setintegritylevel", "M"]);
+    }
+}
+
+/// A git of this user's with a second name is refused with words of its own.
+#[cfg(windows)]
+#[test]
+fn a_windows_git_with_a_second_name_is_refused_for_that() {
+    let case = Case::with("git");
+    let _scope = LayoutScope::enter(&case.layout);
+    let places = case.places(&case.folder);
+    std::fs::hard_link(&case.program, case.folder.join("twin.exe")).expect("a second name");
+    assert_eq!(git_in(&places), Err("github_git_second_name"));
+    let run = program_words("git", &places).err();
+    assert_eq!(run, Some("exec_program_second_name"));
 }
 
 /// The finder reads access lists only, so this file is refused by the kernel's own check of a

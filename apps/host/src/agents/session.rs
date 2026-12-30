@@ -13,7 +13,7 @@ use super::records::{Record, State};
 use super::terminal::{Answer, SESSION_TASK};
 use super::{AgentCaps, Asked, Driver, Held, Picked, RUNNING_MAX, failed, rejected};
 use crate::sdk_exec::PROGRAM_MISSING;
-use crate::start_checks::PROGRAM_REPLACEABLE;
+use crate::start_checks::{PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME};
 
 /// How long an untouched session runs after its terminal was last read.
 const UNSEEN_FOR: Duration = Duration::from_secs(15 * 60);
@@ -94,7 +94,8 @@ impl AgentCaps {
                 Ok(()) => return Ok(Answer::Opened(record.id)),
                 Err(Refusal::Failed { code })
                     if harness.is_none()
-                        && [PROGRAM_MISSING, PROGRAM_REPLACEABLE].contains(&code.as_str()) => {}
+                        && [PROGRAM_MISSING, PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME]
+                            .contains(&code.as_str()) => {}
                 Err(refusal) => return Err(refusal),
             },
             None => {}
@@ -170,8 +171,8 @@ impl AgentCaps {
             };
             match self.harness_file(spec) {
                 Ok(_) => {}
-                Err(PROGRAM_REPLACEABLE) => {
-                    refused.get_or_insert(PROGRAM_REPLACEABLE);
+                Err(code @ (PROGRAM_REPLACEABLE | PROGRAM_SECOND_NAME)) => {
+                    refused.get_or_insert(code);
                     continue;
                 }
                 Err(_) => continue,

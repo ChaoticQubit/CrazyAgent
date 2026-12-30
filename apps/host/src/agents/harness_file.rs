@@ -34,7 +34,7 @@ impl AgentCaps {
     /// it is still found and passes the checks of any program the host starts, else the
     /// first found. A link is followed here, at each start. Input: the harness. Output: the
     /// words, `PROGRAM_MISSING`, [`PROGRAM_REPLACEABLE`] when the only files found are ones
-    /// someone else could replace, or `agents_choice_unreadable`.
+    /// someone else could replace, `exec_program_second_name` or `agents_choice_unreadable`.
     pub(super) fn harness_file(
         &self,
         harness: &Harness,

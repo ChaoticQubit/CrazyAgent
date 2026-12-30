@@ -13,6 +13,9 @@ pub use crate::win::private::{
     sync_folder, unlock, user_sid,
 };
 
+/// Why [`judge_program`] refuses a program whose one fault is a second name.
+pub const SECOND_NAME: &str = "a program has more than one name";
+
 const FULL_ACCESS: u32 = 0x001f_01ff;
 const FOLDER_INHERIT: u8 = 0x03;
 const FILES_IN_FOLDER: u8 = 0x01 | 0x04 | 0x08;
@@ -69,25 +72,26 @@ pub fn judge_store_before_label(facts: &Facts, user: &[u8]) -> Result<(), &'stat
 /// that changes it, and no label letting a lower integrity process write it. It has one name
 /// unless SYSTEM, the administrators or TrustedInstaller own it and only they may change it,
 /// as the system's programs and Git for Windows do: every name shares the one list, so what
-/// the user may change under another name could change here. Inputs: the facts and the user's
+/// the user may change under another name could change here. That refusal, [`SECOND_NAME`],
+/// is given only to a program without another fault. Inputs: the facts and the user's
 /// SID. Output: Ok, or the reason it is refused.
 pub fn judge_program(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
     if facts.reparse {
         return Err("a program is a link or a junction");
     }
-    let list = facts.list.as_deref();
-    if facts.links != 1 && held_only_by(&facts.owner, list, &SYSTEM, FILE_CHANGES).is_err() {
-        return Err("a program has more than one name");
-    }
     if facts.remote {
         return Err("a program is on a network volume");
     }
+    let list = facts.list.as_deref();
     held_only_by(&facts.owner, list, user, FILE_CHANGES)?;
     if let Some(sacl) = facts.label.as_deref()
         && let Some((level, policy)) = label(sacl)?
         && (level < MEDIUM_LEVEL || policy & NO_WRITE_UP == 0)
     {
         return Err("a lower integrity process may change a program");
+    }
+    if facts.links != 1 && held_only_by(&facts.owner, list, &SYSTEM, FILE_CHANGES).is_err() {
+        return Err(SECOND_NAME);
     }
     Ok(())
 }
