@@ -795,28 +795,31 @@ impl ProjectSandbox {
     /// locks of that store lie in it, so agents that share the store share its locks. On macOS
     /// pnpm's metadata, and its store when there is no tool cache, lie in the `.cache` of the
     /// agent's home, which [`crate::home_cache`] carries; the owner's terminal home keeps pnpm's
-    /// own places. Output: the variables.
+    /// own places. From a store set here pnpm installs by [`PNPM_IMPORT`]. Output: the variables.
     fn cache_env(&self) -> Vec<(&'static str, OsString)> {
-        let [uv_cache, pnpm_store, pnpm_metadata, runtime] = TOOL_CACHE_ENV;
-        let mut places = Vec::new();
-        if let Some((cache, uv)) = &self.tool_cache {
-            if *uv {
-                places.push((uv_cache, cache.join("uv")));
+        let [uv_cache, pnpm_store, pnpm_metadata, runtime, import] = TOOL_CACHE_ENV;
+        let carried = (cfg!(target_os = "macos") && !self.owner_config)
+            .then(|| self.agent_home.join(".cache"));
+        let mut set: Vec<(&'static str, OsString)> = Vec::new();
+        let store = match (&self.tool_cache, &carried) {
+            (Some((cache, uv)), _) => {
+                if *uv {
+                    set.push((uv_cache, cache.join("uv").into()));
+                }
+                set.push((runtime, cache.join("locks").into()));
+                Some(cache.join("pnpm-store"))
             }
-            places.push((pnpm_store, cache.join("pnpm-store")));
-            places.push((runtime, cache.join("locks")));
+            (None, Some(carried)) => Some(carried.join("pnpm-store")),
+            (None, None) => None,
+        };
+        if let Some(store) = store {
+            set.push((pnpm_store, store.into()));
+            set.push((import, PNPM_IMPORT.into()));
         }
-        if cfg!(target_os = "macos") && !self.owner_config {
-            let carried = self.agent_home.join(".cache");
-            if self.tool_cache.is_none() {
-                places.push((pnpm_store, carried.join("pnpm-store")));
-            }
-            places.push((pnpm_metadata, carried.join("pnpm")));
+        if let Some(carried) = carried {
+            set.push((pnpm_metadata, carried.join("pnpm").into()));
         }
-        places
-            .into_iter()
-            .map(|(name, place)| (name, place.into_os_string()))
-            .collect()
+        set
     }
 
     /// Rebuilds a harness launch command (absolute program, arguments,

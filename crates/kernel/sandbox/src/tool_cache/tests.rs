@@ -737,3 +737,32 @@ fn what_pnpm_needs_offline_lies_in_folders_that_are_kept() {
         assert!(store.starts_with(granted.unwrap_or(&carried)), "{store:?}");
     }
 }
+
+/// Files pnpm installs share no file with the store, with a tool cache or without, whatever a
+/// harness asks for.
+#[cfg(target_os = "macos")]
+#[test]
+fn pnpm_installs_no_hard_link_to_the_store_it_is_given() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(scratch.path()).unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let cache = prepare(&hooks, &root, "project", &own("one"), None).unwrap();
+    let method = "pnpm_config_package_import_method";
+    for (name, granted) in [("one", Some(cache.root.as_path())), ("two", None)] {
+        let agent = Agent::at(&root, name, granted);
+        let mut harness = Command::new("/usr/bin/true");
+        harness.current_dir(agent.folder.join("project"));
+        harness.env(method, "hardlink");
+        let profile = agent.folder.join("agent.sb");
+        agent.sandbox.install(&profile).unwrap();
+        let wrapped = agent.sandbox.wrap(&profile, &harness).unwrap();
+        for command in [agent.command("/usr/bin/true"), wrapped] {
+            let held: Vec<_> = command
+                .get_envs()
+                .filter(|(known, _)| *known == method)
+                .collect();
+            let wanted = std::ffi::OsStr::new("clone-or-copy");
+            assert_eq!(held, [(method.as_ref(), Some(wanted))], "{name}");
+        }
+    }
+}
