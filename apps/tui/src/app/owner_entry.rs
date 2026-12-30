@@ -11,7 +11,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::confirm::CONFIRM_DWELL_MS;
-use super::screen::plain;
+use super::screen::{fact, plain, spelled};
 use super::{App, Effect};
 use crate::keys::Key;
 use crate::text::{styled, wrap};
@@ -88,7 +88,7 @@ impl Default for Owner {
 fn pairs(rows: &Value) -> Vec<(String, String)> {
     let rows = rows.as_array().map(Vec::as_slice).unwrap_or_default();
     rows.iter()
-        .filter_map(|row| Some((plain(row[0].as_str()?), plain(row[1].as_str()?))))
+        .filter_map(|row| Some((plain(row[0].as_str()?), spelled(row[1].as_str()?))))
         .collect()
 }
 
@@ -342,8 +342,7 @@ impl App {
         lines.extend(said(&held.words, Role::Warning));
         lines.push(Line::default());
         for (label, value) in &held.rows {
-            let parts = wrap(&format!("{label}: {value}"), wide).into_iter();
-            lines.extend(parts.map(Line::raw));
+            lines.extend(fact(label, value, wide));
         }
         let typed = self.owner.typed.as_str();
         let cursor = if ascii { "_" } else { "\u{2588}" };

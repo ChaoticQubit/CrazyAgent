@@ -23,11 +23,32 @@ const PATH_BYTES_MAX: usize = 4_096;
 /// The capability whose sheet says the warning the call writes.
 const FULL_ACCESS: &str = "project_policy.save_full_access";
 
-/// The rows as the frame takes them, each a label and a value.
-fn shown_rows(rows: Vec<(&'static str, String)>) -> Value {
-    rows.into_iter()
-        .map(|(label, value)| json!([label, value]))
-        .collect()
+/// The rows whose value is a text that may have lines of its own.
+const TEXTS: [&str; 6] = [
+    "Chosen answer",
+    "Comment",
+    "Commit message",
+    "Description",
+    "Ignore lines",
+    "Question",
+];
+
+/// The rows as every sheet takes them, each a label and a value. A character that cannot be
+/// seen or that reorders the text is written out as its code, and so is a line break or tab
+/// in a value that is no text of several lines, such as a file's name.
+fn shown_rows(rows: Value) -> Value {
+    let Value::Array(rows) = rows else {
+        return json!([]);
+    };
+    let shown = rows.iter().filter_map(|row| {
+        let (label, value) = (row[0].as_str()?, ui::visible_text(row[1].as_str()?));
+        let value = match TEXTS.contains(&label) {
+            true => value,
+            false => value.replace('\n', "\\u000a").replace('\t', "\\u0009"),
+        };
+        Some(json!([label, value]))
+    });
+    shown.collect()
 }
 
 /// The capability whose sheet counts the host's running work.
@@ -263,8 +284,8 @@ impl Session {
             "capability": capability,
             "action": action.action,
             "words": change,
-            "rows": shown_rows(sheet.rows),
-            "detail": detail,
+            "rows": shown_rows(json!(sheet.rows)),
+            "detail": ui::visible_text(&detail),
             "open": !shows_all,
         });
         if let Want::Key { asker, hosts } = &want {
@@ -342,8 +363,8 @@ impl Session {
             "capability": capability,
             "action": action.action,
             "words": action.change,
-            "rows": rows,
-            "detail": if folder == Folder::FindProject { "" } else { &detail },
+            "rows": shown_rows(rows),
+            "detail": if folder == Folder::FindProject { String::new() } else { ui::visible_text(&detail) },
             "review": folder == Folder::MoveHome,
         });
         let held = Held {
@@ -569,8 +590,8 @@ impl Session {
             "capability": capability,
             "action": action.action,
             "words": action.change,
-            "rows": rows,
-            "detail": detail,
+            "rows": shown_rows(rows),
+            "detail": ui::visible_text(detail),
         });
         let held = Held {
             plugin: plugin.to_owned(),

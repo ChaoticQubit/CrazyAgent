@@ -14,7 +14,7 @@ use crate::agents::tests::{Case, PLUGIN, git};
 
 /// Stops at the point numbered `number` as a killed host does, with nothing cleaned up.
 /// Output: the points passed, and the answer when the run came to its end before that.
-fn stopped_at<T>(number: usize, run: impl FnOnce() -> T) -> (Vec<String>, Option<T>) {
+pub(super) fn stopped_at<T>(number: usize, run: impl FnOnce() -> T) -> (Vec<String>, Option<T>) {
     let passed = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&passed);
     let act = move |point: &str| {
@@ -32,7 +32,7 @@ fn stopped_at<T>(number: usize, run: impl FnOnce() -> T) -> (Vec<String>, Option
 }
 
 /// A project and an agent whose change holds every kind of step.
-fn every_kind() -> (Case, Agent, PathBuf) {
+pub(super) fn every_kind() -> (Case, Agent, PathBuf) {
     let case = Case::new();
     put(&case.project, "gone/deep/old.txt", "gone\n");
     put(&case.project, "turns", "a file\n");
@@ -57,11 +57,11 @@ fn every_kind() -> (Case, Agent, PathBuf) {
     (case, agent, copy)
 }
 
-fn head(case: &Case) -> String {
+pub(super) fn head(case: &Case) -> String {
     git(&case.project, &["rev-parse", "HEAD"])
 }
 
-fn leftovers(case: &Case) -> Vec<PathBuf> {
+pub(super) fn leftovers(case: &Case) -> Vec<PathBuf> {
     let git = case.project.join(".git");
     let mut found = Vec::new();
     let own = case.project.join(".crazyagent");
@@ -88,7 +88,7 @@ fn leftovers(case: &Case) -> Vec<PathBuf> {
 }
 
 /// Whether every file of `had` is in the project or under its git folder, byte for byte.
-fn nothing_lost(case: &Case, had: &std::collections::BTreeMap<PathBuf, Thing>) {
+pub(super) fn nothing_lost(case: &Case, had: &std::collections::BTreeMap<PathBuf, Thing>) {
     let mut held: Vec<Thing> = on_disk(&case.project).into_values().collect();
     for entry in fs::read_dir(case.project.join(".git")).expect("git") {
         let place = entry.expect("an entry").path();
@@ -104,7 +104,7 @@ fn nothing_lost(case: &Case, had: &std::collections::BTreeMap<PathBuf, Thing>) {
     }
 }
 
-fn activity(case: &Case) -> Vec<(String, String)> {
+pub(super) fn activity(case: &Case) -> Vec<(String, String)> {
     let rows = case.caps.activity(PLUGIN, "p1".into(), 0).expect("rows");
     let rows = rows.items.into_iter();
     rows.map(|row| (row.kind, row.text)).collect()

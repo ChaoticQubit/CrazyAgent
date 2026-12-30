@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use kernel_plugin_host::generated::permissions::CONFIRMED;
 use serde_json::{Value, json};
 
-use super::screen::plain;
+use super::screen::{plain, spelled};
 use super::{App, Effect};
 use crate::js_host::HostCall;
 use crate::keys::Key;
@@ -38,7 +38,7 @@ pub struct Prompt {
     /// The label of the page that asks.
     pub asker: String,
     pub capability: String,
-    /// Each input field with its value, stripped of what a terminal could act on.
+    /// Each input field with its value, with what a terminal could act on written out.
     pub fields: Vec<(String, String)>,
 }
 
@@ -53,8 +53,8 @@ pub fn needs_owner(capability: &str) -> bool {
 
 fn shown(value: &Value) -> String {
     match value {
-        Value::String(text) => plain(text),
-        other => plain(&other.to_string()),
+        Value::String(text) => spelled(text),
+        other => spelled(&other.to_string()),
     }
 }
 

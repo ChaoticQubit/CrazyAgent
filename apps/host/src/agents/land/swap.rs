@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use landing::Verb;
 use landing::diff::{RawChange, Status};
@@ -8,25 +9,42 @@ use landing::diff::{RawChange, Status};
 use super::super::git::Git;
 use super::below::{Below, Mark, Names, Stood, beside, folders_of};
 use super::in_the_way::{IN_THE_WAY, SUBMODULE};
-use super::list::{Bytes, Entry, Folder, List, Now, Same, Was};
+use super::list::{Bytes, Entry, Folder, List, Now, Was};
 use super::steps::at;
 
 /// The refusal when a file changed between the look at it and its turn.
 pub(super) const CHANGED: &str = "agents_your_files_changed";
+
+/// The refusal when a file git wrote for a change is not the one the list names any more.
+const NEW_CHANGED: &str = "agents_new_files_changed";
 
 /// The refusal when the disk or a folder does not take a file.
 pub(super) const UNWRITTEN: &str = "agents_landing_write_failed";
 
 const FOLDER_UNSAFE: &str = "agents_project_folder_unsafe";
 const LOCK: &[u8] = b"index.lock";
+const HEAD_LOCK: &[u8] = b"HEAD.lock";
+
+/// The most time between the two locks git makes to move the branch a project is on.
+const ONE_MOVE: Duration = Duration::from_secs(1);
 const KEPT_NAMES_MAX: usize = 100;
 
 /// What a finished or undone change left of the owner's files.
 pub(super) struct Left {
+    /// The paths of the list that are not settled yet.
+    pub(super) unsettled: BTreeSet<Vec<u8>>,
+    /// The folders with files of the owner's that wait to be put back or kept, from the
+    /// project's folder.
+    pub(super) waiting: Vec<PathBuf>,
+    /// The folder something newer of the owner's was moved to, from the project's folder.
+    pub(super) kept: Option<PathBuf>,
+}
+
+impl Left {
     /// Whether every file of the owner's is in its place or the kept folder.
-    pub(super) whole: bool,
-    /// Whether something newer of the owner's was moved to the kept folder.
-    pub(super) kept: bool,
+    pub(super) fn whole(&self) -> bool {
+        self.unsettled.is_empty() && self.waiting.is_empty()
+    }
 }
 
 /// The files of one change of a project: the owner's older ones, moved to a folder of the
@@ -63,12 +81,6 @@ pub(crate) fn lease_name(name: &str) -> String {
 /// The name of a change's folder under the project's git folder.
 fn work_name(name: &str) -> String {
     format!("crazyagent-kept-{name}")
-}
-
-/// The folder a change's kept files are in, from the project's folder.
-pub(super) fn place(list: &List, left: &Left) -> PathBuf {
-    let part = if left.whole { "kept" } else { "older" };
-    Path::new(".git").join(work_name(&list.name)).join(part)
 }
 
 impl<'a> Swap<'a> {
@@ -159,7 +171,8 @@ impl<'a> Swap<'a> {
 
     /// What the change does at each path and the folders on the way, from what stood there
     /// and what git wrote. A path the owner's index does not hold as `old` does is not
-    /// removed. Inputs: the git, the raw records and what stood there.
+    /// removed. A file at a path git spelled another way than the records is one of those that
+    /// were looked at, or the change is refused. Inputs: the git, the raw records and what stood there.
     pub(super) fn entries(
         &self,
         git: &Git<'_>,
@@ -173,6 +186,13 @@ impl<'a> Swap<'a> {
         let differs: BTreeSet<&[u8]> = differs.split(|byte| *byte == 0).collect();
         let mut names = Names::default();
         let mut all = BTreeMap::new();
+        let known: BTreeSet<Mark> = seen
+            .values()
+            .filter_map(|was| match was {
+                Was::Thing(_, mark) => Some(*mark),
+                Was::Nothing | Was::Folder(_) => None,
+            })
+            .collect();
         for change in changes {
             if change.status != Status::Deleted || differs.contains(change.path) {
                 continue;
@@ -189,7 +209,10 @@ impl<'a> Swap<'a> {
         for (path, now) in written {
             let was = match seen.remove(&path) {
                 Some(was) => was,
-                None => self.was(&mut names, &path).map_err(|_| IN_THE_WAY)?,
+                None => match self.was(&mut names, &path).map_err(|_| IN_THE_WAY)? {
+                    Was::Thing(_, mark) if !known.contains(&mark) => return Err(IN_THE_WAY),
+                    was => was,
+                },
             };
             all.insert(path, (was, now));
         }
@@ -271,14 +294,30 @@ impl<'a> Swap<'a> {
                 .map_or(Ok(()), |folder| {
                     self.project.make(folder, |path| modes.get(path).copied())
                 })
-                .and_then(|()| match entry.now {
-                    Now::Thing(_) => self.project.rename(&self.staged(path), &self.project, path),
-                    _ => Ok(()),
-                });
-            placed.map_err(|error| stage_error(&error))?;
+                .map_err(|error| stage_error(&error));
+            placed?;
+            if let Now::Thing(ours) = entry.now {
+                self.placed(path, ours)?;
+            }
             at("placed");
         }
         Ok(())
+    }
+
+    /// Moves one file git wrote into the project when it is the one the list names, and checks
+    /// that it is what stands there then, written to by the owner since or not.
+    fn placed(&self, path: &[u8], ours: Mark) -> Result<(), &'static str> {
+        let staged = self.staged(path);
+        let failed = |error: io::Error| stage_error(&error);
+        if self.project.stood(&staged).map_err(failed)? != Stood::Thing(ours) {
+            return Err(NEW_CHANGED);
+        }
+        let moved = self.project.rename(&staged, &self.project, path);
+        moved.map_err(failed)?;
+        match self.project.stood(path).map_err(failed)? {
+            Stood::Thing(found) if found.one_file(&ours) => Ok(()),
+            _ => Err(CHANGED),
+        }
     }
 
     /// Moves one file of the owner's out, and checks that it is the one git looked at. A
@@ -329,52 +368,88 @@ impl<'a> Swap<'a> {
         tried
     }
 
+    /// The paths whose older file still waits in the change's folder, which is what says that
+    /// a path is not put back yet: a file goes out of it and back by one rename each. Input:
+    /// told each path that could not be looked at.
+    fn waiting(&self, mut unread: impl FnMut(&[u8], io::Error)) -> BTreeSet<&[u8]> {
+        let mut waiting = BTreeSet::new();
+        for entry in &self.list.entries {
+            let path = entry.path.0.as_slice();
+            if !matches!(entry.was, Was::Thing(..)) {
+                continue;
+            }
+            match self.git.stood(&self.work("older", path)) {
+                Ok(Stood::Nothing) => {}
+                Ok(_) => drop(waiting.insert(path)),
+                Err(error) => unread(path, error),
+            }
+        }
+        waiting
+    }
+
     /// Takes the new files out again and puts the owner's back under their own names. What
     /// the owner saved meanwhile is moved to the kept folder, never removed or written over.
     /// Once the index lock is no longer the change's own the owner has worked on since, so
-    /// newer files stay and the older ones go to the kept folder. A step that fails is left
-    /// for the next time; every step finds out from the disk whether it is still to do.
-    pub(super) fn undo(&self) -> Left {
-        let newer_stay = self.list.lock.is_some() && !self.lock_ours();
-        let mut failed = false;
-        let mut note = |done: io::Result<()>| {
+    /// newer files stay and the older ones go to the kept folder. Only a file the change put
+    /// in, or one in the place of an older file that still waits, is ever moved: any other is
+    /// the owner's, however old the list is. Every step finds out from the disk whether it is
+    /// still to do. Output: the paths whose step failed.
+    pub(super) fn undo(&self) -> BTreeSet<Vec<u8>> {
+        let newer_stay = !self.lock_ours();
+        let mut unsettled = BTreeSet::new();
+        let mut note = |path: &[u8], done: io::Result<()>| {
             if let Err(error) = done {
                 eprintln!("agents_put_back_failed {}", error.kind());
-                failed = true;
+                unsettled.insert(path.to_vec());
             }
         };
+        let waiting = self.waiting(|path, error| note(path, Err(error)));
+        let needed: BTreeSet<&[u8]> = waiting.iter().flat_map(|path| folders_of(path)).collect();
+        let files = self.list.entries.iter();
+        let files = files.filter(|entry| matches!(entry.was, Was::Thing(..)));
+        let had_files: BTreeSet<&[u8]> =
+            files.flat_map(|entry| folders_of(&entry.path.0)).collect();
         for entry in self.list.entries.iter().rev() {
-            note(self.taken_out(entry, newer_stay));
+            let path = entry.path.0.as_slice();
+            let waits = waiting.contains(path);
+            note(path, self.taken_out(entry, waits, newer_stay));
             at("undoing");
         }
         for folder in self.list.folders.iter().rev() {
-            note(self.folder_out(folder));
+            let path = folder.path.0.as_slice();
+            if folder.had.is_none() || needed.contains(path) {
+                note(path, self.folder_out(folder));
+            }
         }
         for folder in &self.list.folders {
-            if let Some((name, mode)) = &folder.had {
-                note(self.folder_back(&folder.path.0, &name.0, *mode, newer_stay));
+            let path = folder.path.0.as_slice();
+            if let Some((name, mode)) = &folder.had
+                && needed.contains(path)
+            {
+                note(path, self.folder_back(path, &name.0, *mode, newer_stay));
             }
         }
         for entry in &self.list.entries {
             let path = entry.path.0.as_slice();
             match &entry.was {
-                Was::Nothing => {}
-                Was::Folder(mode) => {
+                Was::Folder(mode) if needed.contains(path) || !had_files.contains(path) => {
                     let leaf = path.rsplit(|byte| *byte == b'/').next().unwrap_or(path);
-                    note(self.folder_back(path, leaf, *mode, newer_stay));
+                    let stays = newer_stay || !needed.contains(path);
+                    note(path, self.folder_back(path, leaf, *mode, stays));
                 }
-                Was::Thing(name, _) => note(self.back(path, &name.0, newer_stay)),
+                Was::Thing(name, _) if waiting.contains(path) => {
+                    note(path, self.back(entry, &name.0, newer_stay));
+                }
+                Was::Thing(..) | Was::Folder(_) | Was::Nothing => {}
             }
             at("undoing");
         }
-        Left {
-            whole: !failed,
-            kept: self.holds("kept"),
-        }
+        unsettled
     }
 
-    /// Takes one new file out of the project. One the owner wrote to since is kept.
-    fn taken_out(&self, entry: &Entry, newer_stay: bool) -> io::Result<()> {
+    /// Takes one new file out of the project. One the owner wrote to since is kept. Inputs:
+    /// the entry, whether its older file still waits and whether newer files stay.
+    fn taken_out(&self, entry: &Entry, waits: bool, newer_stay: bool) -> io::Result<()> {
         let path = entry.path.0.as_slice();
         let Now::Thing(ours) = entry.now else {
             if entry.now == Now::Folder && !matches!(entry.was, Was::Folder(_)) {
@@ -382,19 +457,17 @@ impl<'a> Swap<'a> {
             }
             return Ok(());
         };
-        let out = self.work("out", path);
-        let placed = self.project.stood(&self.staged(path))? == Stood::Nothing;
-        if let Stood::Thing(found) = self.project.stood(path)? {
-            let older = matches!(&entry.was, Was::Thing(_, was) if was.one_file(&found));
-            let newer = found != ours;
-            if placed && !older && !(newer && newer_stay) {
-                self.moved(&self.project, path, &out)?;
+        let to_do = waits || !matches!(entry.was, Was::Thing(..));
+        if let Stood::Thing(found) = self.project.stood(path)?
+            && to_do
+        {
+            if found == ours {
+                self.moved(&self.project, path, &self.work("out", path))?;
+            } else if !newer_stay && (waits || found.one_file(&ours)) {
+                self.keep(&self.project, path, path)?;
             }
         }
-        match self.git.stood(&out)? {
-            Stood::Thing(found) if found != ours => self.keep(&self.git, &out, path),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 
     /// Removes a folder the change made, or one that came back under another spelling.
@@ -426,12 +499,26 @@ impl<'a> Swap<'a> {
             .make(&own, |made| (made == own).then_some(mode))
     }
 
-    /// Puts one older file back at its own name when it was moved out.
-    fn back(&self, path: &[u8], name: &[u8], newer_stay: bool) -> io::Result<()> {
-        let (older, own) = (self.work("older", path), beside(path, name));
-        if self.git.stood(&older)? == Stood::Nothing {
-            return Ok(());
+    /// Whether a new file of the change's own still stands at a path or in the place of a
+    /// folder it is in.
+    fn ours_in_place(&self, path: &[u8]) -> io::Result<bool> {
+        for entry in &self.list.entries {
+            let at = entry.path.0.as_slice();
+            if let Now::Thing(ours) = entry.now
+                && (at == path || folders_of(path).any(|folder| folder == at))
+                && self.project.stood(at)? == Stood::Thing(ours)
+            {
+                return Ok(true);
+            }
         }
+        Ok(false)
+    }
+
+    /// Puts one older file that waits back at its own name. It goes on waiting while the
+    /// change's own new file cannot be taken out of its place.
+    fn back(&self, entry: &Entry, name: &[u8], newer_stay: bool) -> io::Result<()> {
+        let path = entry.path.0.as_slice();
+        let (older, own) = (self.work("older", path), beside(path, name));
         let blocked = match self.git.rename(&older, &self.project, &own) {
             Err(error)
                 if matches!(
@@ -443,6 +530,9 @@ impl<'a> Swap<'a> {
             }
             done => return done,
         };
+        if self.ours_in_place(path)? {
+            return Err(blocked);
+        }
         if newer_stay {
             if self.same_bytes(&older, &own)? {
                 return self.git.remove_own(&older);
@@ -482,47 +572,83 @@ impl<'a> Swap<'a> {
         }
     }
 
-    /// Keeps every older file that was written to after it was moved out, once the change is
-    /// done. Output: whether each is there, and whether there was one.
-    pub(super) fn done(&self) -> Left {
-        let mut whole = true;
-        for entry in &self.list.entries {
-            let Was::Thing(_, mark) = &entry.was else {
-                continue;
-            };
-            let older = self.work("older", &entry.path.0);
-            if let Ok(Stood::Thing(found)) = self.git.stood(&older)
-                && found != *mark
-                && let Err(error) = self.keep(&self.git, &older, &entry.path.0)
-            {
-                eprintln!("agents_keep_failed {}", error.kind());
-                whole = false;
-            }
+    /// The change's folder of a name when it holds anything, from the project's folder.
+    fn place(&self, part: &str) -> Option<PathBuf> {
+        let full = self.work(part, b"");
+        match self.git.names(&full) {
+            Ok(names) if names.is_empty() => return None,
+            _ => {}
         }
-        Left {
-            whole,
-            kept: self.holds("kept"),
-        }
-    }
-
-    fn holds(&self, part: &str) -> bool {
-        let names = self.git.names(&self.work(part, b""));
-        names.is_ok_and(|names| !names.is_empty())
+        let work = work_name(&self.list.name);
+        Some(Path::new(".git").join(work).join(part))
     }
 
     /// Whether the project's index lock is the one this change made.
     pub(super) fn lock_ours(&self) -> bool {
-        let found = self.git.file(LOCK).ok().flatten();
-        let found = found.and_then(|lock| lock.metadata().ok());
-        found.is_some_and(|found| Some(Same::of(&found)) == self.list.lock)
+        self.list.lock.is_some_and(|lock| lock.is(&self.git, LOCK))
     }
 
     /// Puts the index in the lock in place of the owner's when the lock is the change's own.
-    pub(super) fn install(&self) {
+    /// Output: whether the project's index is the change's now, true for a change that has
+    /// none.
+    pub(super) fn install(&self) -> bool {
+        let Some(lock) = self.list.lock else {
+            return true;
+        };
         if self.lock_ours()
             && let Err(error) = self.git.replace(LOCK, b"index")
         {
             eprintln!("agents_index_write_failed {}", error.kind());
+        }
+        lock.is(&self.git, b"index")
+    }
+
+    /// Whether the project's index holds a path of the change in another way than its commit
+    /// does. One that cannot be read counts as such.
+    pub(super) fn index_differs(&self, git: &Git<'_>) -> bool {
+        let Some(new) = &self.list.new else {
+            return false;
+        };
+        let commit = new.clone();
+        let Ok(names) = git.output(&Verb::StagedNames { commit }) else {
+            return true;
+        };
+        let names: BTreeSet<&[u8]> = names.split(|byte| *byte == 0).collect();
+        let mut entries = self.list.entries.iter();
+        entries.any(|entry| names.contains(entry.path.0.as_slice()))
+    }
+
+    /// Whether a file git made for the branch holds the change's commit, and when it was made.
+    fn branch_file(&self, name: &str) -> Option<SystemTime> {
+        let file = self.git.file(name.as_bytes()).ok().flatten()?;
+        let made = file.metadata().ok()?.created().ok()?;
+        let mut text = String::new();
+        file.take(128).read_to_string(&mut text).ok()?;
+        (Some(text.trim_end()) == self.list.new.as_deref()).then_some(made)
+    }
+
+    /// Removes the lock on HEAD that the change's git left when it was ended with the host
+    /// while it moved the branch, since no git can commit while it is there. It is that one
+    /// when it is empty, as git makes it, and was made with the branch's own lock, which
+    /// holds the change's commit or has become the branch. Only for a change a stopped host
+    /// left: that git no longer runs.
+    pub(super) fn unlock_head(&self) {
+        let branch = format!("refs/heads/{}", self.list.branch);
+        let locked = self.branch_file(&format!("{branch}.lock"));
+        let Some(moved) = locked.or_else(|| self.branch_file(&branch)) else {
+            return;
+        };
+        let head = self.git.file(HEAD_LOCK).ok().flatten();
+        let head = head.and_then(|file| file.metadata().ok());
+        let made = head.filter(|found| found.len() == 0);
+        let Some(made) = made.and_then(|found| found.created().ok()) else {
+            return;
+        };
+        let apart = made
+            .duration_since(moved)
+            .unwrap_or_else(|before| before.duration());
+        if apart <= ONE_MOVE {
+            let _ = self.git.remove_own(HEAD_LOCK);
         }
     }
 
@@ -545,31 +671,59 @@ impl<'a> Swap<'a> {
         }
     }
 
-    /// Removes the change's own folders, all but what is kept for the owner. Input: whether
-    /// the older files are kept.
-    pub(super) fn sweep(&self, keep_older: bool) {
+    /// Removes one file from a folder of the change's own when it is the one the list names.
+    /// Anything else there is the owner's and goes to the kept folder.
+    fn cleared(&self, part: &str, path: &[u8], known: Mark) -> io::Result<()> {
+        let at = self.work(part, path);
+        match self.git.stood(&at)? {
+            Stood::Nothing => Ok(()),
+            Stood::Thing(found) if found == known => self.git.remove_own(&at),
+            Stood::Thing(_) | Stood::Folder(_) => self.keep(&self.git, &at, path),
+        }
+    }
+
+    /// Removes what the change made for itself, and of the files in its folders only the
+    /// agent's as they were put in and, once the change is done, the older ones as git has
+    /// them. All else is the owner's: it is moved to the kept folder, or stays where it is
+    /// when that fails. Inputs: the paths not settled yet and whether the change is done.
+    /// Output: what is left.
+    pub(super) fn sweep(&self, mut unsettled: BTreeSet<Vec<u8>>, done: bool) -> Left {
         let lease = lease_name(&self.list.name);
         let _ = self.git.remove_own(format!("{lease}.lock").as_bytes());
-        let mut own = vec![
-            format!("worktrees/{lease}").into_bytes(),
-            self.work("out", b""),
-        ];
-        if !keep_older {
-            own.push(self.work("older", b""));
+        for entry in &self.list.entries {
+            let path = entry.path.0.as_slice();
+            let new = match entry.now {
+                Now::Thing(ours) => self.cleared("out", path, ours),
+                Now::Folder | Now::Nothing => Ok(()),
+            };
+            let older = match &entry.was {
+                Was::Thing(_, mark) if done => self.cleared("older", path, *mark),
+                _ => Ok(()),
+            };
+            for error in [new, older].into_iter().filter_map(Result::err) {
+                eprintln!("agents_keep_failed {}", error.kind());
+                unsettled.insert(path.to_vec());
+            }
         }
-        for folder in own {
-            if let Err(error) = self.git.remove_all_own(&folder) {
+        for part in ["older", "out"] {
+            self.git.remove_empty_all(&self.work(part, b""));
+        }
+        let admin = format!("worktrees/{lease}").into_bytes();
+        let staged = self.staging_folder().into_bytes();
+        for (below, folder) in [(&self.git, admin), (&self.project, staged)] {
+            if let Err(error) = below.remove_all_own(&folder) {
                 eprintln!("agents_landing_sweep_failed {}", error.kind());
             }
         }
-        let staged = self
-            .project
-            .remove_all_own(self.staging_folder().as_bytes());
-        if let Err(error) = staged {
-            eprintln!("agents_landing_sweep_failed {}", error.kind());
+        let _ = self.git.remove_empty(&self.work("kept", b""));
+        let _ = self.git.remove_empty(work_name(&self.list.name).as_bytes());
+        Left {
+            unsettled,
+            waiting: ["older", "out"]
+                .iter()
+                .filter_map(|part| self.place(part))
+                .collect(),
+            kept: self.place("kept"),
         }
-        let work = work_name(&self.list.name).into_bytes();
-        let _ = self.git.remove_empty(&[&work[..], b"/kept"].concat());
-        let _ = self.git.remove_empty(&work);
     }
 }

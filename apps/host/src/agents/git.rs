@@ -12,6 +12,7 @@ use landing::{Identity, IdentityKey, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use super::land::below::Below;
 use super::land::list::{Noted, Same};
+use super::land::settle::INDEX_LEFT;
 use super::land::steps::at;
 use super::land::swap::lease_name;
 use crate::layout::{HostLayout, repo_sandbox};
@@ -501,11 +502,20 @@ impl OwnerIndex {
         self.lock.sync_all().map_err(|_| FAILED)
     }
 
-    /// Puts the staged index in place of the owner's. Output: done, or
-    /// `agents_index_write_failed`.
+    /// Whether the project's index lock is still the one made here.
+    fn lock_ours(&self) -> bool {
+        let made = self.lock.metadata().ok();
+        made.is_some_and(|made| Same::of(&made).is(&self.git, INDEX_LOCK))
+    }
+
+    /// Puts the staged index in place of the owner's, once the branch has moved. Output:
+    /// done, or `agents_index_left_old`, which leaves a lock of another git where it is.
     pub(crate) fn install(mut self) -> Result<(), &'static str> {
-        const FAILED: &str = "agents_index_write_failed";
-        self.git.replace(INDEX_LOCK, b"index").map_err(|_| FAILED)?;
+        if !self.lock_ours() {
+            return Err(INDEX_LEFT);
+        }
+        let placed = self.git.replace(INDEX_LOCK, b"index");
+        placed.map_err(|_| INDEX_LEFT)?;
         self.held = false;
         Ok(())
     }
@@ -521,7 +531,7 @@ impl Drop for OwnerIndex {
         if self.left || std::thread::panicking() {
             return;
         }
-        if self.held {
+        if self.held && self.lock_ours() {
             let _ = self.git.remove_own(INDEX_LOCK);
         }
         let _ = self.git.remove_all_own(self.folder.as_bytes());

@@ -651,7 +651,8 @@ fn text_a_page_supplies_reaches_the_sheet_whole() {
         let message = format!("a\nConfirm\u{202e}b\u{7}{}", "x".repeat(LONG));
         let input = json!({ "project": "p1", "message": message.as_str() });
         let ask = asked("agent_desk.commit_owner_files", input).await;
-        assert_eq!(ask["rows"][1], json!(["Commit message", message]));
+        let shown = format!("a\nConfirm\\u202eb\\u0007{}", "x".repeat(LONG));
+        assert_eq!(ask["rows"][1], json!(["Commit message", shown]));
         assert_eq!(ask["open"], false);
         assert_eq!(ask["action"], "Commit your own changed files");
     });
@@ -771,8 +772,8 @@ fn a_folder_sheet_keeps_the_whole_name_and_path() {
         assert_eq!(trash["ask"]["detail"], long);
         let named = json!({ "name": "a\u{202e}b" });
         let new = ask_of(&session, "owner.new_project_folder", named).await;
-        assert_eq!(new["ask"]["detail"], "a\u{202e}b");
-        assert_eq!(new["ask"]["rows"], json!([["Folder name", "a\u{202e}b"]]));
+        assert_eq!(new["ask"]["detail"], "a\\u202eb");
+        assert_eq!(new["ask"]["rows"], json!([["Folder name", "a\\u202eb"]]));
     });
 }
 
@@ -1282,5 +1283,67 @@ fn a_folder_the_host_refuses_for_a_lost_move_raises_no_sheet() {
             refused["reply"]["refused"]["code"],
             "projects_folder_renamed"
         );
+    });
+}
+
+/// A name an agent can give a file that would fake, reorder or hide a row, and what the sheet
+/// may show for it.
+const HOSTILE: [(&str, &str); 7] = [
+    (
+        "a\nGoes to the branch: safe",
+        "a\\u000aGoes to the branch: safe",
+    ),
+    ("a\r\u{1b}[2K\tb", "a\\u000d\\u001b[2K\\u0009b"),
+    ("a\u{202e}txt.exe", "a\\u202etxt.exe"),
+    ("a\u{2066}b\u{2069}", "a\\u2066b\\u2069"),
+    ("a\u{200b}\u{feff}b", "a\\u200b\\ufeffb"),
+    ("a\u{85}b\u{2028}c\u{2029}d", "a\\u0085b\\u2028c\\u2029d"),
+    ("a\u{e0041}b", "a\\u{e0041}b"),
+];
+
+fn hostile(request: &Value) -> Reply {
+    if request["op"] != "call" || request["capability"] != "agent_desk.diff" {
+        return naming(request);
+    }
+    let names: Vec<&str> = HOSTILE.iter().map(|(name, _)| *name).collect();
+    let links: Vec<Value> = names
+        .iter()
+        .map(|name| json!({ "path": name, "leads_to": name }))
+        .collect();
+    let large = json!({
+        "branch": names[0], "links": 7, "first_links": links, "programs": 7,
+        "first_programs": names, "submodules": 7, "first_submodules": names,
+    });
+    let output = json!({ "total": 65, "cut": true, "tree": "a".repeat(40), "large": large });
+    Reply::Say(Box::leak(
+        json!({ "output": output }).to_string().into_boxed_str(),
+    ))
+}
+
+#[test]
+fn a_name_an_agent_made_up_can_neither_fake_nor_hide_a_row() {
+    block_on(async {
+        let stub = Stub::start(hostile).await;
+        let message = "One line\nand another\u{202e}";
+        let input = json!({ "id": "a1", "tree": "a".repeat(40), "message": message });
+        let answer = stub
+            .session()
+            .call("agents-ui", Phase::Act, "agent_desk.accept_unshown", &input)
+            .await;
+        let ask = &answer["ask"];
+        let rows = ask["rows"].as_array().expect("rows");
+        let mut wanted = vec![json!(["Goes to the branch", HOSTILE[0].1])];
+        for (_, shown) in HOSTILE {
+            wanted.push(json!(["Link", format!("{shown} leads to {shown}")]));
+            wanted.push(json!(["Program", shown]));
+            wanted.push(json!(["Submodule", shown]));
+        }
+        wanted.push(json!(["Commit message", "One line\nand another\\u202e"]));
+        for row in &wanted {
+            assert!(rows.contains(row), "{row} in {rows:?}");
+        }
+        assert_eq!(rows.len(), wanted.len() + 6, "{rows:?}");
+        let detail = ask["detail"].as_str().expect("detail");
+        assert!(detail.contains("another\\u202e"), "{detail}");
     });
 }
