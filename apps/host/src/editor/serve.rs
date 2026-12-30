@@ -52,6 +52,7 @@ enum Action {
         project: String,
         agent: Option<String>,
         path: String,
+        line: Option<u32>,
     },
 }
 
@@ -171,9 +172,10 @@ impl EditorHost {
                 project,
                 agent,
                 path,
+                line,
             } => {
                 let bridge = self.servers.bridge(&project).ok_or(NOT_OPEN)?;
-                bridge.reveal(agent.as_deref(), &path)?;
+                bridge.reveal(agent.as_deref(), &path, line)?;
                 Ok(json!({ "shown": true }))
             }
             Action::Stop { project } => {

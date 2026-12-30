@@ -112,6 +112,11 @@ export function editor({ folders = [], settings = {}, typed, chosen, active } = 
       return emitter();
     },
     Uri: { file: uri, joinPath: (from, ...parts) => uri(join(from.fsPath, ...parts)) },
+    Range: class {
+      constructor(...at) {
+        this.at = at;
+      }
+    },
     TerminalProfile: class {
       constructor(options) {
         this.options = options;
