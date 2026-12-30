@@ -218,9 +218,26 @@ fn a_windows_git_a_lower_program_could_change_is_refused() {
     starts(&places, &case.program);
 }
 
-/// The git the computer has passes the check, and does what a clone needs with only its own
-/// folder and the system's to search: it clones, asks a helper through its shell, and starts
-/// the program that speaks https.
+/// The folder an installed Git for Windows is found in.
+#[cfg(windows)]
+fn installed_git() -> PathBuf {
+    let files = std::env::var_os("ProgramFiles").expect("the programs folder");
+    Path::new(&files).join("Git").join("cmd")
+}
+
+/// The git an ordinary install of Git for Windows gives the owner passes the check.
+#[cfg(windows)]
+#[test]
+fn the_installed_windows_git_passes() {
+    let case = Case::with("other");
+    let _scope = LayoutScope::enter(&case.layout);
+    let folder = installed_git();
+    starts(&case.places(&folder), &folder.join("git.exe"));
+}
+
+/// The git the computer has does what a clone needs with only its own folder and the
+/// system's to search: it clones, asks a helper through its shell, and starts the program
+/// that speaks https.
 #[cfg(windows)]
 #[test]
 fn the_installed_windows_git_works_without_the_owners_search_path() {
@@ -228,9 +245,8 @@ fn the_installed_windows_git_works_without_the_owners_search_path() {
     use std::process::Stdio;
     let case = Case::with("other");
     let _scope = LayoutScope::enter(&case.layout);
-    let files = std::env::var_os("ProgramFiles").expect("the programs folder");
-    let folder = Path::new(&files).join("Git").join("cmd");
-    let git = git_in(&case.places(&folder)).expect("the installed git passes");
+    let folder = installed_git();
+    let git = [folder.join("git.exe").into_os_string()];
     let home = case.root.join("empty");
     std::fs::create_dir(&home).expect("an empty home");
     let system = crazyagent_win_sandbox::system_folder().expect("the system folder");
