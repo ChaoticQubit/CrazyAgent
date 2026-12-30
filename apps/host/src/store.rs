@@ -78,15 +78,15 @@ fn or(code: &'static str) -> impl Fn(rusqlite::Error) -> StorageError {
 /// A store that is not there is made with every table and the `state` revision at 0. One an
 /// older 2.5 build made is changed to this build's version, all of it or nothing, with every
 /// row kept, after a whole copy of it is made in the `backups` folder beside it. A store this
-/// build cannot take is left as it is. Input: the state root. Output:
-/// the connection.
+/// build cannot take is left as it is. Input: the state root. Output: the connection.
 ///
 /// # Errors
 ///
 /// `host_store_newer`, `host_store_unknown`, `host_store_damaged`, `host_store_held`,
-/// `host_store_linked`, `host_store_copy` when no copy could be made, `host_store_upgrade`, `host_store_wal_refused` for a store that keeps
-/// another journal, `host_store_schema` when a new store's tables cannot be made, or
-/// `host_store_open` for any other store that will not open.
+/// `host_store_linked`, `host_store_copy` when no copy could be made, `host_store_upgrade` when
+/// a change of an older store failed, `host_store_wal_refused` for a store that keeps another
+/// journal, `host_store_schema` when a new store's tables cannot be made, or `host_store_open`
+/// for any other store that will not open.
 pub fn open(state_root: &Path) -> Result<Connection, StorageError> {
     open_by(state_root, STEPS)
 }
@@ -112,8 +112,8 @@ fn open_by(state_root: &Path, steps: &[Step]) -> Result<Connection, StorageError
 
 /// Makes a connection's store ready for this build: its version first, before anything is
 /// written, then its journal, and a read through that journal, which makes the files a
-/// [`reader`] needs. Inputs: the connection, the store's path and the steps. Output: Ok, or the refusal
-/// of [`open`].
+/// [`reader`] needs. Inputs: the connection, the store's path and the steps. Output: Ok, or
+/// the refusal of [`open`].
 fn prepare(db: &mut Connection, path: &Path, steps: &[Step]) -> Result<(), StorageError> {
     let newest = steps::newest(steps);
     db.busy_timeout(BUSY).map_err(or(OPEN))?;
@@ -201,6 +201,10 @@ fn new_shape() -> Result<Shape, StorageError> {
 /// the end, so of two hosts one does it and the other finds it done, and nothing is written
 /// between the copy and the first step. Inputs: the connection, the store's path, the steps
 /// and the version they reach. Output: Ok, or the refusal, with nothing changed.
+///
+/// # Panics
+///
+/// When a step ends the transaction it runs in; the copy then stays.
 fn bring(
     db: &mut Connection,
     path: &Path,
@@ -229,8 +233,13 @@ fn bring(
     }
     let mut copy = Copy::take(path)?;
     for step in steps.iter().filter(|step| step.to > from) {
-        (step.run)(&tx).map_err(or(UPGRADE))?;
-        assert!(!tx.is_autocommit(), "a step leaves its transaction open");
+        let ran = (step.run)(&tx);
+        if tx.is_autocommit() && ran.is_ok() {
+            let named = copy.name(from);
+            copy.keep();
+            panic!("a step ended the transaction it ran in; its copy: {named:?}");
+        }
+        ran.map_err(or(UPGRADE))?;
     }
     let reached = Shape::of(&tx).map_err(or(UPGRADE))?;
     if !reached.holds(&new_shape()?) {

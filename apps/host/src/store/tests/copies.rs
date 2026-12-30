@@ -200,8 +200,14 @@ fn a_second_process_that_changes_a_store() {
     let Some(root) = std::env::var_os(ROOT_ENV) else {
         return;
     };
-    let steps = match std::env::var(STOP_ENV).as_deref() {
-        Ok("before") => vec![Step {
+    let stop = std::env::var(STOP_ENV).unwrap();
+    if stop == "holding" {
+        let db = Connection::open(store_of(Path::new(&root))).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        stops_here();
+    }
+    let steps = match stop.as_str() {
+        "before" => vec![Step {
             to: 1,
             run: |_| stops_here(),
         }],
@@ -218,9 +224,9 @@ fn a_second_process_that_changes_a_store() {
     let _ = open_by(Path::new(&root), &steps);
 }
 
-/// Kills a real process while it changes a store. Inputs: the root and where it stops.
-#[cfg(unix)]
-fn killed_while_changing(root: &Path, stop: &str) {
+/// Starts a real second process on a store and waits until it is where it stops. Inputs: the
+/// root and the stop. Output: the process.
+fn stopped_at(root: &Path, stop: &str) -> std::process::Child {
     use std::io::{BufRead as _, BufReader};
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
@@ -238,9 +244,61 @@ fn killed_while_changing(root: &Path, stop: &str) {
         .lines()
         .map_while(Result::ok)
         .any(|line| line.ends_with("stopped here"));
+    if !reached {
+        ended(child);
+        panic!("the second process never came to its stop");
+    }
+    child
+}
+
+/// Kills a second process.
+fn ended(mut child: std::process::Child) {
     child.kill().unwrap();
     child.wait().unwrap();
-    assert!(reached, "the second process never came to its stop");
+}
+
+#[test]
+fn a_store_another_process_holds_is_refused_until_that_process_ends() {
+    let root = old_store(&[steps::SHAPE_1]);
+    let before = bytes(root.path());
+    let holder = stopped_at(root.path(), "holding");
+    let refusal = open(root.path()).map(drop);
+    let after = bytes(root.path());
+    ended(holder);
+    assert_eq!(refusal, Err(refused("host_store_held")));
+    assert_eq!(after, before);
+    assert_eq!(names(root.path()), [""; 0]);
+    assert_eq!(number(&open(root.path()).unwrap()), today());
+}
+
+/// A step that ends its transaction has changed the store for good, so the copy must outlive
+/// the panic it raises.
+#[test]
+fn a_step_that_ends_its_transaction_panics_and_its_copy_stays() {
+    let root = old_store(&[steps::SHAPE_1]);
+    let held = everything(&Connection::open(store_of(root.path())).unwrap());
+    let steps = and_then(|tx| tx.execute_batch("DELETE FROM model_accounts; COMMIT;"));
+    let opened = std::panic::catch_unwind(|| open_by(root.path(), &steps).map(drop));
+    assert!(opened.is_err(), "{opened:?}");
+    let copy = Connection::open(only_copy(root.path())).unwrap();
+    assert_eq!(everything(&copy), held);
+}
+
+#[test]
+#[should_panic(expected = "count up from 1")]
+fn steps_that_skip_a_version_panic() {
+    let mut steps = steps::STEPS.to_vec();
+    steps.push(Step {
+        to: today() + 2,
+        run: |_| Ok(()),
+    });
+    steps::newest(&steps);
+}
+
+#[test]
+#[should_panic(expected = "at least one version")]
+fn no_steps_at_all_panic() {
+    steps::newest(&[]);
 }
 
 #[cfg(unix)]
@@ -250,7 +308,7 @@ fn a_kill_between_the_copy_and_the_change_or_within_it_loses_nothing() {
         let root = old_store(&[steps::SHAPE_1]);
         let held = everything(&Connection::open(store_of(root.path())).unwrap());
         for _ in 0..2 {
-            killed_while_changing(root.path(), stop);
+            ended(stopped_at(root.path(), stop));
             assert_eq!(names(root.path()), ["unfinished.db"], "{stop}");
         }
         let left = Connection::open(store_of(root.path())).unwrap();

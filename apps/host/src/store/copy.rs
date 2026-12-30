@@ -31,8 +31,8 @@ pub(super) struct Copy {
 
 impl Copy {
     /// Copies the store through SQLite, so what its write-ahead log holds is in it, to a file
-    /// only this user can read, and checks the copy, which needs no other file. No other connection may write to the
-    /// store meanwhile. Input: the store's path. Output: the copy.
+    /// only this user can read, and checks the copy, which needs no other file. No other
+    /// connection may write to the store meanwhile. Input: the store's path. Output: the copy.
     ///
     /// # Errors
     ///
