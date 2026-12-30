@@ -285,6 +285,19 @@ function findSkills(host      )                               {
   return call(host, FIND_SKILLS, {}, (value) => value               );
 }
 
+const LOOK_SKILLS             = {
+  name: "packs.look_skills",
+  tier: "t2",
+  needs: "packs.write",
+};
+
+function lookSkills(
+  host      ,
+  skills                        ,
+)                                          {
+  return call(host, LOOK_SKILLS, { skills }, (value) => value                          );
+}
+
 const IMPORT_SKILLS             = {
   name: "packs.import_skills",
   tier: "t2",
@@ -414,7 +427,7 @@ function decodePacksEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeSkillFile, decodeSkillFile, encodeSkillDetail, decodeSkillDetail, SKILLS, skills, SKILL, skill, ADD_SKILL, addSkill, FIND_SKILLS, findSkills, IMPORT_SKILLS, importSkills, SWITCH_SKILL, switchSkill, REMOVE_SKILL, removeSkill, HOOKS, hooks, HOOKS_IN, hooksIn, ADD_HOOKS, addHooks, SWITCH_HOOK, switchHook, REMOVE_HOOKS, removeHooks, LEAVE_FOLDER, leaveFolder, PACKS_EVENT_KINDS, decodePacksEvent };
+return { encodeSkillFile, decodeSkillFile, encodeSkillDetail, decodeSkillDetail, SKILLS, skills, SKILL, skill, ADD_SKILL, addSkill, FIND_SKILLS, findSkills, LOOK_SKILLS, lookSkills, IMPORT_SKILLS, importSkills, SWITCH_SKILL, switchSkill, REMOVE_SKILL, removeSkill, HOOKS, hooks, HOOKS_IN, hooksIn, ADD_HOOKS, addHooks, SWITCH_HOOK, switchHook, REMOVE_HOOKS, removeHooks, LEAVE_FOLDER, leaveFolder, PACKS_EVENT_KINDS, decodePacksEvent };
 })();
 
 const __m3 = (() => {
@@ -1076,7 +1089,7 @@ function picked(found             , inputs                                  )   
   return new Set(found.skills.flatMap((_, at) => inputs[pick(at)] === "true" ? [at] : []));
 }
 
-function wanted({ found, picks }         )                {
+function wanted({ found, picks }         )           {
   return found.skills.flatMap(({ tools, folder, name, description }, at) =>
     picks.has(at) ? [{ tool: tools[0] ?? "", folder, name, description }] : []);
 }
@@ -1192,6 +1205,7 @@ const SENTENCES                                   = {
   packs_skill_off_limit: "This skill is turned off in too many projects.",
   packs_skill_two_files: "That folder has two files named like SKILL.md. Keep one and add it again.",
   packs_skill_taken: "A skill with this name is already added. Remove it first.",
+  packs_skill_unlooked: "The app had not looked at its files before you confirmed. Import it again.",
   plugin_off: "Skills and hooks are turned off under App plugins.",
   packs_skills_too_large: "All your skills and hooks together can be up to 32 MB and 1800 files and folders. Remove one first.",
 };
@@ -1323,7 +1337,7 @@ async function bringing(host      , inputs                                  )   
     problem = "Pick at least one skill.";
     return;
   }
-  const read = await importSkills(host, importing.project, wanted(importing));
+  const read = await importSkills(host, importing.project, wanted(importing)                          );
   report(read);
   if (!read.ok) return;
   importing = null;

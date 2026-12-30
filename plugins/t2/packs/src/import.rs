@@ -186,8 +186,10 @@ fn one(
     project: Option<&str>,
     skill: &WantedSkill,
 ) -> Result<(Vec<String>, u32), Refusal> {
+    let seen = skill.digest.as_deref();
+    let seen = seen.ok_or_else(|| skills::refused("skill_unlooked"))?;
     let kept = tools.keep(&skill.tool, &skill.folder)?;
-    if skill.digest.as_ref().is_some_and(|seen| *seen != kept.id) {
+    if seen != kept.id {
         skills::let_go(store, &kept.id);
         return Err(skills::refused("skill_differs"));
     }
@@ -197,7 +199,7 @@ fn one(
 }
 
 /// Adds the skills the owner confirmed, for every project or one. One whose copy has another
-/// name or description than was shown, or another digest than was looked at, is not added, and one refused stops no other. Output:
+/// name or description than was shown, or another digest than was looked at, is not added, nor is one nobody looked at, and one refused stops no other. Output:
 /// what became of each, in order.
 pub(crate) fn import(
     store: &mut dyn Store,
