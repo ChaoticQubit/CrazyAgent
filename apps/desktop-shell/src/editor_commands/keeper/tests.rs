@@ -331,13 +331,20 @@ fn every_loaded_editor_is_kept_from_idling_and_a_dead_ones_view_is_taken_out() {
 }
 
 #[test]
-fn a_host_that_does_not_answer_takes_no_view_out() {
+fn a_host_that_does_not_say_its_editor_has_stopped_takes_no_view_out() {
     let rig = Rig::new();
     rig.open("a").unwrap();
     rig.did();
-    let silent = |_: Phase, _: Value| async { Err(Lost::NoFrame("exchange_timed_out")) };
-    tauri::async_runtime::block_on(rig.keeper.beat(silent, None));
-    assert_eq!(rig.did(), [""; 0]);
+    let replies: [fn() -> Result<Value, Lost>; 3] = [
+        || Err(Lost::NoFrame("exchange_timed_out")),
+        || Ok(json!({ "refused": "editor_stop_unconfirmed" })),
+        || Ok(json!({})),
+    ];
+    for reply in replies {
+        let ask = |_: Phase, _: Value| async move { reply() };
+        tauri::async_runtime::block_on(rig.keeper.beat(ask, None));
+        assert_eq!(rig.did(), [""; 0], "{:?}", reply());
+    }
 }
 
 #[test]

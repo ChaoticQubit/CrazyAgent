@@ -25,6 +25,9 @@ const LAPSED: &str = "host_stop_lapsed";
 const UNNAMED: &str = "engine_stop_refused";
 /// The started host ended before it served.
 const DIED: &str = "host_ended_at_start";
+/// Another process holds the host's place, serves nothing and never said it stops.
+const HELD: &str = "Another background service holds the engine's place and does not answer. \
+    End that process or restart the computer, then start the engine.";
 const CODE_BYTES_MAX: usize = 64;
 
 /// Stops asked of a host that cannot confirm its work has ended.
@@ -93,7 +96,8 @@ trait World {
 }
 
 /// Stops the old host and starts another once its place is free, so there are never two. It
-/// waits for a host that said it stops for as long as that host lives.
+/// waits for a host that said it stops for as long as that host lives. A holder of the place
+/// that never said so and does not answer for [`UNANSWERED_MAX`] ends the restart as down.
 fn run<W: World>(world: &mut W) -> Outcome<W::Host> {
     let mut old: Option<Option<u64>> = None;
     let mut left = false;
@@ -101,11 +105,13 @@ fn run<W: World>(world: &mut W) -> Outcome<W::Host> {
     let mut asked_at: Option<Duration> = None;
     let mut unanswered_since: Option<Duration> = None;
     let mut failing_since: Option<Duration> = None;
+    let mut held_since: Option<Duration> = None;
+    let mut stopping = false;
     let mut refusals = 0;
     loop {
         let seen = world.look();
         let now = world.spent();
-        if !told && now >= SLOW && failing_since.is_none() {
+        if !told && now >= SLOW && failing_since.is_none() && (stopping || !left) {
             told = true;
             world.slow();
         }
@@ -137,6 +143,14 @@ fn run<W: World>(world: &mut W) -> Outcome<W::Host> {
             },
             Seen::Mute => None,
         };
+        if !left {
+            held_since = None;
+        } else if !stopping && failed.is_none() {
+            let since = *held_since.get_or_insert(now);
+            if now.saturating_sub(since) >= UNANSWERED_MAX {
+                return Outcome::Down(HELD.to_owned());
+            }
+        }
         if let Some(why) = failed {
             let since = *failing_since.get_or_insert(now);
             if now.saturating_sub(since) >= FAILING_MAX {
@@ -145,7 +159,7 @@ fn run<W: World>(world: &mut W) -> Outcome<W::Host> {
         } else if !left && asked_at.is_none_or(|at| now.saturating_sub(at) >= ASK_AGAIN) {
             asked_at = Some(now);
             match world.ask() {
-                Asked::Stopping => unanswered_since = None,
+                Asked::Stopping => stopping = true,
                 Asked::Refused(code) => {
                     refusals += 1;
                     if code != UNCONFIRMED || refusals >= STOPS_MAX {
@@ -154,6 +168,7 @@ fn run<W: World>(world: &mut W) -> Outcome<W::Host> {
                     asked_at = Some(now.saturating_sub(ASK_AGAIN));
                 }
                 Asked::Unsent => return Outcome::Kept(UNREADABLE.to_owned()),
+                Asked::Unanswered if stopping => {}
                 Asked::Unanswered => {
                     let since = *unanswered_since.get_or_insert(now);
                     if now.saturating_sub(since) >= UNANSWERED_MAX {
