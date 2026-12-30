@@ -865,6 +865,7 @@ const WORDS                                      = {
   agents_project_missing: "The project folder is missing.",
   agents_project_unknown: "This project is no longer listed.",
   agents_head_detached: "Your project is not on a branch. Check one out and try again.",
+  agents_project_skills_unread: "This project's Codex skill folders can't be read to their end, so CrazyAgent can't keep its skills out. Nothing was started. Check .agents/skills and .codex/skills in the project, then start again.",
   agents_bundle_too_large: "This project gives agents more MCP servers, skills or hooks than one agent can take. Turn some off, then start again.",
   agents_unknown: "That agent is no longer listed.",
   agents_not_running: "That agent is not running.",
