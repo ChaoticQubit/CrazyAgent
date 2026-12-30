@@ -2405,6 +2405,49 @@ interface net {
   request: func(request: net-request) -> result<reply, refusal>;
 }
 
+interface packs-types {
+  record skill {
+    name: string,
+    description: string,
+    project: option<string>,
+    on: bool,
+    on-here: bool,
+  }
+
+  record skill-file {
+    path: string,
+    bytes: u64,
+  }
+
+  record skill-detail {
+    name: string,
+    description: string,
+    header: list<string>,
+    text: string,
+    next: option<u64>,
+    files: list<skill-file>,
+  }
+
+  record packs-changed {
+    changed: bool,
+  }
+}
+
+interface packs {
+  use sdk-types.{refusal};
+  use packs-types.{skill as packs-skill, skill-detail};
+
+  skills: func(project: option<string>) -> result<list<packs-skill>, refusal>;
+
+  skill: func(name: string, %from: u64) -> result<skill-detail, refusal>;
+
+  add-skill: func(project: option<string>, folder: string) -> result<string, refusal>;
+
+  switch-skill: func(name: string, project: option<string>, on: bool) -> result<_, refusal>;
+
+  remove-skill: func(name: string) -> result<_, refusal>;
+}
+
 interface process-types {
   enum installer {
     uv-release,
@@ -3498,6 +3541,7 @@ world plugin {
   import model-rows;
   import model-store;
   import net;
+  import packs;
   import process;
   import programs;
   import project-policy;

@@ -1,0 +1,32 @@
+events "Follow your skills"
+type Skill { name: text, description: text, project: option<text>, on: bool, on_here: bool }
+type SkillFile { path: text, bytes: u64 }
+type SkillDetail { name: text, description: text, header: list<text>, text: text, next: option<u64>, files: list<SkillFile> }
+capability packs.skills(project: option<text>) -> list<Skill>
+  tier: t2
+  needs: packs.read
+  access: read
+  words: "See your skills"
+capability packs.skill(name: text, from: u64) -> SkillDetail
+  tier: t2
+  needs: packs.read
+  access: read
+  words: "Read one of your skills"
+capability packs.add_skill(project: option<text>, folder: text) -> text
+  tier: t2
+  needs: packs.write
+  access: write
+  words: "Add a skill from a folder you picked, for the agents you start"
+  emits: PacksChanged { changed: bool }
+capability packs.switch_skill(name: text, project: option<text>, on: bool) -> unit
+  tier: t2
+  needs: packs.write
+  access: write
+  words: "Turn a skill on or off"
+  emits: PacksChanged { changed: bool }
+capability packs.remove_skill(name: text) -> unit
+  tier: t2
+  needs: packs.write
+  access: write
+  words: "Remove a skill"
+  emits: PacksChanged { changed: bool }

@@ -1,7 +1,7 @@
 use super::{
     agent_desk, agents, app_settings, context, context_rows, editor, events, exec, folders, fs,
     git_publish, git_remote, github, harness, installer, landing, mcp, message_rows, model,
-    model_rows, model_store, net, process, programs, project_policy, project_rows, projects,
+    model_rows, model_store, net, packs, process, programs, project_policy, project_rows, projects,
     questions, sandbox, secrets, service, settings, setup, storage, update, workflow,
     workflow_graphs,
 };
@@ -1430,6 +1430,45 @@ pub trait Host {
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;
+
+    /// Calls packs.skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_skills(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<packs::Skill>, Refusal>;
+
+    /// Emits a batch of packs.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn packs_emit_batch(&self, events: &[packs::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls packs.skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_skill(
+        &self,
+        name: alloc::string::String,
+        from: u64,
+    ) -> Result<packs::SkillDetail, Refusal>;
+
+    /// Calls packs.add_skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_add_skill(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        folder: alloc::string::String,
+    ) -> Result<alloc::string::String, Refusal>;
+
+    /// Emits PacksChanged (packs.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn packs_emit_packs_changed(&self, body: &packs::PacksChanged) -> Result<(), Refusal>;
+
+    /// Calls packs.switch_skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_switch_skill(
+        &self,
+        name: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+        on: bool,
+    ) -> Result<(), Refusal>;
+
+    /// Calls packs.remove_skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_remove_skill(&self, name: alloc::string::String) -> Result<(), Refusal>;
 
     /// Calls process.install (process.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn process_install(
