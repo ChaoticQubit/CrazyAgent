@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -35,6 +37,7 @@ pub(super) fn stored(text: &str) -> serde_json::Result<AgentPolicy> {
 
 impl LaunchPaths {
     /// Lets the launch of one agent have a tool cache. Input: the agent's id.
+    #[cfg(unix)]
     pub(crate) fn caching(mut self, agent: &str) -> Self {
         self.agent = Some(agent.to_owned());
         self
@@ -88,6 +91,7 @@ impl Warming {
 
     /// Adds a start. Input: the agent it starts again, if any. Output: its place, which leaves
     /// when dropped.
+    #[cfg(any(unix, test))]
     pub(crate) fn enter(&self, agent: Option<&str>) -> Waiting<'_> {
         let given_up = Arc::new(AtomicBool::new(false));
         let place = (agent.map(str::to_owned), Arc::clone(&given_up));
@@ -141,6 +145,7 @@ impl Drop for Waiting<'_> {
 /// Removes an agent's own caches, those of its read-only and of its read-write runs, once its
 /// copy is gone. It returns once they are out of reach and deletes them on a thread of their
 /// own. Inputs: the layout, the project's folder and the agent, which must not be running.
+#[cfg(unix)]
 pub(crate) fn discard_agent(layout: &HostLayout, project: &Path, agent: &str) {
     #[cfg(target_os = "macos")]
     macos::discard_agent(layout, project, agent);
@@ -151,6 +156,7 @@ pub(crate) fn discard_agent(layout: &HostLayout, project: &Path, agent: &str) {
 /// Removes the caches of every project but those kept, and finishes any removal cut short,
 /// deleting on a thread of their own. Inputs: the layout and the folders of the projects to
 /// keep, or none when they are not known, which removes no project's caches.
+#[cfg(unix)]
 pub(crate) fn discard_unlisted(layout: &HostLayout, kept: Option<&[PathBuf]>) {
     #[cfg(target_os = "macos")]
     macos::discard_unlisted(layout, kept);

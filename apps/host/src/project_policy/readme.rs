@@ -7,6 +7,7 @@ use std::path::Path;
 use sdk::generated::project_policy::Readme;
 
 /// The usual README names at a project's root, the first one found being shown.
+#[cfg(unix)]
 const NAMES: [&str; 7] = [
     "README.md",
     "Readme.md",

@@ -56,8 +56,10 @@ const REJECTED: [&str; 8] = [
 
 /// The switches of the host's own writes for an agent: no plugin is behind them, so none is
 /// off.
+#[cfg(unix)]
 struct HostsOwn;
 
+#[cfg(unix)]
 impl Switches for HostsOwn {
     fn is_on(&self, _: &str) -> bool {
         true
@@ -388,6 +390,7 @@ fn agent_words(
 /// # Errors
 ///
 /// `questions_read_only`, or the store's refusal of the question.
+#[cfg(unix)]
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn agent_ask<'a, 'c>(
     log: &HostLog<'a, 'c>,
@@ -416,6 +419,7 @@ pub(crate) fn agent_ask<'a, 'c>(
 /// # Errors
 ///
 /// The store's refusal; a question already settled is left as it is.
+#[cfg(unix)]
 pub(crate) fn agent_close<'a, 'c>(
     log: &HostLog<'a, 'c>,
     at_ms: u64,

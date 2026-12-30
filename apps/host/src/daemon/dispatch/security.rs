@@ -85,6 +85,7 @@ impl Security {
 }
 
 /// The model access plugin, which saves an account's key as `account-` and its number.
+#[cfg(unix)]
 const KEY_OWNER: &str = "model-access";
 
 /// The owner's saved model keys, read for the key relay only. It holds handles of its own,
