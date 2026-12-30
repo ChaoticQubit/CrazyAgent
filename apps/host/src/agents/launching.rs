@@ -419,7 +419,7 @@ impl AgentCaps {
         let opened = paths
             .clone()
             .starting(servers.programs(&added.servers), [&record.root, &worktree])
-            .caching(&record.id);
+            .caching(&record.id, picked.id, servers.plugged(&added.servers));
         let installed = agent_sandbox_running(
             &self.layout,
             &record.root,

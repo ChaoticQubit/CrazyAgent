@@ -22,7 +22,7 @@ fn launch(
     let mut paths = choice(SharedScope::All, shared, &[]);
     paths.policy.access = access;
     paths.policy.tool_cache = scope;
-    paths.caching(agent)
+    paths.caching(agent, 7, std::iter::empty())
 }
 
 fn variable(installed: &InstalledSandbox, name: &str) -> Option<PathBuf> {
