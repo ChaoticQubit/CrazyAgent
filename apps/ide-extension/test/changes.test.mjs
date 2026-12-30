@@ -196,16 +196,72 @@ test("a changed file opens as a diff, an added or deleted one as its only side",
   ]);
 });
 
-test("a change with no text opens nothing and says so", async (t) => {
+test("a diff whose sides can look equal says why in its title", async (t) => {
+  const files = [file({ marks: ["endings", "encoding"] })];
+  const { control, stand, press } = await project(t, { files });
+  await press(control.groups[0].resourceStates[0]);
+  assert.equal(stand.ran[0][3],
+    "src/a.ts (Fix the parser) - Line endings changed, which looks the same - Not UTF-8, so changed bytes can look the same");
+});
+
+test("a change with no text opens nothing and says what it is", async (t) => {
   const files = [
     file({ path: "bad\ufffd", named: false }),
     file({ path: "module", kind: "submodule" }),
+    file({ path: "added", kind: "submodule", status: "added" }),
     file({ path: "raw.bin", kind: "binary", status: "deleted" }),
   ];
   const { control, stand, press } = await project(t, { files });
   for (const row of control.groups[0].resourceStates) await press(row);
   assert.deepEqual(stand.ran, []);
-  assert.deepEqual(stand.said, files.map(() => ["info", "This change has no text to show."]));
+  assert.deepEqual(stand.said, [
+    ["info", "The name of this file is not UTF-8, so it cannot be opened here."],
+    ["info", "This is a submodule. The change points it at another commit, so there is no text to show."],
+    ["info", "This is a submodule that the change adds, so there is no text to show."],
+    ["info", "This is a binary file, so there is no text to show."],
+  ]);
+});
+
+test("a change of the file mode alone says so and opens no two equal sides", async (t) => {
+  const files = [
+    file({ path: "run.sh", same: true, marks: ["program", "mode"] }),
+    file({ path: "off.sh", same: true, marks: ["mode"] }),
+  ];
+  const { control, stand, press } = await project(t, { files });
+  for (const row of control.groups[0].resourceStates) await press(row);
+  assert.deepEqual(stand.ran, []);
+  assert.deepEqual(stand.said, [
+    ["info", "Only the file mode changed: run.sh can now run as a program."],
+    ["info", "Only the file mode changed: off.sh can no longer run as a program."],
+  ]);
+});
+
+test("a renamed file whose mode changed still opens as a diff", async (t) => {
+  const files = [file({ path: "b.sh", old_path: "a.sh", status: "renamed", same: true, marks: ["program", "mode"] })];
+  const { control, stand, press } = await project(t, { files });
+  await press(control.groups[0].resourceStates[0]);
+  assert.equal(stand.ran[0][0], "vscode.diff");
+  assert.deepEqual(stand.said, []);
+});
+
+test("the Accept prompt says what the files are, not only their tooltips", async (t) => {
+  const programs = ["a", "b", "c", "d"].map((path) => file({ path, marks: ["program"] }));
+  const files = [
+    ...programs,
+    file({ path: "off", marks: ["mode"] }),
+    file({ path: "lead", kind: "link" }),
+    file({ path: "lib", kind: "submodule" }),
+    file({ path: ".gitattributes", marks: ["attributes"] }),
+    file({ path: ".gitmodules", marks: ["modules"] }),
+    file({ path: ".vscode/tasks.json", marks: ["settings"] }),
+    file({ path: "crlf.txt", marks: ["endings"] }),
+  ];
+  const { stand, act } = await project(t, { files }, { typed: undefined });
+  await act("accept");
+  assert.equal(stand.asked[0].prompt, "Commit message. CrazyAgent puts these changes on main."
+    + " Can run as a program: a, b, c and 1 more. No longer runs as a program: off. Symlink: lead. Submodule: lib."
+    + " Changes .gitattributes: .gitattributes. Changes .gitmodules: .gitmodules. IDE settings: .vscode/tasks.json."
+    + " Line endings changed: crlf.txt.");
 });
 
 test("a side is read page by page from the host at the head it was opened at", async (t) => {

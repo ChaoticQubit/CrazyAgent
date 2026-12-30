@@ -143,7 +143,7 @@ fn the_editor_lists_the_sets_the_page_lists_with_the_tree_an_accept_takes() {
     }
     let row = |path: &str, status: &str, kind: &str, marks: Value| {
         json!({ "path": path, "named": true, "old_path": null, "status": status,
-            "kind": kind, "marks": marks })
+            "kind": kind, "marks": marks, "same": false })
     };
     assert_eq!(
         files,
@@ -161,6 +161,65 @@ fn the_editor_lists_the_sets_the_page_lists_with_the_tree_an_accept_takes() {
     let listed = files["files"].as_array().unwrap();
     let same: Vec<_> = listed.iter().map(|file| file["path"].clone()).collect();
     assert_eq!(paths, same);
+}
+
+#[test]
+fn a_change_whose_two_sides_can_look_equal_is_marked() {
+    let place = place();
+    let (agent, copy) = place.stopped();
+    let base = fs::read_to_string(place.case.project.join("kept.txt")).unwrap();
+    assert!(base.contains('\n'), "{base:?}");
+    fs::write(copy.join("kept.txt"), base.replace('\n', "\r\n")).unwrap();
+    fs::write(copy.join("latin.txt"), b"caf\xe9\n").unwrap();
+    let mut long = vec![b'a'; 64 * 1024];
+    long.extend_from_slice(b"\xff\n");
+    fs::write(copy.join("long.txt"), long).unwrap();
+    let (id, head) = place.only();
+    let files = place.data(
+        "ide.change_files",
+        json!({ "id": id, "head": head, "after": 0 }),
+    );
+    assert_eq!(id, agent.id);
+    let marks: Vec<_> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| (word(&file["path"]), file["marks"].clone()))
+        .collect();
+    for (path, found) in [
+        ("added.txt", json!([])),
+        ("kept.txt", json!(["endings"])),
+        ("latin.txt", json!(["encoding"])),
+        ("long.txt", json!(["encoding"])),
+    ] {
+        assert!(
+            marks.contains(&(path.to_owned(), found)),
+            "{path}: {marks:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_whose_mode_alone_changed_says_its_content_is_the_same() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = place();
+    let (_, copy) = place.stopped();
+    let kept = place.case.project.join("kept.txt");
+    fs::write(copy.join("kept.txt"), fs::read(kept).unwrap()).unwrap();
+    fs::set_permissions(copy.join("kept.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (id, head) = place.only();
+    let files = place.data(
+        "ide.change_files",
+        json!({ "id": id, "head": head, "after": 0 }),
+    );
+    let same: Vec<_> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| (word(&file["path"]), file["same"] == true))
+        .collect();
+    assert!(same.contains(&("kept.txt".to_owned(), true)), "{same:?}");
+    assert!(same.contains(&("added.txt".to_owned(), false)), "{same:?}");
 }
 
 #[test]

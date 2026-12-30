@@ -19,6 +19,8 @@ export interface ChangedFile {
   marks: string[];
   /** What git names the file's content after the change by, none for a deleted one. */
   content: string | null;
+  /** Whether that is what it held before, so that only its name or mode changed. */
+  same: boolean;
 }
 
 /** The changes of one agent as the host last read them. */
@@ -46,6 +48,8 @@ export interface Listing {
   /** The folder that holds the agents' copies, each under its agent's id. */
   worktrees: string;
   more: boolean;
+  /** Whether a set that is not listed is gone. */
+  whole: boolean;
   /** Whether the host still reads what the list may lack. */
   reading: boolean;
   trouble?: string;
@@ -81,7 +85,7 @@ async function filesOf(call: Call, { id, head }: Row): Promise<ChangedFile[] | u
  */
 export function changeSets(call: Call): ChangeSets {
   const changed = new vscode.EventEmitter<void>();
-  let listing: Listing = { sets: [], worktrees: "", more: false, reading: true };
+  let listing: Listing = { sets: [], worktrees: "", more: false, whole: false, reading: true };
   let shown = "";
   let work: Promise<void> | undefined;
   let again = false;
@@ -101,7 +105,7 @@ export function changeSets(call: Call): ChangeSets {
       if (reply.code !== "ide_changes_too_many") take({ ...listing, sets: [], more: false, reading: false, trouble: refusal(reply.code) });
       return;
     }
-    const { sets, worktrees, more, reading } = reply.data as Omit<Listing, "sets"> & { sets: Row[] };
+    const { sets, worktrees, more, reading } = reply.data as Omit<Listing, "sets" | "whole"> & { sets: Row[] };
     const known = new Map(listing.sets.map((set) => [`${set.id} ${set.head}`, set.files]));
     const next: ChangeSet[] = [];
     for (const row of sets) {
@@ -109,7 +113,7 @@ export function changeSets(call: Call): ChangeSets {
       const files = readable ? (known.get(`${row.id} ${row.head}`) ?? (await filesOf(call, row))) : undefined;
       next.push({ ...row, name: plain(row.name) || row.id, target: plain(row.target), files });
     }
-    take({ sets: next, worktrees, more, reading: reading && next.length === 0 });
+    take({ sets: next, worktrees, more, whole: !more && !reading, reading: reading && next.length === 0 });
   };
 
   const refresh = (anew = false): Promise<void> => {
