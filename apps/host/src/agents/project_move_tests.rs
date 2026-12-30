@@ -68,11 +68,22 @@ fn links_inside_the_old_folder_are_rewritten_and_nothing_is_written_through_a_li
     fs::write(linked.join("objects/info/alternates"), &shared).unwrap();
     fs::create_dir_all(to.join(".crazyagent/worktrees/a3")).unwrap();
     std::os::unix::fs::symlink(&linked, to.join(".crazyagent/worktrees/a3/.git")).unwrap();
+    let kept = to.join(".git/crazyagent-discarded");
+    let kept_alternates = kept.join("a4/objects/info/alternates");
+    fs::create_dir_all(kept.join("a4/objects/info")).unwrap();
+    fs::write(&kept_alternates, &shared).unwrap();
+    std::os::unix::fs::symlink(&linked, kept.join("a5")).unwrap();
+    fs::create_dir_all(kept.join("a6")).unwrap();
+    std::os::unix::fs::symlink(linked.join("objects"), kept.join("a6/objects")).unwrap();
 
     relink(&from, &to).unwrap();
 
     assert_eq!(
         fs::read_to_string(&alternates).unwrap(),
+        format!("{}/.git/objects\n/elsewhere/objects\n", to.display())
+    );
+    assert_eq!(
+        fs::read_to_string(&kept_alternates).unwrap(),
         format!("{}/.git/objects\n/elsewhere/objects\n", to.display())
     );
     assert_eq!(
