@@ -1,18 +1,26 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::Provide;
 
-use super::{Case, PLUGIN, git};
+#[cfg(target_os = "macos")]
+use super::git;
+use super::{Case, PLUGIN};
 use crate::agents::Projects;
-use crate::project_policy::{LaunchPaths, launch_paths, new_project_policy};
+#[cfg(target_os = "macos")]
+use crate::project_policy::launch_paths;
+use crate::project_policy::{LaunchPaths, new_project_policy};
+#[cfg(target_os = "macos")]
 use crate::projects_ns_tests::TestStorage;
+#[cfg(target_os = "macos")]
 use sdk::generated::storage::Provide as _;
 
+#[cfg(target_os = "macos")]
 /// A fake harness that says what proxy it has, commits one file, and tries a listener on
 /// this computer directly and through the proxy.
 fn harness(port: u16) -> String {
@@ -41,9 +49,11 @@ impl Projects for Saved {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// A project whose hidden folder is the whole disk, which no sandbox can be built for.
 struct Unbuildable(PathBuf, AgentPolicy);
 
+#[cfg(target_os = "macos")]
 impl Projects for Unbuildable {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -68,6 +78,7 @@ pub(super) fn saved_for(case: &Case, saved: &Arc<Mutex<AgentPolicy>>) -> Box<dyn
     Box::new(Saved(case.project.clone(), saved.clone()))
 }
 
+#[cfg(target_os = "macos")]
 fn ran(policy: AgentPolicy) -> String {
     let (case, _) = under(policy);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
@@ -223,9 +234,11 @@ fn a_sandbox_that_cannot_be_built_starts_nothing() {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// A project whose saved policy record is the given bytes, read as the host reads it.
 struct Recorded(PathBuf, Arc<Mutex<TestStorage>>);
 
+#[cfg(target_os = "macos")]
 impl Projects for Recorded {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -236,6 +249,7 @@ impl Projects for Recorded {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn recorded(bytes: &[u8]) -> Case {
     let storage = TestStorage::new();
     storage.writable.set(true);
@@ -399,6 +413,7 @@ fn an_agent_stops_though_another_ended_agents_record_cannot_be_written() {
     assert!(!held.live.contains_key(&losing.id), "it still runs");
 }
 
+#[cfg(target_os = "macos")]
 /// A project whose first policy read after `armed` waits for a save that comes meanwhile.
 struct Racing {
     root: PathBuf,
@@ -406,6 +421,7 @@ struct Racing {
     armed: Mutex<Option<(Sender<()>, Receiver<()>)>>,
 }
 
+#[cfg(target_os = "macos")]
 impl Projects for Racing {
     fn root(&self, _: &str) -> Option<PathBuf> {
         Some(self.root.clone())

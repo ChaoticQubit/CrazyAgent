@@ -220,7 +220,7 @@ impl LaunchPaths {
 
     /// Test helper: paths that carry one policy, one read folder and one hidden folder, each
     /// left out when empty. Inputs: the policy and the folders.
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn under_folders(policy: AgentPolicy, read: &str, hidden: &str) -> Self {
         let listed = |folder: &str| match folder {
             "" => Vec::new(),
@@ -248,7 +248,7 @@ impl LaunchPaths {
     }
 
     /// Test helper: paths that keep the agents out of one folder. Input: the folder.
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn hiding(folder: &str) -> Self {
         Self {
             editor: false,

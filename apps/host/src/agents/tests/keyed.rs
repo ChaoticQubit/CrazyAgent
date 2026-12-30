@@ -1,22 +1,34 @@
+#[cfg(target_os = "macos")]
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+#[cfg(target_os = "macos")]
 use std::net::TcpListener;
+#[cfg(target_os = "macos")]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_os = "macos")]
 use crazyagent_plugin_harnesses::launch::Account;
+#[cfg(target_os = "macos")]
 use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
 use kernel_security::secret::SecretString;
+#[cfg(target_os = "macos")]
 use sdk::generated::agents::Provide as _;
 
+#[cfg(target_os = "macos")]
 use super::policy::under;
+#[cfg(target_os = "macos")]
 use super::{Case, PLUGIN, provider};
 use crate::agents::host::HostAccounts;
+#[cfg(target_os = "macos")]
 use crate::agents::terminal::{Action, Answer};
+#[cfg(target_os = "macos")]
 use crate::agents::{Accounts, Agent, Picked, RUNNING_MAX, SavedKey};
+#[cfg(target_os = "macos")]
 use crate::poll_support::poll_until;
 
 const KEY: &str = "sk-fixture-9c1d7e";
 
+#[cfg(target_os = "macos")]
 const HARNESS: &str = r#"#!/bin/sh
 read -r task
 token=$(cat "$HOME/.key-relay-token")
@@ -33,9 +45,11 @@ echo done-asking
 while read -r line; do :; done
 "#;
 
+#[cfg(target_os = "macos")]
 #[derive(Clone)]
 struct Saved(String);
 
+#[cfg(target_os = "macos")]
 impl Accounts for Saved {
     fn pick(&self, _: &str, _: &str, _: &str) -> Result<Picked, &'static str> {
         Ok(Picked {
@@ -61,6 +75,7 @@ impl Accounts for Saved {
     fn record_sign_in(&self, _: u64, _: bool) {}
 }
 
+#[cfg(target_os = "macos")]
 /// A provider endpoint on loopback that keeps the head of every request it gets.
 fn upstream() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
@@ -84,6 +99,7 @@ fn upstream() -> (String, Arc<Mutex<Vec<String>>>) {
     (address, seen)
 }
 
+#[cfg(target_os = "macos")]
 const CODEX: &str = r#"#!/bin/sh
 all="$*"
 token=$(cat "$HOME/.key-relay-token")
@@ -95,6 +111,7 @@ echo done-asking
 while read -r line; do :; done
 "#;
 
+#[cfg(target_os = "macos")]
 fn said(case: &Case, agent: &Agent) -> String {
     case.printed(agent, "done-asking");
     let out = case
@@ -104,6 +121,7 @@ fn said(case: &Case, agent: &Agent) -> String {
     String::from_utf8_lossy(&out.data).into_owned()
 }
 
+#[cfg(target_os = "macos")]
 /// The status line a request without the token gets from a relay, asked by this process.
 fn from_the_host(base: &str) -> String {
     let address = base.trim_start_matches("http://");
@@ -118,6 +136,7 @@ fn from_the_host(base: &str) -> String {
     status.trim_end().to_owned()
 }
 
+#[cfg(target_os = "macos")]
 fn holds_key(folder: &Path) -> bool {
     std::fs::read_dir(folder)
         .into_iter()
@@ -139,6 +158,7 @@ fn a_keyed_agent_reaches_its_provider_without_ever_holding_the_key() {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn proven(network: AgentNetwork) {
     let (address, seen) = upstream();
     let (mut case, _) = under(AgentPolicy {
@@ -312,6 +332,7 @@ fn as_many_keyed_agents_as_the_app_runs_can_be_restarted_past_the_relay_ports() 
     assert!(rounds * limit > kernel_sandbox::ports::RELAY_PORTS.len());
 }
 
+#[cfg(target_os = "macos")]
 const ONE_ASK: &str = r#"#!/bin/sh
 read -r task
 token=$(cat "$HOME/.key-relay-token")
@@ -319,9 +340,11 @@ echo "asked=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key
 while read -r line; do :; done
 "#;
 
+#[cfg(target_os = "macos")]
 #[derive(Clone)]
 struct Addressed(String);
 
+#[cfg(target_os = "macos")]
 impl Accounts for Addressed {
     fn pick(&self, _: &str, _: &str, _: &str) -> Result<Picked, &'static str> {
         Ok(Picked {
@@ -344,6 +367,7 @@ impl Accounts for Addressed {
     fn record_sign_in(&self, _: u64, _: bool) {}
 }
 
+#[cfg(target_os = "macos")]
 const DIRECT: &str = r#"#!/bin/sh
 base=$(printf %s "$*" | sed -n 's/.*base_url="\([^"]*\)".*/\1/p')
 echo "good=$(curl -s -m 20 -o /dev/null -w '%{http_code}' --noproxy '*' -X POST --data hello "$base/responses")."
