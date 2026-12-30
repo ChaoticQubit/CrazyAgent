@@ -6,7 +6,7 @@ const ACCESS = { page: "settings-access", target: { kind: "project", id: "p1" } 
 const HEADING = "Tool caches in agent homes";
 const HELP = {
   keep: "An agent keeps its .cache and npm cache from start to start, whatever level wrote them, so tools download less.",
-  clear_when_raised: "An agent loses its .cache and npm cache when it starts with more access than a run that filled them, so nothing a narrower run left there reaches a wider one.",
+  clear_when_raised: "An agent loses its .cache and npm cache when it starts with more access than a run that filled them, so nothing a narrower run left there reaches a wider one. What it left on another account waits until it runs on that account again.",
   clear_every_launch: "An agent loses its .cache and npm cache at every start; tools download what they need again.",
 };
 const FOLD = "A new choice counts from an agent's next start. If CrazyAgent stops unexpectedly, running agents lose these caches. Caches kept elsewhere, such as pip, Go and Homebrew, are cleared at every start.";
