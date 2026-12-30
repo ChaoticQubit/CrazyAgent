@@ -6,29 +6,30 @@ use crate::session::owner::tests::{asked, naming};
 use crate::session::tests::{Reply, Stub};
 
 /// The code of a look and what the sheet says for it.
-const REASONS: [(&str, &str); 13] = [
-    (
-        "folders_changed",
-        "A file changed while it was read. Nothing was added.",
-    ),
+const REASONS: [(&str, &str); 14] = [
+    ("folders_changed", "A file changed while it was read."),
     ("folders_empty", "That folder has no files to keep."),
-    ("folders_failed", "Its files could not be read"),
+    ("folders_failed", "Its files could not be read."),
     ("folders_gone", "It is no longer there."),
     (
         "folders_later",
-        "There was no time left to look at its files",
+        "There was no time left to look at its files.",
+    ),
+    (
+        "folders_left_out",
+        "Every file there is hidden or has a name that looks like a key.",
     ),
     (
         "folders_link",
-        "That folder holds a link or a second name of a file, so nothing was added.",
+        "That folder holds a link or a second name of a file.",
     ),
     (
         "folders_name",
-        "A file name in that folder hides characters, so nothing was added.",
+        "A file name in that folder hides characters.",
     ),
     (
         "folders_special",
-        "That folder holds something that is not a plain file, so nothing was added.",
+        "That folder holds something that is not a plain file.",
     ),
     (
         "folders_too_large",
@@ -42,8 +43,8 @@ const REASONS: [(&str, &str); 13] = [
         "folders_unsupported",
         "Skills and hooks can't be added on Windows yet.",
     ),
-    ("folders_unknown", "The app can't import it."),
-    ("packs_skill_failed", "The app can't import it."),
+    ("folders_unknown", "The app can't use it."),
+    ("packs_skill_failed", "The app can't use it."),
 ];
 
 /// A host that could not read one skill for each code of [`REASONS`], named as its folder.
@@ -148,7 +149,7 @@ fn the_sheet_for_an_import_names_the_project_and_each_skill_with_where_it_really
                 ["From", "Claude Code, folder late"],
                 [
                     "Will not be imported",
-                    "There was no time left to look at its files"
+                    "There was no time left to look at its files."
                 ],
                 ["Description", "Is late."],
                 ["Skill", "gone"],
@@ -211,7 +212,7 @@ fn an_import_the_host_could_not_look_at_binds_to_nothing_and_says_so() {
         let input =
             json!({ "project": null, "skills": [skill("claude", "a", "review", "Reviews.")] });
         let ask = asked("packs.import_skills", input).await;
-        let row = json!(["Will not be imported", "Its files could not be read"]);
+        let row = json!(["Will not be imported", "Its files could not be read."]);
         assert!(ask["rows"].as_array().expect("rows").contains(&row));
         let sent: Value = serde_json::from_str(ask["detail"].as_str().unwrap()).unwrap();
         assert_eq!(sent["skills"][0]["digest"], Value::Null);

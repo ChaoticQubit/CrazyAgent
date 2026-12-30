@@ -13,7 +13,7 @@ pub(super) const IMPORT: &str = "packs.import_skills";
 const LOOK: &str = "packs.look_skills";
 
 /// What the sheet says for a skill the host did not read.
-const UNREAD: &str = "Its files could not be read";
+const UNREAD: &str = "Its files could not be read.";
 
 /// Why a skill will not be imported, for its row of the sheet. Input: the code the host's look
 /// gave, or none when the look itself failed. Output: the sentence.
@@ -22,24 +22,21 @@ pub(super) fn why(problem: &Value) -> &'static str {
         return UNREAD;
     };
     match code {
-        "folders_changed" => "A file changed while it was read. Nothing was added.",
+        "folders_changed" => "A file changed while it was read.",
         "folders_empty" => "That folder has no files to keep.",
         "folders_failed" => UNREAD,
         "folders_gone" => "It is no longer there.",
-        "folders_later" => "There was no time left to look at its files",
-        "folders_link" => {
-            "That folder holds a link or a second name of a file, so nothing was added."
-        }
-        "folders_name" => "A file name in that folder hides characters, so nothing was added.",
-        "folders_special" => {
-            "That folder holds something that is not a plain file, so nothing was added."
-        }
+        "folders_later" => "There was no time left to look at its files.",
+        "folders_left_out" => "Every file there is hidden or has a name that looks like a key.",
+        "folders_link" => "That folder holds a link or a second name of a file.",
+        "folders_name" => "A file name in that folder hides characters.",
+        "folders_special" => "That folder holds something that is not a plain file.",
         "folders_too_large" => "A folder can be up to 200 files, 8 MB and 8 folders deep.",
         "folders_unsafe" => {
             "It leads to your home folder, the app's data or a place with your keys or sign-ins."
         }
         "folders_unsupported" => "Skills and hooks can't be added on Windows yet.",
-        _ => "The app can't import it.",
+        _ => "The app can't use it.",
     }
 }
 
