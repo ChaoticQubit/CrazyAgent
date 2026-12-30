@@ -75,6 +75,37 @@ test("a message that did not go says why", async () => {
   }
 });
 
+test("a message the agent could take as an answer is refused with what to do", async () => {
+  const codes = [
+    ["agents_terminal_asking", /asking you to choose, so nothing was sent/u],
+    ["agents_terminal_unjudged", /input box is not in sight, so nothing was sent/u],
+    ["agents_terminal_draft", /already holds text, so nothing was sent/u],
+    ["agents_terminal_unread", /typed in the terminal a moment ago, so nothing was sent/u],
+    ["agents_terminal_not_ready", /isn't ready for a message yet/u],
+    ["agents_message_unconfirmed", /may be in the agent's terminal without having been sent/u],
+    ["agents_message_held", /pasted, but Enter was not pressed/u],
+    ["terminal_unknown", /program ended/u],
+    ["agents_not_running", /program ended/u],
+  ];
+  for (const [code, words] of codes) {
+    const app = await opened("both", code);
+    assert.equal(await app.terminals.send("go"), false);
+    assert.match(app.state().message, words, code);
+    assert.doesNotMatch(app.state().message, /Settings/u, code);
+  }
+});
+
+test("with Message box only, a refusal that asks for the terminal says how to type there", async () => {
+  for (const code of ["agents_terminal_asking", "agents_terminal_unjudged", "agents_terminal_draft", "agents_message_held"]) {
+    const app = await opened("box", code);
+    await app.terminals.send("go");
+    assert.match(app.state().message, /choose Both under Settings, Terminal, Typing/u, code);
+  }
+  const app = await opened("box", "terminal_message_invalid");
+  await app.terminals.send("go");
+  assert.doesNotMatch(app.state().message, /Settings/u);
+});
+
 function node(tag) {
   const listeners = {};
   return {
@@ -92,8 +123,8 @@ function node(tag) {
   };
 }
 
-async function boxed(mode) {
-  const host = shell();
+async function boxed(mode, refusal) {
+  const host = shell(refusal);
   const box = node("section");
   const frames = [];
   const document = {
@@ -143,6 +174,15 @@ test("Enter in the box sends it once and empties it", async () => {
   await app.draw();
   assert.deepEqual(app.sent("terminal_send"), [{ view: 1, text: "run the tests" }]);
   assert.equal(app.field.value, "");
+});
+
+test("a refused message stays in the box", async () => {
+  const app = await boxed("both", "agents_terminal_asking");
+  app.field.value = "run the tests";
+  enter(app.field);
+  await app.draw();
+  assert.equal(app.sent("terminal_send").length, 1);
+  assert.equal(app.field.value, "run the tests");
 });
 
 test("Shift-Enter, a composing Enter and an untrusted one send nothing", async () => {

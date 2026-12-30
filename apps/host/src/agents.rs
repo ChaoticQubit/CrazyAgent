@@ -64,6 +64,7 @@ mod landing_choice;
 #[cfg(all(test, unix))]
 mod landing_choice_tests;
 mod launching;
+mod live_box;
 mod own_branch;
 mod page;
 pub(crate) mod project_move;

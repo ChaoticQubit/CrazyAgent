@@ -78,6 +78,9 @@ pub const INPUT_CLOSED: &str = "exec_input_closed";
 /// The write is over `WRITE_BYTES_MAX`, so it can never fit.
 pub const WRITE_TOO_LARGE: &str = "exec_write_too_large";
 
+/// The run printed past the position a write was tied to.
+pub const OUTPUT_MOVED: &str = "exec_output_moved";
+
 /// The run is a pipe run, which has no terminal to resize.
 pub const NOT_TERMINAL: &str = "exec_not_terminal";
 
@@ -412,6 +415,36 @@ impl Life {
     }
 }
 
+/// Puts bytes on a run's input queue as [`Runs::write`] describes. Inputs: the run and the
+/// bytes.
+fn queue_input(run: &Run, data: &[u8]) -> Result<(), &'static str> {
+    let mut queue = locked(&run.input);
+    if queue.closing {
+        return Err(INPUT_CLOSED);
+    }
+    if run.exited.load(Ordering::Acquire) {
+        return Err(RUN_ENDED);
+    }
+    if queue.gone {
+        return Err(INPUT_CLOSED);
+    }
+    if data.len() > WRITE_BYTES_MAX {
+        return Err(WRITE_TOO_LARGE);
+    }
+    assert!(data.len() <= WRITE_BYTES_MAX);
+    if data.is_empty() {
+        queue.closing = true;
+    } else {
+        if INPUT_QUEUED_BYTES_MAX - queue.bytes.len() < data.len() {
+            return Err(INPUT_FULL);
+        }
+        queue.bytes.extend(data);
+    }
+    assert!(queue.bytes.len() <= INPUT_QUEUED_BYTES_MAX);
+    run.queued.notify_one();
+    Ok(())
+}
+
 /// Locks a mutex, taking the data of one a panicking thread left. Input: the mutex.
 /// Output: the guard.
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -614,32 +647,26 @@ impl Runs {
     /// written. Inputs: the owner, the run and the bytes. Output: none, or `RUN_UNKNOWN`,
     /// `RUN_ENDED`, `INPUT_CLOSED`, `WRITE_TOO_LARGE` or `INPUT_FULL`, which queues nothing.
     pub fn write(&self, owner: Owner, id: RunId, data: &[u8]) -> Result<(), &'static str> {
+        queue_input(&*self.found(owner, id)?, data)
+    }
+
+    /// Queues bytes as [`Self::write`] does, only while the run has printed nothing past
+    /// `at`, the `next` of the last read; no output is kept between that check and the
+    /// queueing. Inputs: the owner, the run, the position and the bytes. Output: none,
+    /// `OUTPUT_MOVED`, which queues nothing, or a code of [`Self::write`].
+    pub fn write_if_unmoved(
+        &self,
+        owner: Owner,
+        id: RunId,
+        at: u64,
+        data: &[u8],
+    ) -> Result<(), &'static str> {
         let run = self.found(owner, id)?;
-        let mut queue = locked(&run.input);
-        if queue.closing {
-            return Err(INPUT_CLOSED);
+        let kept = locked(&run.output);
+        if kept.out.start + kept.out.bytes.len() as u64 != at {
+            return Err(OUTPUT_MOVED);
         }
-        if run.exited.load(Ordering::Acquire) {
-            return Err(RUN_ENDED);
-        }
-        if queue.gone {
-            return Err(INPUT_CLOSED);
-        }
-        if data.len() > WRITE_BYTES_MAX {
-            return Err(WRITE_TOO_LARGE);
-        }
-        assert!(data.len() <= WRITE_BYTES_MAX);
-        if data.is_empty() {
-            queue.closing = true;
-        } else {
-            if INPUT_QUEUED_BYTES_MAX - queue.bytes.len() < data.len() {
-                return Err(INPUT_FULL);
-            }
-            queue.bytes.extend(data);
-        }
-        assert!(queue.bytes.len() <= INPUT_QUEUED_BYTES_MAX);
-        run.queued.notify_one();
-        Ok(())
+        queue_input(&run, data)
     }
 
     /// Resizes a run's terminal, which signals its foreground program; a pipe run has

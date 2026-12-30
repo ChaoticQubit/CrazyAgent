@@ -1,0 +1,18 @@
+[?25l[m[H[J 
+[1m  Folder access
+[m  [2m/private/tmp/ca-live-ylwwfI/Projects/Test/.crazyag
+[m  [2ment/worktrees/ag-1798625557917-4294967347         
+[m 
+  Config, hooks, and exec policies from untrusted
+  folders stay disabled. Trusted project folders can
+  still contribute settings. Skills still load, and
+  tools follow your permission settings. Opening
+  will not change saved trust.
+ 
+[1;7m› 1. Open restricted                                  
+[m  2. Back to Agent Command Center
+ 
+  [1menter[22;2m continue · [1;22mesc[22;2m back · [1;22m⌃c[22;2m quit
+[m 
+ 
+ >[?1l[?2004h
