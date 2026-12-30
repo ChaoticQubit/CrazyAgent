@@ -298,13 +298,14 @@ test("a cancelled import and a refused folder save nothing", async () => {
 
   for (const [code, said] of [["folders_link", "That folder holds a link, so none of it was read. Remove the link and pick it again."],
     ["folders_too_large", "That folder is too big: up to 64 files and 8 MB."], ["folders_empty", "That folder has no files to keep."],
+    ["folders_left_out", "Every file there is hidden or has a name that looks like a key."],
     ["folders_unsupported", "Importing a folder doesn't work on this computer yet."], ["owner_declined", null]]) {
     const plugin = await importing({ "owner.keep_folder": refused(code) });
     await plugin.render(project);
     await plugin.act("import");
     const { page } = await plugin.render(project);
     assert.deepEqual(writes(plugin), [["owner.keep_folder", { for: "notes" }]], code);
-    assert.ok(said === null ? !texts(page).some((each) => each.startsWith("That ") || each.startsWith("Importing ")) : texts(page).includes(said), code);
+    assert.ok(said === null ? !texts(page).some((each) => /^(That|Importing|Every file) /.test(each)) : texts(page).includes(said), code);
   }
 });
 

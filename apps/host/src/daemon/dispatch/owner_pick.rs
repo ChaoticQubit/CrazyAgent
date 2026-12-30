@@ -338,7 +338,8 @@ impl Dispatch {
 
     /// Keeps the app's own copy of a picked folder. Input: what it is for and the picked
     /// path. Output: `{"done":true,"folder":"<id>","left_out":[..],"left_out_count":n}`, the
-    /// first paths that are not in the copy and how many there are, or the refusal.
+    /// first paths that are not in the copy, those named like a key ahead of hidden ones, and how
+    /// many there are, or the refusal.
     fn keep_folder(&self, value: &str) -> Vec<u8> {
         let Some((_, picked)) = kept_for(value) else {
             return refused(PICK_REFUSED);
@@ -350,14 +351,19 @@ impl Dispatch {
             })
             .and_then(|folder| sdk_folders::keep(&self.state_root, &folder));
         match kept {
-            Ok(kept) => serde_json::json!({
-                "done": true,
-                "folder": kept.id,
-                "left_out": kept.left_out.iter().take(LEFT_OUT_NAMED).collect::<Vec<_>>(),
-                "left_out_count": kept.left_out.len(),
-            })
-            .to_string()
-            .into_bytes(),
+            Ok(mut kept) => {
+                let hidden =
+                    |path: &String| path.rsplit('/').next().unwrap_or(path).starts_with('.');
+                kept.left_out.sort_by_key(hidden);
+                serde_json::json!({
+                    "done": true,
+                    "folder": kept.id,
+                    "left_out": kept.left_out.iter().take(LEFT_OUT_NAMED).collect::<Vec<_>>(),
+                    "left_out_count": kept.left_out.len(),
+                })
+                .to_string()
+                .into_bytes()
+            }
             Err(code) => {
                 eprintln!("folders_keep_refused code={code}");
                 refused(code)
