@@ -30,7 +30,7 @@ fn now() -> MutexGuard<'static, Now> {
 }
 
 /// Keeps every copy of this process from getting or losing its name while the output lives.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn halted() -> impl Sized {
     now()
 }
