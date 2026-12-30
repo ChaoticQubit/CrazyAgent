@@ -130,6 +130,8 @@ export function createEditorBox({ window, document, invoke }) {
   let queued = false;
   let left = Promise.resolve();
   const loaded = new Set();
+  const windows = new Set();
+  const asking = new Set();
   let waiting = null;
   let said = null;
 
@@ -263,6 +265,7 @@ export function createEditorBox({ window, document, invoke }) {
       if (!current(at) || running === true) return;
       at.open = false;
       loaded.delete(at.project);
+      windows.delete(at.project);
       at.parts.notice.textContent = "";
       say(at.parts, { line: "The editor is closed.", retry: true, label: "Open the editor" });
       settle(at.project, { left: true });
@@ -280,7 +283,7 @@ export function createEditorBox({ window, document, invoke }) {
     try {
       await invoke("editor_window", { project: at.project, apart });
       at.parts.notice.textContent = "";
-      if (current(at)) stand(at.parts, apart);
+      seated(at, apart);
     } catch (code) {
       if (current(at)) at.parts.notice.textContent = failure(String(code)).line;
     } finally {
@@ -307,7 +310,7 @@ export function createEditorBox({ window, document, invoke }) {
     try {
       const { lost, apart } = await invoke("editor_place", sent);
       if (lost) at.parts.notice.textContent = LOST;
-      if (at.open && !at.busy) stand(at.parts, apart);
+      if (at.open && !at.busy) seated(at, apart);
     } catch (code) {
       at.sending = false;
       if (!current(at)) return;
@@ -320,13 +323,21 @@ export function createEditorBox({ window, document, invoke }) {
     soon();
   }
 
-  /** Goes to the project's Changes page when the owner pressed the editor's button for it. */
-  async function follows(at) {
-    if (!at.open || at.busy || at.asking) return;
-    at.asking = true;
-    const told = await ask(at, "page").catch(() => null);
-    at.asking = false;
-    if (told?.changes === true && current(at)) window.location.hash = `#/project/${at.project}/changes`;
+  /** Goes to a project's Changes page when the owner pressed that editor's button for it,
+   * whatever the app shows: an editor in its own window is used beside any page. */
+  async function follows(project) {
+    if (asking.has(project)) return;
+    asking.add(project);
+    const told = await ask({ project }, "page").catch(() => null);
+    asking.delete(project);
+    if (told?.changes === true) window.location.hash = `#/project/${project}/changes`;
+  }
+
+  /** Notes whether an editor is in a window of its own, and shows that in its tab. */
+  function seated(at, apart) {
+    if (apart) windows.add(at.project);
+    else windows.delete(at.project);
+    if (current(at)) stand(at.parts, apart);
   }
 
   function fit() {
@@ -361,7 +372,7 @@ export function createEditorBox({ window, document, invoke }) {
       });
     }
     if (visit === null) {
-      visit = { project, parts, open: false, busy: false, sending: false, asking: false, placed: "" };
+      visit = { project, parts, open: false, busy: false, sending: false, placed: "" };
       draw(document, parts, said?.project === project ? said : null);
       open(visit);
     }
@@ -384,10 +395,10 @@ export function createEditorBox({ window, document, invoke }) {
   }
 
   function recheck() {
-    if (visit !== null) {
-      visit.placed = "";
-      follows(visit);
-    }
+    if (visit !== null) visit.placed = "";
+    const used = new Set(windows);
+    if (visit?.open === true && !visit.busy) used.add(visit.project);
+    for (const project of used) follows(project);
     soon();
   }
 
