@@ -15,7 +15,6 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
-  NEXTEST_VERSION: "0.9.152"
   CLAUDE_CODE_VERSION: "2.1.358"
   CODEX_VERSION: "0.180.0"
   CARGO_INCREMENTAL: "0"
@@ -27,9 +26,9 @@ defaults:
 
 jobs:
   windows:
-    name: ask a real Windows computer (W0)
+    name: ask a real Windows computer (W0, round two)
     runs-on: windows-2022
-    timeout-minutes: 240
+    timeout-minutes: 150
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
@@ -49,33 +48,12 @@ jobs:
             echo "ANSWERS=$(cygpath -m "$RUNNER_TEMP/w0/answers.txt")"
             echo "PROBES=crates/crazyagent-win-sandbox/probes"
           } >> "$GITHUB_ENV"
-      - name: Install cargo-nextest
-        run: bash scripts/ci/install-nextest.sh
       - name: Describe the computer
         run: |
           {
             echo "PROBE 0.computer $(cmd //c ver | tr -d '\r\n') cores=$(nproc)"
             echo "PROBE 0.git $(git --version)"
           } | tee -a "$ANSWERS"
-      - name: Row zero, the helper crate's own rows
-        timeout-minutes: 45
-        continue-on-error: true
-        run: cargo nextest run --profile farm --locked -p crazyagent-win-sandbox --features test-principals
-      - name: Count row zero
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          [xml]$report = Get-Content -Raw target/nextest/farm/junit.xml
-          $cases = @($report.SelectNodes('//testcase'))
-          $red = @($cases | Where-Object { $_.SelectSingleNode('failure|error') })
-          $lines = @("PROBE 0 rows=$($cases.Count) green=$($cases.Count - $red.Count) red=$($red.Count)")
-          foreach ($case in $red) {
-            $why = $case.SelectSingleNode('failure|error')
-            $text = (($why.GetAttribute('message') + ' ' + $why.InnerText) -replace '\s+', ' ').Trim()
-            $lines += "PROBE 0.red $($case.classname) $($case.name) $($text.Substring(0, [Math]::Min(500, $text.Length)))"
-          }
-          $lines | Tee-Object -Append -FilePath $env:ANSWERS
       - name: Build the real helper
         if: ${{ !cancelled() }}
         timeout-minutes: 20
@@ -97,44 +75,33 @@ jobs:
           echo "HARNESS=$(cygpath -w "$harness")" >> "$GITHUB_ENV"
           npm install --global --prefix "$(cygpath -w "$harness")" --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" "@openai/codex@$CODEX_VERSION"
           find "$harness" -name '*.exe' -printf 'PROBE 2.package %s %P\n' | tee -a "$ANSWERS"
-      - name: Questions 1 and 4, a console for a contained program and its host
-        if: ${{ !cancelled() }}
-        timeout-minutes: 20
-        continue-on-error: true
-        run: |
-          "$PROBE" console "$HELPER" 2>&1 | tee -a "$ANSWERS"
       - name: Question 3, the access list after a rename
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         continue-on-error: true
         run: |
           "$PROBE" moved "$HELPER" 2>&1 | tee -a "$ANSWERS"
-      - name: Question 2, the real programs with and without the administrator entries
+      - name: Question 2, the real programs with every entry and with each one left out
         if: ${{ !cancelled() }}
         timeout-minutes: 75
         continue-on-error: true
         run: |
           "$PROBE" programs "$HELPER" "$HARNESS" 2>&1 | tee -a "$ANSWERS"
-      - name: Question 5, the time to put entries on a large project
+      - name: Question 5, entries on an empty project that is filled afterwards
         if: ${{ !cancelled() }}
-        timeout-minutes: 75
+        timeout-minutes: 20
         continue-on-error: true
         run: |
-          "$PROBE" grants "$HELPER" 2>&1 | tee -a "$ANSWERS"
+          "$PROBE" filled "$HELPER" 2>&1 | tee -a "$ANSWERS"
       - name: Every question has an answer
         if: ${{ !cancelled() }}
         run: |
-          wanted=(0 0.computer 0.git 3.box 3.made-in-the-box 3.before.file 3.after.file 3.after.inner 3.after.copy 3.box-after-rename 3.again.file 3.again.same-as-owners-own 3.box-after-list-taken-again)
-          for variant in open-plain open-empty box-plain box-empty; do wanted+=("1.$variant"); done
-          for shape in child-in-job helper-in-job; do
-            wanted+=("4.$shape.ready" "4.$shape.console-host" "4.$shape.console-host.after" "4.$shape.program" "4.$shape.program.after")
-          done
-          for state in outside none root null both both-and-mounts; do
-            for label in cmd git-version git-init git-status git-runs-sh bash powershell pwsh finds-git finds-bash finds-pwsh finds-powershell node-version node-realpath node-native-realpath claude-version claude-help claude-shell codex-version codex-help codex-shell; do
+          wanted=(0.computer 0.git 3.box 3.after.file 3.again.file 3.unlabel.file 3.unlabelled.file 3.unlabelled.folder 3.unlabelled.inner 3.box-after-list-taken-again 5.filled.sample0 5.filled.sample1 5.filled.sample2)
+          for state in outside all no-root no-null no-mounts no-users no-above all-with-names; do
+            for label in git-version git-init git-commit git-status git-worktree git-runs-sh bash powershell powershell-again pwsh node-realpath node-native-realpath claude-shell claude-shell-told-powershell codex-shell codex-shell-with-pwsh; do
               wanted+=("2.$state.$label")
             done
           done
-          for files in 0 5000 50000; do wanted+=("5.$files.quiet" "5.$files.loaded"); done
           missing=0
           for number in "${wanted[@]}"; do
             grep -qF "PROBE $number " "$ANSWERS" || { echo "::error::no answer for $number"; missing=$((missing + 1)); }

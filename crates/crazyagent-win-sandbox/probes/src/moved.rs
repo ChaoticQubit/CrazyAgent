@@ -1,5 +1,5 @@
 use crate::case::{Case, bounded, text};
-use crate::entries::shown;
+use crate::entries::{shown, unlabel};
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::process::Command;
@@ -98,8 +98,10 @@ pub fn all(helper: &str) {
     list("3.again.file", &file, &sid);
     list("3.again.folder", &folder, &sid);
     list("3.again.inner", &inner, &sid);
-    let same = shown(&text(&file)) == shown(&text(&plain));
-    println!("PROBE 3.again.same-as-owners-own {same}");
+    for (label, path) in [("file", &file), ("folder", &folder), ("inner", &inner)] {
+        println!("PROBE 3.unlabel.{label} {}", unlabel(&text(path)));
+        list(&format!("3.unlabelled.{label}"), path, &sid);
+    }
     ask("3.box-after-list-taken-again", &tries);
     println!("PROBE 3.box-after {}", case.release());
 }
