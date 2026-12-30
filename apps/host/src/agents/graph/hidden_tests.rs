@@ -1,5 +1,6 @@
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -181,4 +182,88 @@ fn an_agent_whose_graph_note_cannot_be_read_does_not_start() {
     untrack(&case);
     plain.store(0, Ordering::SeqCst);
     assert_eq!(refusal(&case, &agent), "agents_record_unreadable");
+}
+
+/// Hides `private` from an agent already started and builds the graph made without it.
+fn hidden_since(case: &Case, plain: &AtomicUsize) {
+    untrack(case);
+    plain.store(0, Ordering::SeqCst);
+    rebuild(case);
+}
+
+fn kept(case: &Case, name: &str) -> PathBuf {
+    case.state_root().join("graphs/p1").join(name)
+}
+
+fn mode(file: &Path, bits: u32) {
+    fs::set_permissions(file, fs::Permissions::from_mode(bits)).expect("a mode");
+}
+
+#[test]
+fn a_copy_cut_short_by_a_disk_error_is_removed_and_made_again_later() {
+    let (case, plain) = graphed();
+    let agent = started(&case);
+    hidden_since(&case, &plain);
+    mode(&kept(&case, "GRAPH_REPORT.md"), 0o000);
+    again(&case, &agent);
+    assert!(!case.worktree(&agent).join("graphify-out").exists());
+    mode(&kept(&case, "GRAPH_REPORT.md"), 0o600);
+    again(&case, &agent);
+    let copy = listed(&case, &agent).expect("a copy");
+    assert!(!copy.contains("password_reset"), "{copy}");
+}
+
+#[cfg(target_os = "macos")]
+fn flag(file: &Path, flag: &str) {
+    let done = std::process::Command::new("/usr/bin/chflags")
+        .arg(flag)
+        .arg(file)
+        .status()
+        .expect("chflags runs");
+    assert!(done.success(), "{file:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_cut_short_copy_that_cannot_be_removed_refuses_the_start_until_it_can() {
+    let (case, plain) = graphed();
+    let agent = started(&case);
+    hidden_since(&case, &plain);
+    flag(&kept(&case, "graph.json"), "uchg");
+    mode(&kept(&case, "GRAPH_REPORT.md"), 0o000);
+    let refused = [refusal(&case, &agent), refusal(&case, &agent)];
+    let copy = case.worktree(&agent).join("graphify-out/graph.json");
+    flag(&copy, "nouchg");
+    flag(&kept(&case, "graph.json"), "nouchg");
+    assert_eq!(refused, ["agents_graph_copy_stays"; 2]);
+    mode(&kept(&case, "GRAPH_REPORT.md"), 0o600);
+    again(&case, &agent);
+    assert!(listed(&case, &agent).is_some());
+}
+
+/// Commits a file of the agent's own under its graph folder.
+fn committed(case: &Case, agent: &Agent, name: &str) {
+    let worktree = case.worktree(agent);
+    fs::write(worktree.join("graphify-out").join(name), "the agent's").expect("a file");
+    git(&worktree, &["add", "-f", &format!("graphify-out/{name}")]);
+    git(&worktree, &["commit", "-qm", "kept"]);
+}
+
+#[test]
+fn a_graph_folder_git_tracks_keeps_its_tracked_files_and_loses_the_hosts() {
+    for name in ["notes.md", "graph.json"] {
+        let (case, plain) = graphed();
+        let agent = started(&case);
+        committed(&case, &agent, name);
+        hidden_since(&case, &plain);
+        again(&case, &agent);
+        let folder = case.worktree(&agent).join("graphify-out");
+        let own = fs::read_to_string(folder.join(name)).expect("the agent's file");
+        assert_eq!(own, "the agent's", "{name}");
+        assert!(!folder.join("GRAPH_REPORT.md").exists(), "{name}");
+        let graph = listed(&case, &agent).unwrap_or_default();
+        assert!(!graph.contains("password_reset"), "{name}: {graph}");
+        let changes = git(&case.worktree(&agent), &["status", "--porcelain"]);
+        assert!(!changes.contains("graphify-out"), "{name}: {changes}");
+    }
 }
