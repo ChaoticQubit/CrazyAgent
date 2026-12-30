@@ -755,6 +755,13 @@ pub(crate) fn agent_sandbox_running(
         &layout.state_root,
         Reader::Agent,
     )?;
+    let sandbox = paths.cached(
+        sandbox,
+        &layout.state_root,
+        project_root,
+        worktree,
+        checkout,
+    );
     let sandbox = match paths.asking() {
         Some(socket) => sandbox.reach_unix_socket(socket)?,
         None => sandbox,
@@ -1135,12 +1142,43 @@ fn remove_home_entry_in(
     {
         return Err(code);
     }
+    remove_entry(home, entry, code)
+}
+
+/// Removes one entry of a tool cache folder of the layout with all it holds, never
+/// following a link. Inputs: the open folder, the entry and the fallback code. Output:
+/// done, or the refusal code, also for a folder outside the layout's tool caches.
+#[cfg(target_os = "macos")]
+pub(crate) fn remove_cache_entry(
+    folder: std::os::fd::BorrowedFd<'_>,
+    entry: &str,
+    code: &'static str,
+) -> Result<(), &'static str> {
+    let layout = hook_layout().ok_or("host_layout_unset")?;
+    let at = handle_path(folder).map_err(|_| code)?;
+    let caches = kernel_sandbox::paths::canonical(layout.state_root())
+        .map_err(|_| code)?
+        .join(kernel_sandbox::tool_cache::FOLDER);
+    if !at.starts_with(&caches) {
+        return Err(code);
+    }
+    remove_entry(folder, entry, code)
+}
+
+/// Removes one plain name of an open folder with all it holds. Inputs: the folder, the
+/// name and the fallback code. Output: done, or the refusal code.
+#[cfg(unix)]
+fn remove_entry(
+    folder: std::os::fd::BorrowedFd<'_>,
+    entry: &str,
+    code: &'static str,
+) -> Result<(), &'static str> {
     if entry.is_empty() || entry == "." || entry == ".." || entry.contains('/') {
         return Err(code);
     }
     let name = std::ffi::CString::new(entry).map_err(|_| code)?;
     let mut left = HOME_WALK_NAMES_MAX;
-    remove_below(home, &name, 0, &mut left).map_err(|refusal| refusal.unwrap_or(code))
+    remove_below(folder, &name, 0, &mut left).map_err(|refusal| refusal.unwrap_or(code))
 }
 
 /// Removes one entry of an agent's cargo home, refusing when no layout is set. Inputs: the

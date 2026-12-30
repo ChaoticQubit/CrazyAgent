@@ -330,7 +330,8 @@ impl AgentCaps {
         let program = argv.first().expect("a launch has a program").clone();
         let opened = paths
             .clone()
-            .starting(servers.programs(&added.servers), [&record.root, &worktree]);
+            .starting(servers.programs(&added.servers), [&record.root, &worktree])
+            .caching(&record.id);
         let installed = agent_sandbox_running(
             &self.layout,
             &record.root,
@@ -357,6 +358,7 @@ impl AgentCaps {
         });
         let held_read_only = installed.sandbox().shared_held_read_only();
         let writable = !installed.sandbox().shared_writes().is_empty();
+        let cached = installed.sandbox().holds_tool_cache();
         let mut given = self
             .desk
             .as_deref()
@@ -446,7 +448,7 @@ impl AgentCaps {
             let driver = Driver::Terminal;
             let proxy = reach.proxy;
             return Ok(Spawned {
-                began: Began::under(&paths, &record.root).granted(writable),
+                began: Began::under(&paths, &record.root).granted(writable, cached),
                 relay,
                 server_relay,
                 given,
@@ -464,7 +466,7 @@ impl AgentCaps {
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok(Spawned {
-                began: Began::under(&paths, &record.root).granted(writable),
+                began: Began::under(&paths, &record.root).granted(writable, cached),
                 relay,
                 server_relay,
                 given,

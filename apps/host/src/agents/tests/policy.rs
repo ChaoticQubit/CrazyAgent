@@ -471,3 +471,28 @@ fn read_only_stops_only_an_agent_that_could_write_a_shared_folder() {
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn one_cache_per_agent_stops_only_an_agent_that_shares_one() {
+    use kernel_sandbox::policy::ToolCacheScope;
+
+    const TELLS: &str = "#!/bin/sh\nread -r task\n\
+        case \"$pnpm_config_store_dir\" in */tool-cache/*/pnpm-store) echo cached;; \
+        *) echo bare;; esac\nwhile read -r line; do :; done\n";
+    for (before, after, state) in [
+        (ToolCacheScope::Shared, ToolCacheScope::PerAgent, "stopped"),
+        (ToolCacheScope::PerAgent, ToolCacheScope::Shared, "running"),
+    ] {
+        let mut policy = new_project_policy();
+        policy.tool_cache = before;
+        let (case, saved) = under(policy);
+        case.fake("claude", TELLS);
+        let agent = case.start().expect("started");
+        case.printed(&agent, "cached");
+        saved.lock().expect("policy").tool_cache = after;
+        case.caps.enforce_access();
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        assert_eq!(listed.items[0].state, state, "{before:?} to {after:?}");
+    }
+}

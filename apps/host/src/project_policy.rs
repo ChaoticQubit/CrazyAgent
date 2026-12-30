@@ -22,6 +22,9 @@ use sdk::Refusal;
 use sdk::generated::{project_policy, storage};
 use serde::{Deserialize, Serialize};
 
+#[cfg(all(test, target_os = "macos"))]
+mod cache_tests;
+mod caches;
 mod choices;
 mod files;
 #[cfg(all(test, target_os = "macos"))]
@@ -84,6 +87,7 @@ pub struct LaunchPaths {
     hidden: Vec<String>,
     asking: Option<PathBuf>,
     tool: Option<PythonTool>,
+    agent: Option<String>,
 }
 
 impl LaunchPaths {
@@ -96,6 +100,7 @@ impl LaunchPaths {
             hidden: Vec::new(),
             asking: None,
             tool: None,
+            agent: None,
         }
     }
 
@@ -188,6 +193,7 @@ impl LaunchPaths {
             hidden: listed(hidden),
             asking: None,
             tool: None,
+            agent: None,
         }
     }
 
@@ -210,6 +216,7 @@ impl LaunchPaths {
             hidden: vec![folder.to_owned()],
             asking: None,
             tool: None,
+            agent: None,
         }
     }
 
@@ -394,6 +401,7 @@ pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<Lau
         hidden: held.hidden_paths,
         asking: None,
         tool: None,
+        agent: None,
     })
 }
 
