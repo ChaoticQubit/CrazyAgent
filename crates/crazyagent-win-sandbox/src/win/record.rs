@@ -1,10 +1,11 @@
-use super::turn::Turn;
+use super::turn::{Queue, Turn};
 use super::ways::Walk;
 use super::{BoundaryError, Words, acl, container};
 use crate::grants::{self, RECORD_BYTES_MAX};
 use crate::plan::{Access, Ace, same};
 use crate::profile::check_container;
 use crate::snapshot::{self, Snapshot};
+use crate::wait::Wait;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -15,9 +16,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-const LOCK_ATTEMPTS: u32 = 3000;
-const RUN_CHECKS: u32 = 3;
-const LOCK_PAUSE: Duration = Duration::from_millis(100);
+const AT_ONCE: Duration = Duration::ZERO;
+const RUN_ENDS: Duration = Duration::from_millis(200);
 const SHARED_LOCK: &str = "protected.lock";
 const SHARED_RECORD: &str = "protected.dacls";
 const FOLDER_ITEMS_MAX: usize = 4096;
@@ -34,16 +34,20 @@ pub(super) struct Record {
 }
 
 impl Record {
-    /// Takes the container's lock, waiting up to five minutes for another launch of the same
-    /// agent to finish setting its access, then reads its record; a missing record is empty.
+    /// Takes the container's lock, waiting as long as the queue does for another launch of the
+    /// same agent to finish setting its access, then reads its record; a missing record is empty.
     /// The grants folder must be a plain folder, not a link or junction. Inputs: the grants
-    /// folder and the container name. Output: the record, or the refusal.
-    pub(super) fn open(folder: &str, container: &str) -> Result<Self, BoundaryError> {
-        Self::locked(folder.into(), container, LOCK_ATTEMPTS)
+    /// folder, the container name and the queue. Output: the record, or the refusal.
+    pub(super) fn open(
+        folder: &str,
+        container: &str,
+        queue: &Queue,
+    ) -> Result<Self, BoundaryError> {
+        Self::locked(folder.into(), container, &queue.wait)
     }
 
-    /// The work of [`Self::open`], trying the lock at most `attempts` times.
-    fn locked(folder: PathBuf, container: &str, attempts: u32) -> Result<Self, BoundaryError> {
+    /// The work of [`Self::open`], waiting for the lock as long as `wait` lasts.
+    fn locked(folder: PathBuf, container: &str, wait: &Wait) -> Result<Self, BoundaryError> {
         let meta = fs::symlink_metadata(&folder)
             .map_err(|_| BoundaryError::Refused("the grants folder cannot be read"))?;
         if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -54,7 +58,7 @@ impl Record {
         let lock = lock(
             &folder.join(format!("container-{container}.lock")),
             "another launch of this agent is still setting its access",
-            attempts,
+            wait,
         )?;
         let path = folder.join(format!("container-{container}.grants"));
         let entries = match File::open(&path) {
@@ -104,18 +108,25 @@ impl Record {
     }
 
     /// Whether a helper runs this agent now: its mark keeps the file from being opened alone.
-    fn runs(&self, attempts: u32) -> bool {
-        lock(&self.marks(), "", attempts).is_err()
+    /// Input: how long to give one that ends right now.
+    fn runs(&self, ends: Duration) -> bool {
+        lock(&self.marks(), "", &Wait::lasting(ends)).is_err()
     }
 
     /// Takes back every way recorded for the container, unless a helper still runs the agent, and
     /// keeps the ones that failed in the record, saying so in the helper's log. Inputs: the
-    /// container SID and how often to look for that helper. Output: Ok, or the refusal.
-    fn close_ways(&mut self, container: &Words, attempts: u32) -> Result<(), BoundaryError> {
-        if grants::passed(&self.entries, &[]).is_empty() || self.runs(attempts) {
+    /// container SID, how long to give a helper that ends right now, and the queue. Output: Ok, or
+    /// the refusal.
+    fn close_ways(
+        &mut self,
+        container: &Words,
+        ends: Duration,
+        queue: &Queue,
+    ) -> Result<(), BoundaryError> {
+        if grants::passed(&self.entries, &[]).is_empty() || self.runs(ends) {
             return Ok(());
         }
-        let turn = Turn::take()?;
+        let turn = queue.take()?;
         let left = close(
             &mut Walk::new(container),
             &grants::passed(&self.entries, &[]),
@@ -133,18 +144,19 @@ impl Record {
     /// applies the plan in its order, guarded paths first (DEC-193 D1). The record first lists
     /// both, so a launch interrupted at any step still knows every path to withdraw, and lists only
     /// the plan once every entry is in place. Guarded paths change under the shared lock. Inputs:
-    /// the container SID, the plan and the ways. Output: Ok, or the refusal or failed step, with
-    /// the record kept for the next launch.
+    /// the container SID, the plan, the ways and the queue. Output: Ok, or the refusal or failed
+    /// step, with the record kept for the next launch.
     pub(super) fn reconcile(
         mut self,
         container: &Words,
         aces: &[Ace],
         ways: &[Ace],
+        queue: &Queue,
     ) -> Result<(), BoundaryError> {
         let mut planned = [aces, ways].concat();
         let before = self.entries.clone();
         self.save(grants::union(&before, &planned))?;
-        let mut shared = Shared::open(&self.folder)?;
+        let mut shared = Shared::open(&self.folder, queue)?;
         let others = Others::read(&self.folder, &self.path);
         for path in grants::withdrawn(&before, &planned) {
             shared.withdraw(container, path, others.guard(path))?;
@@ -165,10 +177,10 @@ impl Record {
     }
 
     /// Takes back every recorded entry, a guarded path through its snapshot, then removes the
-    /// record. Input: the container SID. Output: Ok, or the refusal or failed step, with the
-    /// record kept for a retry.
-    pub(super) fn release(self, container: &Words) -> Result<(), BoundaryError> {
-        let mut shared = Shared::open(&self.folder)?;
+    /// record. Inputs: the container SID and the queue. Output: Ok, or the refusal or failed step,
+    /// with the record kept for a retry.
+    pub(super) fn release(self, container: &Words, queue: &Queue) -> Result<(), BoundaryError> {
+        let mut shared = Shared::open(&self.folder, queue)?;
         let others = Others::read(&self.folder, &self.path);
         for path in grants::withdrawn(&self.entries, &[]) {
             shared.withdraw(container, path, others.guard(path))?;
@@ -211,11 +223,11 @@ pub(super) struct Run {
 impl Run {
     /// Ends the run and takes the agent's ways back, unless another helper still runs the agent. A
     /// failure is said in the helper's log and changes nothing for the agent, which has ended; the
-    /// record keeps what is left for the next start. Input: the container SID.
-    pub(super) fn end(self, container: &Words) {
+    /// record keeps what is left for the next start. Inputs: the container SID and the queue.
+    pub(super) fn end(self, container: &Words, queue: &Queue) {
         drop(self.mark);
-        let closed = Record::locked(self.folder, &self.container, LOCK_ATTEMPTS)
-            .and_then(|mut record| record.close_ways(container, RUN_CHECKS));
+        let closed = Record::locked(self.folder, &self.container, &queue.wait)
+            .and_then(|mut record| record.close_ways(container, RUN_ENDS, queue));
         if let Err(error) = closed {
             eprintln!(
                 "crazyagent-win-boundary: the folders above this agent's files still let it pass; \
@@ -227,8 +239,9 @@ impl Run {
 
 /// Takes back the ways of every other agent whose helper was killed before it could. An agent that
 /// runs or starts right now is passed over, and so is one whose record cannot be read; the next
-/// start looks again. Inputs: the grants folder and the container that is about to start.
-pub(super) fn sweep(folder: &str, own: &str) {
+/// start looks again. However many there are, it waits no longer in all than the queue does. Inputs:
+/// the grants folder, the container that is about to start and the queue.
+pub(super) fn sweep(folder: &str, own: &str, queue: &Queue) {
     let folder = Path::new(folder);
     let Ok(listing) = fs::read_dir(folder) else {
         return;
@@ -247,8 +260,8 @@ pub(super) fn sweep(folder: &str, own: &str) {
         if entries.is_none_or(|entries| grants::passed(&entries, &[]).is_empty()) {
             continue;
         }
-        let _ = Record::locked(folder.to_owned(), name, 1)
-            .and_then(|mut record| record.close_ways(&container::sid(name)?, 1));
+        let _ = Record::locked(folder.to_owned(), name, &Wait::lasting(AT_ONCE))
+            .and_then(|mut record| record.close_ways(&container::sid(name)?, AT_ONCE, queue));
     }
 }
 
@@ -279,17 +292,17 @@ struct Shared {
 }
 
 impl Shared {
-    /// Takes the shared lock and this helper's [`Turn`], waiting up to five minutes for each, then
-    /// reads the shared record; a missing record is empty. Input: the grants folder. Output: the
-    /// record, or the refusal.
-    fn open(folder: &Path) -> Result<Self, BoundaryError> {
+    /// Takes the shared lock and this helper's [`Turn`], waiting for both no longer than the queue
+    /// does, then reads the shared record; a missing record is empty. Inputs: the grants folder and
+    /// the queue. Output: the record, or the refusal.
+    fn open(folder: &Path, queue: &Queue) -> Result<Self, BoundaryError> {
         const UNREADABLE: &str = "the record of guarded paths cannot be read";
         let lock = lock(
             &folder.join(SHARED_LOCK),
             "another agent's launch is still setting access on guarded paths",
-            LOCK_ATTEMPTS,
+            &queue.wait,
         )?;
-        let turn = Turn::take()?;
+        let turn = queue.take()?;
         let path = folder.join(SHARED_RECORD);
         let snapshots = match File::open(&path) {
             Ok(file) => {
@@ -438,32 +451,27 @@ impl Others {
     }
 }
 
-/// Opens the lock file with no sharing, which only one launch can hold at a time; while
-/// another launch holds it, retries every 100 ms. Inputs: the lock file, the refusal when it
-/// stays busy and how often to try. Output: the held lock, or the refusal.
-fn lock(path: &Path, busy: &'static str, attempts: u32) -> Result<File, BoundaryError> {
-    for attempt in 0..attempts {
-        if attempt > 0 {
-            std::thread::sleep(LOCK_PAUSE);
-        }
-        match OpenOptions::new()
+/// Opens the lock file with no sharing, which only one launch can hold at a time, and asks again
+/// while another launch holds it. Inputs: the lock file, the refusal when it stays busy and how
+/// long to wait. Output: the held lock, or the refusal.
+fn lock(path: &Path, busy: &'static str, wait: &Wait) -> Result<File, BoundaryError> {
+    let held = wait.answer(|| {
+        let opened = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .share_mode(0)
-            .open(path)
-        {
-            Ok(file) => return Ok(file),
-            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {}
-            Err(_) => {
-                return Err(BoundaryError::Refused(
-                    "the grants folder cannot be written",
-                ));
-            }
+            .open(path);
+        match opened {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(None),
+            Err(_) => Err(BoundaryError::Refused(
+                "the grants folder cannot be written",
+            )),
         }
-    }
-    Err(BoundaryError::Refused(busy))
+    })?;
+    held.ok_or(BoundaryError::Refused(busy))
 }
 
 /// Reads a record's text, at most one byte past its size limit so a longer one is refused
@@ -492,4 +500,50 @@ fn replace(path: &Path, staging: &str, text: &str) -> bool {
         let _ = fs::remove_file(&staging);
     }
     written.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Several agents whose helpers were killed are found while another helper has the turn.
+    #[test]
+    fn many_killed_agents_make_a_start_wait_once() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(r"AppData\Local")).unwrap();
+        let grants = tempfile::tempdir().unwrap();
+        let way = Ace {
+            path: r"C:\crazyagent-no-such-folder\work".into(),
+            access: Access::Pass,
+        };
+        let records = [0, 1, 2, 3].map(|agent| {
+            let name = format!("container-crazyagent.test.swept.{agent}.grants");
+            let path = grants.path().join(name);
+            fs::write(&path, grants::encode(std::slice::from_ref(&way)).unwrap()).unwrap();
+            path
+        });
+        let left = || {
+            records.each_ref().map(|path| {
+                let text = fs::read_to_string(path).unwrap();
+                grants::decode(&text).unwrap().len()
+            })
+        };
+        let queue = |time| Queue::below(home.path().to_owned(), time);
+        let sweeps = |time| {
+            let begun = Instant::now();
+            let folder = grants.path().to_str().unwrap();
+            sweep(folder, "crazyagent.test.swept.own", &queue(time));
+            begun.elapsed()
+        };
+
+        let turn = queue(Duration::from_secs(60)).take().unwrap();
+        let time = Duration::from_secs(1);
+        let taken = sweeps(time);
+        assert!(taken >= time && taken < time * 2, "{taken:?}");
+        assert_eq!(left(), [1; 4]);
+        drop(turn);
+        sweeps(Duration::from_secs(60));
+        assert_eq!(left(), [0; 4]);
+    }
 }

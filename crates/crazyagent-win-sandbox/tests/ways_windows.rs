@@ -10,17 +10,39 @@ use crazyagent_win_sandbox::plan::Access;
 use crazyagent_win_sandbox::private::{self, Store};
 use crazyagent_win_sandbox::profile::{BoundaryProfile, Capability};
 use crazyagent_win_sandbox::request::REFUSED_EXIT;
+use crazyagent_win_sandbox::wait::Wait;
 use crazyagent_win_sandbox::ways::{WAY_RIGHTS, opened};
-use crazyagent_win_sandbox::{closed_to_agents, container_sid, elevated, release};
-use std::fs;
+use crazyagent_win_sandbox::{access_lock, closed_to_agents, container_sid, elevated, release};
+use std::fs::{self, File, OpenOptions};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{BufRead, BufReader, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, GetLastError};
+use windows_sys::Win32::Security::{
+    ImpersonateLoggedOnUser, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW,
+    RevertToSelf,
+};
+use windows_sys::Win32::System::Threading::CreateMutexW;
 
-const LIST_FOLDER: u32 = 1;
+const LIST_FOLDER: u32 = 0x0001;
+const ADD_FILE: u32 = 0x0002;
+const DELETE: u32 = 0x0001_0000;
+const WRITE_DAC: u32 = 0x0004_0000;
+const BACKUP: u32 = 0x0200_0000;
+const DENIED: i32 = 5;
+const HOLD_NAME: &str = "CRAZYAGENT_TEST_HOLD_NAME";
+const HOLD_TURN: &str = "CRAZYAGENT_TEST_HOLD_TURN";
+/// How long a row keeps the lock while a start waits for it.
+const HELD: Duration = Duration::from_millis(1500);
+/// By when a start that nothing holds up has long ended.
+const ENDS: Duration = Duration::from_secs(120);
 const TOOLS: usize = 20;
 const DEEP: &str = r"one\two\three\four\five\six\seven";
 const STARTS: usize = 15;
@@ -166,12 +188,19 @@ fn git_makes_a_commit_two_folders_below_a_closed_one() {
     }
 }
 
-/// Two agents side by side start at the same moment and end at the same moment, again and again.
+/// Two agents side by side start at the same moment and end at the same moment, again and again,
+/// first of one copy of the app and then of two copies that keep their data in different folders.
 #[test]
 fn two_starts_at_once_lose_no_entry() {
+    for data in [["one", "one"], ["one", "two"]] {
+        side_by_side(data);
+    }
+}
+
+fn side_by_side(data: [&str; 2]) {
     let top = user_folder();
-    let grants = top.path().join("grants");
-    let agents = ["left", "right"].map(|name| {
+    let agents = [("left", data[0]), ("right", data[1])].map(|(name, data)| {
+        let grants = top.path().join("data").join(data);
         let container = format!("crazyagent.test.ways.{name}");
         let root = top.path().join("work").join(name);
         Agent::below(
@@ -200,7 +229,7 @@ fn two_starts_at_once_lose_no_entry() {
         });
         for folder in &shared {
             let found = agents.each_ref().map(|agent| ways(folder, agent));
-            assert_eq!(found, [1, 1], "round {round}: {folder:?}");
+            assert_eq!(found, [1, 1], "{data:?} round {round}: {folder:?}");
         }
         std::thread::scope(|scope| {
             for live in lives {
@@ -297,6 +326,16 @@ fn a_folder_of_windows_stops_the_start_and_is_named() {
     stops_at(&agent, &data, why);
     as_before(&data, &before[0]);
     as_before(top.path(), &before[1]);
+}
+
+/// What Windows answers when this user opens an object. Inputs: the object and the rights. Output:
+/// the open object, or the error's number.
+fn opens(path: &Path, rights: u32) -> Result<File, i32> {
+    OpenOptions::new()
+        .access_mode(rights)
+        .custom_flags(BACKUP)
+        .open(path)
+        .map_err(|error| error.raw_os_error().unwrap())
 }
 
 /// A folder whose list keeps even its owner from changing it stays as it is, and the start names
@@ -468,6 +507,256 @@ fn a_private_folder_an_agent_passes_through_still_opens_as_private() {
     live.ends();
     assert_eq!(ways(&state, &agent), 0);
     drop(private::dir(&state).unwrap());
+}
+
+/// The name of the lock that builds before this one shared, which any program could make first.
+fn old_name() -> String {
+    let user = private::user_sid().unwrap();
+    let user: String = user.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(r"Global\crazyagent-access-lists-{user}")
+}
+
+/// Makes a lock of the whole computer by name and takes it. Input: the name. Output: the held
+/// lock, or the error's number.
+fn hold(name: &str) -> Result<OwnedHandle, u32> {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: the name ends in a zero and outlives the call.
+    let made = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+    // SAFETY: the call takes nothing.
+    let code = unsafe { GetLastError() };
+    if made.is_null() || code != 0 {
+        return Err(code);
+    }
+    // SAFETY: the handle was just opened and nothing else owns it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(made) })
+}
+
+/// The program [`an_agent_can_open_nothing_of_the_lock`] starts in the box; without its variable
+/// it does nothing.
+#[test]
+fn named_from_inside() {
+    let Ok(name) = std::env::var(HOLD_NAME) else {
+        return;
+    };
+    let held = hold(&name);
+    println!("\nNAME from inside a box: {held:?}");
+}
+
+/// The program [`a_start_goes_on_when_the_helper_before_it_is_killed`] ends; without its variable it
+/// does nothing. It takes the lock and keeps it until its input ends.
+#[test]
+fn turn_held_until_killed() {
+    if std::env::var_os(HOLD_TURN).is_none() {
+        return;
+    }
+    let file = private::file(&access_lock().unwrap(), false).unwrap();
+    let wait = Wait::lasting(ENDS);
+    let taken = wait.answer(|| Ok::<_, ()>(private::lock(&file).ok()));
+    assert_eq!(taken, Ok(Some(())));
+    println!("\nheld");
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
+/// Starts an agent that ends at once. Output: where its result comes when it has ended.
+fn starts(agent: &Agent) -> Receiver<Output> {
+    let mut command = agent.command(&system("cmd.exe"), &["/d", "/c", "exit 0"]);
+    let (ended, ends) = channel();
+    std::thread::spawn(move || ended.send(command.output().unwrap()));
+    ends
+}
+
+/// A program that made and holds the lock's former name keeps no agent from starting.
+#[test]
+fn a_start_waits_for_no_name_another_program_can_hold() {
+    let _held = hold(&old_name()).unwrap();
+    let top = user_folder();
+    let agent = Agent::below(
+        "crazyagent.test.ways.name",
+        vec![Capability::AgentPlaces],
+        &top.path().join("shop"),
+        &top.path().join("grants"),
+        &[],
+    );
+    let done = starts(&agent).recv_timeout(ENDS).expect("the start waits");
+    assert!(done.status.success(), "{done:?}");
+}
+
+/// A start waits for the helper that has the turn and goes on when that one is killed. The two have
+/// different variables and grants folders, so they agree on the lock without them.
+#[test]
+#[ignore = "holds the lock that every start of this user waits for"]
+fn a_start_goes_on_when_the_helper_before_it_is_killed() {
+    let top = user_folder();
+    let agent = Agent::below(
+        "crazyagent.test.ways.waits",
+        vec![Capability::AgentPlaces],
+        &top.path().join("shop"),
+        &top.path().join("grants"),
+        &[],
+    );
+    exits(&agent);
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args(["turn_held_until_killed", "--exact", "--nocapture"])
+        .env(HOLD_TURN, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(holder.stdout.take().unwrap()).lines();
+    assert!(said.any(|line| line.unwrap().trim() == "held"));
+    let start = starts(&agent);
+    let early = start.recv_timeout(HELD);
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    assert_eq!(early.err(), Some(RecvTimeoutError::Timeout));
+    let done = start.recv_timeout(ENDS).expect("the start still waits");
+    assert!(done.status.success(), "{done:?}");
+}
+
+/// The lock file and its folder, each with every right that could hold, change or move it.
+fn asked_of_the_lock() -> Vec<(u32, PathBuf)> {
+    let file = access_lock().unwrap();
+    let folder = file.parent().unwrap().to_owned();
+    let both = [WAY_RIGHTS, GENERIC_READ, GENERIC_WRITE, WRITE_DAC, DELETE];
+    let of = |path: &PathBuf| both.map(|rights| (rights, path.clone()));
+    let mut all = of(&file).to_vec();
+    all.extend(of(&folder));
+    all.extend([(LIST_FOLDER, folder.clone()), (ADD_FILE, folder)]);
+    all
+}
+
+/// Neither the lock nor its folder opens from inside a box for any right, while this user's own
+/// programs open both. It also prints whether a box could make the lock's former name.
+#[test]
+fn an_agent_can_open_nothing_of_the_lock() {
+    let top = user_folder();
+    let agent = Agent::below(
+        "crazyagent.test.ways.inside",
+        vec![Capability::AgentPlaces],
+        &top.path().join("shop"),
+        &top.path().join("grants"),
+        &[],
+    );
+    exits(&agent);
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let asked = asked_of_the_lock();
+    let mut wanted = vec![(LIST_FOLDER, text(&agent.home))];
+    wanted.extend(asked.iter().map(|(rights, path)| (*rights, text(path))));
+    let answers = agent.asks(&wanted);
+    assert!(answers[0], "the box opens its own folder");
+    assert_eq!(answers[1..], vec![false; asked.len()]);
+    for path in [&asked[0].1, &asked[asked.len() - 1].1] {
+        opens(path, GENERIC_READ).unwrap();
+    }
+
+    let program = agent.home.join("ask.exe");
+    let named = agent
+        .command(
+            program.to_str().unwrap(),
+            &["named_from_inside", "--exact", "--nocapture"],
+        )
+        .env(HOLD_NAME, old_name())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&named.stdout);
+    println!("{said}");
+    assert!(said.contains("NAME from inside a box: "), "{named:?}");
+}
+
+/// An ordinary account of this computer that lives as long as the row, and its logon.
+struct Stranger {
+    logon: Option<OwnedHandle>,
+}
+
+impl Stranger {
+    const NAME: &str = "crazyagent-row";
+
+    fn net(args: &[&str]) -> Output {
+        let program = system("net.exe");
+        Command::new(program)
+            .arg("user")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn new() -> Self {
+        let word = RandomState::new().build_hasher().finish();
+        let word = format!("aA1!{word:016x}")[..14].to_owned();
+        let made = Self::net(&[Self::NAME, &word, "/add"]);
+        assert!(made.status.success(), "{made:?}");
+        let mut stranger = Self { logon: None };
+        let [name, here, word] =
+            [Self::NAME, ".", &word].map(|text| text.encode_utf16().chain([0]).collect::<Vec<_>>());
+        let mut logon = std::ptr::null_mut();
+        // SAFETY: the three texts end in a zero, and they and `logon` outlive the call.
+        let on = unsafe {
+            LogonUserW(
+                name.as_ptr(),
+                here.as_ptr(),
+                word.as_ptr(),
+                LOGON32_LOGON_INTERACTIVE,
+                LOGON32_PROVIDER_DEFAULT,
+                &mut logon,
+            )
+        };
+        assert_ne!(on, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: the call above gave this handle, and nothing else owns it.
+        stranger.logon = Some(unsafe { OwnedHandle::from_raw_handle(logon) });
+        stranger
+    }
+
+    /// Does something on this thread as the account. Input: what. Output: its result.
+    fn does<T>(&self, what: impl FnOnce() -> T) -> T {
+        let logon = self.logon.as_ref().unwrap();
+        // SAFETY: the logon is open.
+        let on = unsafe { ImpersonateLoggedOnUser(logon.as_raw_handle()) };
+        assert_ne!(on, 0, "{}", std::io::Error::last_os_error());
+        let done = what();
+        // SAFETY: the call takes nothing.
+        assert_ne!(unsafe { RevertToSelf() }, 0);
+        done
+    }
+}
+
+impl Drop for Stranger {
+    fn drop(&mut self) {
+        self.logon = None;
+        let gone = Self::net(&[Self::NAME, "/delete"]);
+        println!("{gone:?}");
+    }
+}
+
+/// Another ordinary account of this computer opens neither the lock nor its folder. It also prints
+/// whether that account could make the lock's former name.
+#[test]
+#[ignore = "makes an account for as long as it runs; needs an administrator"]
+fn another_account_can_open_nothing_of_the_lock() {
+    assert!(elevated().unwrap(), "this row makes an account");
+    let top = user_folder();
+    let agent = Agent::below(
+        "crazyagent.test.ways.stranger",
+        vec![Capability::AgentPlaces],
+        &top.path().join("shop"),
+        &top.path().join("grants"),
+        &[],
+    );
+    exits(&agent);
+    let asked = asked_of_the_lock();
+    let open = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("win.ini");
+    let name = old_name();
+    let stranger = Stranger::new();
+    let (control, answers, named) = stranger.does(|| {
+        let control = opens(&open, GENERIC_READ).err();
+        let answers: Vec<Option<i32>> = asked
+            .iter()
+            .map(|(rights, path)| opens(path, *rights).err())
+            .collect();
+        (control, answers, hold(&name).map(drop))
+    });
+    println!("NAME by another account: {named:?}");
+    assert_eq!(control, None, "the account opens what everybody may");
+    assert_eq!(answers, vec![Some(DENIED); asked.len()]);
 }
 
 /// How long a start and end take in milliseconds: the middle one and the longest.
