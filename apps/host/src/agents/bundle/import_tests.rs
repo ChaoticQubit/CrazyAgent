@@ -1,0 +1,87 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+
+use serde_json::{Value, json};
+
+use super::mcp_tests::HARNESSES;
+use super::skills_tests::{given, owner};
+use crate::daemon::dispatch::Phase;
+use crate::sdk_folders::STORE;
+
+const PAGE: &str = "packs-ui";
+
+/// The owner's skill reaches agents only after they confirmed it, from a home whose skills
+/// folders are links to one place, and later changes there change nothing.
+#[test]
+fn a_skill_of_the_owners_own_tools_reaches_agents_only_once_confirmed() {
+    let mut owner = owner();
+    let store = owner.case.state_root().join(STORE);
+    let home = tempfile::tempdir().expect("a home");
+    let skill = home.path().join("dotfiles/review");
+    let text = |body: &str| format!("---\nname: review\ndescription: Reviews.\n---\n{body}\n");
+    fs::create_dir_all(&skill).expect("made");
+    fs::write(skill.join("SKILL.md"), text("As shown.")).expect("written");
+    fs::write(skill.join("id_rsa"), "private").expect("written");
+    fs::create_dir_all(home.path().join(".claude")).expect("made");
+    symlink(
+        home.path().join("dotfiles"),
+        home.path().join(".claude/skills"),
+    )
+    .expect("linked");
+    fs::create_dir_all(home.path().join(".codex/skills")).expect("made");
+    symlink(&skill, home.path().join(".codex/skills/review")).expect("linked");
+
+    let none = json!({});
+    let unset = owner.call(PAGE, "packs.find_skills", &none, false);
+    assert_eq!(
+        unset["output"]["skills"],
+        json!([]),
+        "no home, nothing read"
+    );
+    owner.dispatch = owner.dispatch.with_owner_home(Some(home.path().into()));
+
+    let drawn = owner
+        .dispatch
+        .call(PAGE, Phase::Render, "packs.find_skills", b"{}", None);
+    assert_eq!(drawn, br#"{"refused":"plugin_call_in_render"}"#);
+    for other in ["mcp-ui", "settings-ui", "packs"] {
+        let refused = owner.call(other, "packs.find_skills", &none, false);
+        assert!(refused.get("output").is_none(), "{other}: {refused}");
+    }
+
+    let found = owner.call(PAGE, "packs.find_skills", &none, false);
+    let one = json!({
+        "tools": ["claude", "codex"], "folder": "review", "name": "review", "description": "Reviews.",
+    });
+    assert_eq!(found["output"]["skills"], json!([one]), "{found}");
+    let inside = home.path().to_str().expect("text");
+    assert!(!found.to_string().contains(inside) && !found.to_string().contains("dotfiles"));
+
+    let input = json!({ "project": null, "skills": [
+        { "tool": "claude", "folder": "review", "name": "review", "description": "Reviews." },
+    ] });
+    let asked = owner.call(PAGE, "packs.import_skills", &input, false);
+    assert_eq!(
+        asked["refusal"]["code"], "capability_needs_owner",
+        "{asked}"
+    );
+    assert!(
+        !store.exists(),
+        "nothing is copied before the owner confirms"
+    );
+    assert_eq!(given(&owner, "codex"), "");
+
+    let done = owner.call(PAGE, "packs.import_skills", &input, true);
+    let expected = json!([{
+        "name": "review", "problem": null, "left_out": ["id_rsa"], "left_out_count": 1,
+    }]);
+    assert_eq!(done["output"], expected, "{done}");
+    fs::write(skill.join("SKILL.md"), text("Changed later.")).expect("written");
+    for harness in HARNESSES {
+        let text = given(&owner, harness);
+        assert!(text.ends_with("As shown.\n"), "{harness}: {text}");
+    }
+    let again = owner.call(PAGE, "packs.find_skills", &none, false);
+    let left: Value = json!([{ "tool": "claude", "folder": "review", "why": "packs_skill_taken" }]);
+    assert_eq!(again["output"]["left"], left, "{again}");
+}

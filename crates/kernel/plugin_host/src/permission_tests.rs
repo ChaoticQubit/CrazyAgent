@@ -262,3 +262,28 @@ fn a_plugin_from_outside_is_handed_exactly_these_fields() {
         "a plugin from outside is handed something else: raise OUTSIDE_REVISION if it is more"
     );
 }
+
+#[test]
+fn only_the_skills_page_may_look_for_or_import_the_owners_skills() {
+    use crate::generated::permissions::{BUNDLED_GRANTS, CONFIRMED, PERMISSIONS};
+    use crate::manifest::{CODE_PERMISSIONS, OUTSIDE_PERMISSIONS, UI_PERMISSIONS};
+    let holders = |name: &str| -> Vec<&str> {
+        let row = PERMISSIONS.iter().find(|row| row.name == name);
+        let needs = row.expect(name).needs;
+        assert!(!OUTSIDE_PERMISSIONS.contains(&needs), "{name}: {needs}");
+        assert!(!CODE_PERMISSIONS.contains(&needs), "{name}: {needs}");
+        let holds = BUNDLED_GRANTS.iter();
+        holds
+            .filter(|grant| grant.permissions.contains(&needs))
+            .map(|grant| grant.plugin)
+            .collect()
+    };
+    for page in ["packs.find_skills", "packs.import_skills"] {
+        assert_eq!(holders(page), ["packs-ui"], "{page}");
+    }
+    assert!(CONFIRMED.contains(&"packs.import_skills"));
+    for host in ["folders.found", "folders.keep_found"] {
+        assert_eq!(holders(host), ["packs"], "{host}");
+    }
+    assert!(!UI_PERMISSIONS.contains(&"folders.write"));
+}
