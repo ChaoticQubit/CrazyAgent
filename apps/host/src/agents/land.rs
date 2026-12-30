@@ -29,6 +29,7 @@ pub(super) mod below;
 pub(super) mod ignored;
 mod in_the_way;
 pub(super) mod large;
+mod left_lock;
 pub(super) mod list;
 mod outside_merges;
 pub(super) mod settle;
@@ -127,6 +128,7 @@ impl AgentCaps {
             at("stopping");
         }
         self.halt_for(held, id, None)?;
+        self.unlocked(held, &Self::record(held, id)?);
         Ok(if running { MOVED_STOPPED } else { MOVED })
     }
 
@@ -159,7 +161,8 @@ impl AgentCaps {
     }
 
     /// Stages everything in a working copy. Inputs: the git and the copy. Output: the tree, or
-    /// the failure, [`large::UNREAD`] when git did not read the copy whole.
+    /// the failure, [`large::UNREAD`] when git did not read the copy whole and
+    /// [`left_lock::LOCKED`] when another git held its index.
     pub(super) fn staged(git: &Git<'_>, lease: &Lease) -> Result<String, &'static str> {
         let staged = || {
             git.no_programs(lease)?;
@@ -168,7 +171,7 @@ impl AgentCaps {
                 lease: lease.clone(),
             })
         };
-        staged().map_err(large::of_copy)
+        staged().map_err(|code| large::of_index(git, code))
     }
 
     /// The agent's last commit in a copy that shares the project's git folder, read with no git
@@ -206,8 +209,9 @@ impl AgentCaps {
 
     /// Settles what an earlier change left of the project an agent is in.
     fn settled_for(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        let root = Self::record(held, id)?.root;
-        self.settled(held, Some(&root))
+        let record = Self::record(held, id)?;
+        self.unlocked(held, &record);
+        self.settled(held, Some(&record.root))
     }
 
     /// The commit a branch is on. A chosen branch need not be checked out; the branch the

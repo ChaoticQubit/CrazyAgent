@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{
-    Apart, End, Ending, INPUT_CLOSED, Owner, RUN_ENDED, RunId, Runs, Said,
+    Apart, End, Ending, INPUT_CLOSED, INPUT_FULL, Owner, RUN_ENDED, RunId, Runs, Said,
 };
 use kernel_sandbox::host::GitGap;
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -141,6 +141,8 @@ pub(crate) struct Git<'a> {
     cut: Cell<bool>,
     /// Whether the last run was not seen to end.
     left: Cell<bool>,
+    /// Whether the last run writes the index of a copy and another git held it as it began.
+    locked: Cell<bool>,
     owner: OnceCell<Identity>,
     hooks: RefCell<Vec<Hooks>>,
 }
@@ -237,6 +239,7 @@ impl<'a> Git<'a> {
             until: Cell::new(None),
             cut: Cell::new(false),
             left: Cell::new(false),
+            locked: Cell::new(false),
             owner: OnceCell::new(),
             hooks: RefCell::default(),
         }
@@ -264,6 +267,18 @@ impl<'a> Git<'a> {
     /// Whether the last run was refused or stopped for a limit.
     pub(crate) fn cut(&self) -> bool {
         self.cut.get()
+    }
+
+    /// Whether the last run was to write the index of a copy that another git held.
+    pub(crate) fn locked(&self) -> bool {
+        self.locked.get()
+    }
+
+    /// Whether the time its runs have together is over.
+    pub(crate) fn over(&self) -> bool {
+        self.until
+            .get()
+            .is_some_and(|until| Instant::now() >= until)
     }
 
     /// What a verb that writes to a file wrote there, read from the run's own home so that
@@ -415,12 +430,10 @@ impl<'a> Git<'a> {
         enough: impl Fn(&Path) -> bool,
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
-        let over = self
-            .until
-            .get()
-            .is_some_and(|until| Instant::now() >= until);
+        let over = self.over();
         self.cut.set(over);
         self.left.set(false);
+        self.locked.set(false);
         if over {
             return Err(FAILED);
         }
@@ -436,10 +449,14 @@ impl<'a> Git<'a> {
             .and_then(|verb| Ok((self.named_for(&verb)?, verb)))
             .inspect(|(_, verb)| {
                 git_began(verb);
-                if let Verb::StageAll { lease, .. } | Verb::WriteTree { lease } = verb {
+                if let Verb::StageAll { lease, .. }
+                | Verb::IndexInfo { lease }
+                | Verb::WriteTree { lease } = verb
+                {
                     let lock = lease.gitdir.join("index.lock");
                     let none = fs::symlink_metadata(&lock)
                         .is_err_and(|error| error.kind() == ErrorKind::NotFound);
+                    self.locked.set(!none);
                     locked = none.then_some(lock);
                 }
             })
@@ -558,11 +575,29 @@ impl<'a> Git<'a> {
         Err(FAILED)
     }
 
-    /// Gives a run its input and ends it, also when there is none. A run without any may have
-    /// ended before.
+    /// When a run that began at a moment is stopped.
+    fn deadline(&self, started: Instant) -> Instant {
+        let longest = started + self.wait_max;
+        let until = self.until.get();
+        until.map_or(longest, |until| until.max(started + RUN_LEAST).min(longest))
+    }
+
+    /// Gives a run its input as fast as it takes it and ends it, also when there is none. A run
+    /// without any may have ended before.
     fn given(&self, owner: Owner, id: RunId, input: &[u8]) -> Result<(), &'static str> {
-        let mut parts = input.chunks(INPUT_BYTES);
-        parts.try_for_each(|part| self.runs.write(owner, id, part))?;
+        let deadline = self.deadline(Instant::now());
+        for part in input.chunks(INPUT_BYTES) {
+            while let Err(code) = self.runs.write(owner, id, part) {
+                if code != INPUT_FULL {
+                    return Err(code);
+                }
+                if Instant::now() >= deadline || self.quit.is_some_and(|quit| quit()) {
+                    self.cut.set(true);
+                    return Err(FAILED);
+                }
+                std::thread::sleep(POLL);
+            }
+        }
         match self.runs.write(owner, id, &[]) {
             Err(RUN_ENDED | INPUT_CLOSED) if input.is_empty() => Ok(()),
             ended => ended,
@@ -595,12 +630,7 @@ impl<'a> Git<'a> {
         run: Apart,
         enough: &dyn Fn() -> bool,
     ) -> Result<Ran, &'static str> {
-        let started = Instant::now();
-        let longest = started + self.wait_max;
-        let deadline = self
-            .until
-            .get()
-            .map_or(longest, |until| until.max(started + RUN_LEAST).min(longest));
+        let deadline = self.deadline(Instant::now());
         let mut out = Vec::new();
         let mut at = 0;
         loop {

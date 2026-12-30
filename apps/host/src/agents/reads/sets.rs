@@ -278,6 +278,7 @@ impl AgentCaps {
     /// and joins no read that began earlier. Input: the agent's id. Output: them, or the
     /// refusal.
     pub(crate) fn change_files(&self, id: &str) -> Result<SetFiles, Refusal> {
+        self.unlocked_for(id)?;
         let open = self.reads.open(ANSWER_WITHIN);
         let open = open.ok_or_else(|| failed(READING))?;
         let reader = Reader {

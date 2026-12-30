@@ -315,6 +315,11 @@ impl Reads {
         changing
     }
 
+    /// Whether no open read can be of an agent's copy.
+    pub(super) fn none_of(&self, id: &str) -> bool {
+        lock(&self.doors).pass(Some(id))
+    }
+
     fn quits(&self, id: &str) -> bool {
         lock(&self.doors).quitting.iter().any(|quit| quit == id)
     }
@@ -461,6 +466,7 @@ impl AgentCaps {
     ) -> Result<(Record, Found), Refusal> {
         let deadline = Instant::now() + self.answer_within;
         let left = || deadline.saturating_duration_since(Instant::now());
+        self.unlocked_for(id)?;
         let open = self.reads.open(left()).ok_or_else(|| failed(READING))?;
         let record = Self::record(&self.held(), id)?;
         let (reading, new) = self.reads.shared(id, want, anew);

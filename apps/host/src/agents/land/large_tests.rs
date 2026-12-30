@@ -12,7 +12,7 @@ use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 
 /// Longer than two tries to read a copy take on a busy machine, and far shorter than a read of
 /// a file without end.
-const SOON: Duration = Duration::from_secs(60);
+pub(in super::super) const SOON: Duration = Duration::from_secs(60);
 
 const UNREAD: &str = "agents_copy_unread";
 const NOT_KEPT: &str = "agents_ignored_files_not_kept";
@@ -20,7 +20,7 @@ const READING: &str = "agents_changes_reading";
 const ENDLESS: &str = "sub/endless.bin (larger than 512 MB)";
 const ALL: &str = "Every change since the agent's last commit (Git could not read the copy)";
 
-fn code<T: std::fmt::Debug>(refused: Result<T, Refusal>) -> String {
+pub(in super::super) fn code<T: std::fmt::Debug>(refused: Result<T, Refusal>) -> String {
     match refused.expect_err("refused") {
         Refusal::Rejected { code } | Refusal::Failed { code } => code,
         other => panic!("{other:?}"),
@@ -36,7 +36,7 @@ fn sparse(at: &Path, bytes: u64) {
 
 /// A case whose git reads a copy for a few seconds at most, a stopped agent that ignores one
 /// file, the tree of its changes and its copy.
-fn changed() -> (Case, Agent, String, PathBuf) {
+pub(in super::super) fn changed() -> (Case, Agent, String, PathBuf) {
     let mut case = Case::new();
     fs::write(case.project.join(".gitignore"), "/.env\n").expect("a file");
     git(&case.project, &["add", "."]);
@@ -70,7 +70,7 @@ fn unkept(case: &Case, agent: &Agent) -> Vec<String> {
     unkept.expect("a list").files
 }
 
-fn read(at: &Path) -> String {
+pub(in super::super) fn read(at: &Path) -> String {
     fs::read_to_string(at).expect("a file")
 }
 

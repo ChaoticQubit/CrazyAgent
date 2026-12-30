@@ -7,6 +7,7 @@ use super::super::records::Record;
 use super::super::{AgentCaps, Held, failed};
 use super::below::{Below, Stood};
 use super::ignored::Ignored;
+use super::left_lock::LOCKED;
 
 /// The refusal of a copy git did not read whole.
 pub(in super::super) const UNREAD: &str = "agents_copy_unread";
@@ -153,6 +154,15 @@ pub(super) fn of_copy(code: &'static str) -> &'static str {
     if code == FAILED { UNREAD } else { code }
 }
 
+/// The code of a failure to stage a copy: [`LOCKED`] when another git held its index, else as
+/// [`of_copy`] says.
+pub(super) fn of_index(git: &Git<'_>, code: &'static str) -> &'static str {
+    match git.locked() {
+        true => LOCKED,
+        false => of_copy(code),
+    }
+}
+
 #[cfg(test)]
 #[path = "large_tests.rs"]
-mod tests;
+pub(super) mod tests;
