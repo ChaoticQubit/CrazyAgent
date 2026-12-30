@@ -1,0 +1,33 @@
+events "Follow your notes"
+enum NoteState { waiting, approved }
+type Note { id: text, project: option<text>, text: text, state: NoteState, left_out: bool }
+type NotePage { notes: list<Note>, next: option<text>, left_out: u32 }
+capability memory.notes(project: option<text>, search: option<text>, after: option<text>) -> NotePage
+  tier: t2
+  needs: memory.read
+  access: read
+  words: "See your notes for agents"
+capability memory.add(project: option<text>, text: text) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Add a note agents are given"
+  emits: MemoryChanged { changed: bool }
+capability memory.approve(id: text, text: option<text>) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Approve a note, or change its words"
+  emits: MemoryChanged { changed: bool }
+capability memory.remove(id: text) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Delete a note"
+  emits: MemoryChanged { changed: bool }
+capability memory.place(id: text, project: option<text>) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Move a note to one project or to every project"
+  emits: MemoryChanged { changed: bool }

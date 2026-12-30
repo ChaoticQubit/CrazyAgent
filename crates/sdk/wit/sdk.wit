@@ -1713,6 +1713,50 @@ interface mcp {
   restore-tools: func(server: string, project: option<string>) -> result<_, refusal>;
 }
 
+interface memory-types {
+  enum note-state {
+    waiting,
+    approved,
+  }
+
+  record note {
+    id: string,
+    project: option<string>,
+    text: string,
+    state: note-state,
+    left-out: bool,
+  }
+
+  record note-page {
+    notes: list<note>,
+    next: option<string>,
+    left-out: u32,
+  }
+
+  record memory-changed {
+    changed: bool,
+  }
+}
+
+interface memory {
+  use sdk-types.{refusal};
+  use memory-types.{note-page};
+
+  notes: func(
+    project: option<string>,
+    search: option<string>,
+    after: option<string>,
+  ) -> result<note-page, refusal>;
+
+  add: func(project: option<string>, text: string) -> result<_, refusal>;
+
+  approve: func(id: string, text: option<string>) -> result<_, refusal>;
+
+  remove: func(id: string) -> result<_, refusal>;
+
+  place: func(id: string, project: option<string>) -> result<_, refusal>;
+}
+
 interface message-rows-types {
   enum party-kind {
     owner,
@@ -3493,6 +3537,7 @@ world plugin {
   import installer;
   import landing;
   import mcp;
+  import memory;
   import message-rows;
   import model;
   import model-rows;

@@ -3,3 +3,4 @@ tier = "t2"
 kind = "feature"
 version = 1
 permissions = ["storage.read", "storage.write"]
+capabilities = ["memory"]

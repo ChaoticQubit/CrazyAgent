@@ -1,0 +1,381 @@
+use alloc::collections::BTreeSet;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::cmp::Reverse;
+
+use sdk::Refusal;
+use sdk::generated::memory::{Note, NotePage, NoteState};
+use sdk::json::{self, Json};
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+/// Where each note is stored, before its number.
+const KEY: &str = "note.";
+/// The number of the last note stored, which no later note takes.
+const LAST: &str = "last";
+const NOTE_BYTES_MAX: usize = 2000;
+/// The most notes of one project, and the most for every project.
+const PLACE_MAX: usize = 200;
+const NOTES_MAX: usize = 2000;
+const PROJECT_BYTES_MAX: usize = 256;
+const SEARCH_BYTES_MAX: usize = 100;
+const PAGE_MAX: usize = 20;
+/// The most notes of one launch and their bytes as the agent reads them.
+const GIVEN_MAX: usize = 24;
+const GIVEN_BYTES_MAX: usize = 12 * 1024;
+
+/// The plugin's own store.
+pub(crate) trait Store {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Refusal>;
+    fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), Refusal>;
+    fn remove(&mut self, key: &str) -> Result<(), Refusal>;
+    /// Every stored key.
+    fn keys(&self) -> Result<Vec<String>, Refusal>;
+}
+
+/// One note as stored.
+#[derive(Debug, Clone)]
+pub(crate) struct Record {
+    number: u64,
+    /// The one project it is for, none for every project.
+    project: Option<String>,
+    text: String,
+    state: NoteState,
+}
+
+/// What one launch of a project is given of the notes.
+#[derive(Debug, Default)]
+pub(crate) struct Given {
+    /// Each given note as the agent reads it, one list item a note.
+    pub(crate) text: String,
+    /// The approved notes that did not fit.
+    left: Vec<u64>,
+}
+
+fn refused(code: &str) -> Refusal {
+    Refusal::Rejected { code: code.into() }
+}
+
+/// Controls other than a line feed and a tab, and the characters a reader cannot see or
+/// that reorder what is read.
+fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// A note's words as they are stored. Input: what was typed. Output: it with plain line
+/// breaks and no blank ends, or the refusal of a blank, long or hidden text.
+fn words(typed: &str) -> Result<String, Refusal> {
+    let text = typed.replace("\r\n", "\n");
+    let text = text.trim_matches(|c: char| c == ' ' || c == '\n' || c == '\t');
+    if text.is_empty() {
+        return Err(refused("memory_note_blank"));
+    }
+    if text.len() > NOTE_BYTES_MAX {
+        return Err(refused("memory_note_too_long"));
+    }
+    if text.chars().any(hidden) {
+        return Err(refused("memory_note_hidden"));
+    }
+    Ok(text.into())
+}
+
+fn place_of(project: Option<&str>) -> Result<(), Refusal> {
+    match project {
+        Some(id) if id.is_empty() || id.len() > PROJECT_BYTES_MAX => {
+            Err(refused("memory_project_invalid"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn key(number: u64) -> String {
+    format!("{KEY}{number:016}")
+}
+
+fn written(record: &Record) -> Vec<u8> {
+    Json::object([
+        (
+            "project",
+            record
+                .project
+                .as_deref()
+                .map_or_else(Json::null, Json::text),
+        ),
+        ("text", Json::text(&record.text)),
+        ("waiting", Json::bool(record.state == NoteState::Waiting)),
+    ])
+    .write()
+}
+
+fn read(number: u64, bytes: &[u8]) -> Option<Record> {
+    let value = json::read(bytes).ok()?;
+    let project = value.field("project")?;
+    let text = value.field("text")?.as_text()?;
+    Some(Record {
+        number,
+        project: match project.is_null() {
+            true => None,
+            false => Some(project.as_text()?.into()),
+        },
+        text: words(text).ok().filter(|kept| kept == text)?,
+        state: match value.field("waiting")?.as_bool()? {
+            true => NoteState::Waiting,
+            false => NoteState::Approved,
+        },
+    })
+}
+
+/// Every stored note that reads back as one that could have been saved, newest first.
+fn records(store: &dyn Store) -> Result<Vec<Record>, Refusal> {
+    let mut found = Vec::new();
+    for stored in store.keys()? {
+        let Some(number) = stored.strip_prefix(KEY).and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        if let Some(record) = store.get(&stored)?.and_then(|bytes| read(number, &bytes)) {
+            found.push(record);
+        }
+    }
+    found.sort_by_key(|record| Reverse(record.number));
+    Ok(found)
+}
+
+fn item(text: &str) -> String {
+    let mut item = String::from("- ");
+    for (at, line) in text.split('\n').enumerate() {
+        if at > 0 {
+            item.push('\n');
+            if !line.is_empty() {
+                item.push_str("  ");
+            }
+        }
+        item.push_str(line);
+    }
+    item
+}
+
+/// Fills one launch. Inputs: the notes, newest first, and the project, none for the notes
+/// of every project alone. Output: the project's approved notes and then those of every
+/// project, each that still fits in the bounds, and the numbers of the others.
+pub(crate) fn filled(records: &[Record], project: Option<&str>) -> Given {
+    let own = records
+        .iter()
+        .filter(|record| project.is_some() && record.project.as_deref() == project);
+    let all = records.iter().filter(|record| record.project.is_none());
+    let mut given = Given::default();
+    let mut taken = 0;
+    for record in own.chain(all).filter(|r| r.state == NoteState::Approved) {
+        let item = item(&record.text);
+        let joint = usize::from(!given.text.is_empty());
+        if taken == GIVEN_MAX || given.text.len() + joint + item.len() > GIVEN_BYTES_MAX {
+            given.left.push(record.number);
+            continue;
+        }
+        if joint == 1 {
+            given.text.push('\n');
+        }
+        given.text.push_str(&item);
+        taken += 1;
+    }
+    assert!(taken <= GIVEN_MAX && given.text.len() <= GIVEN_BYTES_MAX);
+    given
+}
+
+/// The notes one launch of a project is given.
+pub(crate) fn given(store: &dyn Store, project: &str) -> Result<Given, Refusal> {
+    Ok(filled(&records(store)?, Some(project)))
+}
+
+/// The numbers of the approved notes a screen marks as left out. Inputs: the notes, newest
+/// first, and the project looked at, none for all of them. Output: for a project what its
+/// launch leaves out; else what each note's own project leaves out.
+fn left_out(records: &[Record], project: Option<&str>) -> BTreeSet<u64> {
+    if project.is_some() {
+        return filled(records, project).left.into_iter().collect();
+    }
+    let mut left: BTreeSet<u64> = filled(records, None).left.into_iter().collect();
+    let projects: BTreeSet<&str> = records
+        .iter()
+        .filter_map(|record| record.project.as_deref())
+        .collect();
+    for one in projects {
+        let own: Vec<Record> = records
+            .iter()
+            .filter(|record| record.project.as_deref() == Some(one))
+            .cloned()
+            .collect();
+        left.extend(filled(&own, Some(one)).left);
+    }
+    left
+}
+
+fn record(store: &dyn Store, id: &str) -> Result<Record, Refusal> {
+    let missing = || refused("memory_note_missing");
+    let number: u64 = id.parse().map_err(|_| missing())?;
+    store
+        .get(&key(number))?
+        .and_then(|bytes| read(number, &bytes))
+        .ok_or_else(missing)
+}
+
+/// Refuses a note its place has no room for or already holds.
+fn room(records: &[Record], note: &Record) -> Result<(), Refusal> {
+    let there = || {
+        records
+            .iter()
+            .filter(|other| other.project == note.project && other.number != note.number)
+    };
+    if there().any(|other| other.text == note.text) {
+        return Err(refused("memory_duplicate"));
+    }
+    if there().count() >= PLACE_MAX {
+        return Err(refused("memory_full"));
+    }
+    Ok(())
+}
+
+/// Stores a new note. Inputs: the store, the project, the words and whether it waits for
+/// the owner. Output: nothing, or the refusal of the words, the project or a full place.
+pub(crate) fn keep(
+    store: &mut dyn Store,
+    project: Option<String>,
+    typed: &str,
+    state: NoteState,
+) -> Result<(), Refusal> {
+    place_of(project.as_deref())?;
+    let last = store
+        .get(LAST)?
+        .and_then(|bytes| json::read(&bytes).ok()?.as_unsigned())
+        .unwrap_or(0);
+    let note = Record {
+        number: last.saturating_add(1),
+        project,
+        text: words(typed)?,
+        state,
+    };
+    let records = records(store)?;
+    if records.len() >= NOTES_MAX {
+        return Err(refused("memory_full"));
+    }
+    room(&records, &note)?;
+    let number = i64::try_from(note.number).map_err(|_| refused("memory_full"))?;
+    store.put(LAST, Json::number(number).write())?;
+    store.put(&key(note.number), written(&note))
+}
+
+/// Stores a note the owner wrote, which needs no approval.
+pub(crate) fn add(
+    store: &mut dyn Store,
+    project: Option<String>,
+    typed: &str,
+) -> Result<(), Refusal> {
+    keep(store, project, typed, NoteState::Approved)
+}
+
+/// Approves a note, with the owner's words for it when given.
+pub(crate) fn approve(store: &mut dyn Store, id: &str, typed: Option<&str>) -> Result<(), Refusal> {
+    let mut note = record(store, id)?;
+    if let Some(typed) = typed {
+        note.text = words(typed)?;
+        room(&records(store)?, &note)?;
+    }
+    note.state = NoteState::Approved;
+    store.put(&key(note.number), written(&note))
+}
+
+pub(crate) fn remove(store: &mut dyn Store, id: &str) -> Result<(), Refusal> {
+    let note = record(store, id)?;
+    store.remove(&key(note.number))
+}
+
+/// Moves a note to one project, or to every project for none.
+pub(crate) fn place(
+    store: &mut dyn Store,
+    id: &str,
+    project: Option<String>,
+) -> Result<(), Refusal> {
+    place_of(project.as_deref())?;
+    let mut note = record(store, id)?;
+    note.project = project;
+    room(&records(store)?, &note)?;
+    store.put(&key(note.number), written(&note))
+}
+
+/// The notes a screen shows. Inputs: the store, the project looked at, none for all of
+/// them, the words searched for and the last note already shown. Output: up to 20 of them,
+/// the waiting ones first, then the project's own or those of every project, newest first.
+pub(crate) fn page(
+    store: &dyn Store,
+    project: Option<&str>,
+    search: Option<&str>,
+    after: Option<&str>,
+) -> Result<NotePage, Refusal> {
+    place_of(project)?;
+    let search = search.map(str::trim).unwrap_or_default();
+    if search.len() > SEARCH_BYTES_MAX {
+        return Err(refused("memory_search_long"));
+    }
+    let search = search.to_lowercase();
+    let records = records(store)?;
+    let left = left_out(&records, project);
+    let mut shown: Vec<&Record> = records
+        .iter()
+        .filter(|r| project.is_none() || r.project.is_none() || r.project.as_deref() == project)
+        .collect();
+    let total = shown.iter().filter(|r| left.contains(&r.number)).count();
+    shown.retain(|record| record.text.to_lowercase().contains(&search));
+    shown.sort_by_key(|record| {
+        (
+            record.state != NoteState::Waiting,
+            project.is_some() == record.project.is_none(),
+            &record.project,
+            Reverse(record.number),
+        )
+    });
+    let start = after
+        .and_then(|after| shown.iter().position(|r| r.number.to_string() == after))
+        .map_or(0, |at| at + 1);
+    let notes: Vec<Note> = shown[start..]
+        .iter()
+        .take(PAGE_MAX)
+        .map(|record| Note {
+            id: record.number.to_string(),
+            project: record.project.clone(),
+            text: record.text.clone(),
+            state: record.state,
+            left_out: left.contains(&record.number),
+        })
+        .collect();
+    let more = shown.len() > start + notes.len();
+    Ok(NotePage {
+        next: more
+            .then(|| notes.last().map(|note| note.id.clone()))
+            .flatten(),
+        notes,
+        left_out: u32::try_from(total).unwrap_or(u32::MAX),
+    })
+}
