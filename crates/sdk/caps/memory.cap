@@ -6,7 +6,8 @@ type MemorySettings { ask_first: bool, this_project_only: bool }
 type Proposed { id: text, text: text, everywhere: bool }
 type Recalled { notes: list<text>, left_out: u32 }
 type LeftOut { name: text, why: text }
-type Imported { notes: list<text>, left_out: list<LeftOut> }
+type Found { name: text, words: text }
+type Imported { notes: list<Found>, left_out: list<LeftOut> }
 capability memory.notes(project: option<text>, search: option<text>, after: option<text>) -> NotePage
   tier: t2
   needs: memory.read

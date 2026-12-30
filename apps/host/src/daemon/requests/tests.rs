@@ -772,13 +772,14 @@ fn the_memory_page_picks_a_folder_and_its_files_become_notes() {
     assert_eq!(picked["done"], true, "{picked}");
     let project = json!({"project": "p1", "folder": picked["folder"]});
     let seen = call("memory.preview_folder", "render", project.clone());
-    assert_eq!(seen["output"]["notes"], json!(["style.md"]), "{seen}");
+    let found = json!([{"name": "style.md", "words": "Keep it short."}]);
+    assert_eq!(seen["output"]["notes"], found, "{seen}");
     let read = json!({"project": "p1", "search": null, "after": null});
     let before = call("memory.notes", "render", read.clone());
     assert_eq!(before["output"]["notes"], json!([]), "{before}");
 
     let done = call("memory.import_folder", "act", project);
-    assert_eq!(done["output"]["notes"], json!(["style.md"]), "{done}");
+    assert_eq!(done["output"]["notes"], found, "{done}");
     let after = call("memory.notes", "render", read);
     assert_eq!(
         after["output"]["notes"][0]["text"], "Keep it short.",
@@ -806,7 +807,8 @@ fn a_folder_of_more_files_than_one_reply_lists_is_refused_by_name() {
         let picked = tempfile::tempdir().unwrap();
         let folder = fs::canonicalize(picked.path()).unwrap();
         for n in 0..files {
-            fs::write(folder.join(format!("n{n}.md")), format!("note {n}")).unwrap();
+            let words = format!("{n:0>width$}", width = 2000);
+            fs::write(folder.join(format!("n{n}.md")), words).unwrap();
         }
         let picked = rig.ask(&json!({
             "op":"pick","session":session,"picking":"keep_folder","value":folder
@@ -820,6 +822,11 @@ fn a_folder_of_more_files_than_one_reply_lists_is_refused_by_name() {
     let most = preview(sdk::LIST_ITEMS_MAX);
     let names = most["output"]["notes"].as_array().expect("names");
     assert_eq!(names.len(), sdk::LIST_ITEMS_MAX, "{most}");
+    assert!(
+        names
+            .iter()
+            .all(|note| note["words"].as_str().is_some_and(|w| w.len() == 2000))
+    );
     let more = preview(sdk::LIST_ITEMS_MAX + 1);
     assert_eq!(more["refusal"]["code"], "memory_folder_files", "{more}");
 }

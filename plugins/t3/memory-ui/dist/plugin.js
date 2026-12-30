@@ -293,6 +293,16 @@ function propose(
   return call(host, PROPOSE, { project, agent, everywhere, text }, (value) => value            );
 }
 
+const SAVE_UNCHECKED             = {
+  name: "memory.save_unchecked",
+  tier: "t2",
+  needs: "memory.agent",
+};
+
+function saveUnchecked(host      , id        , shown        )                        {
+  return call(host, SAVE_UNCHECKED, { id, shown }, () => null);
+}
+
 const RECALL             = {
   name: "memory.recall",
   tier: "t2",
@@ -341,7 +351,7 @@ function decodeMemoryEvent(kind        , body      )                     {
       return null;
   }
 }
-return { NOTES, notes, ADD, add, APPROVE, approve, REMOVE, remove, PLACE, place, SETTINGS, settings, SAVE_SETTINGS, saveSettings, PROPOSE, propose, RECALL, recall, PREVIEW_FOLDER, previewFolder, IMPORT_FOLDER, importFolder, MEMORY_EVENT_KINDS, decodeMemoryEvent };
+return { NOTES, notes, ADD, add, APPROVE, approve, REMOVE, remove, PLACE, place, SETTINGS, settings, SAVE_SETTINGS, saveSettings, PROPOSE, propose, SAVE_UNCHECKED, saveUnchecked, RECALL, recall, PREVIEW_FOLDER, previewFolder, IMPORT_FOLDER, importFolder, MEMORY_EVENT_KINDS, decodeMemoryEvent };
 })();
 
 const __m3 = (() => {
@@ -965,50 +975,6 @@ return { offered, choice, formTree };
 
 const __m7 = (() => {
 const { button, clean, el, heading, row, stack, text } = __m0;
-const PICK_SENTENCES                                   = {
-  folders_link: "That folder holds a link, so none of it was read. Remove the link and pick it again.",
-  folders_special: "That folder holds something that is not a file, so none of it was read.",
-  folders_too_large: "That folder is too big: up to 64 files and 8 MB.",
-  folders_changed: "That folder changed while it was read. Pick it again.",
-  folders_not_folder: "Pick a folder.",
-  folders_empty: "That folder has no files.",
-  memory_folder_files: "That folder has more than 64 files. Put your notes in a smaller one.",
-  folders_unsupported: "Importing a folder doesn't work on this computer yet.",
-  folders_unsafe: "That folder can't be picked. Pick one that holds only your notes.",
-};
-
-const WHY                                   = {
-  too_long: "longer than 2,000 bytes",
-  duplicate: "already a note here",
-  blank: "empty",
-  hidden: "has hidden characters",
-  not_text: "not a text file",
-  full: "no room left",
-};
-
-const cancel = (label        )       => button(label, "cancel", [], { look: "quiet" });
-
-function foundCard(found          , said                 )       {
-  const count = found.notes.length;
-  const title = count === 0 ? "No new notes in that folder."
-    : count === 1 ? "1 file becomes a note" : `${count} files become notes`;
-  const left = found.left_out.map((one) => text(clean(`${one.name}: ${WHY[one.why] ?? "not added"}`), "muted"));
-  return el(
-    { kind: "card" },
-    stack(
-      heading(title),
-      ...found.notes.map((name) => text(clean(name))),
-      ...(left.length === 0 ? [] : [heading("Left out"), ...left]),
-      ...said,
-      count === 0 ? row(cancel("Close")) : row(button("Add the notes", "import-go", [], { look: "primary" }), cancel("Cancel")),
-    ),
-  );
-}
-return { PICK_SENTENCES, foundCard };
-})();
-
-const __m8 = (() => {
-const { button, clean, el, heading, row, stack, text } = __m0;
 function shown(words        )         {
   return words.replace(/\t/gu, "    ");
 }
@@ -1061,6 +1027,51 @@ function groups(notes                 , here               , places        )    
 return { shown, groups };
 })();
 
+const __m8 = (() => {
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { shown } = __m7;
+const PICK_SENTENCES                                   = {
+  folders_link: "That folder holds a link, so none of it was read. Remove the link and pick it again.",
+  folders_special: "That folder holds something that is not a file, so none of it was read.",
+  folders_too_large: "That folder is too big: up to 64 files and 8 MB.",
+  folders_changed: "That folder changed while it was read. Pick it again.",
+  folders_not_folder: "Pick a folder.",
+  folders_empty: "That folder has no files.",
+  memory_folder_files: "That folder has more than 64 files. Put your notes in a smaller one.",
+  folders_unsupported: "Importing a folder doesn't work on this computer yet.",
+  folders_unsafe: "That folder can't be picked. Pick one that holds only your notes.",
+};
+
+const WHY                                   = {
+  too_long: "longer than 2,000 bytes",
+  duplicate: "already a note here",
+  blank: "empty",
+  hidden: "has hidden characters",
+  not_text: "not a text file",
+  full: "no room left",
+};
+
+const cancel = (label        )       => button(label, "cancel", [], { look: "quiet" });
+
+function foundCard(found          , said                 )       {
+  const count = found.notes.length;
+  const title = count === 0 ? "No new notes in that folder."
+    : count === 1 ? "1 file becomes a note" : `${count} files become notes`;
+  const left = found.left_out.map((one) => text(clean(`${one.name}: ${WHY[one.why] ?? "not added"}`), "muted"));
+  return el(
+    { kind: "card" },
+    stack(
+      heading(title),
+      ...found.notes.flatMap((one) => [text(clean(one.name), "muted"), text(shown(one.words))]),
+      ...(left.length === 0 ? [] : [heading("Left out"), ...left]),
+      ...said,
+      count === 0 ? row(cancel("Close")) : row(button("Add the notes", "import-go", [], { look: "primary" }), cancel("Cancel")),
+    ),
+  );
+}
+return { PICK_SENTENCES, foundCard };
+})();
+
 const __m9 = (() => {
 const { el, heading, stack, text } = __m0;
 const INPUTS = ["ask_first", "this_project_only"];
@@ -1097,8 +1108,8 @@ const { list: projects } = __m3;
 const { bytes } = __m4;
 const { underSections } = __m5;
 const { choice, formTree, offered } = __m6;
-const { foundCard, PICK_SENTENCES } = __m7;
-const { groups, shown } = __m8;
+const { foundCard, PICK_SENTENCES } = __m8;
+const { groups, shown } = __m7;
 const { chosen, settingsCard } = __m9;
 
 const KINDS = ["memory.MemoryChanged"];
