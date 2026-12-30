@@ -35,6 +35,8 @@ const PAGE_FILE: &str = "page.js";
 const DROPPED_AT_ONCE: usize = 64;
 /// The start of every name the app keeps for itself.
 const APP_PREFIX: &str = "crazyagent";
+/// The ids the app keeps for itself beside those of its bundled plugins.
+const APP_IDS: [&str; 2] = ["host", "questions"];
 
 /// What an approval recorded: the plugin and the SHA-256 of its whole copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,11 +223,12 @@ fn page(manifest: &Manifest) -> &Ui {
 }
 
 /// Whether a plugin may come from outside the app as the app stands now: what
-/// [`manifest::check_outside`] allows, under a name the app does not hold itself. Input: the
+/// [`manifest::check_outside`] allows, under a name the app does not hold itself: none of a
+/// bundled plugin, none of [`APP_IDS`] and none starting with [`APP_PREFIX`]. Input: the
 /// manifest. Output: Ok, or the refusal.
 fn allowed(manifest: &Manifest) -> Result<(), Problem> {
     let plugin = manifest.plugin.as_str();
-    if registry::name_taken(plugin) || plugin.starts_with(APP_PREFIX) {
+    if registry::name_taken(plugin) || APP_IDS.contains(&plugin) || plugin.starts_with(APP_PREFIX) {
         return Err(Problem::new("plugin_outside_name", None, Some("plugin")));
     }
     manifest::check_outside(manifest).map_err(|(code, key)| Problem::new(code, None, Some(key)))

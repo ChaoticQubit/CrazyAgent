@@ -678,6 +678,8 @@ fn a_name_the_app_holds_is_refused() {
         "ollama",
         "crazyagent",
         "crazyagent-tools",
+        "host",
+        "questions",
     ] {
         let case = case();
         write_plugin(&case.source, &MANIFEST.replace("tally", name), MODULE);
