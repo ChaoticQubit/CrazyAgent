@@ -66,7 +66,7 @@ fn system(path: &Path) -> bool {
         "ProgramData",
     ]
     .iter()
-    .filter_map(|name| std::env::var_os(name))
+    .filter_map(std::env::var_os)
     .filter_map(|root| std::fs::canonicalize(root).ok())
     .any(|root| path.starts_with(root))
 }
