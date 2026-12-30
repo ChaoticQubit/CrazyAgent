@@ -252,6 +252,31 @@ fn the_hosts_job_counts_the_second_helper_and_the_box() {
     held.helper.wait().unwrap();
 }
 
+/// Prints whether a box starts a program from a folder it may not read, and what of the program's
+/// file it can open then.
+#[test]
+#[ignore = "a measurement"]
+fn a_program_the_box_may_not_read_is_measured() {
+    let top = user_folder();
+    let agent = agent("unread", top.path());
+    let program = top.path().join("unread.exe");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let path = program.to_str().unwrap().to_owned();
+    let done = agent
+        .command(&path, &["plays_a_role", "--exact", "--nocapture"])
+        .env(ROLE, "echoes")
+        .output()
+        .unwrap();
+    println!("UNREAD {:?}", done.status.code());
+    println!("UNREAD {}", String::from_utf8_lossy(&done.stderr).trim());
+    println!("UNREAD opens it: {:?}", agent.asks(&[(1, path)]));
+}
+
+#[test]
+fn asked_from_inside() {
+    agent_windows::answer();
+}
+
 /// A word Windows encrypts for whoever runs this. Output: the encrypted word, or the error's code.
 fn sealed(word: &[u8]) -> Result<Vec<u8>, i32> {
     crypt(word, |given, made| {
