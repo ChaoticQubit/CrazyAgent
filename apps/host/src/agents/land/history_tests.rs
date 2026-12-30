@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use sdk::generated::agents::{Agent, Provide};
 
-use super::putback_tests::{finished, put};
+use super::putback_tests::{accept, finished, on_disk, put, undo};
 use super::update_tests::{
     copy_state, each, lands_what_was_shown, own_step, owner_step, run, text, update,
 };
@@ -313,6 +313,57 @@ fn a_line_put_back_in_a_project_whose_history_is_cut_short_stays_so_after_an_upd
         owner_step(case, "owner.txt", "theirs\n");
         update(case, &agent).expect(what);
         assert_eq!(text(&copy, "both.txt"), OLD, "{what}");
+        lands_what_was_shown(case, &agent, &copy, what);
+    });
+}
+
+/// Everything of a project a refused accept must leave: its files, its refs and what git says.
+fn project_state(case: &Case) -> (String, String, String) {
+    (
+        format!("{:?}", on_disk(&case.project)),
+        git(&case.project, &["for-each-ref", "refs/heads"]),
+        git(&case.project, &["status", "--porcelain"]),
+    )
+}
+
+/// The diff of the agent does not show the line, since it is as it was where the agent started.
+#[test]
+fn a_line_the_agent_put_back_is_a_conflict_to_accept_until_the_update() {
+    for (how, later) in PUT_BACK.into_iter().zip([true, false, true]) {
+        each(|case, _, _, what| {
+            let what = &format!("{what} {how:?} later {later}");
+            let (agent, copy) = put_back(case, how);
+            if later {
+                owner_step(case, "owner.txt", "theirs\n");
+            }
+            let before = (project_state(case), copy_state(&copy));
+            let conflicts = Err("agents_accept_conflict".to_owned());
+            assert_eq!(accept(case, &agent), conflicts, "{what}");
+            assert_eq!((project_state(case), copy_state(&copy)), before, "{what}");
+            update(case, &agent).expect(what);
+            assert_eq!(text(&copy, "both.txt"), OLD, "{what}");
+            lands_what_was_shown(case, &agent, &copy, what);
+            assert_eq!(text(&case.project, "both.txt"), OLD, "{what}");
+        });
+    }
+}
+
+#[test]
+fn an_undone_accept_leaves_the_line_the_agent_put_back_to_the_next_update() {
+    each(|case, _, _, what| {
+        let (agent, copy) = put_back(case, PutBack::Committed);
+        owner_step(case, "owner.txt", "theirs\n");
+        update(case, &agent).expect(what);
+        let before = project_state(case);
+        let files = on_disk(&copy);
+        accept(case, &agent).expect(what);
+        undo(case, &agent).expect(what);
+        assert_eq!(project_state(case), before, "{what}");
+        assert_eq!(on_disk(&copy), files, "{what}");
+        owner_step(case, "owner2.txt", "theirs\n");
+        update(case, &agent).expect(what);
+        assert_eq!(text(&copy, "both.txt"), OLD, "{what}");
+        assert_eq!(text(&copy, "owner2.txt"), "theirs\n", "{what}");
         lands_what_was_shown(case, &agent, &copy, what);
     });
 }

@@ -126,6 +126,20 @@ pub(super) fn for_files(
     Ok(Files { over, on })
 }
 
+/// [`for_files`] for an accept, always with the base, which is what the owner's diff shows the
+/// work against. So nothing lands that the diff left out.
+pub(super) fn for_accept(
+    git: &Git<'_>,
+    record: &Record,
+    target: &str,
+) -> Result<Vec<String>, &'static str> {
+    let mut over = for_files(git, record, target)?.over;
+    if !over.contains(&record.base) {
+        over.push(record.base.clone());
+    }
+    Ok(over)
+}
+
 /// Merges two commits over each of some others. Inputs: the git, the commits merged over, the two
 /// and the code of a conflict. Output: the merged tree, or that code where one of the merges has
 /// a conflict or two of them differ.
