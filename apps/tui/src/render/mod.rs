@@ -181,11 +181,11 @@ fn leaf_lines(
         Component::Heading { text } => vec![styled(one_line(text), Role::Heading, theme)],
         Component::Text { text, tone }
         | Component::StatusChip { text, tone }
-        | Component::Notice { text, tone } => text_lines(text, tone_role(*tone), theme),
+        | Component::Notice { text, tone } => text_lines(text, tone_role(*tone), budget, theme),
         Component::Empty { text } | Component::Loading { text } => {
-            text_lines(text, Some(Role::Muted), theme)
+            text_lines(text, Some(Role::Muted), budget, theme)
         }
-        Component::LoadError { text } => text_lines(text, Some(Role::Error), theme),
+        Component::LoadError { text } => text_lines(text, Some(Role::Error), budget, theme),
         Component::KeyList {
             title,
             rows,
@@ -200,7 +200,7 @@ fn leaf_lines(
         } => chart(title, series, bars, budget, theme, glyphs),
         Component::Meter {
             label, text, tone, ..
-        } => text_lines(&format!("{label}: {text}"), tone_role(*tone), theme),
+        } => text_lines(&format!("{label}: {text}"), tone_role(*tone), budget, theme),
         Component::Markdown { text } => markdown_lines(text, budget, theme, glyphs),
         Component::Diff { path, lines } => diff_lines(path, lines, budget, theme, glyphs),
         Component::Message {
@@ -224,7 +224,7 @@ fn leaf_lines(
         Component::Switch { label, on, .. } => vec![Line::raw(checkbox(*on, &one_line(label)))],
         Component::Field { label, value, .. } => {
             let mut out = vec![styled(one_line(label), Role::Muted, theme)];
-            out.extend(text_lines(value, None, theme));
+            out.extend(text_lines(value, None, budget, theme));
             out
         }
         Component::Select {
@@ -315,16 +315,21 @@ fn tone_role(tone: Tone) -> Option<Role> {
     }
 }
 
-/// A text that may hold line feeds, one drawn line per text line. Inputs: the text, its
-/// colour role if any and the theme. Output: at least one line.
-fn text_lines(text: &str, role: Option<Role>, theme: &Theme) -> Vec<Line<'static>> {
+/// A text that may hold line feeds, each of its lines wrapped to the budget. Inputs: the text,
+/// its colour role if any, the budget in cells and the theme. Output: at least one line.
+fn text_lines(text: &str, role: Option<Role>, budget: usize, theme: &Theme) -> Vec<Line<'static>> {
     let checked = cell_text(text);
-    let parts = checked.split('\n').map(str::to_owned);
+    let parts = checked
+        .split('\n')
+        .flat_map(|line| match width(line) > budget.max(1) {
+            true => wrap(line, budget.max(1)),
+            false => vec![line.to_owned()],
+        });
     let drawn: Vec<Line<'static>> = match role {
         Some(role) => parts.map(|part| styled(part, role, theme)).collect(),
         None => parts.map(Line::raw).collect(),
     };
-    assert!(drawn.len() == text.matches('\n').count() + 1);
+    assert!(drawn.len() > text.matches('\n').count());
     drawn
 }
 
