@@ -140,10 +140,8 @@ impl Control for Played {
 
 /// A folder for the row's program that no other user can change.
 fn own_folder() -> tempfile::TempDir {
-    #[cfg(unix)]
-    return kernel_processes::service::test_support::durable_folder();
-    #[cfg(not(unix))]
-    tempfile::tempdir().unwrap()
+    let beside = std::env::current_exe().unwrap();
+    tempfile::tempdir_in(beside.parent().unwrap()).unwrap()
 }
 
 /// This app's service with its definition moved into a folder of the row's own.
