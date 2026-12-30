@@ -122,7 +122,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   const opening = form === null
     ? [...said, row(
       button("Add a note", "add", [], { icon: "plus" }),
-      ...(here === null && names.size === 0 ? [] : [button("Import a folder", "import", [], { look: "quiet" })]),
+      ...(here === null && names.size === 0 ? [] : [button("Import a folder", "bring", [], { look: "quiet" })]),
     )]
     : [formTree(form, offered(here, names), said)];
   const turning = [
@@ -191,15 +191,15 @@ async function picking(host: Host, project: string): Promise<void> {
 }
 
 async function importing(host: Host, id: string, inputs: Readonly<Record<string, string>>): Promise<void> {
-  if (id === "import") {
+  if (id === "bring") {
     if (here === null) form = { kind: "from" };
     else await picking(host, here);
   }
-  if (id === "import-pick" && form?.kind === "from") {
+  if (id === "bring-pick" && form?.kind === "from") {
     const project = await placed(host, inputs["place"] ?? "");
     if (typeof project === "string") await picking(host, project);
   }
-  if (id === "import-go" && form?.kind === "found" && report(await importFolder(host, form.project, form.folder))) form = null;
+  if (id === "bring-go" && form?.kind === "found" && report(await importFolder(host, form.project, form.folder))) form = null;
 }
 
 async function saving(host: Host, open: Form, inputs: Readonly<Record<string, string>>): Promise<void> {
@@ -237,7 +237,7 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
     if (form?.kind === "found") await dropFolder(host, form.folder);
     form = null;
   }
-  if (verb.startsWith("import")) await importing(host, verb, inputs);
+  if (verb.startsWith("bring")) await importing(host, verb, inputs);
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {
     const note = drawn.find((each) => each.id === id);
