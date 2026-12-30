@@ -3562,7 +3562,7 @@ return { pickedTab, overviewPage, overviewAct };
 const __m18 = (() => {
 const { actionable, button, row, stack, text } = __m0;
 const SECTIONS                                         = [
-  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"], ["settings-skills", "Skills"],
   ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
 ];
 

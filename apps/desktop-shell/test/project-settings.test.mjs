@@ -41,9 +41,9 @@ test("the terminal app gets a way to every section the table places, under the s
   const plugin = await settings();
   const placed = projectSections(PLACES);
   assert.deepEqual(placed.map(({ label }) => label), [
-    "General", "Overview", "Pool", "MCP servers", "Agent access", "Sandbox", "GitHub", "Remove project",
+    "General", "Overview", "Pool", "MCP servers", "Skills", "Agent access", "Sandbox", "GitHub", "Remove project",
   ]);
-  for (const { segment } of placed.filter((each) => !["settings-mcp", "settings-github"].includes(each.segment))) {
+  for (const { segment } of placed.filter((each) => !["settings-mcp", "settings-skills", "settings-github"].includes(each.segment))) {
     const { desktop, tui } = await plugin.renderBoth(at(segment));
     const links = (page) => page.nodes.map((node) => node.component).filter((each) => each.kind === "button" && each.action.id.startsWith("go:project:"));
     assert.deepEqual(links(desktop.page), []);
