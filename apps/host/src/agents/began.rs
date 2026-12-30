@@ -25,6 +25,7 @@ pub(super) struct Had {
     access: AgentAccess,
     network: AgentNetwork,
     toolchains: Vec<Toolchain>,
+    #[serde(deserialize_with = "Option::deserialize")]
     shared: Option<SharedFolders>,
     hidden: Vec<PathBuf>,
     reads: Vec<PathBuf>,
