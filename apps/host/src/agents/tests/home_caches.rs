@@ -1,15 +1,21 @@
 use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use kernel_processes::exec::Runs;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy, HomeCaches, ToolCacheScope};
 use kernel_sandbox::shared_folders::{SharedFolders, SharedScope};
+use kernel_security::secret::SecretString;
+use kernel_storage::questions::{ClosedBy, NewQuestion};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
+use sdk::generated::context_rows::Edits;
+use sdk::launch::{Asked, Bundle, Key, Runs as ServerRuns, Server};
 
 use super::detached::unconfirming;
 use super::policy::{saved_for, under};
 use super::{Case, PLUGIN, shown};
+use crate::agents::desk::{Briefing, Desk, Outcome};
 
 const BOTH: &str = "found-yesyes-done";
 const NEITHER: &str = "found-nono-done";
@@ -167,12 +173,7 @@ fn a_run_whose_caches_could_not_be_taken_in_carries_none_on() {
     let (case, _) = choosing(AgentAccess::Sandboxed, HomeCaches::Keep);
     let agent = started(&case);
     stop(&case, &agent);
-    let projects = fs::read_dir(case.state_root().join("tool-cache")).expect("caches");
-    let mut notes = projects
-        .flatten()
-        .map(|project| project.path().join(&shelves(&case)[0]).join("note"))
-        .filter(|note| note.is_file());
-    fs::remove_file(notes.next().expect("a note")).expect("removed");
+    fs::remove_file(note(&case)).expect("removed");
     assert_eq!(again(&case, &agent), NEITHER);
     stop(&case, &agent);
     assert!(shelves(&case).is_empty());
@@ -288,4 +289,150 @@ fn a_discarded_agent_takes_its_caches_with_it() {
         .discard(PLUGIN, agent.id.clone(), tree)
         .expect("discarded");
     assert!(shelves(&case).is_empty());
+}
+
+const KEY_VALUE: &str = "a-key-value";
+
+/// A desk that gives every launch the servers it holds, each key with a value.
+struct Serves(Arc<Mutex<Vec<Server>>>);
+
+impl Desk for Serves {
+    fn server_key(&self, _: &Server, _: &str) -> Option<SecretString> {
+        SecretString::new(KEY_VALUE.as_bytes().to_vec()).ok()
+    }
+
+    fn briefing(&self, _: &str) -> Result<Briefing, Refusal> {
+        Ok(Briefing {
+            owner: String::new(),
+            edits: Edits::Restart,
+        })
+    }
+
+    fn bundle(&self, _: &Asked<'_>) -> Result<Bundle, Refusal> {
+        Ok(Bundle {
+            servers: self.0.lock().expect("servers").clone(),
+            ..Bundle::default()
+        })
+    }
+
+    fn ask(&self, _: &str, _: &NewQuestion) -> Result<u64, Refusal> {
+        Ok(0)
+    }
+
+    fn outcome(&self, _: u64) -> Result<Outcome, Refusal> {
+        Ok(Outcome::Dismissed)
+    }
+
+    fn close(&self, _: u64, _: ClosedBy) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn end(&self, _: Option<&str>) -> Result<(), Refusal> {
+        Ok(())
+    }
+}
+
+fn server(name: &str, runs: ServerRuns, keys: &[&str]) -> Server {
+    let kept = |name: &&str| Key {
+        name: (*name).to_owned(),
+        kept: Some((*name).to_owned()),
+    };
+    Server {
+        id: name.to_owned(),
+        name: name.to_owned(),
+        runs,
+        secrets: keys.iter().map(kept).collect(),
+    }
+}
+
+fn program(program: &str, argument: &str) -> ServerRuns {
+    ServerRuns::Command {
+        program: program.to_owned(),
+        args: vec![argument.to_owned()],
+    }
+}
+
+/// A server a run is given that the run before it was not, or one that is another program, has
+/// another address or gets one more key, clears what that run left; a server or a key taken away
+/// does not, and nor does a restart with the same ones.
+#[test]
+fn a_tool_server_or_key_the_filling_run_did_not_have_clears_the_caches() {
+    let notes = |argument, keys: &[&str]| server("notes", program("/bin/echo", argument), keys);
+    let docs = |url: &str| server("docs", ServerRuns::Url(url.to_owned()), &[]);
+    let (first, second) = ("https://one.example/mcp", "https://two.example/mcp");
+    let held = vec![notes("a-word", &["NOTES_KEY"]), docs(first)];
+    let changes = [
+        ("the same", held.clone(), BOTH),
+        ("none", vec![], BOTH),
+        ("a key less", vec![notes("a-word", &[]), docs(first)], BOTH),
+        (
+            "a server more",
+            [
+                held.clone(),
+                vec![server("more", program("/bin/cat", ""), &[])],
+            ]
+            .concat(),
+            NEITHER,
+        ),
+        (
+            "a key more",
+            vec![notes("a-word", &["NOTES_KEY", "OTHER_KEY"]), docs(first)],
+            NEITHER,
+        ),
+        (
+            "another argument",
+            vec![notes("b-word", &["NOTES_KEY"]), docs(first)],
+            NEITHER,
+        ),
+        (
+            "another program",
+            vec![
+                server("notes", program("/bin/cat", "a-word"), &["NOTES_KEY"]),
+                docs(first),
+            ],
+            NEITHER,
+        ),
+        (
+            "another address",
+            vec![notes("a-word", &["NOTES_KEY"]), docs(second)],
+            NEITHER,
+        ),
+    ];
+    let given = "for word in \"$@\"; do case $word in */crazyagent-mcp.json) /bin/cat \"$word\";; esac; done\n";
+    let harness = PROBE.replacen("read -r task\n", &format!("read -r task\n{given}"), 1);
+    for (what, next, found) in changes {
+        let (mut case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::ClearWhenRaised);
+        saved.lock().expect("saved").network = AgentNetwork::Open;
+        let servers = Arc::new(Mutex::new(held.clone()));
+        case.caps = case
+            .restarted()
+            .with_desk(Arc::new(Serves(Arc::clone(&servers))));
+        case.caps.projects = saved_for(&case, &saved);
+        case.fake("claude", &format!("{harness}{STAYS}"));
+        let agent = started(&case);
+        for name in ["\"notes\"", "\"docs\"", "NOTES_KEY"] {
+            case.printed(&agent, name);
+        }
+        stop(&case, &agent);
+        let note = fs::read_to_string(note(&case)).expect("a note");
+        for told in [KEY_VALUE, "a-word", "one.example"] {
+            assert!(!note.contains(told), "{what}: {note}");
+        }
+        servers.lock().expect("servers").clone_from(&next);
+        assert_eq!(again(&case, &agent), found, "{what}");
+        for server in &next {
+            case.printed(&agent, &format!("\"{}\"", server.name));
+        }
+        stop(&case, &agent);
+    }
+}
+
+/// The note of the one shelf there is.
+fn note(case: &Case) -> PathBuf {
+    let projects = fs::read_dir(case.state_root().join("tool-cache")).expect("caches");
+    let mut notes = projects
+        .flatten()
+        .map(|project| project.path().join(&shelves(case)[0]).join("note"))
+        .filter(|note| note.is_file());
+    notes.next().expect("a note")
 }
