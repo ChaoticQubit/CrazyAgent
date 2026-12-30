@@ -180,6 +180,31 @@ fn clear(db: &mut Connection, pending: &ProjectPending) -> Result<(), &'static s
     tx.commit().map_err(|_| crate::session::STORE_FAILED)
 }
 
+/// Puts the target on record as the folder of a rename that has none, when it can only be the
+/// folder that was renamed: the origin is gone, and the target is a real folder on the disk of
+/// the origin's parent, made no later than the move was recorded, when nothing had the target's
+/// name. Inputs: the store and the move. Output: Ok, with or without a folder put on record.
+fn mark_renamed(db: &Connection, pending: &ProjectPending) -> Result<(), &'static str> {
+    let unmarked = pending.mode == MoveMode::Move
+        && landing::recorded(db, pending.exchange)
+            .map_err(store_failed)?
+            .is_none();
+    let gone = std::fs::symlink_metadata(&pending.origin)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if !unmarked || !gone {
+        return Ok(());
+    }
+    let beside = pending.origin.parent().and_then(FolderMark::of);
+    let (Some(beside), Some(there)) = (beside, FolderMark::of(&pending.target)) else {
+        return Ok(());
+    };
+    let recorded_ns = pending.exchange.saturating_mul(1_000_000);
+    if beside.device != there.device || there.made_ns.is_none_or(|made| made > recorded_ns) {
+        return Ok(());
+    }
+    landing::record(db, pending.exchange, &there).map_err(store_failed)
+}
+
 /// Ends one move on record by what the disk shows: finished when its own folder is at the
 /// target, kept while its disk is away or that folder is at neither place, else forgotten with
 /// what a stopped copy left, and the project still where it was. Its copy must not be running. A step that fails
@@ -190,6 +215,7 @@ fn settle(
     serving: &Arc<Serving>,
     pending: &ProjectPending,
 ) -> Result<Settled, &'static str> {
+    mark_renamed(db, pending)?;
     if !landed(db, pending).map_err(store_failed)? {
         if landing::unseen(db, pending).map_err(store_failed)? {
             return Ok(Settled::Away(unseen_code(pending)));
