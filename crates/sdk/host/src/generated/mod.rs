@@ -1519,6 +1519,30 @@ impl memory::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn preview_folder(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _folder: alloc::string::String,
+    ) -> Result<sdk::generated::memory::Imported, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn import_folder(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _folder: alloc::string::String,
+    ) -> Result<sdk::generated::memory::Imported, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl model::Serve for Unserved {
@@ -6989,6 +7013,56 @@ impl sdk::Host for Bound<'_, '_> {
                     .recall(&host, self.caller.plugin(), project, query)
             },
             memory::check_recall_output,
+        )
+    }
+
+    /// Calls memory.preview_folder (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_preview_folder(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<sdk::generated::memory::Imported, Refusal> {
+        self.caller.serve(
+            &memory::PREVIEW_FOLDER,
+            (project, folder),
+            |(project, folder)| memory::check_preview_folder_input(project, folder),
+            |provider, (project, folder)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .preview_folder(&host, self.caller.plugin(), project, folder)
+            },
+            memory::check_preview_folder_output,
+        )
+    }
+
+    /// Calls memory.import_folder (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_import_folder(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<sdk::generated::memory::Imported, Refusal> {
+        self.caller.serve(
+            &memory::IMPORT_FOLDER,
+            (project, folder),
+            |(project, folder)| memory::check_import_folder_input(project, folder),
+            |provider, (project, folder)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .import_folder(&host, self.caller.plugin(), project, folder)
+            },
+            memory::check_import_folder_output,
         )
     }
 

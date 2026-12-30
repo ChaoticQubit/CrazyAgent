@@ -281,6 +281,8 @@ export const CAPABILITIES: readonly Capability[] = [
   memory.SAVE_SETTINGS,
   memory.PROPOSE,
   memory.RECALL,
+  memory.PREVIEW_FOLDER,
+  memory.IMPORT_FOLDER,
   message_rows.SEND,
   message_rows.REPLY,
   message_rows.WITHDRAW,
