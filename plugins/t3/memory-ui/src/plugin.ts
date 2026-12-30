@@ -76,10 +76,21 @@ function overflow(count: number): Tree[] {
   return [el({ kind: "notice", text: `${which} fit. An agent gets at most 24 notes and 12 KB, project notes first.`, tone: "warning" })];
 }
 
+/** Takes the page to another project, leaving behind what was open or searched for. */
+function turnTo(project: string | null): void {
+  if (project === here) return;
+  here = project;
+  form = null;
+  deleting = null;
+  search = "";
+  after = null;
+  problem = "";
+}
+
 /** Draws the owner's notes, all of them in Settings and one project's and every project's on
  * that project's settings. Inputs: the bound host and the page asked for. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
-  here = input.target.kind === "project" ? input.target.id : null;
+  turnTo(input.target.kind === "project" ? input.target.id : null);
   const paged = (tree: Tree): RenderReply => reply(underSections(input, "settings-memory", tree), KINDS);
   const read = await notes(host, here, search === "" ? null : search, after);
   const top = [heading("Memory"), text("Agents get this from their next start.", "muted")];
