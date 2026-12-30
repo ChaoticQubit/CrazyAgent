@@ -88,6 +88,20 @@ test("a pick made on what changed elsewhere is not saved and says so", async () 
   assert.ok(lines.some((line) => line.startsWith("This changed elsewhere")), lines.join("\n"));
 });
 
+test("an unsaved pick above is kept: the editor's choices wait until it is saved or undone", async () => {
+  const { plugin, saves } = await stored(null);
+  await plugin.render(ACCESS);
+  await plugin.act("access:own_branch");
+  const waiting = (await plugin.render(ACCESS)).page;
+  assert.equal(controls(waiting).has("editor-files"), false);
+  assert.ok(texts(waiting).some((line) => line.startsWith("Save or undo your change above")));
+  await plugin.act("editor:hooks:false", { "editor-hooks": "true" });
+  assert.deepEqual(saves(), []);
+  await plugin.act("access-save");
+  assert.deepEqual(saves().map(({ policy }) => JSON.parse(policy).access), ["own_branch"]);
+  assert.equal(controls((await plugin.render(ACCESS)).page).has("editor-files"), true);
+});
+
 test("a refused save says so, and one the owner declines says nothing", async () => {
   for (const [code, said] of [["storage_failed", true], ["owner_declined", false]]) {
     const { plugin } = await stored(null, { "project_policy.save": refused(code) });

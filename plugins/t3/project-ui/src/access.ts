@@ -105,7 +105,6 @@ export async function accessSection(host: Host, project: string): Promise<Tree> 
     ...saving("network"),
     ...toolchains(read.value.toolchains, picked.allowed),
     ...saving("toolchains"),
-    ...editorChoices(held.value),
     el(
       { kind: "fold", title: "What a change does to running agents", open: false },
       text("A change reaches each agent and shell when it next starts.", "muted"),
@@ -115,6 +114,7 @@ export async function accessSection(host: Host, project: string): Promise<Tree> 
       { kind: "fold", title: "What Full access allows", open: false },
       text(FULL_ACCESS_WARNING, "muted"),
     )]),
+    ...editorChoices(held.value, draft !== null),
   );
 }
 
@@ -174,7 +174,7 @@ export async function accessAct(host: Host, project: string, id: string, inputs:
   if (shown === null) return;
   note = "";
   saved = null;
-  if (await editorAct(host, project, id, inputs)) return;
+  if (await editorAct(host, project, id, inputs, draft !== null)) return;
   const at = id.indexOf(":");
   if (at > 0) pick(shown, id.slice(0, at), id.slice(at + 1), inputs);
   if (id === "access-undo") draft = null;

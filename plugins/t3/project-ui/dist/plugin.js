@@ -3558,6 +3558,7 @@ const FILES                                                                     
 const FULL = "Full access runs the editor without a sandbox, so this choice doesn't apply.";
 const HOOKS_HELP = "On, a commit made in the editor runs the scripts the project has as git hooks. Off, it runs none.";
 const RESTART = "A change closes this project's open editor. It takes effect when you open it again.";
+const WAITS = "Save or undo your change above first. Then you can change what the editor may do.";
 const UNSAVED = { access: "sandboxed", toolchains: [] };
 
 let note = "";
@@ -3568,7 +3569,8 @@ const policyOf = (held              )         => (held.policy === null ? UNSAVED
 const filesOf = (policy        )        => FILES.find((each) => each.value === policy.ide_agent_files)?.value ?? "allow_all";
 const hooksOf = (policy        )         => String(policy.ide_git_hooks === true);
 
-function editorChoices(held              )         {
+function editorChoices(held              , waiting         )         {
+  if (waiting) return [titled("Editor", false), text(WAITS, "muted")];
   const policy = policyOf(held);
   const [files, hooks] = [filesOf(policy), hooksOf(policy)];
   made.drawn("files", files);
@@ -3607,14 +3609,20 @@ async function store(host      , project        , which                   , seen
   return "";
 }
 
-async function editorAct(host      , project        , id        , inputs                                    )                   {
+async function editorAct(
+  host      ,
+  project        ,
+  id        ,
+  inputs                                    ,
+  waiting         ,
+)                   {
   const [own, which, seen] = id.split(":");
   note = "";
   saved = false;
   if (own !== "editor") return false;
   const wanted = inputs[`editor-${which}`];
   const offered = which === "files" ? FILES.some((each) => each.value === wanted) : which === "hooks" && ["true", "false"].includes(wanted);
-  if (offered) note = await store(host, project, which                     , seen, wanted);
+  if (offered && !waiting) note = await store(host, project, which                     , seen, wanted);
   return true;
 }
 return { editorChoices, editorAct };
@@ -3716,7 +3724,6 @@ async function accessSection(host      , project        )                {
     ...saving("network"),
     ...toolchains(read.value.toolchains, picked.allowed),
     ...saving("toolchains"),
-    ...editorChoices(held.value),
     el(
       { kind: "fold", title: "What a change does to running agents", open: false },
       text("A change reaches each agent and shell when it next starts.", "muted"),
@@ -3726,6 +3733,7 @@ async function accessSection(host      , project        )                {
       { kind: "fold", title: "What Full access allows", open: false },
       text(FULL_ACCESS_WARNING, "muted"),
     )]),
+    ...editorChoices(held.value, draft !== null),
   );
 }
 
@@ -3777,7 +3785,7 @@ async function accessAct(host      , project        , id        , inputs        
   if (shown === null) return;
   note = "";
   saved = null;
-  if (await editorAct(host, project, id, inputs)) return;
+  if (await editorAct(host, project, id, inputs, draft !== null)) return;
   const at = id.indexOf(":");
   if (at > 0) pick(shown, id.slice(0, at), id.slice(at + 1), inputs);
   if (id === "access-undo") draft = null;
@@ -4277,7 +4285,7 @@ const WORDS                                   = {
   projects_move_stopped: "CrazyAgent closed before the folder was moved or copied, so the project stays where it was.",
   projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was moved.",
-  projects_move_terminals: "Close this project's terminals first.",
+  projects_move_terminals: "Close this project's terminals first, those in its editor too.",
   projects_move_exists: "Your projects folder already has a folder with this name. Nothing was moved.",
   projects_move_cross_volume: "This folder is on another disk, so it can't be moved. Use Copy.",
   projects_move_changed: "The folders changed since you were asked. Nothing was moved.",

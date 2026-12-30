@@ -17,6 +17,7 @@ const FILES: readonly { readonly value: Files; readonly label: string; readonly 
 const FULL = "Full access runs the editor without a sandbox, so this choice doesn't apply.";
 const HOOKS_HELP = "On, a commit made in the editor runs the scripts the project has as git hooks. Off, it runs none.";
 const RESTART = "A change closes this project's open editor. It takes effect when you open it again.";
+const WAITS = "Save or undo your change above first. Then you can change what the editor may do.";
 const UNSAVED = { access: "sandboxed", toolchains: [] };
 
 let note = "";
@@ -27,8 +28,10 @@ const policyOf = (held: StoredPolicy): Stored => (held.policy === null ? UNSAVED
 const filesOf = (policy: Stored): Files => FILES.find((each) => each.value === policy.ide_agent_files)?.value ?? "allow_all";
 const hooksOf = (policy: Stored): string => String(policy.ide_git_hooks === true);
 
-/** The two choices about the project's editor. Input: the stored policy. Output: the trees. */
-export function editorChoices(held: StoredPolicy): Tree[] {
+/** The two choices about the project's editor. Inputs: the stored policy and whether a pick
+ * above waits to be saved, which one saved here would drop. Output: the trees. */
+export function editorChoices(held: StoredPolicy, waiting: boolean): Tree[] {
+  if (waiting) return [titled("Editor", false), text(WAITS, "muted")];
   const policy = policyOf(held);
   const [files, hooks] = [filesOf(policy), hooksOf(policy)];
   made.drawn("files", files);
@@ -69,15 +72,22 @@ async function store(host: Host, project: string, which: "files" | "hooks", seen
 }
 
 /** Carries out a pick of the two choices, saved on the click with every other stored setting
- * kept. Inputs: the host, the project id, the action id and the named inputs. Output: whether
- * the action was one of these. */
-export async function editorAct(host: Host, project: string, id: string, inputs: { readonly [key: string]: string }): Promise<boolean> {
+ * kept. Inputs: the host, the project id, the action id, the named inputs and whether a pick
+ * above waits to be saved, on which nothing is saved here. Output: whether the action was one of
+ * these. */
+export async function editorAct(
+  host: Host,
+  project: string,
+  id: string,
+  inputs: { readonly [key: string]: string },
+  waiting: boolean,
+): Promise<boolean> {
   const [own, which, seen] = id.split(":");
   note = "";
   saved = false;
   if (own !== "editor") return false;
   const wanted = inputs[`editor-${which}`];
   const offered = which === "files" ? FILES.some((each) => each.value === wanted) : which === "hooks" && ["true", "false"].includes(wanted);
-  if (offered) note = await store(host, project, which as "files" | "hooks", seen, wanted);
+  if (offered && !waiting) note = await store(host, project, which as "files" | "hooks", seen, wanted);
   return true;
 }
