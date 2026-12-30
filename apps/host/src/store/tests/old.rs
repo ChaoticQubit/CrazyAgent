@@ -406,9 +406,10 @@ fn what_a_later_build_wrote_about_a_project_stands() {
     let one = |sql: &str| -> i64 { db.query_row(sql, [], |row| row.get(0)).unwrap() };
     let moved = one("SELECT max(exchange) FROM fs_home_project_moves WHERE project = 'p7'");
     let marks = one("SELECT count(*) FROM fs_home_project_move_marks WHERE exchange = 70");
+    let waiting = one("SELECT count(*) FROM fs_home_project_pending WHERE exchange = 70");
     let ended = one("SELECT at_ms FROM fs_home_project_ends WHERE project = 'p6'");
     let older = one("SELECT count(*) FROM model_settings WHERE value = 'round_robin'");
-    assert_eq!((moved, marks, ended, older), (95, 0, 99, 0));
+    assert_eq!((moved, marks, waiting, ended, older), (95, 0, 1, 99, 0));
 }
 
 #[test]
