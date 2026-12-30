@@ -6,8 +6,17 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+/// The statements earlier builds made their stores with, by the commit each is of.
+const BUILDS: [(&str, &str); 5] = [
+    ("731f169969", include_str!("old/731f169969.sql")),
+    ("a773b2ab9e", include_str!("old/a773b2ab9e.sql")),
+    ("ffb16aded5", include_str!("old/ffb16aded5.sql")),
+    ("d91ab6fa97", include_str!("old/d91ab6fa97.sql")),
+    ("8a4a4b8893", steps::SHAPE_1),
+];
+
 /// One row for each table a build may have, as the statement that puts it there.
-const ROWS: [(&str, &str); 33] = [
+const ROWS: [(&str, &str); 37] = [
     ("state", "UPDATE state SET revision = 41"),
     (
         "events",
@@ -136,6 +145,22 @@ const ROWS: [(&str, &str); 33] = [
     (
         "app_plugin_secrets",
         "INSERT INTO app_plugin_secrets VALUES ('mine', 'token', 'key', 'ref')",
+    ),
+    (
+        "model_project_strategy",
+        "INSERT INTO model_project_strategy VALUES ('p1', 'round_robin')",
+    ),
+    (
+        "fs_home_project_pending",
+        "INSERT INTO fs_home_project_pending VALUES (1, 'move-70', 70, 'p7', '/o/p7', '/h/p7', 'move')",
+    ),
+    (
+        "fs_home_project_landing",
+        "INSERT INTO fs_home_project_landing VALUES (1, 70, -5, 6, 7)",
+    ),
+    (
+        "fs_home_project_end",
+        "INSERT INTO fs_home_project_end VALUES (1, 'p6', 'projects_move_stopped', 60)",
     ),
 ];
 
@@ -270,6 +295,104 @@ fn a_store_that_lacks_the_later_tables_gets_them_beside_its_rows() {
     for later in ["questions", "state_log", "fs_home_places"] {
         assert!(tables(&db).iter().any(|name| name == later), "{later}");
     }
+}
+
+fn text(text: &str) -> Value {
+    Value::Text(text.to_owned())
+}
+
+/// Checks that a store holds what the rows of the old tables became. Inputs: the store and
+/// what it held before.
+#[track_caller]
+fn carries(db: &Connection, held: &BTreeMap<String, (Vec<String>, Held)>) {
+    let moved = [Value::Integer(70)]
+        .into_iter()
+        .chain(["move-70", "p7", "/o/p7", "/h/p7", "move"].map(text));
+    let carried = [
+        (
+            "model_project_strategy",
+            "model_settings",
+            vec![text("project_strategy:p1"), text("round_robin")],
+        ),
+        (
+            "fs_home_project_pending",
+            "fs_home_project_moves",
+            moved.collect(),
+        ),
+        (
+            "fs_home_project_landing",
+            "fs_home_project_move_marks",
+            [70, -5, 6, 7].map(Value::Integer).to_vec(),
+        ),
+        (
+            "fs_home_project_end",
+            "fs_home_project_ends",
+            vec![
+                text("p6"),
+                text("projects_move_stopped"),
+                Value::Integer(60),
+            ],
+        ),
+    ];
+    for (old, new, row) in carried {
+        assert!(!tables(db).iter().any(|name| name == old), "{old} stayed");
+        if held.contains_key(old) {
+            let now = rows(db, new, &columns(db, new));
+            assert!(now.contains(&row), "{new} lacks the row of {old}: {now:?}");
+        }
+    }
+}
+
+/// Opens a store that some builds made and checks that it is one of today's with every row,
+/// and stays so. Inputs: the last of the builds and each one's statements.
+#[track_caller]
+fn upgrades(last: &str, builds: &[&str]) {
+    let root = old_store(builds);
+    let held = everything(&Connection::open(store_of(root.path())).unwrap());
+    let db = open(root.path()).unwrap_or_else(|refusal| panic!("{last}: {refusal}"));
+    assert_eq!(number(&db), 1, "{last}");
+    keeps(&db, &held);
+    carries(&db, &held);
+    db.prepare("SELECT pool, window_ms FROM model_reset_spends")
+        .unwrap_or_else(|error| panic!("{last}: {error}"));
+    let after = everything(&db);
+    drop(db);
+    assert_eq!(everything(&open(root.path()).unwrap()), after, "{last}");
+}
+
+#[test]
+fn a_store_of_each_earlier_build_keeps_every_row() {
+    for (commit, build) in BUILDS {
+        upgrades(commit, &[build]);
+    }
+}
+
+#[test]
+fn a_store_that_several_earlier_builds_had_open_keeps_every_row() {
+    for until in 2..=BUILDS.len() {
+        let builds: Vec<_> = BUILDS[..until].iter().map(|(_, build)| *build).collect();
+        upgrades(BUILDS[until - 1].0, &builds);
+    }
+}
+
+#[test]
+fn what_a_later_build_wrote_about_a_project_stands() {
+    let root = old_store(&BUILDS.map(|(_, build)| build));
+    let db = Connection::open(store_of(root.path())).unwrap();
+    db.execute_batch(
+        "INSERT INTO fs_home_project_moves VALUES (95, 'move-95', 'p7', '/n/p7', '/h/p7', 'move');
+         INSERT INTO fs_home_project_ends VALUES ('p6', NULL, 99);
+         INSERT INTO model_settings VALUES ('project_strategy:p1', 'manual_rank');",
+    )
+    .unwrap();
+    drop(db);
+    let db = open(root.path()).unwrap();
+    let one = |sql: &str| -> i64 { db.query_row(sql, [], |row| row.get(0)).unwrap() };
+    let moved = one("SELECT max(exchange) FROM fs_home_project_moves WHERE project = 'p7'");
+    let marks = one("SELECT count(*) FROM fs_home_project_move_marks WHERE exchange = 70");
+    let ended = one("SELECT at_ms FROM fs_home_project_ends WHERE project = 'p6'");
+    let older = one("SELECT count(*) FROM model_settings WHERE value = 'round_robin'");
+    assert_eq!((moved, marks, ended, older), (95, 0, 99, 0));
 }
 
 #[test]
