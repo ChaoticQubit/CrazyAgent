@@ -1,7 +1,7 @@
 use crate::dacl::{
-    ACL_HEADER_BYTES, ADMINISTRATORS, FILE_CHANGES, INHERITED, SYSTEM, TRUSTED_INSTALLER, allowing,
-    held_only_by, inherited_grantee, inherited_label, label, labelled, list_from, other_writer,
-    spans, trusted_owner,
+    ACL_HEADER_BYTES, ADMINISTRATORS, FILE_CHANGES, INHERITED, SYSTEM, allowing, held_only_by,
+    inherited_grantee, inherited_label, label, labelled, list_from, other_writer, spans,
+    trusted_owner,
 };
 
 #[cfg(windows)]
@@ -65,21 +65,24 @@ pub fn judge_store_before_label(facts: &Facts, user: &[u8]) -> Result<(), &'stat
 }
 
 /// Judges a program the engine starts with its own rights to install or update a harness:
-/// no link or junction, one name unless TrustedInstaller owns it (the system's programs keep
-/// a second name in its component store), a local volume, a trusted owner, a list giving no
-/// other SID a right that changes it, and no label letting a lower integrity process write
-/// it. Inputs: the facts and the user's SID. Output: Ok, or the reason it is refused.
+/// no link or junction, a local volume, a trusted owner, a list giving no other SID a right
+/// that changes it, and no label letting a lower integrity process write it. It has one name
+/// unless SYSTEM, the administrators or TrustedInstaller own it and only they may change it,
+/// as the system's programs and Git for Windows do: every name shares the one list, so what
+/// the user may change under another name could change here. Inputs: the facts and the user's
+/// SID. Output: Ok, or the reason it is refused.
 pub fn judge_program(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
     if facts.reparse {
         return Err("a program is a link or a junction");
     }
-    if facts.links != 1 && facts.owner != TRUSTED_INSTALLER {
+    let list = facts.list.as_deref();
+    if facts.links != 1 && held_only_by(&facts.owner, list, &SYSTEM, FILE_CHANGES).is_err() {
         return Err("a program has more than one name");
     }
     if facts.remote {
         return Err("a program is on a network volume");
     }
-    held_only_by(&facts.owner, facts.list.as_deref(), user, FILE_CHANGES)?;
+    held_only_by(&facts.owner, list, user, FILE_CHANGES)?;
     if let Some(sacl) = facts.label.as_deref()
         && let Some((level, policy)) = label(sacl)?
         && (level < MEDIUM_LEVEL || policy & NO_WRITE_UP == 0)
