@@ -31,7 +31,7 @@ const TOLD: [(&str, &str); 5] = [
 /// Starts a git command with a cleared environment, an empty private home and no system or
 /// global configuration. Inputs: the words that start git, the empty home and the one
 /// protocol it may use. Output: the command, without arguments of its own.
-pub(super) fn git(git: &[OsString], home: &Path, scheme: &str) -> Command {
+pub(crate) fn git(git: &[OsString], home: &Path, scheme: &str) -> Command {
     let [program, leading @ ..] = git else {
         unreachable!("git is started by a program");
     };
@@ -83,7 +83,7 @@ fn inherit(command: &mut Command, names: &[&str]) {
 /// helper, the hooks folder is the empty `none`, no fsmonitor, submodule, prompt or
 /// redirect and only `scheme`. Inputs: the command, the helper, the empty folder and the
 /// protocol. Output: nothing.
-pub(super) fn reach(command: &mut Command, helper: &str, none: &Path, scheme: &str) {
+pub(crate) fn reach(command: &mut Command, helper: &str, none: &Path, scheme: &str) {
     let mut hooks = std::ffi::OsString::from("core.hooksPath=");
     hooks.push(none);
     command.arg("-c").arg(hooks);
