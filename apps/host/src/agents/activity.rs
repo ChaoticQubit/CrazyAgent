@@ -129,12 +129,15 @@ pub(super) enum Told<'a> {
     Unlinked,
 }
 
-/// The first merges of a row and how many more there are, in words.
+/// The first merges of a row, each with the first commits it brought in, and how many more
+/// there are, in words.
 fn merges(all: &[Outside]) -> String {
     let named = all.iter().take(MERGES_NAMED_MAX).map(|merge| {
         let mut said = goal(&merge.subject);
         said.truncate(said.floor_char_boundary(MERGE_BYTES_MAX));
-        format!("\"{said}\" ({})", &merge.commit[..8])
+        let brought = merge.brought.iter().take(MERGES_NAMED_MAX);
+        let brought: Vec<&str> = brought.map(|commit| &commit[..8]).collect();
+        format!("\"{said}\" (brought in {})", brought.join(", "))
     });
     let mut names: Vec<String> = named.collect();
     match all.len().saturating_sub(MERGES_NAMED_MAX) {

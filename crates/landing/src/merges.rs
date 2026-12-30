@@ -17,10 +17,11 @@ pub(crate) const FORMAT: &str = "--format=%P%x00%s";
 /// The name of the commit a worktree is on.
 const HEAD: &str = "HEAD";
 
-/// A merge that brought in a commit from outside.
+/// A merge that brought in commits from outside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outside {
-    pub commit: String,
+    /// The parents after its first that none of the known commits holds.
+    pub brought: Vec<String>,
     pub subject: String,
 }
 
@@ -61,16 +62,20 @@ pub fn outside(out: &[u8]) -> Result<Vec<Outside>, &'static str> {
         let parents: Option<Vec<&str>> = parents.split(|byte| *byte == b' ').map(id).collect();
         let parents = parents.ok_or(UNREADABLE)?;
         if parents.len() > 1 {
-            merges.push((commit, parents, subject));
+            merges.push((parents, subject));
         }
     }
     let found: Vec<Outside> = merges
         .iter()
-        .filter(|(_, parents, _)| parents[1..].iter().any(|parent| listed.contains(parent)))
-        .map(|(commit, _, subject)| Outside {
-            commit: (*commit).to_owned(),
+        .map(|(parents, subject)| Outside {
+            brought: parents[1..]
+                .iter()
+                .filter(|parent| listed.contains(*parent))
+                .map(|parent| (*parent).to_owned())
+                .collect(),
             subject: String::from_utf8_lossy(subject).into_owned(),
         })
+        .filter(|merge| !merge.brought.is_empty())
         .collect();
     if found.is_empty() && listed.len() > COMMITS_MAX {
         return Err(TOO_MANY);

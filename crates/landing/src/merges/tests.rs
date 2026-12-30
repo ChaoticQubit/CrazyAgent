@@ -239,7 +239,7 @@ fn a_listing_that_is_not_whole_is_refused() {
     let merge = format!("commit {one}\n{three} {two}\0takes\n");
     let whole = format!("{merge}commit {two}\n\0side\n");
     let found = Outside {
-        commit: one.clone(),
+        brought: vec![two.clone()],
         subject: "takes".to_owned(),
     };
     assert_eq!(outside(b""), Ok(Vec::new()));

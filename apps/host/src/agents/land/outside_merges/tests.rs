@@ -120,7 +120,7 @@ fn activity_names_what_was_merged_once() {
             &[&merge[..], &[&format!("{number}{said}"), &other]].concat(),
         );
     }
-    let newest = run(&copy, &["rev-parse", "--short=8", "HEAD"]);
+    let brought = git(&case.project, &["rev-parse", "side4"]);
     for _ in 0..2 {
         refused(&case, &agent, OUTSIDE, "refused");
     }
@@ -131,7 +131,10 @@ fn activity_names_what_was_merged_once() {
         panic!("{rows:?}");
     };
     assert!(row.contains("\"4xxx"), "{row}");
-    assert!(row.contains(&format!("({newest})")), "{row}");
+    assert!(
+        row.contains(&format!("(brought in {})", &brought[..8])),
+        "{row}"
+    );
     assert!(row.contains("and 2 more merges"), "{row}");
     assert!(row.contains("Nothing in your project was changed"), "{row}");
     assert!(!row.contains('\u{202e}'), "{row}");
@@ -247,30 +250,29 @@ fn a_graph_the_agent_shaped_hides_no_merge() {
             merges(&copy, &[&other]);
             let merge = run(&copy, &["rev-parse", "HEAD"]);
             own_step(&copy, "after.txt");
-            for git_folder in [case.project.join(".git"), copy.join(".git")] {
-                if !git_folder.is_dir() {
-                    continue;
+            let own = copy.join(".git");
+            let shares = !own.is_dir();
+            let written = if shares {
+                case.project.join(".git")
+            } else {
+                own
+            };
+            match shape {
+                "grafts" => {
+                    fs::create_dir_all(written.join("info")).expect("a folder");
+                    let line = format!("{merge} {base}\n");
+                    fs::write(written.join("info/grafts"), line).expect("a graft");
                 }
-                match shape {
-                    "grafts" => {
-                        fs::create_dir_all(git_folder.join("info")).expect("a folder");
-                        let line = format!("{merge} {base}\n");
-                        fs::write(git_folder.join("info/grafts"), line).expect("a graft");
-                    }
-                    "shallow" => {
-                        let line = format!("{merge}\n");
-                        fs::write(git_folder.join("shallow"), line).expect("a shallow file");
-                    }
-                    _ => {}
+                "shallow" => {
+                    let line = format!("{merge}\n");
+                    fs::write(written.join("shallow"), line).expect("a shallow file");
                 }
-            }
-            if shape == "replace" {
-                run(&copy, &["replace", "--graft", &merge, &base]);
+                _ => drop(run(&copy, &["replace", "--graft", &merge, &base])),
             }
             let seen = run(&copy, &["rev-list", "--merges", "HEAD"]);
             assert_eq!(seen, "", "{shape} {what}");
             let wanted = match (shape, mode) {
-                ("shallow", LandingMode::Merge) => "agents_merge_needs_shared_history",
+                ("shallow", LandingMode::Merge) if shares => "agents_merge_needs_shared_history",
                 _ => OUTSIDE,
             };
             refused(case, &agent, wanted, &format!("{shape} {what}"));
