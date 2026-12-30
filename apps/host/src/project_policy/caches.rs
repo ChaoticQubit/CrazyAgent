@@ -84,7 +84,6 @@ mod macos {
     use kernel_sandbox::profile::ProjectSandbox;
     use kernel_sandbox::profile::seatbelt::priming_profile;
     use kernel_sandbox::tool_cache::{self, CacheShape, PRIMING_ENV, ToolCacheHooks};
-    use serde::Deserialize;
 
     use super::{Checkout, LaunchPaths};
 
