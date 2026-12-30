@@ -1,4 +1,4 @@
-use super::job::{assign_job, create_job};
+use super::job::{assign_job, create_job, kill_on_close};
 use super::{BoundaryError, last_error, windows};
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::Child;
@@ -7,10 +7,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+    QueryInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
@@ -92,25 +90,6 @@ impl Drop for ProcessTree {
     fn drop(&mut self) {
         unsafe { TerminateJobObject(self.job.as_raw_handle(), ENDED_EXIT_CODE) };
     }
-}
-
-/// Sets kill-on-close only. Relies on `job` being a live job handle and on the information
-/// struct outliving the call with its exact size passed.
-fn kill_on_close(job: &OwnedHandle) -> Result<(), u32> {
-    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    let set = unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            (&raw const info).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        )
-    };
-    if set == 0 {
-        return Err(last_error());
-    }
-    Ok(())
 }
 
 /// Resumes every thread the process owns, found in a snapshot of the system's threads.

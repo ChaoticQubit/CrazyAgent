@@ -412,7 +412,7 @@ pub fn elevated_on_request() -> Result<bool, BoundaryError> {
 /// Reads one plain value of the engine's own token. Relies on `T` being the type Windows
 /// writes for `class`, which every caller here pairs. Inputs: the class and the value's
 /// place. Output: nothing, or the Windows error.
-fn own_token<T>(class: TOKEN_INFORMATION_CLASS, value: &mut T) -> Result<(), u32> {
+pub(super) fn own_token<T>(class: TOKEN_INFORMATION_CLASS, value: &mut T) -> Result<(), u32> {
     let bytes = size_of::<T>() as u32;
     let token = process_token()?;
     let mut written = 0_u32;

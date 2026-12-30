@@ -26,9 +26,9 @@ const RESUME_FAILED: u32 = u32::MAX;
 const PIPE_CONSOLE: u32 = CREATE_NO_WINDOW;
 
 /// A started process and its first thread.
-struct Child {
-    process: OwnedHandle,
-    thread: OwnedHandle,
+pub(super) struct Child {
+    pub(super) process: OwnedHandle,
+    pub(super) thread: OwnedHandle,
 }
 
 /// What a program's input and output are: the helper's own pipes, or a live pseudo console,
@@ -56,9 +56,8 @@ pub(super) fn start(
     )?)
 }
 
-/// Starts the program suspended in the container with its capabilities and its screen, puts it
-/// in the job, then resumes it. A child that cannot join the job or resume is terminated before
-/// it runs. Inputs: the request, the container and capability SIDs, the job and the screen.
+/// Starts the program suspended in the container with its capabilities and its screen, then lets it
+/// run in the job ([`let_run`]). Inputs: the request, the container and capability SIDs, the job and the screen.
 /// Output: the running program, or why it did not start.
 pub(super) fn begin(
     request: &Request,
@@ -78,6 +77,13 @@ pub(super) fn begin(
     line.push(0);
     let child = spawn_suspended(&program, &mut line, container, capabilities, screen)
         .map_err(windows("start the agent"))?;
+    let_run(child, job)
+}
+
+/// Puts a suspended program in the job, then resumes it, so nothing of it ever runs outside. One
+/// that cannot join the job or resume is terminated before it runs. Inputs: the program and the
+/// job. Output: the running program, or the failed step.
+pub(super) fn let_run(child: Child, job: &Job) -> Result<OwnedHandle, BoundaryError> {
     if let Err(code) = job.assign(&child.process) {
         terminate(&child.process);
         return Err(BoundaryError::Windows {
@@ -121,7 +127,9 @@ pub(super) fn keep_standard_handles() -> Result<(), u32> {
     Ok(())
 }
 
-fn standard_handles() -> [Option<RawHandle>; STANDARD_HANDLES] {
+/// The helper's own standard handles, marked for a child to receive them. Output: each, or none for
+/// one the helper does not have.
+pub(super) fn standard_handles() -> [Option<RawHandle>; STANDARD_HANDLES] {
     let handles = [
         std::io::stdin().as_raw_handle(),
         std::io::stdout().as_raw_handle(),

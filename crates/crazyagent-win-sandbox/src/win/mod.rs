@@ -7,6 +7,7 @@ mod job;
 mod launch;
 mod list;
 mod listeners;
+mod logon;
 mod name;
 mod owner;
 pub(crate) mod pipe;
@@ -34,6 +35,7 @@ pub use tree::ProcessTree;
 pub use turn::access_lock;
 pub use ways::Blocked;
 
+use crate::handover::Handover;
 use crate::plan::{nested_read_roots, plan, ways as ways_to};
 use crate::profile::{BoundaryProfile, ProfileError};
 use crate::request::Request;
@@ -47,7 +49,8 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// that could not be read or changed, with the path it belongs to (V244-WIN-NPM), or a read
 /// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT), or a
 /// folder above the agent's own that could not be opened for it to pass, with its path, or the
-/// folder of the lock all helpers of this user share, when it cannot be used. `Ended` alone means
+/// folder of the lock all helpers of this user share, when it cannot be used, or the folder the agent
+/// works in, when its own logon does not open it. `Ended` alone means
 /// the agent ran: the boundary ended it for a plain reason.
 #[derive(Debug)]
 pub enum BoundaryError {
@@ -70,6 +73,10 @@ pub enum BoundaryError {
     Turn {
         path: String,
         why: io::Error,
+    },
+    Folder {
+        path: String,
+        code: u32,
     },
     Ended(&'static str),
 }
@@ -114,6 +121,11 @@ impl fmt::Display for BoundaryError {
                     ),
                 }
             }
+            Self::Folder { path, code } => write!(
+                f,
+                "agent not started: the folder {path} cannot be opened for the agent (Windows \
+                 error {code}); agents see no drive letter you made yourself and no network drive"
+            ),
             Self::Ended(reason) => write!(f, "agent ended: {reason}"),
         }
     }
@@ -159,21 +171,35 @@ pub fn run(request: &Request) -> Result<u32, BoundaryError> {
 }
 
 /// Runs the agent once its access is in place: refuses a read root the grant around it does not
-/// reach ([`reach`]), then starts the program suspended in the container, in a job that kills what
-/// is left when this returns or the helper exits, and resumes it. A request with a terminal size
-/// runs it on a terminal of its own. Inputs: the request, its profile and the container SID.
-/// Output: as [`run`].
+/// reach ([`reach`]), then starts the second helper in a logon of its own ([`run_in_own_logon`]) and
+/// waits for it. This helper keeps the ways and the record. Inputs: the request, its profile and the
+/// container SID. Output: as [`run`]; a refusal of the second helper, which says it itself, is its
+/// exit code.
 fn confined(
     request: &Request,
     profile: &BoundaryProfile,
     container: &Words,
 ) -> Result<u32, BoundaryError> {
     reach(profile, container)?;
-    let capabilities = container::capabilities(&profile.capabilities)?;
-    let job = job::Job::new(profile.active_processes)?;
-    match request.terminal {
-        Some(size) => pty::start(request, size, container, &capabilities, job),
-        None => launch::start(request, container, &capabilities, &job),
+    let folder = std::env::current_dir().map_err(|error| BoundaryError::Windows {
+        step: "find the agent's folder",
+        code: error.raw_os_error().map_or(0, |code| code.cast_unsigned()),
+    })?;
+    logon::start(&Handover::new(logon::number()?, folder, profile, request))
+}
+
+/// The second helper's work: takes what the first one told it out of its variables, then starts the
+/// program suspended in the container, in a job that kills what is left when this returns or this
+/// helper exits, and resumes it. A request with a terminal size runs it on a terminal of its own.
+/// Output: the agent's exit code, why nothing started, or why the boundary ended the agent.
+pub fn run_in_own_logon() -> Result<u32, BoundaryError> {
+    let told = logon::told()?;
+    let container = container::sid(&told.container)?;
+    let capabilities = container::capabilities(&told.capabilities)?;
+    let job = job::Job::new(told.active_processes)?;
+    match told.request.terminal {
+        Some(size) => pty::start(&told.request, size, &container, &capabilities, job),
+        None => launch::start(&told.request, &container, &capabilities, &job),
     }
 }
 

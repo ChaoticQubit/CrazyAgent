@@ -25,6 +25,15 @@ impl Job {
         Ok(Self { handle })
     }
 
+    /// Creates the first helper's job for the second one, with kill-on-close alone: how many
+    /// processes the box may run is for the job inside it to say. Output: the job, or the failed
+    /// step.
+    pub(super) fn of_the_second_helper() -> Result<Self, BoundaryError> {
+        let handle = create_job().map_err(windows("create the helper's job"))?;
+        kill_on_close(&handle).map_err(windows("limit the helper's job"))?;
+        Ok(Self { handle })
+    }
+
     /// Puts a started, still suspended process in the job. Input: the process handle.
     /// Output: Ok, or the Windows error code.
     pub(super) fn assign(&self, process: &OwnedHandle) -> Result<(), u32> {
@@ -51,20 +60,31 @@ pub(super) fn create_job() -> Result<OwnedHandle, u32> {
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
-/// Sets kill-on-close, die on unhandled exception and the active process limit. Relies on
-/// `job` being a live job handle and on the information struct outliving the call with its
-/// exact size passed.
+/// Sets kill-on-close only. Input: the job. Output: Ok, or the Windows error code.
+pub(super) fn kill_on_close(job: &OwnedHandle) -> Result<(), u32> {
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    set(job, &info)
+}
+
+/// Sets kill-on-close, die on unhandled exception and the active process limit. Inputs: the job and
+/// the limit. Output: Ok, or the Windows error code.
 fn limit_job(job: &OwnedHandle, active_processes: u32) -> Result<(), u32> {
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
         | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
     info.BasicLimitInformation.ActiveProcessLimit = active_processes;
+    set(job, &info)
+}
+
+fn set(job: &OwnedHandle, info: &JOBOBJECT_EXTENDED_LIMIT_INFORMATION) -> Result<(), u32> {
+    // SAFETY: the job handle is live, and the information outlives the call with its exact size.
     let set = unsafe {
         SetInformationJobObject(
             job.as_raw_handle(),
             JobObjectExtendedLimitInformation,
-            (&raw const info).cast(),
+            std::ptr::from_ref(info).cast(),
             size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         )
     };
