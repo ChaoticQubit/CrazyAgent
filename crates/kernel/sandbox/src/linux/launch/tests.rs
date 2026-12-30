@@ -836,6 +836,7 @@ fn guarded() -> LandlockPolicy {
                 entries: vec![PathBuf::from("/p/.git/worktrees/a/HEAD")],
                 trees: vec![PathBuf::from("/p/.git/worktrees/a/modules")],
                 stores: vec![PathBuf::from("/c/.git/objects")],
+                ..Held::default()
             }),
         },
         ..LandlockPolicy::default()
@@ -900,9 +901,8 @@ fn each_guard_stands_alone_and_a_guard_that_does_not_fit_its_policy_is_refused()
     assert_eq!(held(&["--", "/bin/true"]), Some(Guard::default()));
     let tree = Guard {
         held: Some(Held {
-            entries: Vec::new(),
             trees: vec![PathBuf::from("/p/t")],
-            stores: Vec::new(),
+            ..Held::default()
         }),
         ..Guard::default()
     };

@@ -863,7 +863,7 @@ impl Grants {
                 Held {
                     entries,
                     trees,
-                    stores: Vec::new(),
+                    ..Held::default()
                 }
             }
             None => Held {
@@ -1084,6 +1084,7 @@ fn clone_store(clone: &Path) -> Held {
             pack.join(format!("{MULTI_PACK_INDEX}.d")),
         ],
         stores: vec![objects],
+        ..Held::default()
     };
     assert_eq!(held.entries.len(), 264);
     held
