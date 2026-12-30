@@ -236,6 +236,126 @@ fn only_a_plain_code_of_the_host_is_told() {
     }
 }
 
+/// When a process that holds the host's place lets go of it, in every row.
+const LET_GO: u64 = 600_000;
+
+/// One way a restart meets the host or whatever holds its place.
+struct Row {
+    name: &'static str,
+    first: Seen,
+    then: Seen,
+    asked: Vec<Asked>,
+    end: Outcome<u64>,
+    at: u64,
+    slow: bool,
+}
+
+struct Placed<'a> {
+    row: &'a Row,
+    now: u64,
+    looks: usize,
+    asks: usize,
+    own: bool,
+    slow: bool,
+}
+
+impl World for Placed<'_> {
+    type Host = u64;
+
+    fn ask(&mut self) -> Asked {
+        let at = self.asks.min(self.row.asked.len() - 1);
+        self.asks += 1;
+        self.row.asked[at].clone()
+    }
+
+    fn look(&mut self) -> Seen {
+        let opening = self.looks == 0;
+        self.looks += 1;
+        let unmoved = self.asks == 0 && !matches!(self.row.first, Seen::Gone);
+        match () {
+            () if self.own => Seen::Answers(Some(NEW)),
+            () if self.now >= LET_GO => Seen::Gone,
+            () if opening || unmoved => self.row.first,
+            () => self.row.then,
+        }
+    }
+
+    fn start(&mut self) -> Started<u64> {
+        if self.now < LET_GO {
+            return Started::Elsewhere(OLD);
+        }
+        assert!(!self.own, "never two hosts");
+        self.own = true;
+        Started::Here(NEW)
+    }
+
+    fn rest(&mut self, step: Duration) {
+        self.now += u64::try_from(step.as_millis()).unwrap();
+    }
+
+    fn spent(&self) -> Duration {
+        Duration::from_millis(self.now)
+    }
+
+    fn slow(&mut self) {
+        self.slow = true;
+    }
+}
+
+#[test]
+fn every_wait_has_an_end_except_for_a_host_that_said_it_stops() {
+    let old = Seen::Answers(Some(OLD));
+    let row = |name, first, then, asked: &[Asked], end, at, slow| Row {
+        name,
+        first,
+        then,
+        asked: asked.to_vec(),
+        end,
+        at,
+        slow,
+    };
+    let held = || Outcome::Down(HELD.to_owned());
+    let kept = |code: &str| Outcome::Kept(code.to_owned());
+    let next = || Outcome::Serving(NEW);
+    let (gone, mute) = (Seen::Gone, Seen::Mute);
+    let stops = [Asked::Stopping];
+    let stops_then_silent = [Asked::Stopping, Asked::Unanswered];
+    let lost = [Asked::Unanswered];
+    let no = [refused("agents_running")];
+    let unsure = [refused(UNCONFIRMED)];
+    let unsent = [Asked::Unsent];
+    let rows = [
+        row("none, holder unheard", gone, gone, &[], held(), 60_000, false),
+        row("none, holder mute", gone, mute, &[], held(), 60_000, false),
+        row("none, holder answers", gone, old, &[], Outcome::Serving(OLD), 0, false),
+        row("mute, stop lost", mute, mute, &lost, kept(UNANSWERED), 60_000, true),
+        row("mute, refused", mute, mute, &no, kept("agents_running"), 0, false),
+        row("mute, unsent", mute, mute, &unsent, kept(UNREADABLE), 0, false),
+        row("answers, stop lost", old, old, &lost, kept(UNANSWERED), 60_000, true),
+        row("answers, refused", old, old, &no, kept("agents_running"), 0, false),
+        row("answers, unsent", old, old, &unsent, kept(UNREADABLE), 0, false),
+        row("stops, leaves", old, gone, &stops, next(), LET_GO, true),
+        row("stops, turns mute", old, mute, &stops_then_silent, next(), LET_GO, true),
+        row("stops, answers on", old, old, &stops, next(), LET_GO, true),
+        row("stops, answers no stop", old, old, &stops_then_silent, next(), LET_GO, true),
+        row("stop lost, leaves", old, gone, &lost, held(), 60_250, false),
+        row("stop lost, mute", old, mute, &lost, kept(UNANSWERED), 60_000, true),
+        row("unconfirmed, leaves", old, gone, &unsure, held(), 60_250, false),
+    ];
+    for row in &rows {
+        let mut world = Placed {
+            row,
+            now: 0,
+            looks: 0,
+            asks: 0,
+            own: false,
+            slow: false,
+        };
+        assert_eq!(run(&mut world), row.end, "{}", row.name);
+        assert_eq!((world.now, world.slow), (row.at, row.slow), "{}", row.name);
+    }
+}
+
 #[cfg(unix)]
 mod real {
     use super::super::*;
