@@ -175,22 +175,14 @@ test("a stale save shows what landed, keeps the draft, and Keep mine saves it", 
   assert.deepEqual(plugin.calls.at(-1)[1], { project: "p1", agent: null, chunks: ["mine"], version: "9" });
 });
 
-test("Settings > Process reads the app text and seeds the default only after a preview", async () => {
-  const plugin = await loadPlugin("context-ui", { "context.process_text": saved(""), "context.default_process": ok(["The ", "process"]), "context.save_process_text": ok("1") });
-  const input = { page: "settings" };
-  assert.ok(texts((await plugin.render(input)).page).includes("Process"));
-  await plugin.act("default", { "text-0.turn0": "" });
-  const both = await plugin.renderBoth(input);
-  const asked = both.desktop.page;
-  assert.deepEqual(nodes(both.tui.page, "markdown").map((node) => node.text), ["The process"]);
-  assert.equal(nodes(asked, "dialog")[0].title, "CrazyAgent default process");
-  assert.equal(nodes(asked, "dialog")[0].close, "cancel");
-  assert.deepEqual(nodes(asked, "markdown").map((node) => node.text), ["The process"]);
-  assert.ok(nodes(asked, "text").every((node) => node.text !== "The process"), "the default process is drawn once, as a document");
-  await plugin.act("use", {});
-  assert.deepEqual(values((await plugin.render(input)).page), { "text-0.turn1": "The process" });
-  await plugin.act("save", { "text-0.turn1": "The process" });
-  assert.deepEqual(plugin.calls.at(-1), ["context.save_process_text", { project: null, agent: null, chunks: ["The process"], version: "3" }]);
+test("Settings > Process offers the editor and no default process", async () => {
+  const plugin = await loadPlugin("context-ui", { "context.process_text": saved("mine") });
+  const { desktop, tui } = await plugin.renderBoth({ page: "settings" });
+  for (const reply of [desktop, tui]) {
+    assert.ok(texts(reply.page).includes("Process"));
+    assert.ok(!actions(reply.page).includes("default"));
+    assert.ok(nodes(reply.page, "button").every((each) => !each.label.includes("default process")));
+  }
 });
 
 test("a refused text read offers to try again", async () => {
@@ -233,16 +225,16 @@ test("a held draft keeps the version it was read at, so a save made elsewhere is
   let version = "3";
   const plugin = await loadPlugin("context-ui", {
     "context.process_text": () => saved("old", version),
-    "context.default_process": ok(["seed"]),
+    "project_policy.instruction_file": ok({ found: false, chunks: [], refused: null }),
     "context.save_process_text": ok("10"),
   });
   await plugin.render(process);
-  await plugin.act("default", { "text-0.turn0": "mine" });
+  await plugin.act("from-files", { "text-0.turn0": "mine" });
   await plugin.render(process);
   version = "9";
   await plugin.act("cancel", {});
   const page = (await plugin.render(process)).page;
-  assert.equal(nodes(page, "markdown").length, 0);
+  assert.equal(nodes(page, "dialog").length, 0);
   await plugin.act("save", values(page));
   assert.equal(plugin.calls.at(-1)[1].version, "3");
 });
