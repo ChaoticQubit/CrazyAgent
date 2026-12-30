@@ -116,7 +116,7 @@ async function grid(host: Host): Promise<Tree> {
  * else Home's project cards. Inputs: the
  * bound host and the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
-  if (input.page === "nav") return reply(await navPage(host), NAV_KINDS);
+  if (input.page === "nav") return navPage(host);
   if (input.page === "goto") {
     const project = input.target.kind === "project" ? input.target.id : null;
     return reply(await gotoPage(host, project), ["agent_desk.AgentsChanged"]);

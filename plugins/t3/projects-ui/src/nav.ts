@@ -2,8 +2,10 @@ import type { Host, Wire } from "../../../../crates/sdk/ts/src/core.ts";
 import { counts as running } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { counts as waiting } from "../../../../crates/sdk/ts/src/generated/questions.ts";
-import { actionable, clean, el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, clean, el, reply, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { TICK } from "../../../../crates/sdk/ts/src/tick.ts";
+import type { RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 
 export const NAV_KINDS = [
   "projects.ProjectsChanged",
@@ -96,11 +98,11 @@ function counted(count: number, tone: "success" | "warning", words: string): Tre
   return count > 0 ? [el({ kind: "status_chip", tone, text: `${count}` }), text(words, "muted")] : [];
 }
 
-/** The sidebar's projects, each with its running agents and waiting questions. Input: the
- * host. Output: the tree. */
-export async function navPage(host: Host): Promise<Tree> {
+/** The sidebar's projects, each with its running agents and waiting questions. A list that can't
+ * be read says so and is read again every few seconds. Input: the host. Output: the reply. */
+export async function navPage(host: Host): Promise<RenderReply> {
   const page = await listed(host);
-  if (page === null) return text("Projects unavailable", "muted");
+  if (page === null) return reply(text("Projects unavailable", "muted"), [...NAV_KINDS, TICK]);
   const agents = await agentsRunning(host);
   const questions = await questionsWaiting(host);
   const rows = page.cards.map((project) => {
@@ -110,9 +112,9 @@ export async function navPage(host: Host): Promise<Tree> {
       ...liveParts(agents?.get(project.id) ?? 0, questions.get(project.id) ?? 0),
     );
   });
-  return stack(
+  return reply(stack(
     text("Projects", "muted"),
     el({ kind: "list", selectable: false }, ...rows),
     ...(page.more ? [text("More projects are on Home", "muted")] : []),
-  );
+  ), NAV_KINDS);
 }
