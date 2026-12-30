@@ -189,6 +189,7 @@ fn a_projects_settings_lead_from_one_section_to_the_next() {
         "Overview",
         "Pool",
         "MCP servers",
+        "Skills and hooks",
         "Agent access",
         "Sandbox",
         "GitHub",
