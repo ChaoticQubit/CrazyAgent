@@ -144,6 +144,11 @@ impl Packs {
         self.hook_files.as_deref()
     }
 
+    /// The keys Codex lists this launch's hooks by. Output: none for a launch with no hook.
+    pub(crate) fn hook_keys(&self) -> Vec<String> {
+        codex_hooks::keys(&self.codex_hooks)
+    }
+
     /// Copies one hook's folder, once, and records how the harness runs it.
     fn hook(
         &mut self,

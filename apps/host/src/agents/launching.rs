@@ -549,7 +549,8 @@ impl AgentCaps {
         }
         let run =
             kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(Unstarted::of)?;
-        match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
+        let hooks = packs.hook_keys();
+        match self.drive(codex, leaves.owner, run, text(&worktree)?, record, hooks) {
             Ok(driver) => Ok(Spawned {
                 began: Began::under(&paths, &record.root).granted(writable, cached),
                 relay,
@@ -608,21 +609,32 @@ impl AgentCaps {
     }
 
     /// Gives a started harness its task. Inputs: whether it is Codex, the run and its owner,
-    /// the worktree and the task. Output: the driver, or the refusal code.
+    /// the worktree, the agent's record and the keys of its hooks under Codex. Output: the
+    /// driver, or the refusal code.
     fn drive(
         &self,
         codex: bool,
         owner: Owner,
         run: RunId,
         worktree: String,
-        task: &str,
+        record: &Record,
+        hooks: Vec<String>,
     ) -> Result<Driver, &'static str> {
         if codex {
             let runs = Arc::clone(&self.runs);
-            return codex::Session::start(runs, owner, run, worktree, task.to_owned())
+            let (state, id) = (self.layout.state_root().to_owned(), record.id.clone());
+            let hooked = codex::Hooked {
+                keys: hooks,
+                tell: Box::new(move |heard| {
+                    if briefed::keep_heard(&state, &id, heard).is_err() {
+                        eprintln!("agents_hooks_unkept {heard:?}");
+                    }
+                }),
+            };
+            return codex::Session::start(runs, owner, run, worktree, record.task.clone(), hooked)
                 .map(Driver::Codex);
         }
-        self.say(owner, run, task)?;
+        self.say(owner, run, &record.task)?;
         Ok(Driver::Claude)
     }
 }
