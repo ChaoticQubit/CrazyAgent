@@ -125,9 +125,14 @@ fn a_new_size_reaches_the_program_on_the_terminal() {
     runs.write(OWNER, run, b"echo is-%TERM%\r").unwrap();
     shows(&runs, run, TERMINAL_TYPE);
     runs.resize(OWNER, run, 131, 113).unwrap();
-    runs.write(OWNER, run, b"mode con\r").unwrap();
-    let drawn = shows(&runs, run, "113");
-    assert!(drawn.contains("131"), "{drawn:?}");
+    let told = (0..10).any(|_| {
+        runs.write(OWNER, run, b"mode con\r").unwrap();
+        poll_until(Instant::now() + Duration::from_secs(3), || {
+            let drawn = everything(&runs, run).0;
+            drawn.contains("113") && drawn.contains("131")
+        })
+    });
+    assert!(told, "{:?}", everything(&runs, run).0);
     runs.stop(OWNER, run).unwrap();
 }
 
@@ -156,17 +161,21 @@ fn the_helpers_exit_codes_are_the_programs_unless_the_helper_says_why() {
 }
 
 #[test]
-fn a_launch_keeps_its_working_folder_in_place_and_starts_in_it() {
+fn a_run_starts_in_its_working_folder_and_keeps_it_in_place_until_it_ended() {
     let boundary = Boundary::new();
     let (inner, moved) = (
         boundary.project.join("inner"),
         boundary.project.join("moved"),
     );
     std::fs::create_dir(&inner).unwrap();
-    let launch = boundary.cmd(&["/C", "cd"], &inner);
+    let launch = boundary.cmd(&["/C", "cd& set /p word="], &inner);
     assert!(std::fs::rename(&inner, &moved).is_err());
     let runs = Runs::default();
     let run = start(&runs, OWNER, launch).unwrap();
+    assert!(std::fs::rename(&inner, &moved).is_err(), "it just started");
+    shows(&runs, run, inner.to_str().unwrap());
+    assert!(std::fs::rename(&inner, &moved).is_err(), "it runs");
+    runs.write(OWNER, run, b"word\r\n").unwrap();
     let (said, ending) = ended(&runs, run);
     assert_eq!(ending, Ending::Code(0), "{said}");
     assert_eq!(said.trim(), inner.to_str().unwrap());

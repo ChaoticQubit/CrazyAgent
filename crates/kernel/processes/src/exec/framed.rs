@@ -17,10 +17,17 @@ pub(super) const EMPTY_WITHIN: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_millis(5);
 
 /// How each line of the helper starts, how its reason for ending a started program does, and how
-/// the one line does that names no reason to end or refuse anything.
+/// its reasons for refusing a start do. Its warnings start in none of these ways.
 const HELPER_SAYS: &str = "crazyagent-win-boundary: ";
 const ENDED: &str = "agent ended: ";
-const LIST_CHANGED: &str = "the access list of ";
+const REFUSED: [&str; 6] = [
+    "agent not started: ",
+    "boundary profile refused",
+    "usage: ",
+    "the agent has more than ",
+    "the program path is not ",
+    "batch files are refused",
+];
 const REASON_BYTES_MAX: usize = 1024;
 
 const _: () = assert!(CHUNK_BYTES <= INPUT_BYTES_MAX);
@@ -78,7 +85,7 @@ pub(super) fn reason(code: i32, said: &[u8]) -> Option<String> {
     let its_own = if code == i32::from(BROKEN_EXIT) {
         reason.starts_with(ENDED)
     } else {
-        code == i32::from(REFUSED_EXIT) && !reason.starts_with(LIST_CHANGED)
+        code == i32::from(REFUSED_EXIT) && REFUSED.iter().any(|way| reason.starts_with(way))
     };
     let hidden = |c: char| {
         c.is_control()

@@ -1,6 +1,7 @@
 use super::*;
 use crate::exec::framed::{EMPTY_WITHIN, emptied, judged, on_terminal, reason};
 use crazyagent_win_sandbox::frames::{self, CELLS_MAX, Frame, INPUT_BYTES_MAX};
+use crazyagent_win_sandbox::profile::BoundaryProfile;
 use crazyagent_win_sandbox::request::{BROKEN_EXIT, REFUSED_EXIT, parse};
 use std::ffi::OsString;
 
@@ -252,8 +253,8 @@ fn a_helpers_code_counts_only_with_its_own_last_words() {
         (refused, both.as_str(), true),
         (
             refused,
-            "crazyagent-win-boundary: the profile is unreadable\n",
-            true,
+            "crazyagent-win-boundary: something new to warn of\n",
+            false,
         ),
         (refused, CHANGED, false),
         (refused, "", false),
@@ -286,6 +287,50 @@ fn a_helpers_code_counts_only_with_its_own_last_words() {
     assert!(reason(refused, long.as_bytes()).unwrap().len() <= 1024);
     let unseen = Ending::WatchFailed(5);
     assert_eq!(judged(unseen, BROKEN.as_bytes()), unseen);
+}
+
+/// Every way the helper refuses a request or a profile before it starts anything is read as its
+/// own refusal.
+#[test]
+fn the_helpers_own_refusals_are_known() {
+    let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+    let start = ["--profile", PROFILE, "--"];
+    let many: Vec<&str> = [&start[..], &[PROGRAM], &["x"; 1100]].concat();
+    let batch = [&start[..], &[r"C:\bin\tool.cmd"]].concat();
+    let missing = std::env::temp_dir()
+        .join("no-such-folder")
+        .join("a.profile");
+    let said = [
+        parse(words(&["--profile"])).unwrap_err().to_owned(),
+        parse(words(&many)).unwrap_err().to_owned(),
+        parse(words(&batch)).unwrap_err().to_owned(),
+        BoundaryProfile::load(&missing).unwrap_err().to_string(),
+    ];
+    for refusal in said {
+        let line = format!("crazyagent-win-boundary: {refusal}\n");
+        let read = reason(i32::from(REFUSED_EXIT), line.as_bytes());
+        assert_eq!(read, Some(refusal));
+    }
+}
+
+/// What a run is given to keep goes when the run's processes ended, not when its start returned.
+#[test]
+fn a_run_keeps_what_it_is_given_until_it_ended() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = framed(&runs, owner);
+    let kept = std::sync::Arc::new(());
+    let held = || std::sync::Arc::strong_count(&kept) > 1;
+    let give = |owner, run| runs.keep_while_running(owner, run, kept.clone());
+    assert_eq!(give(Owner(2), run), Err(RUN_UNKNOWN));
+    assert!(!held());
+    give(owner, run).unwrap();
+    assert!(held());
+    runs.write(owner, run, b"code:0").unwrap();
+    drained(&runs, owner, run);
+    assert!(!held(), "it ended");
+    give(owner, run).unwrap();
+    assert!(!held(), "a run that ended keeps nothing");
 }
 
 #[test]
