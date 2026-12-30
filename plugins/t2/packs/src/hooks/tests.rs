@@ -155,6 +155,7 @@ fn what_is_not_taken_is_named_and_nothing_of_it_can_be_added() {
         ),
         (r#"{"hooks":{},"extra":1}"#.to_string(), "field", "extra"),
         (command("echo \u{200b}"), "hidden", "PreToolUse"),
+        (command("echo \u{e000}"), "hidden", "PreToolUse"),
         (command("echo \u{202e}"), "hidden", "PreToolUse"),
         (command("true\nrm x"), "hidden", "PreToolUse"),
         (command("echo \u{5d0}"), "hidden", "PreToolUse"),

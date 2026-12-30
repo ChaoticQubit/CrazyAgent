@@ -123,6 +123,7 @@ fn a_header_with_a_bad_name_hidden_characters_or_no_description_is_refused_and_d
         ("tidy", long.as_str(), "packs_skill_description"),
         ("tidy", "Tidies --- well.", "packs_skill_description"),
         ("tidy", "Tid\u{200b}ies.", "packs_skill_hidden"),
+        ("tidy", "Tid\u{e000}ies.", "packs_skill_hidden"),
         ("tidy", "Tid\u{202e}ies.", "packs_skill_hidden"),
         ("tidy", "Tidies \u{5d0}.", "packs_skill_hidden"),
         ("tidy", "Tidies \u{639}.", "packs_skill_hidden"),
