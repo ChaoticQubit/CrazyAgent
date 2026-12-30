@@ -122,6 +122,7 @@ impl AgentCaps {
         match removed {
             Ok(true) => kept::forget(self.layout.state_root(), &record.id),
             Err(code) if git::unstarted(code) => {}
+            Err(_) if !Self::worktree(&record).exists() => {}
             Ok(false) | Err(_) => {
                 activity::tell(self.layout.state_root(), &record, Told::CopyStays, now_ms());
                 record.copy_changed = true;
