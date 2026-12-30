@@ -11,7 +11,7 @@ use super::activity::{self, Told};
 use super::land::ignored::ignored_since;
 use super::land::remove_real_folder;
 use super::records::{Record, State};
-use super::{AgentCaps, Held, failed, kept, now_ms, rejected};
+use super::{AgentCaps, Held, discarded_git, failed, kept, now_ms, rejected};
 
 /// The file of the cleanup choice, beside the records and never read as one.
 const CLEANUP_FILE: &str = "cleanup.settings";
@@ -103,7 +103,7 @@ impl AgentCaps {
         let now = Self::agent_snapshot(&git, &record);
         let cleaned = now.and_then(|(_, tree)| {
             if tree == accepted && !ignored_since(&git, &record, record.accepted_at_ms) {
-                self.remove_copy(&record)?;
+                self.remove_landed(&record)?;
                 kept::forget(self.layout.state_root(), &record.id);
             } else {
                 activity::tell(self.layout.state_root(), &record, Told::CopyStays, now_ms());
@@ -117,6 +117,21 @@ impl AgentCaps {
         if let Err(code) = cleaned {
             eprintln!("agents_cleanup_failed id={} code={code}", record.id);
         }
+    }
+
+    /// Removes the copy of an accepted agent and sets a git folder of its own aside, which a
+    /// restore after an undo gives back. Input: the record. Output: done, or why the copy stays.
+    fn remove_landed(&self, record: &Record) -> Result<(), &'static str> {
+        if !record.own_branch {
+            return self.remove_copy(record);
+        }
+        let copy = Self::worktree(record);
+        discarded_git::keep(record, &copy)?;
+        let removed = self.remove_copy(record);
+        if removed.is_err() && copy.exists() {
+            discarded_git::back_if_missing(record, &copy);
+        }
+        removed
     }
 
     /// The agent folders of a project that no record names.

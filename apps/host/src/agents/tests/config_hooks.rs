@@ -224,8 +224,9 @@ fn a_filter_of_the_project_refuses_a_start_before_anything_is_made() {
     assert!(!case.project.join(".git/logs/refs/heads/agent").exists());
 }
 
-/// The settings are read, a hook is added to them, and only then does git write: it may start no
-/// program but itself, so the hook stops the run and leaves nothing.
+/// The settings are read, a hook is added to them, and only then does git write. A git that
+/// switches hooks off by their event writes and runs none. An older one may start no program but
+/// itself, so the hook stops the run and leaves nothing.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_hook_added_after_the_settings_were_read_does_not_run() {
@@ -237,7 +238,13 @@ fn a_hook_added_after_the_settings_were_read_does_not_run() {
         id: id.repeat(32),
         new: head(&case),
     };
+    let held = |id: &str| {
+        let refs = git(root, &["for-each-ref", "--format=%(objectname) %(refname)"]);
+        let mut refs = refs.lines().filter(|line| line.ends_with(&id.repeat(32)));
+        refs.any(|line| line.starts_with(&head(&case)))
+    };
     git_of.run(&keep("a")).expect("ran").ok().expect("kept");
+    assert!(held("a"));
     let mark = root.join("ran");
     let perl = root.join("late.pl");
     let made = format!("open(my $f, '>>', '{}');\n", mark.display());
@@ -248,16 +255,17 @@ fn a_hook_added_after_the_settings_were_read_does_not_run() {
         root,
         &["config", "hook.late.event", "reference-transaction"],
     );
-    for command in [shell, shim] {
+    for (command, id) in [(shell, "b"), (shim, "c")] {
         git(root, &["config", "hook.late.command", &command]);
-        let late = git_of.run(&keep("b")).expect("ran").ok();
+        let late = git_of.run(&keep(id)).expect("ran").ok();
         assert!(!mark.exists(), "the hook ran: {command}");
-        assert_eq!(late, Err("agents_git_failed"));
+        assert_eq!(held(id), late.is_ok(), "{command}");
+        assert!(matches!(late, Ok(_) | Err("agents_git_failed")), "{late:?}");
     }
     git(root, &["update-ref", "refs/x/one", "HEAD"]);
     assert!(mark.exists(), "the owner's own git runs it");
     fs::remove_file(&mark).expect("removed");
-    let again = case.caps.git(root).run(&keep("b")).expect("ran").ok();
+    let again = case.caps.git(root).run(&keep("d")).expect("ran").ok();
     again.expect("kept once its name is read");
     assert!(!mark.exists());
 }
