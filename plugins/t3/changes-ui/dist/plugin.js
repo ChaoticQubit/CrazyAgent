@@ -864,6 +864,7 @@ const WORDS                                      = {
   agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
   agents_ignored_files_not_kept: "Nothing was discarded: the files Git ignores in the agent's copy could not be set aside. Check that the disk has room and the project's folder can be written to, then try again.",
+  agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
   agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",
   agents_landing_write_failed: "The files couldn't be written, so your project is as it was. Check that the disk has room and that the project's folders can be changed, then try again.",
@@ -1461,7 +1462,7 @@ function choices(agent       , shown       , acceptable         , unshown       
 }
 
 async function detail(
-  host      , agent       , paging        , shown       , commit                 ,
+  host      , agent       , paging        , shown       , asked                 ,
 )                {
   const diff = await review(host, shown);
   const table = diff.unshown ? [] : [(await files(host, agent.id, paging)).tree];
@@ -1471,7 +1472,7 @@ async function detail(
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
     row(...choices(agent, shown, diff.acceptable, diff.unshown)),
-    ...commit,
+    ...asked,
     ...table,
     diff.tree,
   );
@@ -1587,7 +1588,29 @@ function dialog(draft       , newer         )       {
 return { INVALID, MOVED, none, fieldId, mayCommit, opened, dialog };
 })();
 
-const { accept, acceptUnshown, commitOwnerFiles, discard, list, restore, undo, update } = __m1;
+const __m11 = (() => {
+const { unkept } = __m1;
+const { button, clean, el, heading, row, text } = __m3;
+const NOTHING         = { id: "", files: [] };
+
+async function lost(host      , id        )                  {
+  const read = await unkept(host, id);
+  return read.ok && read.value.files.length > 0 ? { id, files: read.value.files } : NOTHING;
+}
+
+function without({ id, files }        )       {
+  return el(
+    { kind: "card", action: null },
+    heading("Files that cannot be kept"),
+    text("These files could not be set aside. If you go on, they are deleted for good. Everything else can be restored."),
+    ...files.map((file) => text(clean(file), "muted")),
+    row(button("Discard without these files", `without:${id}`)),
+  );
+}
+return { NOTHING, lost, without };
+})();
+
+const { accept, acceptUnshown, commitOwnerFiles, discard, discardWithout, list, restore, undo, update } = __m1;
 const { TICK } = __m2;
 const { button, el, heading, reply, row, stack, text } = __m3;
 const { failed, words } = __m4;
@@ -1595,6 +1618,7 @@ const { detail } = __m9;
 const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m10;
 const { turn, unchanged, unseen } = __m7;
 const { changed, forget, sets } = __m8;
+const { NOTHING, lost, without } = __m11;
 
 const KINDS = ["agent_desk.AgentsChanged"];
 
@@ -1603,6 +1627,7 @@ const page = {
   note: "",
   problem: "",
   blocked: { id: "", message: "" },
+  unkept: NOTHING,
   turn: 0,
   older: 0,
   agent: null                ,
@@ -1618,6 +1643,7 @@ function pick(id        )       {
   }
   page.paging = { after: 0, earlier: [], read: null };
   page.shown = unseen(id);
+  page.unkept = NOTHING;
 }
 
 function commitForm(id        )         {
@@ -1659,7 +1685,10 @@ async function changesPage(host      , project        )                         
     : [el(
       { kind: "split", direction: "row", ratio: 28, fill: true },
       stack(...aside),
-      await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []),
+      await detail(host, shown, page.paging, page.shown, [
+        ...(page.blocked.id === shown.id ? commitForm(shown.id) : []),
+        ...(page.unkept.id === shown.id ? [without(page.unkept)] : []),
+      ]),
     )];
   const accepting = shown !== null && page.draft.open && page.draft.id === shown.id
     && shown.state !== "accepted" && shown.state !== "discarded";
@@ -1698,17 +1727,27 @@ function movedSince(id        )       {
   pick(id);
 }
 
-async function discardChanges(host      , id        )                {
+async function discardChanges(host      , id        , read                          )                {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
   if (tree === "") {
     page.problem = "Read the changes, then discard them.";
   } else if (!await unchanged(host, page.shown) && page.shown.newer) {
     movedSince(id);
   } else {
-    const discarded = await discard(host, id, tree);
-    if (!discarded.ok && "code" in discarded.refusal && discarded.refusal.code === "agents_changes_moved") {
+    const discarded = read === null ? await discard(host, id, tree) : await discardWithout(host, id, tree, read);
+    const code = !discarded.ok && "code" in discarded.refusal ? discarded.refusal.code : "";
+    page.unkept = code === "agents_ignored_files_not_kept" ? await lost(host, id) : NOTHING;
+    if (code === "agents_changes_moved") {
       movedSince(id);
-    } else if (settled(discarded, "Discarded. You can restore these changes.")) pick(id);
+    } else if (settled(discarded, read === null
+      ? "Discarded. You can restore these changes."
+      : "Discarded without the files that were listed. You can restore the rest.")) {
+      pick(id);
+    } else if (page.unkept.id === id) {
+      page.problem = read === null
+        ? "Nothing was discarded: some files cannot be kept."
+        : "Nothing was discarded: the files that cannot be kept are other ones now.";
+    }
   }
 }
 
@@ -1790,7 +1829,8 @@ async function act(
   } else if (verb === "send" || verb === "keep" || verb === "review") {
     await answered(host, verb, id, action.inputs?.[fieldId(page.draft)] ?? page.draft.typed);
   }
-  else if (verb === "discard") await discardChanges(host, id);
+  else if (verb === "discard") await discardChanges(host, id, null);
+  else if (verb === "without" && page.unkept.id === id) await discardChanges(host, id, page.unkept.files);
   else if (verb === "restore") await wrote(await restore(host, id), id, "Restored. The changes are ready to review again.");
   else if (verb === "undo") await wrote(await undo(host, id), id, "Taken off your branch. The changes are kept.");
   else if (verb === "update") await wrote(await update(host, id), id, "Your branch is merged into the agent's copy.");

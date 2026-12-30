@@ -340,6 +340,75 @@ test("a Discard the host refuses shows the newer changes and says why", async ()
   assert.deepEqual((await offers(plugin, "ag-1")).at(-1), "discard:ag-1");
 });
 
+const LOST = ["logs/ (no permission to open or move it)", "and 3 more"];
+
+/** A page whose host cannot set files aside. */
+const refusing = (over = {}) => fixtures({
+  "agent_desk.discard": refused("agents_ignored_files_not_kept"),
+  "agent_desk.unkept": ok({ files: LOST }),
+  "agent_desk.discard_without": ok(null),
+  ...over,
+});
+
+test("a Discard that would lose files names them on the desktop and the TUI and offers a second press", async () => {
+  const plugin = await loadPlugin("changes-ui", refusing());
+  await draw(plugin);
+  assert.ok(!actions(await draw(plugin)).includes("without:ag-1"));
+  await plugin.act("discard:ag-1");
+  const { desktop, tui } = await plugin.renderBoth({ page: "changes", target });
+  for (const { page } of [desktop, tui]) {
+    const shown = texts(page).join("\n");
+    for (const file of LOST) assert.ok(shown.includes(file), file);
+    assert.match(shown, /Nothing was discarded/u);
+    assert.match(shown, /deleted for good/u);
+    assert.ok(actions(page).includes("without:ag-1"));
+  }
+  await plugin.act("without:ag-1");
+  assert.deepEqual(sent(plugin, "discard_without"), [{ id: "ag-1", tree: "a".repeat(40), files: LOST }]);
+  const after = await draw(plugin);
+  assert.ok(texts(after).includes("Discarded without the files that were listed. You can restore the rest."));
+  assert.ok(!actions(after).includes("without:ag-1"));
+});
+
+test("a second press shows the list again when it is no longer the one that was read", async () => {
+  let files = LOST;
+  const plugin = await loadPlugin("changes-ui", refusing({
+    "agent_desk.unkept": () => ok({ files }),
+    "agent_desk.discard_without": () => {
+      files = [".env (the disk is full)"];
+      return refused("agents_ignored_files_not_kept");
+    },
+  }));
+  await draw(plugin);
+  await plugin.act("discard:ag-1");
+  await plugin.act("without:ag-1");
+  const shown = await draw(plugin);
+  assert.ok(texts(shown).some((words) => words.includes(files[0])));
+  assert.ok(!texts(shown).some((words) => words.includes(LOST[0])));
+  assert.ok(actions(shown).includes("without:ag-1"));
+});
+
+test("the second press goes when another set is read, and is not sent without its list", async () => {
+  const plugin = await loadPlugin("changes-ui", refusing());
+  await draw(plugin);
+  await plugin.act("without:ag-1");
+  assert.deepEqual(sent(plugin, "discard_without"), []);
+  await plugin.act("discard:ag-1");
+  await plugin.act("pick:ag-4");
+  await draw(plugin);
+  await plugin.act("pick:ag-1");
+  assert.ok(!actions(await draw(plugin)).includes("without:ag-1"));
+});
+
+test("a list of files that cannot be read still says why nothing was discarded", async () => {
+  const plugin = await loadPlugin("changes-ui", refusing({ "agent_desk.unkept": refused("agents_unknown") }));
+  await draw(plugin);
+  await plugin.act("discard:ag-1");
+  const shown = await draw(plugin);
+  assert.match(texts(shown).join("\n"), /Nothing was discarded: the files Git ignores/u);
+  assert.ok(!actions(shown).includes("without:ag-1"));
+});
+
 test("a list that cannot be read for a moment keeps the diff open", async () => {
   let down = false;
   const plugin = await loadPlugin("changes-ui", fixtures({
@@ -441,6 +510,7 @@ const STOPPED = {
   agents_project_left_changed: /could not be put back.*Activity/u,
   agents_ignored_files_not_kept: /Nothing was discarded: the files Git ignores.*try again/u,
   agents_copy_unreadable: /copy can.t be read right now, so nothing was changed/u,
+  agents_copy_remove_failed: /copy could not be deleted/u,
   agents_files_set_aside: /saved meanwhile.*Activity/u,
   agents_your_files_changed: /changed at that moment/u,
   agents_landing_write_failed: /disk has room/u,
