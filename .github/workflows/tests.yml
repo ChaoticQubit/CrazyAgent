@@ -33,8 +33,8 @@ jobs:
     env:
       ROWS: >-
         (package(crazyagent-kernel-storage) & test(/^folder::/))
-        | (package(crazyagent-win-sandbox) & binary(name))
-      EXPECTED_ROWS: "30"
+        | (package(crazyagent-win-sandbox) & (binary(name) | binary(bounded_windows)))
+      EXPECTED_ROWS: "37"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -82,6 +82,29 @@ jobs:
           fsutil file setCaseSensitiveInfo "$(cygpath -w "$folder")" enable || true
           fsutil file queryCaseSensitiveInfo "$(cygpath -w "$folder")" || true
           whoami.exe /groups | grep -E 'S-1-16-|S-1-5-32-544' || true
+      - name: Tell what rights a new folder gets and whether a held file keeps readers out
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $top = Join-Path $env:TEMP ("probe-" + [guid]::NewGuid())
+          $inner = Join-Path $top "inner"
+          New-Item -ItemType Directory $top | Out-Null
+          New-Item -ItemType Directory $inner | Out-Null
+          foreach ($folder in $env:TEMP, $top, $inner) {
+            $folder
+            (Get-Acl -LiteralPath $folder).Sddl
+            icacls $folder
+          }
+          icacls $inner /reset
+          (Get-Acl -LiteralPath $inner).Sddl
+          $file = Join-Path $top "alone.txt"
+          Set-Content -LiteralPath $file -Value "alone"
+          $held = [IO.File]::Open($file, 'Open', 'Read', 'None')
+          try { [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite, Delete').Close(); "a held file was opened again" }
+          catch { "a held file stayed closed: " + $_.Exception.InnerException.HResult.ToString("X8") }
+          $held.Close()
+          fltmc
 
       - name: Count the rows
         if: ${{ !cancelled() }}
@@ -101,14 +124,9 @@ jobs:
       - name: Run every row of the helper crate
         if: ${{ !cancelled() }}
         run: cargo nextest run --profile farm --locked --no-fail-fast -p crazyagent-win-sandbox --status-level fail
-      - name: Run the other storage rows and name the red ones
+      - name: Run the other storage rows
         if: ${{ !cancelled() }}
-        run: |
-          set -uo pipefail
-          cargo nextest run --profile farm --locked --no-fail-fast -p crazyagent-kernel-storage -E 'not test(/^folder::/)' --status-level fail --final-status-level fail 2>&1 | tee "$RUNNER_TEMP/whole.txt" || true
-          grep -E 'Summary .* tests run' "$RUNNER_TEMP/whole.txt" || { echo "::error::the rows did not run"; exit 1; }
-          echo "--- red storage rows outside the folder type, no Windows run of them is known yet"
-          { grep -E '^ *(FAIL|TIMEOUT|ABORT|LEAK-FAIL) ' "$RUNNER_TEMP/whole.txt" || true; } | awk '{print $NF}' | LC_ALL=C sort -u
+        run: cargo nextest run --profile farm --locked --no-fail-fast -p crazyagent-kernel-storage -E 'not test(/^folder::/)' --status-level fail
 
   linux:
     name: the folder type on linux

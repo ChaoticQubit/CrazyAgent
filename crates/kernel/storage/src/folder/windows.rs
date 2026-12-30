@@ -53,7 +53,8 @@ const PARTS_MAX: usize = 256;
 const ENTRIES_MAX: usize = 1_048_576;
 
 /// How long one step waits for another program to let go of a file, how long all steps below
-/// one held folder do, and how long it is between two tries.
+/// one held folder do, after which each is tried once more only, and how long it is between two
+/// tries. One try takes up to half a second when that program does not answer.
 const STEP_WAIT: Duration = Duration::from_secs(2);
 const WAIT_IN_ALL: Duration = Duration::from_secs(10);
 const BETWEEN: Duration = Duration::from_millis(25);
@@ -165,7 +166,8 @@ struct Level {
 /// nothing outside the folder is read, written or moved. A path with a name Windows would respell
 /// is refused before anything is done, and so is every change on a disk that is not a local
 /// NTFS one. A step on a file another program has open waits a little and then stops with
-/// [`Stopped`], with nothing changed.
+/// [`Stopped`], with nothing changed, also when that program has a lock on the file it never gives
+/// back.
 pub struct Below {
     folder: File,
     /// Whether the disk is one files can be changed on.
@@ -188,11 +190,13 @@ impl Below {
     /// [`ErrorKind::NotADirectory`] for a link or anything else that is no folder, or the disk's
     /// own.
     pub fn open(folder: &Path) -> io::Result<Self> {
-        let opened = OpenOptions::new()
-            .access_mode(FOLDER)
-            .share_mode(SHARE_ALL)
-            .custom_flags(OPEN_FOLDER_AS_ITSELF)
-            .open(folder)?;
+        let opened = private::bounded(|| {
+            OpenOptions::new()
+                .access_mode(FOLDER)
+                .share_mode(SHARE_ALL)
+                .custom_flags(OPEN_FOLDER_AS_ITSELF)
+                .open(folder)
+        })?;
         if !is_real_folder(&opened)? {
             return Err(ErrorKind::NotADirectory.into());
         }
@@ -288,8 +292,9 @@ impl Below {
     }
 
     /// Takes a step again while it fails with one of `codes`, which Windows gives for a file
-    /// another program has open, as long as the bounds on waiting allow. Output: what the step
-    /// gave, or [`Stopped`] with the path.
+    /// another program has open, as long as the bounds on waiting allow. A right the owner does not
+    /// have gives [`NOT_ALLOWED`] too, so only a rename and a delete name it. Output: what the
+    /// step gave, or [`Stopped`] with the path.
     fn patient<T>(
         &self,
         path: &[u8],
@@ -297,13 +302,17 @@ impl Below {
         mut step: impl FnMut() -> io::Result<T>,
     ) -> io::Result<T> {
         let began = Instant::now();
+        let mut tried = began;
         loop {
             let error = match step() {
                 Err(error) if error.raw_os_error().is_some_and(|it| codes.contains(&it)) => error,
                 done => return done,
             };
-            let waited = Duration::from_millis(self.waited.load(Ordering::Relaxed));
-            if began.elapsed() >= STEP_WAIT || waited >= WAIT_IN_ALL {
+            let now = Instant::now();
+            let passed = u64::try_from((now - tried).as_millis()).expect("a short time");
+            self.waited.fetch_add(passed, Ordering::Relaxed);
+            tried = now;
+            if began.elapsed() >= STEP_WAIT || self.waited_enough() {
                 let open = error.raw_os_error() == Some(SHARED);
                 let kind = if open {
                     ErrorKind::ResourceBusy
@@ -314,9 +323,12 @@ impl Below {
                 return Err(io::Error::new(kind, Stopped { path, open }));
             }
             std::thread::sleep(BETWEEN);
-            let passed = u64::try_from(BETWEEN.as_millis()).expect("a short time");
-            self.waited.fetch_add(passed, Ordering::Relaxed);
         }
+    }
+
+    /// Whether the steps below this folder have waited as long as all of them may.
+    fn waited_enough(&self) -> bool {
+        Duration::from_millis(self.waited.load(Ordering::Relaxed)) >= WAIT_IN_ALL
     }
 
     /// The folder at a path as one everything is reached below, none when there is none.
@@ -548,12 +560,12 @@ impl Below {
         let old = self.to_move(from)?;
         let into = other.folder(&into)?.ok_or(ErrorKind::NotADirectory)?;
         self.patient(from, &[NOT_ALLOWED, SHARED], || {
-            private::rename(&old, &into, new, Mode::NoReplace)
+            private::bounded(|| private::rename(&old, &into, new, Mode::NoReplace))
         })
     }
 
     fn to_move(&self, path: &[u8]) -> io::Result<File> {
-        let opened = self.patient(path, &[NOT_ALLOWED, SHARED], || self.entry(path, DELETE))?;
+        let opened = self.patient(path, &[SHARED], || self.entry(path, DELETE))?;
         let (opened, _) = opened.ok_or(ErrorKind::NotFound)?;
         Ok(opened)
     }
@@ -574,7 +586,7 @@ impl Below {
             return Err(ErrorKind::IsADirectory.into());
         }
         self.patient(to, &[NOT_ALLOWED, SHARED], || {
-            private::rename(&old, &into, new, Mode::Replace)
+            private::bounded(|| private::rename(&old, &into, new, Mode::Replace))
         })
     }
 
@@ -597,7 +609,7 @@ impl Below {
             return Err(ErrorKind::NotFound.into());
         }
         let parent = self.folder(&parent)?.ok_or(ErrorKind::NotFound)?;
-        self.patient(path, &[NOT_ALLOWED, SHARED], || {
+        self.patient(path, &[SHARED], || {
             private::list_again(&parent, leaf, (found.volume, found.id))
         })
     }
@@ -611,11 +623,16 @@ impl Below {
     /// of its own that this host did not give it, which would be lost, [`Stopped`] while another
     /// program has it open, or as [`Self::create_private`].
     pub fn remove_empty(&self, path: &[u8]) -> io::Result<()> {
+        let (above, _) = entry_parts(path)?;
         self.removed(path, |folder, found| {
             if !is_folder(found) {
                 return Err(ErrorKind::NotADirectory.into());
             }
-            if private::has_own_list(folder)? && !private::has_private_list(folder)? {
+            if private::has_private_list(folder)? {
+                return Ok(());
+            }
+            let above = self.folder(&above)?.ok_or(ErrorKind::NotFound)?;
+            if private::has_own_list(folder, &above)? {
                 let why = "a folder with rights of its own stays";
                 return Err(io::Error::new(ErrorKind::PermissionDenied, why));
             }
@@ -638,24 +655,33 @@ impl Below {
         })
     }
 
-    /// Removes what stands at a path when `may` lets it, and waits until its name is gone.
+    /// Removes what stands at a path when `may` lets it, and waits until its name is gone. A
+    /// [`Stopped`] is only given with all as it was.
     fn removed(&self, path: &[u8], may: impl Fn(&File, &Stat) -> io::Result<()>) -> io::Result<()> {
         entry_parts(path)?;
         self.may_change()?;
-        let codes = [NOT_ALLOWED, SHARED];
-        let gone = self.patient(path, &codes, || {
-            let access = DELETE | READ_CONTROL;
-            let (opened, found) = self.entry(path, access)?.ok_or(ErrorKind::NotFound)?;
-            may(&opened, &found)?;
-            private::delete_read_only(&opened)?;
-            Ok((found.volume, found.id))
+        let access = DELETE | READ_CONTROL;
+        let there = self.patient(path, &[SHARED], || self.entry(path, access))?;
+        let (opened, found) = there.ok_or(ErrorKind::NotFound)?;
+        may(&opened, &found)?;
+        self.patient(path, &[NOT_ALLOWED, SHARED], || {
+            private::delete_read_only(&opened)
         })?;
-        self.patient(path, &[NOT_ALLOWED, SHARED, LEAVING], || {
+        drop(opened);
+        let gone = (found.volume, found.id);
+        let left = self.patient(path, &[NOT_ALLOWED, SHARED, LEAVING], || {
             match self.entry(path, 0)? {
                 Some((_, found)) if (found.volume, found.id) == gone => {
                     Err(io::Error::from_raw_os_error(SHARED))
                 }
                 _ => Ok(()),
+            }
+        });
+        left.map_err(|error| match Stopped::of(&error) {
+            None => error,
+            Some(_) => {
+                let why = "a file was removed, and its name goes once another program closes it";
+                io::Error::new(ErrorKind::ResourceBusy, why)
             }
         })
     }
@@ -704,7 +730,7 @@ impl Below {
                 let removed = self.patient(&inside, &[NOT_ALLOWED, SHARED], || {
                     private::delete_read_only(&done.folder)
                 });
-                if files {
+                if files || self.waited_enough() {
                     removed?;
                 }
                 continue;
@@ -719,16 +745,18 @@ impl Below {
             if folder {
                 match down(&inside, at, &next.name) {
                     Ok(inner) => levels.push(inner),
-                    Err(error) if files => return Err(error),
+                    Err(error) if files || self.waited_enough() => return Err(error),
                     Err(_) => {}
                 }
             } else if files {
+                let access = DELETE | READ_ATTRIBUTES;
+                let file = self.patient(&inside, &[SHARED], || {
+                    private::open_at(at, &next.name, access, Kind::Any)
+                })?;
+                if is_folder(&private::stat(&file)?) {
+                    return Err(ErrorKind::IsADirectory.into());
+                }
                 self.patient(&inside, &[NOT_ALLOWED, SHARED], || {
-                    let access = DELETE | READ_ATTRIBUTES;
-                    let file = private::open_at(at, &next.name, access, Kind::Any)?;
-                    if is_folder(&private::stat(&file)?) {
-                        return Err(ErrorKind::IsADirectory.into());
-                    }
                     private::delete_read_only(&file)
                 })?;
             }
