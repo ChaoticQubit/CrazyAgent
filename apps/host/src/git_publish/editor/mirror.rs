@@ -1,7 +1,8 @@
 //! The host's own copy of one remote. The git that signs in for the owner runs here and nowhere
 //! else: it opens no file of the project, so nothing in the project can change what it does.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, Write as _};
@@ -17,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 use super::super::{GitPublish, OwnerGit};
 use super::address::Address;
 use super::remote::Scheme;
-use super::sign_in::{self, SignIn};
+use super::sign_in::{self, SignIn, Trust};
 use crate::editor::private;
 use crate::git_remote::command;
 use crate::git_remote::push::{CONFIG, Making};
@@ -50,7 +51,10 @@ const TOO_BIG: &str = "The remote sent more than the 4 GB the editor takes, so C
 
 /// What the host's environment gives a git that signs in.
 const PASSED: [&str; 5] = ["USER", "LOGNAME", "SSH_AUTH_SOCK", "LANG", "LC_ALL"];
-const TOLD: [(&str, &str); 6] = [
+const TOLD: [(&str, &str); 9] = [
+    ("GIT_TRACE2", "0"),
+    ("GIT_TRACE2_EVENT", "0"),
+    ("GIT_TRACE2_PERF", "0"),
     ("GIT_ATTR_NOSYSTEM", "1"),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GIT_NO_LAZY_FETCH", "1"),
@@ -90,6 +94,7 @@ pub(crate) struct Signed<'a> {
     since: Cell<Instant>,
     pub(crate) state: PathBuf,
     pub(crate) sign_in: SignIn,
+    trust: Trust<'static>,
 }
 
 impl<'a> Signed<'a> {
@@ -104,8 +109,15 @@ impl<'a> Signed<'a> {
         private(&state.join(COPIES)).map_err(|_| FAILED)?;
         let folder = Making::new(&state.join(COPIES)).ok_or(FAILED)?;
         let places = crate::search_places::places(&layout);
-        let path =
-            std::env::join_paths(looked_in(&places, [project, state])).map_err(|_| FAILED)?;
+        let looked_in = looked_in(&places, [project, state]);
+        let path = std::env::join_paths(&looked_in).map_err(|_| FAILED)?;
+        let trust = Trust {
+            theirs: vec![project.to_owned(), state.to_owned()],
+            open: Box::new(move |step| places.open_to_agents(step)),
+            home: owner.home.clone(),
+            looked_in,
+            known: RefCell::new(HashMap::new()),
+        };
         let mut signed = Self {
             publish,
             owner,
@@ -115,6 +127,7 @@ impl<'a> Signed<'a> {
             since: Cell::new(Instant::now()),
             state: state.to_owned(),
             sign_in: SignIn::default(),
+            trust,
         };
         let mut found = signed.settings(&[])?;
         for file in sign_in::added_for(&found, &project.join(".git"), &owner.home) {
@@ -123,8 +136,9 @@ impl<'a> Signed<'a> {
                 found.extend(signed.settings(&["--file", file])?);
             }
         }
-        let open = |path: &Path| places.agent_writable(path);
-        signed.sign_in = sign_in::kept(found, &[project, state], &open, &owner.home)?;
+        publish.reached("settings-read");
+        signed.sign_in = sign_in::kept(found, &signed.trust)?;
+        publish.reached("settings-judged");
         let config = signed.folder.folder.join("gitconfig");
         let mut file = File::options();
         file.write(true).create_new(true).mode(0o600);
@@ -347,6 +361,7 @@ impl<'s, 'a> Mirror<'s, 'a> {
         address: &Address,
     ) -> Result<Self, String> {
         let (address, scheme) = (address.given(), address.scheme());
+        signed.trust.unasked(scheme)?;
         let mut hash = Sha256::new();
         hash.update(project.as_os_str().as_encoded_bytes());
         hash.update([0]);

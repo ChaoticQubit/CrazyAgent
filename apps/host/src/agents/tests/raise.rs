@@ -655,3 +655,18 @@ fn an_interactive_session_that_was_closed_opens_again_at_full_access() {
         Answer::Opened(id)
     );
 }
+
+#[test]
+fn a_start_refused_for_the_code_graph_leaves_no_run_that_blocks_full_access() {
+    let (case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    let note = case.records_folder().join(format!("{}.graph", agent.id));
+    fs::create_dir(&note).expect("a folder in the note's place");
+    let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
+    assert_eq!(refused, "agents_record_unreadable");
+    fs::remove_dir(&note).expect("the folder");
+    raise(&case, &saved);
+    case.caps
+        .restart(PLUGIN, agent.id.clone())
+        .expect("started at Full access");
+}

@@ -1,0 +1,226 @@
+//! The owner's git settings and their programs when links lead to them.
+
+use std::cell::RefCell;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+
+use super::super::editor::remote::Scheme;
+use super::super::editor::sign_in::{Found, Trust, kept};
+use super::Case;
+use super::editor_reach::Left;
+
+/// Points a link somewhere else, or makes it.
+fn led(link: &Path, to: &Path) {
+    let _none_yet = fs::remove_file(link);
+    symlink(to, link).unwrap();
+}
+
+impl Case {
+    /// Fetches while `change` runs once at a named point.
+    fn fetches_while(&self, point: &str, change: &dyn Fn()) -> Left {
+        let reached = std::cell::Cell::new(false);
+        let at = |now: &str| {
+            if now == point && !reached.replace(true) {
+                change();
+            }
+        };
+        self.asks_while("fetch", &|| false, &|_| panic!("asked"), &at)
+    }
+
+    /// The file a program of the project makes when it is run.
+    fn ran(&self) -> PathBuf {
+        self.home().join("ran")
+    }
+
+    /// A folder with a stand-in for ssh that notes that it ran.
+    fn planted(&self, folder: &Path) {
+        fs::create_dir_all(folder).unwrap();
+        let ssh = folder.join("ssh");
+        fs::write(&ssh, format!("#!/bin/sh\n: > {}\n", self.ran().display())).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn refuses(&self, left: Left) {
+        assert!(!self.ran().exists(), "a program of the project ran");
+        let refused = left.0.unwrap_err();
+        assert!(refused.contains("an agent may change it"), "{refused}");
+        assert!(!self.went_out());
+    }
+}
+
+#[test]
+fn settings_that_a_link_in_the_project_leads_to_are_not_used_wherever_it_leads_later() {
+    let case = Case::following();
+    let (own, settings) = (
+        case.home().join("own.config"),
+        case.home().join(".gitconfig"),
+    );
+    fs::rename(&settings, &own).unwrap();
+    let theirs = format!("[core]\n\tsshCommand = touch {}\n", case.ran().display());
+    case.write("theirs.config", theirs);
+    let turned = case.project.join("turned");
+    led(&settings, &turned);
+    led(&turned, &case.project.join("theirs.config"));
+    let left = case.fetches_while("settings-read", &|| led(&turned, &own));
+    case.refuses(left);
+
+    fs::remove_file(&settings).unwrap();
+    led(&turned, &case.project.join("theirs.config"));
+    let included = format!("[include]\n\tpath = {}\n", turned.display());
+    fs::write(&settings, included).unwrap();
+    let left = case.fetches_while("settings-read", &|| led(&turned, &own));
+    case.refuses(left);
+}
+
+#[test]
+fn a_program_that_a_link_in_the_project_leads_to_is_not_used_wherever_it_leads_now() {
+    let case = Case::following();
+    let (turned, through) = (case.project.join("turned"), case.home().join("tools"));
+    let kept = case.home().join("kept");
+    fs::create_dir(&kept).unwrap();
+    fs::copy(case.home().join("ssh"), kept.join("ssh")).unwrap();
+    case.planted(&case.project.join("theirs"));
+    led(&through, &turned);
+    led(&turned, &kept);
+    let command = format!("[core]\n\tsshCommand = {}/ssh\n", through.display());
+    fs::write(case.home().join(".gitconfig"), command).unwrap();
+    let left = case.fetches_while("settings-judged", &|| {
+        led(&turned, &case.project.join("theirs"));
+    });
+    case.refuses(left);
+}
+
+#[test]
+fn a_program_that_is_not_there_yet_is_not_used_when_an_agent_could_make_it() {
+    let case = Case::following();
+    let later = case.project.join("later");
+    led(&case.home().join("tools"), &later);
+    let command = "[core]\n\tsshCommand = ~/tools/ssh\n";
+    fs::write(case.home().join(".gitconfig"), command).unwrap();
+    let left = case.fetches_while("settings-judged", &|| case.planted(&later));
+    case.refuses(left);
+}
+
+#[test]
+fn settings_and_programs_behind_the_owners_own_links_are_used() {
+    let case = Case::following();
+    let store = case.home().join("store/1");
+    fs::create_dir_all(store.join("bin")).unwrap();
+    fs::rename(case.home().join("ssh"), store.join("bin/connect")).unwrap();
+    fs::rename(case.home().join("far"), store.join("bin/far")).unwrap();
+    fs::write(
+        store.join("gitconfig"),
+        "[include]\n\tpath = more.config\n\tpath = not-there.config\n[http]\n\tcookieFile = ~/not-there\n",
+    )
+    .unwrap();
+    fs::write(
+        store.join("more.config"),
+        "[core]\n\tsshCommand = ~/bin/ssh\n[ssh]\n\tvariant = ssh\n",
+    )
+    .unwrap();
+    led(&case.home().join("dotfiles"), &store);
+    led(&case.home().join("bin"), Path::new("dotfiles/bin"));
+    led(&store.join("bin/ssh"), Path::new("../bin/connect"));
+    for name in ["gitconfig", "more.config"] {
+        let link = match name {
+            "gitconfig" => case.home().join(".gitconfig"),
+            _ => case.home().join(name),
+        };
+        led(&link, &Path::new("dotfiles").join(name));
+    }
+    fs::rename(store.join("bin/far"), case.home().join("bin/far")).unwrap();
+    assert_eq!(case.reaches("fetch").0.unwrap().code, 0);
+}
+
+#[test]
+fn a_file_an_agent_writes_does_not_choose_which_settings_are_read() {
+    let case = Case::following();
+    let own = case.home().join("own.config");
+    fs::rename(case.home().join(".gitconfig"), &own).unwrap();
+    case.write(
+        "chosen.config",
+        format!("[include]\n\tpath = {}\n", own.display()),
+    );
+    let chosen = case.project.join("chosen.config");
+    led(&case.home().join(".gitconfig"), &chosen);
+    let left = case.reaches("fetch");
+    case.refuses(left);
+
+    case.write("chosen.config", "[user]\n\tname = o\n");
+    fs::create_dir_all(case.home().join(".config/git")).unwrap();
+    fs::rename(&own, case.home().join(".config/git/config")).unwrap();
+    assert_eq!(case.reaches("fetch").0.unwrap().code, 0);
+}
+
+#[test]
+fn reading_the_settings_writes_nothing_they_ask_for() {
+    let case = Case::following();
+    let traced = case.home().join("traced");
+    let trace = ["normalTarget", "eventTarget", "perfTarget"]
+        .map(|name| format!("\t{name} = {}\n", traced.display()))
+        .concat();
+    case.write("trace.config", format!("[trace2]\n{trace}"));
+    let file = case.project.join("trace.config");
+    case.settings(&format!("[include]\n\tpath = {}\n", file.display()));
+    let _either = case.reaches("fetch");
+    assert!(!traced.exists());
+}
+
+#[test]
+fn the_settings_of_ssh_itself_are_not_read_from_a_place_an_agent_writes() {
+    let case = Case::following();
+    fs::create_dir(case.home().join(".ssh")).unwrap();
+    led(
+        &case.home().join(".ssh/config"),
+        &case.project.join("ssh_config"),
+    );
+    let left = case.reaches("fetch");
+    case.refuses(left);
+
+    let own = case.home().join("ssh_config");
+    fs::write(&own, "").unwrap();
+    led(&case.home().join(".ssh/config"), &own);
+    assert_eq!(case.reaches("fetch").0.unwrap().code, 0);
+}
+
+#[test]
+fn a_program_found_by_name_through_a_link_into_the_project_is_not_used() {
+    let case = Case::following();
+    let (looked, further) = (case.home().join("bin"), case.home().join("more/bin"));
+    fs::create_dir_all(&looked).unwrap();
+    case.planted(&further);
+    let trust = Trust {
+        theirs: vec![case.project.clone()],
+        open: Box::new(|_| false),
+        home: case.home(),
+        looked_in: vec![looked.clone(), further],
+        known: RefCell::default(),
+    };
+    let one = |key: &str, value: &str| Found {
+        file: case.home().join(".gitconfig"),
+        key: key.into(),
+        value: Some(value.into()),
+    };
+    let settings = [
+        ("core.sshcommand", "ssh -o IdentitiesOnly=yes", "ssh"),
+        ("credential.helper", "own --all", "git-credential-own"),
+        ("credential.helper", "!own --all", "own"),
+    ];
+    for (key, value, name) in settings {
+        kept(vec![one(key, value)], &trust).expect(name);
+        trust.unasked(Scheme::Ssh).unwrap();
+        led(&looked.join(name), &case.project.join("theirs"));
+        let refused = kept(vec![one(key, value)], &trust).expect_err(name);
+        assert!(refused.contains("an agent may change it"), "{refused}");
+        assert_eq!(trust.unasked(Scheme::Ssh).is_err(), name == "ssh");
+        trust.unasked(Scheme::Https).unwrap();
+        fs::remove_file(looked.join(name)).unwrap();
+    }
+    led(&case.home().join(".netrc"), &case.project.join("netrc"));
+    let refused = trust.unasked(Scheme::Https).unwrap_err();
+    assert!(
+        refused.starts_with("Your file `~/.netrc` is in"),
+        "{refused}"
+    );
+}

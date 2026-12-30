@@ -15,7 +15,7 @@ pub(super) mod allowed;
 /// The project's own index, held and changed for one command.
 pub(super) mod index;
 /// The host's own copy of a remote, where its git signs in.
-pub(super) mod mirror;
+pub(crate) mod mirror;
 /// What a command that reaches a remote asks for, with none of its words left for git.
 pub(super) mod plan;
 /// Pushing for the editor, once the owner has seen what goes where.
