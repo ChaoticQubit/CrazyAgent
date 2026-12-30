@@ -84,7 +84,7 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
     ),
     (
         "plugin_manifest_not_allowed",
-        "this plugin's network settings hold a key or a value the app does not take.",
+        "this plugin's tier, permissions or network settings hold something the app does not take.",
     ),
     (
         "plugin_subscribes_code",
@@ -291,15 +291,15 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
     ),
     (
         "plugin_code_file_unsafe",
-        "a file of this code plugin is a link, not a plain file, or sits outside the plugin folder.",
+        "this is a link, is not a plain file or folder, or has a second name on the disk, so it was not read.",
     ),
     (
         "plugin_code_file_missing",
-        "a file this code plugin lists is not in its folder.",
+        "this file is not in the plugin's folder.",
     ),
     (
         "plugin_code_too_large",
-        "this code plugin is too large: one file may hold 16 MiB and the whole plugin 64 MiB.",
+        "this file is too large: the page module may hold 1 MiB and plugin.toml 64 KiB.",
     ),
     (
         "plugin_code_needs_approval",
@@ -314,6 +314,18 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
         "the app could not reach its private copy of code plugins.",
     ),
     (
+        "plugin_code_review_stale",
+        "the copy you reviewed is gone or is not the one named here, so nothing was approved. Pick the folder again to review it.",
+    ),
+    (
+        "plugin_code_hidden_text",
+        "this holds a character that does not show, or is not UTF-8 text, so a review could not show what it says. In code, write such a character as an escape.",
+    ),
+    (
+        "plugin_code_past_cap",
+        "the app keeps at most 64 plugins added from a folder; remove one of them to add this plugin.",
+    ),
+    (
         "plugin_outside_kind",
         "only a plugin that shows a page, of kind ui and tier t3, can be added from a folder.",
     ),
@@ -324,6 +336,14 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
     (
         "plugin_outside_permission",
         "this plugin asks for something a plugin added from a folder never gets.",
+    ),
+    (
+        "plugin_outside_name",
+        "this name belongs to the app; give this plugin another name.",
+    ),
+    (
+        "app_plugin_name_shared",
+        "another plugin you added already has this name; remove that one or give this plugin another name.",
     ),
     (
         "app_plugin_essential",

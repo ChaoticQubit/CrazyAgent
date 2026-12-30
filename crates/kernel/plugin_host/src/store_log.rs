@@ -159,7 +159,7 @@ struct CodeApprovedBody {
 }
 
 /// Whether a sha256 is 64 lowercase hex digits. Input: the text. Output: the answer.
-fn valid_sha(sha256: &str) -> bool {
+pub(crate) fn valid_sha(sha256: &str) -> bool {
     sha256.len() == 64
         && sha256
             .bytes()
