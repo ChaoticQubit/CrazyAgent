@@ -1075,6 +1075,62 @@ fn a_supervisor_probe_runs_in_its_own_folder_the_engine_removes_after() {
     );
 }
 
+/// A good answer of the supervisor probe is asked once for a helper, a data folder and a
+/// bubblewrap, again when one of them is another or the helper's file is replaced, a bad answer is
+/// asked each time, and as root nothing is asked.
+#[test]
+fn a_good_supervisor_answer_is_kept_until_what_it_depends_on_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let place = temp.path().canonicalize().unwrap();
+    let [data, other] = ["data", "other"].map(|name| place.join(name));
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&other).unwrap();
+    let seen = place.join("seen");
+    let helper = place.join("helper");
+    let fake = |answer: u8| {
+        let next = place.join("next");
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = {PROBE_SUPERVISOR} ] || exit 0\necho asked >> '{}'\nexit {answer}\n",
+            seen.display()
+        );
+        fs::write(&next, script).unwrap();
+        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&next, &helper).unwrap();
+    };
+    let asked = || {
+        fs::read_to_string(&seen)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let kept = KeptAnswer::none();
+    let held = |data: &Path| supervision_kept(&kept, &helper, None, data, false);
+    let scoped = Some(Supervision { signals: false });
+    fake(1);
+    assert_eq!([held(&data), held(&data)], [None, None]);
+    assert_eq!(asked(), 2, "a bad answer is not kept");
+    fake(0);
+    assert_eq!([held(&data), held(&data), held(&data)], [scoped; 3]);
+    assert_eq!(asked(), 3, "a good answer is asked once");
+    assert_eq!(held(&other), scoped);
+    assert_eq!(asked(), 4, "another data folder");
+    fake(1);
+    assert_eq!(held(&other), None, "another helper");
+    assert_eq!(asked(), 5);
+    assert_eq!(supervision_kept(&kept, &helper, None, &data, true), None);
+    let missing = place.join("missing");
+    assert_eq!(
+        supervision_kept(&kept, &helper, Some(&missing), &data, false),
+        None
+    );
+    assert_eq!(
+        asked(),
+        5,
+        "as root and with no bubblewrap to nest in nothing is asked"
+    );
+}
+
 /// The helper refuses every variable that makes glibc load code, the dynamic loader's and gconv's,
 /// and no other: a name that only starts with `LD`, holds `LD_` later, or differs in case still
 /// passes.

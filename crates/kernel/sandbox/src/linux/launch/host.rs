@@ -84,6 +84,60 @@ pub(super) fn supervises(helper: &Path, bwrap: Option<&Path>, data: &Path, root:
     held
 }
 
+/// What the supervisor's answer depends on: the helper and the bubblewrap as they stand, the data
+/// folder and the settings of this Linux that decide whether it may start ([`SUPERVISOR_SETTINGS`]).
+type SupervisorAsked = (
+    FileMark,
+    Option<FileMark>,
+    PathBuf,
+    [Option<String>; SUPERVISOR_SETTINGS.len()],
+);
+
+/// The kernel settings that let bubblewrap make a user namespace and the supervisor take a copy of
+/// a descriptor of the agent it started.
+const SUPERVISOR_SETTINGS: [&str; 2] = [APPARMOR_USERNS, "/proc/sys/kernel/yama/ptrace_scope"];
+
+/// The supervision [`supervision_held`] found, read by the host facts and every launch alike.
+static SUPERVISOR_READ: KeptAnswer<SupervisorAsked, Supervision> = KeptAnswer::none();
+
+/// What the call supervisor holds here, from one answer the Agent access page and every launch
+/// read: a good answer of [`supervises`] is kept until something it depends on changes
+/// ([`SupervisorAsked`]), a bad one is asked again each time. A launch whose supervisor then does
+/// not start runs nothing ([`crate::linux::helper`]), so a kept answer opens no unsupervised run.
+/// Inputs: those of [`supervises`]. Output: the supervision, or none.
+pub(super) fn supervision_held(
+    helper: &Path,
+    bwrap: Option<&Path>,
+    data: &Path,
+    root: bool,
+) -> Option<Supervision> {
+    supervision_kept(&SUPERVISOR_READ, helper, bwrap, data, root)
+}
+
+/// [`supervision_held`] over one cell.
+pub(super) fn supervision_kept(
+    kept: &KeptAnswer<SupervisorAsked, Supervision>,
+    helper: &Path,
+    bwrap: Option<&Path>,
+    data: &Path,
+    root: bool,
+) -> Option<Supervision> {
+    if root {
+        return None;
+    }
+    let nest = match bwrap {
+        Some(bwrap) => Some(FileMark::read(bwrap)?),
+        None => None,
+    };
+    let settings = SUPERVISOR_SETTINGS.map(|path| fs::read_to_string(path).ok());
+    let asked = (FileMark::read(helper)?, nest, data.to_path_buf(), settings);
+    kept.answer(asked, || {
+        supervises(helper, bwrap, data, root).then(|| Supervision {
+            signals: bwrap.is_none() && !passes(Command::new(helper).arg(SCOPED)),
+        })
+    })
+}
+
 /// Runs a probe ([`probe_said`]) and, when it failed, writes what it said to `log` as one
 /// line ([`probe_log`]). A log that cannot take the line is passed over, since the refusal
 /// still names the reason. Inputs: the probe command and the log, the engine's stderr.
@@ -386,7 +440,7 @@ pub(crate) fn restricts(setting: Option<&str>) -> bool {
 /// kernel scopes signals (the helper's `--scoped`), whether a launch gives the agent a
 /// process namespace ([`nest_held`], the answer every launch reads, or the plain probe
 /// fails), whether the call supervisor
-/// holds ([`supervises`]), whether a nested agent gets a routed network of its own
+/// holds ([`supervision_held`]), whether a nested agent gets a routed network of its own
 /// ([`route_held`], the answer every launch reads), whether this runs as root and whether
 /// AppArmor's user namespace restriction, which never covers root, is why nothing nests
 /// ([`restricts`]). Inputs: the helper and the engine's data folder, none where no probe
@@ -403,7 +457,8 @@ pub fn read_host(helper: &Path, data: Option<&Path>) -> crate::host::LinuxHost {
     let nested = usable && bwrap.is_some_and(apart);
     let root = rustix::process::geteuid().is_root();
     let nest = bwrap.filter(|_| nested);
-    let supervised = held && data.is_some_and(|data| supervises(helper, nest, data, root));
+    let supervised =
+        held && data.is_some_and(|data| supervision_held(helper, nest, data, root).is_some());
     let routed = held && nest.is_some_and(|bwrap| route_held(bwrap, helper, true));
     let setting = fs::read_to_string(APPARMOR_USERNS).ok();
     let armored = !nested && !root && restricts(setting.as_deref());

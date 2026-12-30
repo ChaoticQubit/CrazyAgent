@@ -41,6 +41,9 @@ pub mod host;
 /// The Sandboxed IDE terminal: its launch, the confined shell command and pane command
 /// built from it, and the owner's login shell.
 pub mod ide_shell;
+/// A good probe answer kept with what it depends on, and the mark of a file it depends on.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod kept_answer;
 /// The plain lines and refusal codes a launch shows when a Linux or Windows sandbox cannot
 /// hold something, and the check that tells the Windows loopback refusal apart.
 pub mod lines;

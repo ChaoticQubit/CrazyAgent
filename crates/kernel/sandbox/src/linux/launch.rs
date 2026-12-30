@@ -1,5 +1,6 @@
 use crate::error::{SandboxError, invalid};
 use crate::hidden_paths::HIDDEN_MAX;
+use crate::kept_answer::{FileMark, KeptAnswer};
 use crate::linux::places::{Bound, bound_args, bound_roots};
 use crate::net::{SandboxNetwork, SandboxRemote};
 use crate::paths::clean_absolute;
@@ -355,7 +356,7 @@ impl LinuxSandbox {
     }
 
     /// Puts this launch under the call supervisor when the owner's setting is On and the
-    /// probe in the engine's data folder holds ([`supervises`]); bubblewrap alone never runs
+    /// probe in the engine's data folder holds ([`supervision_held`]); bubblewrap alone never runs
     /// it. Off keeps the launch as it was; so does a failed probe, which says so on stderr and
     /// marks the kept host unsupervised ([`forget_supervisor`]). Inputs: the choice and the
     /// data folder, none where no probe may run. Output: the sandbox.
@@ -366,24 +367,17 @@ impl LinuxSandbox {
         }
         let root = rustix::process::geteuid().is_root();
         let holds = |helper: &PathBuf, bwrap: Option<&Path>| {
-            data.is_some_and(|data| supervises(helper, bwrap, data, root))
+            data.and_then(|data| supervision_held(helper, bwrap, data, root))
         };
-        let supervision = match &self.backend {
-            LinuxBackend::Landlock { helper } if holds(helper, None) => {
-                let scoped = passes(Command::new(helper).arg(SCOPED));
-                Some(Supervision { signals: !scoped })
-            }
-            LinuxBackend::Nested { bwrap, helper } if holds(helper, Some(bwrap.as_path())) => {
-                Some(Supervision { signals: false })
-            }
-            LinuxBackend::Landlock { .. } | LinuxBackend::Nested { .. } => {
-                eprintln!("linux_supervisor_not_started: this launch runs unsupervised");
-                forget_supervisor(&HOST_READ);
-                None
-            }
-            LinuxBackend::Bubblewrap { .. } => None,
+        self.supervision = match &self.backend {
+            LinuxBackend::Landlock { helper } => holds(helper, None),
+            LinuxBackend::Nested { bwrap, helper } => holds(helper, Some(bwrap.as_path())),
+            LinuxBackend::Bubblewrap { .. } => return self,
         };
-        self.supervision = supervision;
+        if self.supervision.is_none() {
+            eprintln!("linux_supervisor_not_started: this launch runs unsupervised");
+            forget_supervisor(&HOST_READ);
+        }
         self
     }
 
