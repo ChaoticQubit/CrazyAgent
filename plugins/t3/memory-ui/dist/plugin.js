@@ -1025,11 +1025,12 @@ function groups(notes                 , here               , places        )    
   const drawn         = [];
   let last = "";
   for (const note of notes) {
+    const scope = note.state === "waiting" ? "waiting" : `in ${JSON.stringify(note.project)}`;
     const title = note.state === "waiting" ? "Waiting for you"
       : note.project === null ? "Every project"
         : note.project === here ? "This project" : clean(places.get(note.project) ?? "A project");
-    if (title !== last) drawn.push(heading(title));
-    last = title;
+    if (scope !== last) drawn.push(heading(title));
+    last = scope;
     drawn.push(card(note, here, places));
   }
   return drawn;
@@ -1148,13 +1149,16 @@ let after                = null;
 let next                = null;
 let problem = "";
 
-async function projectNames(host      )                                       {
+const UNREAD = "Couldn't read your projects. Try again.";
+const HEADINGS = new Set(["Waiting for you", "Every project", "This project"]);
+
+async function projectNames(host      )                                              {
   const found = new Map                ();
   let from                = null;
   for (let page = 0; page < NAME_PAGES; page += 1) {
     const read = await projects(host, from, NAME_PAGE);
-    if (!read.ok) break;
-    for (const each of read.value.items) found.set(each.id, each.name);
+    if (!read.ok) return null;
+    for (const each of read.value.items) found.set(each.id, HEADINGS.has(each.name) ? `Project: ${each.name}` : each.name);
     const last = read.value.items.at(-1);
     if (!read.value.more || last === undefined) break;
     from = last.id;
@@ -1208,10 +1212,13 @@ async function render(host      , input             )                       {
   if (!read.ok) {
     return paged(stack(...top, el({ kind: "load_error", text: "Couldn't load your notes." }), row(button("Try again", "retry"))));
   }
-  names = await projectNames(host);
+  const known = await projectNames(host);
+  names = known ?? new Map();
   drawn = read.value.notes;
+  if (known === null && (form?.kind === "move" || form?.kind === "from")) form = null;
   next = read.value.next;
-  const said = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
+  const wrong = problem !== "" ? problem : known === null ? UNREAD : "";
+  const said = wrong === "" ? [] : [el({ kind: "notice", text: wrong, tone: "danger" })];
   if (form?.kind === "found") return paged(stack(...top, foundCard(form.found, said)));
   const opening = form === null
     ? [...said, row(
@@ -1247,7 +1254,12 @@ function sentence(refusal         )         {
 }
 
 async function placed(host      , sent        )                                     {
-  names = await projectNames(host);
+  const known = await projectNames(host);
+  if (known === null) {
+    problem = UNREAD;
+    return undefined;
+  }
+  names = known;
   const found = offered(here, names).find(([, project]) => choice(project) === sent);
   if (found === undefined || (found[1] !== null && !names.has(found[1]))) {
     problem = "That project is gone. Pick another place.";
