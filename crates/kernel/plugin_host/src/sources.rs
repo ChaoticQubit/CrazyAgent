@@ -9,7 +9,7 @@ use crate::Refused;
 use crate::embedding::valid_name;
 use crate::generated::permissions::PERMISSIONS;
 use crate::grants::tier_word;
-use crate::manifest::{self, MANIFEST_BYTES_MAX, Manifest, Ui};
+use crate::manifest::{self, MANIFEST_BYTES_MAX, Manifest, OUTSIDE_REVISION, Ui};
 use crate::problem::Problem;
 use crate::registry::folder::os::{self, Dir, Kind};
 use crate::registry::folder::remove_tree;
@@ -35,6 +35,8 @@ const PAGE_FILE: &str = "page.js";
 const DROPPED_AT_ONCE: usize = 64;
 /// The start of every name the app keeps for itself.
 const APP_PREFIX: &str = "crazyagent";
+/// The ids the app keeps for itself beside those of its bundled plugins.
+const APP_IDS: [&str; 2] = ["host", "questions"];
 
 /// What an approval recorded: the plugin and the SHA-256 of its whole copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +75,8 @@ pub struct ReviewFile {
 }
 
 /// One permission a reviewed plugin asks for: its name, the highest tier among the
-/// capabilities it opens, and whether the approved copy did not hold it.
+/// capabilities it opens, and whether it has grown: the approved copy did not hold it, or was
+/// approved under an older revision of the outside list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewPermission {
     pub name: String,
@@ -141,9 +144,13 @@ pub(crate) fn bundle_sha(files: &[(&str, &[u8])]) -> String {
 }
 
 /// Whether a character shows nothing, reorders what stands around it, or breaks a line where a
-/// reader sees none: controls but a tab and a line feed, soft hyphens, fillers, zero-width and
-/// direction marks, line separators, variation selectors, interlinear, shorthand, music and tag
-/// controls. Input: the character. Output: the answer.
+/// reader sees none, the rule for every text a review takes in: a control but a tab and a line
+/// feed; a Unicode default ignorable code point, which holds the soft hyphen, fillers,
+/// zero-width and direction marks, variation selectors and shorthand, music and tag controls;
+/// a line or paragraph separator; an interlinear annotation mark; and a code point drawn blank
+/// or as nothing without being ignorable, which are the blank braille pattern, the object
+/// replacement mark, the Egyptian hieroglyph format controls and blanks, the Khitan filler and
+/// the null notehead. Input: the character. Output: the answer.
 fn hides(mark: char) -> bool {
     (mark.is_control() && mark != '\n' && mark != '\t')
         || matches!(
@@ -159,12 +166,16 @@ fn hides(mark: char) -> bool {
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
                 | '\u{3164}'
                 | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
-                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{FFF0}'..='\u{FFFC}'
+                | '\u{13430}'..='\u{13442}'
+                | '\u{16FE4}'
                 | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D159}'
                 | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E0FFF}'
         )
@@ -186,13 +197,34 @@ fn shown<'t>(bytes: &'t [u8], file: &str) -> Result<&'t str, Problem> {
     Ok(text)
 }
 
-/// The picked folder as a review names it. Input: the path. Output: its text, or
-/// `plugin_code_hidden_text` for one that is not UTF-8 or holds a character that does not show,
-/// a tab or line break included.
+/// Whether a character stands in a block Unicode gives to right-to-left scripts, whose
+/// letters, digits and marks reorder the text around them on screen. Input: the character.
+/// Output: the answer.
+fn right_to_left(mark: char) -> bool {
+    matches!(
+        mark,
+        '\u{0590}'..='\u{08FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+    )
+}
+
+/// The picked folder as a review names it, one line read left to right with U+0020 as its
+/// only space. Input: the path. Output: its text, or `plugin_code_hidden_text` for one that is
+/// not UTF-8 or holds a character that does not show, a control, any other space or a
+/// right-to-left character.
 fn shown_folder(source: &Path) -> Result<String, Problem> {
+    let misleads = |mark: char| {
+        mark.is_control()
+            || hides(mark)
+            || right_to_left(mark)
+            || (mark.is_whitespace() && mark != ' ')
+    };
     source
         .to_str()
-        .filter(|path| !path.chars().any(|mark| mark.is_control() || hides(mark)))
+        .filter(|path| !path.chars().any(misleads))
         .map(str::to_owned)
         .ok_or_else(|| Problem::new("plugin_code_hidden_text", None, Some("folder")))
 }
@@ -221,11 +253,12 @@ fn page(manifest: &Manifest) -> &Ui {
 }
 
 /// Whether a plugin may come from outside the app as the app stands now: what
-/// [`manifest::check_outside`] allows, under a name the app does not hold itself. Input: the
+/// [`manifest::check_outside`] allows, under a name the app does not hold itself: none of a
+/// bundled plugin, none of [`APP_IDS`] and none starting with [`APP_PREFIX`]. Input: the
 /// manifest. Output: Ok, or the refusal.
 fn allowed(manifest: &Manifest) -> Result<(), Problem> {
     let plugin = manifest.plugin.as_str();
-    if registry::name_taken(plugin) || plugin.starts_with(APP_PREFIX) {
+    if registry::name_taken(plugin) || APP_IDS.contains(&plugin) || plugin.starts_with(APP_PREFIX) {
         return Err(Problem::new("plugin_outside_name", None, Some("plugin")));
     }
     manifest::check_outside(manifest).map_err(|(code, key)| Problem::new(code, None, Some(key)))
@@ -262,13 +295,14 @@ pub fn approval(db: &Connection, plugin: &str) -> Result<Option<String>, Refused
     Ok(approved.filter(|sha256| valid_name(plugin) && valid_sha(sha256)))
 }
 
-/// Every approved plugin with the SHA-256 it was approved at, by name. Input: the store
-/// connection. Output: the approvals, or `app_plugins_unavailable`.
+/// Every approved plugin with the SHA-256 it was approved at, by name; an approval under a name
+/// a bundled plugin holds is left out. Input: the store connection. Output: the approvals, or
+/// `app_plugins_unavailable`.
 pub fn approvals(db: &Connection) -> Result<Vec<Approved>, Refused> {
     let mut statement = db
         .prepare("SELECT name, sha256 FROM app_plugin_trust WHERE name LIKE 'code:%' ORDER BY name")
         .map_err(sqlite)?;
-    statement
+    let kept: Vec<Approved> = statement
         .query_map([], |row| {
             let key: String = row.get(0)?;
             Ok(Approved {
@@ -281,7 +315,26 @@ pub fn approvals(db: &Connection) -> Result<Vec<Approved>, Refused> {
         })
         .map_err(sqlite)?
         .collect::<Result<_, _>>()
-        .map_err(sqlite)
+        .map_err(sqlite)?;
+    Ok(kept
+        .into_iter()
+        .filter(|held| !registry::name_taken(&held.plugin))
+        .collect())
+}
+
+/// Whether an approval was made under an older revision of the outside list than the app
+/// holds. Inputs: the store connection and the plugin. Output: the answer, true where the row
+/// names no revision, or `app_plugins_unavailable`.
+fn outgrown(db: &Connection, plugin: &str) -> Result<bool, Refused> {
+    let kept: Option<String> = db
+        .query_row(
+            "SELECT hosts FROM app_plugin_trust WHERE name=?1",
+            [code_key(plugin)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite)?;
+    Ok(kept.is_some_and(|text| text.parse().unwrap_or(0) < OUTSIDE_REVISION))
 }
 
 /// Reads one file of a held folder without following a link, at most `max` bytes. A file with
@@ -453,8 +506,15 @@ fn tier_of(permission: &str) -> String {
 }
 
 /// Says what an approval of one copy would approve. Inputs: the copy, the folder it came from,
-/// whether it replaces an approved one, and that one when it still reads. Output: the review.
-fn review(copy: &Copy, source: String, replaces: bool, earlier: Option<&Copy>) -> Review {
+/// whether it replaces an approved one, that one when it still reads, and whether that approval
+/// is [`outgrown`]. Output: the review.
+fn review(
+    copy: &Copy,
+    source: String,
+    replaces: bool,
+    earlier: Option<&Copy>,
+    regrown: bool,
+) -> Review {
     let manifest = &copy.manifest;
     let files_of = |copy: &Copy| {
         [
@@ -506,7 +566,7 @@ fn review(copy: &Copy, source: String, replaces: bool, earlier: Option<&Copy>) -
         .map(|asked| ReviewPermission {
             name: asked.clone(),
             tier: tier_of(asked),
-            added: !held.contains(asked),
+            added: regrown || !held.contains(asked),
         })
         .collect();
     files.sort_by_key(|file| file.change);
@@ -537,6 +597,7 @@ pub fn stage(db: &Connection, root: &Path, source: &Path) -> Result<Review, Prob
     let copy = read_plugin(db, root, source)?;
     let plugin = copy.manifest.plugin.as_str();
     let approved = approval(db, plugin).map_err(restated)?;
+    let regrown = outgrown(db, plugin).map_err(restated)?;
     let _held = hold();
     let store = open_store(root, true)?.ok_or_else(unavailable)?;
     let earlier = approved.as_deref().and_then(|sha256| {
@@ -544,7 +605,8 @@ pub fn stage(db: &Connection, root: &Path, source: &Path) -> Result<Review, Prob
             .ok()
             .filter(|kept| kept.sha256 == sha256)
     });
-    let review = review(&copy, from, approved.is_some(), earlier.as_ref());
+    let replaces = approved.is_some();
+    let review = review(&copy, from, replaces, earlier.as_ref(), regrown);
     if let Err(refused) = write_staged(&store, &copy) {
         let _ = clear(&store, STAGING);
         return Err(refused);
@@ -586,6 +648,7 @@ pub fn approve(
     let approval = Event::CodeApproved {
         plugin: plugin.to_owned(),
         sha256: sha256.to_owned(),
+        revision: OUTSIDE_REVISION,
         approved_ms,
     };
     if record(db, approval).is_err() {
@@ -650,6 +713,13 @@ pub(crate) fn remove(db: &Connection, root: &Path, plugin: &str) -> Result<(), R
             plugin: plugin.to_owned(),
         },
     )?;
+    drop_kept(root, plugin)
+}
+
+/// Deletes every copy the app keeps of one plugin, one still waiting for an answer included.
+/// Inputs: the engine root and the plugin. Output: Ok, or `plugin_code_store_unavailable` with
+/// the rest left for [`sweep`].
+pub(crate) fn drop_kept(root: &Path, plugin: &str) -> Result<(), Refused> {
     let gone = || -> Result<(), Problem> {
         let _held = hold();
         let Some(store) = open_store(root, false)? else {
@@ -665,9 +735,11 @@ pub(crate) fn remove(db: &Connection, root: &Path, plugin: &str) -> Result<(), R
 
 /// Reads a plugin's approved copy and only that copy, never the folder it came from: every
 /// file without following a link, the whole copy hashed again and matched against the
-/// approval, then held to what a plugin from outside may be today. Inputs: the store
+/// approval, then held to what a plugin from outside may be today and to the revision of the
+/// outside list it was approved under. Inputs: the store
 /// connection, the engine root and the plugin. Output: the copy,
-/// `plugin_code_needs_approval` with no approval, `plugin_code_changed` when the copy is gone,
+/// `plugin_code_needs_approval` with no approval or one under an older revision,
+/// `plugin_code_changed` when the copy is gone,
 /// linked, past its bounds or differs, the refusal of a plugin the app no longer takes, or
 /// `plugin_code_store_unavailable`.
 pub fn load(db: &Connection, root: &Path, plugin: &str) -> Result<Copy, Problem> {
@@ -681,5 +753,8 @@ pub fn load(db: &Connection, root: &Path, plugin: &str) -> Result<Copy, Problem>
         return Err(changed());
     }
     allowed(&copy.manifest)?;
+    if outgrown(db, plugin).map_err(restated)? {
+        return Err(problem("plugin_code_needs_approval"));
+    }
     Ok(copy)
 }

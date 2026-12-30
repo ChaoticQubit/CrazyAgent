@@ -1,4 +1,7 @@
 use super::*;
+use crate::generated::permissions::BUNDLED_GRANTS;
+use crate::registry::{code_key, prepare, set_flag_row};
+use crate::{sources, store_log};
 
 #[test]
 fn bundled_plugins_turn_on_and_off_and_unknown_names_are_refused() {
@@ -467,4 +470,87 @@ fn a_bundled_plugin_is_never_removed() {
         code(remove(&case.db, &case.engine(), "ollama")),
         "app_plugin_bundled"
     );
+}
+
+/// Writes a copy of the approved page plugin as another one of the store folder would be kept.
+/// Inputs: the copy to take, the folder to make and the id its `plugin.toml` names.
+fn copy_as(from: &Path, to: &Path, id: &str) {
+    std::fs::create_dir(to).unwrap();
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for file in ["plugin.toml", "page.js"] {
+        std::fs::copy(from.join(file), to.join(file)).unwrap();
+    }
+    let manifest = to.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(manifest, text.replace("tally", id)).unwrap();
+}
+
+#[test]
+fn an_approval_under_a_name_now_bundled_goes_with_its_copy_and_switch() {
+    let case = case();
+    let source = case.temp.path().join("picked");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(
+        source.join("plugin.toml"),
+        "plugin = \"tally\"\ntier = \"t3\"\nkind = \"ui\"\nversion = 1\npermissions = []\nmodule = \"page.js\"\nfiles = [\"page.js\"]\n",
+    )
+    .unwrap();
+    std::fs::write(source.join("page.js"), "export const render = () => [];\n").unwrap();
+    let review = sources::stage(&case.db, &case.root, &source).unwrap();
+    sources::approve(&case.db, &case.root, "tally", &review.sha256, 1).unwrap();
+    let store = case.root.join(sources::CODE_FOLDER);
+    let tally = format!("tally.{}", review.sha256);
+    let code = BUNDLED_GRANTS[0].plugin;
+    for name in ["openai", code] {
+        let approved = store_log::Event::CodeApproved {
+            plugin: name.into(),
+            sha256: review.sha256.clone(),
+            revision: 1,
+            approved_ms: 1,
+        };
+        store_log::apply(&case.db, &approved).unwrap();
+        set_flag_row(&case.db, name, false).unwrap();
+        copy_as(
+            &store.join(&tally),
+            &store.join(format!("{name}.{}", review.sha256)),
+            name,
+        );
+    }
+    set_flag_row(&case.db, &code_key(code), false).unwrap();
+    copy_as(&store.join(&tally), &store.join(".waiting"), "openai");
+    let listed = || -> Vec<String> {
+        let approvals = sources::approvals(&case.db).unwrap();
+        approvals.into_iter().map(|kept| kept.plugin).collect()
+    };
+    assert_eq!(listed(), ["tally"]);
+
+    prepare(&case.db, &case.engine()).unwrap();
+
+    let mut kept: Vec<String> = std::fs::read_dir(&store)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, [tally]);
+    let trust = cells(&case.db, "app_plugin_trust");
+    let state = cells(&case.db, "app_plugin_state");
+    assert_eq!((trust.len(), state.len()), (4, 2), "{trust:?} {state:?}");
+    assert!(trust[0].contains("code:tally"), "{trust:?}");
+    assert!(state[0].contains(&code_key(code)), "{state:?}");
+    assert!(off_code_plugins(&case.db).unwrap().contains(code));
+}
+
+#[test]
+fn a_copy_store_that_cannot_be_opened_never_stops_the_bundled_plugins() {
+    let case = case();
+    let approved = store_log::Event::CodeApproved {
+        plugin: "openai".into(),
+        sha256: "a".repeat(64),
+        revision: 1,
+        approved_ms: 1,
+    };
+    store_log::apply(&case.db, &approved).unwrap();
+    std::fs::write(case.root.join(sources::CODE_FOLDER), b"not a folder").unwrap();
+    list(&case.db, &case.engine()).unwrap();
+    assert!(cells(&case.db, "app_plugin_trust").is_empty());
 }

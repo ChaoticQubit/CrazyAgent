@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+use crate::manifest::OUTSIDE_REVISION;
 use crate::problem::Problem;
 use crate::sources::{
     self, APPROVED_MAX, Approved, CODE_FOLDER, FileChange, MODULE_BYTES_MAX, Review, bundle_sha,
@@ -197,6 +198,7 @@ fn approving_what_was_shown_keeps_it_and_records_that_hash() {
         [Event::CodeApproved {
             plugin: "tally".into(),
             sha256: review.sha256.clone(),
+            revision: OUTSIDE_REVISION,
             approved_ms: 5,
         }]
     );
@@ -239,7 +241,7 @@ fn a_waiting_copy_changed_after_its_review_is_never_approved() {
             std::fs::write(kept.join("page.js"), NEWER).unwrap();
         }),
         ("manifest", |kept| {
-            let asks = MANIFEST.replace("[\"projects.read\"]", "[\"questions.read\"]");
+            let asks = MANIFEST.replace("[\"projects.read\"]", "[\"service.read\"]");
             std::fs::write(kept.join("plugin.toml"), asks).unwrap();
         }),
         ("missing", |kept| {
@@ -312,7 +314,7 @@ fn a_newer_pick_shows_what_changed_first_while_the_old_copy_runs() {
     let first = case.add();
     let asks = MANIFEST.replace("version = 1", "version = 2").replace(
         "[\"projects.read\"]",
-        "[\"projects.read\", \"questions.read\"]",
+        "[\"projects.read\", \"service.read\"]",
     );
     write_plugin(&case.source, &asks, MODULE);
     let review = case.stage().unwrap();
@@ -337,7 +339,7 @@ fn a_newer_pick_shows_what_changed_first_while_the_old_copy_runs() {
         .collect();
     assert_eq!(
         permissions,
-        [("questions.read", true), ("projects.read", false)]
+        [("service.read", true), ("projects.read", false)]
     );
     assert_eq!(case.load().unwrap().sha256, first.sha256);
     assert_eq!(case.names().len(), 2, "loading leaves the waiting copy");
@@ -678,6 +680,8 @@ fn a_name_the_app_holds_is_refused() {
         "ollama",
         "crazyagent",
         "crazyagent-tools",
+        "host",
+        "questions",
     ] {
         let case = case();
         write_plugin(&case.source, &MANIFEST.replace("tally", name), MODULE);
@@ -704,6 +708,12 @@ fn a_character_that_does_not_show_refuses_the_review() {
         '\u{fe0f}',
         '\u{feff}',
         '\u{e0041}',
+        '\u{2800}',
+        '\u{fffc}',
+        '\u{13430}',
+        '\u{13441}',
+        '\u{16fe4}',
+        '\u{1d159}',
     ] {
         let case = case();
         write_plugin(&case.source, &format!("# a{mark}b\n{MANIFEST}"), MODULE);
@@ -753,6 +763,51 @@ fn a_folder_whose_path_does_not_show_is_refused() {
 }
 
 #[test]
+fn a_folder_named_with_another_space_or_right_to_left_text_is_refused() {
+    let case = case();
+    for mark in [
+        '\u{a0}',
+        '\u{2009}',
+        '\u{202f}',
+        '\u{3000}',
+        '\u{2800}',
+        '\u{5d0}',
+        '\u{639}',
+        '\u{660}',
+        '\u{fb2a}',
+        '\u{fe8d}',
+        '\u{10800}',
+        '\u{1e900}',
+    ] {
+        let folder = case.temp.path().join(format!("pic{mark}ked"));
+        write_plugin(&folder, MANIFEST, MODULE);
+        assert_eq!(
+            refusal(sources::stage(&case.db, &case.root, &folder)),
+            named("plugin_code_hidden_text", "folder"),
+            "{mark:?}"
+        );
+    }
+    assert!(case.names().is_empty());
+}
+
+#[test]
+fn an_ordinary_folder_name_with_accents_or_in_japanese_is_reviewed() {
+    let case = case();
+    for name in [
+        "my tools",
+        "\u{c9}l\u{e9}onore",
+        "cafe\u{301}",
+        "\u{30d7}\u{30e9}\u{30b0}\u{30a4}\u{30f3} \u{65e5}\u{672c}\u{8a9e}",
+        "\u{304b}\u{3099}",
+    ] {
+        let folder = case.temp.path().join(name);
+        write_plugin(&folder, MANIFEST, MODULE);
+        let review = sources::stage(&case.db, &case.root, &folder).expect(name);
+        assert!(review.source.ends_with(name), "{name}");
+    }
+}
+
+#[test]
 fn files_the_manifest_does_not_list_are_never_kept() {
     let case = case();
     std::fs::write(case.source.join("notes.txt"), b"\x00not listed").unwrap();
@@ -772,6 +827,7 @@ fn one_more_plugin_than_the_app_keeps_is_refused() {
     let approved = |at: usize| Event::CodeApproved {
         plugin: format!("held-{at}"),
         sha256: "a".repeat(64),
+        revision: 1,
         approved_ms: 1,
     };
     let review = case.stage().unwrap();
@@ -964,6 +1020,7 @@ fn an_approved_copy_the_app_no_longer_takes_stops() {
     let approved = Event::CodeApproved {
         plugin: "tally".into(),
         sha256,
+        revision: 1,
         approved_ms: 1,
     };
     apply(&case.db, &approved).unwrap();
@@ -986,4 +1043,30 @@ fn a_forgotten_plugin_needs_approval_again() {
         Some("plugin_code_needs_approval".into()),
         "the same bytes added again ask again"
     );
+}
+
+#[test]
+fn an_approval_under_an_older_list_asks_again_and_shows_its_permissions_as_grown() {
+    let case = case();
+    let first = case.add();
+    case.db
+        .execute(
+            "UPDATE app_plugin_trust SET hosts='0' WHERE name='code:tally'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(code(case.load()), Some("plugin_code_needs_approval".into()));
+    let review = case.stage().unwrap();
+    assert!(review.replaces);
+    assert_eq!(review.sha256, first.sha256);
+    let grown: Vec<(&str, bool)> = review
+        .permissions
+        .iter()
+        .map(|asked| (asked.name.as_str(), asked.added))
+        .collect();
+    assert_eq!(grown, [("projects.read", true)]);
+    case.approve("tally", &review.sha256).unwrap();
+    assert_eq!(case.load().unwrap().sha256, first.sha256);
+    let again = case.stage().unwrap();
+    assert!(!again.permissions[0].added);
 }
