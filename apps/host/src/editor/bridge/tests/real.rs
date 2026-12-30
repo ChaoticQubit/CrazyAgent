@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{ask, refused, session};
 use crate::agents::AgentCaps;
-use crate::agents::terminal::{Action, Answer};
+use crate::agents::terminal::{Action, Answer, serve};
 use crate::agents::tests::{Case, PLUGIN};
 use crate::editor::bridge::{Bridge, FRAME_WORDS};
 use crate::poll_support::poll_until;
@@ -102,6 +102,12 @@ impl Real {
         reads(&self.file(id))
     }
 
+    /// Sends what the box beside a terminal sends. Output: the host's reply.
+    fn boxed(&self, id: &str, text: &str) -> serde_json::Value {
+        let action = json!({"do": "message", "id": id, "text": text});
+        serde_json::from_slice(&serve(Some(&self.caps), action)).unwrap()
+    }
+
     fn message(&self, id: &str, text: &str) -> serde_json::Value {
         let args = json!({"agent": id, "text": text});
         ask(
@@ -164,6 +170,34 @@ fn a_program_that_asks_or_has_not_started_gets_no_message() {
         assert_eq!(real.message(&id, "yes"), refused(code));
         assert_eq!(real.reads(&id), Some(Vec::new()), "{code}");
     }
+}
+
+#[test]
+fn the_box_beside_a_terminal_types_nothing_into_a_question_and_a_message_elsewhere() {
+    let asking = r"\033[?2004hDo you trust this folder?\r\n\342\235\257 1. Yes\r\n  2. No\r\n";
+    let real = Real::new(&KEEPS.replace("SCREEN", asking));
+    let id = real.terminal("Yes");
+    assert_eq!(
+        real.boxed(&id, "yes"),
+        json!({"refused": "agents_terminal_asking"})
+    );
+    assert_eq!(real.reads(&id), Some(Vec::new()));
+
+    let real = Real::new(&KEEPS.replace("SCREEN", BOXED));
+    let id = real.terminal("bypass permissions on");
+    assert_eq!(
+        real.boxed("s9", "yes"),
+        json!({"refused": "terminal_unknown"})
+    );
+    assert_eq!(real.boxed(&id, "go on"), json!({"done": true}));
+    let expected = "\x1b[200~go on\x1b[201~\r";
+    let mut got = Vec::new();
+    assert!(poll_until(Instant::now() + WAIT, || {
+        got = real.reads(&id).unwrap_or_default();
+        got.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() >= expected.len()
+    }));
+    let all: Vec<u8> = got.iter().flat_map(|(_, bytes)| bytes.clone()).collect();
+    assert_eq!(String::from_utf8_lossy(&all), expected);
 }
 
 #[test]

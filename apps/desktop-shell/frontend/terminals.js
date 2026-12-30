@@ -116,7 +116,16 @@ const UNSENT = Object.freeze({
   native_terminal_keys_off: "The program ended, so nothing was sent.",
   native_terminal_view_covered: "The terminal is partly hidden, so nothing was sent. Scroll it into view and close what is over it.",
   terminal_message_invalid: "That message is too long. Send it in parts.",
+  agents_terminal_asking: "The agent is asking you to choose, so nothing was sent. Answer it in the terminal.",
+  agents_terminal_unjudged: "CrazyAgent can't tell whether the agent is asking something, so nothing was sent. Answer or type in the terminal.",
+  agents_terminal_not_ready: "The program isn't ready for a message yet, so nothing was sent.",
+  agents_message_unconfirmed: "The text may be in the agent's terminal without having been sent. Check it before you send it again.",
+  agents_not_running: "The program ended, so nothing was sent.",
+  terminal_unknown: "The program ended, so nothing was sent.",
 });
+/** The refusals whose words send the owner to the terminal. */
+const ANSWERED_THERE = new Set(["agents_terminal_asking", "agents_terminal_unjudged"]);
+const TYPE_THERE = " To type there, choose Both under Settings, Terminal, Typing.";
 const NOT_SENT = "The message wasn't sent. Try again.";
 
 /** The open terminals and which one is in front. It asks the shell for everything and never
@@ -475,6 +484,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       } catch (error) {
         const code = String(error);
         message = Object.hasOwn(UNSENT, code) ? UNSENT[code] : NOT_SENT;
+        if (!keys() && ANSWERED_THERE.has(code)) message += TYPE_THERE;
         changed();
         return false;
       }

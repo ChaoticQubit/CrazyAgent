@@ -203,6 +203,8 @@ pub enum Command {
     Paste(String),
     PasteClipboard,
     Send(String),
+    /// Refuses as [`Command::Send`] would, typing nothing, and shows the latest output.
+    Ready,
     Jump,
     Close,
 }
@@ -747,7 +749,13 @@ impl Native {
             Command::Paste(text) => entry.pane.seed(&text)?,
             Command::PasteClipboard if !heard(entry.covered, &ViewEvent::Paste) => Action::Nothing,
             Command::PasteClipboard => owner_paste(&mut entry.pane, self.clip.read()),
-            Command::Send(_) if entry.covered => return Err("native_terminal_view_covered"),
+            Command::Send(_) | Command::Ready if entry.covered => {
+                return Err("native_terminal_view_covered");
+            }
+            Command::Ready => {
+                entry.pane.take_text()?;
+                Action::Local
+            }
             Command::Send(text) => {
                 let [paste, enter] = entry.pane.message(&text)?;
                 self.send(page, Wire::Message { paste, enter });

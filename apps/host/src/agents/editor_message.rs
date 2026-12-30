@@ -139,39 +139,91 @@ fn marked(row: &str) -> Option<char> {
     numbered.then_some(mark)
 }
 
+/// The run of an agent's terminal and whether its harness is Codex.
+type Addressed = (Owner, RunId, bool);
+
 impl AgentCaps {
     /// Gives a running agent a message that the project's editor wrote. One on a terminal gets
-    /// it typed as one message and then Enter, after a rest without which Enter would count as
-    /// part of it; the caller waits that long, and so do the owner's keys for that terminal.
-    /// Any other gets it as a follow-up.
+    /// it typed as [`Self::type_message`] types it, once [`alone`] finds nothing of the
+    /// owner's there. Any other gets it as a follow-up.
     /// Inputs: the agent's id and the text.
     ///
     /// # Errors
     ///
-    /// `agents_not_running`, the codes of [`keys`] and [`alone`],
-    /// `agents_message_unconfirmed` when the text
-    /// went in and its Enter did not, or a code of the run or of [`Self::send`].
+    /// `agents_not_running`, the codes of [`Self::type_message`] and [`alone`], or a code of
+    /// [`Self::send`].
     pub(crate) fn message_from_editor(&self, id: &str, text: String) -> Result<(), Refusal> {
         let gate = self.inputs.of(id);
         let mut typed = input_gate::hold(&gate);
-        let (owner, run, codex) = {
-            let mut held = self.held();
-            let codex = Self::record(&held, id)?.harness == "codex";
-            let live = held
-                .live
-                .get(id)
-                .ok_or_else(|| rejected("agents_not_running"))?;
-            if !matches!(live.driver, Driver::Terminal) {
-                drop(held);
-                return self.send(CALLER, id.to_owned(), text);
-            }
-            let (owner, run) = (live.leaves.owner, live.run);
-            self.renewed(&mut held, id)?;
-            (owner, run, codex)
+        let Some(to) = self.addressed(id)? else {
+            return self.send(CALLER, id.to_owned(), text);
         };
+        let since = typed.since(to.1, Instant::now());
+        self.type_message(&mut typed, id, to, &text, |printed| {
+            alone(since, to.2, printed)
+        })
+    }
+
+    /// Types what the owner wrote in the box beside an agent's terminal, as
+    /// [`Self::type_message`] types it. Inputs: the agent's id and the text.
+    ///
+    /// # Errors
+    ///
+    /// `terminal_unknown` for anything that is no running agent's terminal, else the codes of
+    /// [`Self::type_message`].
+    pub(super) fn message_from_box(&self, id: &str, text: &str) -> Result<(), Refusal> {
+        let gate = self.inputs.of(id);
+        let mut typed = input_gate::hold(&gate);
+        let terminal = matches!(
+            self.held().live.get(id).map(|live| &live.driver),
+            Some(Driver::Terminal)
+        );
+        if !terminal {
+            return Err(rejected("terminal_unknown"));
+        }
+        let to = self
+            .addressed(id)?
+            .ok_or_else(|| rejected("terminal_unknown"))?;
+        self.type_message(&mut typed, id, to, text, |_| Ok(()))
+    }
+
+    /// Where a message to a running agent is typed. Input: the agent's id. Output: none for
+    /// one that runs on no terminal.
+    fn addressed(&self, id: &str) -> Result<Option<Addressed>, Refusal> {
+        let mut held = self.held();
+        let codex = Self::record(&held, id)?.harness == "codex";
+        let live = held
+            .live
+            .get(id)
+            .ok_or_else(|| rejected("agents_not_running"))?;
+        if !matches!(live.driver, Driver::Terminal) {
+            return Ok(None);
+        }
+        let (owner, run) = (live.leaves.owner, live.run);
+        self.renewed(&mut held, id)?;
+        Ok(Some((owner, run, codex)))
+    }
+
+    /// Types one message into an agent's terminal and then Enter, after a rest without which
+    /// Enter would count as part of it. The caller waits that long, and so do the owner's keys
+    /// for that terminal. Inputs: the hold on the terminal's input, the agent's id, where it
+    /// runs, the text and what else the printed output has to pass.
+    ///
+    /// # Errors
+    ///
+    /// The codes of [`keys`] and `more`, `agents_message_unconfirmed` when the text went in
+    /// and its Enter did not, or a code of the run.
+    fn type_message(
+        &self,
+        typed: &mut input_gate::Typed,
+        id: &str,
+        (owner, run, codex): Addressed,
+        text: &str,
+        more: impl FnOnce(&[u8]) -> Result<(), &'static str>,
+    ) -> Result<(), Refusal> {
         let (printed, cut) = self.printed(owner, run)?;
-        let keys = keys(&text, codex, &printed, cut).map_err(rejected)?;
-        alone(typed.since(run, Instant::now()), codex, &printed).map_err(rejected)?;
+        let keys = keys(text, codex, &printed, cut).map_err(rejected)?;
+        more(&printed).map_err(rejected)?;
         Self::typed_in(&mut self.held(), id)?;
         self.runs.write(owner, run, &keys).map_err(failed)?;
         thread::sleep(typing::SETTLE);

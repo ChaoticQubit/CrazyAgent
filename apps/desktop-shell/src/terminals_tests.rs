@@ -677,3 +677,56 @@ fn a_digest_is_64_lowercase_hex_digits() {
     assert!(!super::is_digest(&"\u{e9}".repeat(32)));
     assert!(!super::is_digest(""));
 }
+
+#[test]
+fn a_message_for_an_agent_goes_to_the_host_whole_and_brings_its_answer_back() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["action"]["text"].as_str() {
+            Some("yes") => Reply::Say(r#"{"refused":"agents_terminal_asking"}"#),
+            Some("lost") => Reply::Silent,
+            _ => Reply::Say(DONE),
+        })
+        .await;
+        let session = stub.session();
+        assert_eq!(message_host(&session, "a1", "go on\nnow").await, Ok(()));
+        assert_eq!(
+            message_host(&session, "a1", "yes").await,
+            Err("agents_terminal_asking".to_owned())
+        );
+        let longest = "a".repeat(60 * 1024 - 64);
+        assert_eq!(message_host(&session, "a1", &longest).await, Ok(()));
+        assert_eq!(
+            message_host(&session, "a1", "lost").await,
+            Err("agents_message_unconfirmed".to_owned())
+        );
+        assert_eq!(
+            message_host(&session, "a1", &"\n".repeat(32 * 1024)).await,
+            Err("terminal_message_invalid".to_owned())
+        );
+        let sent = actions(&stub, "message");
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[2]["text"], longest.as_str());
+        assert_eq!(sent[0]["id"], "a1");
+        assert_eq!(sent[0]["text"], "go on\nnow");
+        assert!(actions(&stub, "input").is_empty());
+    });
+}
+
+#[test]
+fn a_view_tells_whether_a_shell_or_an_agent_is_behind_it() {
+    let terminals = Terminals::default();
+    let shell = Target::Shell {
+        project: "p1".into(),
+    };
+    let agent = Target::Attach {
+        id: "a1".into(),
+        project: "p1".into(),
+    };
+    terminals.keep("s1", "shell".into(), &shell);
+    terminals.keep("a1", "agent".into(), &agent);
+    terminals.shown("s1", 1).unwrap();
+    terminals.shown("a1", 2).unwrap();
+    assert_eq!(terminals.behind(1), Some(("s1".to_owned(), true)));
+    assert_eq!(terminals.behind(2), Some(("a1".to_owned(), false)));
+    assert_eq!(terminals.behind(3), None);
+}

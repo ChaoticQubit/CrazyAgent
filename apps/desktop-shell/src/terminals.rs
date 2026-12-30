@@ -37,6 +37,9 @@ const QUIET_GAP: Duration = Duration::from_millis(100);
 /// How long after the last typing or output a terminal counts as busy.
 const BUSY_FOR: Duration = Duration::from_millis(500);
 
+/// The most bytes of the action that carries a message, which with its session fits one frame.
+const MESSAGE_ACTION_BYTES_MAX: usize = 60 * 1024;
+
 /// How often and how long typing waits for a program that is not reading.
 const FULL_RETRIES: u32 = 500;
 const FULL_WAIT: Duration = Duration::from_millis(10);
@@ -246,6 +249,14 @@ impl Terminals {
         let mut held = self.held();
         let listed = held.get_mut(terminal).ok_or("terminal_unknown")?;
         Ok(listed.view.replace(view))
+    }
+
+    /// The terminal a view shows and whether it is a shell.
+    pub fn behind(&self, view: u64) -> Option<(String, bool)> {
+        self.held()
+            .values()
+            .find(|listed| listed.view == Some(view))
+            .map(|listed| (listed.terminal.clone(), listed.shell))
     }
 
     /// Forgets that a view shows its terminal, which stays open.
@@ -479,6 +490,32 @@ async fn read(session: &Session, terminal: &str, from: u64) -> Result<Output, En
         })
     })();
     parsed.ok_or_else(|| Ending::Refused("host_reply_malformed".to_owned()))
+}
+
+/// Has the host type a message into an agent's terminal and press Enter, which it does only
+/// where no question of the agent's can be hidden. Inputs: the session, the terminal and the
+/// text. Returns once the message went in.
+///
+/// # Errors
+///
+/// `terminal_message_invalid` for more than one request carries,
+/// `agents_message_unconfirmed` when the answer was lost, else the host's code.
+pub(crate) async fn message_host(
+    session: &Session,
+    terminal: &str,
+    text: &str,
+) -> Result<(), String> {
+    let action = json!({ "do": "message", "id": terminal, "text": text });
+    if action.to_string().len() > MESSAGE_ACTION_BYTES_MAX {
+        return Err("terminal_message_invalid".to_owned());
+    }
+    let reply = ask(session, Phase::Act, &action)
+        .await
+        .map_err(|lost| match lost {
+            Lost::NotSent(code) => code.to_owned(),
+            _ => "agents_message_unconfirmed".to_owned(),
+        })?;
+    refusal(&reply).map_or(Ok(()), Err)
 }
 
 /// Types bytes, waiting while the program's input queue is full. A refused chunk was not
