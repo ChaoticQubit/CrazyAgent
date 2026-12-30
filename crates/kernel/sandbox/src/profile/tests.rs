@@ -989,3 +989,23 @@ fn a_run_narrowed_to_git_starts_no_other_program() {
     assert!(!text[at + rule.len()..].contains("(allow process-exec"));
     assert!(!sandbox().profile().contains("(deny process-exec)\n"));
 }
+
+/// A run narrowed to one git opens no pipe and no device but `/dev/null`, by the last rule on
+/// reads; one that is not narrowed keeps its rules.
+#[cfg(unix)]
+#[test]
+fn a_run_narrowed_to_git_opens_no_pipe_and_no_device() {
+    use crate::profile::rules::ONLY_FILES_READ;
+    let (scratch, [project, home, tmp]) = folders();
+    let git = canonical(scratch.path()).unwrap().join("bin/git");
+    fs::create_dir(git.parent().unwrap()).unwrap();
+    fs::write(&git, "git").unwrap();
+    let sandbox = || {
+        let network = SandboxNetwork::Only(Vec::new());
+        ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network).unwrap()
+    };
+    let text = sandbox().starting_only_git(&git).unwrap().profile();
+    let at = text.find(ONLY_FILES_READ).expect("the rule");
+    assert!(!text[at..].contains("(allow file-read"));
+    assert!(!sandbox().profile().contains("(vnode-type FIFO)"));
+}
