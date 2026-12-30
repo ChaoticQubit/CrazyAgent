@@ -1,13 +1,20 @@
 use std::fs;
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use kernel_common::names::ENGINE_DATABASE;
+use kernel_storage::fs_home::home;
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 
 use super::mcp_tests::Owner;
 use super::skills_tests::owner;
-use crate::sdk_folders::STORE;
+use crate::daemon::dispatch::{Dispatch, Phase};
+use crate::poll_support::poll_until;
+use crate::projects_served_tests::owner_confirmed;
+use crate::sdk_folders::{STORE, claims};
+use crate::store;
 
 const PAGE: &str = "packs-ui";
 
@@ -104,4 +111,182 @@ fn a_skill_whose_unshown_file_changed_after_the_look_is_not_imported() {
     assert_eq!(done["output"][1]["problem"], Value::Null, "{done}");
     assert_eq!(listed(&owner), ["deploy"]);
     assert_eq!(copies(&owner), 1, "only the copy of the one that was added");
+}
+
+/// Long enough for any call of these rows that waits for nothing.
+const SOON: Duration = Duration::from_secs(20);
+
+fn call(dispatch: &Dispatch, capability: &str, input: &Value, confirmed: bool) -> Value {
+    let confirmed = confirmed.then(|| owner_confirmed(capability));
+    let input = input.to_string();
+    let reply = dispatch.call(PAGE, Phase::Act, capability, input.as_bytes(), confirmed);
+    serde_json::from_slice(&reply).expect("a reply")
+}
+
+/// Adds files to a skill, so that writing its copy takes a while.
+fn grow(home: &Path, name: &str) {
+    for at in 0..60 {
+        let file = format!(".claude/skills/{name}/part{at}.txt");
+        fs::write(home.join(file), "x".repeat(at)).expect("written");
+    }
+}
+
+/// Imports skills and, while their copy is on its way to the disk and cannot end, runs
+/// `meanwhile`. Output: the reply of the import and what the other work gave.
+fn while_copying<T: Send>(
+    owner: &Owner,
+    project: Option<&str>,
+    skills: &[Value],
+    meanwhile: impl FnOnce(&Dispatch) -> T + Send,
+) -> (Value, T) {
+    let store = owner.case.state_root().join(STORE);
+    let writing = || {
+        let names = fs::read_dir(&store).into_iter().flatten().flatten();
+        names
+            .into_iter()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".partial-"))
+    };
+    let input = json!({ "project": project, "skills": skills });
+    let dispatch = &owner.dispatch;
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| call(dispatch, "packs.import_skills", &input, true));
+        let mut halted = None;
+        let began = poll_until(Instant::now() + SOON, || {
+            let held = writing().then(claims::halted);
+            halted = held.filter(|_| writing());
+            halted.is_some()
+        });
+        assert!(began && !import.is_finished(), "the copy is on its way");
+        let (told, answer) = mpsc::channel();
+        scope.spawn(move || told.send(meanwhile(dispatch)));
+        let answer = answer.recv_timeout(SOON);
+        drop(halted);
+        let done = import.join().expect("ended");
+        (done, answer.expect("the other work waits for no copy"))
+    })
+}
+
+fn problems(done: &Value) -> Vec<&Value> {
+    let skills = done["output"].as_array().expect("an output").iter();
+    skills.map(|skill| &skill["problem"]).collect()
+}
+
+#[test]
+fn another_write_gets_through_while_a_skill_is_copied() {
+    let (owner, home) = having(&["review", "deploy"]);
+    grow(home.path(), "deploy");
+    import(&owner, None, &picked(&owner, &["review"]));
+    let skills = picked(&owner, &["deploy"]);
+    let (done, switched) = while_copying(&owner, None, &skills, |dispatch| {
+        let off = json!({ "name": "review", "project": null, "on": false });
+        call(dispatch, "packs.switch_skill", &off, false)
+    });
+    assert_eq!(switched["output"], Value::Null, "{switched}");
+    assert!(switched.get("output").is_some(), "{switched}");
+    assert_eq!(problems(&done), [&Value::Null], "{done}");
+    assert_eq!(listed(&owner), ["deploy", "review"]);
+}
+
+/// A project of the owner's in a projects folder of its own. Output: its id and the folder.
+fn project(owner: &Owner) -> (String, tempfile::TempDir) {
+    let folder = tempfile::tempdir().expect("a folder");
+    fs::create_dir(folder.path().join("shop")).expect("made");
+    let mut db = store::open(&owner.case.state_root()).expect("the store");
+    let tx = db.transaction().expect("a write");
+    home::set_home(&tx, &folder.path().canonicalize().expect("real")).expect("saved");
+    tx.commit().expect("stored");
+    let shop = json!({ "folder": "shop" });
+    let added = owner.call("projects-ui", "projects.adopt", &shop, false);
+    let id = added["output"]["id"].as_str().or(added["output"].as_str());
+    (id.expect("a project").to_owned(), folder)
+}
+
+#[test]
+fn a_project_removed_while_its_skills_are_copied_gets_none_of_them() {
+    let (owner, home) = having(&["deploy"]);
+    grow(home.path(), "deploy");
+    let skills = picked(&owner, &["deploy"]);
+    let gone = json!({ "kind": "failed", "code": "packs_project_gone" });
+    let never = import(&owner, Some("p9"), &skills);
+    assert_eq!(never["refusal"], gone, "{never}");
+    assert_eq!(
+        copies(&owner),
+        0,
+        "nothing is copied for a project not there"
+    );
+
+    let (shop, _folder) = project(&owner);
+    let (done, removed) = while_copying(&owner, Some(&shop), &skills, |dispatch| {
+        let project = json!({ "project": shop });
+        let confirmed = Some(owner_confirmed("projects.remove"));
+        let project = project.to_string();
+        let reply = dispatch.call(
+            "project-ui",
+            Phase::Act,
+            "projects.remove",
+            project.as_bytes(),
+            confirmed,
+        );
+        serde_json::from_slice::<Value>(&reply).expect("a reply")
+    });
+    assert!(removed.get("output").is_some(), "{removed}");
+    assert_eq!(done["refusal"], gone, "{done}");
+    assert!(listed(&owner).is_empty());
+    assert_eq!(copies(&owner), 0, "its copy goes");
+    let (shop, _folder) = project(&owner);
+    let done = import(&owner, Some(&shop), &skills);
+    assert_eq!(problems(&done), [&Value::Null], "{done}");
+}
+
+fn switch_page(dispatch: &Dispatch, on: bool) {
+    let input = json!({ "id": PAGE, "on": on, "stop_runs": false }).to_string();
+    let capability = "app_settings.switch_plugin";
+    let confirmed = Some(owner_confirmed(capability));
+    let reply = dispatch.call(
+        "settings-ui",
+        Phase::Act,
+        capability,
+        input.as_bytes(),
+        confirmed,
+    );
+    let reply: Value = serde_json::from_slice(&reply).expect("a reply");
+    assert!(reply.get("output").is_some(), "{reply}");
+}
+
+#[test]
+fn a_page_turned_off_while_its_skills_are_copied_adds_none() {
+    let (owner, home) = having(&["deploy"]);
+    grow(home.path(), "deploy");
+    let skills = picked(&owner, &["deploy"]);
+    let (done, ()) = while_copying(&owner, None, &skills, |dispatch| {
+        switch_page(dispatch, false);
+    });
+    assert_eq!(done["refusal"]["code"], "plugin_off", "{done}");
+    assert_eq!(copies(&owner), 0, "its copy goes");
+    switch_page(&owner.dispatch, true);
+    assert!(listed(&owner).is_empty());
+}
+
+#[test]
+fn two_imports_of_one_skill_at_once_add_it_once_with_its_copy() {
+    let (owner, home) = having(&["deploy"]);
+    grow(home.path(), "deploy");
+    let skills = picked(&owner, &["deploy"]);
+    let input = json!({ "project": null, "skills": skills });
+    let dispatch = &owner.dispatch;
+    let both: [Value; 2] = std::thread::scope(|scope| {
+        [(); 2]
+            .map(|()| scope.spawn(|| call(dispatch, "packs.import_skills", &input, true)))
+            .map(|import| import.join().expect("ended"))
+    });
+    let mut said: Vec<String> = both
+        .iter()
+        .map(|done| problems(done)[0].to_string())
+        .collect();
+    said.sort();
+    assert_eq!(said, ["\"packs_skill_taken\"", "null"], "{both:?}");
+    assert_eq!(copies(&owner), 1);
+    let detail = json!({ "name": "deploy", "from": "0" });
+    let detail = owner.call(PAGE, "packs.skill", &detail, false);
+    assert_eq!(detail["output"]["text"], "Do it.\n", "{detail}");
 }
