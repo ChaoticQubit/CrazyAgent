@@ -6,6 +6,8 @@ pub mod build;
 pub mod builtin;
 /// The variables the editor server starts with.
 pub mod env;
+/// The program a confined editor starts as git.
+pub mod git_shim;
 /// The parts of the pinned build that no setting can hide.
 pub mod hide;
 /// The settings the owner's projects and extensions cannot change.

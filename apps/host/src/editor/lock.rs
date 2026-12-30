@@ -4,7 +4,7 @@ use kernel_sandbox::ide_shell::owner_shell;
 use kernel_sandbox::policy::AgentAccess;
 use serde_json::{Map, Value, json};
 
-use super::{private, replace};
+use super::{git_shim, private, replace};
 
 #[cfg(test)]
 mod tests;
@@ -146,15 +146,17 @@ fn allowed() -> Option<Value> {
 
 /// Writes the lock before a server start: the machine settings, holding the locked keys and
 /// the extension allow list and nothing an earlier server left, and the list of locked keys.
-/// Inputs: the project's editor folder and the server data folder inside it, both private.
+/// Inputs: the project's editor folder and the server data folder inside it, both private, the
+/// project's level and the git a server below Full access runs through the host's program.
 ///
 /// # Errors
 ///
-/// `editor_settings_unwritable`, on which no server starts.
+/// `editor_settings_unwritable` or `editor_git_unwritable`, on which no server starts.
 pub fn write(
     folder: &Path,
     server_data: &Path,
     access: AgentAccess,
+    git: Option<&Path>,
 ) -> Result<Written, &'static str> {
     const UNWRITABLE: &str = "editor_settings_unwritable";
     assert!(server_data.starts_with(folder) && server_data != folder);
@@ -168,6 +170,10 @@ pub fn write(
         "extensions.allowed".to_owned(),
         allowed().ok_or(UNWRITABLE)?,
     );
+    if let Some(git) = git.filter(|_| access != AgentAccess::Full) {
+        let shim = git_shim::write(folder, &machine, git)?;
+        settings.extend(git_shim::settings(&shim));
+    }
     let written = Written {
         machine: machine.join("settings.json"),
         locked: folder.join(LOCKED_FILE),

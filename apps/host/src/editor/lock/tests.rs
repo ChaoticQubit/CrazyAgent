@@ -16,7 +16,7 @@ fn settings_an_earlier_server_left_cannot_turn_ai_on_or_add_an_extension() {
     fs::write(&outside, "kept").unwrap();
     std::os::unix::fs::symlink(&outside, machine.join("settings.json")).unwrap();
 
-    let written = write(&folder, &server_data, AgentAccess::Sandboxed).unwrap();
+    let written = write(&folder, &server_data, AgentAccess::Sandboxed, None).unwrap();
 
     let settings = read(&written.machine);
     assert_eq!(settings["chat.disableAIFeatures"], json!(true));
@@ -41,7 +41,7 @@ fn a_linked_settings_folder_is_refused() {
     fs::create_dir(&elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, user_data(&server_data)).unwrap();
     assert_eq!(
-        write(&folder, &server_data, AgentAccess::Sandboxed),
+        write(&folder, &server_data, AgentAccess::Sandboxed, None),
         Err("editor_settings_unwritable")
     );
     assert_eq!(fs::read_dir(elsewhere).unwrap().count(), 0);
@@ -69,7 +69,7 @@ fn a_new_terminal_is_one_of_the_extensions_at_the_projects_level_and_no_shell_of
     for access in AgentAccess::ALL {
         let held = tempfile::tempdir().unwrap();
         let folder = held.path().join("project");
-        let written = write(&folder, &folder.join("server-data"), access).unwrap();
+        let written = write(&folder, &folder.join("server-data"), access, None).unwrap();
         let settings = read(&written.machine);
         let default = &settings["terminal.integrated.defaultProfile.osx"];
         assert!(

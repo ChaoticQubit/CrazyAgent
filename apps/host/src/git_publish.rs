@@ -23,6 +23,8 @@ mod commit;
 #[cfg(unix)]
 mod confined;
 #[cfg(unix)]
+pub(crate) mod editor;
+#[cfg(unix)]
 mod files;
 #[cfg(unix)]
 mod held;
@@ -50,7 +52,15 @@ const FAILED: &str = "github_publish_failed";
 
 /// The host's folders and the maker of a run's own, or none where the host has no git.
 #[cfg(unix)]
-type Sandbox<'a> = Box<dyn Fn() -> Option<(HostLayout, ExecCaps)> + 'a>;
+type Sandbox<'a> = Box<dyn Fn() -> Option<(HostLayout, ExecCaps)> + Send + Sync + 'a>;
+
+/// The host's own folders and a maker of runs over them.
+#[cfg(unix)]
+fn installed() -> Option<(HostLayout, ExecCaps)> {
+    let layout = crate::layout::installed_layout()?;
+    let places = crate::search_places::places(&layout);
+    Some((layout.clone(), ExecCaps::new(layout, places)))
+}
 
 /// Where the owner's git keeps its settings: the home folder and the folder of settings.
 #[cfg(unix)]
@@ -104,11 +114,7 @@ impl<'a> GitPublish<'a> {
     ) -> Self {
         Self {
             root_of,
-            sandbox: Box::new(|| {
-                let layout = crate::layout::installed_layout()?;
-                let places = crate::search_places::places(&layout);
-                Some((layout.clone(), ExecCaps::new(layout, places)))
-            }),
+            sandbox: Box::new(installed),
             owner: OwnerGit::from_environment(),
             installs,
             stopping,

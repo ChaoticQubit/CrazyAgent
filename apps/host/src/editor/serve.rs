@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::bridge::Agents;
 use super::build::{self, Builds, Pin, State};
+use super::git_shim::OwnGit;
 use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
 use super::workspace::Section;
 use crate::agents::AgentCaps;
@@ -77,12 +78,13 @@ impl EditorHost {
         )
     }
 
-    /// The editor whose servers are each given a bridge to these agents. Each launch gets a
-    /// one-time capability, after the shipped extension alone was put in its place.
-    pub(crate) fn bridged(state: &Path, agents: Arc<AgentCaps>) -> Self {
+    /// The editor whose servers are each given a bridge to these agents and to the host's half
+    /// of git. Each launch gets a one-time capability, after the shipped extension alone was put
+    /// in its place.
+    pub(crate) fn bridged(state: &Path, agents: Arc<AgentCaps>, git: Arc<dyn OwnGit>) -> Self {
         let mut host = Self::new(state);
         let servers = Servers::new(state, &HOST_HOOKS, Timing::default());
-        host.servers = Arc::new(servers.with_bridge(agents));
+        host.servers = Arc::new(servers.with_bridge(agents).with_git(git));
         host
     }
 

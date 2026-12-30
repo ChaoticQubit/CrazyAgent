@@ -19,6 +19,7 @@ use kernel_sandbox::profile::warden::{self, FIRE_TIME, Warden};
 use rustix::process::{Pid, Signal};
 
 use super::bridge::{self, Bridge};
+use super::git_shim::OwnGit;
 use super::workspace::Section;
 use super::{builtin, env, lock, private, proxy, replace, token, workspace};
 
@@ -274,6 +275,7 @@ pub struct Servers {
     watching: AtomicBool,
     closed: AtomicBool,
     bridge: Option<Arc<dyn bridge::Agents>>,
+    git: Option<Arc<dyn OwnGit>>,
 }
 
 /// One open's hold on its project's editor. Dropping it ends the editor it still holds and
@@ -425,7 +427,16 @@ impl Servers {
             watching: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             bridge: None,
+            git: None,
         }
+    }
+
+    /// The same editors, where one below Full access starts the host's program as its git, and
+    /// that asks the host over the bridge. Without it such an editor's git only reads.
+    #[must_use]
+    pub(crate) fn with_git(mut self, git: Arc<dyn OwnGit>) -> Self {
+        self.git = Some(git);
+        self
     }
 
     /// The same editors, each started with a bridge to these agents. Without it a server is
@@ -797,7 +808,8 @@ impl Servers {
         let server_data = folder.join("server-data");
         let extensions = folder.join("extensions");
         private(&extensions).map_err(|_| STATE)?;
-        let written = lock::write(folder, &server_data, launch.policy.access)?;
+        let git = self.git.as_ref().and_then(|git| git.program());
+        let written = lock::write(folder, &server_data, launch.policy.access, git.as_deref())?;
         builtin::install(&extensions)?;
         let workspace = workspace::write(folder, &launch.root, &launch.agents)?;
         let (token_file, token) = token::issue(folder).map_err(|_| STATE)?;

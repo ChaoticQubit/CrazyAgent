@@ -28,6 +28,8 @@ use crate::context_rows::ContextRows;
 use crate::editor::serve::EditorHost;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
+#[cfg(unix)]
+use crate::git_publish::editor::EditorGit;
 use crate::layout::installed_layout;
 use crate::model_rows::{ModelRows, first_pool};
 use crate::project_policy::{self, PolicyCaps};
@@ -222,8 +224,10 @@ impl Dispatch {
     #[cfg(unix)]
     pub(crate) fn with_agents(self, agents: impl Into<Arc<AgentCaps>>) -> Self {
         let agents = agents.into();
+        let git = Arc::new(EditorGit::host());
+        let editor = EditorHost::bridged(&self.state_root, Arc::clone(&agents), git);
         Self {
-            editor: Arc::new(EditorHost::bridged(&self.state_root, Arc::clone(&agents))),
+            editor: Arc::new(editor),
             agents: Some(agents),
             ..self
         }
