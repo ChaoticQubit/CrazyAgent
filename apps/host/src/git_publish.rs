@@ -49,6 +49,7 @@ const SCRATCH: &str = "github-publish";
 
 #[cfg(unix)]
 const FAILED: &str = "github_publish_failed";
+#[cfg(unix)]
 const CANNOT_LOCK: &str = "github_publish_disk_cannot_lock";
 
 /// The host's folders and the maker of a run's own, or none where the host has no git.
