@@ -1,0 +1,189 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use kernel_sandbox::policy::AgentAccess;
+
+use super::LOOKED;
+use super::hidden_tests::{again, committed, graphed_at, hidden_since, listed, refusal, started};
+use crate::agents::land::steps::acting;
+use crate::agents::tests::git;
+
+/// The refusal of a start whose old graph could not be removed.
+const STAYS: &str = "agents_graph_copy_stays";
+
+/// Longer than a start takes and far shorter than a git run may.
+const SOON: Duration = Duration::from_secs(45);
+
+#[test]
+fn a_graph_folder_that_becomes_a_link_while_it_is_emptied_has_nothing_removed_behind_it() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    committed(&case, &agent, "notes.md");
+    hidden_since(&case, &plain);
+    let outside = case.project.parent().expect("a folder").join("outside");
+    fs::create_dir_all(outside.join("GRAPH_REPORT.md")).expect("a folder");
+    fs::write(outside.join("GRAPH_REPORT.md/own"), "own").expect("a file");
+    fs::write(outside.join("graph.json"), "own").expect("a file");
+    let folder = case.worktree(&agent).join("graphify-out");
+    let away = case.worktree(&agent).join("away");
+    let swapped = {
+        let outside = outside.clone();
+        move |point: &str| {
+            if point == LOOKED {
+                fs::rename(&folder, &away).expect("moved");
+                symlink(&outside, &folder).expect("a link");
+            }
+        }
+    };
+    let refused = acting(swapped, || refusal(&case, &agent));
+    assert_eq!(refused, STAYS);
+    for own in ["graph.json", "GRAPH_REPORT.md/own"] {
+        let text = fs::read_to_string(outside.join(own)).expect(own);
+        assert_eq!(text, "own", "{own}");
+    }
+    assert!(!case.worktree(&agent).join("away/graph.json").exists());
+}
+
+#[test]
+fn an_old_graph_moved_in_while_the_folder_is_emptied_refuses_the_start() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    hidden_since(&case, &plain);
+    let folder = case.worktree(&agent).join("graphify-out");
+    let away = case.worktree(&agent).join("away");
+    let swapped = move |point: &str| {
+        if point == LOOKED {
+            fs::rename(&folder, &away).expect("moved");
+            fs::create_dir(&folder).expect("a folder");
+            fs::copy(away.join("graph.json"), folder.join("graph.json")).expect("a copy");
+        }
+    };
+    assert_eq!(acting(swapped, || refusal(&case, &agent)), STAYS);
+}
+
+#[test]
+fn a_link_in_place_of_the_graph_folder_refuses_the_start_and_what_it_names_stays() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    hidden_since(&case, &plain);
+    let folder = case.worktree(&agent).join("graphify-out");
+    let away = case.worktree(&agent).join("away");
+    fs::rename(&folder, &away).expect("moved");
+    symlink(&away, &folder).expect("a link");
+    assert_eq!(refusal(&case, &agent), STAYS);
+    assert!(away.join("graph.json").exists() && folder.is_symlink());
+}
+
+#[test]
+fn a_folder_by_the_name_of_a_graph_file_refuses_the_start_and_keeps_what_is_in_it() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    committed(&case, &agent, "notes.md");
+    hidden_since(&case, &plain);
+    let graph = case.worktree(&agent).join("graphify-out/graph.json");
+    fs::remove_file(&graph).expect("removed");
+    fs::create_dir(&graph).expect("a folder");
+    fs::write(graph.join("own"), "own").expect("a file");
+    assert_eq!(refusal(&case, &agent), STAYS);
+    assert_eq!(fs::read_to_string(graph.join("own")).expect("own"), "own");
+}
+
+#[test]
+fn an_agent_on_its_own_branch_keeps_what_else_it_put_in_the_graph_folder() {
+    let (case, plain) = graphed_at(AgentAccess::OwnBranch);
+    let agent = started(&case);
+    committed(&case, &agent, "notes.md");
+    let folder = case.worktree(&agent).join("graphify-out");
+    fs::write(folder.join("draft.md"), "the agent's").expect("a file");
+    hidden_since(&case, &plain);
+    again(&case, &agent);
+    for own in ["notes.md", "draft.md"] {
+        let text = fs::read_to_string(folder.join(own)).expect(own);
+        assert_eq!(text, "the agent's", "{own}");
+    }
+    for name in super::FILES {
+        assert!(!folder.join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn an_old_graph_goes_whatever_the_letter_case_of_its_folder_or_the_agents_ignore_file_says() {
+    let renamed = |copy: &Path| {
+        fs::rename(copy.join("graphify-out"), copy.join("Graphify-Out")).expect("renamed");
+    };
+    let unignored = |copy: &Path| {
+        fs::write(copy.join(".gitignore"), "!/graphify-out/\n").expect("a file");
+    };
+    for access in [AgentAccess::Sandboxed, AgentAccess::OwnBranch] {
+        for (case_of, change) in [
+            ("renamed", &renamed as &dyn Fn(&Path)),
+            ("shown", &unignored),
+        ] {
+            let (case, plain) = graphed_at(access);
+            let agent = started(&case);
+            change(&case.worktree(&agent));
+            hidden_since(&case, &plain);
+            again(&case, &agent);
+            let graph = listed(&case, &agent).expect("the new graph");
+            assert!(
+                graph.contains("kept.txt") && !graph.contains("password_reset"),
+                "{access:?} {case_of}: {graph}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_graph_file_the_agent_committed_is_told_in_any_letter_case_of_its_folder() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    let copy = case.worktree(&agent);
+    fs::rename(copy.join("graphify-out"), copy.join("Graphify-Out")).expect("renamed");
+    fs::write(copy.join("Graphify-Out/graph.json"), "the agent's").expect("a file");
+    git(&copy, &["add", "-f", "Graphify-Out/graph.json"]);
+    git(&copy, &["commit", "-qm", "kept"]);
+    assert_eq!(
+        git(&copy, &["ls-files", "Graphify-Out"]),
+        "Graphify-Out/graph.json"
+    );
+    hidden_since(&case, &plain);
+    again(&case, &agent);
+    assert_eq!(listed(&case, &agent).as_deref(), Some("the agent's"));
+    assert!(!copy.join("graphify-out/GRAPH_REPORT.md").exists());
+}
+
+fn pipe(at: &Path) {
+    let made = Command::new("/usr/bin/mkfifo").arg(at).status();
+    assert!(made.expect("mkfifo runs").success(), "{at:?}");
+}
+
+#[test]
+fn a_pipe_named_as_an_ignore_file_does_not_hold_a_start_up() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    hidden_since(&case, &plain);
+    fs::create_dir(case.worktree(&agent).join("sub")).expect("a folder");
+    pipe(&case.worktree(&agent).join("sub/.gitignore"));
+    let since = Instant::now();
+    again(&case, &agent);
+    assert!(since.elapsed() < SOON, "{:?}", since.elapsed());
+    let graph = listed(&case, &agent).expect("the new graph");
+    assert!(!graph.contains("password_reset"), "{graph}");
+}
+
+#[test]
+fn a_git_that_does_not_answer_soon_refuses_the_start_and_leaves_the_graph() {
+    let (case, plain) = graphed_at(AgentAccess::Sandboxed);
+    let agent = started(&case);
+    hidden_since(&case, &plain);
+    let index = case.project.join(".git/worktrees").join(&agent.id);
+    fs::remove_file(index.join("index")).expect("removed");
+    pipe(&index.join("index"));
+    let since = Instant::now();
+    assert_eq!(refusal(&case, &agent), STAYS);
+    assert!(since.elapsed() < SOON, "{:?}", since.elapsed());
+    assert!(listed(&case, &agent).is_some());
+}

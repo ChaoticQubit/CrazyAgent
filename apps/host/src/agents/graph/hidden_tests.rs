@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, GraphState, Provide as _};
 use sdk::generated::storage::Provide as _;
@@ -14,6 +15,9 @@ use crate::agents::Projects;
 use crate::agents::tests::{Case, PLUGIN, git};
 use crate::project_policy::{LaunchPaths, launch_paths};
 use crate::projects_ns_tests::TestStorage;
+
+/// The project id the choices without a hidden folder are saved under.
+const PLAIN: &str = "plain";
 
 /// A project whose `private` folder is hidden once its plain answers are used up.
 struct Hiding {
@@ -33,7 +37,7 @@ impl Projects for Hiding {
             .plain
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, less)
         {
-            Ok(_) => Ok(LaunchPaths::default()),
+            Ok(_) => launch_paths(&*self.storage.lock().expect("storage"), PLAIN),
             Err(_) => launch_paths(&*self.storage.lock().expect("storage"), project),
         }
     }
@@ -45,6 +49,11 @@ impl Projects for Hiding {
 
 /// A case with a committed `private` folder and a built graph, nothing hidden yet.
 fn graphed() -> (Case, Arc<AtomicUsize>) {
+    graphed_at(AgentAccess::Sandboxed)
+}
+
+/// A case as [`graphed`] makes it whose agents start at a level.
+pub(super) fn graphed_at(access: AgentAccess) -> (Case, Arc<AtomicUsize>) {
     let mut case = Case::new();
     fs::create_dir(case.project.join("private")).expect("a folder");
     fs::write(case.project.join("private/password_reset.rs"), "x").expect("a file");
@@ -52,17 +61,23 @@ fn graphed() -> (Case, Arc<AtomicUsize>) {
     git(&case.project, &["commit", "-qm", "private"]);
     let storage = TestStorage::new();
     storage.writable.set(true);
-    let saved = serde_json::json!({
-        "policy": null, "read_paths": [], "version": 1,
-        "hidden_paths": [case.project.join("private")],
-    });
-    storage
-        .put(
-            "host_policy",
-            "p1".to_owned(),
-            saved.to_string().into_bytes(),
-        )
-        .expect("saved");
+    let policy = AgentPolicy {
+        access,
+        ..AgentPolicy::default()
+    };
+    let policy = serde_json::to_string(&policy).expect("a policy");
+    for (project, hidden) in [(PLAIN, vec![]), ("p1", vec![case.project.join("private")])] {
+        let saved = serde_json::json!({
+            "policy": policy, "read_paths": [], "version": 1, "hidden_paths": hidden,
+        });
+        storage
+            .put(
+                "host_policy",
+                project.to_owned(),
+                saved.to_string().into_bytes(),
+            )
+            .expect("saved");
+    }
     let plain = Arc::new(AtomicUsize::new(usize::MAX));
     case.caps.projects = Box::new(Hiding {
         root: case.project.clone(),
@@ -85,18 +100,18 @@ fn rebuild(case: &Case) {
     case.caps.refresh_graphs(&|| false);
 }
 
-fn started(case: &Case) -> Agent {
+pub(super) fn started(case: &Case) -> Agent {
     let agent = case.start().expect("started");
     case.printed(&agent, "ready");
     agent
 }
 
-fn again(case: &Case, agent: &Agent) {
+pub(super) fn again(case: &Case, agent: &Agent) {
     case.caps.restart(PLUGIN, agent.id.clone()).expect("again");
 }
 
 /// The names the agent's copy of the graph lists, none when it has no copy.
-fn listed(case: &Case, agent: &Agent) -> Option<String> {
+pub(super) fn listed(case: &Case, agent: &Agent) -> Option<String> {
     fs::read_to_string(case.worktree(agent).join("graphify-out/graph.json")).ok()
 }
 
@@ -165,7 +180,7 @@ fn a_folder_hidden_while_the_first_launch_is_under_way_is_not_in_the_agents_grap
     );
 }
 
-fn refusal(case: &Case, agent: &Agent) -> String {
+pub(super) fn refusal(case: &Case, agent: &Agent) -> String {
     match case.caps.restart(PLUGIN, agent.id.clone()) {
         Err(Refusal::Failed { code }) => code,
         other => panic!("{other:?}"),
@@ -185,7 +200,7 @@ fn an_agent_whose_graph_note_cannot_be_read_does_not_start() {
 }
 
 /// Hides `private` from an agent already started and builds the graph made without it.
-fn hidden_since(case: &Case, plain: &AtomicUsize) {
+pub(super) fn hidden_since(case: &Case, plain: &AtomicUsize) {
     untrack(case);
     plain.store(0, Ordering::SeqCst);
     rebuild(case);
@@ -242,7 +257,7 @@ fn a_cut_short_copy_that_cannot_be_removed_refuses_the_start_until_it_can() {
 }
 
 /// Commits a file of the agent's own under its graph folder.
-fn committed(case: &Case, agent: &Agent, name: &str) {
+pub(super) fn committed(case: &Case, agent: &Agent, name: &str) {
     let worktree = case.worktree(agent);
     fs::write(worktree.join("graphify-out").join(name), "the agent's").expect("a file");
     git(&worktree, &["add", "-f", &format!("graphify-out/{name}")]);
