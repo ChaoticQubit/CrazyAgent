@@ -2,13 +2,14 @@
 
 mod agent_windows;
 
-use agent_windows::{Agent, list};
+use agent_windows::{Agent, GIT, list};
 use crazyagent_win_sandbox::dacl::DRIVE_ROOT_RIGHTS;
 use crazyagent_win_sandbox::places::{CAPABILITY, CAPABILITY_NAME, Kind, same_entries};
 use crazyagent_win_sandbox::profile::Capability;
 use crazyagent_win_sandbox::{Place, closed_to_agents, elevated, fixed_drives};
 use std::fs::File;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::process::Command;
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, DeriveCapabilitySidsFromName, GetLengthSid, ImpersonateLoggedOnUser,

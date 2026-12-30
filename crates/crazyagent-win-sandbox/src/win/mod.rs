@@ -113,7 +113,7 @@ fn access_list(step: &'static str, path: &str) -> impl FnOnce(u32) -> BoundaryEr
 /// Starts one agent inside its boundary and waits for it. It takes back the ways that killed
 /// helpers left open for their agents, then what an earlier profile of this AppContainer granted
 /// and this one does not. It lets the container pass through the folders above the ones it is
-/// granted ([`ways_to`]), puts the planned entries in place and runs the agent ([`confined`]).
+/// granted, for an agent only ([`ways_to`]), puts the planned entries in place and runs the agent ([`confined`]).
 /// When the agent ended or did not start, it closes the container's ways again, unless another
 /// run of the same agent still needs them. Input: the request. Output: the agent's exit code, why
 /// nothing started, or why the boundary ended the agent.

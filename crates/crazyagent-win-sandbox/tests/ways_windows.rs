@@ -160,7 +160,13 @@ fn two_starts_at_once_lose_no_entry() {
     let agents = ["left", "right"].map(|name| {
         let container = format!("crazyagent.test.ways.{name}");
         let root = top.path().join("work").join(name);
-        Agent::below(&container, Vec::new(), &root, &grants, &[])
+        Agent::below(
+            &container,
+            vec![Capability::AgentPlaces],
+            &root,
+            &grants,
+            &[],
+        )
     });
     let shared = [top.path().to_owned(), top.path().join("work")];
     let before = shared.each_ref().map(|folder| read(folder));
@@ -212,7 +218,7 @@ fn a_release_leaves_the_list_as_it_was() {
     icacls(&middle, &["/inheritance:d"]);
     let agent = Agent::below(
         "crazyagent.test.ways.release",
-        Vec::new(),
+        vec![Capability::AgentPlaces],
         &middle.join("shop"),
         &top.path().join("grants"),
         &[],
@@ -267,7 +273,7 @@ fn a_folder_this_user_may_not_change_stops_the_start_and_is_named() {
     let grants = top.path().join("grants");
     let agent = Agent::below(
         "crazyagent.test.ways.data",
-        Vec::new(),
+        vec![Capability::AgentPlaces],
         &top.path().join("shop"),
         &grants,
         &[tool],
@@ -281,7 +287,7 @@ fn a_folder_this_user_may_not_change_stops_the_start_and_is_named() {
     let closed = top.path().join("closed");
     let agent = Agent::below(
         "crazyagent.test.ways.closed",
-        Vec::new(),
+        vec![Capability::AgentPlaces],
         &closed.join("shop"),
         &grants,
         &[],
@@ -303,6 +309,24 @@ fn a_folder_this_user_may_not_change_stops_the_start_and_is_named() {
     assert_eq!(ways(top.path(), &agent), 0);
 }
 
+/// A box the app starts for the owner's own git is no agent's, so no folder is opened to it.
+#[test]
+fn a_box_that_is_no_agents_opens_no_folder() {
+    let top = user_folder();
+    let before = read(top.path());
+    let owners = Agent::below(
+        "crazyagent.test.ways.owners",
+        vec![Capability::InternetClient],
+        &top.path().join("shop"),
+        &top.path().join("grants"),
+        &[],
+    );
+    let live = Live::new(&owners);
+    assert_eq!(read(top.path()), before);
+    live.ends();
+    assert_eq!(read(top.path()), before);
+}
+
 /// A folder every container passes already, such as one of an installed program, stays as it is,
 /// though this user could not change it, and nothing is left to take back.
 #[test]
@@ -315,7 +339,7 @@ fn a_program_folder_every_container_passes_is_left_alone() {
     let grants = top.path().join("grants");
     let agent = Agent::below(
         "crazyagent.test.ways.program",
-        Vec::new(),
+        vec![Capability::AgentPlaces],
         &top.path().join("shop"),
         &grants,
         &[program.join("cmd")],
@@ -346,7 +370,7 @@ fn a_junction_on_the_way_stops_the_start_and_is_not_followed() {
     let before = [real.clone(), real.join("inner")].map(|path| read(&path));
     let agent = Agent::below(
         "crazyagent.test.ways.link",
-        Vec::new(),
+        vec![Capability::AgentPlaces],
         &link.join("inner").join("shop"),
         &top.path().join("grants"),
         &[],
@@ -366,7 +390,13 @@ fn a_killed_helpers_entries_go_at_the_next_start_and_a_running_agents_stay() {
     let grants = top.path().join("grants");
     let [killed, running, next] = ["killed", "running", "next"].map(|name| {
         let container = format!("crazyagent.test.ways.{name}");
-        Agent::below(&container, Vec::new(), &top.path().join(name), &grants, &[])
+        Agent::below(
+            &container,
+            vec![Capability::AgentPlaces],
+            &top.path().join(name),
+            &grants,
+            &[],
+        )
     });
     let counts = || [&killed, &running, &next].map(|agent| ways(top.path(), agent));
 
@@ -400,7 +430,7 @@ fn a_private_folder_an_agent_passes_through_still_opens_as_private() {
     drop(private::dir(&state).unwrap());
     let agent = Agent::below(
         "crazyagent.test.ways.private",
-        Vec::new(),
+        vec![Capability::AgentPlaces],
         &state.join("agents").join("a1"),
         &state.join("boundary-grants"),
         &[],
@@ -449,7 +479,7 @@ fn the_cost_of_the_ways_of_a_start_is_measured() {
         }
         let agent = Agent::below(
             &format!("crazyagent.test.ways.cost.{name}"),
-            Vec::new(),
+            vec![Capability::AgentPlaces],
             &top.path().join(DEEP),
             &top.path().join("grants"),
             &tools,
