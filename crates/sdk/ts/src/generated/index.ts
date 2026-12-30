@@ -22,6 +22,7 @@ import * as model from "./model.ts";
 import * as model_rows from "./model_rows.ts";
 import * as model_store from "./model_store.ts";
 import * as net from "./net.ts";
+import * as packs from "./packs.ts";
 import * as process from "./process.ts";
 import * as programs from "./programs.ts";
 import * as project_policy from "./project_policy.ts";
@@ -61,6 +62,7 @@ export {
   model_rows,
   model_store,
   net,
+  packs,
   process,
   programs,
   project_policy,
@@ -337,6 +339,11 @@ export const CAPABILITIES: readonly Capability[] = [
   model_store.RESETS,
   model_store.REQUEST_RESET,
   net.REQUEST,
+  packs.SKILLS,
+  packs.SKILL,
+  packs.ADD_SKILL,
+  packs.SWITCH_SKILL,
+  packs.REMOVE_SKILL,
   process.INSTALL,
   programs.FIND,
   programs.ELSEWHERE,

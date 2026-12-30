@@ -3,7 +3,7 @@ use sdk::Refusal;
 use sdk::generated::{
     agent_desk, agents, app_settings, context, context_rows, editor, events, exec, folders, fs,
     git_publish, git_remote, github, harness, installer, landing, mcp, message_rows, model,
-    model_rows, model_store, net, process, programs, project_policy, project_rows, projects,
+    model_rows, model_store, net, packs, process, programs, project_policy, project_rows, projects,
     questions, sandbox, secrets, service, settings, setup, storage, update, workflow,
     workflow_graphs,
 };
@@ -50,6 +50,7 @@ pub struct Served<'p> {
     pub installer: &'p dyn installer::Serve,
     pub mcp: &'p dyn mcp::Serve,
     pub model: &'p dyn model::Serve,
+    pub packs: &'p dyn packs::Serve,
     pub projects: &'p dyn projects::Serve,
     pub setup: &'p dyn setup::Serve,
     pub workflow: &'p dyn workflow::Serve,
@@ -1762,6 +1763,67 @@ impl model::Serve for Unserved {
     }
 }
 
+impl packs::Serve for Unserved {
+    fn skills(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::packs::Skill>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn skill(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _name: alloc::string::String,
+        _from: u64,
+    ) -> Result<sdk::generated::packs::SkillDetail, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn add_skill(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+        _folder: alloc::string::String,
+    ) -> Result<alloc::string::String, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn switch_skill(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _name: alloc::string::String,
+        _project: core::option::Option<alloc::string::String>,
+        _on: bool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn remove_skill(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+}
+
 impl projects::Serve for Unserved {
     fn list(
         &self,
@@ -2225,6 +2287,7 @@ impl Served<'static> {
         installer: &Unserved,
         mcp: &Unserved,
         model: &Unserved,
+        packs: &Unserved,
         projects: &Unserved,
         setup: &Unserved,
         workflow: &Unserved,
@@ -8001,6 +8064,155 @@ impl sdk::Host for Bound<'_, '_> {
             net::check_request_input,
             |request| self.providers.net.request(self.caller.plugin(), request),
             net::check_request_output,
+        )
+    }
+
+    /// Calls packs.skills (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_skills(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::packs::Skill>, Refusal> {
+        self.caller.serve(
+            &packs::SKILLS,
+            project,
+            packs::check_skills_input,
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .skills(&host, self.caller.plugin(), project)
+            },
+            |output| packs::check_skills_output(output),
+        )
+    }
+
+    /// Emits a batch of packs.cap events through the gateway, all or none: each body is
+    /// encoded as closed JSON, then the gateway checks and appends the batch.
+    /// Inputs: the events. Output: nothing, or the refusal.
+    fn packs_emit_batch(&self, events: &[sdk::generated::packs::Emitted]) -> Result<(), Refusal> {
+        let encoded: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)> = events
+            .iter()
+            .map(|event| match event {
+                sdk::generated::packs::Emitted::PacksChanged(body) => {
+                    ("PacksChanged", sdk::event_body(body))
+                }
+            })
+            .collect();
+        let batch: alloc::vec::Vec<(&'static str, &[u8])> = encoded
+            .iter()
+            .map(|(kind, body)| (*kind, body.as_slice()))
+            .collect();
+        self.caller.emit_batch(&batch)
+    }
+
+    /// Calls packs.skill (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_skill(
+        &self,
+        name: alloc::string::String,
+        from: u64,
+    ) -> Result<sdk::generated::packs::SkillDetail, Refusal> {
+        self.caller.serve(
+            &packs::SKILL,
+            (name, from),
+            |(name, from)| packs::check_skill_input(name, from),
+            |provider, (name, from)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .skill(&host, self.caller.plugin(), name, from)
+            },
+            packs::check_skill_output,
+        )
+    }
+
+    /// Calls packs.add_skill (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_add_skill(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        folder: alloc::string::String,
+    ) -> Result<alloc::string::String, Refusal> {
+        self.caller.serve(
+            &packs::ADD_SKILL,
+            (project, folder),
+            |(project, folder)| packs::check_add_skill_input(project, folder),
+            |provider, (project, folder)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .add_skill(&host, self.caller.plugin(), project, folder)
+            },
+            |output| packs::check_add_skill_output(output),
+        )
+    }
+
+    /// Emits PacksChanged (packs.cap) through the gateway.
+    /// Inputs: the event body. Output: nothing, or the refusal.
+    fn packs_emit_packs_changed(
+        &self,
+        body: &sdk::generated::packs::PacksChanged,
+    ) -> Result<(), Refusal> {
+        self.caller.emit("PacksChanged", &sdk::event_body(body))
+    }
+
+    /// Calls packs.switch_skill (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_switch_skill(
+        &self,
+        name: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+        on: bool,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &packs::SWITCH_SKILL,
+            (name, project, on),
+            |(name, project, on)| packs::check_switch_skill_input(name, project, on),
+            |provider, (name, project, on)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .switch_skill(&host, self.caller.plugin(), name, project, on)
+            },
+            packs::check_switch_skill_output,
+        )
+    }
+
+    /// Calls packs.remove_skill (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_remove_skill(&self, name: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &packs::REMOVE_SKILL,
+            name,
+            |name| packs::check_remove_skill_input(name),
+            |provider, name| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .remove_skill(&host, self.caller.plugin(), name)
+            },
+            packs::check_remove_skill_output,
         )
     }
 
