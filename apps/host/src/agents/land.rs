@@ -89,7 +89,7 @@ impl AgentCaps {
     fn halt_shown(&self, held: &mut Held, id: &str, shown: &str) -> Result<&'static str, Refusal> {
         self.reap(held)?;
         let record = Self::record(held, id)?;
-        let running = held.live.contains_key(id);
+        let running = record.state == State::Running;
         if running {
             let git = self.git(&record.root);
             let tree = Self::staged(&git, &Self::lease(&record)).map_err(failed)?;

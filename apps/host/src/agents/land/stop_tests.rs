@@ -1,10 +1,16 @@
+use std::cell::RefCell;
 use std::fs;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
 
 use super::steps::acting;
 use crate::agents::tests::{Case, PLUGIN, shown};
+use crate::poll_support::poll_until;
+
+const WAIT: Duration = Duration::from_secs(60);
 
 /// An agent that has written its files and still runs.
 fn running() -> (Case, Agent) {
@@ -76,4 +82,26 @@ fn files_written_between_the_check_and_the_stop_are_said_to_have_stopped_the_age
         assert_eq!(state(&case), "stopped");
         assert!(late.is_file());
     }
+}
+
+#[test]
+fn an_agent_that_ended_by_itself_is_neither_checked_twice_nor_stopped() {
+    let case = Case::new();
+    case.fake(
+        "claude",
+        "#!/bin/sh\nread -r task\nprintf 'new\\n' > added.txt\n",
+    );
+    let agent = case.start().expect("started");
+    case.made(&agent, "added.txt");
+    assert!(poll_until(Instant::now() + WAIT, || state(&case) != "running"));
+    let tree = shown(&case, &agent);
+    let passed = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&passed);
+    let done = acting(
+        move |point: &str| seen.borrow_mut().push(point.to_owned()),
+        || case.caps.discard(PLUGIN, agent.id.clone(), tree),
+    );
+    done.expect("discarded");
+    let checked = passed.borrow().iter().any(|point| point == "stopping");
+    assert!(!checked, "{:?}", passed.borrow());
 }
