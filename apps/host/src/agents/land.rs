@@ -379,9 +379,9 @@ impl AgentCaps {
     /// the real folder at its own path, so a link removes nothing outside the project.
     pub(super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
         let lease = Self::lease(record);
-        for folder in [&lease.path, &lease.gitdir] {
-            remove_real_folder(folder)?;
-        }
+        remove_real_folder(&lease.path)?;
+        at("copy removed");
+        remove_real_folder(&lease.gitdir)?;
         let git = self.git(&record.root);
         let branch = git.run(&Verb::BranchCommit {
             branch: record.branch.clone(),
@@ -429,6 +429,7 @@ impl AgentCaps {
         };
         let root = record.root.clone();
         let git = self.git(&root);
+        Self::room(held, &root)?;
         git.worktrees_folder().map_err(failed)?;
         if record.own_branch {
             discarded_git::keep_left(&record, &Self::worktree(&record)).map_err(failed)?;
@@ -566,7 +567,7 @@ mod only_copy_tests;
 
 #[cfg(test)]
 #[path = "land/putback_tests.rs"]
-mod putback_tests;
+pub(super) mod putback_tests;
 
 #[cfg(test)]
 #[path = "land/reads_tests.rs"]
@@ -578,7 +579,7 @@ mod runs_tests;
 
 #[cfg(test)]
 #[path = "land/settle_tests.rs"]
-mod settle_tests;
+pub(super) mod settle_tests;
 
 #[cfg(test)]
 mod replace_tests;

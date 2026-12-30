@@ -4099,6 +4099,7 @@ const WORDS                                      = {
   agents_not_running: "That agent is not running.",
   agents_already_closed: "Those changes were already accepted or discarded.",
   agents_still_open: "Accept or discard this agent's changes first.",
+  agents_too_many_copies: "This project has more working copies than CrazyAgent can work with, so nothing was started or changed. Remove finished agents' copies you no longer need, and Git worktrees of your own that you no longer use, then try again.",
   agents_leftover_unknown: "That copy is no longer there.",
   agents_merged_other_work: "This agent merged another branch into its work, so nothing was changed. The project's Activity names the merge. If you want that branch's work, merge it into yours first, then accept. If not, ask the agent to make its changes again without it.",
   agents_merges_too_many: "This agent's work has too many commits to check what it merged, so nothing was changed. Ask a new agent to make the changes in fewer commits.",

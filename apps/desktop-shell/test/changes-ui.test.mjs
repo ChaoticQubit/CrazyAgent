@@ -515,6 +515,7 @@ const STOPPED = {
   agents_your_files_changed: /changed at that moment/u,
   agents_landing_write_failed: /disk has room/u,
   agents_merged_other_work: /merged another branch.*nothing was changed.*Activity names the merge.*merge it into yours first/u,
+  agents_too_many_copies: /more working copies.*nothing was started or changed.*Remove.*try again/u,
   agents_update_unfinished: /couldn't be moved.*Nothing was lost.*update again/u,
   agents_merges_too_many: /too many commits.*nothing was changed/u,
   agents_merges_unreadable: /commits couldn't be read.*nothing was changed/u,

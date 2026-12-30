@@ -55,14 +55,14 @@ pub(super) fn commit(case: &Case) {
     git(&case.project, &["commit", "-qm", "more"]);
 }
 
-pub(super) fn finished(case: &Case) -> (Agent, PathBuf) {
+pub(in crate::agents) fn finished(case: &Case) -> (Agent, PathBuf) {
     let agent = case.start().expect("started");
     case.printed(&agent, "ready");
     let copy = case.worktree(&agent);
     (agent, copy)
 }
 
-pub(super) fn accept(case: &Case, agent: &Agent) -> Result<String, String> {
+pub(in crate::agents) fn accept(case: &Case, agent: &Agent) -> Result<String, String> {
     let shown = case.caps.diff(PLUGIN, agent.id.clone(), 0);
     let tree = shown.expect("a diff").tree;
     let id = agent.id.clone();
@@ -74,7 +74,7 @@ pub(super) fn undo(case: &Case, agent: &Agent) -> Result<(), String> {
     case.caps.undo(PLUGIN, agent.id.clone()).map_err(code)
 }
 
-pub(super) fn code(refusal: Refusal) -> String {
+pub(in crate::agents) fn code(refusal: Refusal) -> String {
     match refusal {
         Refusal::Failed { code } | Refusal::Rejected { code } => code,
         other => format!("{other:?}"),

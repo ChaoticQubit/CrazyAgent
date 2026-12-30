@@ -331,8 +331,8 @@ impl Git<'_> {
     }
 
     /// Installs a run's sandbox. Inputs: the run's folders and whether it changes the project's
-    /// git folder. Output: the sandbox, or [`SANDBOX`], or the code of [`unguarded`] for a run
-    /// that changes what nothing would keep it from.
+    /// git folder. Output: the sandbox, or [`SANDBOX`], or that the project has too many copies, or
+    /// the code of [`unguarded`] for a run that changes what nothing would keep it from.
     fn installed(&self, leaves: &Leaves, writes: bool) -> Result<InstalledSandbox, &'static str> {
         let installed = repo_sandbox(
             self.layout,
@@ -343,7 +343,11 @@ impl Git<'_> {
         )
         .map_err(|error| {
             eprintln!("{SANDBOX} {error}");
-            SANDBOX
+            if super::entries::full(self.root) {
+                super::entries::TOO_MANY
+            } else {
+                SANDBOX
+            }
         })?;
         match installed.git_gap().filter(|_| writes) {
             Some(gap) => Err(unguarded(gap)),

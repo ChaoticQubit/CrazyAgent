@@ -52,6 +52,7 @@ pub(crate) mod desk;
 mod diff;
 mod discarded_git;
 mod editor_message;
+mod entries;
 mod finished;
 mod git;
 pub(crate) mod graph;
@@ -1364,6 +1365,7 @@ impl AgentCaps {
         let paths = self.projects.launch_paths(&project)?;
         let access = paths.policy().access;
         let git = self.git(&root);
+        Self::room(held, &root)?;
         git.worktrees_folder().map_err(failed)?;
         let (base, target) = match Self::landing_of(held, &project)?.branch {
             Some(branch) => {
