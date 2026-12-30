@@ -1,6 +1,6 @@
 use crate::hidden_paths::HIDDEN_MAX;
 use crate::lines::HELD_NOT_PUT_BACK_EXIT;
-use crate::linux::cgroup::{Group, LAST_TIME, RUN_GROUP, WATCHING};
+use crate::linux::cgroup::{AGAIN_TIME, Group, LAST_TIME, RUN_GROUP, WATCHING};
 use crate::linux::places::{BOUND, Bound, bound_entry};
 use crate::paths::clean_absolute;
 use crate::ports::{
@@ -721,13 +721,10 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
-    let grouped = match joined() {
-        Ok(grouped) => grouped,
-        Err(reason) => {
-            eprintln!("crazyagent-landlock: control group: {reason}");
-            return ExitCode::from(3);
-        }
-    };
+    if let Err(reason) = joined() {
+        eprintln!("crazyagent-landlock: control group: {reason}");
+        return ExitCode::from(3);
+    }
     let (policy, launch) = match request {
         HelperRequest::Filter {
             program,
@@ -768,24 +765,25 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             args,
         } => (*policy, Some((program, args))),
     };
-    hold(&policy, launch, bridge.as_ref(), started, grouped)
+    hold(&policy, launch, bridge.as_ref(), started)
 }
 
 /// Moves the helper into the control group the engine made for its run ([`RUN_GROUP`]), before it
-/// starts any process. Output: whether it was given one, or why it cannot join it, as after the
-/// run's stop removed it.
-fn joined() -> std::io::Result<bool> {
+/// starts any process. Output: done, also when it was given none, or why it cannot join it, as
+/// after the run's stop removed it.
+fn joined() -> std::io::Result<()> {
     match std::env::var_os(RUN_GROUP).filter(|group| !group.is_empty()) {
-        Some(group) => Group::opened(Path::new(&group))?.join().map(|()| true),
-        None => Ok(false),
+        Some(group) => Group::opened(Path::new(&group))?.join(),
+        None => Ok(()),
     }
 }
 
 /// Watches over the control group of one run from outside it: holds the group, says so on its
 /// input, a socket whose other end only the engine holds, and once that end is gone ends every
-/// process left in the group. It leads a session of its own and blocks every signal it can, so what
-/// ends the engine's session does not end it first. Input: the group's folder. Output: 0 once the
-/// group is empty and removed, 1 when it stayed, 3 when the watch did not start.
+/// process left in the group, trying again until the kernel says that none is left. It leads a
+/// session of its own and blocks every signal it can, so what ends the engine's session does not
+/// end it first. Input: the group's folder. Output: 0 once the group is empty and removed, 3 when
+/// the watch did not start.
 fn watch(path: &Path) -> ExitCode {
     let ready = || -> Result<(Group, std::os::unix::net::UnixStream), String> {
         let group = Group::opened(path).map_err(|error| error.to_string())?;
@@ -812,13 +810,16 @@ fn watch(path: &Path) -> ExitCode {
     };
     let mut word = [0_u8; 1];
     while matches!(engine.read(&mut word), Ok(1)) {}
-    match group.end(LAST_TIME) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(cause) => {
-            eprintln!("crazyagent-landlock: control group watch: {cause}");
-            ExitCode::from(1)
+    let mut told = false;
+    while let Err(cause) = group.end(LAST_TIME) {
+        if !told {
+            let mut out = std::io::stderr();
+            let _ = writeln!(out, "crazyagent-landlock: control group watch: {cause}");
+            told = true;
         }
+        std::thread::sleep(AGAIN_TIME);
     }
+    ExitCode::SUCCESS
 }
 
 /// Reads what the helper was asked: the route flags first ([`egress::leading`]), then the
@@ -897,15 +898,12 @@ fn close_inherited(named: &[RawFd]) -> Result<(), String> {
 /// ([`supervise`]); a probe only tells whether this kernel held it. In order: in a routed nest the
 /// go byte ([`egress::started`]), under a bridge the bridged listeners to the broker (so kept ports
 /// are a private network's), the private mount tree when it hides folders ([`cut`]), the rules.
-/// Inputs: the policy, the harness if any, the bridge, the go descriptor and whether the run has a
-/// control group of its own, which its processes then cannot leave ([`refuse_clone3`]). Output: the
-/// exit code.
+/// Inputs: the policy, the harness if any, the bridge and the go descriptor. Output: the exit code.
 fn hold(
     policy: &LandlockPolicy,
     launch: Option<(PathBuf, Vec<OsString>)>,
     bridge: Option<&Bridge>,
     started: Option<RawFd>,
-    grouped: bool,
 ) -> ExitCode {
     if let Some(fd) = started
         && let Err(reason) = egress::started(fd)
@@ -954,7 +952,7 @@ fn hold(
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
-    if grouped && let Err(reason) = refuse_clone3() {
+    if let Err(reason) = refuse_standing(policy.guard == Guard::default()) {
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }

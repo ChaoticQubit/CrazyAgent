@@ -39,6 +39,14 @@ pub(in crate::linux) fn git(folder: &Path, args: &[&str]) -> String {
     String::from_utf8(ran.stdout).unwrap().trim().to_owned()
 }
 
+/// Runs a command to its end. Output: whether it ended well, what it printed and what it said.
+pub(in crate::linux) fn collected(command: &mut Command) -> (bool, String, String) {
+    command.stdin(Stdio::null());
+    let ran = kernel_processes::spawn_gate::collected(command).unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
+}
+
 impl Site {
     pub(in crate::linux) fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
@@ -105,6 +113,16 @@ impl Site {
         folder: &Path,
         script: &str,
     ) -> (bool, String, String) {
+        collected(&mut self.wrapped(launch, folder, script))
+    }
+
+    /// The command [`Site::run`] starts for a script.
+    pub(in crate::linux) fn wrapped(
+        &self,
+        launch: &LinuxSandbox,
+        folder: &Path,
+        script: &str,
+    ) -> Command {
         let place = |path: &Path| path.display().to_string();
         let script = format!(
             "P='{}'; O='{}'; {script}",
@@ -113,11 +131,7 @@ impl Site {
         );
         let mut harness = Command::new("/bin/bash");
         harness.args(["-c", &script]).current_dir(folder);
-        let mut wrapped = launch.wrap(&harness).unwrap();
-        wrapped.stdin(Stdio::null());
-        let ran = kernel_processes::spawn_gate::collected(&mut wrapped).unwrap();
-        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
+        launch.wrap(&harness).unwrap()
     }
 
     /// The launch of an agent in a linked worktree of its own under the backend and supervision of

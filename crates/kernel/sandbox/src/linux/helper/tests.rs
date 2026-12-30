@@ -40,6 +40,17 @@ fn a_git_folder_grant_makes_no_link_and_moves_nothing_across_folders() {
 }
 
 #[test]
+fn a_write_grant_gives_every_right_but_to_make_a_socket_file() {
+    let rights = write_rights();
+    assert!(!rights.contains(AccessFs::MakeSock));
+    assert_eq!(
+        rights | AccessFs::MakeSock,
+        AccessFs::from_all(FS_ABI),
+        "no other right is kept back"
+    );
+}
+
+#[test]
 fn the_ports_linux_hands_out_are_read_as_two_rising_numbers_or_not_at_all() {
     assert_eq!(picked_ports("32768\t60999\n"), Some(32768..=60999));
     assert_eq!(picked_ports("1024 65535"), Some(1024..=65535));

@@ -197,6 +197,25 @@ fn a_launch_whose_git_grant_covers_a_protected_path_nothing_holds_is_refused() {
     );
 }
 
+/// A confined launch with no call supervisor is refused for that alone, before anything of its
+/// folders is read: here they are gone.
+#[test]
+fn a_confined_launch_with_no_call_supervisor_is_refused_before_its_grants_are_read() {
+    let (_temp, project, sandbox, worktree) = linked();
+    let confined = sandbox.confine_to_worktree(&worktree).unwrap();
+    let backend = LinuxBackend::Landlock { helper: helper() };
+    let launch = LinuxSandbox::assembled(confined, backend, None, None);
+    fs::remove_dir_all(&project).unwrap();
+    let mut harness = Command::new("/bin/true");
+    harness.current_dir(&worktree);
+    let refused = launch.wrap(&harness).err();
+    assert!(
+        matches!(&refused, Some(SandboxError::Unavailable(reason))
+            if reason == CONFINED_UNAVAILABLE),
+        "{refused:?}"
+    );
+}
+
 /// Only the plain Landlock backend leaves a process in a session of its own running after a stop's
 /// group kill, so only its runs have their lineage checked; both bubblewrap backends end every
 /// process with their process namespace.

@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 
 /// The home of a site's agent as its launch leaves it: instructions, settings, a start file, a
 /// skill, codex's own skills and the config folders.
-fn furnished(site: &Site) -> PathBuf {
+pub(super) fn furnished(site: &Site) -> PathBuf {
     let home = site.root.join("home");
     make_config_parents(&STAND_IN, &home, false).unwrap();
     for folder in ["agents", "skills/owners", "skills/.bundle", ".cargo/bin"] {
@@ -32,7 +32,7 @@ fn furnished(site: &Site) -> PathBuf {
 
 /// Every name in a home but codex's own skills and what is under `free`, each with its bytes, mode
 /// and last change.
-fn kept(home: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32, i64)> {
+pub(super) fn kept(home: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32, i64)> {
     let mut left = vec![home.to_path_buf()];
     let mut found = BTreeMap::new();
     while let Some(folder) = left.pop() {

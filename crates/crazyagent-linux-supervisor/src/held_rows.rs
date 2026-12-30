@@ -191,3 +191,57 @@ fn a_real_folder_that_folds_case_reads_no_spelling_past_the_rule() {
     assert_eq!(kept, [(true, true); 3]);
     assert!(other.is_some() && !free);
 }
+
+/// A held name is known by its folder and its spelling before anything has the name, in any letter
+/// case, and the same name in another folder is free.
+#[test]
+fn a_held_name_nothing_has_yet_is_known_by_its_folder_whatever_path_reached_it() {
+    let nodes = late();
+    for name in [
+        "settings.json",
+        "SETTINGS.json",
+        "settings.json. ",
+        "agents",
+    ] {
+        assert!(nodes.named(HOME, OsStr::new(name)), "{name}");
+        assert!(!nodes.named((1, 11), OsStr::new(name)), "{name} elsewhere");
+        assert!(
+            !nodes.named((2, 10), OsStr::new(name)),
+            "{name} on another disk"
+        );
+    }
+    for free in ["settings", "notes", "agents2"] {
+        assert!(!nodes.named(HOME, OsStr::new(free)), "{free}");
+    }
+    assert!(
+        !skill_nodes().named(SKILLS, OsStr::new(".system")),
+        "an opening"
+    );
+}
+
+#[test]
+fn a_folder_leads_up_only_when_its_chain_ends_at_the_root() {
+    let nodes = skill_nodes();
+    assert_eq!(nodes.root, (1, 2));
+    assert!(nodes.leads_up(&[SYSTEM, SKILLS, HOME, (1, 2)]));
+    assert!(nodes.leads_up(&[(1, 2)]));
+    for chain in [&[OWNERS][..], &[OWNERS, SKILLS], &[OWNERS, (2, 2)], &[]] {
+        assert!(!nodes.leads_up(chain), "{chain:?}");
+    }
+}
+
+/// A file that a held name came to be after the start is held under each other name it has.
+#[test]
+fn a_file_a_held_name_is_now_is_held_by_its_other_names() {
+    let mut held = skills();
+    held.entries.push("/h/settings.json".into());
+    let now = |path: &Path| -> io::Result<Option<Node>> {
+        Ok((path == Path::new("/h/settings.json")).then_some((1, 40)))
+    };
+    assert!(held.linked((1, 40), now));
+    assert!(!held.linked((1, 41), now), "a file no held name is");
+    let unread =
+        |_: &Path| -> io::Result<Option<Node>> { Err(io::ErrorKind::PermissionDenied.into()) };
+    assert!(held.linked((1, 41), unread), "a failed read");
+    assert!(!Held::default().linked((1, 40), unread));
+}

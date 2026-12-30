@@ -4,12 +4,13 @@ use ::landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, NetPort, PathBeneath, RestrictionStatus, Ruleset,
     RulesetAttr, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
 };
+use crazyagent_linux_supervisor::filter::{self, Calls, Insn};
 use crazyagent_linux_supervisor::rules::{GitOwn, Held, Reach};
 use crazyagent_linux_supervisor::serve::Supervised;
 use rustix::fs::{FileType, Mode, OFlags};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule, TargetArch,
+    SeccompRule, TargetArch, sock_filter,
 };
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -279,6 +280,13 @@ pub fn git_folder_rights() -> BitFlags<AccessFs> {
     })
 }
 
+/// The rights a write grant ([`LandlockPolicy::write`]) adds: every one but making a socket file,
+/// which `bind(2)` could leave at a held name for one end of a socket pair, the only Unix-domain
+/// sockets an agent has ([`refuse_sockets`]). No input. Output: the rights.
+pub(super) fn write_rights() -> BitFlags<AccessFs> {
+    AccessFs::from_all(FS_ABI) & !BitFlags::from(AccessFs::MakeSock)
+}
+
 /// The rules for one list of policy paths: a fixed place opens as the crate opens it, a
 /// granted place through [`granted_place`]; a place that does not open gets no rule, and
 /// one that is not a folder gets only the file rights of `access`. Inputs: the paths and
@@ -319,7 +327,7 @@ fn place_rules(
 /// rules. Output: what the kernel enforced, or the refusal or ruleset error as text.
 pub(super) fn enforce(policy: &LandlockPolicy, rules: bool) -> Result<RestrictionStatus, String> {
     let read = place_rules(&policy.read, AccessFs::from_read(FS_ABI))?;
-    let write = place_rules(&policy.write, AccessFs::from_all(FS_ABI))?;
+    let write = place_rules(&policy.write, write_rights())?;
     let git_write = place_rules(&policy.git_write, git_folder_rights())?;
     held_ruleset(policy, rules, [read, write, git_write]).map_err(|error| error.to_string())
 }
@@ -382,32 +390,13 @@ pub(super) fn refuse_sockets(tcp_only: bool, plain_tcp: bool) -> Result<(), Stri
         );
         rules.insert(X32_SYSCALL_BIT | libc::SYS_io_uring_setup, Vec::new());
     }
-    refuse(rules, libc::EACCES)
-}
-
-/// Installs the seccomp filter of a run in a control group of its own: `clone3` answers `ENOSYS`,
-/// as on a kernel without it, so programs start processes and threads by `clone`, which cannot
-/// name another control group for the child. Output: the installed filter, or the reason this
-/// kernel or architecture cannot hold it.
-pub(super) fn refuse_clone3() -> Result<(), String> {
-    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    rules.insert(libc::SYS_clone3, Vec::new());
-    #[cfg(target_arch = "x86_64")]
-    rules.insert(X32_SYSCALL_BIT | libc::SYS_clone3, Vec::new());
-    refuse(rules, libc::ENOSYS)
-}
-
-/// Installs a seccomp filter on this process and those it starts. Inputs: the calls it refuses by
-/// number, each with the arguments it refuses, none for all, and the error they get. Output: Ok, or
-/// the reason this kernel or architecture cannot hold it.
-fn refuse(rules: BTreeMap<i64, Vec<SeccompRule>>, error: i32) -> Result<(), String> {
     let arch: TargetArch = std::env::consts::ARCH
         .try_into()
         .map_err(|error| format!("seccomp: {error}"))?;
     let filter = SeccompFilter::new(
         rules,
         SeccompAction::Allow,
-        SeccompAction::Errno(error.unsigned_abs()),
+        SeccompAction::Errno(libc::EACCES as u32),
         arch,
     )
     .map_err(|error| format!("seccomp: {error}"))?;
@@ -415,6 +404,24 @@ fn refuse(rules: BTreeMap<i64, Vec<SeccompRule>>, error: i32) -> Result<(), Stri
         .try_into()
         .map_err(|error| format!("seccomp: {error}"))?;
     assert!(!program.is_empty());
+    seccompiler::apply_filter(&program).map_err(|error| format!("seccomp: {error}"))
+}
+
+/// Installs the seccomp filter every launch under the helper's Landlock rules keeps
+/// ([`filter::standing`]): no mount and no mount namespace, and no `clone3`, so programs start
+/// processes and threads by `clone`, which cannot name another control group for the child. Input:
+/// whether the launch runs without the call supervisor. Output: the installed filter, or the reason
+/// this kernel or architecture cannot hold it.
+pub(super) fn refuse_standing(alone: bool) -> Result<(), String> {
+    let calls = Calls::host().ok_or("seccomp: no call numbers for this architecture")?;
+    let kernel = |insn: Insn| sock_filter {
+        code: insn.code,
+        jt: insn.jt,
+        jf: insn.jf,
+        k: insn.k,
+    };
+    let program = filter::assembled(&calls, &filter::standing(alone));
+    let program: BpfProgram = program.into_iter().map(kernel).collect();
     seccompiler::apply_filter(&program).map_err(|error| format!("seccomp: {error}"))
 }
 

@@ -43,6 +43,34 @@ perl -mPOSIX -e '
 '
 "#;
 
+/// A script that goes to a folder, does `first`, starts the process of [`DETACH`] there and then
+/// waits to be ended.
+fn detaching(folder: &Path, first: &str) -> String {
+    let folder = folder.display();
+    format!("cd '{folder}' || exit 9\n{first}\n{DETACH}\nwhile :; do sleep 60; done")
+}
+
+/// Takes every right on the files of the run's own control group away, then on its folder, and with
+/// `above` on the group it was made in; it writes a line to `changed` for each that it could.
+fn spoil(above: bool) -> String {
+    let more = r#""$parent/cgroup.procs" "$parent""#;
+    format!(
+        r#"
+own="{MOUNT}$(sed -n 's/^0:://p' /proc/self/cgroup)"; parent="${{own%/*}}"
+for path in "$own/cgroup.kill" "$own/cgroup.events" "$own/cgroup.procs" "$own" {}; do
+    if chmod 000 "$path" 2>/dev/null; then echo "$path"; fi
+done > changed
+"#,
+        if above { more } else { "" }
+    )
+}
+
+/// A group of this row's own below the one the rows run in, so that what a run does to it reaches
+/// no other row.
+fn beneath() -> PathBuf {
+    here().unwrap().join(format!("rows-{}", std::process::id()))
+}
+
 /// The group these rows run in, which a session of a user service manager gives and the hosted
 /// runner is given before its rows start. A computer without one proves nothing here.
 fn delegated() -> PathBuf {
@@ -94,10 +122,12 @@ impl Process {
     }
 }
 
-/// A site with the launch of an agent in a worktree of its own, under the Landlock helper alone.
+/// A site with the launch of an agent in a worktree of its own and that of one with no call
+/// supervisor in the project, both under the Landlock helper alone.
 struct Case {
     site: Site,
     launch: LinuxSandbox,
+    plain: LinuxSandbox,
     copy: PathBuf,
 }
 
@@ -113,7 +143,21 @@ impl Case {
         .supervise(LinuxSupervisor::On, Some(&site.root.join("data")));
         assert!(as_in.supervision().is_some(), "no call supervisor here");
         let (launch, copy) = site.confined(&as_in);
-        Self { site, launch, copy }
+        let plain = LinuxSandbox::assembled(site.agent(), launch.backend().clone(), None, None);
+        Self {
+            site,
+            launch,
+            plain,
+            copy,
+        }
+    }
+
+    /// The two launches, each with the folder it starts in and one it may make files in.
+    fn both(&self) -> [(&LinuxSandbox, &Path, PathBuf); 2] {
+        [
+            (&self.launch, &self.copy, self.copy.clone()),
+            (&self.plain, &self.site.project, self.site.root.join("tmp")),
+        ]
     }
 
     fn wrapped(&self, launch: &LinuxSandbox, folder: &Path, script: &str) -> Command {
@@ -149,13 +193,11 @@ fn printed(runs: &Runs, run: RunId) -> String {
 fn a_detached_process_of_a_landlock_run_ends_at_stop() {
     let here = delegated();
     let case = Case::new();
-    let plain =
-        LinuxSandbox::assembled(case.site.agent(), case.launch.backend().clone(), None, None);
-    let script = format!("{DETACH}\nwhile :; do sleep 60; done");
-    for (launch, folder) in [(&case.launch, &case.copy), (&plain, &case.site.project)] {
+    for (launch, folder, written) in case.both() {
+        let script = detaching(&written, "");
         let runs = Runs::contained(contained);
         let run = case.start(&runs, &mut case.wrapped(launch, folder, &script));
-        let detached = Process::detached(folder);
+        let detached = Process::detached(&written);
         let group = detached.group();
         assert_eq!(group.parent(), Some(here.as_path()));
         assert!(is_run_group(&group));
@@ -167,6 +209,51 @@ fn a_detached_process_of_a_landlock_run_ends_at_stop() {
         assert!(took < FIRE_TIME, "{took:?}");
         assert!(!group.exists());
     }
+}
+
+/// A run that took every right on its control group's files away ends whole at the stop, and the
+/// next run gets a group beside it. Under the call supervisor it changes none of them.
+#[test]
+fn a_run_ends_whole_whatever_it_does_to_the_files_of_its_control_group() {
+    delegated();
+    let case = Case::new();
+    let within = beneath();
+    fs::create_dir(&within).unwrap();
+    let below: Spawn = |command| contained_below(command, Some(&beneath()));
+    for ((launch, folder, written), spoiled) in case.both().into_iter().zip([0, 6]) {
+        let runs = Runs::contained(below);
+        let script = detaching(&written, &spoil(true));
+        let run = case.start(&runs, &mut case.wrapped(launch, folder, &script));
+        let detached = Process::detached(&written);
+        let group = detached.group();
+        assert_eq!(group.parent(), Some(within.as_path()));
+        let changed = fs::read_to_string(written.join("changed")).unwrap();
+        assert_eq!(changed.lines().count(), spoiled, "{changed}");
+        assert_eq!(runs.kill(OWNER, run), Ok(End::Whole));
+        assert!(!detached.runs(), "a confirmed stop left {detached:?}");
+        let left = fs::symlink_metadata(&group).unwrap_err();
+        assert_eq!(left.kind(), io::ErrorKind::NotFound);
+        Group::made(&within).unwrap().end(FIRE_TIME).unwrap();
+    }
+    fs::remove_dir(&within).unwrap();
+}
+
+/// A stop that cannot confirm the end of a run says so, and the run's watcher goes on until the
+/// group is empty and gone.
+#[test]
+fn a_watcher_stays_until_the_end_of_its_group_is_confirmed() {
+    delegated();
+    let case = Case::new();
+    let runs = Runs::contained(contained);
+    let run = case.start(&runs, &mut case.agent(&detaching(&case.copy, "")));
+    let detached = Process::detached(&case.copy);
+    let group = detached.group();
+    let below = group.join("below");
+    fs::create_dir(&below).unwrap();
+    assert_eq!(runs.kill(OWNER, run), Ok(End::Unconfirmed));
+    assert!(!detached.runs() && group.exists());
+    fs::remove_dir(&below).unwrap();
+    assert!(poll_until(Instant::now() + WAIT, || !group.exists()));
 }
 
 #[test]
@@ -214,8 +301,16 @@ fn a_killed_engine_leaves_no_process_of_a_run() {
     }
     delegated();
     let case = Case::new();
-    let launch = case.agent(&format!("{DETACH}\nwhile :; do sleep 60; done"));
-    let words: Vec<&str> = [case.copy.as_os_str(), launch.get_program()]
+    for (launch, folder, written) in case.both() {
+        let script = detaching(&written, &spoil(false));
+        killed_engine(&case.wrapped(launch, folder, &script), folder, &written);
+    }
+}
+
+/// Starts a launch in an engine of its own, kills that engine and waits until nothing of the run is
+/// left. Inputs: the launch, the folder it starts in and the one it writes in.
+fn killed_engine(launch: &Command, folder: &Path, written: &Path) {
+    let words: Vec<&str> = [folder.as_os_str(), launch.get_program()]
         .into_iter()
         .chain(launch.get_args())
         .map(|word| word.to_str().unwrap())
@@ -232,7 +327,7 @@ fn a_killed_engine_leaves_no_process_of_a_run() {
         .env(ENGINE_LAUNCH, serde_json::to_string(&words).unwrap())
         .stdin(Stdio::null());
     let mut engine = spawn_gate::spawn(&mut engine).unwrap();
-    let detached = Process::detached(&case.copy);
+    let detached = Process::detached(written);
     let group = detached.group();
     let made_by = format!("crazyagent-run-{}-", engine.id());
     let named = group.file_name().unwrap().to_str().unwrap();
@@ -307,11 +402,9 @@ echo done
 fn a_run_of_no_control_group_is_never_said_to_have_ended_whole() {
     let ungrouped: Spawn = |command| contained_below(command, None);
     let case = Case::new();
-    let plain =
-        LinuxSandbox::assembled(case.site.agent(), case.launch.backend().clone(), None, None);
     for (launch, folder, known) in [
         (&case.launch, &case.copy, End::Unconfirmed),
-        (&plain, &case.site.project, End::Untold),
+        (&case.plain, &case.site.project, End::Untold),
     ] {
         let runs = Runs::contained(ungrouped);
         let script = "echo here; while :; do sleep 60; done";
