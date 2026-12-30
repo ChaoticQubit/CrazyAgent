@@ -24,14 +24,14 @@ test("the key is traded once and every later call carries the session", async (t
   assert.deepEqual(told, []);
 });
 
-test("a reloaded window goes on with the session it kept", async (t) => {
+test("a reloaded window ends the terminals of the one before, then goes on with the session it kept", async (t) => {
   const peer = await host(t);
   const held = secrets();
   await open(peer.env, held).call("ide.agents", {});
   rmSync(peer.key);
   peer.calls.length = 0;
   await open(peer.env, held).call("ide.agents", {});
-  assert.deepEqual(peer.calls.map((heard) => [heard.name, heard.token]), [["ide.agents", SESSION]]);
+  assert.deepEqual(peer.calls.map((heard) => [heard.name, heard.token]), [["ide.terminal_close_all", SESSION], ["ide.agents", SESSION]]);
 });
 
 test("a key that is there is traded even over a session kept from an earlier start", async (t) => {
