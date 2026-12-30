@@ -5,7 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::aside::{self, Leaving};
+use super::aside::Leaving;
 use super::records::Record;
 use crate::layout::move_folder;
 
@@ -42,10 +42,11 @@ fn place(record: &Record) -> Result<PathBuf, &'static str> {
 pub(super) fn forget(record: &Record, leaving: &Leaving) -> Result<(), &'static str> {
     let kept = place(record)?;
     if is_folder(&kept)?
-        && let Some(gone) =
-            aside::set_aside(&kept, &record.root.join(FOLDER)).map_err(|_| FAILED)?
+        && let Some(gone) = leaving
+            .set_aside(&kept, &record.root.join(FOLDER), &record.id)
+            .map_err(|_| FAILED)?
     {
-        leaving.add(gone, None);
+        leaving.add(gone, Some(record));
     }
     Ok(())
 }

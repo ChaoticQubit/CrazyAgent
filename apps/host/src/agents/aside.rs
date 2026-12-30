@@ -8,10 +8,16 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use notes::Notes;
+
 use super::activity::{self, Told};
+use super::finished::PREFIX;
 use super::records::Record;
 use super::{AgentCaps, discarded_git, now_ms};
 use crate::layout::{move_folder, open_up, remove_folder};
+
+/// What the host set aside, on disk, so that a start deletes nothing else.
+mod notes;
 
 /// The refusal of a folder that is no real folder at its own path.
 const UNSAFE: &str = "agents_project_folder_unsafe";
@@ -20,14 +26,18 @@ pub(super) const UNREMOVED: &str = "agents_copy_remove_failed";
 /// The refusal of a folder that stays whole since a disk is mounted in it.
 pub(super) const HOLDS_DISK: &str = "agents_copy_holds_disk";
 
-/// What stands between a folder's name and the time in the name it is set aside under.
+/// What stands between an agent's name and the time in the name something of it is set aside
+/// under.
 const REMOVED: &str = "-removed-";
 
-/// Whether a name is one that a folder is set aside under.
+/// Whether a name has the form of one that something of an agent is set aside under. The owner may
+/// give a folder such a name too, so nothing is deleted for its name alone.
 pub(super) fn is_aside(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
-    name.rsplit_once(REMOVED).is_some_and(|(folder, time)| {
-        !folder.is_empty() && !time.is_empty() && time.bytes().all(|byte| byte.is_ascii_digit())
+    name.rsplit_once(REMOVED).is_some_and(|(agent, time)| {
+        agent.starts_with(PREFIX)
+            && !time.is_empty()
+            && time.bytes().all(|byte| byte.is_ascii_digit())
     })
 }
 
@@ -59,34 +69,10 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     }
 }
 
-/// Moves a folder out of its place, whole and in one step. Inputs: the folder and the one it goes
-/// to, on the same disk, which no confined agent can write. Output: where it is now, none when
-/// there was none, or why it is still at its place, whole. One set aside already stays there.
-pub(super) fn set_aside(folder: &Path, into: &Path) -> Result<Option<PathBuf>, &'static str> {
-    if !is_real(folder)? {
-        return Ok(None);
-    }
-    let name = folder.file_name().ok_or(UNSAFE)?;
-    if is_aside(name) {
-        return Ok(Some(folder.to_owned()));
-    }
-    let name = name.to_string_lossy();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    let aside = into.join(format!("{name}{REMOVED}{nanos}"));
-    match move_folder(folder, &aside) {
-        Ok(()) => Ok(Some(aside)),
-        Err(error) if error.kind() == ErrorKind::ResourceBusy => Err(HOLDS_DISK),
-        Err(_) => Err(UNREMOVED),
-    }
-}
-
-/// A folder to delete, and whose it was with the host's state folder where the owner is to be
-/// told what of it stays.
+/// A folder to delete, and whose it was where the owner is to be told what of it stays.
 struct Set {
     folder: PathBuf,
-    owner: Option<(PathBuf, Record)>,
+    owner: Option<Record>,
 }
 
 #[derive(Default)]
@@ -97,40 +83,140 @@ struct Queue {
     running: Option<std::thread::JoinHandle<()>>,
 }
 
-/// The folders set aside that are being deleted, one after the other on one thread, so that no
-/// caller waits for a large one. One that a stopped host left is deleted at the next start.
-#[derive(Default)]
-pub(super) struct Leaving(Arc<Mutex<Queue>>);
-
-fn queue(of: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
-    of.lock().unwrap_or_else(PoisonError::into_inner)
+/// What the thread that deletes shares with the host.
+struct Shared {
+    queue: Mutex<Queue>,
+    notes: Notes,
+    state: PathBuf,
 }
 
+impl Shared {
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn remove(&self, folder: &Path) -> Result<(), &'static str> {
+        remove_real_folder(folder)?;
+        if let Some(name) = folder.file_name().and_then(OsStr::to_str) {
+            self.notes.drop(name);
+        }
+        Ok(())
+    }
+
+    /// Deletes the next folder. Output: false once none waits, with the thread's place given up.
+    fn deleted_next(&self) -> bool {
+        let mut held = self.queue();
+        let Some(Set { folder, owner }) = held.waiting.pop_front() else {
+            held.now = None;
+            held.running = None;
+            return false;
+        };
+        held.now = Some(folder.clone());
+        drop(held);
+        if let Err(code) = self.remove(&folder) {
+            eprintln!(
+                "agents_copy_removal_left code={code} folder={}",
+                folder.display()
+            );
+            if let Some(record) = owner {
+                let place = folder.strip_prefix(&record.root).unwrap_or(&folder);
+                activity::tell(&self.state, &record, Told::PartLeft(place), now_ms());
+            }
+        }
+        true
+    }
+}
+
+/// The folders set aside that are being deleted, one after the other on one thread, so that no
+/// caller waits for a large one. One that a stopped host left is deleted at the next start.
+pub(super) struct Leaving(Arc<Shared>);
+
 impl Leaving {
-    /// Has a folder that is set aside deleted. Inputs: the folder, and the state folder and the
-    /// record of the agent it was made for, whose activity then says what stays, or none.
-    pub(super) fn add(&self, folder: PathBuf, owner: Option<(&Path, &Record)>) {
+    /// Inputs: the host's state folder and the folder of the agents' records in it.
+    pub(super) fn new(state: &Path, records: &Path) -> Self {
+        Self(Arc::new(Shared {
+            queue: Mutex::default(),
+            notes: Notes::read(records),
+            state: state.to_owned(),
+        }))
+    }
+
+    /// Moves a folder out of its place, whole and in one step, and notes it as one to delete.
+    /// Inputs: the folder, the one it goes to, on the same disk, which no confined agent can
+    /// write, and the agent it was made for. Output: where it is now, none when there was none,
+    /// or why it is still at its place, whole. One set aside already stays there.
+    pub(super) fn set_aside(
+        &self,
+        folder: &Path,
+        into: &Path,
+        agent: &str,
+    ) -> Result<Option<PathBuf>, &'static str> {
+        if !is_real(folder)? {
+            return Ok(None);
+        }
+        if self.0.notes.has(folder) {
+            return Ok(Some(folder.to_owned()));
+        }
+        let named = |time| format!("{agent}{REMOVED}{time}");
+        let name = self.0.notes.add(folder, named).map_err(|_| UNREMOVED)?;
+        let aside = into.join(&name);
+        move_folder(folder, &aside).map_err(|error| {
+            self.0.notes.drop(&name);
+            match error.kind() {
+                ErrorKind::ResourceBusy => HOLDS_DISK,
+                _ => UNREMOVED,
+            }
+        })?;
+        Ok(Some(aside))
+    }
+
+    /// Sets the folder that a project's git has for a worktree aside beside the copies, out of
+    /// the sight of git, and removes it at once where it cannot be moved. Inputs: the project, the
+    /// folder and the agent. Output: where it is now, none when it is gone, or why some of it is
+    /// at its place.
+    pub(super) fn set_admin_aside(
+        &self,
+        root: &Path,
+        admin: &Path,
+        agent: &str,
+    ) -> Result<Option<PathBuf>, &'static str> {
+        let [copies, _] = places(root);
+        self.set_aside(admin, &copies, agent)
+            .or_else(|_| remove_real_folder(admin).map(|()| None))
+    }
+
+    /// Deletes a folder now, and the note of one that was set aside. Input: the folder. Output:
+    /// done, or why some of it stays, noted as before.
+    pub(super) fn remove(&self, folder: &Path) -> Result<(), &'static str> {
+        self.0.remove(folder)
+    }
+
+    /// Has a folder that is set aside deleted. Inputs: the folder and the record of the agent it
+    /// was made for, whose activity then says what stays, or none.
+    pub(super) fn add(&self, folder: PathBuf, owner: Option<&Record>) {
         assert!(
-            folder.file_name().is_some_and(is_aside),
-            "only what is set aside is deleted here"
+            self.0.notes.number(&folder).is_some(),
+            "only what the host set aside is deleted here"
         );
-        let owner = owner.map(|(state, record)| (state.to_owned(), record.clone()));
-        let mut held = queue(&self.0);
-        held.waiting.push_back(Set { folder, owner });
+        let mut held = self.0.queue();
+        held.waiting.push_back(Set {
+            folder,
+            owner: owner.cloned(),
+        });
         if held.running.is_some() {
             return;
         }
         let shared = Arc::clone(&self.0);
         held.running = std::thread::Builder::new()
             .name("agent-copy-removal".to_owned())
-            .spawn(move || while deleted_next(&shared) {})
+            .spawn(move || while shared.deleted_next() {})
             .inspect_err(|error| eprintln!("agents_copy_removal_unstarted {error}"))
             .ok();
     }
 
     /// Whether a folder is being deleted or waits for it.
     pub(super) fn holds(&self, folder: &Path) -> bool {
-        let held = queue(&self.0);
+        let held = self.0.queue();
         let waits = held.waiting.iter().any(|set| set.folder == folder);
         waits || held.now.as_deref() == Some(folder)
     }
@@ -138,62 +224,39 @@ impl Leaving {
     /// Waits until everything given so far is deleted or refused.
     #[cfg(test)]
     pub(super) fn wait(&self) {
-        let running = queue(&self.0).running.take();
+        let running = self.0.queue().running.take();
         if let Some(running) = running {
             running.join().expect("the removal's thread");
         }
     }
 }
 
-/// Deletes the next folder. Output: false once none waits, with the thread's place given up.
-fn deleted_next(shared: &Mutex<Queue>) -> bool {
-    let mut held = queue(shared);
-    let Some(Set { folder, owner }) = held.waiting.pop_front() else {
-        held.now = None;
-        held.running = None;
-        return false;
-    };
-    held.now = Some(folder.clone());
-    drop(held);
-    if let Err(code) = remove_real_folder(&folder) {
-        eprintln!(
-            "agents_copy_removal_left code={code} folder={}",
-            folder.display()
-        );
-        if let Some((state, record)) = owner {
-            let place = folder.strip_prefix(&record.root).unwrap_or(&folder);
-            activity::tell(&state, &record, Told::PartLeft(place), now_ms());
-        }
-    }
-    true
-}
-
 /// The folders of a project that hold what is set aside.
-fn places(root: &Path) -> [PathBuf; 2] {
+pub(super) fn places(root: &Path) -> [PathBuf; 2] {
     let copies = root.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
     [copies.join("worktrees"), root.join(discarded_git::FOLDER)]
 }
 
-/// Sets the folder that a project's git has for a worktree aside beside the copies, out of the
-/// sight of git, and removes it at once where it cannot be moved. Inputs: the project and the
-/// folder. Output: where it is now, none when it is gone, or why some of it is at its place.
-pub(super) fn set_admin_aside(root: &Path, admin: &Path) -> Result<Option<PathBuf>, &'static str> {
-    let [copies, _] = places(root);
-    set_aside(admin, &copies).or_else(|_| remove_real_folder(admin).map(|()| None))
-}
-
 impl AgentCaps {
-    /// Deletes what was set aside in the projects when the host last stopped, or could not be
-    /// deleted before.
+    /// Deletes what the host set aside in the projects before it last stopped, or could not delete
+    /// then. A folder it has no note of stays. A note whose folder is in no project is dropped once
+    /// every project's folder is there to look in.
     pub(super) fn leave_again(&self) {
-        let projects = self.projects.all().unwrap_or_default();
-        let roots = projects.iter().filter_map(|id| self.projects.root(id));
-        for place in roots.flat_map(|root| places(&root)) {
-            for entry in fs::read_dir(place).into_iter().flatten().flatten() {
-                if is_aside(&entry.file_name()) {
-                    self.leaving.add(entry.path(), None);
-                }
-            }
+        let projects = self.projects.all();
+        let roots = projects.iter().flatten().map(|id| self.projects.root(id));
+        let roots: Vec<Option<PathBuf>> = roots.collect();
+        let mut found = Vec::new();
+        for place in roots.iter().flatten().flat_map(|root| places(root)) {
+            let entries = fs::read_dir(place).into_iter().flatten().flatten();
+            let ours = entries.map(|entry| entry.path());
+            found.extend(ours.filter(|folder| self.leaving.0.notes.has(folder)));
+        }
+        let there = |root: &Option<PathBuf>| root.as_ref().is_some_and(|root| root.is_dir());
+        if projects.is_some() && roots.iter().all(there) {
+            self.leaving.0.notes.keep(&found);
+        }
+        for folder in found {
+            self.leaving.add(folder, None);
         }
     }
 
@@ -202,56 +265,21 @@ impl AgentCaps {
     pub(super) fn set_copy_aside(&self, record: &Record) -> Result<(), &'static str> {
         let lease = Self::lease(record);
         let [copies, _] = places(&record.root);
-        let owner = Some((self.layout.state_root(), record));
-        if let Some(aside) = set_aside(&lease.path, &copies)? {
-            self.leaving.add(aside, owner);
+        let copy = self.leaving.set_aside(&lease.path, &copies, &record.id)?;
+        if let Some(aside) = copy {
+            self.leaving.add(aside, Some(record));
         }
         super::land::steps::at("copy removed");
-        if let Some(aside) = set_admin_aside(&record.root, &lease.gitdir)? {
-            self.leaving.add(aside, owner);
+        let admin = &lease.gitdir;
+        let admin = self
+            .leaving
+            .set_admin_aside(&record.root, admin, &record.id)?;
+        if let Some(aside) = admin {
+            self.leaving.add(aside, Some(record));
         }
         Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::is_aside;
-
-    #[test]
-    fn only_a_name_with_the_mark_and_a_time_is_one_set_aside() {
-        for name in ["ag-1-2-removed-3", "ag-1-removed-2-removed-3"] {
-            assert!(is_aside(name.as_ref()), "{name}");
-        }
-        for name in ["ag-1-2", "-removed-3", "ag-1-removed-", "ag-1-removed-x"] {
-            assert!(!is_aside(name.as_ref()), "{name}");
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_folder_locked_against_its_own_move_is_set_aside_whole() {
-        use kernel_processes::spawn_gate;
-        for lock in [
-            &["/usr/bin/chflags", "uchg"][..],
-            &["/bin/chmod", "+a", "everyone deny delete"],
-            &["/bin/chmod", "000"],
-        ] {
-            let held = tempfile::tempdir().expect("a folder");
-            let place = held.path().canonicalize().expect("its place");
-            let folder = place.join("ag-1");
-            std::fs::create_dir(&folder).expect("a folder");
-            std::fs::write(folder.join("work"), "work").expect("a file");
-            let mut command = std::process::Command::new(lock[0]);
-            let locked = spawn_gate::status(command.args(&lock[1..]).arg(&folder));
-            assert!(locked.expect("a lock").success(), "{lock:?}");
-            let aside = super::set_aside(&folder, &place).expect("set aside");
-            let aside = aside.expect("a folder");
-            assert!(!folder.exists(), "{lock:?}");
-            let work = std::fs::read_to_string(aside.join("work"));
-            assert_eq!(work.expect("the work"), "work", "{lock:?}");
-            super::remove_real_folder(&aside).expect("removed");
-            assert!(!aside.exists(), "{lock:?}");
-        }
-    }
-}
+mod tests;
