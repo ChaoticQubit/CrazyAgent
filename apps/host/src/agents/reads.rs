@@ -1,0 +1,398 @@
+//! The reads of what agents changed. A read runs on a thread of its own and holds none of
+//! the agents, so every other call is answered meanwhile. Askers of one change share it, and
+//! an asker it keeps waiting is told that it goes on.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use kernel_processes::exec::Runs;
+use sdk::Refusal;
+
+use super::git::{FAILED, Git};
+use super::records::Record;
+use super::{AgentCaps, failed};
+use crate::layout::HostLayout;
+use crate::sdk_exec::ExecCaps;
+
+/// The refusal of a read that is still going on: asking again gets what it reads.
+pub(crate) const READING: &str = "agents_changes_reading";
+
+/// How long an asker waits for a read before it is told that the read goes on.
+pub(super) const ANSWER_WITHIN: Duration = Duration::from_secs(2);
+
+/// The longest one git run of a read is waited for.
+const RUN_WAIT_MAX: Duration = Duration::from_secs(10 * 60);
+
+/// How long a read that ended is given to an asker of the other kind.
+const SHARED_FOR: Duration = Duration::from_secs(2);
+
+/// How long a read that ended is given to an asker it kept waiting.
+const TOLD_FOR: Duration = Duration::from_secs(30);
+
+/// The most reads that run git at once.
+const AT_ONCE_MAX: usize = 2;
+
+/// The most ended reads kept, and the most bytes they hold, apart from the newest.
+const KEPT_MAX: usize = 8;
+const KEPT_BYTES_MAX: usize = 32 * 1024 * 1024;
+
+/// What an asker wants of a change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Want {
+    Files,
+    Lines,
+}
+
+/// The two ends of a change, the tree the owner is shown, empty once the change is closed,
+/// and git's raw list of the files that differ, renames found.
+pub(super) struct Files {
+    pub(super) from: String,
+    pub(super) to: String,
+    pub(super) tree: String,
+    pub(super) listed: Vec<u8>,
+}
+
+/// One change read: its files, and its patch or why there is none, unless that is still read.
+pub(super) struct Found {
+    pub(super) files: Arc<Files>,
+    pub(super) patch: Option<Result<Arc<Vec<u8>>, &'static str>>,
+}
+
+#[derive(Default)]
+struct Stage {
+    files: Option<Result<Arc<Files>, &'static str>>,
+    patch: Option<Result<Arc<Vec<u8>>, &'static str>>,
+    /// Set as the read ends: how long an asker who wants the change as it is now gets it.
+    until: Option<Instant>,
+    told: bool,
+    given: [bool; 2],
+}
+
+/// One read, running or ended.
+#[derive(Default)]
+struct Reading {
+    stage: Mutex<Stage>,
+    moved: Condvar,
+}
+
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Reading {
+    /// Whether an asker gets this read. Inputs: what is wanted and whether of the change as
+    /// it is now, not as it was last read. Output: true while it runs, and once it ended for
+    /// any part of what was read or for the first who asks for the whole anew.
+    fn serves(&self, want: Want, anew: bool) -> bool {
+        let stage = lock(&self.stage);
+        let Some(until) = stage.until else {
+            return true;
+        };
+        let lasting = matches!(&stage.files, Some(Ok(files)) if files.tree.is_empty());
+        let whole = matches!((&stage.files, &stage.patch), (Some(Ok(_)), Some(Ok(_))));
+        (whole && (lasting || !anew)) || (Instant::now() < until && !stage.given[want as usize])
+    }
+
+    /// Waits for what is wanted: the files alone are given as soon as they are read. Inputs:
+    /// what, and how long. Output: what was read, [`READING`] past that time, or the failure
+    /// of the read.
+    fn found(&self, want: Want, within: Duration) -> Result<Found, &'static str> {
+        let (mut stage, _) = self
+            .moved
+            .wait_timeout_while(lock(&self.stage), within, |stage| {
+                stage.until.is_none() && (want == Want::Lines || stage.files.is_none())
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        if stage.until.is_some() {
+            stage.given[want as usize] = true;
+        } else {
+            stage.told = true;
+            if want == Want::Lines {
+                return Err(READING);
+            }
+        }
+        Ok(Found {
+            files: stage.files.clone().unwrap_or(Err(READING))?,
+            patch: stage.patch.clone(),
+        })
+    }
+
+    /// Ends the read. Input: its patch, or why there is none.
+    fn end(&self, patch: Result<Arc<Vec<u8>>, &'static str>) {
+        let mut stage = lock(&self.stage);
+        if stage.until.is_some() {
+            return;
+        }
+        stage.files.get_or_insert(Err(FAILED));
+        stage.patch = Some(patch);
+        let kept = if stage.told { TOLD_FOR } else { SHARED_FOR };
+        stage.until = Some(Instant::now() + kept);
+        self.moved.notify_all();
+    }
+
+    fn listed(&self, files: Result<Arc<Files>, &'static str>) {
+        lock(&self.stage).files = Some(files);
+        self.moved.notify_all();
+    }
+
+    /// What an ended read found, none when part of it failed.
+    fn whole(&self) -> Option<(Arc<Files>, Arc<Vec<u8>>)> {
+        let stage = lock(&self.stage);
+        let files = stage.files.clone()?.ok()?;
+        Some((files, stage.patch.clone()?.ok()?))
+    }
+
+    fn running(&self) -> bool {
+        lock(&self.stage).until.is_none()
+    }
+
+    fn bytes(&self) -> usize {
+        let stage = lock(&self.stage);
+        let files = stage.files.iter().flatten().map(|files| files.listed.len());
+        let patch = stage.patch.iter().flatten().map(|patch| patch.len());
+        files.chain(patch).sum()
+    }
+}
+
+/// Ends a read however its thread ends, so no asker waits for one that is gone.
+struct Ending(Arc<Reading>);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.0.end(Err(FAILED));
+    }
+}
+
+/// How many reads are open, how many of them run git, and whether an agent's copy is being
+/// changed, which no read overlaps.
+#[derive(Default)]
+struct Doors {
+    open: usize,
+    at_git: usize,
+    changing: bool,
+}
+
+/// Every agent's last read, and what keeps reads and changes of the copies apart.
+#[derive(Default)]
+pub(super) struct Reads {
+    kept: Mutex<VecDeque<(String, Arc<Reading>)>>,
+    doors: Mutex<Doors>,
+    freed: Condvar,
+}
+
+/// A read's leave to look at the copies, held until it ends.
+struct Open(Arc<Reads>);
+
+/// One of the turns to run git.
+pub(super) struct Turn<'a>(&'a Reads);
+
+/// Holds every agent's copy still for one change of it.
+pub(super) struct Changing<'a> {
+    reads: &'a Reads,
+    id: Option<String>,
+}
+
+impl Reads {
+    fn leave(&self, change: impl FnOnce(&mut Doors)) {
+        change(&mut lock(&self.doors));
+        self.freed.notify_all();
+    }
+
+    fn open(self: &Arc<Self>, within: Duration) -> Option<Open> {
+        let (mut doors, _) = self
+            .freed
+            .wait_timeout_while(lock(&self.doors), within, |doors| doors.changing)
+            .unwrap_or_else(PoisonError::into_inner);
+        if doors.changing {
+            return None;
+        }
+        doors.open += 1;
+        Some(Open(Arc::clone(self)))
+    }
+
+    /// Waits for one of the [`AT_ONCE_MAX`] turns. Output: the turn, given back on drop.
+    pub(super) fn turn(&self) -> Turn<'_> {
+        let mut doors = self
+            .freed
+            .wait_while(lock(&self.doors), |doors| doors.at_git == AT_ONCE_MAX)
+            .unwrap_or_else(PoisonError::into_inner);
+        doors.at_git += 1;
+        Turn(self)
+    }
+
+    /// Waits until no read looks at a copy and lets none start. Input: the agent whose copy
+    /// changes, or none. Output: the hold; that agent is read anew after it.
+    pub(super) fn changing(&self, id: Option<&str>) -> Changing<'_> {
+        let mut doors = self
+            .freed
+            .wait_while(lock(&self.doors), |doors| doors.changing)
+            .unwrap_or_else(PoisonError::into_inner);
+        doors.changing = true;
+        let doors = self.freed.wait_while(doors, |doors| doors.open > 0);
+        drop(doors.unwrap_or_else(PoisonError::into_inner));
+        Changing {
+            reads: self,
+            id: id.map(str::to_owned),
+        }
+    }
+
+    /// The read an asker shares, or a new one it is to start. Inputs: the agent, what is
+    /// wanted and whether anew. Output: the read and, for a new one, what the last one found.
+    fn shared(&self, id: &str, want: Want, anew: bool) -> (Arc<Reading>, Option<Last>) {
+        let mut kept = lock(&self.kept);
+        let mut last = Last::default();
+        if let Some(at) = kept.iter().position(|(of, _)| of == id) {
+            if kept[at].1.serves(want, anew) {
+                return (Arc::clone(&kept[at].1), None);
+            }
+            last.0 = kept.remove(at).and_then(|(_, reading)| reading.whole());
+        }
+        let reading = Arc::new(Reading::default());
+        kept.push_back((id.to_owned(), Arc::clone(&reading)));
+        (reading, Some(last))
+    }
+
+    /// Drops the oldest ended reads over the bounds, never the newest.
+    fn trimmed(&self) {
+        let mut kept = lock(&self.kept);
+        loop {
+            let ended = kept.iter().filter(|(_, reading)| !reading.running());
+            let (count, bytes) = ended.fold((0, 0), |(count, bytes), (_, reading)| {
+                (count + 1, bytes + reading.bytes())
+            });
+            if count <= 1 || (count <= KEPT_MAX && bytes <= KEPT_BYTES_MAX) {
+                return;
+            }
+            let oldest = kept.iter().position(|(_, reading)| !reading.running());
+            kept.remove(oldest.expect("an ended read is kept"));
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.leave(|doors| doors.open -= 1);
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.leave(|doors| doors.at_git -= 1);
+    }
+}
+
+impl Drop for Changing<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = &self.id {
+            lock(&self.reads.kept).retain(|(of, _)| of != id);
+        }
+        self.reads.leave(|doors| doors.changing = false);
+    }
+}
+
+/// What the read before found, to be found again when the files are still the same.
+#[derive(Default)]
+struct Last(Option<(Arc<Files>, Arc<Vec<u8>>)>);
+
+/// What a read's thread works with.
+struct Reader {
+    layout: HostLayout,
+    exec: Arc<ExecCaps>,
+    runs: Arc<Runs>,
+    reads: Arc<Reads>,
+    record: Record,
+    last: Last,
+}
+
+impl Reader {
+    fn read(self, open: Open, reading: Arc<Reading>) {
+        #[cfg(test)]
+        let _scope = crate::layout::LayoutScope::enter(&self.layout);
+        let ending = Ending(reading);
+        let turn = self.reads.turn();
+        let git = Git {
+            layout: &self.layout,
+            exec: &self.exec,
+            runs: &self.runs,
+            root: &self.record.root,
+            wait_max: RUN_WAIT_MAX,
+        };
+        let files = self.files(&git);
+        ending.0.listed(files.clone());
+        let patch = files.and_then(|files| match &self.last.0 {
+            Some((same, patch)) if Arc::ptr_eq(same, &files) => Ok(Arc::clone(patch)),
+            _ => git.patch(&files.from, &files.to).map(Arc::new),
+        });
+        drop((turn, open));
+        ending.0.end(patch);
+        self.reads.trimmed();
+    }
+
+    /// The files of the change as they are now, or as they were when it was closed.
+    fn files(&self, git: &Git<'_>) -> Result<Arc<Files>, &'static str> {
+        let record = &self.record;
+        let (from, to, tree) = match (&record.accepted, &record.kept) {
+            (Some((old, new)), _) => (old.clone(), new.clone(), String::new()),
+            (None, Some(kept)) => (record.base.clone(), kept.clone(), String::new()),
+            (None, None) => {
+                let tree = AgentCaps::staged(git, &AgentCaps::lease(record))?;
+                (record.base.clone(), tree.clone(), tree)
+            }
+        };
+        if let Some((last, _)) = &self.last.0
+            && (&last.from, &last.to, &last.tree) == (&from, &to, &tree)
+        {
+            return Ok(Arc::clone(last));
+        }
+        let listed = git.changed(&from, &to, true)?;
+        Ok(Arc::new(Files {
+            from,
+            to,
+            tree,
+            listed,
+        }))
+    }
+}
+
+impl AgentCaps {
+    /// What an agent changed since its base, uncommitted files included. Inputs: the agent,
+    /// what is wanted, and whether of the files as they are now or as they were last read.
+    /// Output: the record and what was read, or [`READING`] while the read goes on.
+    pub(super) fn read_change(
+        &self,
+        id: &str,
+        want: Want,
+        anew: bool,
+    ) -> Result<(Record, Found), Refusal> {
+        let deadline = Instant::now() + self.answer_within;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let open = self.reads.open(left()).ok_or_else(|| failed(READING))?;
+        let record = Self::record(&self.held(), id)?;
+        let (reading, new) = self.reads.shared(id, want, anew);
+        if let Some(last) = new {
+            let reader = Reader {
+                layout: self.layout.clone(),
+                exec: Arc::clone(&self.exec),
+                runs: Arc::clone(&self.runs),
+                reads: Arc::clone(&self.reads),
+                record: record.clone(),
+                last,
+            };
+            let read = Arc::clone(&reading);
+            let started = std::thread::Builder::new()
+                .name("agent-changes".into())
+                .spawn(move || reader.read(open, read));
+            if started.is_err() {
+                drop(Ending(Arc::clone(&reading)));
+            }
+        } else {
+            drop(open);
+        }
+        let found = reading.found(want, left()).map_err(failed)?;
+        Ok((record, found))
+    }
+}
+
+#[cfg(test)]
+mod tests;

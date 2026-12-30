@@ -1,8 +1,10 @@
 use std::fs;
+use std::io::Read;
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::Path;
 
 use super::clone_git::{UNSAFE, files};
+use crate::plain_file;
 
 /// The failure for an agent whose own git folder could not be made.
 const FAILED: &str = "agents_own_branch_failed";
@@ -78,9 +80,12 @@ const REFS_BYTES_MAX: u64 = 1024 * 1024;
 fn inside(git: &Path, name: &str) -> Option<String> {
     let folder = fs::canonicalize(git).ok()?;
     let file = fs::canonicalize(folder.join(name)).ok()?;
-    let found = fs::metadata(&file).ok()?;
-    let plain = file.starts_with(&folder) && found.is_file() && found.len() <= REFS_BYTES_MAX;
-    plain.then(|| fs::read_to_string(&file).ok()).flatten()
+    let file = plain_file::below(&folder, file.strip_prefix(&folder).ok()?).ok()?;
+    let mut text = String::new();
+    file.take(REFS_BYTES_MAX + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= REFS_BYTES_MAX).then_some(text)
 }
 
 fn is_commit(text: &str) -> bool {

@@ -246,8 +246,11 @@ pub enum Verb {
         lease: Lease,
     },
     Branches,
+    /// Stages all of a working copy; `packed` writes the new contents as one pack, not as a
+    /// file each.
     StageAll {
         lease: Lease,
+        packed: bool,
     },
     WriteTree {
         lease: Lease,
@@ -464,8 +467,11 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             fixed(&["config", "--null", "--list"])
         }
         Verb::Branches => fixed(&["for-each-ref", "--format=%(refname)", "refs/heads/"]),
-        Verb::StageAll { lease } => {
+        Verb::StageAll { lease, packed } => {
             words.extend(scoped(lease)?);
+            if *packed {
+                words.extend(fixed(&["-c", "core.bigFileThreshold=1"]));
+            }
             fixed(&["add", "-A"])
         }
         Verb::WriteTree { lease } => {
@@ -628,7 +634,7 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         | Verb::CurrentBranch
         | Verb::Branches
         | Verb::List => {}
-        Verb::StageAll { lease: held }
+        Verb::StageAll { lease: held, .. }
         | Verb::WriteTree { lease: held }
         | Verb::EffectiveConfig { lease: held } => {
             all.extend(lease(held));

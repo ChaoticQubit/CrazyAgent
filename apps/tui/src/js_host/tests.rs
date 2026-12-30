@@ -78,13 +78,46 @@ fn rendered(source: &str, limits: Limits) -> (JsPlugin, Pump) {
 fn a_plugin_has_only_the_host_global() {
     let probe = "[\"console\", \"print\", \"std\", \"os\", \"scriptArgs\", \"setTimeout\", \
                  \"setInterval\", \"fetch\", \"require\", \"process\", \"Worker\", \"bjson\", \
-                 \"Proxy\", \"WeakRef\", \"Uint8Array\", \"ArrayBuffer\", \
+                 \"Proxy\", \"WeakRef\", \"DataView\", \"ArrayBuffer\", \
                  \"SharedArrayBuffer\", \"Atomics\", \"FinalizationRegistry\", \
                  \"performance\", \"atob\", \"btoa\", \"DOMException\"]\
                  .filter((name) => name in globalThis).concat(\
                  Object.isFrozen(Host) ? Object.keys(Host) : [\"Host not frozen\"]).join(\",\")";
     let (_, pump) = rendered(&heading_plugin(probe), Limits::standard());
     assert_eq!(heading(pump), "call,subscribe");
+}
+
+#[test]
+fn a_plugin_holds_bytes_without_the_engines_own_buffers() {
+    let probe = "(() => { const made = new Uint8Array(2); made[0] = 104; \
+                 const from = Uint8Array.from([1, 2, 259]); \
+                 return [made.length, ...made, from.length, ...from, \
+                 from.slice(1).length, new Uint8Array(from).length, \
+                 Object.keys(globalThis).length].join(); })()";
+    let (_, pump) = rendered(&heading_plugin(probe), Limits::standard());
+    assert_eq!(heading(pump), "2,104,0,3,1,2,3,2,3,0");
+    let huge = heading_plugin("`${new Uint8Array(2 ** 31).length}`");
+    let (_, pump) = rendered(&huge, Limits::standard());
+    assert!(matches!(pump, Pump::Stopped(_)), "{pump:?}");
+}
+
+#[test]
+fn every_bundled_plugin_opens_and_names_nothing_this_host_lacks() {
+    let lacking = [
+        "TextEncoder",
+        "TextDecoder",
+        "structuredClone",
+        "setTimeout",
+        "queueMicrotask",
+        "ArrayBuffer",
+    ];
+    for (name, source) in crate::app::places::BUNDLES {
+        let opened = JsPlugin::open(name, source, Limits::standard());
+        assert!(opened.is_ok(), "{name}: {:?}", opened.err());
+        for word in lacking {
+            assert!(!source.contains(word), "{name} names {word}");
+        }
+    }
 }
 
 #[test]

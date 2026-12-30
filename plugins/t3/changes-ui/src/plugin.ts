@@ -11,7 +11,7 @@ import { failed, words } from "../../agents-ui/src/words.ts";
 import { detail } from "./detail.ts";
 import { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } from "./message.ts";
 import type { Draft } from "./message.ts";
-import { turn, unchanged, unseen } from "./diff.ts";
+import { turn, unchanged, unseen, wait } from "./diff.ts";
 import type { Shown } from "./diff.ts";
 import type { Paging } from "./detail.ts";
 import { changed, forget, sets } from "./list.ts";
@@ -57,8 +57,11 @@ async function changesPage(host: Host, project: string): Promise<{ tree: Tree; w
   const all = await list(host, project, page.older);
   if (!all.ok && page.agent === null) return { tree: failed("changes", all.refusal), waiting: false };
   const agents = all.ok ? all.value.items : [];
-  const listed = await changed(host, agents, page.shown.id);
-  if (page.shown.id === "" && listed[0] !== undefined) pick(listed[0].id);
+  const { listed, read, reading } = await changed(host, agents, page.shown.id);
+  if (page.shown.id === "" && listed[0] !== undefined) {
+    pick(listed[0].id);
+    page.paging.read = read.get(listed[0].id) ?? null;
+  }
   page.agent = agents.find((agent) => agent.id === page.shown.id) ?? page.agent;
   const shown = page.agent;
   const older = [
@@ -72,29 +75,33 @@ async function changesPage(host: Host, project: string): Promise<{ tree: Tree; w
     ...(listed.length === 0 ? [] : [sets(listed, page.shown.id)]),
     ...(older.length > 0 ? [row(...older)] : []),
   ];
-  const body = shown === null
-    ? [
-      ...aside,
-      el({ kind: "empty", text: "No changes yet" }),
-      text("When an agent edits files, its changes wait here for you to review and accept.", "muted"),
-    ]
+  const card = shown === null
+    ? null
+    : await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []);
+  const nothing = reading ? [wait()] : [
+    el({ kind: "empty", text: "No changes yet" }),
+    text("When an agent edits files, its changes wait here for you to review and accept.", "muted"),
+  ];
+  const body = card === null
+    ? [...aside, ...nothing]
     : [el(
       { kind: "split", direction: "row", ratio: 28, fill: true },
       stack(...aside),
-      await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []),
+      card.tree,
     )];
   const accepting = shown !== null && page.draft.open && page.draft.id === shown.id
     && shown.state !== "accepted" && shown.state !== "discarded";
   if (accepting) body.push(dialog(page.draft, page.shown.newer));
-  const waiting = shown === null
+  const works = shown === null
     ? agents.some((agent) => agent.state === "running")
     : shown.state === "running" && !page.shown.newer;
+  const waiting = works || reading || card?.reading === true;
   return { tree: stack(heading("Changes"), ...body), waiting };
 }
 
 /** Draws a project's changes: the sets with changed files beside the one being read. It is
  * drawn again when agents change and every few seconds while the shown agent works and nothing
- * newer is known, or while nothing is shown and an agent works.
+ * newer is known, while nothing is shown and an agent works, or while the host still reads.
  * Inputs: the bound host and the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   if (input.target.kind !== "project") return reply(el({ kind: "load_error", text: "No project is open." }), KINDS);
@@ -132,7 +139,7 @@ async function discardChanges(host: Host, id: string): Promise<void> {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
   if (tree === "") {
     page.problem = "Read the changes, then discard them.";
-  } else if (!await unchanged(host, page.shown) && page.shown.newer) {
+  } else if (!(await unchanged(host, page.shown)).same && page.shown.newer) {
     movedSince(id);
   } else {
     const discarded = await discard(host, id, tree);
@@ -207,7 +214,7 @@ export async function act(
     pick(verb === "show" ? page.shown.id : id);
     page.note = "";
     page.problem = "";
-  } else if (verb === "part") {
+  } else if (verb === "part" || verb === "file") {
     const refusal = await turn(host, page.shown, Number(id));
     page.problem = refusal === null ? "" : words(refusal);
   } else if (verb === "older" || verb === "newer") {

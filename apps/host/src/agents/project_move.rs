@@ -2,6 +2,7 @@
 //! folder moves.
 
 use super::{AgentCaps, discarded_git};
+use crate::plain_file;
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -92,7 +93,7 @@ fn rewrite(root: &Path, file: &Path, prefix: &str, from: &Path, to: &Path) -> io
         return Ok(());
     }
     let mut text = String::new();
-    if fs::File::open(file)?
+    if plain_file::opened(file)?
         .take(LINK_BYTES_MAX)
         .read_to_string(&mut text)
         .is_err()

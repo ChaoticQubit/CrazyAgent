@@ -113,7 +113,7 @@ fn a_git_run_ended_by_a_signal_is_no_answer() {
             .runs
             .start(Owner(0), &mut command, shell, true)
             .expect("started");
-        git.collected(Owner(0), run).map(|ran| ran.code)
+        git.collected(Owner(0), run, &|| false).map(|ran| ran.code)
     };
     assert_eq!(ran("exit 1"), Ok(1));
     assert_eq!(ran("kill -KILL $$"), Err("agents_git_failed"));

@@ -1,3 +1,4 @@
+import { lossyUtf8 } from "../../../../crates/sdk/ts/src/utf8.ts";
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { last } from "../../../../crates/sdk/ts/src/generated/installer.ts";
 import type { Ended } from "../../../../crates/sdk/ts/src/generated/installer.ts";
@@ -62,7 +63,7 @@ export function jobLines(found: Job): Tree[] {
   const ended = found.ended;
   if (ended === null) return [];
   if (ended.ok) return [text("The last install finished.", "success")];
-  const output = new TextDecoder().decode(ended.output).trim();
+  const output = lossyUtf8(ended.output).trim();
   return [
     text(codeWords(ended.code ?? "install_failed"), "danger"),
     ...(output === "" ? [] : [text(clean(output.slice(-OUTPUT_SHOWN)), "muted")]),

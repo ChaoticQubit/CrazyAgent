@@ -1484,7 +1484,7 @@ return { pickProject, projectFilter };
 
 const __m5 = (() => {
 const WEEKDAY_REACH_MS = 6 * 86_400_000;
-const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short" });
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const pad = (value        )         => String(value).padStart(2, "0");
 
@@ -1492,7 +1492,7 @@ function atText(atMs        , now        )         {
   const at = new Date(atMs);
   const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
   if (at.toDateString() === new Date(now).toDateString()) return time;
-  if (Math.abs(atMs - now) < WEEKDAY_REACH_MS) return `${WEEKDAY.format(at)} ${time}`;
+  if (Math.abs(atMs - now) < WEEKDAY_REACH_MS) return `${WEEKDAYS[at.getDay()]} ${time}`;
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
 }
 return { atText };
@@ -1825,7 +1825,9 @@ const RANGES                    = [["today", "Today"], ["7d", "7 days"], ["30d",
 const SPAN                                   = { today: "Used today", "7d": "Used in the last 7 days", "30d": "Used in the last 30 days", all: "Used so far" };
 const DAYS_BACK                                   = { today: 0, "7d": 6, "30d": 29 };
 const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
-const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const COMPACT = typeof Intl === "undefined"
+  ? null
+  : new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
 let range = "7d";
 
@@ -1837,7 +1839,7 @@ function rangeStart(now        )         {
 }
 
 const dollars = (cents        )         => `$${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
-const tokens = (count        )         => COMPACT.format(count);
+const tokens = (count        )         => COMPACT?.format(count) ?? `${count}`;
 const desc = (a        , b        )         => (a > b ? -1 : a < b ? 1 : 0);
 const sum = (rows                       , of                             )         => rows.reduce((total, row) => total + of(row), 0n);
 const counted = (row            )         => row.input_tokens + row.output_tokens;

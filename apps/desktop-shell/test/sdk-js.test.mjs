@@ -18,7 +18,7 @@ const code = (reply) => {
 
 test("the checked-in SDK checker equals what the generator writes now", () => {
   const written = generate();
-  assert.deepEqual([...written.keys()].sort(), ["plain.js", "ui.js", "ui_shape.js"]);
+  assert.deepEqual([...written.keys()].sort(), ["plain.js", "ui.js", "ui_shape.js", "utf8.js"]);
   for (const [name, text] of written) {
     assert.equal(readFileSync(new URL(`sdk/${name}`, FRONTEND), "utf8"), text, name);
   }
@@ -33,7 +33,7 @@ test("the sdk folder holds exactly the generated files and no other", () => {
   assert.deepEqual(listed, [...generate().keys()].sort());
 });
 
-const ALLOWED = /^\.\/(ui|plain|ui_shape)\.js$/u;
+const ALLOWED = /^\.\/(ui|plain|ui_shape|utf8)\.js$/u;
 const SPECIFIER = /\b(?:from|import)\s*(["'])([^"'\n]*)\1/gu;
 const specifiers = (text) => [...text.matchAll(SPECIFIER)].map((match) => match[2]);
 const loadsAtRunTime = (text) => /\bimport\s*\(/u.test(text);

@@ -2,10 +2,9 @@ use std::fs;
 use std::path::Path;
 
 use kernel_sandbox::policy::AgentAccess;
-use landing::diff::{Status, raw};
 use landing::{Lease, RefKind, Verb, Why};
-use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, LandingMode};
-use sdk::{LIST_ITEMS_MAX, Refusal};
+use sdk::Refusal;
+use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
 
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
@@ -74,9 +73,10 @@ impl AgentCaps {
     /// move. Output: the hold, or none while an agent's work is neither accepted nor
     /// discarded.
     pub(crate) fn all_closed(&self) -> Option<impl Sized + '_> {
+        let still = self.reads.changing(None);
         let held = self.held();
         let busy = held.records.all().any(|record| open(record).is_ok());
-        (!busy && !self.unsettled()).then_some(held)
+        (!busy && !self.unsettled()).then_some((still, held))
     }
 
     /// Commits everything in a working copy over `parent` without moving any branch.
@@ -87,13 +87,7 @@ impl AgentCaps {
         parent: &str,
         message: String,
     ) -> Result<(String, String), &'static str> {
-        git.no_programs(lease)?;
-        git.output(&Verb::StageAll {
-            lease: lease.clone(),
-        })?;
-        let tree = git.id(&Verb::WriteTree {
-            lease: lease.clone(),
-        })?;
+        let tree = Self::staged(git, lease)?;
         let commit = git.id(&Verb::Commit {
             tree: tree.clone(),
             parents: vec![parent.to_owned()],
@@ -101,6 +95,15 @@ impl AgentCaps {
             message,
         })?;
         Ok((commit, tree))
+    }
+
+    /// Stages everything in a working copy. Inputs: the git and the copy. Output: the tree.
+    pub(super) fn staged(git: &Git<'_>, lease: &Lease) -> Result<String, &'static str> {
+        git.no_programs(lease)?;
+        git.stage_all(lease)?;
+        git.id(&Verb::WriteTree {
+            lease: lease.clone(),
+        })
     }
 
     /// The agent's changes as a commit over its base, and that commit's tree.
@@ -114,51 +117,6 @@ impl AgentCaps {
             &record.base,
             subject(&record.task),
         )
-    }
-
-    /// One page of the files an agent changed since its base.
-    pub(super) fn changed(&self, held: &Held, id: &str, after: u32) -> Result<ChangeList, Refusal> {
-        let record = Self::record(held, id)?;
-        let git = self.git(&record.root);
-        let tip = match (&record.accepted, &record.kept) {
-            (Some((_, new)), _) => new.clone(),
-            (None, Some(kept)) => kept.clone(),
-            (None, None) => Self::agent_snapshot(&git, &record).map_err(failed)?.0,
-        };
-        let from = record
-            .accepted
-            .as_ref()
-            .map_or(&record.base, |(old, _)| old)
-            .clone();
-        let listed = git.changed(&from, &tip, true).map_err(failed)?;
-        let all = raw(&listed).map_err(failed)?;
-        let total = all.len();
-        let start = usize::try_from(after).map_err(|_| rejected("agents_after_invalid"))?;
-        if start > total {
-            return Err(rejected("agents_after_invalid"));
-        }
-        let files = all[start..]
-            .iter()
-            .take(LIST_ITEMS_MAX)
-            .map(|change| ChangedFile {
-                path: String::from_utf8_lossy(change.path).into_owned(),
-                status: match change.status {
-                    Status::Added => "added",
-                    Status::Deleted => "deleted",
-                    Status::Renamed(_) => "renamed",
-                    Status::Copied(_) => "copied",
-                    Status::Modified | Status::TypeChanged | Status::Unmerged | Status::Unknown => {
-                        "modified"
-                    }
-                }
-                .to_owned(),
-            })
-            .collect();
-        Ok(ChangeList {
-            files,
-            total: u32::try_from(total).map_err(|_| failed("agents_git_failed"))?,
-            cut: false,
-        })
     }
 
     /// The commit a branch is on, refused unless the project has that branch checked out.

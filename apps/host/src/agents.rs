@@ -68,6 +68,7 @@ mod own_branch;
 mod page;
 pub(crate) mod project_move;
 mod reach;
+pub(crate) mod reads;
 mod records;
 mod relay;
 pub(crate) use relay::KEY_CHARS_MIN;
@@ -246,7 +247,7 @@ struct Held {
 /// keeps a record of it across restarts.
 pub struct AgentCaps {
     layout: HostLayout,
-    exec: ExecCaps,
+    exec: Arc<ExecCaps>,
     runs: Arc<Runs>,
     projects: Box<dyn Projects>,
     accounts: Arc<dyn Accounts>,
@@ -257,6 +258,9 @@ pub struct AgentCaps {
     graphs: graph::Graphs,
     /// How long a started harness has to show its input box before its task stays untyped.
     ready_within: Duration,
+    /// How long a call that reads a change waits before it is told that the read goes on.
+    answer_within: Duration,
+    reads: Arc<reads::Reads>,
 }
 
 impl AgentCaps {
@@ -273,7 +277,7 @@ impl AgentCaps {
         let unended = unended::Unended::read(records.folder(), boot());
         let caps = Self {
             search: harness_file::over(&layout, places.clone()),
-            exec: ExecCaps::new(layout.clone(), places),
+            exec: Arc::new(ExecCaps::new(layout.clone(), places)),
             layout,
             runs: Arc::new(Runs::contained(kernel_sandbox::profile::warden::contained)),
             projects,
@@ -282,6 +286,8 @@ impl AgentCaps {
             graphs: graph::Graphs::default(),
             ready_within: typing::READY_WITHIN,
             inputs: input_gate::Gates::default(),
+            answer_within: reads::ANSWER_WITHIN,
+            reads: Arc::default(),
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),
@@ -332,6 +338,7 @@ impl AgentCaps {
             exec: &self.exec,
             runs: &self.runs,
             root,
+            wait_max: git::WAIT_MAX,
         }
     }
 
@@ -939,11 +946,11 @@ impl agents::Provide for AgentCaps {
     }
 
     fn changes(&self, _: &'static str, id: String, after: u32) -> Result<ChangeList, Refusal> {
-        self.changed(&self.held(), &id, after)
+        self.changed(&id, after)
     }
 
     fn diff(&self, _: &'static str, id: String, after: u32) -> Result<Diff, Refusal> {
-        self.diffed(&self.held(), &id, after)
+        self.diffed(&id, after)
     }
 
     fn accept(
@@ -954,6 +961,7 @@ impl agents::Provide for AgentCaps {
         message: String,
     ) -> Result<Accepted, Refusal> {
         land::may_commit(&message)?;
+        let _still = self.reads.changing(Some(&id));
         self.accepted(&mut self.held(), &id, &tree, &message, Read::Whole)
     }
 
@@ -965,22 +973,27 @@ impl agents::Provide for AgentCaps {
         message: String,
     ) -> Result<Accepted, Refusal> {
         land::may_commit(&message)?;
+        let _still = self.reads.changing(Some(&id));
         self.accepted(&mut self.held(), &id, &tree, &message, Read::Names)
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
+        let _still = self.reads.changing(Some(&id));
         self.discarded(&mut self.held(), &id, &tree)
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        let _still = self.reads.changing(Some(&id));
         self.restored(&mut self.held(), &id)
     }
 
     fn undo(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        let _still = self.reads.changing(Some(&id));
         self.undone(&mut self.held(), &id)
     }
 
     fn update(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        let _still = self.reads.changing(Some(&id));
         self.updated(&mut self.held(), &id)
     }
 
@@ -1045,6 +1058,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        let _still = self.reads.changing(Some(&id));
         let held = self.held();
         let record = Self::record(&held, &id)?;
         if !matches!(record.state, State::Accepted | State::Discarded) {

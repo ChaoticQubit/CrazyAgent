@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use landing::{Lease, Verb};
@@ -114,11 +115,9 @@ pub(super) fn named_secret(path: &str) -> bool {
 
 /// Whether a plain file starts with a private key. Input: the file.
 pub(super) fn holds_private_key(file: &Path) -> bool {
-    if !fs::symlink_metadata(file).is_ok_and(|found| found.is_file()) {
-        return false;
-    }
     let mut head = Vec::new();
-    let read = fs::File::open(file).and_then(|open| open.take(HEAD_BYTES).read_to_end(&mut head));
+    let read = crate::plain_file::opened(file)
+        .and_then(|open| open.take(HEAD_BYTES).read_to_end(&mut head));
     read.is_ok() && String::from_utf8_lossy(&head).contains("PRIVATE KEY-----")
 }
 
@@ -232,6 +231,7 @@ fn exclude(root: &Path, paths: &[String]) -> Result<(), &'static str> {
     fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .custom_flags(crate::plain_file::unfollowed())
         .open(file)
         .and_then(|mut open| open.write_all(text.as_bytes()))
         .map_err(|_| FAILED)
@@ -250,10 +250,7 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
     index.emptied().map_err(failed)?;
     let lease: Lease = index.lease();
     git.no_programs(&lease).map_err(failed)?;
-    git.output(&Verb::StageAll {
-        lease: lease.clone(),
-    })
-    .map_err(failed)?;
+    git.stage_all(&lease).map_err(failed)?;
     let tree = git.id(&Verb::WriteTree { lease }).map_err(failed)?;
     let added = git
         .output(&Verb::ChangedTree {

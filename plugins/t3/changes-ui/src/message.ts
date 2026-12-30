@@ -1,3 +1,4 @@
+import { utf8Bytes } from "../../../../crates/sdk/ts/src/ui_shape.ts";
 import { button, el, row, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
@@ -45,8 +46,6 @@ export const none = (turn = 0): Draft => ({ id: "", open: false, turn, seed: "",
 
 export const fieldId = (draft: Draft): string => `message.turn${draft.turn}`;
 
-const bytes = (value: string): number => new TextEncoder().encode(value).length;
-
 /** Whether the character at `at` is one the owner cannot see. One emoji selector or joiner
  * inside an emoji is not. */
 function hiddenAt(points: readonly string[], at: number): boolean {
@@ -69,7 +68,7 @@ function drawable(value: string, tab: string, mark: (point: string) => string): 
 /** Whether the host commits this message as typed. */
 export function mayCommit(message: string): boolean {
   const points = [...message];
-  return message.trim() !== "" && bytes(message) <= MESSAGE_BYTES_MAX && !message.startsWith("-")
+  return message.trim() !== "" && utf8Bytes(message) <= MESSAGE_BYTES_MAX && !message.startsWith("-")
     && !points.some((_, at) => hiddenAt(points, at));
 }
 
@@ -77,7 +76,7 @@ function proposed(task: string): { text: string; altered: boolean } {
   const [first = ""] = task.trim().split(/\r?\n/u);
   let kept = "";
   for (const point of first) {
-    if (bytes(kept + point) > SUBJECT_BYTES_MAX) break;
+    if (utf8Bytes(kept + point) > SUBJECT_BYTES_MAX) break;
     kept += point;
   }
   const shown = drawable(kept, " ", () => "�");
@@ -90,7 +89,7 @@ function held(typed: string): string {
   let kept = "";
   let size = 0;
   for (const point of drawable(typed, "    ", (mark) => `[U+${code(mark).toString(16).toUpperCase()}]`)) {
-    size += bytes(point);
+    size += utf8Bytes(point);
     if (size > FIELD_BYTES_MAX) break;
     kept += point;
   }

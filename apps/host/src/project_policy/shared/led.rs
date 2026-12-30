@@ -1,13 +1,15 @@
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
 use kernel_sandbox::paths;
 
 use super::listing;
+#[cfg(unix)]
+use crate::plain_file::linked;
 
 /// The most entries the search for repositories reads.
 const ENTRIES_MAX: usize = 2_000_000;
@@ -86,12 +88,15 @@ fn absent(error: &io::Error) -> bool {
 /// after `prefix` without its line end, empty when there is no file, or `None` when it cannot
 /// be read or does not start so.
 fn pointer(file: &Path, prefix: &str) -> Option<Option<String>> {
-    match fs::metadata(file) {
+    const POINTER_BYTES_MAX: u64 = 4096;
+    let mut text = String::new();
+    match linked(file) {
         Err(error) if absent(&error) => return Some(None),
-        Ok(found) if found.is_file() && found.len() <= 4096 => {}
-        _ => return None,
+        held => held.ok()?.take(POINTER_BYTES_MAX + 1),
     }
-    let text = fs::read_to_string(file).ok()?;
+    .read_to_string(&mut text)
+    .ok()
+    .filter(|read| *read as u64 <= POINTER_BYTES_MAX)?;
     let path = text.strip_prefix(prefix)?.trim_end_matches(['\r', '\n']);
     Some(Some(path.to_owned()))
 }
@@ -390,6 +395,12 @@ fn single(path: &Path) -> Option<()> {
         Err(error) if absent(&error) => Some(()),
         Err(_) => None,
     }
+}
+
+/// Off unix no launch writes a shared folder.
+#[cfg(not(unix))]
+fn linked(file: &Path) -> io::Result<fs::File> {
+    fs::File::open(file)
 }
 
 #[cfg(unix)]

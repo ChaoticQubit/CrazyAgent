@@ -3,6 +3,8 @@ import { diff } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { Diff, DiffFile } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { button, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { lossyUtf8 } from "../../../../crates/sdk/ts/src/utf8.ts";
+import { utf8Bytes } from "../../../../crates/sdk/ts/src/ui_shape.ts";
 import type { DiffKind, DiffLine } from "../../../../crates/sdk/ts/src/ui.ts";
 import { failed } from "../../agents-ui/src/words.ts";
 
@@ -19,16 +21,23 @@ const STATUS: { readonly [status: string]: string } = {
 };
 
 /** What the owner is reading of one change set: whose, the part and the page read there,
- * whose tree Accept sends. `newer` says the agent's files have changed since. */
-export type Shown = { id: string; part: number; read: Diff | null; newer: boolean };
+ * whose tree Accept sends. `newer` says the agent's files have changed since, `turned` that
+ * the part was just read. */
+export type Shown = { id: string; part: number; read: Diff | null; newer: boolean; turned: boolean };
 
-export const unseen = (id: string): Shown => ({ id, part: 0, read: null, newer: false });
+export const unseen = (id: string): Shown => ({ id, part: 0, read: null, newer: false, turned: false });
 
-/** A diff section, whether Accept may be offered beside it, and whether it names files whose
- * content it cannot show. */
-export type Section = { readonly tree: Tree; readonly acceptable: boolean; readonly unshown: boolean };
+/** A diff section, whether Accept may be offered beside it, whether it names files whose
+ * content it cannot show, and whether the host still reads the change. */
+export type Section = {
+  readonly tree: Tree; readonly acceptable: boolean; readonly unshown: boolean; readonly reading: boolean;
+};
 
-const utf8 = (value: string): number => new TextEncoder().encode(value).length;
+/** Whether a refusal says that the host still reads the change. Input: the refusal. */
+export const reading = (refusal: Refusal): boolean => "code" in refusal && refusal.code === "agents_changes_reading";
+
+/** What stands where a change that is still read will be. Output: the line. */
+export const wait = (): Tree => el({ kind: "loading", text: "Reading the changes..." });
 
 /** Agent text made safe to draw: a tab becomes spaces and any hidden character a mark the
  * owner can see. */
@@ -42,7 +51,7 @@ const path = (value: string | null | undefined): string => {
 function line(row: string): DiffLine {
   const characters = [...visible(row.slice(2))];
   let clipped = row[1] === "!";
-  while (utf8(characters.join("")) > LINE_BYTES_MAX) {
+  while (utf8Bytes(characters.join("")) > LINE_BYTES_MAX) {
     characters.length = Math.floor(characters.length * 0.9);
     clipped = true;
   }
@@ -51,7 +60,7 @@ function line(row: string): DiffLine {
 
 /** The page's lines in as many diff blocks as the page bounds need. */
 function blocks(name: string, data: Uint8Array): Tree[] {
-  const lines = new TextDecoder().decode(data).split("\n").filter((row) => row !== "").map(line);
+  const lines = lossyUtf8(data).split("\n").filter((row) => row !== "").map(line);
   const built: Tree[] = [];
   let held: DiffLine[] = [];
   let bytes = 0;
@@ -61,7 +70,7 @@ function blocks(name: string, data: Uint8Array): Tree[] {
     bytes = 0;
   };
   for (const next of lines) {
-    const size = utf8(next.text);
+    const size = utf8Bytes(next.text);
     if (held.length === LINES_PER_BLOCK || bytes + size > BYTES_PER_BLOCK) close();
     held.push(next);
     bytes += size;
@@ -133,13 +142,15 @@ function body(read: Diff, after: number): Tree[] {
 }
 
 /** Tells whether the files still are as the owner read them, marking newer changes when
- * they are not. Inputs: the host and what is shown. Output: true when nothing was read. */
-export async function unchanged(host: Host, shown: Shown): Promise<boolean> {
-  if (shown.read === null) return true;
-  const latest = await diff(host, shown.id, shown.part);
-  const same = latest.ok && latest.value.tree === shown.read.tree;
-  if (latest.ok || shown.part > 0) shown.newer = !same;
-  return same;
+ * they are not. The first part is asked for: the host reads the files anew only for that one.
+ * Inputs: the host and what is shown. Output: whether they are, and whether the host still
+ * reads them. */
+export async function unchanged(host: Host, shown: Shown): Promise<{ readonly same: boolean; readonly reading: boolean }> {
+  if (shown.read === null) return { same: true, reading: false };
+  const latest = await diff(host, shown.id, 0);
+  if (!latest.ok) return { same: false, reading: reading(latest.refusal) };
+  shown.newer = latest.value.tree !== shown.read.tree;
+  return { same: !shown.newer, reading: false };
 }
 
 /** Turns to another part of the same diff. A part read from changed files is not taken:
@@ -151,23 +162,30 @@ export async function turn(host: Host, shown: Shown, part: number): Promise<Refu
   if (shown.read === null || next.value.tree === shown.read.tree) {
     shown.part = part;
     shown.read = next.value;
+    shown.turned = true;
   } else shown.newer = true;
   return null;
 }
 
 /** The diff the owner is reading. It is read once and held: a later draw only finds out
- * whether newer changes exist. Inputs: the host and what is shown, which is updated.
+ * whether newer changes exist, except the one that shows a part just turned to. Inputs: the host and what is shown, which is updated.
  * Output: the section. */
 export async function review(host: Host, shown: Shown): Promise<Section> {
+  let late = false;
   if (shown.read === null) {
     const first = await diff(host, shown.id, shown.part);
-    if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false, unshown: false };
+    if (!first.ok) {
+      late = reading(first.refusal);
+      return { tree: late ? wait() : failed("the diff", first.refusal), acceptable: false, unshown: false, reading: late };
+    }
     shown.read = first.value;
     shown.newer = false;
-  } else await unchanged(host, shown);
+  } else if (!shown.turned) late = (await unchanged(host, shown)).reading;
+  shown.turned = false;
   return {
     tree: stack(heading("Diff"), ...body(shown.read, shown.part)),
     acceptable: !shown.newer && shown.read.tree !== "",
     unshown: shown.read.cut,
+    reading: late,
   };
 }

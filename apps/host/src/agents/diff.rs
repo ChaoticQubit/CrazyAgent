@@ -1,10 +1,17 @@
-use landing::diff::{self, FileDiff, FileStatus, LineKind, Page, Patch, RawChange, Status};
-use landing::{PATH_BYTES_MAX, Verb};
-use sdk::generated::agents::{Diff, DiffFile, DiffLarge, DiffLink, DiffStatus};
+use std::collections::HashMap;
+
+use landing::diff::{
+    self, DIFF_BYTES_MAX, FILES_MAX, FileDiff, FileStatus, LineKind, Page, Patch, RawChange, Status,
+};
+use landing::{LISTING_BYTES_MAX, PATH_BYTES_MAX, Verb};
+use sdk::generated::agents::{
+    ChangeList, ChangedFile, Diff, DiffFile, DiffLarge, DiffLink, DiffStatus,
+};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
 use super::git::Git;
-use super::{AgentCaps, Held, failed, rejected};
+use super::reads::{Files, READING, Want};
+use super::{AgentCaps, failed, rejected};
 
 const LINK_MODE: u32 = 0o120_000;
 const PROGRAM_MODE: u32 = 0o100_755;
@@ -38,58 +45,142 @@ pub(super) fn may_land(
         return Err("agents_changes_moved");
     }
     let out = git.patch(base, snapshot)?;
-    match (diff::patch(&out, false)?.overflow, read) {
-        (false, Read::Whole) | (true, Read::Names) => Ok(()),
-        (true, Read::Whole) => Err("agents_changes_too_large"),
-        (false, Read::Names) => Err("agents_changes_shown_whole"),
+    match (shown_whole(&out)?.is_some(), read) {
+        (true, Read::Whole) | (false, Read::Names) => Ok(()),
+        (false, Read::Whole) => Err("agents_changes_too_large"),
+        (true, Read::Names) => Err("agents_changes_shown_whole"),
     }
+}
+
+/// A patch that can be shown. Input: what git printed. Output: the patch, none for one too
+/// large to be shown whole, or the failure of one that is not well formed.
+fn shown_whole(out: &[u8]) -> Result<Option<Patch<'_>>, &'static str> {
+    if out.len() > DIFF_BYTES_MAX {
+        return Ok(None);
+    }
+    diff::patch(out, false).map(|patch| (!patch.overflow).then_some(patch))
+}
+
+/// The page of a diff each file's lines start at, by the file's path.
+fn parts(out: &[u8]) -> Result<HashMap<Vec<u8>, u32>, &'static str> {
+    let mut parts = HashMap::new();
+    if let Some(patch) = shown_whole(out)? {
+        for page in diff::pages(&patch).iter().filter(|page| page.header) {
+            let file = &patch.files[page.file as usize];
+            if let Some(path) = file.new_path.as_ref().or(file.old_path.as_ref()) {
+                parts.entry(path.clone()).or_insert(page.index);
+            }
+        }
+    }
+    Ok(parts)
 }
 
 impl AgentCaps {
+    /// One page of the files an agent changed since its base, each with the page of the diff
+    /// its lines start at, none while they are read or when they cannot be shown. The first
+    /// page reads the files as they are now, a later one as they were last read. Inputs: the
+    /// agent's id and the first file. Output: the page.
+    pub(super) fn changed(&self, id: &str, after: u32) -> Result<ChangeList, Refusal> {
+        let (_, found) = self.read_change(id, Want::Files, after == 0)?;
+        let all = diff::raw(&found.files.listed).map_err(failed)?;
+        let start = usize::try_from(after).ok().filter(|at| *at <= all.len());
+        let start = start.ok_or_else(|| rejected("agents_after_invalid"))?;
+        let parts = match &found.patch {
+            Some(Ok(patch)) => parts(patch).map_err(failed)?,
+            _ => HashMap::new(),
+        };
+        let files = all[start..].iter().take(LIST_ITEMS_MAX);
+        Ok(ChangeList {
+            files: files
+                .map(|change| ChangedFile {
+                    path: shown_path(change.path),
+                    status: status_word(change.status).to_owned(),
+                    part: parts.get(change.path).copied(),
+                })
+                .collect(),
+            total: counted(all.len())?,
+            cut: false,
+        })
+    }
+
     /// One page of an agent's diff since its base, uncommitted files included. `tree` names
     /// what was read while the changes can still be accepted, and is empty after that. A
-    /// diff too large to show is `cut`: it names every file and holds no lines.
-    /// Inputs: what is held, the agent's id and the page. Output: the page.
-    pub(super) fn diffed(&self, held: &Held, id: &str, after: u32) -> Result<Diff, Refusal> {
-        let record = Self::record(held, id)?;
-        let git = self.git(&record.root);
-        let (from, to, tree) = match (&record.accepted, &record.kept) {
-            (Some((old, new)), _) => (old.clone(), new.clone(), String::new()),
-            (None, Some(kept)) => (record.base.clone(), kept.clone(), String::new()),
-            (None, None) => {
-                let (commit, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
-                (record.base.clone(), commit, tree)
-            }
-        };
-        let out = git.patch(&from, &to).map_err(failed)?;
-        let patch = diff::patch(&out, false).map_err(failed)?;
-        if patch.overflow {
-            let branch = if tree.is_empty() {
-                None
-            } else {
-                let landing = Self::landing_of(held, &record.project)?;
-                Some(landing.branch.unwrap_or(record.target))
-            };
-            names(&git, &from, &to, tree, after, branch)
-        } else {
-            page(&patch, tree, after)
+    /// diff too large to show is `cut`: it names every file and holds no lines. The first
+    /// page reads the files as they are now, a later one as they were last read.
+    /// Inputs: the agent's id and the page. Output: the page.
+    pub(super) fn diffed(&self, id: &str, after: u32) -> Result<Diff, Refusal> {
+        let (record, found) = self.read_change(id, Want::Lines, after == 0)?;
+        let out = found.patch.unwrap_or(Err(READING)).map_err(failed)?;
+        let tree = found.files.tree.clone();
+        if let Some(patch) = shown_whole(&out).map_err(failed)? {
+            return page(&patch, tree, after);
         }
+        let branch = if tree.is_empty() {
+            None
+        } else {
+            let landing = Self::landing_of(&self.held(), &record.project)?;
+            Some(landing.branch.unwrap_or(record.target))
+        };
+        names(&self.git(&record.root), &found.files, after, branch)
     }
 }
 
+fn status_word(status: Status) -> &'static str {
+    match status {
+        Status::Added => "added",
+        Status::Deleted => "deleted",
+        Status::Renamed(_) => "renamed",
+        Status::Copied(_) => "copied",
+        Status::Modified | Status::TypeChanged | Status::Unmerged | Status::Unknown => "modified",
+    }
+}
+
+/// The files of a list in the order of their paths, a rename as the removal of one path and
+/// the addition of another. Input: the list. Output: the files, or [`diff::TOO_LARGE`] for
+/// more files or bytes of them than a list may hold.
+fn apart(listed: Vec<RawChange<'_>>) -> Result<Vec<RawChange<'_>>, &'static str> {
+    const FIELDS_BYTES: usize = 20;
+    let mut all = Vec::with_capacity(listed.len());
+    for change in listed {
+        let (Status::Renamed(_), Some(old)) = (change.status, change.old_path) else {
+            all.push(change);
+            continue;
+        };
+        all.push(RawChange {
+            status: Status::Deleted,
+            path: old,
+            old_path: None,
+            new_mode: 0,
+            new_oid: "",
+            ..change
+        });
+        all.push(RawChange {
+            status: Status::Added,
+            old_path: None,
+            old_mode: 0,
+            old_oid: "",
+            ..change
+        });
+    }
+    let oid = all
+        .first()
+        .map_or(0, |change| change.old_oid.len().max(change.new_oid.len()));
+    let bytes: usize = all
+        .iter()
+        .map(|change| FIELDS_BYTES + 2 * oid + change.path.len())
+        .sum();
+    if all.len() > FILES_MAX || bytes > LISTING_BYTES_MAX {
+        return Err(diff::TOO_LARGE);
+    }
+    all.sort_by_key(|change| change.path);
+    Ok(all)
+}
+
 /// One page of the names of every file that differs, for a diff too large to show. A rename
-/// reads as a removal and an addition. Inputs: the git, the two commits, the tree, the page
-/// and the branch the change can go to, none once it cannot. Output: the page.
-fn names(
-    git: &Git<'_>,
-    from: &str,
-    to: &str,
-    tree: String,
-    after: u32,
-    branch: Option<String>,
-) -> Result<Diff, Refusal> {
-    let listed = git.changed(from, to, false).map_err(failed)?;
-    let all = diff::raw(&listed).map_err(failed)?;
+/// reads as a removal and an addition. Inputs: the git, the files read, the page and the
+/// branch the change can go to, none once it cannot. Output: the page.
+fn names(git: &Git<'_>, read: &Files, after: u32, branch: Option<String>) -> Result<Diff, Refusal> {
+    let all = diff::raw(&read.listed).and_then(apart).map_err(failed)?;
     let total = all.len();
     let start = usize::try_from(after)
         .ok()
@@ -102,7 +193,7 @@ fn names(
         files: files.collect(),
         total: counted(total)?,
         cut: true,
-        tree,
+        tree: read.tree.clone(),
         pages: counted(total.div_ceil(LIST_ITEMS_MAX))?,
         continued: false,
         lines: Vec::new(),
