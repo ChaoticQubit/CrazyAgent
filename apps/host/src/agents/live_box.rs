@@ -159,9 +159,16 @@ pub(super) fn started(codex: bool, screen: &vt100::Screen) -> bool {
 /// Claude Code's box: two rules that start at the edge of the screen, where no later line of a
 /// draft does, the mark of a message in the first row between them and one of the lines known
 /// to stand under it as the last on the screen. A text taller than the box has its first rows
-/// and that mark out of sight, and the upper rule says so.
+/// and that mark out of sight, and the upper rule says so; in a low terminal nothing but rows
+/// of that text and the lower rule, or only some of those rows, stand under it.
 fn claude_box(screen: &vt100::Screen, rows: &[&str], shell: bool) -> Option<Holds> {
     let last = rows.iter().rposition(|row| shown(row))?;
+    let inner = |row: &&str| row.is_empty() || row.starts_with("  ");
+    let above = rows.iter().rposition(|row| scrolled(row));
+    let end = if ruled(rows[last]) { last } else { last + 1 };
+    if above.is_some_and(|above| above + 1 < end && rows[above + 1..end].iter().all(inner)) {
+        return Some(Holds::Text);
+    }
     let folded = rows[last].trim() == FOLDED_FOOTER;
     let stands = folded || (shell && rows[last].trim() == SHELL_FOOTER);
     let foot = footer(rows).or(stands.then_some(last))?;
@@ -258,6 +265,9 @@ fn ruled(row: &str) -> bool {
 
 /// Whether the upper rule of Claude Code's box says that rows of its text are above it.
 fn scrolled(rule: &str) -> bool {
+    if !ruled(rule) {
+        return false;
+    }
     let count = rule
         .trim_matches(['\u{2500}', ' '])
         .strip_prefix("\u{2191} ")

@@ -155,20 +155,41 @@ fn only_faint_words_are_the_programs_own() {
 }
 
 #[test]
-fn a_text_taller_than_claude_codes_box_is_text() {
+fn a_text_taller_than_the_box_is_text() {
+    for (codex, harness, state) in [
+        (CLAUDE.0, CLAUDE.1, "tall"),
+        (CLAUDE.0, CLAUDE.1, "tall-low"),
+        (CODEX.0, CODEX.1, "tall-low"),
+    ] {
+        let holds = seen(codex, &recorded(harness, state));
+        assert_eq!(holds, Some(Holds::Text), "{harness} {state}");
+    }
+}
+
+#[test]
+fn only_a_rule_that_counts_rows_stands_for_the_mark_out_of_sight() {
     let rule = "\u{2500}".repeat(8);
-    let tall = |above: &str| {
-        format!("{above}\r\n  the third line\r\n  the last\r\n{rule}\r\n  bypass permissions on")
-    };
-    let under = |words: &str| {
+    let foot = format!("{rule}\r\n  bypass permissions on");
+    let under = |words: &str, below: &str| {
+        let above = format!("\u{2500}\u{2500} {words} {rule}");
         seen(
             false,
-            tall(&format!("\u{2500}\u{2500} {words} {rule}")).as_bytes(),
+            format!("{above}\r\n  the last\r\n{below}").as_bytes(),
         )
     };
-    assert_eq!(under("\u{2191} 12 more"), Some(Holds::Text));
-    for words in ["\u{2191} more", "\u{2193} 1 more", "\u{2191} 1 more choice"] {
-        assert_eq!(under(words), None, "{words}");
+    for below in ["", &rule, &foot] {
+        assert_eq!(
+            under("\u{2191} 12 more", below),
+            Some(Holds::Text),
+            "{below}"
+        );
+        for words in ["\u{2191} more", "\u{2193} 1 more", "\u{2191} 1 more choice"] {
+            assert_eq!(under(words, below), None, "{words} {below}");
+        }
     }
-    assert_eq!(seen(false, tall(&rule).as_bytes()), None);
+    assert_eq!(under("\u{2191} 12 more", "\u{276f} 1. Yes"), None);
+    assert_eq!(
+        under("\u{2191} 12 more", "\u{276f} 1. Yes\r\n  2. No"),
+        None
+    );
 }
