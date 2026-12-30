@@ -228,13 +228,18 @@ pub(crate) fn existing_tools(runtime: &Path) -> Result<Option<OwnedFd>, &'static
     }
 }
 
-/// The names in an open folder that are text.
+/// The names in an open folder, refused when one cannot be read or is not text, so a caller
+/// never acts on a part of them.
 pub(crate) fn names(folder: &OwnedFd) -> Result<Vec<String>, &'static str> {
     let listed = rustix::fs::Dir::read_from(folder).map_err(|_| "tool_cache_removal_failed")?;
-    Ok(listed
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().to_str().ok().map(str::to_owned))
-        .collect())
+    listed
+        .map(|entry| {
+            let entry = entry.map_err(|_| "tool_cache_removal_failed")?;
+            let name = entry.file_name().to_str();
+            name.map(str::to_owned)
+                .map_err(|_| "tool_cache_removal_failed")
+        })
+        .collect()
 }
 
 /// Renames one entry of `parent` to a name of its own in the tool cache folder. A folder shut

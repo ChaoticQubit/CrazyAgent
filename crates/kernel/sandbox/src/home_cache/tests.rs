@@ -59,22 +59,24 @@ impl Root {
         home
     }
 
-    fn out(&self, label: Label, home: &Path) {
+    fn out(&self, home: &Path) {
         assert_eq!(
-            move_out(&self.runtime(), PROJECT, "a1", label, home),
+            move_out(&self.runtime(), PROJECT, "a1", NARROW, home),
             Ok(())
         );
     }
 
-    fn back(
-        &self,
-        run: Label,
-        choice: HomeCaches,
-        name: &str,
-    ) -> (Result<Option<Label>, &'static str>, PathBuf) {
+    fn back(&self, allowed: bool, name: &str) -> (Got, PathBuf) {
         let home = self.home(name);
-        let got = move_in(&self.runtime(), PROJECT, "a1", run, choice, &home);
+        let got = move_in(&self.runtime(), PROJECT, "a1", &home, |note| {
+            assert_eq!(note, NARROW);
+            allowed
+        });
         (got, home)
+    }
+
+    fn shelf(&self) -> PathBuf {
+        project_folder(&self.runtime(), PROJECT).join(shelf("a1"))
     }
 
     fn shelves(&self) -> Vec<String> {
@@ -103,70 +105,28 @@ fn held(home: &Path) -> (bool, bool) {
     )
 }
 
-const SANDBOXED: Label = Label {
-    level: AgentAccess::Sandboxed,
-    writes: false,
-};
-const FULL: Label = Label {
-    level: AgentAccess::Full,
-    writes: true,
-};
+const NARROW: &str = "what the narrowest runs had";
 
-/// Caches a Sandboxed run filled, carried through a Full run under Keep, are still cleared for
-/// a Full run under Clear when raised.
-#[test]
-fn a_narrow_runs_caches_stay_narrow_through_a_wider_run_under_keep() {
-    let root = Root::new();
-    root.out(SANDBOXED, &root.filled("first"));
-    let (got, home) = root.back(FULL, HomeCaches::Keep, "second");
-    assert_eq!(got, Ok(Some(SANDBOXED)));
-    assert_eq!(held(&home), (true, true));
-    root.out(SANDBOXED.lower(FULL), &home);
-    let (got, home) = root.back(FULL, HomeCaches::ClearWhenRaised, "third");
-    assert_eq!(got, Ok(None));
-    assert_eq!(held(&home), (false, false));
-    assert!(root.shelves().is_empty());
+type Got = Result<Option<String>, &'static str>;
+
+fn narrow() -> Got {
+    Ok(Some(NARROW.to_owned()))
+}
+
+fn shelf(agent: &str) -> String {
+    format!("{}{KEPT}", prefix(agent))
 }
 
 #[test]
-fn a_run_is_raised_by_a_wider_level_or_by_writing_the_checkout() {
-    let label = |level, writes| Label::of(level, writes);
-    let order = [
-        label(AgentAccess::Sandboxed, false),
-        label(AgentAccess::OwnBranch, false),
-        label(AgentAccess::Full, false),
-    ];
-    for (filled, held) in order.iter().enumerate() {
-        for (run, next) in order.iter().enumerate() {
-            assert_eq!(held.raised(*next), run > filled, "{held:?} {next:?}");
-            assert_eq!(held.lower(*next), order[filled.min(run)]);
-        }
-    }
-    let writing = label(AgentAccess::Sandboxed, true);
-    assert!(order[0].raised(writing));
-    assert!(!writing.raised(order[0]));
-    assert_eq!(writing.lower(order[0]), order[0]);
-    assert_eq!(writing.lower(FULL), writing);
-}
-
-#[test]
-fn each_choice_gives_a_start_the_caches_it_says() {
-    let writing = Label::of(AgentAccess::Sandboxed, true);
-    let cases = [
-        (HomeCaches::Keep, SANDBOXED, FULL, true),
-        (HomeCaches::ClearWhenRaised, SANDBOXED, SANDBOXED, true),
-        (HomeCaches::ClearWhenRaised, FULL, SANDBOXED, true),
-        (HomeCaches::ClearWhenRaised, SANDBOXED, FULL, false),
-        (HomeCaches::ClearWhenRaised, SANDBOXED, writing, false),
-        (HomeCaches::ClearEveryLaunch, SANDBOXED, SANDBOXED, false),
-    ];
-    for (choice, filled, run, kept) in cases {
+fn a_run_gets_the_caches_and_their_note_only_when_the_caller_allows_it() {
+    for allowed in [true, false] {
         let root = Root::new();
-        root.out(filled, &root.filled("first"));
-        let (got, home) = root.back(run, choice, "second");
-        assert_eq!(got, Ok(kept.then_some(filled)), "{choice:?} {run:?}");
-        assert_eq!(held(&home), (kept, kept), "{choice:?} {run:?}");
-        assert!(root.shelves().is_empty(), "{choice:?} {run:?}");
+        root.out(&root.filled("first"));
+        let (got, home) = root.back(allowed, "second");
+        assert_eq!(got, if allowed { narrow() } else { Ok(None) });
+        assert_eq!(held(&home), (allowed, allowed));
+        assert!(!home.join(NOTE).exists());
+        assert!(root.shelves().is_empty());
     }
 }
 
@@ -174,18 +134,14 @@ fn each_choice_gives_a_start_the_caches_it_says() {
 fn only_the_two_caches_move_and_another_agent_gets_none() {
     let root = Root::new();
     let first = root.filled("first");
-    root.out(SANDBOXED, &first);
+    root.out(&first);
     assert!(first.join(".npm/_npx/program").is_file());
     assert!(!first.join(".cache").exists() && !first.join(".npm/_cacache").exists());
     let other = root.home("other");
     let runtime = root.runtime();
-    let keep = HomeCaches::Keep;
-    assert_eq!(
-        move_in(&runtime, PROJECT, "a2", SANDBOXED, keep, &other),
-        Ok(None)
-    );
+    assert_eq!(move_in(&runtime, PROJECT, "a2", &other, |_| true), Ok(None));
     assert_eq!(held(&other), (false, false));
-    let (_, home) = root.back(SANDBOXED, keep, "second");
+    let (_, home) = root.back(true, "second");
     assert!(!home.join(".npm/_npx").exists());
 }
 
@@ -199,7 +155,7 @@ fn a_linked_cache_or_parent_moves_nothing() {
             fs::create_dir(home.join(".npm")).unwrap();
         }
         symlink(outside.join(planted), home.join(planted)).unwrap();
-        root.out(SANDBOXED, &home);
+        root.out(&home);
         assert!(root.shelves().is_empty(), "{planted}");
         assert_eq!(held(&outside), (true, true), "{planted}");
     }
@@ -208,18 +164,11 @@ fn a_linked_cache_or_parent_moves_nothing() {
 #[test]
 fn a_link_in_the_new_homes_npm_folder_gets_no_cache_and_keeps_none() {
     let root = Root::new();
-    root.out(SANDBOXED, &root.filled("first"));
+    root.out(&root.filled("first"));
     let outside = root.home("outside");
     let home = root.home("second");
     symlink(&outside, home.join(".npm")).unwrap();
-    let got = move_in(
-        &root.runtime(),
-        PROJECT,
-        "a1",
-        SANDBOXED,
-        HomeCaches::Keep,
-        &home,
-    );
+    let got = move_in(&root.runtime(), PROJECT, "a1", &home, |_| true);
     assert_eq!(got, Err(UNMOVED));
     assert!(!home.join(".cache").exists() && !outside.join("_cacache").exists());
     assert!(root.shelves().is_empty());
@@ -230,51 +179,96 @@ fn a_shut_cache_folder_is_carried() {
     let root = Root::new();
     let first = root.filled("first");
     fs::set_permissions(first.join(".cache"), fs::Permissions::from_mode(0o500)).unwrap();
-    root.out(SANDBOXED, &first);
-    let (got, home) = root.back(SANDBOXED, HomeCaches::Keep, "second");
-    assert_eq!(got, Ok(Some(SANDBOXED)));
+    root.out(&first);
+    let (got, home) = root.back(true, "second");
+    assert_eq!(got, narrow());
     assert_eq!(held(&home), (true, true));
 }
 
-/// A host that dies after any rename leaves the shelf under the right label, or nothing.
+/// A host that dies after any rename leaves the shelf with its note, or nothing.
 #[test]
-fn a_cut_after_each_rename_ends_in_a_right_label_or_empty_caches() {
-    let writing = Label::of(AgentAccess::Sandboxed, true);
+fn a_cut_after_each_rename_ends_in_a_right_note_or_empty_caches() {
     for rename in [1, 2] {
         let root = Root::new();
         let first = root.filled("first");
         cut_at(rename, || {
-            move_out(&root.runtime(), PROJECT, "a1", SANDBOXED, &first)
+            move_out(&root.runtime(), PROJECT, "a1", NARROW, &first)
         });
-        assert_eq!(root.shelves(), [SANDBOXED.shelf("a1")], "out {rename}");
-        let (got, home) = root.back(writing, HomeCaches::ClearWhenRaised, "second");
+        let (got, home) = root.back(false, "second");
         assert_eq!((got, held(&home)), (Ok(None), (false, false)), "{rename}");
 
         let root = Root::new();
-        root.out(SANDBOXED, &root.filled("first"));
+        root.out(&root.filled("first"));
         let second = root.home("second");
         cut_at(rename, || {
-            let keep = HomeCaches::Keep;
-            move_in(&root.runtime(), PROJECT, "a1", FULL, keep, &second)
+            move_in(&root.runtime(), PROJECT, "a1", &second, |_| true)
         });
-        assert_eq!(root.shelves(), [SANDBOXED.shelf("a1")], "in {rename}");
-        let (got, home) = root.back(FULL, HomeCaches::ClearWhenRaised, "third");
+        let (got, home) = root.back(false, "third");
         assert_eq!((got, held(&home)), (Ok(None), (false, false)), "{rename}");
     }
 }
 
+fn unclear(root: &Root, what: &str) {
+    let (got, home) = root.back(true, "second");
+    assert_eq!(got, Err(UNCLEAR), "{what}");
+    assert_eq!(held(&home), (false, false), "{what}");
+    assert!(root.shelves().is_empty(), "{what}");
+}
+
 #[test]
-fn two_shelves_or_an_unreadable_name_give_no_caches() {
-    for planted in [FULL.shelf("a1"), format!("{}wide", prefix("a1"))] {
+fn two_shelves_or_a_note_that_cannot_be_read_give_no_caches() {
+    let root = Root::new();
+    root.out(&root.filled("first"));
+    fs::create_dir(root.shelf().with_file_name(format!("{}wide", prefix("a1")))).unwrap();
+    unclear(&root, "two shelves");
+
+    let spoils: [(&str, fn(&Path)); 4] = [
+        ("no note", |note| fs::remove_file(note).unwrap()),
+        ("a link", |note| {
+            fs::remove_file(note).unwrap();
+            fs::write(note.with_file_name("other"), NARROW).unwrap();
+            symlink("other", note).unwrap();
+        }),
+        ("not text", |note| fs::write(note, [0xff, 0xfe]).unwrap()),
+        ("too long", |note| {
+            fs::write(note, "x".repeat(NOTE_BYTES_MAX + 1)).unwrap();
+        }),
+    ];
+    for (what, spoil) in spoils {
         let root = Root::new();
-        root.out(SANDBOXED, &root.filled("first"));
-        let folder = project_folder(&root.runtime(), PROJECT);
-        fs::create_dir(folder.join(&planted)).unwrap();
-        let (got, home) = root.back(SANDBOXED, HomeCaches::Keep, "second");
-        assert_eq!(got, Err("home_cache_unclear"), "{planted}");
-        assert_eq!(held(&home), (false, false));
-        assert!(root.shelves().is_empty());
+        root.out(&root.filled("first"));
+        spoil(&root.shelf().join(NOTE));
+        unclear(&root, what);
     }
+}
+
+#[test]
+fn a_note_too_long_to_read_back_is_not_written() {
+    let root = Root::new();
+    let note = "x".repeat(NOTE_BYTES_MAX + 1);
+    let first = root.filled("first");
+    let moved = move_out(&root.runtime(), PROJECT, "a1", &note, &first);
+    assert_eq!(moved, Err("home_cache_note_too_long"));
+    assert!(root.shelves().is_empty());
+}
+
+/// A project folder that cannot be opened keeps its shelves, says so, and stops no other.
+#[test]
+fn a_stray_that_cannot_be_reached_is_reported() {
+    let root = Root::new();
+    let runtime = root.runtime();
+    for (project, name) in [(PROJECT, "one"), ("/b/project", "two")] {
+        let home = root.filled(name);
+        assert_eq!(move_out(&runtime, project, "a1", NARROW, &home), Ok(()));
+    }
+    let shut = project_folder(&runtime, "/b/project");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        set_aside_strays(&runtime, &[]),
+        Err("tool_cache_folder_refused")
+    );
+    assert!(root.shelves().is_empty());
+    assert!(shut.join(shelf("a1")).is_dir());
 }
 
 #[test]
@@ -283,12 +277,12 @@ fn a_shelf_goes_with_its_agent_and_a_stray_one_at_the_next_start() {
     let runtime = root.runtime();
     for (agent, name) in [("a1", "one"), ("a2", "two"), ("a3", "three")] {
         let home = root.filled(name);
-        assert_eq!(move_out(&runtime, PROJECT, agent, SANDBOXED, &home), Ok(()));
+        assert_eq!(move_out(&runtime, PROJECT, agent, NARROW, &home), Ok(()));
     }
     assert_eq!(set_aside_agents(&runtime, PROJECT, &["a1"]), Ok(()));
-    let mut left = [SANDBOXED.shelf("a2"), SANDBOXED.shelf("a3")];
+    let mut left = [shelf("a2"), shelf("a3")];
     left.sort();
     assert_eq!(root.shelves(), left);
     assert_eq!(set_aside_strays(&runtime, &["a3"]), Ok(()));
-    assert_eq!(root.shelves(), [SANDBOXED.shelf("a3")]);
+    assert_eq!(root.shelves(), [shelf("a3")]);
 }

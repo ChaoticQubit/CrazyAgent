@@ -484,13 +484,15 @@ impl AgentCaps {
             let state = self.layout.state_root();
             (kind, kept::restore(state, &record.id, kind, &leaves.home))
         });
+        let began = Began::under(&paths, &record.root).granted(writable, cached);
         *carried = home_caches::take_in(
             &self.layout,
             &Starting {
                 project: &record.root,
                 agent: &record.id,
-                access,
-                writes_checkout: worktree == record.root || writable,
+                harness: &record.harness,
+                began: &began,
+                in_checkout: worktree == record.root,
                 choice: paths.policy().home_caches,
                 home: &leaves.home,
             },
@@ -547,7 +549,7 @@ impl AgentCaps {
             let driver = Driver::Terminal;
             let proxy = reach.proxy;
             return Ok(Spawned {
-                began: Began::under(&paths, &record.root).granted(writable, cached),
+                began,
                 relay,
                 server_relay,
                 given,
@@ -566,7 +568,7 @@ impl AgentCaps {
             kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(Unstarted::of)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok(Spawned {
-                began: Began::under(&paths, &record.root).granted(writable, cached),
+                began,
                 relay,
                 server_relay,
                 given,
