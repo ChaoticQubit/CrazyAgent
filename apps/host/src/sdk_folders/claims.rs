@@ -109,9 +109,13 @@ impl Drop for Claim {
 
 /// Takes a copy out of the store unless something needs it. Inputs: its path, and how many
 /// claims of it are the caller's own. Output: the part it is now, for the caller to delete, or
-/// none when another claim keeps it.
+/// none when another claim keeps it or a caller with claims finds that the owner picked it.
 pub(super) fn take_out(copy: &Path, own: usize) -> io::Result<Option<Part>> {
-    renamed(now(), copy, own)
+    let now = now();
+    match own > 0 && now.picked.contains(copy) {
+        true => Ok(None),
+        false => renamed(now, copy, own),
+    }
 }
 
 /// Takes a copy out of the store as [`take_out`] does, but for one the owner picked while this
