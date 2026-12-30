@@ -184,14 +184,14 @@ test("a name is the first line of the task cut short, however long the task is",
   }
 });
 
-test("a task that could not be typed is said once and offered to copy, until the owner is done with it", async () => {
+test("a task that was not sent is said once and offered to copy, until the owner is done with it", async () => {
   const task = `Fix it\nthen this \u202e${"y".repeat(6000)}`;
   let unsent = false;
   const plugin = await loadPlugin("agents-ui", fixtures({
     "agent_desk.list": only(session("running"), agent("ag-1", "running", task)),
     "agent_desk.given": ({ id }) => ok({ chunks: [], more: false, unsent: unsent && id === "ag-1" }),
   }));
-  const said = (drawn) => texts(drawn).filter((each) => each.includes("task was not typed")).length;
+  const said = (drawn) => texts(drawn).filter((each) => each.includes("The task may not have been sent")).length;
   await page(plugin);
   assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.given"), "the session has no task");
   await plugin.act("pick:ag-1");

@@ -28,6 +28,10 @@ pub(super) const READY_WITHIN: Duration = Duration::from_secs(60);
 pub(super) const UNSENT: &str = "The task was not typed, because the program did not show \
      it was ready for it in time.";
 
+/// What it says when the task went in and was not seen to be sent.
+pub(super) const HELD: &str = "The task was pasted into the program's terminal and may not have \
+     been sent, because the program may be asking something.";
+
 const LOOK: Duration = Duration::from_millis(100);
 const QUIET: Duration = Duration::from_secs(1);
 /// The rest between the text's first sight in the box and Enter, so Enter is not read as part
@@ -204,7 +208,7 @@ impl Typing {
             .name("agent-task".to_owned())
             .spawn(move || self.wait());
         if spawned.is_err() {
-            unsent(&note);
+            unsent(&note, UNSENT);
         }
     }
 
@@ -224,16 +228,16 @@ impl Typing {
                 drawn.add(&read.data);
                 heard = Instant::now();
             } else if heard.elapsed() >= QUIET && ready(self.codex, drawn.screen()) {
-                return self.send(deadline);
+                return self.send(deadline, drawn, from);
             }
             if Instant::now() >= deadline {
-                return unsent(&self.note);
+                return unsent(&self.note, UNSENT);
             }
             thread::sleep(LOOK);
         }
     }
 
-    fn send(&self, deadline: Instant) {
+    fn send(&self, deadline: Instant, drawn: Drawn, next: u64) {
         let Some(keys) = keys(&self.task, true) else {
             return;
         };
@@ -242,19 +246,24 @@ impl Typing {
                 return;
             }
             if Instant::now() >= deadline {
-                return unsent(&self.note);
+                return unsent(&self.note, UNSENT);
             }
             thread::sleep(LOOK);
         }
-        thread::sleep(SETTLE);
-        let _ = self.runs.write(self.owner, self.run, ENTER);
+        let at = (self.owner, self.run);
+        let sent = enter(&self.runs, at, self.codex, &self.task, drawn, next);
+        let run = self.runs.read(self.owner, self.run, 0);
+        if sent.is_err() && run.is_ok_and(|read| read.ending.is_none()) {
+            unsent(&self.note, HELD);
+        }
     }
 }
 
-/// Leaves the note that a task stayed untyped, whole or not at all. Input: the note's path.
-fn unsent(note: &Path) {
+/// Leaves the note that a task stayed unsent, whole or not at all. Inputs: the note's path and
+/// what it says.
+fn unsent(note: &Path, says: &str) {
     let next = note.with_extension("unsent.new");
-    if fs::write(&next, UNSENT)
+    if fs::write(&next, says)
         .and_then(|()| fs::rename(&next, note))
         .is_err()
     {
@@ -305,7 +314,7 @@ mod tests {
         let before = folder.path().join("before");
         fs::write(&note, "old").unwrap();
         fs::hard_link(&note, &before).unwrap();
-        unsent(&note);
+        unsent(&note, UNSENT);
         assert_eq!(fs::read_to_string(&note).unwrap(), UNSENT);
         assert_eq!(fs::read_to_string(&before).unwrap(), "old");
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);

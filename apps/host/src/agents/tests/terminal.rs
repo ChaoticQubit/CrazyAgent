@@ -1062,6 +1062,14 @@ n=0; while [ ! -f release ] && [ $n -lt 2400 ]; do sleep 0.05; n=$((n+1)); done
 KEEPS typed
 "#;
 
+/// A fake Claude Code that opens a question over the task it was just given.
+const ASKS_LATE: &str = r#"#!/bin/sh
+stty raw -echo
+printf '\033[?2004h\342\224\200\342\224\200\r\n\342\235\257 \r\n\342\224\200\342\224\200\r\nbypass permissions on\r\n'
+exec /usr/bin/perl -e 'open(my $out, ">", "typed");
+while (sysread(STDIN, my $got, 65536)) { syswrite($out, $got); syswrite(STDOUT, "\x1b[2J\x1b[H\xe2\x9d\xaf 1. Yes\r\n  2. No\r\n") }'
+"#;
+
 fn on_screen(case: &Case, task: &str) -> Agent {
     case.caps
         .open(PLUGIN, "p1".into(), "claude-code".into(), task.into())
@@ -1134,6 +1142,23 @@ fn a_program_that_asks_first_gets_nothing_and_the_record_says_the_task_is_unsent
     assert_eq!(settled(&case, &agent, "typed"), "");
     typed(&case, &agent.id, "1");
     arrived(&case, &agent, "typed", "1");
+}
+
+#[test]
+fn a_question_that_opens_over_a_task_gets_no_enter_and_the_record_says_so() {
+    let case = Case::new();
+    case.fake("claude", ASKS_LATE);
+    let agent = on_screen(&case, "fix it");
+    assert!(poll_until(Instant::now() + Duration::from_secs(30), || {
+        unsent(&case, &agent).is_some()
+    }));
+    assert_eq!(
+        unsent(&case, &agent).as_deref(),
+        Some(
+            "The task was pasted into the program's terminal and may not have been sent, because the program may be asking something."
+        )
+    );
+    assert_eq!(read_in(&case, &agent, "typed"), "\x1b[200~fix it\x1b[201~ ");
 }
 
 #[test]
