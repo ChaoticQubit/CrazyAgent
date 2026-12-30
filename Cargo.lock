@@ -1274,6 +1274,7 @@ name = "crazyagent-win-sandbox"
 version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
