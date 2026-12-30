@@ -50,7 +50,7 @@ const REFUSED = Object.freeze({
   exec_program_replaceable:
     "Someone else who uses this computer could replace the program that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
   exec_program_second_name:
-    "The program that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. pnpm installs programs this way. Install it again with npm or its own installer, then try again.",
+    "The program that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. If you installed it with pnpm, install it again with npm or its own installer. If it is Git, uninstall it, then right-click Git's installer and choose \"Run as administrator\". Then try again.",
   terminal_limit: "Too many terminals are open. Close one first.",
   terminal_unserved: "Terminals are not available on this system yet.",
   native_terminal_unsupported: "Terminals are not drawn on this system yet.",

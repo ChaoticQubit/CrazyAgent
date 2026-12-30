@@ -2746,7 +2746,7 @@ const WORDS                                      = {
   exec_program_replaceable:
     "Someone else who uses this computer could replace its program, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
   exec_program_second_name:
-    "Its program has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. pnpm installs programs this way. Install it again with npm or its own installer, then try again.",
+    "Its program has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. If you installed it with pnpm, install it again with npm. Otherwise install it again with its own installer. Then try again.",
   capability_needs_owner: "Not confirmed, so nothing changed.",
   owner_declined: "Not confirmed, so nothing changed.",
 };
