@@ -32,7 +32,7 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 mod account_home;
 pub(crate) mod activity;
-mod began;
+pub(crate) mod began;
 mod brief;
 mod briefed;
 mod bundle;

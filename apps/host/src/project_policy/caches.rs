@@ -237,7 +237,7 @@ mod macos {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
-    use kernel_sandbox::policy::{AgentAccess, ToolCacheScope};
+    use kernel_sandbox::policy::AgentAccess;
     use kernel_sandbox::profile::ProjectSandbox;
     use kernel_sandbox::profile::seatbelt::priming_profile;
     use kernel_sandbox::tool_cache::{self, CacheShape, PRIMING_ENV, ToolCacheHooks};
@@ -246,6 +246,7 @@ mod macos {
     use sha2::{Digest as _, Sha256};
 
     use super::{Agent, Checkout, HostLayout, LaunchPaths, opens};
+    use crate::agents::began::Began;
 
     /// The program that enforces a Seatbelt profile.
     const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -285,16 +286,17 @@ mod macos {
             .collect()
     }
 
-    /// What sets the tool cache of a launch apart: its account and the servers its sandbox lets
-    /// it have. Under Shared the runs given no server have one cache whatever their account.
-    /// Inputs: the agent, the setting, the sandbox, the project's folder and the agent's.
-    /// Output: it as text, none for those runs.
+    /// What sets the tool cache of a launch apart: its account, everything the launch gives it
+    /// and the servers its sandbox lets it have. A run that uses a cache also fills it, so only
+    /// runs for which all of that is the same have one together. Inputs: the launch, the agent,
+    /// the sandbox, the project's folder and the agent's. Output: it as text, or the code of a
+    /// folder with a name that cannot be written down.
     fn given(
+        paths: &LaunchPaths,
         agent: &Agent,
-        scope: ToolCacheScope,
         sandbox: &ProjectSandbox,
         folders: [&Path; 2],
-    ) -> Option<String> {
+    ) -> Result<String, &'static str> {
         let servers = served(agent.servers.iter().filter(|server| {
             match &server.runs {
                 Runs::Url(_) => true,
@@ -303,8 +305,8 @@ mod macos {
                     .is_some_and(|folder| opens(sandbox, folders, folder)),
             }
         }));
-        let apart = scope == ToolCacheScope::PerAgent || !servers.is_empty();
-        apart.then(|| serde_json::json!([agent.account, servers]).to_string())
+        let had = Began::under(paths, folders[0]).had;
+        serde_json::to_string(&(agent.account, had, servers)).map_err(|_| "tool_cache_unnamed")
     }
 
     /// Leaves a flagged entry as it is, since the host runs no unsafe code to clear a flag:
@@ -368,13 +370,13 @@ mod macos {
         };
         let shape = shape(checkout, writes_checkout);
         let scope = policy.tool_cache;
-        let given = given(agent, scope, &sandbox, folders);
-        let key = tool_cache::key(scope, policy.access, shape, &owner, given.as_deref());
-        let Some(key) = key else {
-            return sandbox;
-        };
-        let uv = uv(&sandbox);
-        let cached = made(state_root, folders[0], &key, uv.as_deref()).and_then(|(root, uv)| {
+        let cached = given(paths, agent, &sandbox, folders).and_then(|given| {
+            let key = tool_cache::key(scope, policy.access, shape, &owner, &given);
+            let Some(key) = key else {
+                return Ok(sandbox.clone());
+            };
+            let uv = uv(&sandbox);
+            let (root, uv) = made(state_root, folders[0], &key, uv.as_deref())?;
             sandbox
                 .clone()
                 .allow_tool_cache(&root, uv)

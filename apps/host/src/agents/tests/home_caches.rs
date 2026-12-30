@@ -534,33 +534,57 @@ fn a_server_that_was_left_out_does_not_count_as_given() {
     case.printed(&agent, "NOTES_KEY");
 }
 
-/// Agents given a tool server share a cache only on the same account.
+/// Agents share a cache only on the same account, given a tool server or none.
 #[test]
-fn a_shared_cache_of_runs_given_a_server_is_one_per_account() {
+fn a_shared_tool_cache_is_one_per_account() {
     let notes = server("notes", program("/bin/echo", "a-word"), &["NOTES_KEY"]);
-    let (mut case, _, _) = serving(HomeCaches::default(), vec![notes]);
-    case.fake("claude", &format!("{STORE}{STAYS}"));
-    started(&case);
-    for (account, found) in [(8, NEITHER), (7, BOTH), (8, BOTH)] {
-        on(&mut case, account);
-        let other = case.start().expect("started");
-        assert_eq!(said(&case, &other), found, "{account}");
+    for given in [vec![], vec![notes]] {
+        let (mut case, _, _) = serving(HomeCaches::default(), given.clone());
+        case.fake("claude", &format!("{STORE}{STAYS}"));
+        started(&case);
+        for (account, found) in [(8, NEITHER), (7, BOTH), (8, BOTH)] {
+            on(&mut case, account);
+            let other = case.start().expect("started");
+            assert_eq!(said(&case, &other), found, "{account}, {given:?}");
+        }
     }
 }
 
-/// An agent's own cache is one per account; the shared one of runs given no server is one for all.
+/// A run finds nothing of a run that had less, or more, and finds its own again once the choices
+/// are what they were.
 #[test]
-fn an_agents_own_tool_cache_is_not_the_one_it_had_on_another_account() {
-    for (scope, moved) in [
-        (ToolCacheScope::PerAgent, NEITHER),
-        (ToolCacheScope::Shared, BOTH),
-    ] {
+fn a_tool_cache_is_found_again_only_with_the_same_choices() {
+    for scope in [ToolCacheScope::Shared, ToolCacheScope::PerAgent] {
+        let (case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::default());
+        let choose = |network| {
+            let mut saved = saved.lock().expect("saved");
+            saved.tool_cache = scope;
+            saved.network = network;
+        };
+        choose(AgentNetwork::None);
+        case.fake("claude", &format!("{STORE}{STAYS}"));
+        let agent = started(&case);
+        for (network, found) in [
+            (AgentNetwork::Open, NEITHER),
+            (AgentNetwork::None, BOTH),
+            (AgentNetwork::Open, BOTH),
+        ] {
+            choose(network);
+            assert_eq!(again(&case, &agent), found, "{scope:?}: {network:?}");
+        }
+    }
+}
+
+/// Each account an agent runs on has a tool cache of its own, found again on its next run there.
+#[test]
+fn an_agents_tool_cache_is_not_the_one_it_had_on_another_account() {
+    for scope in [ToolCacheScope::Shared, ToolCacheScope::PerAgent] {
         let (mut case, saved) = choosing(AgentAccess::Sandboxed, HomeCaches::default());
         saved.lock().expect("saved").tool_cache = scope;
         case.fake("claude", &format!("{STORE}{STAYS}"));
         let agent = started(&case);
         on(&mut case, 8);
-        assert_eq!(again(&case, &agent), moved, "{scope:?}");
+        assert_eq!(again(&case, &agent), NEITHER, "{scope:?}");
         on(&mut case, 7);
         assert_eq!(again(&case, &agent), BOTH, "{scope:?}: back");
     }
