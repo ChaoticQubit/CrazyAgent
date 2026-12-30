@@ -1707,6 +1707,44 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(packs::RemoveSkillOutput::from),
             )
         }
+        "packs.hooks" => {
+            let (p0,) = crate::wire::call_input::<packs::HooksInput>(input)?.into_parts();
+            crate::wire::call_output(host.packs_hooks(p0).map(packs::HooksOutput::from))
+        }
+        "packs.hooks_in" => {
+            let (p0,) = crate::wire::call_input::<packs::HooksInInput>(input)?.into_parts();
+            crate::wire::call_output(host.packs_hooks_in(p0).map(packs::HooksInOutput::from))
+        }
+        "packs.add_hooks" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<packs::AddHooksInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.packs_add_hooks(p0, p1, p2, p3)
+                    .map(packs::AddHooksOutput::from),
+            )
+        }
+        "packs.switch_hook" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<packs::SwitchHookInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.packs_switch_hook(p0, p1, p2, p3)
+                    .map(packs::SwitchHookOutput::from),
+            )
+        }
+        "packs.remove_hooks" => {
+            let (p0,) = crate::wire::call_input::<packs::RemoveHooksInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.packs_remove_hooks(p0)
+                    .map(packs::RemoveHooksOutput::from),
+            )
+        }
+        "packs.leave_folder" => {
+            let (p0,) = crate::wire::call_input::<packs::LeaveFolderInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.packs_leave_folder(p0)
+                    .map(packs::LeaveFolderOutput::from),
+            )
+        }
         "process.install" => {
             let (p0,) = crate::wire::call_input::<process::InstallInput>(input)?.into_parts();
             crate::wire::call_output(host.process_install(p0).map(process::InstallOutput::from))
@@ -2553,6 +2591,12 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "packs.add_skill" => Some(&super::packs::ADD_SKILL),
         "packs.switch_skill" => Some(&super::packs::SWITCH_SKILL),
         "packs.remove_skill" => Some(&super::packs::REMOVE_SKILL),
+        "packs.hooks" => Some(&super::packs::HOOKS),
+        "packs.hooks_in" => Some(&super::packs::HOOKS_IN),
+        "packs.add_hooks" => Some(&super::packs::ADD_HOOKS),
+        "packs.switch_hook" => Some(&super::packs::SWITCH_HOOK),
+        "packs.remove_hooks" => Some(&super::packs::REMOVE_HOOKS),
+        "packs.leave_folder" => Some(&super::packs::LEAVE_FOLDER),
         "process.install" => Some(&super::process::INSTALL),
         "programs.find" => Some(&super::programs::FIND),
         "programs.elsewhere" => Some(&super::programs::ELSEWHERE),
