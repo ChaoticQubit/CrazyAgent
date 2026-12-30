@@ -7,7 +7,7 @@ use sdk::Refusal;
 use sdk::json::{self, Json};
 use sdk::launch::{Asked, Bundle, FolderId, Skill};
 
-use crate::header;
+use crate::{header, hooks};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -27,7 +27,7 @@ const LAUNCH_ENTRIES_MAX: u64 = 1800;
 const LAUNCH_BYTES_MAX: u64 = 32 * 1024 * 1024;
 /// The most projects one skill can be switched off in.
 const OFF_MAX: usize = 256;
-const PROJECT_BYTES_MAX: usize = 256;
+pub(crate) const PROJECT_BYTES_MAX: usize = 256;
 
 /// The plugin's own store and the host's kept folders.
 pub(crate) trait Store {
@@ -59,19 +59,18 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    fn shown_in(&self, project: Option<&str>) -> bool {
-        match (self.project.as_deref(), project) {
-            (Some(only), Some(looked)) => only == looked,
-            _ => true,
-        }
-    }
-
     /// Whether the skill is on for a project.
     pub(crate) fn reaches(&self, project: &str) -> bool {
         self.on
             && self.project.as_deref().is_none_or(|only| only == project)
             && !self.off_in.iter().any(|off| off == project)
     }
+}
+
+/// Whether a page lists something. Inputs: the one project it is for, none for every project,
+/// and the project looked at, none in Settings.
+pub(crate) fn shown_in(only: Option<&str>, looked: Option<&str>) -> bool {
+    only.is_none() || looked.is_none() || only == looked
 }
 
 /// One skill as the owner's pages list it.
@@ -148,14 +147,25 @@ fn parsed(name: &str, bytes: &[u8]) -> Option<Record> {
     })
 }
 
+/// Each stored value whose key starts so, with the rest of its key.
+pub(crate) fn names_under(
+    store: &dyn Store,
+    start: &str,
+) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
+    let mut found = Vec::new();
+    for key in store.keys()? {
+        if let Some(name) = key.strip_prefix(start) {
+            found.extend(store.get(&key)?.map(|bytes| (name.into(), bytes)));
+        }
+    }
+    Ok(found)
+}
+
 /// Every skill that can be read, in name order; a damaged record is left out.
 pub(crate) fn records(store: &dyn Store) -> Result<Vec<Record>, Refusal> {
     let mut records = Vec::new();
-    for key in store.keys()? {
-        let Some(name) = key.strip_prefix(KEY) else {
-            continue;
-        };
-        records.extend(store.get(&key)?.and_then(|bytes| parsed(name, &bytes)));
+    for (name, bytes) in names_under(store, KEY)? {
+        records.extend(parsed(&name, &bytes));
     }
     records.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(records)
@@ -172,7 +182,7 @@ fn record(store: &dyn Store, name: &str) -> Result<Record, Refusal> {
 pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Listed>, Refusal> {
     Ok(records(store)?
         .into_iter()
-        .filter(|record| record.shown_in(project))
+        .filter(|record| shown_in(record.project.as_deref(), project))
         .map(|record| Listed {
             on_here: project.is_none_or(|here| !record.off_in.iter().any(|off| off == here)),
             name: record.name,
@@ -183,18 +193,51 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Liste
         .collect())
 }
 
-/// The whole of a skill's own file.
-fn skill_text(store: &dyn Store, folder: &str) -> Result<String, Refusal> {
+/// The whole of a kept file. Output: its text, none when it is not UTF-8.
+pub(crate) fn text_of(
+    store: &dyn Store,
+    folder: &str,
+    path: &str,
+) -> Result<Option<String>, Refusal> {
     let mut bytes = Vec::new();
     loop {
-        let (part, more) = store.read(folder, SKILL_FILE, bytes.len() as u64)?;
+        let (part, more) = store.read(folder, path, bytes.len() as u64)?;
         let grew = !part.is_empty();
         bytes.extend(part);
         if !more || !grew {
             break;
         }
     }
-    String::from_utf8(bytes).map_err(|_| refused("skill_header"))
+    Ok(String::from_utf8(bytes).ok())
+}
+
+/// The whole of a skill's own file.
+fn skill_text(store: &dyn Store, folder: &str) -> Result<String, Refusal> {
+    text_of(store, folder, SKILL_FILE)?.ok_or_else(|| refused("skill_header"))
+}
+
+/// What a launch copies of a kept folder: its files and folders, and their bytes. Input: its
+/// files. Output: both, or the refusal when they do not fit beside all that is added.
+pub(crate) fn room(store: &dyn Store, files: &[(String, u64)]) -> Result<(u64, u64), Refusal> {
+    let folders: BTreeSet<&str> = files
+        .iter()
+        .flat_map(|(path, _)| path.match_indices('/').map(|(at, _)| &path[..at]))
+        .collect();
+    let mut entries = (files.len() + folders.len()) as u64;
+    let mut bytes: u64 = files.iter().map(|(_, size)| size).sum();
+    let own = (entries, bytes);
+    for record in records(store)? {
+        entries += record.entries;
+        bytes += record.bytes;
+    }
+    for record in hooks::records(store)? {
+        entries += record.entries;
+        bytes += record.bytes;
+    }
+    match entries > LAUNCH_ENTRIES_MAX || bytes > LAUNCH_BYTES_MAX {
+        true => Err(refused("skills_too_large")),
+        false => Ok(own),
+    }
 }
 
 /// What a folder must be to be added: its header's name and description with what a launch
@@ -229,18 +272,7 @@ fn checked(
     if taken.len() >= SKILLS_MAX {
         return Err(refused("skill_limit"));
     }
-    let folders: BTreeSet<&str> = files
-        .iter()
-        .flat_map(|(path, _)| path.match_indices('/').map(|(at, _)| &path[..at]))
-        .collect();
-    let entries = (files.len() + folders.len()) as u64;
-    let bytes: u64 = files.iter().map(|(_, size)| size).sum();
-    let held = |of: fn(&Record) -> u64| taken.iter().map(of).sum::<u64>();
-    if held(|record| record.entries) + entries > LAUNCH_ENTRIES_MAX
-        || held(|record| record.bytes) + bytes > LAUNCH_BYTES_MAX
-    {
-        return Err(refused("skills_too_large"));
-    }
+    let (entries, bytes) = room(store, &files)?;
     Ok(Record {
         name: read.name,
         description: read.description,
@@ -253,10 +285,12 @@ fn checked(
     })
 }
 
-/// Deletes a kept folder no skill holds; a copy that stays costs only its room.
-fn let_go(store: &mut dyn Store, folder: &str) {
-    let free = records(store).is_ok_and(|all| all.iter().all(|record| record.folder != folder));
-    if free {
+/// Deletes a kept folder no skill or hook holds; a copy that stays costs only its room.
+pub(crate) fn let_go(store: &mut dyn Store, folder: &str) {
+    let skills = records(store).is_ok_and(|all| all.iter().all(|record| record.folder != folder));
+    let hooks =
+        hooks::records(store).is_ok_and(|all| all.iter().all(|record| record.folder != folder));
+    if skills && hooks {
         let _ = store.drop_folder(folder);
     }
 }
@@ -292,7 +326,9 @@ pub(crate) fn switch(
     match project {
         None => record.on = on,
         Some(here) => {
-            if !(1..=PROJECT_BYTES_MAX).contains(&here.len()) || !record.shown_in(Some(here)) {
+            if !(1..=PROJECT_BYTES_MAX).contains(&here.len())
+                || !shown_in(record.project.as_deref(), Some(here))
+            {
                 return Err(refused("skill_missing"));
             }
             record.off_in.retain(|off| off != here);
@@ -338,8 +374,8 @@ pub(crate) fn detail(store: &dyn Store, name: &str, from: u64) -> Result<Detail,
     })
 }
 
-/// The owner's skills one launch is given. Inputs: the plugin's store and the launch. Output:
-/// every skill that is on, and on in the launch's project.
+/// The owner's skills and hooks one launch is given. Inputs: the plugin's store and the
+/// launch. Output: every one that is on, and on in the launch's project.
 pub(crate) fn given(store: &dyn Store, asked: &Asked<'_>) -> Result<Bundle, Refusal> {
     let skills = records(store)?
         .into_iter()
@@ -352,6 +388,7 @@ pub(crate) fn given(store: &dyn Store, asked: &Asked<'_>) -> Result<Bundle, Refu
         .collect();
     Ok(Bundle {
         skills,
+        hooks: hooks::given(store, asked)?,
         ..Bundle::default()
     })
 }
