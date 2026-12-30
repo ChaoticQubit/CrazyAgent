@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use landing::Lease;
 use sdk::Refusal;
@@ -101,6 +102,22 @@ fn a_secret_the_ignore_file_takes_back_stops_the_commit() {
     assert!(!case.project.join(".git").exists());
 }
 
+/// Git warns that it cannot open a folder or read an ignore file and lists the other files, so
+/// what a first commit would hold is not known.
+#[test]
+fn a_first_commit_is_not_planned_over_what_git_cannot_read() {
+    for closed in ["src", ".gitignore"] {
+        let case = bare_folder();
+        let path = case.project.join(closed);
+        let open = fs::metadata(&path).expect("there").permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("closed");
+        let seen = case.caps.repository(PLUGIN, "p1".into());
+        fs::set_permissions(&path, open).expect("open again");
+        assert_eq!(code(seen), "agents_git_failed", "{closed}");
+        case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+    }
+}
+
 #[test]
 fn a_first_commit_whose_index_cannot_be_put_in_place_is_finished_at_the_next_start() {
     for empty in [false, true] {
@@ -151,7 +168,7 @@ fn in_place_of_git(case: &Case, script: &str) -> Result<Ran, &'static str> {
     command.args(["-c", script]);
     let run = git
         .runs
-        .start(Owner(0), &mut command, shell, true)
+        .start_apart(Owner(0), &mut command, shell, true)
         .expect("started");
     git.collected(Owner(0), run, &|| false)
 }
@@ -212,5 +229,8 @@ fn a_warning_before_the_first_setting_does_not_hide_the_program_it_names() {
     let warned = "echo 'warning: a word' >&2; ";
     assert_eq!(settings("printf 'core.bare\\nfalse\\0a.b\\0'"), Ok(()));
     assert_eq!(settings(program), Err("agents_repo_runs_programs"));
-    settings(&format!("{warned}{program}")).expect_err("refused");
+    assert_eq!(
+        settings(&format!("{warned}{program}")),
+        Err("agents_git_failed")
+    );
 }

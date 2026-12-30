@@ -10,7 +10,7 @@ use super::putback_tests::{Thing, commit, file, finished, on_disk, put};
 use super::settle_tests::{activity, leftovers, stopped_at};
 use super::steps::acting;
 use crate::agents::AgentCaps;
-use crate::agents::tests::{Case, PLUGIN};
+use crate::agents::tests::{Case, PLUGIN, git};
 
 const IGNORES: &str = ".env\nlogs/\nnode_modules/\ntarget/\nlink\n*.bin\nwarning*\n";
 
@@ -486,34 +486,80 @@ fn a_listing_that_can_be_read_two_ways_keeps_the_copy() {
         give(&copy.join(folder), 0o000);
         copy.join(folder)
     };
-    let whole = format!("{SAID}shut/{denied}logs/one.bin");
     let ends_early = format!("shut/{denied}logs");
     let as_two = format!("plain/{denied}{SAID}other");
-    let cases: [(&[&str], &[&str]); 5] = [
-        (&["a\u{1b}b"], &[]),
-        (&["a\nb"], &[]),
-        (&[&ends_early], &[]),
-        (&[&as_two, "other"], &[]),
-        (&["shut"], &[&whole]),
+    let cases: [&[&str]; 4] = [
+        &["a\u{1b}b"],
+        &["a\nb"],
+        &[&ends_early],
+        &[&as_two, "other"],
     ];
-    for (folders, names) in cases {
+    for folders in cases {
         let (case, agent, copy) = ignoring();
         put(&copy, "logs/one.log", "a log\n");
         put(&copy, "z.bin", "after it\n");
-        for name in names {
-            put(&copy, name, "named so\n");
-        }
         let shut: Vec<_> = folders.iter().map(|folder| shut(&copy, folder)).collect();
         let refused = discard(&case, &agent);
-        assert!(copy.exists(), "{folders:?} {names:?} the copy is gone");
+        assert!(copy.exists(), "{folders:?} the copy is gone");
         for folder in shut.iter().rev() {
             give(folder, 0o755);
         }
         let refused = refused.expect_err("refused");
         assert!(
             refused.contains("agents_ignored_files_not_kept"),
-            "{folders:?} {names:?} {refused}"
+            "{folders:?} {refused}"
         );
         assert!(copy.join("z.bin").exists() && copy.join("logs/one.log").exists());
     }
+}
+
+#[test]
+fn a_closed_folder_and_a_file_named_as_git_warns_of_it_are_both_kept() {
+    let (case, agent, copy) = ignoring();
+    let named = format!("{SAID}shut/': Permission denied\nlogs/one.bin");
+    put(&copy, &named, "named so\n");
+    put(&copy, "logs/one.log", "a log\n");
+    put(&copy, "shut/one.bin", "closed\n");
+    let had = on_disk(&copy);
+    give(&copy.join("shut"), 0o000);
+    discard(&case, &agent).expect("discarded");
+    assert!(!copy.exists());
+    restore(&case, &agent);
+    give(&copy.join("shut"), 0o755);
+    assert_eq!(on_disk(&copy), had);
+}
+
+/// Git warns of something else than a closed folder, or of more folders than are kept of what it
+/// says, so the list may lack a file and the copy stays.
+#[test]
+fn a_warning_that_names_no_closed_folder_or_is_cut_short_keeps_the_copy() {
+    let (case, agent, copy) = ignoring();
+    put(&copy, ".env", "KEY=mine\n");
+    let refused = |case: &Case| {
+        let refused = discard(case, &agent).expect_err("refused");
+        assert!(
+            refused.contains("agents_ignored_files_not_kept"),
+            "{refused}"
+        );
+        assert!(copy.join(".env").exists());
+    };
+    git(&case.project, &["config", "core.fsyncObjectFiles", "true"]);
+    refused(&case);
+    git(
+        &case.project,
+        &["config", "--unset", "core.fsyncObjectFiles"],
+    );
+    let long = "n".repeat(240);
+    let shut: Vec<PathBuf> = (0..kernel_processes::exec::SAID_BYTES_MAX / long.len())
+        .map(|at| copy.join(format!("{at}{long}")))
+        .collect();
+    for folder in &shut {
+        fs::create_dir(folder).expect("a folder");
+        give(folder, 0o000);
+    }
+    refused(&case);
+    for folder in &shut {
+        give(folder, 0o755);
+    }
+    discard(&case, &agent).expect("discarded");
 }

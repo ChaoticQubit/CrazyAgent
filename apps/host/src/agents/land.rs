@@ -9,7 +9,7 @@ use sdk::Refusal;
 use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
 
 use super::diff::{Read, may_land};
-use super::git::{Git, OwnerIndex, last_id};
+use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::repository::bounded;
 use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
@@ -370,7 +370,7 @@ impl AgentCaps {
             branch: record.branch.clone(),
         })?;
         if branch.code == 0 {
-            let old = last_id(&branch.out)?;
+            let old = landing::object_id(&branch.out)?;
             git.output(&Verb::DropBranch {
                 branch: record.branch.clone(),
                 old,
