@@ -16,7 +16,6 @@ env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
   CLAUDE_CODE_VERSION: "2.1.358"
-  CODEX_VERSION: "0.180.0"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
 
@@ -26,9 +25,9 @@ defaults:
 
 jobs:
   windows:
-    name: ask a real Windows computer (W0, round two)
+    name: ask a real Windows computer (W0, round three)
     runs-on: windows-2022
-    timeout-minutes: 150
+    timeout-minutes: 90
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
@@ -66,40 +65,45 @@ jobs:
         run: |
           cargo build --locked --keep-going --manifest-path "$PROBES/Cargo.toml" --target-dir target/w0
           echo "PROBE=$(cygpath -m "$PWD/target/w0/debug/win-probes.exe")" >> "$GITHUB_ENV"
-      - name: Install Claude Code and Codex from npm
+      - name: Install Claude Code from npm
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: |
           harness="$(cygpath -u "$USERPROFILE")/ca-probe/harness"
           mkdir -p "$harness"
           echo "HARNESS=$(cygpath -w "$harness")" >> "$GITHUB_ENV"
-          npm install --global --prefix "$(cygpath -w "$harness")" --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" "@openai/codex@$CODEX_VERSION"
-          find "$harness" -name '*.exe' -printf 'PROBE 2.package %s %P\n' | tee -a "$ANSWERS"
-      - name: Question 3, the access list after a rename
+          npm install --global --prefix "$(cygpath -w "$harness")" --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          find "$harness" -name '*.exe' -printf 'PROBE 6.package %s %P\n' | tee -a "$ANSWERS"
+      - name: Question 6, which PowerShell works in the box
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        continue-on-error: true
-        run: |
-          "$PROBE" moved "$HELPER" 2>&1 | tee -a "$ANSWERS"
-      - name: Question 2, the real programs with every entry and with each one left out
-        if: ${{ !cancelled() }}
-        timeout-minutes: 75
+        timeout-minutes: 30
         continue-on-error: true
         run: |
           "$PROBE" programs "$HELPER" "$HARNESS" 2>&1 | tee -a "$ANSWERS"
-      - name: Question 5, entries on an empty project that is filled afterwards
+      - name: Question 7, entries that name one capability of our own
         if: ${{ !cancelled() }}
-        timeout-minutes: 20
+        timeout-minutes: 15
+        continue-on-error: true
+        run: |
+          "$PROBE" capable "$HELPER" 2>&1 | tee -a "$ANSWERS"
+      - name: Question 5, entries on an empty project that is filled afterwards, quiet and loaded
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
         continue-on-error: true
         run: |
           "$PROBE" filled "$HELPER" 2>&1 | tee -a "$ANSWERS"
       - name: Every question has an answer
         if: ${{ !cancelled() }}
         run: |
-          wanted=(0.computer 0.git 3.box 3.after.file 3.again.file 3.unlabel.file 3.unlabelled.file 3.unlabelled.folder 3.unlabelled.inner 3.box-after-list-taken-again 5.filled.sample0 5.filled.sample1 5.filled.sample2)
-          for state in outside all no-root no-null no-mounts no-users no-above all-with-names; do
-            for label in git-version git-init git-commit git-status git-worktree git-runs-sh bash powershell powershell-again pwsh node-realpath node-native-realpath claude-shell claude-shell-told-powershell codex-shell codex-shell-with-pwsh; do
-              wanted+=("2.$state.$label")
+          wanted=(0.computer 0.git 5.filled.quiet 5.filled.loaded0 5.filled.loaded1 5.filled.loaded2 7.box 7.box-after)
+          for state in outside box; do
+            for label in ps51-nothing ps51-facts ps51-plain ps51-loaded ps51-modules ps51-usual ps51-both ps51-both-facts pwsh-work claude-plain claude-with-pwsh claude-both; do
+              wanted+=("6.$state.$label")
+            done
+          done
+          for state in without with; do
+            for label in run git-init git-commit git-worktree node-realpath node-native-realpath pwsh; do
+              wanted+=("7.$state.$label")
             done
           done
           missing=0

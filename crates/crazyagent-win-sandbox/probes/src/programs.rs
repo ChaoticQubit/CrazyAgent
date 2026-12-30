@@ -1,4 +1,4 @@
-use crate::case::{Case, Ran, bounded, short, system, text};
+use crate::case::{Case, bounded, short, system, text};
 use crate::entries::{Place, add, drive_roots, folder, mount_manager, null_device, remove, shown};
 use crazyagent_win_sandbox::dacl::{ALL_APPLICATION_PACKAGES, DRIVE_ROOT_RIGHTS};
 use std::collections::BTreeSet;
@@ -8,11 +8,32 @@ use std::process::Command;
 use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(60);
+pub const GIT: &str = r"C:\Program Files\Git";
 const DEPTH: usize = 12;
-/// Read attributes and synchronize, and with them the names a folder holds.
-const NAMES_TOO: u32 = DRIVE_ROOT_RIGHTS | 1;
-const PWSH: &str = r"C:\Program Files\PowerShell\7";
-const IN_POWERSHELL: &str = "echo shell-ok; git --version; Set-Content note.txt kept; Get-Content note.txt; (Get-ChildItem .).Count -gt 0";
+pub const PWSH: &str = r"C:\Program Files\PowerShell\7";
+pub const IN_POWERSHELL: &str = "echo shell-ok; git --version; Set-Content note.txt kept; Get-Content note.txt; (Get-ChildItem .).Count -gt 0";
+/// The usual work of an agent in one line: the folder it stands in, a folder and files made,
+/// listed and removed, git, Node, and Node starting git.
+const WORK: &str = "$PWD.Path; New-Item -ItemType Directory made | Out-Null; Set-Content made/a.txt one; Get-ChildItem -Recurse -Name; git init -q .; git add -A; git status --porcelain; node -p 1+1; node -p 'String(require(`child_process`).execFileSync(`git`,[`--version`]))'; Remove-Item -Recurse made; Test-Path made";
+/// Whether Windows PowerShell can load the two modules its everyday commands live in, and why
+/// not. The commands used here are part of its engine.
+const FACTS: &str = "'mode=' + $ExecutionContext.SessionState.LanguageMode; 'path=' + $env:PSModulePath; foreach ($n in 'Utility','Management') { try { Import-Module ($PSHOME + '\\Modules\\Microsoft.PowerShell.' + $n) -ErrorAction Stop; $n + '=loaded' } catch { $n + '=' + $_.FullyQualifiedErrorId + ' ' + $_.Exception.Message } }";
+const LOAD_FIRST: &str = "foreach ($n in 'Utility','Management') { Import-Module ($PSHOME + '\\Modules\\Microsoft.PowerShell.' + $n) }; ";
+/// Variables every Windows session has and the app does not pass on.
+const USUAL: [&str; 12] = [
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "CommonProgramFiles",
+    "ProgramData",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "USERNAME",
+    "COMPUTERNAME",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+];
 
 /// One program and what it is started with.
 struct Start {
@@ -45,7 +66,8 @@ fn largest(folder: &Path, name: &str, depth: usize) -> Option<(u64, PathBuf)> {
     found.max()
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
+/// The first program of this name on the search path.
+pub fn on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|folder| folder.join(name))
@@ -54,7 +76,7 @@ fn on_path(name: &str) -> Option<PathBuf> {
 
 /// The variables the app gives a Windows agent, with git's and the harness's folders in front
 /// of the system's on the search path, and both harnesses told to make no side traffic.
-fn variables(case: &Case, git: &Path) -> Vec<(String, String)> {
+pub fn variables(case: &Case, git: &Path) -> Vec<(String, String)> {
     let home = text(&case.home);
     let tmp = text(&case.tmp);
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
@@ -98,21 +120,14 @@ fn variables(case: &Case, git: &Path) -> Vec<(String, String)> {
     .collect()
 }
 
-/// Gives Claude Code two start hooks that write which shell ran them, one leaving the shell to
-/// Claude Code and one asking for PowerShell: bash fills the first two words, PowerShell the
-/// third. Output: the two files they write.
+/// Gives Claude Code two start hooks that write which shell ran them: one leaves the shell to
+/// Claude Code and is written for bash, one asks for PowerShell and writes without any command
+/// of a module, with its folder and what git answers. Output: the two files they write.
 fn hooks(case: &Case) -> [PathBuf; 2] {
     let told = ["hook-default.txt", "hook-powershell.txt"].map(|name| case.home.join(name));
-    let line = |at: usize| {
-        format!(
-            "echo zero=$0 bash=$BASH_VERSION powershell=$($PSVersionTable.PSVersion) > {}",
-            text(&told[at]).replace('\\', "/")
-        )
-    };
+    let [by_default, by_powershell] = told.each_ref().map(|file| text(file).replace('\\', "/"));
     let settings = format!(
-        r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{}"}},{{"type":"command","shell":"powershell","command":"{}"}}]}}]}}}}"#,
-        line(0),
-        line(1)
+        r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"echo bash=$BASH_VERSION > {by_default}"}},{{"type":"command","shell":"powershell","command":"[IO.File]::WriteAllText('{by_powershell}', 'version=' + $PSVersionTable.PSVersion + ' folder=' + $PWD.Path + ' git=' + (git --version))"}}]}}]}}}}"#
     );
     for folder in [".claude", ".codex", r"AppData\Roaming", r"AppData\Local"] {
         fs::create_dir_all(case.home.join(folder)).expect("a folder in the box's home");
@@ -121,211 +136,137 @@ fn hooks(case: &Case) -> [PathBuf; 2] {
     told
 }
 
-fn starts(
-    git: &Path,
-    node: Option<&Path>,
-    claude: Option<&Path>,
-    codex: Option<&Path>,
-) -> Vec<Start> {
-    let git_program = text(&git.join("cmd").join("git.exe"));
+fn starts(node: Option<&Path>, claude: Option<&Path>) -> Vec<Start> {
     let powershell = system(r"WindowsPowerShell\v1.0\powershell.exe");
-    let say = ["-NoProfile", "-NonInteractive", "-Command", IN_POWERSHELL];
+    let pwsh = format!(r"{PWSH}\pwsh.exe");
+    let say = |label, program: &str, line: &str, extra: Vec<(&'static str, String)>| Start {
+        extra,
+        ..start(
+            label,
+            program,
+            &["-NoProfile", "-NonInteractive", "-Command", line],
+        )
+    };
+    let modules = || {
+        let folder = system(r"WindowsPowerShell\v1.0\Modules");
+        vec![("PSModulePath", folder)]
+    };
+    let usual = || {
+        let set = USUAL
+            .iter()
+            .filter_map(|name| Some((*name, std::env::var(name).ok()?)));
+        set.collect::<Vec<_>>()
+    };
+    let with_node = node.and_then(Path::parent).map(text).unwrap_or_default();
+    let loaded = format!("{LOAD_FIRST}{IN_POWERSHELL}");
     let mut all = vec![
-        start("git-version", &git_program, &["--version"]),
-        start("git-init", &git_program, &["init", "-q", "."]),
-        start(
-            "git-commit",
-            &git_program,
-            &["commit", "-q", "--allow-empty", "-m", "first"],
+        say("ps51-nothing", &powershell, "exit 0", Vec::new()),
+        say("ps51-facts", &powershell, FACTS, Vec::new()),
+        say("ps51-plain", &powershell, IN_POWERSHELL, Vec::new()),
+        say("ps51-loaded", &powershell, &loaded, Vec::new()),
+        say("ps51-modules", &powershell, IN_POWERSHELL, modules()),
+        say("ps51-usual", &powershell, IN_POWERSHELL, usual()),
+        say(
+            "ps51-both",
+            &powershell,
+            IN_POWERSHELL,
+            [modules(), usual()].concat(),
         ),
-        start(
-            "git-status",
-            &git_program,
-            &["status", "--porcelain=v2", "--branch"],
+        say(
+            "ps51-both-facts",
+            &powershell,
+            FACTS,
+            [modules(), usual()].concat(),
         ),
-        start(
-            "git-worktree",
-            &git_program,
-            &["worktree", "add", "-q", "copy"],
-        ),
-        start(
-            "git-runs-sh",
-            &git_program,
-            &["-c", "alias.say=!echo shell-ok $BASH_VERSION", "say"],
-        ),
-        start(
-            "bash",
-            &text(&git.join("bin").join("bash.exe")),
-            &["-c", "echo shell-ok"],
-        ),
-        start("powershell", &powershell, &say),
-        start("powershell-again", &powershell, &say),
-        start("pwsh", &format!(r"{PWSH}\pwsh.exe"), &say),
+        say("pwsh-work", &pwsh, WORK, vec![("PATH", with_node)]),
     ];
-    if let Some(node) = node.map(text) {
-        for (label, call) in [
-            ("node-realpath", "require('fs').realpathSync('.')"),
-            (
-                "node-native-realpath",
-                "require('fs').realpathSync.native('.')",
-            ),
-        ] {
-            all.push(start(label, &node, &["-p", call]));
-        }
-    }
     if let Some(claude) = claude.map(text) {
-        all.push(start("claude-shell", &claude, &["--init-only"]));
-        let mut told = start("claude-shell-told-powershell", &claude, &["--init-only"]);
-        told.extra = vec![("CLAUDE_CODE_USE_POWERSHELL_TOOL", "1".into())];
-        all.push(told);
-    }
-    if let Some(codex) = codex.map(text) {
-        let args = ["debug", "prompt-input", "hello"];
-        all.push(start("codex-shell", &codex, &args));
-        let mut found = start("codex-shell-with-pwsh", &codex, &args);
-        found.extra = vec![("PATH", PWSH.into())];
-        all.push(found);
+        let claude = |label, extra| Start {
+            extra,
+            ..start(label, &claude, &["--init-only"])
+        };
+        all.push(claude("claude-plain", Vec::new()));
+        all.push(claude("claude-with-pwsh", vec![("PATH", PWSH.into())]));
+        all.push(claude("claude-both", [modules(), usual()].concat()));
     }
     all
 }
-
-/// The shell Codex names in what it would tell a model, read out of its own dry print.
-fn codex_shell(ran: &Ran) -> String {
-    let named = ran
-        .out
-        .split_once("<shell>")
-        .and_then(|(_, rest)| rest.split_once("</shell>"));
-    match named {
-        Some((shell, _)) => format!("names={} exit={:?}", short(shell, 60), ran.code),
-        None => format!(
-            "names=nothing exit={:?} ms={} err=\"{}\"",
-            ran.code,
-            ran.took.as_millis(),
-            short(&ran.err, 240)
-        ),
-    }
-}
-
-/// One set of entries: which of the four administrator's places hold one, whether the user's
-/// own folders above the box's do, and what rights the folders give.
-struct State {
-    name: &'static str,
-    root: bool,
-    null: bool,
-    mounts: bool,
-    users: bool,
-    above: bool,
-    rights: u32,
-}
-
-const ALL: State = State {
-    name: "all",
-    root: true,
-    null: true,
-    mounts: true,
-    users: true,
-    above: true,
-    rights: DRIVE_ROOT_RIGHTS,
-};
-
-/// Every entry, then every set with one left out, then every folder giving its names too.
-const STATES: [State; 7] = [
-    ALL,
-    State {
-        name: "no-root",
-        root: false,
-        ..ALL
-    },
-    State {
-        name: "no-null",
-        null: false,
-        ..ALL
-    },
-    State {
-        name: "no-mounts",
-        mounts: false,
-        ..ALL
-    },
-    State {
-        name: "no-users",
-        users: false,
-        ..ALL
-    },
-    State {
-        name: "no-above",
-        above: false,
-        ..ALL
-    },
-    State {
-        name: "all-with-names",
-        rights: NAMES_TOO,
-        ..ALL
-    },
-];
 
 fn users() -> PathBuf {
     let own = PathBuf::from(std::env::var("USERPROFILE").expect("USERPROFILE is set"));
     own.parent().expect("a folder of all users").to_owned()
 }
 
-/// The places one state gives an entry. Those of the user's own folders name this box alone,
-/// since the user may change them without an administrator.
-fn places(state: &State, case: &Case, harness: &Path) -> Vec<Place> {
+/// The places that hold an entry: those only an administrator may change name `everyone`, the
+/// user's own folders above the box's name this one container.
+pub fn places(case: &Case, harness: &Path, everyone: &[u8]) -> Vec<Place> {
     let users = users();
-    let mut all = Vec::new();
-    if state.root {
-        all.extend(drive_roots(state.rights));
-    }
-    if state.null {
-        all.push(null_device());
-    }
-    if state.mounts {
-        all.push(mount_manager());
-    }
-    if state.users {
-        all.push(folder(
-            &text(&users),
-            state.rights,
-            &ALL_APPLICATION_PACKAGES,
-        ));
-    }
-    if state.above {
-        let own: BTreeSet<&Path> = [case.project.as_path(), case.home.as_path(), harness]
-            .into_iter()
-            .flat_map(|path| path.ancestors().skip(1))
-            .filter(|path| path.starts_with(&users) && *path != users)
-            .collect();
-        let (sid, _) = case.sid();
-        all.extend(
-            own.into_iter()
-                .map(|path| folder(&text(path), state.rights, &sid)),
-        );
-    }
+    let mut all: Vec<Place> = drive_roots()
+        .into_iter()
+        .chain([
+            null_device(),
+            mount_manager(),
+            folder(&text(&users), DRIVE_ROOT_RIGHTS, everyone),
+        ])
+        .map(|place| place.naming(everyone))
+        .collect();
+    let own: BTreeSet<&Path> = [case.project.as_path(), case.home.as_path(), harness]
+        .into_iter()
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter(|path| path.starts_with(&users) && *path != users)
+        .collect();
+    let (sid, _) = case.sid();
+    all.extend(
+        own.into_iter()
+            .map(|path| folder(&text(path), DRIVE_ROOT_RIGHTS, &sid)),
+    );
     all
 }
 
-/// Starts every program once in one state and prints a line for each. `boxed` is none for the
-/// comparison outside the box.
-fn round(name: &str, boxed: Option<(&str, &State)>, git: &Path, harness: &Path) {
+/// The access lists the entries change, as Windows prints them now.
+pub fn watched() -> Vec<(String, String)> {
+    let own = users().join(std::env::var("USERNAME").unwrap_or_default());
+    let paths = drive_roots()
+        .into_iter()
+        .chain([null_device(), mount_manager()])
+        .map(|place| place.path)
+        .chain([text(&users()), text(&own)]);
+    paths.map(|path| (path.clone(), shown(&path))).collect()
+}
+
+/// Prints whether each list reads as it did before.
+pub fn compare(number: &str, before: &[(String, String)]) {
+    for (path, list) in before {
+        println!(
+            "PROBE {number}.entries.{path} as-before={}",
+            shown(path) == *list
+        );
+    }
+}
+
+/// Starts every program once and prints a line for each. `helper` is none for the comparison
+/// outside the box.
+fn round(name: &str, helper: Option<&str>, git: &Path, harness: &Path) {
     let node = on_path("node.exe");
     let claude = largest(harness, "claude.exe", DEPTH).map(|(_, path)| path);
-    let codex = largest(harness, "codex.exe", DEPTH).map(|(_, path)| path);
     let mut read = vec![text(git), text(harness)];
     read.extend(node.as_deref().and_then(Path::parent).map(text));
     let case = Case::new(&format!("start-{name}"), &read);
     let told = hooks(&case);
     let variables = variables(&case, git);
-    let held = boxed.map_or_else(Vec::new, |(_, state)| places(state, &case, harness));
+    let held = helper.map_or_else(Vec::new, |_| {
+        places(&case, harness, &ALL_APPLICATION_PACKAGES)
+    });
     for place in &held {
-        println!("PROBE 2.{name}.add.{} {}", place.path, add(place));
+        println!("PROBE 6.{name}.add.{} {}", place.path, add(place));
     }
-    if let Some((helper, _)) = boxed {
-        println!("PROBE 2.{name}.box {}", case.warm(helper, LIMIT * 5).line());
+    if let Some(helper) = helper {
+        println!("PROBE 6.{name}.box {}", case.warm(helper, LIMIT * 5).line());
     }
-    for start in starts(git, node.as_deref(), claude.as_deref(), codex.as_deref()) {
+    for start in starts(node.as_deref(), claude.as_deref()) {
         let args: Vec<&str> = start.args.iter().map(String::as_str).collect();
-        let mut command = match boxed {
-            Some((helper, _)) => case.command(helper, &start.program, &args),
+        let mut command = match helper {
+            Some(helper) => case.command(helper, &start.program, &args),
             None => {
                 let mut command = Command::new(&start.program);
                 command.args(&args).current_dir(&case.project);
@@ -344,14 +285,12 @@ fn round(name: &str, boxed: Option<(&str, &State)>, git: &Path, harness: &Path) 
             let _ = fs::remove_file(file);
         }
         let ran = bounded(command, LIMIT);
-        let number = format!("2.{name}.{}", start.label);
-        if start.label.starts_with("codex-shell") {
-            println!("PROBE {number} {}", codex_shell(&ran));
-        } else if start.label.starts_with("claude-shell") {
+        let number = format!("6.{name}.{}", start.label);
+        if start.label.starts_with("claude") {
             let said = told.each_ref().map(|file| {
                 fs::read(file).map_or_else(
-                    |_| "did-not-run".to_owned(),
-                    |bytes| short(&String::from_utf8_lossy(&bytes), 120),
+                    |_| "wrote-nothing".to_owned(),
+                    |bytes| short(&String::from_utf8_lossy(&bytes), 200),
                 )
             });
             println!(
@@ -361,42 +300,24 @@ fn round(name: &str, boxed: Option<(&str, &State)>, git: &Path, harness: &Path) 
                 ran.line()
             );
         } else {
-            println!("PROBE {number} {}", ran.line());
+            println!("PROBE {number} {}", ran.said(700, 400));
         }
     }
-    if boxed.is_some() {
-        println!("PROBE 2.{name}.box-after {}", case.release());
+    if helper.is_some() {
+        println!("PROBE 6.{name}.box-after {}", case.release());
     }
     for place in &held {
-        println!("PROBE 2.{name}.remove.{} {}", place.path, remove(place));
+        println!("PROBE 6.{name}.remove.{} {}", place.path, remove(place));
     }
 }
 
-/// Question 2 again: the real programs outside the box, then in it with every entry and with
-/// each one left out, which gives the smallest set. Every entry is taken back.
+/// Which PowerShell works in the box and what Windows PowerShell lacks there, outside the box
+/// and in it with every entry. Every entry is taken back.
 pub fn all(helper: &str, harness: &str) {
-    let git = PathBuf::from(r"C:\Program Files\Git");
+    let git = PathBuf::from(GIT);
     let harness = PathBuf::from(harness);
-    let own = users().join(std::env::var("USERNAME").unwrap_or_default());
-    let mut watched: Vec<String> = drive_roots(DRIVE_ROOT_RIGHTS)
-        .into_iter()
-        .chain([null_device(), mount_manager()])
-        .map(|place| place.path)
-        .collect();
-    watched.extend([text(&users()), text(&own)]);
-    let before: Vec<String> = watched.iter().map(|path| shown(path)).collect();
-    for (path, list) in watched.iter().zip(&before) {
-        println!("PROBE 2.entries.{path} before {list}");
-    }
+    let before = watched();
     round("outside", None, &git, &harness);
-    for state in &STATES {
-        round(state.name, Some((helper, state)), &git, &harness);
-    }
-    for (path, list) in watched.iter().zip(&before) {
-        let after = shown(path);
-        println!(
-            "PROBE 2.entries.{path} as-before={} {after}",
-            after == *list
-        );
-    }
+    round("box", Some(helper), &git, &harness);
+    compare("6", &before);
 }

@@ -1,12 +1,13 @@
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
-    DuplicateToken, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
-    ImpersonateLoggedOnUser, RevertToSelf, SECURITY_CAPABILITIES, SecurityImpersonation,
-    TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL,
-    TOKEN_QUERY, TokenElevation, TokenIntegrityLevel, TokenIsAppContainer,
+    DeriveCapabilitySidsFromName, DuplicateToken, GetLengthSid, GetSidSubAuthority,
+    GetSidSubAuthorityCount, GetTokenInformation, ImpersonateLoggedOnUser, PSID, RevertToSelf,
+    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityImpersonation, TOKEN_DUPLICATE,
+    TOKEN_IMPERSONATE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation,
+    TokenIntegrityLevel, TokenIsAppContainer,
 };
 use windows_sys::Win32::System::Console::HPCON;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -17,6 +18,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
+use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
@@ -238,12 +240,55 @@ pub fn acting_as<T>(process: &Handle, act: impl FnOnce() -> T) -> Result<T, u32>
     Ok(answer)
 }
 
-/// One start of a program attached to a pseudo console, in a container or outside one.
+/// The identifier Windows derives for a capability of this name, which access lists may name
+/// and a container may be started with.
+pub fn capability(name: &str) -> Result<Vec<u8>, u32> {
+    let (mut groups, mut own): (*mut PSID, *mut PSID) =
+        (std::ptr::null_mut(), std::ptr::null_mut());
+    let (mut group_count, mut own_count) = (0u32, 0u32);
+    let name = wide(name);
+    // SAFETY: the name is zero-terminated and every answer outlives the call.
+    let made = unsafe {
+        DeriveCapabilitySidsFromName(
+            name.as_ptr(),
+            &mut groups,
+            &mut group_count,
+            &mut own,
+            &mut own_count,
+        )
+    };
+    if made == 0 {
+        return Err(last());
+    }
+    assert_eq!(own_count, 1, "one name gives one capability");
+    // SAFETY: Windows wrote that many identifiers to both arrays and gave each identifier and
+    // each array to this caller to free; the wanted one is copied out first.
+    unsafe {
+        let sid = std::slice::from_raw_parts((*own).cast::<u8>(), GetLengthSid(*own) as usize);
+        let sid = sid.to_vec();
+        for (array, count) in [(groups, group_count), (own, own_count)] {
+            for at in 0..count as usize {
+                LocalFree(*array.add(at));
+            }
+            LocalFree(array.cast());
+        }
+        Ok(sid)
+    }
+}
+
+fn aligned(sid: &[u8]) -> Vec<u32> {
+    let parts = sid.as_chunks::<4>().0;
+    parts.iter().map(|part| u32::from_ne_bytes(*part)).collect()
+}
+
+/// One start of a program attached to a pseudo console, in a container or outside one, with one
+/// capability or none.
 pub struct Launch<'a> {
     pub program: &'a str,
     pub args: &'a [&'a str],
     pub folder: &'a str,
     pub container: Option<&'a [u8]>,
+    pub capability: Option<&'a [u8]>,
     pub console: HPCON,
     pub empty_handles: bool,
 }
@@ -254,18 +299,19 @@ pub fn launch(start: &Launch<'_>, job: &Handle) -> Result<(Handle, u32), (&'stat
     let program = wide(start.program);
     let mut line = wide(&format!("\"{}\" {}", start.program, start.args.join(" ")));
     let folder = wide(start.folder);
-    let sid: Vec<u32> = start
-        .container
-        .unwrap_or_default()
-        .as_chunks::<4>()
-        .0
+    let sid = aligned(start.container.unwrap_or_default());
+    let held = start.capability.map(aligned);
+    let mut capabilities: Vec<SID_AND_ATTRIBUTES> = held
         .iter()
-        .map(|part| u32::from_ne_bytes(*part))
+        .map(|sid| SID_AND_ATTRIBUTES {
+            Sid: sid.as_ptr().cast_mut().cast(),
+            Attributes: SE_GROUP_ENABLED as u32,
+        })
         .collect();
     let security = SECURITY_CAPABILITIES {
         AppContainerSid: sid.as_ptr().cast_mut().cast(),
-        Capabilities: std::ptr::null_mut(),
-        CapabilityCount: 0,
+        Capabilities: capabilities.as_mut_ptr(),
+        CapabilityCount: capabilities.len() as u32,
         Reserved: 0,
     };
     let count = if start.container.is_some() { 2 } else { 1 };
@@ -294,7 +340,7 @@ pub fn launch(start: &Launch<'_>, job: &Handle) -> Result<(Handle, u32), (&'stat
         return Err(("console-attribute", last()));
     }
     if start.container.is_some() {
-        // SAFETY: the list is initialized, and the structure and its SID outlive the start.
+        // SAFETY: the list is initialized, and the structure and its SIDs outlive the start.
         let boxed = unsafe {
             UpdateProcThreadAttribute(
                 list,

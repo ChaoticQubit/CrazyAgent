@@ -33,6 +33,16 @@ pub struct Place {
     sid: Vec<u8>,
 }
 
+impl Place {
+    /// The same place and rights with the entry naming another identifier.
+    pub fn naming(self, sid: &[u8]) -> Self {
+        Self {
+            sid: sid.to_vec(),
+            ..self
+        }
+    }
+}
+
 /// A folder and the rights on the folder itself for the app containers `sid` names.
 pub fn folder(path: &str, rights: u32, sid: &[u8]) -> Place {
     Place {
@@ -44,7 +54,7 @@ pub fn folder(path: &str, rights: u32, sid: &[u8]) -> Place {
 }
 
 /// The root of every fixed drive.
-pub fn drive_roots(rights: u32) -> Vec<Place> {
+pub fn drive_roots() -> Vec<Place> {
     // SAFETY: the call takes nothing.
     let drives = unsafe { GetLogicalDrives() };
     (0..26u8)
@@ -54,7 +64,7 @@ pub fn drive_roots(rights: u32) -> Vec<Place> {
             // SAFETY: the root is zero-terminated and outlives the call.
             unsafe { GetDriveTypeW(wide(root).as_ptr()) == DRIVE_FIXED }
         })
-        .map(|path| folder(&path, rights, &ALL_APPLICATION_PACKAGES))
+        .map(|path| folder(&path, DRIVE_ROOT_RIGHTS, &ALL_APPLICATION_PACKAGES))
         .collect()
 }
 
