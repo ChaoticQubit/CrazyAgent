@@ -323,8 +323,11 @@ fn a_run_of_a_boot_that_could_not_be_told_is_not_said_to_end_with_a_restart() {
     let (case, saved) = at(AgentAccess::OwnBranch);
     let agent = worked(&case, "true");
     raise(&case, &saved);
-    for kept in ["running", "lost"] {
-        rewritten(&case, &agent, |record| record["writer"][kept] = "".into());
+    for (kept, other) in [("running", "lost"), ("lost", "running")] {
+        rewritten(&case, &agent, |record| {
+            record["writer"][kept] = "".into();
+            record["writer"][other] = serde_json::Value::Null;
+        });
         let caps = host_again(&case, &saved);
         let refused = code(caps.restart(PLUGIN, agent.id.clone()));
         assert_eq!(refused, "agents_copy_end_unknown", "{kept}");
