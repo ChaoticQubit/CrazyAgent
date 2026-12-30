@@ -447,6 +447,7 @@ const STOPPED = {
   agents_landing_unsettled: /neither finished nor undone/u,
   agents_branch_held: /couldn't move your branch/u,
   agents_index_locked: /Another git command/u,
+  agents_disk_cannot_lock: /no safe way to lock/u,
   agents_index_lock_taken: /lock on this project was taken away/u,
   agents_index_left_old: /on your branch, but.*git reset/u,
   agents_new_files_changed: /changed the new files/u,

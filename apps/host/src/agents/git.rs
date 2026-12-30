@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -442,8 +442,8 @@ pub(crate) struct OwnerIndex {
 impl OwnerIndex {
     /// Locks the project's index and copies it. The change's list names the lock before it is
     /// in place. Inputs: the project folder and the change's list, on disk. Output: the held
-    /// index, or `agents_index_locked` while another git holds it, or
-    /// `agents_project_folder_unsafe`.
+    /// index, `agents_index_locked` while another git holds it, `agents_disk_cannot_lock` for
+    /// a disk that has no safe way to take the lock, or `agents_project_folder_unsafe`.
     pub(crate) fn take(root: &Path, noted: &mut Noted) -> Result<Self, &'static str> {
         const LOCKED: &str = "agents_index_locked";
         let project = Below::open(root).map_err(|_| UNSAFE)?;
@@ -465,8 +465,11 @@ impl OwnerIndex {
         let placed = noted.write().and_then(|()| {
             at("noted");
             held.git
-                .rename(&own, &held.git, INDEX_LOCK)
-                .map_err(|_| LOCKED)
+                .rename_new(&own, &held.git, INDEX_LOCK)
+                .map_err(|error| match error.kind() {
+                    ErrorKind::Unsupported => "agents_disk_cannot_lock",
+                    _ => LOCKED,
+                })
         });
         if placed.is_err() {
             let _ = held.git.remove_own(&own);
@@ -509,9 +512,7 @@ impl OwnerIndex {
             .git
             .remove_own(format!("{}/index", self.folder).as_bytes())
         {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err("agents_index_write_failed")
-            }
+            Err(error) if error.kind() != ErrorKind::NotFound => Err("agents_index_write_failed"),
             _ => Ok(()),
         }
     }

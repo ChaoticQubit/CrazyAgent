@@ -1,5 +1,5 @@
 #[cfg(test)]
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,38 @@ type Act = Box<dyn FnMut(&str)>;
 #[cfg(test)]
 thread_local! {
     static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
+    static LACKS: Cell<&'static [Step]> = const { Cell::new(&[]) };
     static RUNS: RefCell<Option<Vec<GitRun>>> = const { RefCell::new(None) };
+}
+
+/// What a disk can do in one step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Rename a file and refuse to replace another.
+    RenameNew,
+    /// Give a file a second name.
+    Link,
+}
+
+/// Has this thread's disk lack steps while `run` runs. Inputs: the steps and what runs.
+#[cfg(test)]
+pub(crate) fn lacking<T>(steps: &'static [Step], run: impl FnOnce() -> T) -> T {
+    LACKS.set(steps);
+    let done = run();
+    LACKS.set(&[]);
+    done
+}
+
+/// Whether the disk is told to lack a step.
+#[cfg(test)]
+pub(crate) fn lacks(step: Step) -> bool {
+    LACKS.get().contains(&step)
+}
+
+/// Whether the disk is told to lack a step.
+#[cfg(not(test))]
+pub(crate) fn lacks(_: Step) -> bool {
+    false
 }
 
 /// Has every point a landing passes on this thread told to `act` while `run` runs.

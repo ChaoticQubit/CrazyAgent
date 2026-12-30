@@ -582,6 +582,8 @@ mod runs_tests;
 mod settle_tests;
 
 #[cfg(test)]
+mod replace_tests;
+#[cfg(test)]
 #[path = "land/unread_tests.rs"]
 mod unread_tests;
 
