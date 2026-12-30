@@ -23,6 +23,9 @@ pub const ASK_WAIT_MAX: Duration = Duration::from_secs(300);
 /// How long an ask waits in all, sooner than the host drops an idle session.
 pub const ASK_HELD_MAX: Duration = Duration::from_secs(540);
 
+/// What a sheet says while a part of it is under the screen's end.
+pub(super) const MORE_BELOW: &str = "There is more below. PageDown shows it, PageUp goes back.";
+
 const PATH_BYTES_MAX: usize = 4_096;
 const MASK_MAX: usize = 32;
 const PAGE_LINES: usize = 10;
@@ -370,8 +373,17 @@ impl App {
         if let Some(note) = self.owner.note {
             lines.extend(said(note, Role::Error));
         }
-        let foot = said(keys, Role::Accent);
-        let room = usize::from(height).saturating_sub(foot.len() + 1).max(1);
+        let mut foot = said(keys, Role::Accent);
+        let mut room = usize::from(height).saturating_sub(foot.len() + 1).max(1);
+        if lines.len() > room {
+            let more = said(MORE_BELOW, Role::Warning);
+            room = room.saturating_sub(more.len()).max(1);
+            let hint = match self.owner.scroll + room < lines.len() {
+                true => more,
+                false => vec![Line::default(); more.len()],
+            };
+            foot.splice(0..0, hint);
+        }
         self.owner.scroll = self.owner.scroll.min(lines.len().saturating_sub(room));
         let mut shown: Vec<Line<'static>> = lines
             .into_iter()
