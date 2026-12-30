@@ -798,11 +798,13 @@ fn codex_gets_its_skills_in_its_home_and_its_hooks_as_trusted_words() {
     let root = format!("export CLAUDE_PLUGIN_ROOT={};", copy.display());
     assert!(command.starts_with(&root), "{command}");
     assert!(read["hooks"]["Stop"][0].get("matcher").is_none());
-    let state: Vec<&String> = read["hooks"]["state"]
-        .as_table()
-        .expect("state")
-        .keys()
-        .collect();
+    let state = read["hooks"]["state"].as_table().expect("state");
+    assert!(
+        state
+            .values()
+            .all(|one| one["enabled"].as_bool() == Some(true))
+    );
+    let state: Vec<&String> = state.keys().collect();
     assert_eq!(
         state,
         [
