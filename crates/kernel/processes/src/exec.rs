@@ -302,6 +302,8 @@ struct Life {
     unconfirmed: bool,
     #[cfg(target_os = "macos")]
     reason: String,
+    #[cfg(target_os = "macos")]
+    ended_first: bool,
 }
 
 /// Locks a mutex, taking the data of one a panicking thread left. Input: the mutex.
@@ -608,8 +610,13 @@ impl Run {
     }
 }
 
+/// The log words of a run whose table ended its [`Containment`] before any signal to the leader
+/// was noted, so that the signal may be the containment's own.
+#[cfg(target_os = "macos")]
+const ENDED_FIRST: &str = " containment=ended_by_table";
+
 /// Notes, while the leader is not reaped and its [`Containment`] is still held, which program's
-/// signal ended it and what that containment had done. Input: the run's process hold, whose
+/// signal ended it and what that containment had done, or [`ENDED_FIRST`]. Input: the run's process hold, whose
 /// note stays empty for a leader that runs or exited by itself. Output: none.
 #[cfg(target_os = "macos")]
 fn noted(life: &mut Life) {
@@ -620,8 +627,12 @@ fn noted(life: &mut Life) {
     else {
         return;
     };
-    let held = life.containment.as_mut().map(|held| held.told());
-    life.reason = format!(" {reason}{}", held.unwrap_or_default());
+    let held = match life.containment.as_mut() {
+        Some(held) => held.told(),
+        None if life.ended_first => ENDED_FIRST.to_owned(),
+        None => String::new(),
+    };
+    life.reason = format!(" {reason}{held}");
 }
 
 /// Ends what a run's [`Containment`] holds, once and before the sweep that would kill it,
@@ -630,6 +641,10 @@ fn noted(life: &mut Life) {
 /// lead another group; on macOS it first kills the leader's descendants that left the
 /// group. Input: the run's process hold. Output: none.
 fn end_group(life: &mut Life) {
+    #[cfg(target_os = "macos")]
+    if life.containment.is_some() {
+        life.ended_first = life.reason.is_empty();
+    }
     if let Some(containment) = life.containment.take()
         && let Err(cause) = containment.end()
     {
@@ -730,6 +745,8 @@ fn launch(
         unconfirmed: false,
         #[cfg(target_os = "macos")]
         reason: String::new(),
+        #[cfg(target_os = "macos")]
+        ended_first: false,
     };
     #[cfg(unix)]
     let (reader, stdin, terminal) = match pty {

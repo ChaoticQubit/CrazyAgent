@@ -927,6 +927,32 @@ fn a_run_a_signal_ended_asks_its_containment_what_it_did() {
     }
 }
 
+/// A run whose table ended its containment while the leader still ran says so, so that signal
+/// does not read as one from outside.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_its_table_ended_first_says_so() {
+    let runs = Runs::contained(unconfirming);
+    let owner = Owner(1);
+    let mut command = Command::new("/bin/sleep");
+    command.arg("60");
+    let id = runs
+        .start(owner, &mut command, Path::new("/bin/sleep"), true)
+        .expect("started");
+    let run = runs.found(owner, id).expect("the run");
+    let mut life = locked(&run.life);
+    noted(&mut life);
+    assert_eq!(life.reason, "");
+    end_group(&mut life);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    assert!(poll_until(until, || {
+        noted(&mut life);
+        !life.reason.is_empty()
+    }));
+    assert!(life.reason.starts_with(" sender="), "{}", life.reason);
+    assert!(life.reason.ends_with(ENDED_FIRST), "{}", life.reason);
+}
+
 /// Runs a shell that says `done` after a moment and exits 3. Input: the table. Output: what
 /// it printed and the last read.
 #[cfg(unix)]
