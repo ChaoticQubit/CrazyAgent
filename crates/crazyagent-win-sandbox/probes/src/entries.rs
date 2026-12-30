@@ -11,11 +11,11 @@ use windows_sys::Win32::Security::{
     GetSecurityDescriptorDacl, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION,
     OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SE_DACL_AUTO_INHERIT_REQ,
     SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SetKernelObjectSecurity,
-    SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorSacl,
+    SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
@@ -249,34 +249,4 @@ pub fn add(place: &Place) -> String {
 pub fn remove(place: &Place) -> String {
     change(place, |list| without_allow(list, &place.sid, place.rights))
         .map_or_else(|why| why, str::to_owned)
-}
-
-/// Takes the integrity label off a file or folder, so Windows counts it as an unlabelled one
-/// again. Output: what was done, or what failed.
-pub fn unlabel(path: &str) -> String {
-    let object = match open(path, READ_CONTROL | WRITE_OWNER, FILE_FLAG_BACKUP_SEMANTICS) {
-        Ok(object) => object,
-        Err(code) => return format!("open=error-{code}"),
-    };
-    let empty = ACL {
-        AclRevision: 2,
-        Sbz1: 0,
-        AclSize: size_of::<ACL>() as u16,
-        AceCount: 0,
-        Sbz2: 0,
-    };
-    let mut fresh = SECURITY_DESCRIPTOR::default();
-    let to = (&raw mut fresh).cast();
-    // SAFETY: the descriptor and the empty list outlive the calls, the object is live and was
-    // opened with the right a label needs.
-    let written = unsafe {
-        InitializeSecurityDescriptor(to, SECURITY_DESCRIPTOR_REVISION) != 0
-            && SetSecurityDescriptorSacl(to, 1, &raw const empty, 0) != 0
-            && SetKernelObjectSecurity(object.0, LABEL_SECURITY_INFORMATION, to) != 0
-    };
-    if written {
-        "done".into()
-    } else {
-        format!("write=error-{}", last())
-    }
 }
