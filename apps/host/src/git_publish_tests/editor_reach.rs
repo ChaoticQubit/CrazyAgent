@@ -605,6 +605,7 @@ fn a_setting_that_a_shell_leads_to_an_agents_file_is_not_used() {
         "ssh -o \"ProxyCommand=nc -X 5 /home/o/projects/p1/connect\"",
         "env -C /home/o sh projects/p1/connect",
         "env -C ~ sh projects/p1/connect",
+        "sh\t/home/o/projects/p1/connect",
     ] {
         for key in ["core.sshcommand", "credential.https://a.invalid.helper"] {
             let refused = taken(key, value).expect_err(value);
@@ -628,8 +629,16 @@ fn a_setting_whose_paths_only_a_shell_can_say_is_not_used() {
         "sh /home/o/{projects,x}/p1/connect",
         "cd /home/o; cd projects; ./connect",
         "sh ../../projects/p1/connect",
+        "ssh -F../projects/p1/config",
+        "ssh -o ProxyCommand=../connect",
+        "sh /home/o/x/.\"\"./projects/p1/connect",
+        "sh /home/o/..",
         "!f() { sh connect; }; f",
         "sh \"connect",
+        "sh /home/o/my\u{a0}projects/p1/connect",
+        "sh /home/o/my\u{2003}projects/p1/connect",
+        "sh\u{b}/home/o/connect",
+        "sh /home/o/\u{1}/connect",
     ] {
         for key in ["core.sshcommand", "credential.helper"] {
             let refused = taken(key, value).expect_err(value);
@@ -648,6 +657,8 @@ fn the_owners_usual_sign_in_settings_are_used() {
             "core.sshcommand",
             "ssh -F \"$HOME/.ssh/config\" 2>/dev/null",
         ),
+        ("core.sshcommand", "ssh -i /home/o/.ssh/key..backup"),
+        ("core.sshcommand", "ssh -i ~/.ssh/..key -F ~/a...b/c"),
         ("credential.helper", ""),
         ("credential.helper", "osxkeychain"),
         ("credential.helper", "cache --timeout=3600"),
@@ -660,6 +671,9 @@ fn the_owners_usual_sign_in_settings_are_used() {
         ("credential.https://a.invalid/~o/x.username", "o"),
         ("http.cookiefile", "~/.cookies"),
         ("http.extraheader", "X: $(a) `b` {c}; ~d"),
+        ("http.extraheader", "~d: /home/o/projects/p2"),
+        ("http.useragent", "~owner-agent"),
+        ("http.https://a.invalid/.useragent", "~owner-agent"),
         ("url.git@a.invalid:.insteadof", "https://a.invalid/~o/"),
     ] {
         taken(key, value).expect(value);

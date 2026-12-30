@@ -17,6 +17,8 @@ const TAKEN: [&str; 5] = [
     "ssh.variant",
     "url.",
 ];
+/// The end of the settings whose text goes to the server and names no file.
+const TOLD_THE_SERVER: [&str; 2] = [".useragent", ".extraheader"];
 /// The start of the settings that name more files of settings.
 const MORE: [&str; 2] = ["include.", "includeif."];
 /// The end of the settings that send git from the server the owner was shown to another.
@@ -176,11 +178,21 @@ fn in_shell(key: &str) -> bool {
     key == "core.sshcommand" || (key.starts_with("credential.") && key.ends_with(".helper"))
 }
 
+/// Whether a mark in a setting may stand between a path and what is before or after it.
+fn apart(mark: char) -> bool {
+    mark.is_whitespace() || "\"'!=:;,<>()".contains(mark)
+}
+
 /// The words a shell makes of one plain command, with the owner's home where `$HOME` or `~` says
 /// it. Inputs: the text and the home. Output: the words, or none when the text holds a pattern, a
-/// second command, a way back up or anything else that the shell alone can work out.
+/// second command, a way back up, a space that is none to a shell or anything else that the shell alone can work out.
 fn words_of(text: &str, home: &str) -> Option<Vec<String>> {
-    let unclear = |mark: char| "`\\*?[]{}();|&\n\r".contains(mark);
+    let unclear = |mark: char| {
+        "`\\*?[]{}();|&\n\r".contains(mark) || (mark.is_whitespace() && !" \t".contains(mark))
+    };
+    if text.contains(HOME_MARK) {
+        return None;
+    }
     let mut parts = text.split('$');
     let mut whole = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -200,7 +212,7 @@ fn words_of(text: &str, home: &str) -> Option<Vec<String>> {
         .split('~')
         .skip(1)
         .any(|rest| rest.starts_with(|next: char| !next.is_whitespace() && !"/\"'".contains(next)));
-    if whole.contains(unclear) || whole.contains("..") || of_another {
+    if whole.contains(unclear) || of_another {
         return None;
     }
     let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
@@ -213,6 +225,13 @@ fn words_of(text: &str, home: &str) -> Option<Vec<String>> {
         }
     }
     words.push(word);
+    let back_up = |word: &String| {
+        let mut parts = word.split(|mark| mark == '/' || apart(mark));
+        parts.any(|part| part.ends_with(".."))
+    };
+    if words.iter().any(back_up) {
+        return None;
+    }
     let words = words.iter().map(|word| word.replace(HOME_MARK, home));
     quote.is_none().then(|| words.collect())
 }
@@ -221,7 +240,6 @@ fn words_of(text: &str, home: &str) -> Option<Vec<String>> {
 /// owner's home, and ends at the next space or mark, or goes on to the end of the text, since a
 /// folder's name may have spaces in it. Inputs: the text and the owner's home.
 fn named_in(text: &str, home: &Path) -> Vec<PathBuf> {
-    let apart = |mark: char| mark.is_whitespace() || "\"'!=:;,<>()".contains(mark);
     let first = |at: &usize| {
         let before = text[..*at].rsplit(apart).next();
         text[*at..].starts_with("~/") || !before.unwrap_or_default().contains('/')
@@ -245,6 +263,9 @@ fn named_in(text: &str, home: &Path) -> Vec<PathBuf> {
 /// shell or the system's list of users can say them.
 fn paths_of(key: &str, value: &str, trust: &Trust<'_>) -> Option<Vec<PathBuf>> {
     let home = trust.home.as_path();
+    if key.starts_with("http.") && TOLD_THE_SERVER.iter().any(|end| key.ends_with(end)) {
+        return Some(Vec::new());
+    }
     if !in_shell(key) {
         let path = value.strip_prefix(":(optional)").unwrap_or(value);
         let of_another = path.starts_with('~') && !path.starts_with("~/");
