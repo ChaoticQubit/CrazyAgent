@@ -24,6 +24,7 @@ use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
+use windows_sys::Wdk::Foundation::{NtQueryObject, ObjectBasicInformation};
 use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, GetLastError};
 use windows_sys::Win32::Security::{
     ImpersonateLoggedOnUser, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW,
@@ -35,6 +36,7 @@ const LIST_FOLDER: u32 = 0x0001;
 const ADD_FILE: u32 = 0x0002;
 const DELETE: u32 = 0x0001_0000;
 const WRITE_DAC: u32 = 0x0004_0000;
+const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
 const BACKUP: u32 = 0x0200_0000;
 const DENIED: i32 = 5;
 const HOLD_NAME: &str = "CRAZYAGENT_TEST_HOLD_NAME";
@@ -338,25 +340,76 @@ fn opens(path: &Path, rights: u32) -> Result<File, i32> {
         .map_err(|error| error.raw_os_error().unwrap())
 }
 
-/// A folder whose list keeps even its owner from changing it stays as it is, and the start names
-/// it. An administrator who may restore files changes any list, so this row needs a user without
-/// that right.
+/// Prints who this user is, a folder's list as Windows says it and every right he gets on it.
+fn told(folder: &Path) {
+    let who = Command::new(system("whoami.exe")).arg("/all").output();
+    println!("{}", String::from_utf8_lossy(&who.unwrap().stdout));
+    listed("before", folder);
+    let most = opens(folder, MAXIMUM_ALLOWED).unwrap();
+    let mut basic = [0_u32; 14];
+    // SAFETY: the object is open and the buffer is writable for the size passed.
+    let status = unsafe {
+        NtQueryObject(
+            most.as_raw_handle(),
+            ObjectBasicInformation,
+            basic.as_mut_ptr().cast(),
+            size_of_val(&basic) as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    println!(
+        "most rights: status {status:#x}, granted {:#010x}",
+        basic[1]
+    );
+}
+
+fn listed(when: &str, folder: &Path) {
+    let shown = Command::new(system("icacls.exe")).arg(folder).output();
+    println!(
+        "{when}: {}",
+        String::from_utf8_lossy(&shown.unwrap().stdout)
+    );
+}
+
+/// A folder another account made, where this user may work but not change the list, stays as it is,
+/// and the start names it.
 #[test]
-#[ignore = "needs an ordinary user, whom Windows holds to the folder's list"]
+#[ignore = "needs an ordinary user and a folder that another account made for him"]
 fn a_folder_this_user_may_not_change_stops_the_start_and_is_named() {
     assert!(!elevated().unwrap(), "this row is about an ordinary user");
+    let closed = PathBuf::from(std::env::var_os("CRAZYAGENT_TEST_ANOTHERS_FOLDER").unwrap());
+    told(&closed);
+    assert_eq!(opens(&closed, WRITE_DAC).err(), Some(DENIED));
     let top = user_folder();
-    let grants = top.path().join("grants");
-    let closed = top.path().join("closed");
     let agent = Agent::below(
         "crazyagent.test.ways.closed",
         vec![Capability::AgentPlaces],
         &closed.join("shop"),
-        &grants,
+        &top.path().join("grants"),
+        &[],
+    );
+    let before = [&closed, &agent.root].map(|folder| read(folder));
+    let why = "which your account may not change (Windows error 5)";
+    stops_at(&agent, &closed, why);
+    as_before(&closed, &before[0]);
+    as_before(&agent.root, &before[1]);
+}
+
+/// A folder whose list has an entry for whoever owns it is opened exactly when Windows lets this
+/// user change it: then the agent passes it while it runs, else the start stops there.
+#[test]
+fn a_folder_is_opened_only_when_windows_lets_this_user_change_it() {
+    let top = user_folder();
+    let owned = top.path().join("owned");
+    let agent = Agent::below(
+        "crazyagent.test.ways.owned",
+        vec![Capability::AgentPlaces],
+        &owned.join("shop"),
+        &top.path().join("grants"),
         &[],
     );
     icacls(
-        &closed,
+        &owned,
         &[
             "/inheritance:r",
             "/grant",
@@ -365,11 +418,25 @@ fn a_folder_this_user_may_not_change_stops_the_start_and_is_named() {
             "*S-1-5-32-546:(WDAC)",
         ],
     );
-    let before = read(&closed);
-    let why = "which your account may not change (Windows error 5)";
-    stops_at(&agent, &closed, why);
-    as_before(&closed, &before);
-    assert_eq!(ways(top.path(), &agent), 0);
+    told(&owned);
+    let before = read(&owned);
+    let may = opens(&owned, WRITE_DAC).map(drop);
+    println!("this user may change the list: {may:?}");
+    match may {
+        Ok(()) => {
+            let live = Live::new(&agent);
+            listed("while the agent runs", &owned);
+            assert_eq!(ways(&owned, &agent), 1);
+            live.ends();
+        }
+        Err(code) => {
+            assert_eq!(code, DENIED);
+            let why = "which your account may not change (Windows error 5)";
+            stops_at(&agent, &owned, why);
+        }
+    }
+    listed("after", &owned);
+    as_before(&owned, &before);
 }
 
 /// A box the app starts for the owner's own git is no agent's, so no folder is opened to it.
