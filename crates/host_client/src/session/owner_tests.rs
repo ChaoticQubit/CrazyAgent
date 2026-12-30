@@ -247,6 +247,9 @@ fn an_empty_or_long_key_sends_nothing() {
 fn folders(request: &Value) -> Reply {
     match request["op"].as_str() {
         Some("pick") if request["picking"] == "move_home" => Reply::Say(r#"{"pick":"981"}"#),
+        Some("pick") if request["picking"] == "keep_folder" => {
+            Reply::Say(r#"{"done":true,"folder":"f","left_out":[".env"],"left_out_count":1}"#)
+        }
         Some("pick") => Reply::Say(r#"{"done":true}"#),
         Some("confirm") => Reply::Text(format!(r#"{{"confirm":"{}"}}"#, "7".repeat(64))),
         _ => Reply::Usual,
@@ -350,7 +353,9 @@ fn a_kept_folder_is_the_dialogs_pick_and_never_a_path_a_page_names() {
         assert!(stub.seen.lock().unwrap().is_empty());
         let ticket = answer["ask"]["ticket"].as_u64().unwrap();
         assert_eq!(session.choose(ticket).await, json!({ "path": "/picked" }));
-        session.settle(ticket, true, None).await;
+        let kept = session.settle(ticket, true, None).await;
+        let named = json!({ "folder": "f", "left_out": [".env"], "left_out_count": 1 });
+        assert_eq!(kept["reply"]["ok"], named);
         let seen = stub.seen.lock().unwrap().clone();
         let pick = seen.iter().find(|request| request["op"] == "pick").unwrap();
         assert_eq!(pick["picking"], "keep_folder");
