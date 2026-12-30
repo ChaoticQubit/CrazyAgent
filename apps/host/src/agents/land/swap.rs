@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -9,7 +10,7 @@ use landing::diff::{RawChange, Status};
 use super::super::git::Git;
 use super::below::{Below, Mark, Names, Stood, beside, folders_of};
 use super::in_the_way::{IN_THE_WAY, SUBMODULE};
-use super::list::{Bytes, Entry, Folder, List, Now, Was};
+use super::list::{Bytes, Entry, Folder, List, Now, Stage, Was};
 use super::steps::at;
 
 /// The refusal when a file changed between the look at it and its turn.
@@ -69,6 +70,27 @@ fn stage_error(error: &io::Error) -> &'static str {
         kind => {
             eprintln!("{UNWRITTEN} {kind}");
             UNWRITTEN
+        }
+    }
+}
+
+/// Whether two files hold the same bytes.
+fn same_files(one: File, other: File) -> io::Result<bool> {
+    if one.metadata()?.len() != other.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut one, mut other) = (io::BufReader::new(one), io::BufReader::new(other));
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    loop {
+        left.clear();
+        right.clear();
+        one.by_ref().take(1 << 16).read_to_end(&mut left)?;
+        other.by_ref().take(1 << 16).read_to_end(&mut right)?;
+        if left != right {
+            return Ok(false);
+        }
+        if left.is_empty() {
+            return Ok(true);
         }
     }
 }
@@ -550,25 +572,9 @@ impl<'a> Swap<'a> {
         if let Some(target) = self.git.link(older)? {
             return Ok(self.project.link(own)? == Some(target));
         }
-        let (Some(one), Some(other)) = (self.git.file(older)?, self.project.file(own)?) else {
-            return Ok(false);
-        };
-        if one.metadata()?.len() != other.metadata()?.len() {
-            return Ok(false);
-        }
-        let (mut one, mut other) = (io::BufReader::new(one), io::BufReader::new(other));
-        let (mut left, mut right) = (Vec::new(), Vec::new());
-        loop {
-            left.clear();
-            right.clear();
-            one.by_ref().take(1 << 16).read_to_end(&mut left)?;
-            other.by_ref().take(1 << 16).read_to_end(&mut right)?;
-            if left != right {
-                return Ok(false);
-            }
-            if left.is_empty() {
-                return Ok(true);
-            }
+        match (self.git.file(older)?, self.project.file(own)?) {
+            (Some(one), Some(other)) => same_files(one, other),
+            _ => Ok(false),
         }
     }
 
@@ -588,14 +594,53 @@ impl<'a> Swap<'a> {
         self.list.lock.is_some_and(|lock| lock.is(&self.git, LOCK))
     }
 
-    /// Puts the index in the lock in place of the owner's when the lock is the change's own.
-    /// Output: whether the project's index is the change's now, true for a change that has
-    /// none.
+    /// Whether the change's own lock holds the whole next index: every byte of the private
+    /// one it is copied from, or anything at all where git has removed that one.
+    fn lock_filled(&self) -> io::Result<bool> {
+        let private = format!("worktrees/{}/index", lease_name(&self.list.name));
+        let Some(lock) = self.git.file(LOCK)? else {
+            return Ok(false);
+        };
+        match self.git.file(private.as_bytes())? {
+            Some(private) => same_files(lock, private),
+            None => Ok(lock.metadata()?.len() > 0),
+        }
+    }
+
+    /// Whether the change can have moved its branch, from what it left on the disk. The next
+    /// index is written after the last file is switched and before the branch moves, so a
+    /// lock without it says no. A list that does not say how far the change is says yes only
+    /// with that index there and no file taken back.
+    pub(super) fn may_have_moved(&self) -> bool {
+        let Some(lock) = self.list.lock else {
+            return true;
+        };
+        if self.lock_ours() && !self.lock_filled().unwrap_or(false) {
+            return false;
+        }
+        if self.list.stage != Stage::Open || lock.is(&self.git, b"index") {
+            return true;
+        }
+        let waiting = self.waiting(|_, _| {});
+        let mut entries = self.list.entries.iter();
+        self.lock_ours()
+            && self.place("out").is_none()
+            && entries.all(|entry| {
+                !matches!(entry.was, Was::Thing(..)) || waiting.contains(entry.path.0.as_slice())
+            })
+    }
+
+    /// Puts the index in the lock in place of the owner's when the lock is the change's own
+    /// and holds one. Output: whether the project's index is the change's now, true for a
+    /// change that has none.
     pub(super) fn install(&self) -> bool {
         let Some(lock) = self.list.lock else {
             return true;
         };
+        let locked = self.git.file(LOCK).ok().flatten();
+        let holds = locked.and_then(|file| file.metadata().ok());
         if self.lock_ours()
+            && holds.is_some_and(|found| found.len() > 0)
             && let Err(error) = self.git.replace(LOCK, b"index")
         {
             eprintln!("agents_index_write_failed {}", error.kind());
