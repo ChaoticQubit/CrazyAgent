@@ -13,8 +13,8 @@ use sdk::generated::secrets::Secret;
 
 use crate::sdk_exec::program_words;
 use crate::sdk_install::Installs;
-use crate::start_checks::PROGRAM_REPLACEABLE;
-use clone::{GIT_REPLACEABLE, NO_GIT};
+use crate::start_checks::{PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME};
+use clone::{GIT_REPLACEABLE, GIT_SECOND_NAME, NO_GIT};
 
 pub use cli::Cli;
 #[cfg(unix)]
@@ -96,13 +96,15 @@ fn host_git() -> Result<Vec<OsString>, &'static str> {
 }
 
 /// The words that start the git found in the places. Input: the places. Output: the words,
-/// [`GIT_REPLACEABLE`] for a git someone else could replace, or [`NO_GIT`].
+/// [`GIT_REPLACEABLE`] for a git someone else could replace, [`GIT_SECOND_NAME`] or
+/// [`NO_GIT`].
 pub(crate) fn git_in(
     places: &kernel_processes::finding::Places,
 ) -> Result<Vec<OsString>, &'static str> {
     match program_words("git", places) {
         Ok((program, words)) => Ok(std::iter::once(program).chain(words).collect()),
         Err(PROGRAM_REPLACEABLE) => Err(GIT_REPLACEABLE),
+        Err(PROGRAM_SECOND_NAME) => Err(GIT_SECOND_NAME),
         Err(_) => Err(NO_GIT),
     }
 }

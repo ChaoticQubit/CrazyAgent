@@ -961,6 +961,11 @@ fn a_host_run_as_administrator_makes_nothing_and_says_why() {
             "CrazyAgent runs as administrator, so it didn't start.",
         ),
         (
+            "always_administrator",
+            "host_always_administrator",
+            "This Windows account always runs programs as administrator, so CrazyAgent didn't start.",
+        ),
+        (
             "unknown",
             "host_account_unread",
             "CrazyAgent can't tell whether it runs as administrator, so it didn't start.",

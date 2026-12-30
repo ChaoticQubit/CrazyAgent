@@ -3,20 +3,32 @@ use std::path::{Path, PathBuf};
 use kernel_processes::finding::Places;
 use kernel_sandbox::paths::canonical;
 
-use super::{PROGRAM_REPLACEABLE, RunBy, each_passes, may_start, refused};
+use super::{
+    PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME, RunBy, each_passes, handed_to, may_start, refused,
+};
 use crate::git_remote::git_in;
 use crate::layout::{HostLayout, LayoutScope};
 use crate::sdk_exec::{PROGRAM_MISSING, program_words};
+use crate::sdk_install::programs::Programs;
+use sdk::generated::programs::Provide as _;
 
 #[test]
 fn only_the_owners_own_account_starts_the_host() {
     assert_eq!(may_start(RunBy::Owner), Ok(()));
-    for by in [RunBy::Administrator, RunBy::Unknown] {
+    for by in [
+        RunBy::Administrator,
+        RunBy::AlwaysAdministrator,
+        RunBy::Unknown,
+    ] {
         let refusal = may_start(by).expect_err("refused");
         assert!(refused(refusal.code), "{by:?}");
         assert!(refusal.words.contains("administrator"), "{by:?}");
-        assert!(refusal.words.contains("Start CrazyAgent as your own user"));
+        let own_user = refusal.words.contains("Start CrazyAgent as your own user");
+        assert_eq!(own_user, by != RunBy::AlwaysAdministrator, "{by:?}");
     }
+    let always = may_start(RunBy::AlwaysAdministrator).expect_err("refused");
+    assert!(always.words.contains("Use a standard Windows account."));
+    assert!(always.words.contains("User Account Control"));
     assert!(!refused("host_already_running"));
 }
 
@@ -31,12 +43,10 @@ fn windows_reports_an_administrator_exactly_at_the_high_level() {
         .expect("whoami runs");
     assert!(groups.status.success());
     let high = String::from_utf8_lossy(&groups.stdout).contains("S-1-16-12288");
-    let want = if high {
-        RunBy::Administrator
-    } else {
-        RunBy::Owner
-    };
-    assert_eq!(super::reported(), want);
+    let by = super::reported();
+    println!("reported {by:?}");
+    assert_ne!(by, RunBy::Unknown);
+    assert_eq!(by != RunBy::Owner, high, "{by:?}");
 }
 
 /// A folder of this user's with a program in it, and what a host needs to find it there.
@@ -170,6 +180,26 @@ fn a_git_another_user_can_replace_is_refused() {
     }
 }
 
+/// The search names the file or folder another user can change, and names nothing for a
+/// program that starts or is not there.
+#[test]
+fn a_program_passed_over_names_the_part_others_may_change() {
+    let case = Case::with("claude");
+    let _scope = LayoutScope::enter(&case.layout);
+    let refused = |name: &str| {
+        Programs::over_app_folders(&case.layout, case.places(&case.folder))
+            .refused("test", name.to_owned())
+            .expect("a search")
+    };
+    assert_eq!(refused("claude"), None);
+    for part in [&case.program, &case.folder, &case.root.join("tools")] {
+        others_may_change(part, true);
+        assert_eq!(refused("claude").as_deref(), part.to_str());
+        others_may_change(part, false);
+    }
+    assert_eq!(refused("codex"), None);
+}
+
 #[test]
 fn a_git_behind_a_link_is_judged_where_it_really_is() {
     let case = Case::with("git");
@@ -197,11 +227,70 @@ fn a_file_that_cannot_be_read_is_refused_whichever_it_is() {
     assert_eq!(each_passes(&files, |_| Ok(())), Ok(()));
     for unread in files {
         let check = |file: &Path| match file == unread {
-            true => Err("could not read it".to_owned()),
+            true => Err((PROGRAM_REPLACEABLE, "could not read it".to_owned())),
             false => Ok(()),
         };
         assert_eq!(each_passes(&files, check), Err(PROGRAM_REPLACEABLE));
     }
+    let named = |_: &Path| Err((PROGRAM_SECOND_NAME, "a second name".to_owned()));
+    assert_eq!(each_passes(&files, named), Err(PROGRAM_SECOND_NAME));
+}
+
+/// A git of Git for Windows is judged with the programs it hands its work to, those that are
+/// there, and no other program is.
+#[test]
+fn a_git_is_judged_with_the_programs_it_hands_its_work_to() {
+    let case = Case::with("other");
+    let git = case.root.join("tools").join("cmd").join("git.exe");
+    assert!(handed_to(&git).is_empty());
+    let made: Vec<PathBuf> = [
+        "ucrt64/bin/git.exe",
+        "mingw64/bin/git.exe",
+        "usr/bin/sh.exe",
+    ]
+    .iter()
+    .map(|file| {
+        let file = case.root.join("tools").join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
+        std::fs::write(&file, "").expect("a program");
+        file
+    })
+    .collect();
+    assert_eq!(handed_to(&git), made);
+    assert_eq!(handed_to(&made[0]), made[1..]);
+    assert!(handed_to(&git.with_file_name("other.exe")).is_empty());
+}
+
+/// A git whose own file passes is refused while a lower program could change the one it hands
+/// its work to.
+#[cfg(windows)]
+#[test]
+fn a_windows_git_is_refused_for_the_git_and_the_shell_it_starts() {
+    let case = Case::with("git");
+    let _scope = LayoutScope::enter(&case.layout);
+    let places = case.places(&case.folder);
+    for file in ["ucrt64\\bin\\git.exe", "usr\\bin\\sh.exe"] {
+        let file = case.root.join("tools").join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
+        stand_in(&file);
+        starts(&places, &case.program);
+        icacls(&file, &["/setintegritylevel", "L"]);
+        is_refused(&places, &format!("{file:?}"));
+        icacls(&file, &["/setintegritylevel", "M"]);
+    }
+}
+
+/// A git of this user's with a second name is refused with words of its own.
+#[cfg(windows)]
+#[test]
+fn a_windows_git_with_a_second_name_is_refused_for_that() {
+    let case = Case::with("git");
+    let _scope = LayoutScope::enter(&case.layout);
+    let places = case.places(&case.folder);
+    std::fs::hard_link(&case.program, case.folder.join("twin.exe")).expect("a second name");
+    assert_eq!(git_in(&places), Err("github_git_second_name"));
+    let run = program_words("git", &places).err();
+    assert_eq!(run, Some("exec_program_second_name"));
 }
 
 /// The finder reads access lists only, so this file is refused by the kernel's own check of a

@@ -25,6 +25,13 @@ fn icacls(path: &Path, change: &[&str]) {
     ran("icacls", &args);
 }
 
+/// A path's access list as icacls prints it. Input: the path. Output: the text.
+fn listed(path: &Path) -> String {
+    let done = Command::new("icacls").arg(path).output().unwrap();
+    assert!(done.status.success(), "{path:?}");
+    String::from_utf8_lossy(&done.stdout).into_owned()
+}
+
 /// A fresh folder under the profile, where only this user, SYSTEM and the administrators
 /// may change anything, with an empty program in it. Output: the folder guard and the
 /// program path.
@@ -101,6 +108,7 @@ fn a_program_only_the_system_may_change_passes_with_a_second_name() {
     std::fs::create_dir(&open).unwrap();
     let twin = open.join("tool.exe");
     std::fs::hard_link(&program, &twin).unwrap();
+    icacls(&open, &["/grant", "*S-1-5-32-545:(M)"]);
     icacls(&program, &["/setowner", "*S-1-5-32-544"]);
     assert!(program_trusted(&program).is_err());
     icacls(
@@ -113,8 +121,15 @@ fn a_program_only_the_system_may_change_passes_with_a_second_name() {
             "*S-1-5-32-545:(RX)",
         ],
     );
-    icacls(&open, &["/grant", "*S-1-5-32-545:(M)"]);
-    program_trusted(&program).unwrap();
+    let list = listed(&program);
+    let own = format!("\\{}:", std::env::var("USERNAME").unwrap());
+    assert!(
+        !list.contains(&own),
+        "this user may still change it: {list}"
+    );
+    if let Err(refused) = program_trusted(&program) {
+        panic!("{refused}: {list}");
+    }
     assert!(program_trusted(&twin).is_err());
     icacls(&twin, &["/grant", "*S-1-5-32-545:(W)"]);
     assert!(program_trusted(&program).is_err());

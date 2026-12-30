@@ -227,6 +227,16 @@ function find(host      , id        )                                {
   return call(host, FIND, { id }, (value) => value                );
 }
 
+const REFUSED             = {
+  name: "harness.refused",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function refused(host      , id        )                                 {
+  return call(host, REFUSED, { id }, (value) => value                 );
+}
+
 const CHOOSE_PATH             = {
   name: "harness.choose_path",
   tier: "t3",
@@ -332,7 +342,7 @@ function decodeHarnessEvent(kind        , body      )                      {
       return null;
   }
 }
-return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
+return { LIST, list, VERSIONS, versions, FIND, find, REFUSED, refused, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
 const __m3 = (() => {
@@ -612,12 +622,19 @@ return { codeWords, refusalWords, marker, job, jobLines };
 })();
 
 const __m6 = (() => {
-const { choosePath, find, list, versions } = __m2;
+const { choosePath, find, list, refused, versions } = __m2;
 const { install, installMany, queued, settings, update } = __m3;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { job, jobLines, marker, refusalWords } = __m5;
 const chip = (value        , tone                                           )       =>
   el({ kind: "status_chip", text: value, tone });
+
+async function openLines(host      , one            )                  {
+  if (one.path !== null) return [];
+  const part = await refused(host, one.id);
+  if (!part.ok || part.value === null) return [];
+  return [text(clean(`${one.name} was found, but someone else who uses this computer could change ${part.value}, so CrazyAgent doesn't start it. Let only you and administrators change ${part.value}, or install ${one.name} again with its own installer, then select Check again.`), "warning")];
+}
 
 async function pathLines(host      , one            )                  {
   const found = await find(host, one.id);
@@ -657,6 +674,7 @@ async function card(host      , one            , waiting                   , rul
       ] })]
       : []),
     ...(one.chosen ? [text(one.gone ? "The file you chose is gone." : "You chose this file.", "muted")] : []),
+    ...await openLines(host, one),
     ...jobLines(found),
     ...await pathLines(host, one),
   );

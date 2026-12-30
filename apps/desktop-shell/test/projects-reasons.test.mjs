@@ -34,6 +34,7 @@ for (const [reason, sentence, fix] of [
   ["agents_sign_in_expired", "The account's sign-in has expired. Sign it in again under Settings, Accounts.", "go:settings:accounts"],
   ["exec_program_missing", "Claude Code wasn't found on this computer.", "go:settings:harnesses"],
   ["exec_program_replaceable", "Someone else who uses this computer could replace the program that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.", "go:settings:harnesses"],
+  ["exec_program_second_name", "The program that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. pnpm installs programs this way. Install it again with npm or its own installer, then try again.", "go:settings:harnesses"],
   ["shared_folders_link", "A folder chosen for agents is now a link, so nothing started. Make it a real folder or choose the shared folders again.", "go:project:settings-sandbox:p1"],
   ["agents_copy_end_unknown", "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.", null],
   ["agents_copy_nested_repository", "This agent's copy has another Git repository inside it, whose settings could run programs at Full access, so the agent didn't start. Remove that repository from the copy, or start a new agent.", null],

@@ -2,7 +2,7 @@
 use crate::layout::SANDBOXED_GIT;
 use crate::layout::{HOST_HOOKS, HostLayout, agent_sandbox, remove_hooks};
 use crate::project_policy::LaunchPaths;
-use crate::start_checks::{self, PROGRAM_REPLACEABLE};
+use crate::start_checks::{self, PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME};
 use kernel_exec_cap::{ENV_ALLOWED, ENV_REFUSED, OUTSIDE_GRANT, UNCONFINED_REFUSED, WRAP_REFUSED};
 use kernel_processes::exec::{
     CLEANUP_UNCONFIRMED, INPUT_CLOSED, INPUT_FULL, NOT_CONFINED, NOT_TERMINAL, Owner,
@@ -72,11 +72,12 @@ const REJECTED: [&str; 11] = [
 ];
 
 /// The codes the host met while serving a well-formed call.
-const FAILED: [&str; 18] = [
+const FAILED: [&str; 19] = [
     CLEANUP_UNCONFIRMED,
     RUN_UNBOUND,
     PROGRAM_MISSING,
     PROGRAM_REPLACEABLE,
+    PROGRAM_SECOND_NAME,
     RUNS_FULL,
     LAUNCH_TAKEN,
     UNCONFINED_REFUSED,

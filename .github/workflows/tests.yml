@@ -23,12 +23,13 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
   ROWS: >-
     (package(crazyagent-host) & (test(/^start_checks::/) | test(run_as_administrator)
+    | test(a_service_word_that_writes)
     | test(each_exec_code_has_one_class) | test(a_program_path_or_unknown_tool_is_refused)
     | test(a_windows_git_launch_is_refused_before_any_spawn)
     | test(a_windows_pipe_of_git_is_refused_before_any_spawn)))
     | (package(crazyagent-win-sandbox) & binary(program_windows))
-  EXPECTED_ROWS: "21"
-  EXPECTED_ALL: "847"
+  EXPECTED_ROWS: "26"
+  EXPECTED_ALL: "852"
   RED_BEFORE: >-
     daemon::dispatch::mcp_keys_tests::a_check_answers_at_once_and_records_why_the_server_could_not_start
     daemon::dispatch::tests::the_render_rule_follows_each_capabilitys_access
@@ -115,8 +116,16 @@ jobs:
           cat "$RUNNER_TEMP/said.txt"
           echo "exit $code, files made: $(find "$data" -mindepth 1 | wc -l)"
           [ "$code" = 1 ]
-          grep -q '^host_says CrazyAgent runs as administrator' "$RUNNER_TEMP/said.txt"
-          grep -q '^host_run_as_administrator' "$RUNNER_TEMP/said.txt"
+          grep -qE '^host_says (CrazyAgent runs as administrator|This Windows account always runs programs as administrator)' "$RUNNER_TEMP/said.txt"
+          grep -qE '^host_(run_as|always)_administrator' "$RUNNER_TEMP/said.txt"
+          for word in install start link-cli; do
+            code=0
+            CRAZYAGENT_TEST_RUN_BY=owner LOCALAPPDATA=$(cygpath -w "$data") timeout 60 "$host" service "$word" < /dev/null > "$RUNNER_TEMP/word.txt" 2>&1 || code=$?
+            echo "service $word: exit $code"
+            cat "$RUNNER_TEMP/word.txt"
+            [ "$code" = 1 ]
+            grep -q 'changed nothing' "$RUNNER_TEMP/word.txt"
+          done
           [ -z "$(find "$data" -mindepth 1)" ]
       - name: Ready the host and its rows for an ordinary user
         id: ready
@@ -152,8 +161,18 @@ jobs:
             'echo host exit %errorlevel% >> said.txt',
             'rows.exe start_checks:: > rows.txt 2>&1',
             'echo rows exit %errorlevel% >> rows.txt',
-            'echo done > done.txt'
+            'echo done > done.txt',
+            '%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File updates.ps1 > updates.txt 2>&1',
+            'echo done > updates-done.txt'
           )
+          $probe = @(
+            '$search = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()',
+            '$count = $search.GetTotalHistoryCount()',
+            '"update history entries $count"',
+            'if ($count -gt 0) { $search.QueryHistory(0, [Math]::Min($count, 30)) | ForEach-Object { "history {0:o} result {1} categories {2}" -f $_.Date, $_.ResultCode, (($_.Categories | ForEach-Object { $_.CategoryID }) -join ",") } }',
+            'Get-CimInstance Win32_QuickFixEngineering | ForEach-Object { "fix $($_.HotFixID) [$($_.Description)] installed on [$($_.CimInstanceProperties[''InstalledOn''].Value)]" }'
+          )
+          Set-Content -Path C:\plain\updates.ps1 -Value $probe -Encoding Ascii
           Set-Content -Path C:\plain\run.cmd -Value $lines -Encoding Ascii
           $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\plain", $word)
           Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c C:\plain\run.cmd' -WorkingDirectory C:\plain -Credential $who -LoadUserProfile
@@ -167,9 +186,12 @@ jobs:
           Get-ChildItem C:\Users\plain\AppData\Local -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'crazyagent' } | Select-Object -First 40 -ExpandProperty FullName
           Write-Output '--- the start check rows as this user'
           Get-Content C:\plain\rows.txt
+          foreach ($turn in 1..60) { if (Test-Path C:\plain\updates-done.txt) { break }; Start-Sleep -Seconds 1 }
+          Write-Output '--- what this user can read of the installed updates, for information'
+          Get-Content C:\plain\updates.txt -ErrorAction SilentlyContinue
           if (-not ($level -match 'S-1-16-8192')) { Write-Output '::error::the user was not an ordinary one, so this step answers nothing'; exit 1 }
           if (-not (Select-String -Path C:\plain\said.txt -Pattern '^host_serving ')) { Write-Output '::error::the host did not start for an ordinary user'; exit 1 }
-          if (-not (Select-String -Path C:\plain\rows.txt -Pattern '^test result: ok\. 9 passed')) { Write-Output '::error::a start check row failed for an ordinary user'; exit 1 }
+          if (-not (Select-String -Path C:\plain\rows.txt -Pattern '^test result: ok\. 13 passed')) { Write-Output '::error::a start check row failed for an ordinary user'; exit 1 }
 
       - name: Count every row of the touched crates
         if: ${{ !cancelled() }}
