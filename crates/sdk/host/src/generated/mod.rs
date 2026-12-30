@@ -1822,6 +1822,78 @@ impl packs::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn hooks(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::packs::HookGroup>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn hooks_in(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _folder: alloc::string::String,
+    ) -> Result<sdk::generated::packs::HookFolder, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn add_hooks(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+        _folder: alloc::string::String,
+        _name: alloc::string::String,
+        _hooks: alloc::vec::Vec<sdk::generated::packs::Hook>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn switch_hook(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _name: alloc::string::String,
+        _at: core::option::Option<u32>,
+        _project: core::option::Option<alloc::string::String>,
+        _on: bool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn remove_hooks(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn leave_folder(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _folder: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl projects::Serve for Unserved {
@@ -8213,6 +8285,157 @@ impl sdk::Host for Bound<'_, '_> {
                     .remove_skill(&host, self.caller.plugin(), name)
             },
             packs::check_remove_skill_output,
+        )
+    }
+
+    /// Calls packs.hooks (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_hooks(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::packs::HookGroup>, Refusal> {
+        self.caller.serve(
+            &packs::HOOKS,
+            project,
+            packs::check_hooks_input,
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .hooks(&host, self.caller.plugin(), project)
+            },
+            |output| packs::check_hooks_output(output),
+        )
+    }
+
+    /// Calls packs.hooks_in (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_hooks_in(
+        &self,
+        folder: alloc::string::String,
+    ) -> Result<sdk::generated::packs::HookFolder, Refusal> {
+        self.caller.serve(
+            &packs::HOOKS_IN,
+            folder,
+            |folder| packs::check_hooks_in_input(folder),
+            |provider, folder| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .hooks_in(&host, self.caller.plugin(), folder)
+            },
+            packs::check_hooks_in_output,
+        )
+    }
+
+    /// Calls packs.add_hooks (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_add_hooks(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        folder: alloc::string::String,
+        name: alloc::string::String,
+        hooks: alloc::vec::Vec<sdk::generated::packs::Hook>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &packs::ADD_HOOKS,
+            (project, folder, name, hooks),
+            |(project, folder, name, hooks)| {
+                packs::check_add_hooks_input(project, folder, name, hooks)
+            },
+            |provider, (project, folder, name, hooks)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.packs.add_hooks(
+                    &host,
+                    self.caller.plugin(),
+                    project,
+                    folder,
+                    name,
+                    hooks,
+                )
+            },
+            packs::check_add_hooks_output,
+        )
+    }
+
+    /// Calls packs.switch_hook (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_switch_hook(
+        &self,
+        name: alloc::string::String,
+        at: core::option::Option<u32>,
+        project: core::option::Option<alloc::string::String>,
+        on: bool,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &packs::SWITCH_HOOK,
+            (name, at, project, on),
+            |(name, at, project, on)| packs::check_switch_hook_input(name, at, project, on),
+            |provider, (name, at, project, on)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .switch_hook(&host, self.caller.plugin(), name, at, project, on)
+            },
+            packs::check_switch_hook_output,
+        )
+    }
+
+    /// Calls packs.remove_hooks (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_remove_hooks(&self, name: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &packs::REMOVE_HOOKS,
+            name,
+            |name| packs::check_remove_hooks_input(name),
+            |provider, name| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .remove_hooks(&host, self.caller.plugin(), name)
+            },
+            packs::check_remove_hooks_output,
+        )
+    }
+
+    /// Calls packs.leave_folder (packs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_leave_folder(&self, folder: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &packs::LEAVE_FOLDER,
+            folder,
+            |folder| packs::check_leave_folder_input(folder),
+            |provider, folder| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .packs
+                    .leave_folder(&host, self.caller.plugin(), folder)
+            },
+            packs::check_leave_folder_output,
         )
     }
 

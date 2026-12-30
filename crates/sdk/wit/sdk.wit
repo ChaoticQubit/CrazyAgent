@@ -2428,6 +2428,44 @@ interface packs-types {
     files: list<skill-file>,
   }
 
+  record hook {
+    event: string,
+    matcher: option<string>,
+    command: string,
+    timeout: option<u32>,
+  }
+
+  record hook-problem {
+    what: string,
+    name: string,
+  }
+
+  record hook-folder {
+    name: string,
+    description: string,
+    hooks: list<hook>,
+    claude-only: list<string>,
+    refused: list<hook-problem>,
+  }
+
+  record listed-hook {
+    event: string,
+    matcher: option<string>,
+    command: string,
+    timeout: option<u32>,
+    on: bool,
+    on-here: bool,
+  }
+
+  record hook-group {
+    name: string,
+    project: option<string>,
+    on: bool,
+    on-here: bool,
+    claude-only: list<string>,
+    hooks: list<listed-hook>,
+  }
+
   record packs-changed {
     changed: bool,
   }
@@ -2435,7 +2473,7 @@ interface packs-types {
 
 interface packs {
   use sdk-types.{refusal};
-  use packs-types.{skill as packs-skill, skill-detail};
+  use packs-types.{hook, hook-folder, hook-group, skill as packs-skill, skill-detail};
 
   skills: func(project: option<string>) -> result<list<packs-skill>, refusal>;
 
@@ -2446,6 +2484,28 @@ interface packs {
   switch-skill: func(name: string, project: option<string>, on: bool) -> result<_, refusal>;
 
   remove-skill: func(name: string) -> result<_, refusal>;
+
+  hooks: func(project: option<string>) -> result<list<hook-group>, refusal>;
+
+  hooks-in: func(folder: string) -> result<hook-folder, refusal>;
+
+  add-hooks: func(
+    project: option<string>,
+    folder: string,
+    name: string,
+    hooks: list<hook>,
+  ) -> result<_, refusal>;
+
+  switch-hook: func(
+    name: string,
+    at: option<u32>,
+    project: option<string>,
+    on: bool,
+  ) -> result<_, refusal>;
+
+  remove-hooks: func(name: string) -> result<_, refusal>;
+
+  leave-folder: func(folder: string) -> result<_, refusal>;
 }
 
 interface process-types {
