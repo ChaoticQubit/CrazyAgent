@@ -22,8 +22,9 @@ const ACCESS_VARIABLE: &str = "CRAZYAGENT_IDE_ACCESS";
 /// The hooks key, last so that a project whose own hooks run can leave it out.
 const HOOKS: (&str, &str) = ("core.hooksPath", "/dev/null");
 /// What git in a confined editor never does: run a program the repository or the owner names,
-/// sign, look into submodules, or expire an agent's history.
-const GIT_KEYS: [(&str, &str); 16] = [
+/// sign, look into submodules, expire an agent's history, or keep an index in two files, of which
+/// it may not write the second.
+const GIT_KEYS: [(&str, &str); 17] = [
     ("diff.ignoreSubmodules", "all"),
     ("safe.bareRepository", "explicit"),
     ("core.fsmonitor", "false"),
@@ -40,6 +41,7 @@ const GIT_KEYS: [(&str, &str); 16] = [
     ("gc.reflogExpire", "never"),
     ("gc.reflogExpireUnreachable", "never"),
     ("log.showSignature", "false"),
+    ("core.splitIndex", "false"),
 ];
 
 /// The git settings a confined editor server starts with.

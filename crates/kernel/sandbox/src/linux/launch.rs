@@ -795,7 +795,9 @@ impl Grants {
             if let Some(own) = &own {
                 git_write.push(own.folder.clone());
             } else if folder(&git) {
-                writable_children(&git, &followed, &protected, &mut write)?;
+                let shared = own_git::shared_indexes(&git)?;
+                let kept: Vec<&PathBuf> = followed.iter().copied().chain(&shared).collect();
+                writable_children(&git, &kept, &protected, &mut write)?;
                 if folder(&objects) {
                     writable_children(&objects, &[&objects_info], &protected, &mut write)?;
                 }

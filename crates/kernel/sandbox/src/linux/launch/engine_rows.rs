@@ -1312,13 +1312,15 @@ fn no_agent_is_granted_the_git_state_the_owners_git_reads_and_runs() {
     for name in trees {
         fs::create_dir_all(git.join(name)).unwrap();
     }
-    for name in ["index", "index.lock", "HEAD"] {
+    let shared = "sharedindex.0123456789abcdef0123456789abcdef01234567";
+    for name in ["index", "index.lock", shared, "HEAD"] {
         fs::write(git.join(name), "state\n").unwrap();
     }
     let grants = Grants::of(&sandbox).unwrap();
     for name in [
         "index",
         "index.lock",
+        shared,
         "rebase-merge",
         "rebase-apply",
         "remotes",
