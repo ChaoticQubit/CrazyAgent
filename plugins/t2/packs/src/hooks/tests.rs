@@ -122,7 +122,7 @@ fn what_is_not_taken_is_named_and_nothing_of_it_can_be_added() {
     let entry =
         |fields: &str| format!("{{\"hooks\":{{\"PreToolUse\":[{{\"hooks\":[{{{fields}}}]}}]}}}}");
     let command = |command: &str| one("PreToolUse", command);
-    let long = "x".repeat(COMMAND_BYTES_MAX + 1);
+    let long = "x".repeat(4097);
     let cases = [
         (one("OnFire", "true"), "event", "OnFire"),
         (one("On\u{202e}Fire", "true"), "event", "On\\u{202e}Fire"),
@@ -258,6 +258,70 @@ fn a_stored_matcher_its_event_does_not_take_is_left_out() {
     *row = with.into_bytes();
     let listed = list(&store, None).expect("listed");
     assert_eq!(listed[0].hooks[0].0, hook("Stop", None, "a", None));
+}
+
+#[test]
+fn a_stored_hook_that_could_not_be_added_does_not_run_and_is_listed_with_why() {
+    let marks = "\u{320}".repeat(9);
+    let long = "x".repeat(4097);
+    for (was, is, what, name) in [
+        ("\"Stop\"", "\"Sotp\"", "event", "Sotp"),
+        ("\"first\"", "\"first\\nsecond\"", "hidden", "Stop"),
+        ("\"first\"", &*format!("\"first{marks}\""), "hidden", "Stop"),
+        ("\"first\"", &*format!("\"{long}\""), "long", "Stop"),
+        ("\"first\"", "\" \"", "no_command", "Stop"),
+        (
+            "\"first\"",
+            "\"$CLAUDE_PLUGIN_DATA/x\"",
+            "variable",
+            "CLAUDE_PLUGIN_DATA",
+        ),
+        ("\"timeout\":7", "\"timeout\":601", "timeout", "Stop"),
+    ] {
+        let mut store = Kept::default();
+        let both = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"first","timeout":7},{"type":"command","command":"second"}]}]}}"#;
+        plugin(&mut store, "f", "guard", both);
+        approved(&mut store, None, "f").expect("added");
+        assert_eq!(run(&store, "p", "codex"), ["first", "second"]);
+        let row = store.rows.get_mut("hooks.guard").expect("stored");
+        let text = String::from_utf8(row.clone()).expect("text");
+        assert!(text.contains(was), "{text}");
+        *row = text.replacen(was, is, 1).into_bytes();
+        assert_eq!(run(&store, "p", "codex"), ["second"], "{is}");
+        let listed = list(&store, None).expect("listed");
+        let faults: Vec<_> = listed[0]
+            .hooks
+            .iter()
+            .map(|(hook, ..)| hook.fault())
+            .collect();
+        let fault = Problem {
+            what,
+            name: name.into(),
+        };
+        assert_eq!(faults, [Some(fault), None], "{is}");
+    }
+}
+
+#[test]
+fn a_group_whose_record_cannot_be_read_is_listed_and_can_be_removed() {
+    let mut store = Kept::default();
+    plugin(&mut store, "f", "guard", &one("Stop", "a"));
+    approved(&mut store, None, "f").expect("added");
+    let good = String::from_utf8(store.rows["hooks.guard"].clone()).expect("text");
+    let none = good.split_once("\"hooks\":[").expect("hooks").0;
+    let none = format!("{none}\"hooks\":[],\"entries\":1,\"bytes\":1}}");
+    for damaged in ["{", "{}", &*none] {
+        store.rows.insert("hooks.guard".into(), damaged.into());
+        for project in [None, Some("p")] {
+            let listed = list(&store, project).expect("listed");
+            assert_eq!(listed.len(), 1, "{damaged}");
+            assert_eq!((&*listed[0].name, listed[0].on), ("guard", false));
+            assert_eq!(listed[0].hooks, []);
+        }
+        remove(&mut store, "guard").expect("removed");
+        assert_eq!(list(&store, None), Ok(Vec::new()));
+        assert_eq!(code(remove(&mut store, "guard")), "packs_hooks_missing");
+    }
 }
 
 #[test]

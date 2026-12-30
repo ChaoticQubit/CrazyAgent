@@ -53,7 +53,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   packs_skill_file_too_large: "SKILL.md can be up to 128 KB.",
   packs_skill_files: "A skill can have up to 64 files.",
   packs_skill_header: "SKILL.md needs a header between two --- lines at its top.",
-  packs_skill_hidden: "SKILL.md has hidden or right-to-left characters, so nothing was added.",
+  packs_skill_hidden: "SKILL.md has hidden or right-to-left characters, or too many marks on one letter, so nothing was added.",
   packs_skill_limit: "You can add up to 64 skills.",
   packs_skill_missing: "This skill was removed.",
   packs_skill_name: "The name in SKILL.md must be 1 to 64 lowercase letters, digits or -, with no - at either end and no ---.",
