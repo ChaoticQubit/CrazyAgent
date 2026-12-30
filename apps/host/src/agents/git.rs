@@ -1,4 +1,4 @@
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -50,6 +50,9 @@ pub(crate) const WAIT_MAX: Duration = Duration::from_secs(120);
 
 /// The wait between two reads of a quiet run.
 const POLL: Duration = Duration::from_millis(2);
+/// The least a run that was started is waited for, so that one cut while it writes in a git
+/// folder has taken that folder's index lock.
+const RUN_LEAST: Duration = Duration::from_secs(1);
 
 /// The refusal while the project is on no branch.
 pub(crate) const DETACHED: &str = "agents_head_detached";
@@ -79,6 +82,9 @@ pub(crate) struct Git<'a> {
     pub(crate) root: &'a Path,
     /// The longest one run is waited for.
     pub(crate) wait_max: Duration,
+    /// When all of its runs together are over.
+    until: Option<Instant>,
+    cut: Cell<bool>,
     owner: OnceCell<Identity>,
     hooks: RefCell<Vec<Hooks>>,
 }
@@ -162,9 +168,23 @@ impl<'a> Git<'a> {
             runs,
             root,
             wait_max,
+            until: None,
+            cut: Cell::new(false),
             owner: OnceCell::new(),
             hooks: RefCell::default(),
         }
+    }
+
+    /// The same git with one limit for all of its runs together: none starts once `until` has
+    /// passed, and one still going then is stopped.
+    pub(crate) fn until(mut self, until: Instant) -> Self {
+        self.until = Some(until);
+        self
+    }
+
+    /// Whether a run was refused or stopped for the limit of [`Git::until`].
+    pub(crate) fn cut(&self) -> bool {
+        self.cut.get()
     }
 
     /// What a verb that writes to a file wrote there, read from the run's own home so that
@@ -316,6 +336,10 @@ impl<'a> Git<'a> {
         enough: impl Fn(&Path) -> bool,
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            self.cut.set(true);
+            return Err(FAILED);
+        }
         let program = self.program()?;
         let owner = Owner(0);
         let key = run_key(
@@ -323,9 +347,15 @@ impl<'a> Git<'a> {
             super::SEQ.fetch_add(1, Ordering::Relaxed),
         );
         let leaves = self.exec.reserve(&key, owner)?;
+        let mut locked = None;
         let ran = verb(&leaves.home)
             .and_then(|verb| Ok((self.named_for(&verb)?, verb)))
-            .inspect(|(_, verb)| git_began(verb))
+            .inspect(|(_, verb)| {
+                git_began(verb);
+                if let Verb::StageAll { lease, .. } | Verb::WriteTree { lease } = verb {
+                    locked = Some(lease.gitdir.join("index.lock"));
+                }
+            })
             .and_then(|(hooks, verb)| {
                 let prefix = Prefix {
                     repo: self.root.to_path_buf(),
@@ -339,6 +369,9 @@ impl<'a> Git<'a> {
                 self.confined(&installed, &leaves, program, words, input, &enough)
             })
             .and_then(|ran| then(&leaves.home, ran));
+        if let Some(lock) = locked.filter(|_| self.cut()) {
+            let _ = fs::remove_file(lock);
+        }
         torn_down(&leaves.folder, &leaves.profile);
         git_ended();
         ran
@@ -445,7 +478,11 @@ impl<'a> Git<'a> {
         run: Apart,
         enough: &dyn Fn() -> bool,
     ) -> Result<Ran, &'static str> {
-        let deadline = Instant::now() + self.wait_max;
+        let started = Instant::now();
+        let longest = started + self.wait_max;
+        let deadline = self
+            .until
+            .map_or(longest, |until| until.max(started + RUN_LEAST).min(longest));
         let mut out = Vec::new();
         let mut at = 0;
         loop {
@@ -470,6 +507,7 @@ impl<'a> Git<'a> {
             }
             if quiet {
                 if Instant::now() >= deadline {
+                    self.cut.set(self.until.is_some());
                     return Err(FAILED);
                 }
                 std::thread::sleep(POLL);

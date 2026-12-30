@@ -2,6 +2,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use kernel_sandbox::policy::AgentAccess;
 use landing::{Lease, RefKind, Verb, Why};
@@ -34,6 +35,9 @@ pub(super) mod update;
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;
+/// The longest the git runs of the check before a stop take together, so that the other agents
+/// are not held up for long.
+pub(super) const CHECK_WITHIN: Duration = Duration::from_secs(5);
 
 /// Whether an agent's copy is still there to read and change.
 fn open(record: &Record) -> Result<(), Refusal> {
@@ -81,21 +85,38 @@ pub(super) fn may_commit(message: &str) -> Result<(), Refusal> {
 /// The refusal of a tree that is not the copy's, and that refusal once it cost the agent its run.
 const MOVED: &str = "agents_changes_moved";
 const MOVED_STOPPED: &str = "agents_changes_moved_after_stop";
+/// The refusal of a running agent's copy that could not be told in time or holds no one tree.
+const UNCHECKED: &str = "agents_changes_unchecked";
 
 impl AgentCaps {
-    /// Stops the agent of a change the owner read at the tree `shown`. A running one whose
-    /// copy holds another tree is refused and goes on running. Output: the code a tree that
-    /// differs after the stop is refused with.
+    /// Refuses a running agent's copy that does not hold the tree `shown`, within
+    /// `check_within`: with [`MOVED`] when it holds one other tree, else with [`UNCHECKED`].
+    fn holds_shown(&self, record: &Record, shown: &str) -> Result<(), Refusal> {
+        let git = self
+            .git(&record.root)
+            .until(Instant::now() + self.check_within);
+        let lease = Self::lease(record);
+        let staged = || {
+            Self::staged(&git, &lease)
+                .map_err(|code| failed(if git.cut() { UNCHECKED } else { code }))
+        };
+        let tree = staged()?;
+        if tree == shown {
+            return Ok(());
+        }
+        at("checking");
+        Err(failed(if staged()? == tree { MOVED } else { UNCHECKED }))
+    }
+
+    /// Stops the agent of a change the owner read at the tree `shown`. A running one is
+    /// checked first and goes on running when refused. Output: the code a tree that differs
+    /// after the stop is refused with.
     fn halt_shown(&self, held: &mut Held, id: &str, shown: &str) -> Result<&'static str, Refusal> {
         self.reap(held)?;
         let record = Self::record(held, id)?;
         let running = record.state == State::Running;
         if running {
-            let git = self.git(&record.root);
-            let tree = Self::staged(&git, &Self::lease(&record)).map_err(failed)?;
-            if tree != shown {
-                return Err(failed(MOVED));
-            }
+            self.holds_shown(&record, shown)?;
             at("stopping");
         }
         self.halt_for(held, id, None)?;
