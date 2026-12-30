@@ -118,6 +118,7 @@ fn a_paste_is_saved_only_for_the_plugin_it_names() {
     assert_eq!(accounts(&dispatch).as_array().map(Vec::len), Some(1));
 }
 
+#[cfg(unix)]
 #[test]
 fn an_agent_runs_on_the_key_the_owner_pasted() {
     use crate::agents::Accounts as _;
@@ -169,6 +170,7 @@ fn an_agent_runs_on_the_key_the_owner_pasted() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_local_model_reaches_codex_as_2_4_4_gave_it_and_never_claude_code() {
     use crate::agents::Accounts as _;

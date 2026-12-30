@@ -18,6 +18,9 @@ use crate::serving::{self, Serving};
 use crate::session::STORE_FAILED;
 use crate::switches::HostSwitches;
 
+/// The call that has a server started once and asked for its tools.
+pub(super) const CHECK: &str = "mcp.check";
+
 /// The call that stores a command server's key as the owner types it.
 pub(super) const SAVE: &str = "mcp.save_secret";
 
@@ -116,6 +119,14 @@ impl Dispatch {
     fn kept_keys(&self, id: &str) -> Vec<(String, bool)> {
         self.as_mcp(|host, _| Ok(crazyagent_plugin_mcp::kept(host, id)))
             .unwrap_or_default()
+    }
+
+    /// Ends every check a stopped host left running, before any call is served.
+    pub(crate) fn abandon_checks(&self) {
+        let ended = self.as_mcp(|host, _| crazyagent_plugin_mcp::abandon_checks(host));
+        if ended.is_err() {
+            eprintln!("host_server_checks_left");
+        }
     }
 
     /// What the host does with the saved MCP servers before it answers.

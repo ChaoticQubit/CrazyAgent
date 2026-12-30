@@ -950,6 +950,7 @@ fn a_write_by_one_screen_is_polled_by_the_others_on_the_page() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_saved_account_key_is_read_only_for_the_host_the_owner_approved() {
     use crate::agents::Keys as _;

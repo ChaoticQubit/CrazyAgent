@@ -89,8 +89,10 @@ const KEY_OWNER: &str = "model-access";
 
 /// The owner's saved model keys, read for the key relay only. It holds handles of its own,
 /// so nothing a plugin can call reaches what it reads.
+#[cfg(unix)]
 pub(crate) struct SavedKeys(Security);
 
+#[cfg(unix)]
 impl SavedKeys {
     /// The keys of one state root.
     pub(crate) fn new(state_root: &Path) -> Self {
@@ -106,6 +108,7 @@ impl SavedKeys {
     }
 }
 
+#[cfg(unix)]
 impl SavedKeys {
     /// The saved value of one key of an MCP server. Inputs: the server, its address, none for
     /// a command, and the name the value is stored under. Output: the value, or none when it
@@ -120,7 +123,9 @@ impl SavedKeys {
     }
 }
 
-/// Reads the saved value of one key of an MCP server, as [`SavedKeys::server_key`] says.
+/// Reads the saved value of one key of an MCP server: the server's id, its address, none for a
+/// command, and the name the value is stored under.
+#[cfg(any(unix, test))]
 pub(super) fn server_key(
     security: &Security,
     server: &str,
@@ -135,6 +140,7 @@ pub(super) fn server_key(
     value.ok()
 }
 
+#[cfg(unix)]
 impl crate::agents::Keys for SavedKeys {
     fn key(&self, account: u64, host: &str) -> Result<SecretString, &'static str> {
         const MISSING: &str = "agents_account_key_missing";
