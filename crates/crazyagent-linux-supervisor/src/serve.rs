@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::acts;
 use crate::filter::{self, Call, Calls, Guards};
 use crate::rules::{self, Dest, GitOwn, Held, HeldNodes, Node, Reach, Stamps, Target};
 use crate::sys::{self, Notice};
@@ -49,7 +50,8 @@ pub struct Supervised {
 }
 
 impl Supervised {
-    /// The guards the harness's filter carries for this agent. Output: one per rule set.
+    /// The guards the harness's filter carries for this agent. Output: one per rule set, and
+    /// always the one over the limits and priorities of other processes.
     pub fn guards(&self) -> Guards {
         Guards {
             connect: self.reach.is_some(),
@@ -57,6 +59,7 @@ impl Supervised {
             signal: self.signals,
             held: self.held.is_some(),
         }
+            steer: true,
     }
 }
 
@@ -77,7 +80,7 @@ fn may_serve(euid: Uid) -> io::Result<()> {
 /// hold and the harness command. Output: its exit code, 128 plus its signal, or why not.
 pub fn run(config: Supervised, command: &mut Command) -> io::Result<i32> {
     let guards = config.guards();
-    assert!(guards != Guards::default());
+    assert!(config != Supervised::default());
     may_serve(rustix::process::geteuid())?;
     let calls = Calls::host().ok_or(io::ErrorKind::Unsupported)?;
     sys::sizes_fit()?;
@@ -482,6 +485,7 @@ impl Server {
             Call::Fcntl | Call::Ioctl => job.owner(call == Call::Fcntl),
             call if filter::SIGNALLING.contains(&call) => job.signal(call),
             Call::Truncate => job.truncate(),
+            call if filter::STEERING.contains(&call) => job.steer(call),
             call if filter::REMOVING.contains(&call) => job.remove(call),
             call if filter::CHANGING.contains(&call) => job.change(call),
             call => job.create(call),
@@ -614,6 +618,21 @@ impl Job<'_> {
     }
 
     /// Sends a signal through a process descriptor for the caller: the descriptor is
+    /// Judges a call that changes how a process runs by its registers and lets the kernel run it
+    /// when it names the caller, a program the agent started or a process group one of them leads,
+    /// never the group this process is in. Input: which call. Output: continue, or `EPERM`.
+    fn steer(&self, call: Call) -> Result<Answer, Errno> {
+        let group = |pid: i32| place_of(pid).map(|stat| stat.group);
+        let target = match acts::steered(call, self.notice.args) {
+            None => return Ok(Answer::Continue),
+            Some(Target::OwnGroup) => Target::Group(group(self.caller.tid).ok_or(Errno::SRCH)?),
+            Some(target) => target,
+        };
+        let shared = |id: i32| group(self.server.own).is_none_or(|own| own == id);
+        let refused = matches!(target, Target::Group(id) if shared(id)) || !self.inside(target);
+        (!refused).then_some(Answer::Continue).ok_or(Errno::PERM)
+    }
+
     /// copied, the process it names is judged, and the signal goes out from here. A
     /// signal with made-up details or flags is refused. Output: zero, or the error.
     fn signal_held(&self) -> Result<Answer, Errno> {

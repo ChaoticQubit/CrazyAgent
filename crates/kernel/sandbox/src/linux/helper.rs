@@ -721,13 +721,10 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
-    let grouped = match joined() {
-        Ok(grouped) => grouped,
-        Err(reason) => {
-            eprintln!("crazyagent-landlock: control group: {reason}");
-            return ExitCode::from(3);
-        }
-    };
+    if let Err(reason) = joined() {
+        eprintln!("crazyagent-landlock: control group: {reason}");
+        return ExitCode::from(3);
+    }
     let (policy, launch) = match request {
         HelperRequest::Filter {
             program,
@@ -768,16 +765,16 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             args,
         } => (*policy, Some((program, args))),
     };
-    hold(&policy, launch, bridge.as_ref(), started, grouped)
+    hold(&policy, launch, bridge.as_ref(), started)
 }
 
 /// Moves the helper into the control group the engine made for its run ([`RUN_GROUP`]), before it
-/// starts any process. Output: whether it was given one, or why it cannot join it, as after the
-/// run's stop removed it.
-fn joined() -> std::io::Result<bool> {
+/// starts any process. Output: done, also when it was given none, or why it cannot join it, as
+/// after the run's stop removed it.
+fn joined() -> std::io::Result<()> {
     match std::env::var_os(RUN_GROUP).filter(|group| !group.is_empty()) {
-        Some(group) => Group::opened(Path::new(&group))?.join().map(|()| true),
-        None => Ok(false),
+        Some(group) => Group::opened(Path::new(&group))?.join(),
+        None => Ok(()),
     }
 }
 
@@ -897,15 +894,12 @@ fn close_inherited(named: &[RawFd]) -> Result<(), String> {
 /// ([`supervise`]); a probe only tells whether this kernel held it. In order: in a routed nest the
 /// go byte ([`egress::started`]), under a bridge the bridged listeners to the broker (so kept ports
 /// are a private network's), the private mount tree when it hides folders ([`cut`]), the rules.
-/// Inputs: the policy, the harness if any, the bridge, the go descriptor and whether the run has a
-/// control group of its own, which its processes then cannot leave ([`refuse_clone3`]). Output: the
-/// exit code.
+/// Inputs: the policy, the harness if any, the bridge and the go descriptor. Output: the exit code.
 fn hold(
     policy: &LandlockPolicy,
     launch: Option<(PathBuf, Vec<OsString>)>,
     bridge: Option<&Bridge>,
     started: Option<RawFd>,
-    grouped: bool,
 ) -> ExitCode {
     if let Some(fd) = started
         && let Err(reason) = egress::started(fd)
@@ -954,7 +948,7 @@ fn hold(
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }
-    if grouped && let Err(reason) = refuse_clone3() {
+    if let Err(reason) = refuse_standing(policy.guard == Guard::default()) {
         eprintln!("crazyagent-landlock: {reason}");
         return ExitCode::from(3);
     }

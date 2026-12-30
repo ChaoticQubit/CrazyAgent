@@ -4,12 +4,13 @@ use ::landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, NetPort, PathBeneath, RestrictionStatus, Ruleset,
     RulesetAttr, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
 };
+use crazyagent_linux_supervisor::filter::{self, Calls, Insn};
 use crazyagent_linux_supervisor::rules::{GitOwn, Held, Reach};
 use crazyagent_linux_supervisor::serve::Supervised;
 use rustix::fs::{FileType, Mode, OFlags};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule, TargetArch,
+    SeccompRule, TargetArch, sock_filter,
 };
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -382,32 +383,13 @@ pub(super) fn refuse_sockets(tcp_only: bool, plain_tcp: bool) -> Result<(), Stri
         );
         rules.insert(X32_SYSCALL_BIT | libc::SYS_io_uring_setup, Vec::new());
     }
-    refuse(rules, libc::EACCES)
-}
-
-/// Installs the seccomp filter of a run in a control group of its own: `clone3` answers `ENOSYS`,
-/// as on a kernel without it, so programs start processes and threads by `clone`, which cannot
-/// name another control group for the child. Output: the installed filter, or the reason this
-/// kernel or architecture cannot hold it.
-pub(super) fn refuse_clone3() -> Result<(), String> {
-    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    rules.insert(libc::SYS_clone3, Vec::new());
-    #[cfg(target_arch = "x86_64")]
-    rules.insert(X32_SYSCALL_BIT | libc::SYS_clone3, Vec::new());
-    refuse(rules, libc::ENOSYS)
-}
-
-/// Installs a seccomp filter on this process and those it starts. Inputs: the calls it refuses by
-/// number, each with the arguments it refuses, none for all, and the error they get. Output: Ok, or
-/// the reason this kernel or architecture cannot hold it.
-fn refuse(rules: BTreeMap<i64, Vec<SeccompRule>>, error: i32) -> Result<(), String> {
     let arch: TargetArch = std::env::consts::ARCH
         .try_into()
         .map_err(|error| format!("seccomp: {error}"))?;
     let filter = SeccompFilter::new(
         rules,
         SeccompAction::Allow,
-        SeccompAction::Errno(error.unsigned_abs()),
+        SeccompAction::Errno(libc::EACCES as u32),
         arch,
     )
     .map_err(|error| format!("seccomp: {error}"))?;
@@ -425,6 +407,24 @@ fn refuse(rules: BTreeMap<i64, Vec<SeccompRule>>, error: i32) -> Result<(), Stri
 /// With `plain_tcp` and without `tcp_only`, which covers them already: an SMC socket, and an
 /// IPv4 or IPv6 stream socket naming a protocol other than TCP, such as Multipath TCP or
 /// SMC, whose listeners take plain TCP clients on a port no bind rule checked. Inputs: whether only TCP sockets may open, and whether Landlock keeps TCP ports
+/// Installs the seccomp filter every launch under the helper's Landlock rules keeps
+/// ([`filter::standing`]): no mount and no mount namespace, and no `clone3`, so programs start
+/// processes and threads by `clone`, which cannot name another control group for the child. Input:
+/// whether the launch runs without the call supervisor. Output: the installed filter, or the reason
+/// this kernel or architecture cannot hold it.
+pub(super) fn refuse_standing(alone: bool) -> Result<(), String> {
+    let calls = Calls::host().ok_or("seccomp: no call numbers for this architecture")?;
+    let kernel = |insn: Insn| sock_filter {
+        code: insn.code,
+        jt: insn.jt,
+        jf: insn.jf,
+        k: insn.k,
+    };
+    let program = filter::assembled(&calls, &filter::standing(alone));
+    let program: BpfProgram = program.into_iter().map(kernel).collect();
+    seccompiler::apply_filter(&program).map_err(|error| format!("seccomp: {error}"))
+}
+
 /// free of this agent. Output: the rules, or the reason seccomp cannot express one.
 pub(super) fn refused_sockets(tcp_only: bool, plain_tcp: bool) -> Result<Vec<SeccompRule>, String> {
     let seccomp = |error: seccompiler::BackendError| format!("seccomp: {error}");
