@@ -131,16 +131,18 @@ const UNSENT = Object.freeze({
   native_terminal_view_covered: "The terminal is partly hidden, so nothing was sent. Scroll it into view and close what is over it.",
   terminal_message_invalid: "That message is too long. Send it in parts.",
   agents_terminal_asking: "The agent is asking you to choose, so nothing was sent. Answer it in the terminal.",
-  agents_terminal_unjudged: "CrazyAgent can't tell whether the agent is asking something, so nothing was sent. Answer or type in the terminal.",
+  agents_terminal_unjudged: "The agent's input box is not in sight, so nothing was sent. Answer or close what is open in the terminal, then send it again.",
   agents_terminal_not_ready: "The program isn't ready for a message yet, so nothing was sent.",
-  agents_message_held: "The message was pasted, but Enter was not pressed, because the agent may be asking something. Look at the terminal before you send it again.",
+  agents_terminal_draft: "The agent's input box already holds text, so nothing was sent. Send or clear that text in the terminal first.",
+  agents_terminal_unread: "Something was typed in the terminal a moment ago, so nothing was sent. Try again in a moment.",
+  agents_message_held: "The message was pasted, but Enter was not pressed, because the agent may be asking something. Look at the terminal: if the message is in the input box, press Enter there.",
   agents_message_invalid: "That message has nothing to type, so nothing was sent.",
   agents_message_unconfirmed: "The text may be in the agent's terminal without having been sent. Check it before you send it again.",
   agents_not_running: "The program ended, so nothing was sent.",
   terminal_unknown: "The program ended, so nothing was sent.",
 });
 /** The refusals whose words send the owner to the terminal. */
-const ANSWERED_THERE = new Set(["agents_terminal_asking", "agents_terminal_unjudged", "agents_message_held"]);
+const ANSWERED_THERE = new Set(["agents_terminal_asking", "agents_terminal_unjudged", "agents_terminal_draft", "agents_message_held"]);
 const TYPE_THERE = " To type there, choose Both under Settings, Terminal, Typing.";
 const NOT_SENT = "The message wasn't sent. Try again.";
 
