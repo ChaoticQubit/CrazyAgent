@@ -255,7 +255,7 @@ impl ToolCacheScope {
 
 /// What a launch does with the download caches an earlier run left in an agent home, its `.cache`
 /// and npm's `_cacache`: Keep leaves them; Clear when access is raised, the default, removes them
-/// when the launch runs at a wider level than the home's last launch, so nothing a narrower run
+/// when the launch has more access than any run that filled them, so nothing a narrower run
 /// wrote reaches a wider one; Clear every launch removes them each time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
