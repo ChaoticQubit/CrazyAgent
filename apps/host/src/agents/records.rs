@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use kernel_storage::private_files;
 use serde::{Deserialize, Serialize};
 
 use super::terminal::SESSION_TASK;
@@ -142,10 +142,7 @@ impl Records {
     /// running by a host that has ended reads as stopped. Input: the folder. Output: the
     /// records, or the disk error.
     pub(crate) fn open(folder: &Path) -> io::Result<Self> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
+        private_files::make_folder(folder)?;
         let mut held = BTreeMap::new();
         let mut untouched = BTreeSet::new();
         let mut cut_off = Vec::new();
@@ -157,7 +154,7 @@ impl Records {
             let plain = fs::symlink_metadata(&path)
                 .is_ok_and(|found| found.is_file() && found.len() <= RECORD_BYTES_MAX);
             let read = plain
-                .then(|| fs::read(&path).ok())
+                .then(|| private_files::read(&path).ok())
                 .flatten()
                 .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
             let Some(mut record) = read else {
@@ -197,16 +194,11 @@ impl Records {
     /// so. Inputs: the id of an agent held and the answer. Output: done, or the disk error.
     pub(crate) fn set_untouched(&mut self, id: &str, untouched: bool) -> io::Result<()> {
         if untouched && self.held.contains_key(id) {
-            fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(self.folder.join(marker(id)))?;
+            private_files::emptied(&self.folder.join(marker(id)))?;
             self.untouched.insert(id.to_owned());
         } else if !untouched && self.untouched.contains(id) {
             fs::remove_file(self.folder.join(marker(id)))?;
-            fs::File::open(&self.folder)?.sync_all()?;
+            private_files::sync_folder(&self.folder)?;
             self.untouched.remove(id);
         }
         Ok(())
@@ -215,10 +207,7 @@ impl Records {
     /// Keeps that a workflow run started an agent. Input: the id of an agent held. Output:
     /// done, or the disk error.
     pub(crate) fn note_workflow(&self, id: &str) -> io::Result<()> {
-        let mut marker = fs::File::options();
-        marker.mode(0o600).create(true).truncate(true).write(true);
-        marker.open(self.folder.join(started_by_workflow(id)))?;
-        Ok(())
+        private_files::emptied(&self.folder.join(started_by_workflow(id))).map(drop)
     }
 
     /// Whether a workflow run started an agent. Input: the id of an agent held.
@@ -333,15 +322,8 @@ impl Records {
         );
         let bytes = serde_json::to_vec(&record)?;
         let next = self.folder.join(format!("{}.next", record.id));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&next)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&next, self.folder.join(format!("{}.json", record.id)))?;
+        let file = self.folder.join(format!("{}.json", record.id));
+        private_files::replace(&file, &next, |file| file.write_all(&bytes))?;
         self.held.insert(record.id.clone(), record);
         Ok(())
     }

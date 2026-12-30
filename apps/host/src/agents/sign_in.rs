@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -9,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_processes::exec::{Owner, RunId, Runs};
+use kernel_storage::private_files;
 use sdk::Refusal;
 use sdk::generated::agents::{SignIn, SignInState};
 use serde_json::{Value, json};
@@ -601,11 +601,7 @@ impl AgentCaps {
         let (program, first) = self.harness_file(spec).map_err(failed)?;
         let program = fs::canonicalize(program).map_err(|_| failed("agents_program_unreadable"))?;
         let home = sign_in_home(self.layout.state_root(), spec.id, account);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&home)
-            .map_err(|_| failed(FAILED))?;
+        private_files::make_folder(&home).map_err(|_| failed(FAILED))?;
         let home = fs::canonicalize(home).map_err(|_| failed(FAILED))?;
         let words = std::iter::once(program)
             .chain(first.into_iter().map(PathBuf::from))
