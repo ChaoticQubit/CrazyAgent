@@ -34,10 +34,14 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.readState = readState;
+exports.servedSides = servedSides;
 exports.oldDiffs = oldDiffs;
 const vscode = __importStar(require("vscode"));
 const sides_js_1 = require("./sides.js");
 const OLD = "This diff is old. Newer changes are waiting.";
+const KEPT = "crazyagent.read";
+const SETS_MAX = 64;
+const BYTES_MAX = 256 * 1024;
 const mark = (file) => JSON.stringify([file.status, file.old_path, file.kind, file.marks, file.content]);
 const marked = (set) => new Map(set.files?.map((file) => [file.path, mark(file)]));
 function differs(seen, set) {
@@ -50,17 +54,30 @@ function settle(seen, set) {
     if (set.files !== undefined && left.files.length === 0 && left.gone.length === 0)
         seen.head = set.head;
 }
-function readState() {
-    const held = new Map();
+function kept(held) {
+    let room = BYTES_MAX;
+    return [...held].reverse().slice(0, SETS_MAX).map(([id, { head, files }]) => {
+        const all = [...files];
+        const size = Buffer.byteLength(JSON.stringify(all));
+        if (size > room)
+            return [id, head, []];
+        room -= size;
+        return [id, head, all];
+    });
+}
+function readState(memento) {
+    const held = new Map([...memento.get(KEPT, [])].reverse().map(([id, head, files]) => [id, { head, files: new Map(files) }]));
+    const keep = () => void memento.update(KEPT, kept(held));
     return {
         opened(set, file) {
-            const seen = held.get(set.id);
-            if (seen === undefined)
-                held.set(set.id, { head: set.head, files: marked(set) });
-            else if (seen.head !== set.head) {
+            const seen = held.get(set.id) ?? { head: set.head, files: marked(set) };
+            if (seen.head !== set.head) {
                 seen.files.set(file.path, mark(file));
                 settle(seen, set);
             }
+            held.delete(set.id);
+            held.set(set.id, seen);
+            keep();
         },
         newer(set) {
             const seen = held.get(set.id);
@@ -77,9 +94,41 @@ function readState() {
             for (const path of gone)
                 seen.files.delete(path);
             settle(seen, set);
+            keep();
         },
         forget(id) {
-            held.delete(id);
+            if (held.delete(id))
+                keep();
+        },
+        only(ids) {
+            const gone = [...held.keys()].filter((id) => !ids.has(id));
+            for (const id of gone)
+                held.delete(id);
+            if (gone.length > 0)
+                keep();
+        },
+    };
+}
+function servedSides() {
+    const served = new Set();
+    const waiting = new Map();
+    const settleAll = () => {
+        for (const [key, one] of waiting) {
+            if (!one.sides.every((side) => served.has(side)))
+                continue;
+            waiting.delete(key);
+            one.run();
+        }
+    };
+    return {
+        took(uri) {
+            served.add(uri.toString());
+            settleAll();
+        },
+        when(uris, run) {
+            const sides = uris.map((uri) => uri.toString());
+            waiting.set(sides.join("\n"), { sides, run });
+            settleAll();
         },
     };
 }
@@ -105,7 +154,9 @@ function oldDiffs() {
                         drop(key);
                     continue;
                 }
-                const old = set.head !== of?.head;
+                const paired = side.uri.scheme === sides_js_1.BEFORE &&
+                    [...sides.values()].some(({ uri }) => uri.scheme === sides_js_1.AFTER && uri.query === side.uri.query);
+                const old = set.head !== of?.head && !paired;
                 if (old && side.thread === undefined) {
                     const note = { body: OLD, mode: vscode.CommentMode.Preview, author: { name: "CrazyAgent" } };
                     control ??= vscode.comments.createCommentController("crazyagent.old", "CrazyAgent changes");

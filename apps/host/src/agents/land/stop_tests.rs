@@ -7,7 +7,7 @@ use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
 
 use super::steps::acting;
-use crate::agents::tests::{Case, PLUGIN, shown};
+use crate::agents::tests::{Case, PLUGIN, git, shown};
 use crate::poll_support::poll_until;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -104,4 +104,42 @@ fn an_agent_that_ended_by_itself_is_neither_checked_twice_nor_stopped() {
     done.expect("discarded");
     let checked = passed.borrow().iter().any(|point| point == "stopping");
     assert!(!checked, "{:?}", passed.borrow());
+}
+
+const UNCHECKED: &str = "agents_changes_unchecked";
+
+#[test]
+fn an_agent_that_keeps_writing_is_said_to_need_a_stop_and_goes_on_running() {
+    let (case, agent) = running();
+    let stale = shown(&case, &agent);
+    let tree = case.worktree(&agent);
+    fs::write(tree.join("later.txt"), "later\n").expect("a later file");
+    let mut written = 0;
+    let write = move |point: &str| {
+        if point == "checking" {
+            written += 1;
+            fs::write(tree.join(format!("more-{written}.txt")), "more\n").expect("more");
+        }
+    };
+    let refused = acting(write, || decided(&case, &agent, &stale));
+    assert_eq!(refused, [failed(UNCHECKED), failed(UNCHECKED)]);
+    assert_eq!(state(&case), "running");
+}
+
+#[test]
+fn a_check_cut_at_its_limit_leaves_the_agent_running_and_its_index_free() {
+    let (mut case, agent) = running();
+    case.caps.check_within = Duration::from_secs(3);
+    let stale = shown(&case, &agent);
+    let tree = case.worktree(&agent);
+    let endless = tree.join("endless.bin");
+    let made = fs::File::create(&endless).and_then(|file| file.set_len(8 << 30));
+    made.expect("a file git takes long to read");
+    let began = Instant::now();
+    let refused = case.caps.discard(PLUGIN, agent.id.clone(), stale);
+    assert_eq!(refused.expect_err("refused"), failed(UNCHECKED));
+    assert!(began.elapsed() < WAIT, "{:?}", began.elapsed());
+    assert_eq!(state(&case), "running");
+    fs::remove_file(endless).expect("removed");
+    git(&tree, &["add", "-A"]);
 }
