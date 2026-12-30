@@ -157,9 +157,13 @@ pub enum Action {
 /// The most bytes of answers to a program's queries held between two sends.
 pub const REPLY_BYTES_MAX: usize = 4096;
 
+/// What ends the answer to a window command and no other answer.
+const WINDOW_ANSWER: char = 't';
+
 /// The terminal's listener. It keeps only the answers to the queries a program asks of its
 /// terminal (cursor position, device attributes, modes). A program's requests to write or
-/// read the clipboard, set the title or open a link are dropped here.
+/// read the clipboard, set the title, open a link, or change or read the window are dropped
+/// here.
 #[derive(Clone, Debug, Default)]
 pub struct Replies(Arc<Mutex<Vec<u8>>>);
 
@@ -168,6 +172,9 @@ impl EventListener for Replies {
         let Event::PtyWrite(text) = event else {
             return;
         };
+        if text.ends_with(WINDOW_ANSWER) {
+            return;
+        }
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if held.len() + text.len() <= REPLY_BYTES_MAX {
             held.extend_from_slice(text.as_bytes());
