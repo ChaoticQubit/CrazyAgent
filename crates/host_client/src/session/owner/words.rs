@@ -114,7 +114,7 @@ pub(super) const ACTIONS: &[Action] = actions![
         ["name" "Hooks of", "project" "Project", "hooks" "Hook",
          "folder" "Fingerprint of the app's copy"];
     "packs.import_skills" "Import skills"
-        "The app keeps its own copy of each skill named below and gives it to the agents you start from now on. Hidden files and files that look like keys are left out. With no project named, agents in every project get them."
+        "The app keeps its own copy of each skill named below and gives it to the agents you start from now on. Only the name and description of each skill are shown here. The rest of its files come along unread. Hidden files and files that look like keys are left out."
         ["project" "Project", "skills" "Skill"];
     "github.clone" "Clone a GitHub repository"
         "The repository is copied from GitHub into your projects folder."
@@ -272,6 +272,9 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
                 let number = counted.map_or_else(|| pick.to_string(), |at| at.to_string());
                 sheet.say(label, number);
             }
+        }
+        ("project", Value::Null) if action.capability == super::skills::IMPORT => {
+            sheet.say(label, "Every project");
         }
         (_, Value::Null) => {}
         (_, Value::Bool(on)) => sheet.say(label, yes_no(action.capability, field, *on)),

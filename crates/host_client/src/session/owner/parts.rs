@@ -312,8 +312,9 @@ pub(super) fn hooks(sheet: &mut Sheet, label: &'static str, value: &Value) {
     }
 }
 
-/// Every skill of a list, one row each for its name, the tool and folder it is copied from and
-/// its description. Inputs: the sheet, the label of a skill that cannot be read and the list.
+/// Every skill of a list, one row each for its name, the tool and folder it is copied from, the
+/// place a link leads to, why it will not be copied and its description. Inputs: the sheet, the
+/// label of a skill that cannot be read and the list.
 pub(super) fn skills(sheet: &mut Sheet, label: &'static str, value: &Value) {
     let Some(entries) = value.as_array() else {
         return sheet.unread(label, value);
@@ -326,11 +327,32 @@ pub(super) fn skills(sheet: &mut Sheet, label: &'static str, value: &Value) {
             sheet.unread(label, entry);
             continue;
         };
-        sheet.known(record, &["tool", "folder", "name", "description"]);
+        sheet.known(
+            record,
+            &[
+                "tool",
+                "folder",
+                "name",
+                "description",
+                "digest",
+                "place",
+                "problem",
+            ],
+        );
         let tool = choice(&json!(tool), TOOLS);
         sheet.say(label, name);
         sheet.say("From", format!("{tool}, folder {folder}"));
-        sheet.say("What it says", says);
+        if let Some(place) = entry["place"].as_str() {
+            sheet.say("Reached by a link to", place);
+        }
+        if entry["digest"].is_null() {
+            let why = match entry["problem"] == super::skills::LATER {
+                true => "There was no time left to look at its files",
+                false => "Its files could not be read",
+            };
+            sheet.say("Will not be imported", why);
+        }
+        sheet.say("Description", says);
     }
 }
 
