@@ -278,7 +278,11 @@ fn only_the_skills_page_may_look_for_or_import_the_owners_skills() {
             .map(|grant| grant.plugin)
             .collect()
     };
-    for page in ["packs.find_skills", "packs.import_skills"] {
+    for page in [
+        "packs.find_skills",
+        "packs.import_skills",
+        "packs.look_skills",
+    ] {
         assert_eq!(holders(page), ["packs-ui"], "{page}");
     }
     assert!(CONFIRMED.contains(&"packs.import_skills"));

@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::ToString;
 use alloc::vec;
 
-use sdk::generated::folders::FoundFolder;
+use sdk::generated::folders::{FoundFolder, LookedFolder};
 
 use super::*;
 use crate::skills::tests::Kept;
@@ -49,6 +49,19 @@ impl Tools for Owned {
         })
     }
 
+    fn look(&self, _: &str, folder: &str) -> Result<LookedFolder, Refusal> {
+        match folder {
+            "linked" => Err(failed("folders_link")),
+            "barred" => Err(Refusal::PluginOff {
+                capability: "folders.look_found",
+            }),
+            _ => Ok(LookedFolder {
+                digest: folder.into(),
+                place: (folder == "far").then(|| "~/dotfiles/far".into()),
+            }),
+        }
+    }
+
     /// The copy of a folder has the folder's name as its id.
     fn keep(&mut self, tool: &str, folder: &str) -> Result<KeptFolder, Refusal> {
         self.asked.push(format!("{tool}/{folder}"));
@@ -85,6 +98,7 @@ fn wanted(folder: &str, name: &str, description: &str) -> WantedSkill {
         folder: folder.into(),
         name: name.into(),
         description: description.into(),
+        digest: Some(folder.into()),
     }
 }
 
@@ -270,24 +284,50 @@ fn a_skill_already_there_is_refused_and_its_shared_copy_stays() {
     assert!(store.dropped.is_empty());
 }
 
-#[test]
-fn all_that_is_offered_can_be_sent_back_in_one_message() {
-    let long = format!("{}{}", "\\".repeat(512), "x".repeat(500));
-    let tools = Owned {
-        claude: (0..64)
-            .map(|at| folder(&"f".repeat(255), &format!("{at}"), &format!("s{at}"), &long))
-            .collect(),
-        ..Owned::default()
-    };
-    let found = find(&Kept::default(), &tools).expect("found");
-    let escaped = |text: &str| text.len() + text.matches('\\').count();
-    let sent: usize = found
+fn quoted(text: &str) -> String {
+    let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{text}\"")
+}
+
+/// The bytes of the call that imports all that was found, as a text in a message to the host.
+fn message_bytes(found: &FoundSkills) -> usize {
+    let skills: Vec<String> = found
         .skills
         .iter()
-        .map(|one| 64 + one.folder.len() + one.name.len() + escaped(&one.description))
-        .sum();
-    assert!(sent <= 60_000 && sent > 55_000, "{sent}");
-    assert_eq!(found.skills.len() + found.more as usize, 64);
+        .map(|one| {
+            format!(
+                "{{\"tool\":{},\"folder\":{},\"name\":{},\"description\":{},\"digest\":{}}}",
+                quoted("claude"),
+                quoted(&one.folder),
+                quoted(&one.name),
+                quoted(&one.description),
+                quoted(&"d".repeat(64)),
+            )
+        })
+        .collect();
+    let project = quoted(&"p".repeat(256));
+    let input = format!(
+        "{{\"project\":{project},\"skills\":[{}]}}",
+        skills.join(",")
+    );
+    quoted(&input).len()
+}
+
+#[test]
+fn all_that_is_offered_can_be_sent_back_in_one_message() {
+    let escaped = format!("{}{}", "\\".repeat(512), "x".repeat(500));
+    for long in [escaped, "x".repeat(612)] {
+        let tools = Owned {
+            claude: (0..64)
+                .map(|at| folder(&"f".repeat(255), &format!("{at}"), &format!("s{at}"), &long))
+                .collect(),
+            ..Owned::default()
+        };
+        let found = find(&Kept::default(), &tools).expect("found");
+        let sent = message_bytes(&found);
+        assert!(sent <= 61_000 && sent > 55_000, "{sent}");
+        assert_eq!(found.skills.len() + found.more as usize, 64);
+    }
 }
 
 #[test]
@@ -324,4 +364,41 @@ fn a_refusal_of_any_kind_after_a_skill_was_added_still_tells_of_that_one() {
     let done = import(&mut store, &mut Owned::default(), None, &picked);
     assert_eq!(done[0].problem, None);
     assert_eq!(done[1].problem.as_deref(), Some("packs_skill_failed"));
+}
+
+#[test]
+fn a_look_says_what_a_copy_would_hold_and_where_a_link_leads() {
+    let picked = ["review", "far", "linked", "barred"].map(|folder| wanted(folder, "x", "Is."));
+    let seen = look(&Owned::default(), &picked);
+    let said: Vec<_> = seen
+        .iter()
+        .map(|one| {
+            let texts = [&one.digest, &one.place, &one.problem];
+            texts.map(|text| text.as_deref())
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            [Some("review"), None, None],
+            [Some("far"), Some("~/dotfiles/far"), None],
+            [None, None, Some("folders_link")],
+            [None, None, Some("packs_skill_failed")],
+        ]
+    );
+}
+
+#[test]
+fn a_skill_whose_files_are_not_the_ones_looked_at_is_not_added_and_its_copy_goes() {
+    let mut store = Kept::default();
+    store.skill("review", "review", "Reviews.");
+    let picked = [WantedSkill {
+        digest: Some("another".into()),
+        ..wanted("review", "review", "Reviews.")
+    }];
+    let done = import(&mut store, &mut Owned::default(), None, &picked);
+    assert_eq!(done[0].problem.as_deref(), Some("packs_skill_differs"));
+    assert!(done[0].left_out.is_empty());
+    assert_eq!(store.dropped, ["review"]);
+    assert!(list(&store, None).expect("listed").is_empty());
 }

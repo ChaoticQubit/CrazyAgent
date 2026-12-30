@@ -5,8 +5,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::folders::{FoundFolder, FoundFolders, KeptFolder};
-use sdk::generated::packs::{FoundSkill, FoundSkills, ImportedSkill, LeftSkill, WantedSkill};
+use sdk::generated::folders::{FoundFolder, FoundFolders, KeptFolder, LookedFolder};
+use sdk::generated::packs::{
+    FoundSkill, FoundSkills, ImportedSkill, LeftSkill, LookedSkill, WantedSkill,
+};
 
 use crate::header::{self, Header};
 use crate::skills::{self, Store};
@@ -18,6 +20,8 @@ mod tests;
 pub(crate) trait Tools {
     /// A part of one tool's skills, from a place on.
     fn found(&self, tool: &str, from: u32) -> Result<FoundFolders, Refusal>;
+    /// What a copy of one of them would hold and where it lies, copying nothing.
+    fn look(&self, tool: &str, folder: &str) -> Result<LookedFolder, Refusal>;
     /// Keeps the app's own copy of one of them.
     fn keep(&mut self, tool: &str, folder: &str) -> Result<KeptFolder, Refusal>;
 }
@@ -32,17 +36,18 @@ const NAMED_MAX: usize = 64;
 /// message to the host holds 64 KiB, its own frame included.
 const SENT_BYTES_MAX: usize = 60_000;
 
-/// The bytes one sent skill takes beside its texts.
-const SENT_FRAME_BYTES: usize = 64;
+/// The bytes one sent skill takes beside its texts: the names of its fields, its tool and the
+/// digest of its files, with a backslash before each quote.
+const SENT_FRAME_BYTES: usize = 152;
 
 /// Why one tool's skills cannot be read at all, which hides no other tool's.
 const UNREAD: [&str; 3] = ["folders_failed", "folders_too_many", "folders_unsafe"];
 
-/// The bytes a skill takes in the message that imports it, its quotes and backslashes
-/// escaped.
+/// The bytes a skill takes in the message that imports it. Its quotes and backslashes are
+/// escaped twice there, once in the call's input and once more as the message holds that.
 fn sent_bytes(folder: &str, read: &Header) -> usize {
     let texts = [folder, read.name.as_str(), read.description.as_str()].into_iter();
-    let texts = texts.map(|text| text.len() + text.matches(['"', '\\']).count());
+    let texts = texts.map(|text| text.len() + 3 * text.matches(['"', '\\']).count());
     SENT_FRAME_BYTES + texts.sum::<usize>()
 }
 
@@ -143,6 +148,36 @@ pub(crate) fn find(store: &dyn Store, tools: &dyn Tools) -> Result<FoundSkills, 
     Ok(found)
 }
 
+/// The code of a refusal of one skill.
+fn code_of(refusal: Refusal) -> String {
+    match refusal {
+        Refusal::Failed { code } | Refusal::Rejected { code } => code,
+        _ => "packs_skill_failed".into(),
+    }
+}
+
+/// Looks at the skills the owner picked, copying none. Output: for each, in order, the digest of
+/// all a copy would hold and the place a link leads to, or why it cannot be read.
+pub(crate) fn look(tools: &dyn Tools, wanted: &[WantedSkill]) -> Vec<LookedSkill> {
+    let looked = wanted
+        .iter()
+        .map(|skill| tools.look(&skill.tool, &skill.folder));
+    looked
+        .map(|seen| match seen {
+            Ok(seen) => LookedSkill {
+                digest: Some(seen.digest),
+                place: seen.place,
+                problem: None,
+            },
+            Err(refusal) => LookedSkill {
+                digest: None,
+                place: None,
+                problem: Some(code_of(refusal)),
+            },
+        })
+        .collect()
+}
+
 /// Keeps a copy of one skill and adds it. Output: the paths that are not in the copy and how
 /// many there are, or the refusal.
 fn one(
@@ -152,13 +187,17 @@ fn one(
     skill: &WantedSkill,
 ) -> Result<(Vec<String>, u32), Refusal> {
     let kept = tools.keep(&skill.tool, &skill.folder)?;
+    if skill.digest.as_ref().is_some_and(|seen| *seen != kept.id) {
+        skills::let_go(store, &kept.id);
+        return Err(skills::refused("skill_differs"));
+    }
     let shown = (skill.name.as_str(), skill.description.as_str());
     skills::add_shown(store, project.map(String::from), &kept.id, Some(shown))?;
     Ok((kept.left_out, kept.left_out_count))
 }
 
 /// Adds the skills the owner confirmed, for every project or one. One whose copy has another
-/// name or description than was shown is not added, and one refused stops no other. Output:
+/// name or description than was shown, or another digest than was looked at, is not added, and one refused stops no other. Output:
 /// what became of each, in order.
 pub(crate) fn import(
     store: &mut dyn Store,
@@ -170,10 +209,7 @@ pub(crate) fn import(
     for skill in wanted {
         let ((left_out, left_out_count), problem) = match one(store, tools, project, skill) {
             Ok(left) => (left, None),
-            Err(Refusal::Failed { code } | Refusal::Rejected { code }) => {
-                ((Vec::new(), 0), Some(code))
-            }
-            Err(_) => ((Vec::new(), 0), Some("packs_skill_failed".into())),
+            Err(refusal) => ((Vec::new(), 0), Some(code_of(refusal))),
         };
         done.push(ImportedSkill {
             name: skill.name.clone(),

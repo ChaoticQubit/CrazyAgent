@@ -344,6 +344,7 @@ export const CAPABILITIES: readonly Capability[] = [
   packs.SKILL,
   packs.ADD_SKILL,
   packs.FIND_SKILLS,
+  packs.LOOK_SKILLS,
   packs.IMPORT_SKILLS,
   packs.SWITCH_SKILL,
   packs.REMOVE_SKILL,

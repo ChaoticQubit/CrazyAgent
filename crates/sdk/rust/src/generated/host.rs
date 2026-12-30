@@ -1474,6 +1474,12 @@ pub trait Host {
     /// Calls packs.find_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn packs_find_skills(&self) -> Result<packs::FoundSkills, Refusal>;
 
+    /// Calls packs.look_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_look_skills(
+        &self,
+        skills: alloc::vec::Vec<packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<packs::LookedSkill>, Refusal>;
+
     /// Calls packs.import_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn packs_import_skills(
         &self,
