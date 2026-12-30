@@ -16,6 +16,7 @@ async function stored(policy, over = {}) {
     "project_policy.choices": () => ok({
       access: JSON.parse(held.policy ?? '{"access":"sandboxed"}').access, network: "open", toolchains: [],
       levels: ["sandboxed", "own_branch", "full"].map((id) => ({ id, unavailable: "" })),
+      tool_cache: JSON.parse(held.policy ?? "{}").tool_cache ?? "shared", tool_cache_unavailable: "",
     }),
     "project_policy.save": (input) => {
       if (input.version !== `${held.version}`) return refused("stale_revision");
