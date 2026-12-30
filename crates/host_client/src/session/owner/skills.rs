@@ -2,6 +2,10 @@ use serde_json::{Value, json};
 
 use super::{Phase, Session};
 
+#[cfg(test)]
+#[path = "skills_tests.rs"]
+mod tests;
+
 /// The call that copies the owner's own skills, all of whose files the owner's answer covers.
 pub(super) const IMPORT: &str = "packs.import_skills";
 

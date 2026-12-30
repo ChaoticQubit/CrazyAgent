@@ -175,8 +175,8 @@ impl Tool {
     /// # Errors
     ///
     /// `folders_unknown` for another tool, `folders_unsafe` for a skills folder that leads to
-    /// the home folder, above it, to the app's data or to a place of keys, `folders_failed` for no known home or a
-    /// folder that cannot be reached.
+    /// the home folder, above it, to the app's data or to a place of keys, `folders_failed` for
+    /// no known home or a folder that cannot be reached.
     pub(super) fn of(
         home: Option<&Path>,
         state_root: &Path,
