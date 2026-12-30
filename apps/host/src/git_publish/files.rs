@@ -391,7 +391,16 @@ pub(super) fn ref_below<'b>(
 
 /// The commit a branch is at, from its own file or the packed list.
 pub(super) fn tip(git: BorrowedFd<'_>, branch: &str) -> Result<Option<String>, &'static str> {
-    if let Some((at, leaf)) = ref_place(git, branch, false)?
+    reference(git, &["refs", "heads"], branch)
+}
+
+/// As [`tip`], for a ref below the folders `below` names.
+pub(super) fn reference(
+    git: BorrowedFd<'_>,
+    below: &[&str],
+    branch: &str,
+) -> Result<Option<String>, &'static str> {
+    if let Some((at, leaf)) = ref_below(git, below, branch, false)?
         && let Some(bytes) = read(at.as_fd(), leaf, CONFIG_BYTES_MAX, NOT_PLAIN)?
     {
         let text = String::from_utf8(bytes).map_err(|_| NOT_PLAIN)?;
@@ -400,7 +409,7 @@ pub(super) fn tip(git: BorrowedFd<'_>, branch: &str) -> Result<Option<String>, &
     let Some(packed) = read(git, "packed-refs", REFS_BYTES_MAX, NOT_PLAIN)? else {
         return Ok(None);
     };
-    let name = format!("refs/heads/{branch}");
+    let name = format!("{}/{branch}", below.join("/"));
     String::from_utf8_lossy(&packed)
         .lines()
         .filter_map(|line| line.split_once(' '))
