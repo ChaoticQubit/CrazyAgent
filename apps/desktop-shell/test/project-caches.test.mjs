@@ -5,11 +5,15 @@ import { actions, loadPlugin, ok, texts } from "./fake-host.mjs";
 const ACCESS = { page: "settings-access", target: { kind: "project", id: "p1" } };
 const HEADING = "Tool caches in agent homes";
 const HELP = {
-  keep: "An agent keeps its .cache and npm cache from start to start, whatever level wrote them, so tools download less.",
+  keep: "An agent keeps its .cache and npm cache from start to start, even when a run on another account or with less access filled them, so tools download less.",
   clear_when_raised: "An agent loses its .cache and npm cache when it starts with more access than a run that filled them, so nothing a narrower run left there reaches a wider one. What it left on another account waits until it runs on that account again.",
   clear_every_launch: "An agent loses its .cache and npm cache at every start; tools download what they need again.",
 };
 const FOLD = "A new choice counts from an agent's next start. If CrazyAgent stops unexpectedly, running agents lose these caches. Caches kept elsewhere, such as pip, Go and Homebrew, are cleared at every start.";
+
+const SHARED = "Only agents with the same account, access settings, folders and tool servers share downloads, but one can change what another installs.";
+const AGAIN = "When an agent's account, access settings, folders or tool servers change, its tools may download packages again.";
+const OWN = "Full access runs agents without a sandbox, so their tools use their own caches.";
 
 const choices = (extra = {}) => ok({
   access: "sandboxed", network: "open", levels: [{ id: "sandboxed", unavailable: "" }], toolchains: [],
@@ -89,4 +93,16 @@ test("a computer that keeps no caches says so and offers no choice", async () =>
   assert.ok(texts(page).includes(HEADING) && texts(page).includes(why));
   assert.deepEqual(cards(page), []);
   assert.ok(!actions(page).includes("access-save"));
+});
+
+test("the uv and pnpm cache says who shares it and when packages download again", async () => {
+  const plugin = await access("{}");
+  const { desktop, tui } = await plugin.renderBoth(ACCESS);
+  for (const { page } of [desktop, tui]) {
+    assert.ok(texts(page).includes(SHARED) && texts(page).includes(AGAIN));
+    assert.ok(!texts(page).includes(OWN));
+  }
+  const full = await access("{}", { access: "full", levels: [{ id: "full", unavailable: "" }] });
+  const { page } = await full.render(ACCESS);
+  assert.ok(texts(page).includes(OWN) && !texts(page).includes(AGAIN));
 });
