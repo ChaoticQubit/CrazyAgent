@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { copies, install } from "./editor-copies.mjs";
 import { closeInTerminalApp, editorHolds } from "./editor-holds.mjs";
@@ -174,8 +174,12 @@ try {
   }
 
   console.log(`a packed copy at Full access: ${await install(probe, root)}`);
-  await openAt("Own branch", "Open");
+  await reload();
+  await oursRuns("the page loaded again at Full access, where nothing holds an install");
+  rmSync(join(root, "ran-node"), { force: true });
+  await openAt("Full access", null);
   await holds("a new start after a packed copy at Full access", oursRuns("a new start after a packed copy at Full access"));
+  await openAt("Own branch", "Open");
   await looks.tightened("the app", () => choose("Own branch", "None"));
   await looks.link();
   await openAt("Own branch", "Open");
