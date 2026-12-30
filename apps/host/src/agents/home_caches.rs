@@ -16,6 +16,7 @@ pub(super) struct Carried {
 }
 
 /// The run whose home is about to start.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) struct Starting<'a> {
     pub(super) project: &'a Path,
     pub(super) agent: &'a str,
@@ -59,12 +60,13 @@ pub(super) fn leave(layout: &HostLayout, carried: Carried, end: End, leaves: &Le
 /// Sets aside the shelves of agents that have no record or a discarded one, and none while a
 /// record cannot be read. Inputs: the layout and what is held.
 pub(super) fn discard_strays(layout: &HostLayout, held: &Held) {
-    #[cfg(target_os = "macos")]
-    if held.records.all_read() {
-        macos::discard_strays(layout, held);
+    if !held.records.all_read() {
+        return;
     }
+    #[cfg(target_os = "macos")]
+    macos::discard_strays(layout, held);
     #[cfg(not(target_os = "macos"))]
-    let _ = (layout, held);
+    let _ = layout;
 }
 
 #[cfg(target_os = "macos")]
