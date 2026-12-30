@@ -648,7 +648,10 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main:focus { outline: none; }
 .frame-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--danger-soft); }
 .frame-off { display: grid; justify-items: start; gap: var(--space-3); }
-.settings-later-list { display: grid; gap: var(--space-2); padding-left: var(--space-4); color: var(--text-2); }
+.settings-later > h3 { margin: var(--space-2) 0 0; font-size: var(--font-secondary); font-weight: var(--weight-ui); color: var(--text-2); }
+.settings-later-list { display: grid; width: 100%; max-width: 72ch; margin: 0; padding: 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); list-style: none; }
+.settings-later-list li { padding: var(--space-2) 0; }
+.settings-later-list li + li { border-top: 1px solid var(--border); }
 .terminal-box { display: flex; flex-direction: column; gap: var(--space-2); }
 .terminal-tabs, .terminal-tools { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .terminal-tabs { flex-wrap: nowrap; overflow-x: auto; }
