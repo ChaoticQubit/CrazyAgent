@@ -129,8 +129,10 @@ fn a_second_open_move_of_a_project_waits_in_its_old_table_until_the_first_is_ove
         }
         assert_eq!(copies(root.path()), Vec::<String>::new());
         let db = open(root.path()).unwrap();
-        db.execute_batch("DELETE FROM fs_home_project_moves; DELETE FROM fs_home_project_move_marks")
-            .unwrap();
+        db.execute_batch(
+            "DELETE FROM fs_home_project_moves; DELETE FROM fs_home_project_move_marks",
+        )
+        .unwrap();
         drop(db);
         let db = open(root.path()).unwrap();
         assert_eq!(said(&db, MOVES), "70 p7");

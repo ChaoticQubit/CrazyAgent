@@ -16,7 +16,7 @@ pub(super) const COPY: &str = "host_store_copy";
 /// never came to be when it is found later, so the store still holds all that it does.
 const UNFINISHED: &str = "unfinished.db";
 
-/// How many copies stay, the newest ones.
+/// How many named copies there can be.
 const KEPT: usize = 3;
 
 /// The digits a copy's name gives its time in, so the names sort by it.
@@ -77,14 +77,19 @@ impl Copy {
     }
 
     /// Gives the copy its lasting name, `engine-<time>-v<version>.db`, one no other copy has
-    /// and that sorts after them all, and puts the name on the disk. Input: the version the
-    /// copied store is at.
+    /// and that sorts after them all, and puts the name on the disk. Room is made first: each
+    /// copy that holds the same bytes goes, so attempts on a store that did not change leave
+    /// one copy, then the oldest that would make more than [`KEPT`]. A removal that fails is
+    /// only reported. Input: the version the copied store is at.
     ///
     /// # Errors
     ///
     /// `host_store_copy`; the copy is removed.
     pub(super) fn name(&mut self, version: i64) -> Result<(), StorageError> {
         let folder = self.path.parent().expect("a copy lies in its folder");
+        if let Err(error) = make_room(folder, &self.path) {
+            eprintln!("host_store_copies_not_dropped {error}");
+        }
         let named = after_the_last(folder)
             .map(|time| folder.join(format!("engine-{time:0TIME_DIGITS$}-v{version}.db")))
             .and_then(|named| fs::rename(&self.path, &named).map(|()| named))
@@ -194,13 +199,20 @@ fn after_the_last(folder: &Path) -> io::Result<u64> {
     Ok(last.map_or(now, |(time, _)| now.max(time + 1)))
 }
 
-/// Removes every copy but the newest [`KEPT`]. Input: the store's path. Output: Ok, or the
-/// first failure.
-pub(super) fn drop_oldest(store: &Path) -> io::Result<()> {
-    let found = copies(&store.with_file_name(BACKUPS))?;
-    let beyond = found.len().saturating_sub(KEPT);
-    found
-        .iter()
-        .take(beyond)
-        .try_for_each(|(_, path)| clear(path))
+/// Removes the named copies that the one about to be named makes needless: those with the
+/// same bytes, then the oldest, so that with it there are at most [`KEPT`]. Inputs: the folder
+/// and the copy without a name. Output: Ok, or the first failure.
+fn make_room(folder: &Path, unnamed: &Path) -> io::Result<()> {
+    let new = fs::read(unnamed)?;
+    let mut others = Vec::new();
+    for (_, path) in copies(folder)? {
+        let same =
+            fs::symlink_metadata(&path)?.len() == new.len() as u64 && fs::read(&path)? == new;
+        match same {
+            true => clear(&path)?,
+            false => others.push(path),
+        }
+    }
+    let beyond = others.len().saturating_sub(KEPT - 1);
+    others.iter().take(beyond).try_for_each(|path| clear(path))
 }

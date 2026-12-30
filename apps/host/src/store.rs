@@ -259,9 +259,6 @@ fn bring(
         return Err(or(UPGRADE)(error));
     }
     copy.keep();
-    if let Err(error) = copy::drop_oldest(path) {
-        eprintln!("host_store_copies_not_dropped {error}");
-    }
     Ok(())
 }
 

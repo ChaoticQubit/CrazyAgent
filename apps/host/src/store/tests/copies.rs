@@ -96,7 +96,8 @@ fn the_three_newest_copies_stay_and_nothing_else_in_the_folder_goes() {
     for name in ["engine-0000000000001-v0.db", ahead, "engine-mine.db"] {
         fs::write(folder(root.path()).join(name), name).unwrap();
     }
-    for _ in 0..3 {
+    for revision in 0..3 {
+        set_revision(root.path(), revision);
         drop(open(root.path()).unwrap());
         fs::remove_file(store_of(root.path())).unwrap();
         drop(made_by(root.path(), &[steps::SHAPE_1]));
@@ -111,6 +112,69 @@ fn the_three_newest_copies_stay_and_nothing_else_in_the_folder_goes() {
         ],
         "a copy made now is never older than one that was there"
     );
+}
+
+fn set_revision(root: &Path, revision: i64) {
+    let db = Connection::open(store_of(root)).unwrap();
+    db.execute("UPDATE state SET revision = ?1", [revision])
+        .unwrap();
+}
+
+/// A step after which the commit itself fails, as SQLite does when a commit hook says so.
+fn cannot_commit(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM model_accounts", [])?;
+    tx.commit_hook(Some(|| true))
+}
+
+/// Changes a store by steps whose commit fails and checks that the store is as it was.
+#[track_caller]
+fn fails_to_commit(root: &Path) {
+    let db = Connection::open(store_of(root)).unwrap();
+    let held = (number(&db), everything(&db));
+    let steps = and_then(cannot_commit);
+    let refusal = open_by(root, &steps).map(drop).unwrap_err();
+    assert_eq!(refusal, refused("host_store_upgrade"));
+    assert_eq!((number(&db), everything(&db)), held);
+}
+
+#[test]
+fn a_commit_that_fails_again_and_again_leaves_the_store_as_it_was_and_one_copy() {
+    let root = old_store(&[steps::SHAPE_1]);
+    let held = everything(&Connection::open(store_of(root.path())).unwrap());
+    for _ in 0..5 {
+        fails_to_commit(root.path());
+    }
+    let copy = Connection::open(only_copy(root.path())).unwrap();
+    assert_eq!(everything(&copy), held);
+}
+
+#[test]
+fn the_copy_of_a_committed_change_outlives_any_number_of_failed_commits() {
+    let root = old_store(&[steps::SHAPE_1]);
+    drop(open(root.path()).unwrap());
+    let committed = names(root.path());
+    for _ in 0..5 {
+        fails_to_commit(root.path());
+    }
+    let after = names(root.path());
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(after.contains(&committed[0]), "{committed:?} in {after:?}");
+}
+
+#[test]
+fn failed_changes_of_a_store_that_differs_each_time_keep_three_copies() {
+    let root = old_store(&[steps::SHAPE_1]);
+    for revision in 0..6 {
+        set_revision(root.path(), revision);
+        fails_to_commit(root.path());
+    }
+    let names = names(root.path());
+    assert_eq!(names.len(), 3, "{names:?}");
+    let newest = Connection::open(folder(root.path()).join(&names[2])).unwrap();
+    let revision: i64 = newest
+        .query_row("SELECT revision FROM state", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(revision, 5);
 }
 
 /// Opens an old store that must stay as it is for want of a copy. Input: the root.
