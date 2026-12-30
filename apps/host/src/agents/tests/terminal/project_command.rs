@@ -23,6 +23,8 @@ use crate::store;
 use crate::switches::HostSwitches;
 use crate::workflow_host;
 
+mod editor;
+
 struct Saved(
     PathBuf,
     Arc<Mutex<AgentAccess>>,

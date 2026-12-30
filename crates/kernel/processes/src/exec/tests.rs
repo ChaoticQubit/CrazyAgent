@@ -50,6 +50,12 @@ fn started(runs: &Runs, owner: Owner, mode: &str) -> RunId {
         .unwrap_or_else(|code| panic!("start {mode}: {code}"))
 }
 
+/// Starts a child of `mode` as [`started`] does, with its stderr kept apart.
+fn started_apart(runs: &Runs, owner: Owner, mode: &str) -> Apart {
+    runs.start_apart(owner, &mut child(mode), &me(), false)
+        .unwrap_or_else(|code| panic!("start {mode}: {code}"))
+}
+
 /// Reads a run from 0 until it ends, following `next` and waiting while nothing is new.
 /// Inputs: the table, the owner and the run. Output: every byte read in order, and the last
 /// read, which says ended.
@@ -196,6 +202,56 @@ fn a_pipe_run_reads_its_output_and_exit_code_in_order() {
     assert_eq!(last.exit_code, Some(3));
 }
 
+/// A child writes to its stdout and its stderr by turns. A run with one stream gives both in the
+/// order they were written; with its stderr apart, each stream has its own bytes in order.
+#[test]
+fn a_stderr_kept_apart_is_no_part_of_the_output_and_one_stream_keeps_both_in_order() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let one = started(&runs, owner, "both:0");
+    let (all, last) = drained(&runs, owner, one);
+    assert_eq!(
+        &all[after_mark(&all)..],
+        b"one\nwarning: a\ntwo\nwarning: b\nthree\n"
+    );
+    assert_eq!(last.exit_code, Some(3));
+    let apart = started_apart(&runs, owner, "both:0");
+    let (all, last) = drained(&runs, owner, apart.id());
+    assert_eq!(&all[after_mark(&all)..], SAID);
+    assert_eq!(last.exit_code, Some(3));
+    let said = Said {
+        data: b"warning: a\nwarning: b\n".to_vec(),
+        whole: true,
+    };
+    assert_eq!(runs.said(owner, apart), Ok(said));
+    assert_eq!(runs.said(Owner(2), apart), Err(RUN_UNKNOWN));
+    runs.stop(owner, apart.id()).unwrap();
+    assert_eq!(runs.said(owner, apart), Err(RUN_UNKNOWN));
+}
+
+/// A child writes far more to its stderr than a pipe or the ring holds, between two lines of its
+/// output, and nobody reads it: the run still ends with its code and its whole output, and the
+/// newest bytes of the stderr are told as not all of it.
+#[test]
+fn a_flooded_stderr_neither_holds_up_the_run_nor_takes_from_its_output() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let flood = SAID_BYTES_MAX * 8;
+    let apart = started_apart(&runs, owner, &format!("both:{flood}"));
+    let (all, last) = drained(&runs, owner, apart.id());
+    assert_eq!(&all[after_mark(&all)..], SAID);
+    assert_eq!((last.dropped, last.exit_code), (0, Some(3)));
+    let said = runs.said(owner, apart).unwrap();
+    assert!(!said.whole);
+    assert_eq!(said.data.len(), SAID_BYTES_MAX);
+    assert!(said.data.ends_with(b"warning: b\n"));
+    let first = flood + b"warning: b\n".len() - SAID_BYTES_MAX;
+    let floods = said.data.iter().take(SAID_BYTES_MAX - 11).enumerate();
+    for (at, byte) in floods {
+        assert_eq!(*byte, flood_byte(first + at), "kept byte {at}");
+    }
+}
+
 /// A read from a position inside the output returns only the bytes after it.
 #[test]
 fn a_read_from_a_position_returns_only_what_follows_it() {
@@ -339,6 +395,11 @@ fn an_unconfined_command_is_refused_where_confinement_is_required_and_nothing_sp
     let mut command = child(&format!("marker:{}", marker.display()));
     assert_eq!(
         runs.start(owner, &mut command, &launcher, true)
+            .unwrap_err(),
+        NOT_CONFINED
+    );
+    assert_eq!(
+        runs.start_apart(owner, &mut command, &launcher, true)
             .unwrap_err(),
         NOT_CONFINED
     );
@@ -550,6 +611,7 @@ fn the_refusal_codes_and_bounds_are_the_published_values() {
     assert_eq!(RUNS_MAX, 32);
     assert_eq!(RUNS_PER_OWNER_MAX, 8);
     assert_eq!(KEPT_BYTES_MAX, 1024 * 1024);
+    assert_eq!(SAID_BYTES_MAX, 256 * 1024);
     assert_eq!(READ_BYTES_MAX, 64 * 1024);
     assert_eq!(WRITE_BYTES_MAX, 64 * 1024);
     assert_eq!(INPUT_QUEUED_BYTES_MAX, 64 * 1024);
@@ -593,6 +655,12 @@ impl Drop for Escaped {
 #[cfg(unix)]
 fn escaped(runs: &Runs, owner: Owner, exit_at: &Path) -> (RunId, Escaped) {
     let run = started(runs, owner, &format!("escape:{}", exit_at.display()));
+    (run, left_by(runs, owner, run))
+}
+
+/// The guard of the grandchild an `escape` child names. Inputs: the table, the owner and the run.
+#[cfg(unix)]
+fn left_by(runs: &Runs, owner: Owner, run: RunId) -> Escaped {
     let mut all = Vec::new();
     let mut from = 0;
     let named = poll_until(Instant::now() + WAIT, || {
@@ -603,7 +671,7 @@ fn escaped(runs: &Runs, owner: Owner, exit_at: &Path) -> (RunId, Escaped) {
     });
     assert!(named, "the escape child never named its pids");
     let pids = named_pids(&all);
-    (run, Escaped(pids[1]))
+    Escaped(pids[1])
 }
 
 /// Writes input until the queue is full after the writer moved bytes into the pipe, which
@@ -653,6 +721,27 @@ fn an_escaped_descendant_holding_the_output_does_not_keep_the_reader_after_the_r
     let (_, last) = drained(&runs, owner, run);
     assert!(last.ended);
     assert_eq!(last.exit_code, Some(0));
+    threads_ended(&runs, Instant::now() + DRAIN_TIME + WAIT);
+    let pid = escaped.0;
+    drop(escaped);
+    gone(pid);
+}
+
+/// As the row above, for a run whose stderr is apart, which the grandchild holds too: the run
+/// ends, and so do its threads, the one that reads the stderr among them.
+#[cfg(unix)]
+#[test]
+fn an_escaped_descendant_holding_a_stderr_apart_does_not_keep_the_run_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let exit_at = folder.path().join("exit");
+    std::fs::write(&exit_at, b"").unwrap();
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let apart = started_apart(&runs, owner, &format!("escape:{}", exit_at.display()));
+    let escaped = left_by(&runs, owner, apart.id());
+    let (_, last) = drained(&runs, owner, apart.id());
+    assert_eq!((last.ended, last.exit_code), (true, Some(0)));
+    assert_eq!(runs.said(owner, apart).unwrap().data, b"");
     threads_ended(&runs, Instant::now() + DRAIN_TIME + WAIT);
     let pid = escaped.0;
     drop(escaped);
@@ -732,7 +821,7 @@ fn stop_ends_an_escaped_descendant_while_the_leader_lives() {
 
 /// The child process of the exec rows: re-entered from this test binary with its mode in
 /// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
-/// more. Modes: `say`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
+/// more. Modes: `say`, `both:N`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
 /// `leave:LOCK`, `marker:PATH` and, on Unix, `escape:PATH`.
 #[test]
 #[ignore = "run only by the exec rows as their child process"]
@@ -747,6 +836,23 @@ fn child_process() {
     match kind {
         "say" => {
             out.write_all(SAID).unwrap();
+            out.flush().unwrap();
+            std::process::exit(3);
+        }
+        "both" => {
+            let flood: Vec<u8> = (0..arg.parse().unwrap()).map(flood_byte).collect();
+            let mut err = std::io::stderr().lock();
+            let first: &[u8] = if flood.is_empty() {
+                b"warning: a\n"
+            } else {
+                &flood
+            };
+            for (line, warning) in [("one\n", first), ("two\n", b"warning: b\n")] {
+                out.write_all(line.as_bytes()).unwrap();
+                out.flush().unwrap();
+                err.write_all(warning).unwrap();
+            }
+            out.write_all(b"three\n").unwrap();
             out.flush().unwrap();
             std::process::exit(3);
         }
@@ -884,6 +990,51 @@ fn unconfirming(
     Ok((child, Some(Box::new(Unconfirming))))
 }
 
+/// A containment that confirms at once.
+struct Confirming;
+
+impl Containment for Confirming {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        Ok(())
+    }
+}
+
+fn confirming(
+    command: &mut Command,
+) -> std::io::Result<(std::process::Child, Option<Box<dyn Containment>>)> {
+    let child = crate::spawn_gate::spawn(command)?;
+    Ok((child, Some(Box::new(Confirming))))
+}
+
+#[test]
+fn a_run_says_what_is_known_of_its_processes_however_it_ended() {
+    let alone = if cfg!(unix) {
+        &[End::Untold][..]
+    } else {
+        &[End::Untold, End::Whole]
+    };
+    for (runs, known) in [
+        (Runs::contained(confirming), &[End::Whole][..]),
+        (Runs::contained(unconfirming), &[End::Unconfirmed]),
+        (Runs::default(), alone),
+    ] {
+        let owner = Owner(1);
+        let killed = started(&runs, owner, "echo");
+        assert_eq!(runs.end(owner, killed), Ok(End::Open));
+        let end = runs.kill(owner, killed).expect("a run");
+        assert!(known.contains(&end), "{end:?}");
+        assert!(runs.read(owner, killed, 0).is_ok(), "it stays readable");
+        assert_eq!(runs.end(owner, killed), Ok(end));
+        assert_eq!(runs.kill(owner, killed), Ok(end));
+        let ended = started(&runs, owner, "say");
+        drained(&runs, owner, ended);
+        let end = runs.end(owner, ended).expect("a run");
+        assert!(known.contains(&end), "{end:?}");
+        assert_eq!(runs.end(Owner(2), ended), Err(RUN_UNKNOWN));
+        assert_eq!(runs.kill(Owner(2), ended), Err(RUN_UNKNOWN));
+    }
+}
+
 #[test]
 fn a_stop_of_a_run_not_confirmed_ended_is_refused() {
     let runs = Runs::contained(unconfirming);
@@ -894,6 +1045,78 @@ fn a_stop_of_a_run_not_confirmed_ended_is_refused() {
     drained(&runs, owner, ended);
     assert_eq!(runs.stop(owner, ended), Err(CLEANUP_UNCONFIRMED));
     assert_eq!(runs.stop(owner, ended), Err(RUN_UNKNOWN));
+}
+
+/// How often the table asked a [`Telling`] what it had done.
+#[cfg(target_os = "macos")]
+static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A containment that counts how often it is asked what it did.
+#[cfg(target_os = "macos")]
+struct Telling;
+
+#[cfg(target_os = "macos")]
+impl Containment for Telling {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    fn told(&mut self) -> String {
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        " told".to_owned()
+    }
+}
+
+/// A run that a signal ended asks its containment what it had done, once, however early the
+/// signal came; a run that exited by itself does not.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_a_signal_ended_asks_its_containment_what_it_did() {
+    let runs = Runs::contained(|command| {
+        let child = crate::spawn_gate::spawn(command)?;
+        Ok((child, Some(Box::new(Telling))))
+    });
+    let owner = Owner(1);
+    for (script, asked) in [
+        ("exit 3", 0),
+        ("/bin/sleep 0.3; kill -KILL $$", 1),
+        ("kill -KILL $$", 2),
+    ] {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        let run = runs
+            .start(owner, &mut command, Path::new("/bin/sh"), true)
+            .expect("started");
+        drained(&runs, owner, run);
+        let seen = ASKED.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(seen, asked, "{script}");
+    }
+}
+
+/// A run whose table ended its containment while the leader still ran says so, so that signal
+/// does not read as one from outside.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_its_table_ended_first_says_so() {
+    let runs = Runs::contained(unconfirming);
+    let owner = Owner(1);
+    let mut command = Command::new("/bin/sleep");
+    command.arg("60");
+    let id = runs
+        .start(owner, &mut command, Path::new("/bin/sleep"), true)
+        .expect("started");
+    let run = runs.found(owner, id).expect("the run");
+    let mut life = locked(&run.life);
+    noted(&mut life);
+    assert_eq!(life.reason, "");
+    end_group(&mut life);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    assert!(poll_until(until, || {
+        noted(&mut life);
+        !life.reason.is_empty()
+    }));
+    assert!(life.reason.starts_with(" sender="), "{}", life.reason);
+    assert!(life.reason.ends_with(ENDED_FIRST), "{}", life.reason);
 }
 
 /// Runs a shell that says `done` after a moment and exits 3. Input: the table. Output: what
@@ -934,12 +1157,23 @@ fn a_run_outlives_a_failed_watch() {
     hooks::refuse_pidfd(None);
 }
 
+/// Lets the leader of a run that waits for a file exit, and takes its status before the run
+/// can. Inputs: the table, the owner, the run and the file.
+#[cfg(unix)]
+fn status_taken(runs: &Runs, owner: Owner, run: RunId, release: &Path) {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let run = runs.found(owner, run).expect("the run");
+    let life = locked(&run.life);
+    std::fs::write(release, b"").unwrap();
+    let leader = Pid::from_raw(i32::try_from(life.group).unwrap()).unwrap();
+    waitid(WaitId::Pid(leader), WaitIdOptions::EXITED).expect("its status is taken");
+}
+
 /// Each way a run can end reads as its own value: a code, a signal by its number, and a
 /// leader whose status someone else took.
 #[cfg(unix)]
 #[test]
 fn every_way_a_run_ends_has_its_own_value() {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     let folder = tempfile::tempdir().unwrap();
     let release = folder.path().join("release");
     let runs = Runs::default();
@@ -960,12 +1194,7 @@ fn every_way_a_run_ends_has_its_own_value() {
         assert_eq!(last.exit_code, ending.code(), "{script}");
     }
     let taken = shell("while [ ! -e \"$1\" ]; do :; done");
-    let run = runs.found(owner, taken).expect("the run");
-    let life = locked(&run.life);
-    std::fs::write(&release, b"").unwrap();
-    let leader = Pid::from_raw(i32::try_from(life.group).unwrap()).unwrap();
-    waitid(WaitId::Pid(leader), WaitIdOptions::EXITED).expect("its status is taken");
-    drop(life);
+    status_taken(&runs, owner, taken, &release);
     let (_, last) = drained(&runs, owner, taken);
     let gone = rustix::io::Errno::CHILD.raw_os_error();
     assert_eq!(last.ending, Some(Ending::ReapFailed(gone)));
@@ -1001,4 +1230,38 @@ fn a_run_that_cannot_be_watched_says_so() {
     let failed = Ending::WatchFailed(Errno::PERM.raw_os_error());
     assert_eq!(last.ending, Some(failed));
     assert_eq!(last.exit_code, None);
+}
+
+/// A run whose leader was not seen to end is never known to have ended whole, whatever its
+/// containment confirmed, and a stop of it is not refused for that.
+#[cfg(unix)]
+#[test]
+fn a_run_not_seen_to_end_is_not_confirmed_ended() {
+    use crate::exit_wait::tests::hooks;
+    use rustix::io::Errno;
+    let runs = Runs::contained(confirming);
+    let owner = Owner(1);
+    let shell = |script: &str, file: &Path| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script, "sh"]).arg(file);
+        runs.start(owner, &mut command, Path::new("/bin/sh"), true)
+            .expect("started")
+    };
+    let told = |run: RunId, ending: Ending| {
+        assert_eq!(drained(&runs, owner, run).1.ending, Some(ending));
+        assert_eq!(runs.end(owner, run), Ok(End::Untold), "{ending}");
+        assert_eq!(runs.kill(owner, run), Ok(End::Untold), "{ending}");
+        assert_eq!(runs.stop(owner, run), Ok(()), "{ending}");
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let release = folder.path().join("release");
+    let taken = shell("while [ ! -e \"$1\" ]; do :; done", &release);
+    status_taken(&runs, owner, taken, &release);
+    told(taken, Ending::ReapFailed(Errno::CHILD.raw_os_error()));
+    hooks::fail_poll(Some(Errno::INVAL));
+    hooks::fail_look(Some(Errno::PERM));
+    let unwatched = shell("/bin/sleep 5", &release);
+    hooks::fail_poll(None);
+    hooks::fail_look(None);
+    told(unwatched, Ending::WatchFailed(Errno::PERM.raw_os_error()));
 }

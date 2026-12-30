@@ -41,6 +41,20 @@ test("signed out offers one press to sign in and one to paste, and no field", as
   assert.deepEqual(plugin.calls.at(-1), ["github.save_token", {}]);
 });
 
+test("every step of signing in stands in one card, under what went wrong", async () => {
+  const states = [{}, { state: "starting" }, waiting().ok, { state: "signed_in", login: "octocat", method: "device" }, { problem: "github_code_expired" }];
+  for (const state of states) {
+    const { desktop: { page } } = await open(status(state));
+    const [root] = page.nodes;
+    const inside = (at) => [at, ...(page.nodes[at].children ?? []).flatMap(inside)];
+    const top = root.children.map((at) => page.nodes[at].component.kind);
+    assert.deepEqual(top, state.problem ? ["heading", "notice", "card"] : ["heading", "card"], JSON.stringify(state));
+    const card = inside(root.children.at(-1)).map((at) => page.nodes[at].component);
+    assert.equal(card.filter((part) => part.kind === "button").length, actions(page).length);
+    assert.ok(card.some((part) => part.kind === "heading" && part.text === "Your account"));
+  }
+});
+
 test("starting and checking say what is happening and can be cancelled", async () => {
   for (const [state, said] of [["starting", "Asking GitHub for a code"], ["checking", "Checking the sign-in with GitHub"]]) {
     const { plugin, desktop } = await open(status({ state }), { "github.cancel_sign_in": ok(null) });

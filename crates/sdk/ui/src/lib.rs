@@ -284,7 +284,18 @@ pub struct Action {
     pub inputs: Vec<String>,
 }
 
-/// One option of a select or a segmented control: the value sent and the label shown.
+/// What a button waits for: it stays off, with `why` beside it, until one of the `any` inputs
+/// holds something. A field holds something once it has more than blanks, a switch once it is
+/// on and a radio group once one choice is picked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Needs {
+    pub any: Vec<String>,
+    pub why: String,
+}
+
+/// One option of a select, a segmented control or a radio group: the value sent and the label
+/// shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Choice {
@@ -390,7 +401,7 @@ pub enum Feature {
 
 /// The components a page is built from. Containers are stack, list, list row, card, dialog,
 /// drawer, tabs, split, grid, form, menu and fold; every other component is a leaf. A menu
-/// holds at most [`ITEMS_MAX`] buttons behind its label; a fold hides its children under a
+/// holds at most [`ITEMS_MAX`] buttons, none with needs, behind its label; a fold hides its children under a
 /// title until opened. `OwnerConfirmation` is
 /// reserved for the clients' own drawing and is refused in any page. A key list's `key_width`
 /// is a TUI-only hint for its key column in cells; None means the longest key plus two. A
@@ -404,7 +415,8 @@ pub enum Feature {
 /// [`GRID_COLUMNS_MAX`]. A message leaf is one message: its author in its tone, its plain
 /// text and an optional time label, each a checked text the library never reads as a clock.
 /// A meter leaf is one share of a whole: its label, `percent` from 0 to 100 as a bar in its
-/// tone, and the words that say the same, which the TUI shows alone.
+/// tone, and the words that say the same, which the TUI shows alone. A radio group takes one
+/// of its choices and may start with none picked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Component {
@@ -428,6 +440,8 @@ pub enum Component {
         /// One of [`ICON_NAMES`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needs: Option<Needs>,
     },
     List {
         selectable: bool,
@@ -475,6 +489,14 @@ pub enum Component {
         /// Run when the owner picks another value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         change: Option<Action>,
+    },
+    RadioGroup {
+        id: String,
+        label: String,
+        choices: Vec<Choice>,
+        /// The choice picked at first; None sends empty text until the owner picks one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<u16>,
     },
     Switch {
         id: String,

@@ -589,7 +589,8 @@ impl Servers {
     ///
     /// # Errors
     ///
-    /// [`STOP_UNCONFIRMED`].
+    /// [`STOP_UNCONFIRMED`] when this stop, or an earlier one of an editor that is not running,
+    /// left a process that may still be there.
     pub fn touch(
         &self,
         project: &str,
@@ -601,6 +602,7 @@ impl Servers {
         };
         let mut stage = locked(&slot.stage);
         match &mut *stage {
+            Stage::Idle if self.unconfirmed(project) => Err(STOP_UNCONFIRMED),
             Stage::Idle | Stage::Ending => Ok(false),
             Stage::Opening(asked) => {
                 if *asked == Asked::Nothing {
@@ -625,6 +627,14 @@ impl Servers {
     pub fn unsaved(&self, project: &str) -> Option<bool> {
         match &*locked(&self.known(project)?.stage) {
             Stage::Running(running) => running.bridge.as_ref()?.unsaved(),
+            _ => None,
+        }
+    }
+
+    /// The bridge of a project's running editor, none while none runs.
+    pub(crate) fn bridge(&self, project: &str) -> Option<Arc<bridge::Served>> {
+        match &*locked(&self.known(project)?.stage) {
+            Stage::Running(running) => running.bridge.as_ref().map(Bridge::served),
             _ => None,
         }
     }
@@ -787,7 +797,7 @@ impl Servers {
         let server_data = folder.join("server-data");
         let extensions = folder.join("extensions");
         private(&extensions).map_err(|_| STATE)?;
-        let written = lock::write(folder, &server_data)?;
+        let written = lock::write(folder, &server_data, launch.policy.access)?;
         builtin::install(&extensions)?;
         let workspace = workspace::write(folder, &launch.root, &launch.agents)?;
         let (token_file, token) = token::issue(folder).map_err(|_| STATE)?;

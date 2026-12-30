@@ -37,18 +37,28 @@ use crate::store;
 use crate::switches::HostSwitches;
 
 mod account_home;
+#[cfg(target_os = "macos")]
+mod caching;
 mod codex;
 #[cfg(target_os = "macos")]
 pub(crate) mod detached;
+#[cfg(target_os = "macos")]
+mod editor_shell;
+mod harness_file;
 #[cfg(target_os = "macos")]
 mod installed;
 mod keyed;
 mod message;
 pub(in crate::agents) mod policy;
 mod question_tasks;
+#[cfg(target_os = "macos")]
+mod raise;
 mod repository;
+mod restore;
 mod sign_in;
 mod terminal;
+#[cfg(target_os = "macos")]
+mod terminal_git;
 mod usage;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -370,13 +380,15 @@ fn provider(
     let home = PathBuf::from(&env[0].1);
     let folders = vec![bin.to_path_buf(), "/usr/bin".into(), "/bin".into()];
     let places = Places::new(folders, Some(home), host_finding_seed(&layout));
-    AgentCaps::new(
+    let mut caps = AgentCaps::new(
         layout,
         places,
         Box::new(OneProject(project.to_path_buf())),
         Box::new(accounts.clone()),
     )
-    .expect("the provider")
+    .expect("the provider");
+    caps.answer_within = WAIT;
+    caps
 }
 
 #[test]
@@ -884,6 +896,7 @@ fn the_dispatcher_starts_an_agent_that_cannot_read_a_hidden_folder() {
 pub(super) struct Stored {
     pub(super) agents: AgentCaps,
     pub(super) state_root: PathBuf,
+    #[cfg(target_os = "macos")]
     pub(super) bin: PathBuf,
     writer: Connection,
     project: PathBuf,
@@ -971,6 +984,7 @@ pub(super) fn stored(script: &str, hide: bool) -> Stored {
     Stored {
         agents,
         state_root,
+        #[cfg(target_os = "macos")]
         bin,
         writer,
         project,

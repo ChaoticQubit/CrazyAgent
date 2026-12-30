@@ -1,13 +1,16 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use sdk::Refusal;
 use sdk::generated::agents::{CleanupMode, CleanupSettings};
 use serde_json::{Value, json};
 
+use super::activity::{self, Told};
+use super::land::ignored::ignored_since;
 use super::land::remove_real_folder;
-use super::records::State;
+use super::records::{Record, State};
 use super::{AgentCaps, Held, failed, kept, now_ms, rejected};
 
 /// The file of the cleanup choice, beside the records and never read as one.
@@ -26,16 +29,18 @@ const PREFIX: &str = "ag-";
 const LEFTOVERS_MAX: usize = 256;
 
 impl AgentCaps {
-    /// The saved choice; 2.4.4's default, after one day, when none is saved or readable.
+    /// The saved choice; after one day when none is saved. One that cannot be read removes no
+    /// copy.
     pub(super) fn cleanup_settings(held: &Held) -> CleanupSettings {
-        let saved: Value = fs::read(held.records.folder().join(CLEANUP_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or(Value::Null);
+        let saved = match fs::read(held.records.folder().join(CLEANUP_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            Err(error) if error.kind() == ErrorKind::NotFound => json!({ "mode": "after_days" }),
+            Err(_) => Value::Null,
+        };
         let mode = match saved["mode"].as_str() {
             Some("once_landed") => CleanupMode::OnceLanded,
-            Some("manual") => CleanupMode::Manual,
-            _ => CleanupMode::AfterDays,
+            Some("after_days") => CleanupMode::AfterDays,
+            _ => CleanupMode::Manual,
         };
         let days = saved["days"]
             .as_u64()
@@ -63,23 +68,54 @@ impl AgentCaps {
     }
 
     /// Removes the copies of agents accepted longer ago than the chosen days. Only accepted
-    /// agents lose a copy without being asked; unaccepted work stays.
-    pub(super) fn expire(&self, held: &Held) {
+    /// agents lose a copy without being asked; unaccepted work stays, and so does a copy that
+    /// was written to since.
+    pub(super) fn expire(&self, held: &mut Held) {
         let settings = Self::cleanup_settings(held);
         if settings.mode != CleanupMode::AfterDays {
             return;
         }
         let before = now_ms().saturating_sub(u64::from(settings.days) * DAY_MS);
-        for record in held.records.all() {
-            if record.state == State::Accepted
+        let over = |record: &&Record| {
+            record.state == State::Accepted
+                && !record.copy_changed
                 && record.accepted_at_ms <= before
                 && Self::worktree(record).exists()
-            {
-                match self.remove_copy(record) {
-                    Ok(()) => kept::forget(self.layout.state_root(), &record.id),
-                    Err(code) => eprintln!("agents_cleanup_failed id={} code={code}", record.id),
+        };
+        let over: Vec<Record> = held.records.all().filter(over).cloned().collect();
+        for record in over {
+            let git = self.git(&record.root);
+            let landed = record.kept.as_ref().ok_or("agents_changes_lost");
+            match landed.and_then(|commit| git.tree_of(commit)) {
+                Ok(tree) => self.clean_up(held, record, &tree),
+                Err(code) => eprintln!("agents_cleanup_failed id={} code={code}", record.id),
+            }
+        }
+    }
+
+    /// Removes the copy of an accepted agent unless it was written to since, files git ignores
+    /// included, or cannot all be looked at. Such a copy
+    /// stays until the owner removes it, and Activity says once that it does and why.
+    /// Inputs: what is held, the agent's record and the tree of its files as accepted.
+    pub(super) fn clean_up(&self, held: &mut Held, mut record: Record, accepted: &str) {
+        let root = record.root.clone();
+        let git = self.git(&root);
+        let now = Self::agent_snapshot(&git, &record);
+        let cleaned = now.and_then(|(_, tree)| {
+            if tree == accepted && !ignored_since(&git, &record, record.accepted_at_ms) {
+                self.remove_copy(&record)?;
+                kept::forget(self.layout.state_root(), &record.id);
+            } else {
+                activity::tell(self.layout.state_root(), &record, Told::CopyStays, now_ms());
+                record.copy_changed = true;
+                if Self::put(held, record.clone()).is_err() {
+                    held.records.hold(record.clone());
                 }
             }
+            Ok(())
+        });
+        if let Err(code) = cleaned {
+            eprintln!("agents_cleanup_failed id={} code={code}", record.id);
         }
     }
 

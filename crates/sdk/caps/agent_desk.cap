@@ -6,7 +6,7 @@ type ActivityList { items: list<Activity>, more: bool }
 type AgentList { items: list<Agent>, more: bool }
 type AgentCount { project: text, running: u32 }
 type AgentCounts { items: list<AgentCount>, places: list<AgentCount>, more: bool }
-type ChangedFile { path: text, status: text }
+type ChangedFile { path: text, status: text, part: option<u32> }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }
 type BranchList { items: list<text> }
@@ -98,6 +98,18 @@ capability agent_desk.accept_unshown(id: text, tree: text, message: text) -> Acc
   confirm: owner
   words: "Remove agent work and commit your own files"
 capability agent_desk.discard(id: text, tree: text) -> unit
+  tier: t2
+  needs: agent_desk.confirm
+  access: write
+  confirm: owner
+  words: "Remove agent work and commit your own files"
+type Unkept { files: list<text> }
+capability agent_desk.unkept(id: text) -> Unkept
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.discard_without(id: text, tree: text, files: list<text>) -> unit
   tier: t2
   needs: agent_desk.confirm
   access: write

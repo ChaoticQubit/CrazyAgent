@@ -357,8 +357,10 @@ fn a_server_that_never_answers_holds_up_no_other_and_a_caller_that_leaves_gives_
         .map(|_| ask(&relay, "POST /slow", &stuck, "", "{}"))
         .collect();
     until("every place taken", || slow.count() == SERVER_REQUESTS_MAX);
-    let turned = whole(ask(&relay, "POST /slow", &stuck, "", "{}"));
-    assert!(turned.starts_with("HTTP/1.1 503 "), "{turned}");
+    for _ in 0..2 {
+        let turned = whole(ask(&relay, "POST /slow", &stuck, "", "{}"));
+        assert!(turned.starts_with("HTTP/1.1 503 "), "{turned}");
+    }
     let other = whole(ask(&relay, "POST /quick", &fine, "", "{}"));
     assert!(other.ends_with("quick"), "{other}");
     drop(held.pop());
@@ -392,6 +394,11 @@ fn ending_the_relay_ends_its_streams_and_its_tokens() {
 
 #[test]
 fn only_an_address_the_owner_can_mean_is_taken() {
+    let relayed = *kernel_sandbox::ports::RELAY_PORTS.start() + 2;
+    for host in ["127.0.0.1", "2130706433"] {
+        let kept = format!("http://{host}:{relayed}/mcp");
+        assert!(Place::of(&kept).is_none(), "{kept}");
+    }
     for good in [
         "https://docs.example/mcp",
         "https://docs.example:8443/mcp?team=7",
@@ -437,8 +444,6 @@ fn only_an_address_the_owner_can_mean_is_taken() {
         "https://１０.0.0.1/mcp",
         "http://127.0.0.1./mcp",
         "http://localhost./mcp",
-        "http://127.0.0.1:41430/mcp",
-        "http://2130706433:41430/mcp",
         "https://10.0.0.1:2375/mcp",
         "ftp://docs.example/mcp",
     ] {

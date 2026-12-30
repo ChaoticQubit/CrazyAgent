@@ -26,6 +26,7 @@ const HOME_VARIABLE: &str = if cfg!(windows) {
 };
 
 /// Why a launch's hook folder is not made.
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum NoHookFolder {
     /// The home's path holds a space or another character a shell reads.
@@ -114,6 +115,7 @@ impl HostLayout {
     /// Makes one launch's hook folder, new, only the owner's, after checking the folders it
     /// is in. Its path is written into commands as it is, so it holds nothing a shell splits
     /// or reads. Input: the agent home. Output: the folder, or why not.
+    #[cfg(unix)]
     pub(crate) fn make_hook_folder(&self, agent_home: &Path) -> Result<PathBuf, NoHookFolder> {
         let folder = self.hook_folder(agent_home).ok_or(NoHookFolder::Unsafe)?;
         let plain = folder.to_str().is_some_and(|path| {

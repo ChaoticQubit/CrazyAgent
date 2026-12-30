@@ -413,6 +413,28 @@ pub fn bind_tcp_std_exclusive(address: std::net::SocketAddr) -> io::Result<std::
     Ok(std::net::TcpListener::from(socket))
 }
 
+/// Lets a later bind that sets `SO_REUSEADDR` take the port of an exclusively bound listener
+/// once nothing listens on it, while its closed connections still wait. Linux asks the option
+/// of the waiting sockets too, and an accepted connection takes it from its listener; while
+/// the listener listens, Linux refuses every other bind of the port, whatever that bind sets.
+/// Elsewhere the new bind's option is enough and nothing is set. Input: the listening socket.
+/// Output: done.
+#[cfg(unix)]
+pub fn keep_port_rebindable(listener: &std::net::TcpListener) -> io::Result<()> {
+    if cfg!(target_os = "linux") {
+        use nix::sys::socket::{setsockopt, sockopt::ReuseAddr};
+        setsockopt(listener, ReuseAddr, &true)?;
+    }
+    Ok(())
+}
+
+/// The [`keep_port_rebindable`] of Windows, which has nothing to set. Input: the listening
+/// socket. Output: done.
+#[cfg(not(unix))]
+pub fn keep_port_rebindable(_listener: &std::net::TcpListener) -> io::Result<()> {
+    Ok(())
+}
+
 /// The [`bind_tcp_std_exclusive`] of Windows, whose `std` bind sets no `SO_REUSEADDR` yet
 /// sits beside a listener on another address of the port: it binds, then reads the system's
 /// listener table and fails with `AddrInUse` when such a listener holds the port. A listener

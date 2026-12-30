@@ -55,5 +55,8 @@ export async function act(host: Host, action: { readonly id: string }): Promise<
   if (action.id === "needs:toggle") expanded = !expanded;
   else if (action.id === "found:first") folders.after = null;
   else if (action.id === "found:more") folders.after = folders.next;
-  else if (action.id.startsWith("adopt:")) await addFolder(host, Number(action.id.slice("adopt:".length)));
+  else if (action.id.startsWith("adopt:")) {
+    const [turn, at] = action.id.slice("adopt:".length).split(":");
+    await addFolder(host, Number(turn), Number(at));
+  }
 }

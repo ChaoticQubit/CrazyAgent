@@ -1,21 +1,25 @@
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use kernel_processes::exec::{Ending, Owner, RunId, Runs};
+use kernel_processes::exec::{Apart, Ending, Owner, Runs, Said};
 use landing::diff::DIFF_BYTES_MAX;
-use landing::{Identity, IdentityKey, LISTING_BYTES_MAX, Lease, Prefix, Verb};
+use landing::reads::{self, Tip};
+use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use super::land::below::Below;
-use super::land::list::{Noted, Same};
-use super::land::settle::INDEX_LEFT;
-use super::land::steps::at;
+use super::land::list::{INDEX_LOCK, Noted, Same};
+use super::land::settle::{INDEX_LEFT, UNSETTLED};
+use super::land::steps::{at, git_began, git_ended};
 use super::land::swap::lease_name;
 use crate::layout::{HostLayout, repo_sandbox};
+use crate::plain_file;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
 /// The failure of a git run that could not start in its sandbox.
@@ -27,14 +31,14 @@ pub(crate) const FAILED: &str = "agents_git_failed";
 /// The most bytes kept of one git run's output.
 const OUTPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
 
-/// The longest one git run is waited for.
-const WAIT_MAX: Duration = Duration::from_secs(120);
+/// The longest one git run is waited for by a call.
+pub(crate) const WAIT_MAX: Duration = Duration::from_secs(120);
 
 /// The wait between two reads of a quiet run.
 const POLL: Duration = Duration::from_millis(2);
 
-/// The lock git holds the owner's index with, below the git folder.
-const INDEX_LOCK: &[u8] = b"index.lock";
+/// The refusal while the project is on no branch.
+pub(crate) const DETACHED: &str = "agents_head_detached";
 
 /// The settings the host refuses a repository for, because git would start a program they
 /// name while it reads or writes files.
@@ -56,34 +60,71 @@ pub(crate) struct Git<'a> {
     pub(crate) exec: &'a ExecCaps,
     pub(crate) runs: &'a Runs,
     pub(crate) root: &'a Path,
+    /// The longest one run is waited for.
+    pub(crate) wait_max: Duration,
+    pub(crate) owner: OnceCell<Identity>,
 }
 
-/// A git run's exit code and output, standard error included.
+/// The most bytes logged of what a failed git run printed, and of what it said.
+const LOGGED_BYTES_MAX: usize = 2048;
+
+/// What a git run left: its exit code, its answer, which is its standard output alone, and what
+/// it said on its standard error.
 pub(crate) struct Ran {
     pub(crate) code: i32,
     pub(crate) out: Vec<u8>,
+    pub(crate) said: Said,
+}
+
+/// The end of what a git said, as it is logged.
+fn logged(said: &Said) -> String {
+    let from = said.data.len().saturating_sub(LOGGED_BYTES_MAX);
+    String::from_utf8_lossy(&said.data[from..]).into_owned()
 }
 
 impl Ran {
-    /// The output of a run that ended with 0. Output: the bytes, or [`FAILED`] with git's
-    /// output logged.
+    /// The answer of a run that ended with 0. Output: the bytes, or [`FAILED`] with what git
+    /// said and printed logged.
     pub(crate) fn ok(self) -> Result<Vec<u8>, &'static str> {
+        self.heard().map(|(out, _)| out)
+    }
+
+    /// The answer of a run that ended with 0 and what git said beside it. Output: both, or the
+    /// failure as [`Ran::ok`] gives it.
+    pub(crate) fn heard(self) -> Result<(Vec<u8>, Said), &'static str> {
         if self.code == 0 {
-            return Ok(self.out);
+            return Ok((self.out, self.said));
         }
         eprintln!(
-            "agents_git_failed code={} out={}",
+            "{FAILED} code={} said={} out={}",
             self.code,
-            String::from_utf8_lossy(&self.out[..self.out.len().min(2048)])
+            logged(&self.said),
+            String::from_utf8_lossy(&self.out[..self.out.len().min(LOGGED_BYTES_MAX)])
         );
+        Err(FAILED)
+    }
+
+    /// The answer of a run that ended with 0 and said nothing, for a question whose answer lacks
+    /// what git warns of. Output: the bytes, or [`FAILED`] with what git said logged.
+    pub(crate) fn unwarned(self) -> Result<Vec<u8>, &'static str> {
+        let (out, said) = self.heard()?;
+        if said.whole && said.data.is_empty() {
+            return Ok(out);
+        }
+        eprintln!("{FAILED} whole={} said={}", said.whole, logged(&said));
         Err(FAILED)
     }
 }
 
+/// The most packs a project may have for a change to be staged as one more. Past some hundreds
+/// each git run takes longer to open them than the pack saves.
+pub(super) const PACKS_MAX: usize = 200;
+
 impl Git<'_> {
     /// What a verb that writes to a file wrote there, read from the run's own home so that
     /// no byte of it is lost. Inputs: what makes the verb from the file, and the bytes
-    /// wanted. Output: at most one byte more than `most`, or the failure.
+    /// wanted, past which git is stopped. Output: at most one byte more than `most`, or the
+    /// failure.
     fn filed(
         &self,
         verb: impl FnOnce(PathBuf) -> Verb,
@@ -93,6 +134,7 @@ impl Git<'_> {
         self.run_in(
             |home| Ok(verb(home.join(NAME))),
             &[],
+            |home| fs::symlink_metadata(home.join(NAME)).is_ok_and(|at| at.len() > most as u64),
             |home, ran| {
                 ran.ok()?;
                 let file = home.join(NAME);
@@ -100,7 +142,7 @@ impl Git<'_> {
                     return Err(FAILED);
                 }
                 let mut out = Vec::new();
-                fs::File::open(&file)
+                plain_file::opened(&file)
                     .and_then(|file| file.take(most as u64 + 1).read_to_end(&mut out))
                     .map_err(|_| FAILED)?;
                 Ok(out)
@@ -142,44 +184,58 @@ impl Git<'_> {
         })
     }
 
+    /// Stages everything in a working copy, as one pack while the project has few of them.
+    pub(crate) fn stage_all(&self, lease: &Lease) -> Result<(), &'static str> {
+        let packs = fs::read_dir(self.root.join(".git/objects/pack")).map_or(0, |found| {
+            let packs = found.flatten().map(|entry| entry.path());
+            packs
+                .filter(|path| path.extension().is_some_and(|end| end == "pack"))
+                .take(PACKS_MAX)
+                .count()
+        });
+        self.output(&Verb::StageAll {
+            lease: lease.clone(),
+            packed: packs < PACKS_MAX,
+        })
+        .map(drop)
+    }
+
     /// The output of a verb that must end with 0. Input: the verb. Output: the bytes.
     pub(crate) fn output(&self, verb: &Verb) -> Result<Vec<u8>, &'static str> {
         self.run(verb)?.ok()
     }
 
-    /// The identity the repository names for the owner's commits, else the engine's.
-    /// Output: the identity.
+    /// The identity the repository names for the owner's commits, else the engine's. It is
+    /// read once for one `Git`, so every commit of one change carries the same. Output: the
+    /// identity.
     pub(crate) fn owner_identity(&self) -> Result<Identity, &'static str> {
-        let read = |key| -> Result<Option<String>, &'static str> {
-            let ran = self.run(&Verb::IdentityGet { key })?;
-            let text = String::from_utf8_lossy(&ran.out);
-            Ok((ran.code == 0)
-                .then(|| text.lines().next_back().unwrap_or_default().to_owned())
-                .filter(|value| !value.trim().is_empty()))
-        };
-        Ok(
-            match (read(IdentityKey::Name)?, read(IdentityKey::Email)?) {
-                (Some(name), Some(email)) => Identity { name, email },
-                _ => landing::engine_identity(),
-            },
-        )
+        if let Some(known) = self.owner.get() {
+            return Ok(known.clone());
+        }
+        let ran = self.run(&Verb::OwnerIdentity)?;
+        let found = Some(ran)
+            .filter(|ran| ran.code == 0)
+            .and_then(|ran| reads::identity(&ran.out))
+            .unwrap_or_else(landing::engine_identity);
+        Ok(self.owner.get_or_init(|| found).clone())
     }
 
     /// Runs one verb to its end. Input: the verb. Output: its code and output, or the
     /// failure code.
     pub(crate) fn run(&self, verb: &Verb) -> Result<Ran, &'static str> {
-        self.run_in(|_| Ok(verb.clone()), &[], |_, ran| Ok(ran))
+        self.run_in(|_| Ok(verb.clone()), &[], |_| false, |_, ran| Ok(ran))
     }
 
     /// What a verb that reads its input prints. Inputs: the verb and the input. Output: the
     /// bytes, or the failure.
     pub(crate) fn told(&self, verb: &Verb, input: &[u8]) -> Result<Vec<u8>, &'static str> {
-        self.run_in(|_| Ok(verb.clone()), input, |_, ran| ran.ok())
+        self.run_in(|_| Ok(verb.clone()), input, |_| false, |_, ran| ran.ok())
     }
 
     /// The files git would add to the root, read with a throwaway repository in the run's
     /// own home, so nothing under the root is written. The root's exclude file is heeded
-    /// when it has a repository. Output: the paths, each ended by NUL, or the failure code.
+    /// when it has a repository. Output: the paths, each ended by NUL, or the failure code, also
+    /// when git warns, since it then left out a folder or heeded no ignore file.
     pub(crate) fn untracked(&self) -> Result<Vec<u8>, &'static str> {
         let exclude = self.root.join(".git/info/exclude");
         let make = |home: &Path| {
@@ -188,8 +244,10 @@ impl Git<'_> {
                 fs::create_dir_all(gitdir.join(folder)).map_err(|_| FAILED)?;
             }
             fs::write(gitdir.join("HEAD"), "ref: refs/heads/main\n").map_err(|_| FAILED)?;
-            if fs::symlink_metadata(&exclude).is_ok_and(|found| found.is_file()) {
-                fs::copy(&exclude, gitdir.join("info/exclude")).map_err(|_| FAILED)?;
+            if let Ok(mut kept) = plain_file::opened(&exclude) {
+                fs::File::create(gitdir.join("info/exclude"))
+                    .and_then(|mut copy| std::io::copy(&mut kept, &mut copy))
+                    .map_err(|_| FAILED)?;
             }
             Ok(Verb::Untracked {
                 lease: Lease {
@@ -198,16 +256,18 @@ impl Git<'_> {
                 },
             })
         };
-        self.run_in(make, &[], |_, ran| ran.ok())
+        self.run_in(make, &[], |_| false, |_, ran| ran.unwarned())
     }
 
     /// [`Git::run`] for a verb that names a folder of the run's own home. Inputs: what
-    /// makes the verb from that home, the input it is given, and what is read before the
-    /// home is removed. Output: what that reads, or the failure.
+    /// makes the verb from that home, the input it is given, whether the run has written
+    /// enough there to be stopped, which counts as its end, and what is read before the home
+    /// is removed. Output: what that reads, or the failure.
     fn run_in<T>(
         &self,
         verb: impl FnOnce(&Path) -> Result<Verb, &'static str>,
         input: &[u8],
+        enough: impl Fn(&Path) -> bool,
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
         let prefix = Prefix {
@@ -227,10 +287,12 @@ impl Git<'_> {
         );
         let leaves = self.exec.reserve(&key, owner)?;
         let ran = verb(&leaves.home)
+            .inspect(git_began)
             .and_then(|verb| landing::argv(&prefix, &verb))
-            .and_then(|words| self.confined(&leaves, program, words, input))
+            .and_then(|words| self.confined(&leaves, program, words, input, &enough))
             .and_then(|ran| then(&leaves.home, ran));
         torn_down(&leaves.folder, &leaves.profile);
+        git_ended();
         ran
     }
 
@@ -242,6 +304,7 @@ impl Git<'_> {
         program: PathBuf,
         words: Vec<OsString>,
         input: &[u8],
+        enough: &dyn Fn(&Path) -> bool,
     ) -> Result<Ran, &'static str> {
         let installed = repo_sandbox(
             self.layout,
@@ -257,27 +320,32 @@ impl Git<'_> {
         let mut command = Command::new(program);
         command.args(words).current_dir(self.root);
         let confined = kernel_exec_cap::confined_git(&installed, self.root, &command)?;
-        let id = kernel_exec_cap::start(self.runs, leaves.owner, confined)?;
+        let run = kernel_exec_cap::start_apart(self.runs, leaves.owner, confined)?;
         let given = if input.is_empty() {
             Ok(())
         } else {
             let mut parts = input.chunks(INPUT_BYTES).chain([&[][..]]);
-            parts.try_for_each(|part| self.runs.write(leaves.owner, id, part))
+            parts.try_for_each(|part| self.runs.write(leaves.owner, run.id(), part))
         };
-        let ran = given.and_then(|()| self.collected(leaves.owner, id));
-        let _ = self.runs.stop(leaves.owner, id);
+        let ran = given.and_then(|()| self.collected(leaves.owner, run, &|| enough(&leaves.home)));
+        let _ = self.runs.stop(leaves.owner, run.id());
         ran
     }
 
-    /// Reads a run until it ends. Output: its code and output, [`FAILED`] when bytes were
-    /// dropped, the bound passed or the wait ran out. A run that ended without an exit code
-    /// answered nothing, so it is [`FAILED`] too, and how it ended is logged.
-    pub(super) fn collected(&self, owner: Owner, id: RunId) -> Result<Ran, &'static str> {
-        let deadline = Instant::now() + WAIT_MAX;
+    /// Reads a run until it ends or has written enough. Output: what it left, [`FAILED`] when bytes were dropped, the bound passed or the wait ran out. A run that
+    /// ended without an exit code answered nothing, so it is [`FAILED`] too, and how it ended
+    /// is logged.
+    pub(super) fn collected(
+        &self,
+        owner: Owner,
+        run: Apart,
+        enough: &dyn Fn() -> bool,
+    ) -> Result<Ran, &'static str> {
+        let deadline = Instant::now() + self.wait_max;
         let mut out = Vec::new();
         let mut at = 0;
         loop {
-            let read = self.runs.read(owner, id, at)?;
+            let read = self.runs.read(owner, run.id(), at)?;
             if read.dropped > 0 || out.len() + read.data.len() > OUTPUT_BYTES_MAX {
                 return Err(FAILED);
             }
@@ -289,7 +357,12 @@ impl Git<'_> {
                     eprintln!("{FAILED} {ending} out_bytes={}", out.len());
                     return Err(FAILED);
                 };
-                return Ok(Ran { code, out });
+                let said = self.runs.said(owner, run)?;
+                return Ok(Ran { code, out, said });
+            }
+            if quiet && enough() {
+                let said = self.runs.said(owner, run)?;
+                return Ok(Ran { code: 0, out, said });
             }
             if quiet {
                 if Instant::now() >= deadline {
@@ -300,48 +373,42 @@ impl Git<'_> {
         }
     }
 
-    /// The object id a verb prints on its last line. Input: the verb. Output: the id.
+    /// The object id a verb prints. Input: the verb. Output: the id.
     pub(crate) fn id(&self, verb: &Verb) -> Result<String, &'static str> {
-        let out = self.run(verb)?.ok()?;
-        let text = String::from_utf8_lossy(&out);
-        let last = text.lines().next_back().unwrap_or_default();
-        landing::object_id(format!("{last}\n").as_bytes())
+        landing::object_id(&self.output(verb)?)
     }
 
-    /// The branch the project is on. Output: its short name, or `agents_head_detached`.
+    /// Where a branch is, read by one run. Input: the branch. Output: its commit, that
+    /// commit's tree and whether the project is on it, or none when one run cannot tell,
+    /// which the reads of one thing each then say why.
+    pub(crate) fn branch_tip(&self, branch: &str) -> Option<Tip> {
+        let ran = self.run(&Verb::BranchTip {
+            branch: branch.to_owned(),
+        });
+        let ran = ran.ok().filter(|ran| ran.code == 0)?;
+        reads::branch_tip(branch, &ran.out)
+    }
+
+    /// The branch the project is on. Output: its short name, `agents_head_detached` when it is
+    /// on none, or the failure when git cannot tell.
     pub(crate) fn current_branch(&self) -> Result<String, &'static str> {
+        const ON_NONE: i32 = 1;
         let ran = self.run(&Verb::CurrentBranch)?;
-        let text = String::from_utf8(ran.out).map_err(|_| FAILED)?;
-        let name = text.lines().next_back().unwrap_or_default();
-        if ran.code != 0 || name.is_empty() {
-            return Err("agents_head_detached");
+        if ran.code == ON_NONE {
+            return Err(DETACHED);
         }
-        Ok(name.to_owned())
+        let text = String::from_utf8(ran.ok()?).map_err(|_| FAILED)?;
+        let name = text.strip_suffix('\n').filter(|name| !name.is_empty());
+        name.map(str::to_owned).ok_or(FAILED)
     }
 
     /// Refuses a repository or worktree whose settings, as git reads them there, name a
     /// program to run over files. Input: the lease. Output: done, or
     /// `agents_repo_runs_programs`.
     pub(crate) fn no_programs(&self, lease: &Lease) -> Result<(), &'static str> {
-        let out = self
-            .run(&Verb::EffectiveConfig {
-                lease: lease.clone(),
-            })?
-            .ok()?;
-        let named = out.split(|byte| *byte == 0).any(|entry| {
-            let key = entry
-                .split(|byte| *byte == b'\n')
-                .next()
-                .unwrap_or_default();
-            let key = String::from_utf8_lossy(key).to_ascii_lowercase();
-            PROGRAM_SETTINGS
-                .iter()
-                .any(|(start, end)| key.starts_with(start) && key.ends_with(end))
-        });
-        if named {
-            return Err("agents_repo_runs_programs");
-        }
-        Ok(())
+        names_no_program(self.run(&Verb::EffectiveConfig {
+            lease: lease.clone(),
+        })?)
     }
 
     /// Makes the project's `worktrees` folder under its state folder, refusing a link or a
@@ -367,15 +434,14 @@ impl Git<'_> {
         let info = self.root.join(".git/info");
         real(&info)?;
         let exclude = info.join("exclude");
-        let found = fs::symlink_metadata(&exclude);
-        if found.as_ref().is_ok_and(|found| !found.is_file()) {
-            return Err(UNSAFE);
+        let mut text = Vec::new();
+        match plain_file::opened(&exclude) {
+            Ok(mut kept) => {
+                kept.read_to_end(&mut text).map_err(|_| UNSAFE)?;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(UNSAFE),
         }
-        let mut text = if found.is_ok() {
-            fs::read(&exclude).map_err(|_| UNSAFE)?
-        } else {
-            Vec::new()
-        };
         if text
             .split(|byte| *byte == b'\n')
             .any(|have| have == line.as_bytes())
@@ -387,8 +453,31 @@ impl Git<'_> {
         }
         text.extend_from_slice(line.as_bytes());
         text.push(b'\n');
-        fs::write(&exclude, text).map_err(|_| UNSAFE)
+        let mut options = fs::File::options();
+        options.write(true).create(true).truncate(true);
+        options
+            .custom_flags(plain_file::unfollowed())
+            .open(&exclude)
+            .and_then(|mut file| file.write_all(&text))
+            .map_err(|_| UNSAFE)
     }
+}
+
+/// Refuses settings that name a program to run over files. Input: the run that listed them,
+/// each a key, a newline and its value ended by NUL. Output: done, `agents_repo_runs_programs`,
+/// or [`FAILED`] when git warned, since the list may then lack some.
+pub(crate) fn names_no_program(ran: Ran) -> Result<(), &'static str> {
+    let out = ran.unwarned()?;
+    let named = out.split(|byte| *byte == 0).any(|entry| {
+        let key = entry.split(|byte| *byte == b'\n').next();
+        let key = String::from_utf8_lossy(key.unwrap_or_default()).to_ascii_lowercase();
+        let mut programs = PROGRAM_SETTINGS.iter();
+        programs.any(|(start, end)| key.starts_with(start) && key.ends_with(end))
+    });
+    if named {
+        return Err("agents_repo_runs_programs");
+    }
+    Ok(())
 }
 
 /// The failure for a link or a file where the host keeps a folder of its own in a project.
@@ -420,8 +509,8 @@ pub(crate) struct OwnerIndex {
 impl OwnerIndex {
     /// Locks the project's index and copies it. The change's list names the lock before it is
     /// in place. Inputs: the project folder and the change's list, on disk. Output: the held
-    /// index, or `agents_index_locked` while another git holds it, or
-    /// `agents_project_folder_unsafe`.
+    /// index, `agents_index_locked` while another git holds it, `agents_disk_cannot_lock` for
+    /// a disk that has no safe way to take the lock, or `agents_project_folder_unsafe`.
     pub(crate) fn take(root: &Path, noted: &mut Noted) -> Result<Self, &'static str> {
         const LOCKED: &str = "agents_index_locked";
         let project = Below::open(root).map_err(|_| UNSAFE)?;
@@ -443,8 +532,11 @@ impl OwnerIndex {
         let placed = noted.write().and_then(|()| {
             at("noted");
             held.git
-                .rename(&own, &held.git, INDEX_LOCK)
-                .map_err(|_| LOCKED)
+                .rename_new(&own, &held.git, INDEX_LOCK)
+                .map_err(|error| match error.kind() {
+                    ErrorKind::Unsupported => "agents_disk_cannot_lock",
+                    _ => LOCKED,
+                })
         });
         if placed.is_err() {
             let _ = held.git.remove_own(&own);
@@ -487,9 +579,7 @@ impl OwnerIndex {
             .git
             .remove_own(format!("{}/index", self.folder).as_bytes())
         {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err("agents_index_write_failed")
-            }
+            Err(error) if error.kind() != ErrorKind::NotFound => Err("agents_index_write_failed"),
             _ => Ok(()),
         }
     }
@@ -505,21 +595,33 @@ impl OwnerIndex {
     }
 
     /// Whether the project's index lock is still the one made here.
-    fn lock_ours(&self) -> bool {
-        let made = self.lock.metadata().ok();
-        made.is_some_and(|made| Same::of(&made).is(&self.git, INDEX_LOCK))
+    fn lock_ours(&self) -> std::io::Result<bool> {
+        Same::of(&self.lock.metadata()?).is(&self.git, INDEX_LOCK)
     }
 
     /// Puts the staged index in place of the owner's, once the branch has moved. Output:
-    /// done, or `agents_index_left_old`, which leaves a lock of another git where it is.
+    /// done, `agents_index_left_old`, which leaves a lock of another git where it is, or
+    /// `agents_landing_unsettled`, which leaves a lock that cannot be looked at or put in
+    /// place for the change's list.
     pub(crate) fn install(mut self) -> Result<(), &'static str> {
-        if !self.lock_ours() {
-            return Err(INDEX_LEFT);
+        let placed = self.lock_ours().and_then(|ours| {
+            if ours {
+                self.git.replace(INDEX_LOCK, b"index")?;
+            }
+            Ok(ours)
+        });
+        match placed {
+            Ok(true) => {
+                self.held = false;
+                Ok(())
+            }
+            Ok(false) => Err(INDEX_LEFT),
+            Err(error) => {
+                eprintln!("agents_index_write_failed {}", error.kind());
+                self.leave();
+                Err(UNSETTLED)
+            }
         }
-        let placed = self.git.replace(INDEX_LOCK, b"index");
-        placed.map_err(|_| INDEX_LEFT)?;
-        self.held = false;
-        Ok(())
     }
 
     /// Leaves the lock and the private folder for the change's list to settle.
@@ -533,7 +635,7 @@ impl Drop for OwnerIndex {
         if self.left || std::thread::panicking() {
             return;
         }
-        if self.held && self.lock_ours() {
+        if self.held && matches!(self.lock_ours(), Ok(true)) {
             let _ = self.git.remove_own(INDEX_LOCK);
         }
         let _ = self.git.remove_all_own(self.folder.as_bytes());

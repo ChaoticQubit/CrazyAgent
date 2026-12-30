@@ -147,6 +147,10 @@ impl Runs for Bus<'_> {
         programs::find(self.0, String::from(program))
     }
 
+    fn elsewhere(&mut self, program: &str) -> Result<Option<String>, Refusal> {
+        programs::elsewhere(self.0, String::from(program))
+    }
+
     fn pin(&mut self, program: &str) -> Result<Option<Pin>, Refusal> {
         programs::pin(self.0, String::from(program))
     }

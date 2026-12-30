@@ -42,13 +42,18 @@ export function shownGroups(places) {
     .filter(({ areas }) => areas.length > 0);
 }
 
-/** The names of every Settings area and project tab that no page is placed on. Input: the
- * placement table. Output: the names in list order. */
-export function laterNames(places) {
+/** What no build has yet, in two groups: the Settings areas and project tabs no page is placed
+ * on, then what the placed pages still miss. Input: the placement table. Output: a title and
+ * its names for each group that has any. */
+export function laterGroups(places) {
   const areas = SETTINGS_GROUPS.flatMap((each) => each.areas)
     .filter(({ id }) => !served(places, `settings/${id}`)).map(({ label }) => label);
-  return [...areas, ...PROJECT_TABS.filter(([route]) => !served(places, route)).map(([, label]) => label), ...MISSING];
+  const tabs = PROJECT_TABS.filter(([route]) => !served(places, route)).map(([, label]) => label);
+  return [["New pages", [...areas, ...tabs]], ["More on the pages you have", [...MISSING]]].filter(([, names]) => names.length > 0);
 }
+
+/** The names of all that comes later. Input: the placement table. Output: the names in order. */
+export const laterNames = (places) => laterGroups(places).flatMap(([, names]) => names);
 
 /** The area Settings opens for an asked one: that one when a page is placed on it, else the
  * first placed one, else the later list. Inputs: the placement table and the asked area.

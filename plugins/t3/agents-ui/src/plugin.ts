@@ -23,6 +23,7 @@ import { failed, words } from "./words.ts";
 
 const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged", ...QUESTION_KINDS];
 const LIST_PAGE = 64;
+const ROWS_ABOVE_QUESTION = 4;
 const TYPED_KEPT = 8;
 const TERMINAL_SHARE = 66;
 
@@ -148,20 +149,22 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const ready = form?.component.kind === "form";
   const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
   const note = shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown);
+  const question = await waitingQuestion(host, project);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
       ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(note ?? []),
-    ...await waitingQuestion(host, project),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
     ...(form !== null || inPlace ? [] : [block!]),
     ...(page.desktop && ready ? [] : begin),
+    ...(question.length > 0 && rows.length > ROWS_ABOVE_QUESTION ? [text("A question waits for you below.", "accent")] : []),
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
     ...pager("open", all.more && work.length + 1 >= LIST_PAGE),
+    ...question,
     ...(full ? await elsewhere(host, project, running, now) : []),
     ...await folds(closed, left, drawn, session, now),
     ...await usageCard(host, project, now),

@@ -184,3 +184,25 @@ pub(super) fn written(key: &[u8], text: &[u8], found: &mut Vec<Range<usize>>) {
         here.clear();
     }
 }
+
+/// The HTML numbers with more digits than any character needs, which only hide what they
+/// write. Inputs: the text and where each one is added.
+pub(super) fn overlong(text: &[u8], found: &mut Vec<Range<usize>>) {
+    let mut at = 0;
+    while let Some(next) = text[at..].windows(2).position(|pair| pair == b"&#") {
+        let start = at + next;
+        let mut end = start + 2;
+        let is_hex = matches!(text.get(end), Some(b'x' | b'X'));
+        end += usize::from(is_hex);
+        let digits = text[end..].iter().take_while(|byte| match is_hex {
+            true => byte.is_ascii_hexdigit(),
+            false => byte.is_ascii_digit(),
+        });
+        let digits = digits.count();
+        end += digits;
+        if digits > DIGITS_MAX {
+            found.push(start..end);
+        }
+        at = end;
+    }
+}

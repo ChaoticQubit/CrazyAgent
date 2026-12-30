@@ -1,21 +1,28 @@
 use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use landing::diff::{Status, raw};
+use kernel_sandbox::policy::AgentAccess;
 use landing::{Lease, RefKind, Verb, Why};
-use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, LandingMode};
-use sdk::{LIST_ITEMS_MAX, Refusal};
+use sdk::Refusal;
+use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
 
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
-use super::{AgentCaps, Held, failed, now_ms, rejected};
+use super::repository::bounded;
+use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
+use crate::project_policy::caches;
+use below::Below;
+use ignored::{Ignored, NOT_KEPT};
 use in_the_way::Tracked;
 use list::{List, Noted};
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
 use steps::at;
 
 pub(super) mod below;
+pub(super) mod ignored;
 mod in_the_way;
 pub(super) mod list;
 pub(super) mod settle;
@@ -73,9 +80,10 @@ impl AgentCaps {
     /// move. Output: the hold, or none while an agent's work is neither accepted nor
     /// discarded.
     pub(crate) fn all_closed(&self) -> Option<impl Sized + '_> {
+        let still = self.reads.changing(None);
         let held = self.held();
         let busy = held.records.all().any(|record| open(record).is_ok());
-        (!busy && !self.unsettled()).then_some(held)
+        (!busy && !self.unsettled()).then_some((still, held))
     }
 
     /// Commits everything in a working copy over `parent` without moving any branch.
@@ -86,13 +94,7 @@ impl AgentCaps {
         parent: &str,
         message: String,
     ) -> Result<(String, String), &'static str> {
-        git.no_programs(lease)?;
-        git.output(&Verb::StageAll {
-            lease: lease.clone(),
-        })?;
-        let tree = git.id(&Verb::WriteTree {
-            lease: lease.clone(),
-        })?;
+        let tree = Self::staged(git, lease)?;
         let commit = git.id(&Verb::Commit {
             tree: tree.clone(),
             parents: vec![parent.to_owned()],
@@ -100,6 +102,15 @@ impl AgentCaps {
             message,
         })?;
         Ok((commit, tree))
+    }
+
+    /// Stages everything in a working copy. Inputs: the git and the copy. Output: the tree.
+    pub(super) fn staged(git: &Git<'_>, lease: &Lease) -> Result<String, &'static str> {
+        git.no_programs(lease)?;
+        git.stage_all(lease)?;
+        git.id(&Verb::WriteTree {
+            lease: lease.clone(),
+        })
     }
 
     /// The agent's changes as a commit over its base, and that commit's tree.
@@ -113,51 +124,6 @@ impl AgentCaps {
             &record.base,
             subject(&record.task),
         )
-    }
-
-    /// One page of the files an agent changed since its base.
-    pub(super) fn changed(&self, held: &Held, id: &str, after: u32) -> Result<ChangeList, Refusal> {
-        let record = Self::record(held, id)?;
-        let git = self.git(&record.root);
-        let tip = match (&record.accepted, &record.kept) {
-            (Some((_, new)), _) => new.clone(),
-            (None, Some(kept)) => kept.clone(),
-            (None, None) => Self::agent_snapshot(&git, &record).map_err(failed)?.0,
-        };
-        let from = record
-            .accepted
-            .as_ref()
-            .map_or(&record.base, |(old, _)| old)
-            .clone();
-        let listed = git.changed(&from, &tip, true).map_err(failed)?;
-        let all = raw(&listed).map_err(failed)?;
-        let total = all.len();
-        let start = usize::try_from(after).map_err(|_| rejected("agents_after_invalid"))?;
-        if start > total {
-            return Err(rejected("agents_after_invalid"));
-        }
-        let files = all[start..]
-            .iter()
-            .take(LIST_ITEMS_MAX)
-            .map(|change| ChangedFile {
-                path: String::from_utf8_lossy(change.path).into_owned(),
-                status: match change.status {
-                    Status::Added => "added",
-                    Status::Deleted => "deleted",
-                    Status::Renamed(_) => "renamed",
-                    Status::Copied(_) => "copied",
-                    Status::Modified | Status::TypeChanged | Status::Unmerged | Status::Unknown => {
-                        "modified"
-                    }
-                }
-                .to_owned(),
-            })
-            .collect();
-        Ok(ChangeList {
-            files,
-            total: u32::try_from(total).map_err(|_| failed("agents_git_failed"))?,
-            cut: false,
-        })
     }
 
     /// The commit a branch is on, refused unless the project has that branch checked out.
@@ -177,15 +143,24 @@ impl AgentCaps {
     }
 
     /// The commit a branch is on. A chosen branch need not be checked out; the branch the
-    /// agent started from must be.
-    fn tip(git: &Git<'_>, branch: &str, chosen: bool) -> Result<String, &'static str> {
-        if !chosen {
-            return Self::checked_out(git, branch);
+    /// agent started from must be. Output: the commit, and its tree when that is known.
+    fn tip(
+        git: &Git<'_>,
+        branch: &str,
+        chosen: bool,
+    ) -> Result<(String, Option<String>), &'static str> {
+        if let Some(tip) = git.branch_tip(branch)
+            && (chosen || tip.checked_out)
+        {
+            return Ok((tip.commit, Some(tip.tree)));
         }
-        git.id(&Verb::BranchCommit {
+        if !chosen {
+            return Ok((Self::checked_out(git, branch)?, None));
+        }
+        let commit = git.id(&Verb::BranchCommit {
             branch: branch.to_owned(),
-        })
-        .map_err(|_| "agents_landing_branch_gone")
+        });
+        Ok((commit.map_err(|_| "agents_landing_branch_gone")?, None))
     }
 
     /// Merges `theirs` into `ours` over `base`. Output: the merged tree.
@@ -228,14 +203,24 @@ impl AgentCaps {
         let git = self.git(&root);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
         may_land(&git, &record.base, &snapshot, &tree, shown, read).map_err(failed)?;
-        if git.tree_of(&record.base).map_err(failed)? == tree {
+        let landing = Self::landing_of(held, &record.project);
+        let to = landing.map(|landing| {
+            let chosen = landing.branch.is_some();
+            let target = landing.branch.unwrap_or_else(|| record.target.clone());
+            let tip = Self::tip(&git, &target, chosen);
+            (landing.mode, chosen, target, tip)
+        });
+        let base = match &to {
+            Ok((.., Ok((old, Some(tree))))) if *old == record.base => tree.clone(),
+            _ => git.tree_of(&record.base).map_err(failed)?,
+        };
+        if base == tree {
             return Err(rejected("agents_nothing_to_accept"));
         }
-        let landing = Self::landing_of(held, &record.project)?;
-        let chosen = landing.branch.is_some();
-        let target = landing.branch.unwrap_or_else(|| record.target.clone());
-        let old = Self::tip(&git, &target, chosen).map_err(failed)?;
+        let (mode, chosen, target, tip) = to?;
+        let (old, _) = tip.map_err(failed)?;
         let (agent_tree, copied) = (tree.clone(), tree.clone());
+        record.copy_changed = false;
         let tree = if old == record.base {
             tree
         } else {
@@ -250,8 +235,8 @@ impl AgentCaps {
         };
         let mut parents = vec![old.clone()];
         let mut kept = snapshot.clone();
-        if landing.mode == LandingMode::Merge {
-            kept = Self::own_commits(&git, &record, &old, &snapshot, agent_tree).map_err(failed)?;
+        if mode == LandingMode::Merge {
+            kept = Self::own_commits(&git, &record, &old, agent_tree).map_err(failed)?;
             parents.push(kept.clone());
         }
         let new = git
@@ -275,15 +260,7 @@ impl AgentCaps {
         };
         let indexed = self.landed(held, &git, &to, record.clone())?;
         if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
-            let same = Self::agent_snapshot(&git, &record).is_ok_and(|(_, now)| now == copied);
-            let gone = match same {
-                true => self.remove_copy(&record),
-                false => Err("agents_copy_written_to_since"),
-            };
-            match gone {
-                Ok(()) => super::kept::forget(self.layout.state_root(), &record.id),
-                Err(why) => eprintln!("{why} id={id}"),
-            }
+            self.clean_up(held, record, &copied);
         }
         up_to_date(indexed)?;
         Ok(Accepted { commit: new })
@@ -301,13 +278,14 @@ impl AgentCaps {
         let git = self.git(&root);
         let chosen = record.landed_on.is_some();
         let target = record.landed_on.clone().unwrap_or(record.target.clone());
-        let now = Self::tip(&git, &target, chosen).map_err(failed)?;
+        let (now, _) = Self::tip(&git, &target, chosen).map_err(failed)?;
         if now != new {
             return Err(failed("agents_branch_moved"));
         }
         record.accepted = None;
         record.landed_on = None;
-        if Self::worktree(&record).exists() {
+        let copy = Self::worktree(&record).try_exists();
+        if copy.map_err(|_| failed("agents_copy_unreadable"))? {
             record.kept = None;
             record.state = State::Stopped;
         } else {
@@ -325,9 +303,19 @@ impl AgentCaps {
         up_to_date(self.landed(held, &git, &to, record)?)
     }
 
-    /// Stops an agent, keeps its changes under a ref of its own and removes its copy,
-    /// refused unless they are the tree `shown`, the one the caller's diff was read at.
-    pub(super) fn discarded(&self, held: &mut Held, id: &str, shown: &str) -> Result<(), Refusal> {
+    /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores
+    /// aside and removes its copy, refused unless its changes are the tree `shown`, the one
+    /// the caller's diff was read at. While some of the ignored files cannot be set aside it
+    /// is refused with all of them back in the copy, and what cannot is held. With `without`,
+    /// the lines the owner read of what is held, it goes on without those files, and is
+    /// refused when they are others now.
+    pub(super) fn discarded(
+        &self,
+        held: &mut Held,
+        id: &str,
+        shown: &str,
+        without: Option<&[String]>,
+    ) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
         open(&Self::record(held, id)?)?;
         self.halt_for(held, id, None)?;
@@ -337,19 +325,40 @@ impl AgentCaps {
         if tree != shown {
             return Err(failed("agents_changes_moved"));
         }
-        git.output(&Verb::KeepRef {
+        let ignored = Ignored::open(&record).map_err(failed)?;
+        let lost = ignored.set_aside(&git, &record);
+        let known = held.unkept.get(id).map_or(&[][..], Vec::as_slice);
+        let read = without.is_some_and(|files| files == bounded(known.iter().cloned()));
+        if !lost.is_empty() && !(read && lost.iter().all(|line| known.contains(line))) {
+            self.back(&ignored, &record);
+            held.unkept.insert(id.to_owned(), lost);
+            return Err(failed(NOT_KEPT));
+        }
+        held.unkept.remove(id);
+        let kept = git.output(&Verb::KeepRef {
             kind: RefKind::Discarded,
             id: change_id(id),
             new: snapshot.clone(),
-        })
-        .map_err(failed)?;
+        });
         record.state = State::Discarded;
         record.kept = Some(snapshot);
-        Self::put(held, record.clone())?;
+        let copy = Self::worktree(&record);
+        let aside = match record.own_branch {
+            true => kept.and_then(|_| discarded_git::keep(&record, &copy)),
+            false => kept.map(drop),
+        };
+        let saved = aside
+            .map_err(failed)
+            .and_then(|()| Self::put(held, record.clone()));
+        saved.inspect_err(|_| {
+            discarded_git::back_if_missing(&record, &copy);
+            drop(ignored.put_back());
+        })?;
         self.remove_copy(&record).map_err(failed)
     }
 
-    /// Removes an agent's worktree, its admin folder and its branch. Each folder must be
+    /// Removes an agent's worktree, its admin folder, its branch and its own tool caches.
+    /// Each folder must be
     /// the real folder at its own path, so a link removes nothing outside the project.
     pub(super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
         let lease = Self::lease(record);
@@ -361,46 +370,95 @@ impl AgentCaps {
             branch: record.branch.clone(),
         })?;
         if branch.code == 0 {
-            let old = git.id(&Verb::BranchCommit {
-                branch: record.branch.clone(),
-            })?;
+            let old = landing::object_id(&branch.out)?;
             git.output(&Verb::DropBranch {
                 branch: record.branch.clone(),
                 old,
             })?;
         }
+        caches::discard_agent(&self.layout, &record.root, &record.id);
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes in it.
+    /// Makes a discarded agent's copy again with its changes in it. Input: the record, still
+    /// discarded, and the commit of the changes.
+    fn copy_again(&self, record: &Record, kept: &str) -> Result<(), &'static str> {
+        let git = self.git(&record.root);
+        self.checkout(record, &Self::worktree(record))?;
+        let lease = Self::lease(record);
+        in_the_way::clear(&git, &lease.path, &record.base, kept, Tracked::FromTree)?;
+        git.output(&Verb::SwitchFiles {
+            lease: Some(lease),
+            from: record.base.clone(),
+            to: kept.to_owned(),
+        })?;
+        if record.own_branch {
+            self.own_git_again(record)?;
+        }
+        at("copy made");
+        Ok(())
+    }
+
+    /// Makes a discarded agent's copy again with its changes and its ignored files in it. The
+    /// record says so before the first ignored file is moved, so a stop leaves the agent either
+    /// discarded, with all of them aside, or open, with the rest moved at the next start. What
+    /// an earlier try left of the copy is removed first. Activity names the folder of files
+    /// whose place is taken.
     pub(super) fn restored(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
         let mut record = Self::record(held, id)?;
         let (State::Discarded, Some(kept)) = (record.state, record.kept.clone()) else {
             return Err(rejected("agents_nothing_to_restore"));
         };
-        let git = self.git(&record.root);
+        let root = record.root.clone();
+        let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
-        self.checkout(&record, &Self::worktree(&record))
-            .map_err(failed)?;
-        let lease = Self::lease(&record);
-        in_the_way::clear(&git, &lease.path, &record.base, &kept, Tracked::FromTree)
-            .map_err(failed)?;
-        git.output(&Verb::SwitchFiles {
-            lease: Some(lease),
-            from: record.base.clone(),
-            to: kept.clone(),
-        })
-        .map_err(failed)?;
-        git.output(&Verb::DropRef {
+        if record.own_branch {
+            discarded_git::keep_left(&record, &Self::worktree(&record)).map_err(failed)?;
+        }
+        self.remove_copy(&record).map_err(failed)?;
+        let made = self.copy_again(&record, &kept).map_err(failed);
+        let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
+        record.state = State::Stopped;
+        record.kept = None;
+        record.writer = record
+            .writer
+            .begun(AgentAccess::Sandboxed, writer::boot())
+            .ended(true);
+        let saved = ignored.and_then(|ignored| {
+            Self::put(held, record.clone())?;
+            Ok(ignored)
+        });
+        let ignored = saved.inspect_err(|_| {
+            let copy = Self::worktree(&record);
+            if !record.own_branch || discarded_git::keep_left(&record, &copy).is_ok() {
+                let _ = self.remove_copy(&record);
+            }
+        })?;
+        at("restored");
+        self.back(&ignored, &record);
+        let _ = git.output(&Verb::DropRef {
             kind: RefKind::Discarded,
             id: change_id(id),
             old: kept,
-        })
-        .map_err(failed)?;
-        record.state = State::Stopped;
-        record.kept = None;
-        Self::put(held, record)
+        });
+        Ok(())
+    }
+
+    /// Gives a restored own-branch copy its git folder: the one set aside when it was
+    /// discarded, else a new one at the agent's base.
+    fn own_git_again(&self, record: &Record) -> Result<(), &'static str> {
+        let copy = Self::worktree(record);
+        if discarded_git::give_back(record, &copy)? {
+            return Ok(());
+        }
+        own_branch::give(
+            &record.root,
+            &copy,
+            &Self::lease(record).gitdir,
+            &record.branch,
+            &record.base,
+        )
     }
 
     /// Merges the target branch's newer commits into a stopped agent's copy.
@@ -482,22 +540,39 @@ impl AgentCaps {
             return Err(failed(why));
         }
         at("moved");
-        owner.install().map_err(failed)?;
+        let installed = owner.install();
+        noted.keep = installed == Err(UNSETTLED);
+        installed.map_err(failed)?;
         Ok(Accepted { commit })
     }
 }
 
-/// Removes a folder that is a real folder at exactly its path; an absent one is done.
+/// Removes a folder that is a real folder at exactly its path, with folders in it that are
+/// closed to their owner; an absent one is done.
 pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     const UNSAFE: &str = "agents_project_folder_unsafe";
-    if fs::symlink_metadata(folder).is_err() {
-        return Ok(());
-    }
+    const UNREMOVED: &str = "agents_copy_remove_failed";
+    match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        found => found.map_err(|_| UNREMOVED)?,
+    };
     if kernel_sandbox::paths::canonical(folder).map_err(|_| UNSAFE)? != folder {
         return Err(UNSAFE);
     }
-    fs::remove_dir_all(folder).map_err(|_| "agents_copy_remove_failed")
+    if fs::remove_dir_all(folder).is_ok() {
+        return Ok(());
+    }
+    if let (Some(parent), Some(name)) = (folder.parent(), folder.file_name())
+        && let Ok(parent) = Below::open(parent)
+    {
+        parent.open_up(name.as_bytes());
+    }
+    fs::remove_dir_all(folder).map_err(|_| UNREMOVED)
 }
+
+#[cfg(test)]
+#[path = "land/ignored_tests.rs"]
+mod ignored_tests;
 
 #[cfg(test)]
 #[path = "land/in_the_way_tests.rs"]
@@ -512,6 +587,10 @@ mod index_tests;
 mod list_tests;
 
 #[cfg(test)]
+#[path = "land/moved_tests.rs"]
+mod moved_tests;
+
+#[cfg(test)]
 #[path = "land/only_copy_tests.rs"]
 mod only_copy_tests;
 
@@ -520,8 +599,22 @@ mod only_copy_tests;
 mod putback_tests;
 
 #[cfg(test)]
+#[path = "land/reads_tests.rs"]
+mod reads_tests;
+
+#[cfg(test)]
+#[path = "land/runs_tests.rs"]
+mod runs_tests;
+
+#[cfg(test)]
 #[path = "land/settle_tests.rs"]
 mod settle_tests;
+
+#[cfg(test)]
+mod replace_tests;
+#[cfg(test)]
+#[path = "land/unread_tests.rs"]
+mod unread_tests;
 
 #[cfg(test)]
 #[path = "land/window_tests.rs"]

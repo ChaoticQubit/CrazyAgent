@@ -16,7 +16,7 @@ const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
   label        , id        , inputs                    = [],
-  drawn                                                   = {},
+  drawn                                                                           = {},
 )       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
@@ -162,12 +162,15 @@ function encodeBytes(value            )         {
   return text;
 }
 
+const room = (size        )             =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0)                          : new Uint8Array(size);
+
 function decodeBytes(value      )             {
   if (typeof value !== "string" || value.length % 4 !== 0) {
     throw new TypeError("sdk_wire_bytes");
   }
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  const out = room((value.length / 4) * 3 - pad);
   let at = 0;
   for (let index = 0; index < value.length; index += 4) {
     const quad = [0, 1, 2, 3].map((offset) => {
@@ -503,6 +506,53 @@ return { encodeEnded, decodeEnded, SETTINGS, settings, SAVE_SETTINGS, saveSettin
 })();
 
 const __m4 = (() => {
+function lossyUtf8(bytes            )         {
+  const out           = [];
+  let at = 0;
+  while (at < bytes.length) {
+    const first = bytes[at];
+    if (first < 0x80) {
+      out.push(String.fromCharCode(first));
+      at += 1;
+      continue;
+    }
+    let need = 0;
+    let point = 0;
+    let lower = 0x80;
+    let upper = 0xbf;
+    if (first >= 0xc2 && first <= 0xdf) {
+      need = 1;
+      point = first & 0x1f;
+    } else if (first >= 0xe0 && first <= 0xef) {
+      need = 2;
+      point = first & 0x0f;
+      if (first === 0xe0) lower = 0xa0;
+      if (first === 0xed) upper = 0x9f;
+    } else if (first >= 0xf0 && first <= 0xf4) {
+      need = 3;
+      point = first & 0x07;
+      if (first === 0xf0) lower = 0x90;
+      if (first === 0xf4) upper = 0x8f;
+    }
+    let next = at + 1;
+    let taken = 0;
+    while (taken < need && next < bytes.length && bytes[next] >= lower && bytes[next] <= upper) {
+      point = (point << 6) | (bytes[next] & 0x3f);
+      lower = 0x80;
+      upper = 0xbf;
+      next += 1;
+      taken += 1;
+    }
+    out.push(String.fromCodePoint(need > 0 && taken === need ? point : 0xfffd));
+    at = next;
+  }
+  return out.join("");
+}
+return { lossyUtf8 };
+})();
+
+const __m5 = (() => {
+const { lossyUtf8 } = __m4;
 const { last } = __m3;
 const { clean, text } = __m0;
 const OUTPUT_SHOWN = 240;
@@ -552,7 +602,7 @@ function jobLines(found     )         {
   const ended = found.ended;
   if (ended === null) return [];
   if (ended.ok) return [text("The last install finished.", "success")];
-  const output = new TextDecoder().decode(ended.output).trim();
+  const output = lossyUtf8(ended.output).trim();
   return [
     text(codeWords(ended.code ?? "install_failed"), "danger"),
     ...(output === "" ? [] : [text(clean(output.slice(-OUTPUT_SHOWN)), "muted")]),
@@ -561,11 +611,11 @@ function jobLines(found     )         {
 return { codeWords, refusalWords, marker, job, jobLines };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { choosePath, find, list, versions } = __m2;
 const { install, installMany, queued, settings, update } = __m3;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const { job, jobLines, marker, refusalWords } = __m4;
+const { job, jobLines, marker, refusalWords } = __m5;
 const chip = (value        , tone                                           )       =>
   el({ kind: "status_chip", text: value, tone });
 
@@ -606,7 +656,7 @@ async function card(host      , one            , waiting                   , rul
         { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
       ] })]
       : []),
-    ...(one.chosen ? [text(present ? "You chose this file." : "The file you chose is gone.", "muted")] : []),
+    ...(one.chosen ? [text(one.gone ? "The file you chose is gone." : "You chose this file.", "muted")] : []),
     ...jobLines(found),
     ...await pathLines(host, one),
   );
@@ -666,7 +716,7 @@ async function harnessAct(host      , id        , inputs        )               
 return { harnessSection, harnessAct };
 })();
 
-const __m6 = (() => {
+const __m7 = (() => {
 const { call } = __m1;
 const STATUS             = {
   name: "setup.status",
@@ -733,11 +783,11 @@ function decodeSetupEvent(kind        , body      )                    {
 return { STATUS, status, RUN, run, REMOVE, remove, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
-const __m7 = (() => {
+const __m8 = (() => {
 const { last, queued } = __m3;
-const { remove, run, status } = __m6;
+const { remove, run, status } = __m7;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const { job, jobLines, refusalWords } = __m4;
+const { job, jobLines, refusalWords } = __m5;
 const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 const REMOVABLE                      = new Set(["graphify", "headroom", "context-mode"]);
@@ -863,6 +913,12 @@ async function card(host      , one      , waiting                          , ea
       ] })]
       : []),
     ...(present && each && found !== null && REMOVABLE.has(one.id) ? removal(one.id, found) : []),
+    ...(!present && one.other !== null
+      ? [
+        text(`Yours was found at ${clean(one.other)}. CrazyAgent doesn't use it.`, "muted"),
+        text("It uses only its own copy, at a version it was tested with. Installing that leaves yours as it is.", "muted"),
+      ]
+      : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
     ...(busy ? jobLines(found) : []),
     ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
@@ -916,7 +972,7 @@ async function removeTool(host      , id        )                  {
 return { toolName, recall, held, forgetInstalls, keepDrawing, installing, ask, follow, failedWords, stallLines, toolSection, installTool, removeTool };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { saveSettings, settings } = __m3;
 const { el, heading, list, listRow, stack, text } = __m0;
 const UNSAVED = "Couldn't save the setting because CrazyAgent couldn't write its settings.";
@@ -958,9 +1014,9 @@ return { updateSection, save };
 })();
 
 const { button, clean, heading, reply, row, stack, text } = __m0;
-const { harnessAct, harnessSection } = __m5;
-const { installTool, removeTool, toolSection } = __m7;
-const { save, updateSection } = __m8;
+const { harnessAct, harnessSection } = __m6;
+const { installTool, removeTool, toolSection } = __m8;
+const { save, updateSection } = __m9;
 
 const KINDS = [
   "harness.HarnessPathChosen",

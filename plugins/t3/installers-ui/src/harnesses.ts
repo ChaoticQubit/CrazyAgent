@@ -47,7 +47,7 @@ async function card(host: Host, one: HarnessRow, waiting: readonly string[], rul
         { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
       ] })]
       : []),
-    ...(one.chosen ? [text(present ? "You chose this file." : "The file you chose is gone.", "muted")] : []),
+    ...(one.chosen ? [text(one.gone ? "The file you chose is gone." : "You chose this file.", "muted")] : []),
     ...jobLines(found),
     ...await pathLines(host, one),
   );

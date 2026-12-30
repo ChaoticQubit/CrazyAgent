@@ -1,5 +1,3 @@
-use super::a11y::ZERO_WIDTH_MAX;
-use super::ime::char_cells;
 use super::style::{Theme, blend};
 use crate::pane::Replies;
 use alacritty_terminal::grid::Dimensions;
@@ -8,6 +6,27 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{RenderableContent, Term};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
+use unicode_width::UnicodeWidthChar;
+
+/// The most zero-width characters one cell gives the accessibility text; more are dropped.
+pub const ZERO_WIDTH_MAX: usize = 4;
+
+/// The size of one cell and the padding in physical pixels, the display scale and the
+/// first screen row the view draws, which turn cells into view points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    pub cell: (f64, f64),
+    pub pad: f64,
+    pub scale: f64,
+    pub top: usize,
+}
+
+/// The cells a character takes in the terminal grid: 0 when zero-width, else 1 or 2, since
+/// the grid draws every character wider than one cell (U+17D8 is 3) across two cells.
+/// Input: the character. Output: its cells.
+pub fn char_cells(c: char) -> usize {
+    c.width().unwrap_or(0).min(2)
+}
 
 /// A fixed grid size for a terminal: no scrollback beyond the screen.
 pub struct GridSize {
@@ -614,7 +633,7 @@ mod tests {
 
     #[test]
     fn a_cell_keeps_at_most_zero_width_max_marks_in_its_text_and_row_key() {
-        let most = super::super::a11y::ZERO_WIDTH_MAX;
+        let most = crate::screen::ZERO_WIDTH_MAX;
         let theme = Theme::default();
         let flood = format!("e{}x", "\u{301}".repeat(200));
         let held = format!("e{}x", "\u{301}".repeat(most));

@@ -38,7 +38,8 @@ pub struct Prompt {
     /// The label of the page that asks.
     pub asker: String,
     pub capability: String,
-    /// Each input field with its value, with what a terminal could act on written out.
+    /// Each input field with its value, one of a list each on its own, with what a terminal
+    /// could act on written out.
     pub fields: Vec<(String, String)>,
 }
 
@@ -84,10 +85,14 @@ impl App {
     pub fn prompt(&self) -> Option<Prompt> {
         let ask = self.asks.waiting.front()?;
         let fields = ask.call.input.as_object().map(|input| {
-            let fields = input.iter();
-            fields
-                .map(|(name, value)| (plain(name), shown(value)))
-                .collect()
+            let rows = input.iter().flat_map(|(name, value)| match value {
+                Value::Array(items) if !items.is_empty() => items
+                    .iter()
+                    .map(|item| (plain(name), shown(item)))
+                    .collect(),
+                value => vec![(plain(name), shown(value))],
+            });
+            rows.collect()
         });
         Some(Prompt {
             asker: plain(&ask.label),

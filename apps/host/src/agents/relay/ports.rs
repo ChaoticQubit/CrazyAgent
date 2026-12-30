@@ -14,7 +14,9 @@ static NEXT_RELAY_PORT: AtomicUsize = AtomicUsize::new(0);
 /// whose whole block every Open-network sandbox denies binding, so no agent can take it.
 /// The first pass binds without `SO_REUSEADDR`, so a wildcard listener of this user counts
 /// as holding a port; only when all are held does a second pass take one that is merely
-/// closing. Output: the listener and its port.
+/// closing. A listener of the first pass is then kept rebindable, so that on Linux too its
+/// closed connections do not hold the port against the second pass. Output: the listener and
+/// its port.
 pub(super) fn listening() -> std::io::Result<(TcpListener, u16)> {
     let block = kernel_sandbox::ports::RELAY_PORTS;
     let ports: Vec<u16> = block.clone().collect();
@@ -22,7 +24,11 @@ pub(super) fn listening() -> std::io::Result<(TcpListener, u16)> {
     let start = NEXT_RELAY_PORT
         .fetch_add(1, Ordering::SeqCst)
         .wrapping_add(process);
-    let exclusive = kernel_processes::spawn_gate::bind_tcp_std_exclusive;
+    let exclusive = |address| {
+        let listener = kernel_processes::spawn_gate::bind_tcp_std_exclusive(address)?;
+        kernel_processes::spawn_gate::keep_port_rebindable(&listener)?;
+        Ok(listener)
+    };
     let listener = first_bound(&ports, start, exclusive).or_else(|error| match error.kind() {
         ErrorKind::AddrInUse => first_bound(&ports, start, closing_bound),
         _ => Err(error),

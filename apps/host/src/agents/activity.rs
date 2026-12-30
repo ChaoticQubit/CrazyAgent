@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::records::{Record, State};
 
 const FOLDER: &str = "activity";
+const ACCEPTED: &str = "accepted";
 const ROWS_MAX: usize = 10_000;
 /// Room for [`ROWS_MAX`] rows of the longest goal and words.
 const FILE_BYTES_MAX: u64 = 16 * 1024 * 1024;
@@ -104,8 +105,9 @@ impl Event {
 /// What the owner is told of a change of the project's files that did not run to its end.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Told<'a> {
-    /// It was cut short, and it was finished or undone afterwards.
-    Settled { done: bool },
+    /// It was cut short, and it was finished or undone afterwards. `stays` says that the
+    /// branch of one that was undone is where the owner moved it since.
+    Settled { done: bool, stays: bool },
     /// Newer files of the owner's are in these folders, given from the project's.
     Kept(&'a [PathBuf]),
     /// Files of the owner's could not be put back and are in these folders, none when only
@@ -113,6 +115,11 @@ pub(super) enum Told<'a> {
     Left(&'a [PathBuf]),
     /// The change is on its branch, and the project's index could not be brought up to it.
     OldIndex,
+    /// The agent's copy was written to since its accept, or not all of it can be looked at, so
+    /// it is not removed.
+    CopyStays,
+    /// The project moved, and a git link of the agent's copy still names its old folder.
+    Unlinked,
 }
 
 /// The folders of a row, in words.
@@ -127,20 +134,23 @@ fn named(places: &[PathBuf]) -> String {
 impl Told<'_> {
     fn kind(self) -> &'static str {
         match self {
-            Self::Settled { done: true } => "landing_finished",
-            Self::Settled { done: false } => "landing_undone",
-            Self::Kept(_) => "files_kept",
-            Self::Left(_) => "files_left",
+            Self::Settled { done: true, .. } => "landing_finished",
+            Self::Settled { done: false, .. } => "landing_undone",
+            Self::Kept(_) | Self::CopyStays => "files_kept",
+            Self::Left(_) | Self::Unlinked => "files_left",
             Self::OldIndex => "index_left",
         }
     }
 
-    fn words(self, goal: &str) -> String {
+    fn words(self, goal: &str, agent: &str) -> String {
         match self {
-            Self::Settled { done: true } => {
+            Self::Settled { done: true, .. } => {
                 format!("Changing your files for \"{goal}\" was cut short. It is now complete")
             }
-            Self::Settled { done: false } => {
+            Self::Settled { stays: true, .. } => format!(
+                "Changing your files for \"{goal}\" was cut short. Your files were put back, but your branch stays where you moved it, so git status can show the change as staged"
+            ),
+            Self::Settled { .. } => {
                 format!(
                     "Changing your files for \"{goal}\" was cut short. The change was taken back"
                 )
@@ -154,6 +164,14 @@ impl Told<'_> {
             ),
             Self::OldIndex => format!(
                 "Your branch changed for \"{goal}\", but Git's list of the project's files could not be updated. Run git reset in the project's folder"
+            ),
+            Self::CopyStays => format!(
+                "Files in the agent's copy for \"{goal}\" changed after you accepted it, or could not all be checked, so the copy was kept. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::Unlinked => format!(
+                "Your project's folder moved, but the agent's copy for \"{goal}\" could not be pointed to the new place, so Git may not work in it. It is in {}/worktrees/{agent} in the project's folder",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
             ),
             Self::Left(places) => format!(
                 "Some of your files could not be put back after \"{goal}\". They are in {} in the project's folder",
@@ -277,10 +295,10 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
         at_ms,
         agent: &record.id,
         kind: told.kind(),
-        text: told.words(&goal),
+        text: told.words(&goal, &record.id),
         goal,
     };
-    let names_a_folder = matches!(told, Told::Kept(_) | Told::Left(_));
+    let names_a_folder = matches!(told, Told::Kept(_) | Told::Left(_) | Told::Unlinked);
     if names_a_folder && holds(&file, row.agent, row.kind, Some(&row.text)) {
         return;
     }
@@ -295,6 +313,9 @@ pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64)
     let Some(file) = file_of(state_root, &record.project) else {
         return;
     };
+    if matches!(event, Event::Accepted) {
+        note_accepted(state_root, &record.project, at_ms);
+    }
     let name = match record.harness.as_str() {
         "claude-code" => "Claude Code",
         "codex" => "Codex",
@@ -311,6 +332,49 @@ pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64)
     if let Err(error) = append(&file, &row) {
         eprintln!("agents_activity_write_failed {}", error.kind());
     }
+}
+
+/// Keeps when a project last had changes accepted. Inputs: the host's state folder, the
+/// project and the time. A time that cannot be written is reported.
+pub(crate) fn note_accepted(state_root: &Path, project: &str, at_ms: u64) {
+    let Some(file) = file_of(state_root, project) else {
+        return;
+    };
+    let file = file.with_extension(ACCEPTED);
+    let written = DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(file.parent().unwrap_or(state_root))
+        .and_then(|()| {
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&file)?
+                .write_all(at_ms.to_string().as_bytes())
+        });
+    if let Err(error) = written {
+        eprintln!("agents_activity_write_failed {}", error.kind());
+    }
+}
+
+/// Each project that had changes accepted, with when it last did.
+pub(crate) fn accepted(state_root: &Path) -> Vec<(String, u64)> {
+    let Ok(entries) = fs::read_dir(state_root.join(FOLDER)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| {
+            let file = entry.ok()?.path();
+            if file.extension()? != ACCEPTED {
+                return None;
+            }
+            let project = file.file_stem()?.to_str()?.to_owned();
+            let at_ms = fs::read_to_string(&file).ok()?.parse().ok()?;
+            Some((project, at_ms))
+        })
+        .collect()
 }
 
 /// The end of a regular file, at most [`FILE_BYTES_MAX`], and its whole length.
@@ -432,7 +496,11 @@ pub(super) fn forget(state_root: &Path, project: &str) {
     let Some(file) = file_of(state_root, project) else {
         return;
     };
-    for path in [file.with_extension("next"), file] {
+    for path in [
+        file.with_extension("next"),
+        file.with_extension(ACCEPTED),
+        file,
+    ] {
         match fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 eprintln!("agents_activity_remove_failed {}", error.kind());

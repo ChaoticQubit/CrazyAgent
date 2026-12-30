@@ -317,6 +317,7 @@ fn the_input_components_draw_their_resting_form() {
         key: None,
         icon: None,
         look: None,
+        needs: None,
     };
     assert_eq!(drawn_alone(button), ["[ Save ]"]);
     let switch = Component::Switch {
@@ -973,6 +974,7 @@ fn a_menu_and_a_fold_are_drawn_as_a_title_over_their_children() {
         key: None,
         look: None,
         icon: None,
+        needs: None,
     };
     for (held, child) in [
         (

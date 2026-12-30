@@ -1,5 +1,10 @@
 use std::fs;
+use std::io::Read;
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::Path;
+
+use super::clone_git::{UNSAFE, files};
+use crate::plain_file;
 
 /// The failure for an agent whose own git folder could not be made.
 const FAILED: &str = "agents_own_branch_failed";
@@ -7,8 +12,7 @@ const FAILED: &str = "agents_own_branch_failed";
 /// Gives a new worktree a git folder of its own, on the agent's branch at its base, in
 /// place of its link into the project's repository. It borrows the project's objects and
 /// keeps its new ones and its refs to itself, so the agent has full git while the project's
-/// repository stays read-only to it. Every object folder is made here, since the sandbox lets
-/// no agent make one. The host runs no git in this folder: it reads the
+/// repository stays read-only to it. The host runs no git in this folder: it reads the
 /// worktree's files through the link's admin folder. Inputs: the project root, the
 /// worktree, its admin folder, the branch and the base commit. Output: done, or
 /// `agents_own_branch_failed`.
@@ -20,26 +24,37 @@ pub(super) fn give(
     base: &str,
 ) -> Result<(), &'static str> {
     let failed = |_| FAILED;
-    let project = root.join(".git");
     let git = worktree.join(".git");
     fs::remove_file(&git).map_err(failed)?;
     fs::create_dir(&git).map_err(failed)?;
-    fs::create_dir_all(git.join("objects/info")).map_err(failed)?;
-    fs::create_dir(git.join("objects/pack")).map_err(failed)?;
-    for first in 0..=u8::MAX {
-        fs::create_dir(git.join(format!("objects/{first:02x}"))).map_err(failed)?;
-    }
-    let objects = project.join("objects");
-    let objects = objects.to_str().filter(|text| !text.contains('\n'));
-    fs::write(
-        git.join("objects/info/alternates"),
-        format!("{}\n", objects.ok_or(FAILED)?),
-    )
-    .map_err(failed)?;
+    let made = fs::File::open(&git).map_err(failed)?;
+    settings(made.as_fd(), root, base).map_err(|_| FAILED)?;
     let head = git.join("refs/heads").join(branch);
     fs::create_dir_all(head.parent().ok_or(FAILED)?).map_err(failed)?;
     fs::write(head, format!("{base}\n")).map_err(failed)?;
     fs::write(git.join("HEAD"), format!("ref: refs/heads/{branch}\n")).map_err(failed)?;
+    fs::copy(admin.join("index"), git.join("index")).map_err(failed)?;
+    Ok(())
+}
+
+/// Puts into an empty folder everything git reads there as a setting, all of it the host's:
+/// the config, the project's exclude file and the project's objects to borrow, beside every
+/// object folder, since the sandbox lets no agent make one. Inputs: the folder, the project
+/// root and the base commit, whose length says the object format. Output: done, or
+/// `agents_copy_unsafe`.
+pub(super) fn settings(git: BorrowedFd<'_>, root: &Path, base: &str) -> Result<(), &'static str> {
+    let objects = files::made(git, "objects")?;
+    let info = files::made(objects.as_fd(), "info")?;
+    files::made(objects.as_fd(), "pack")?;
+    for first in 0..=u8::MAX {
+        files::made(objects.as_fd(), format!("{first:02x}").as_str())?;
+    }
+    let refs = files::made(git, "refs")?;
+    files::made(refs.as_fd(), "heads")?;
+    let borrowed = root.join(".git/objects");
+    let borrowed = borrowed.to_str().filter(|text| !text.contains('\n'));
+    let line = format!("{}\n", borrowed.ok_or(UNSAFE)?);
+    files::write(info.as_fd(), "alternates", line.as_bytes())?;
     let format = match base.len() {
         64 => "1\n[extensions]\n\tobjectformat = sha256",
         _ => "0",
@@ -47,12 +62,12 @@ pub(super) fn give(
     let config = format!(
         "[core]\n\trepositoryformatversion = {format}\n[core]\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n"
     );
-    fs::write(git.join("config"), config).map_err(failed)?;
-    fs::copy(admin.join("index"), git.join("index")).map_err(failed)?;
-    let exclude = project.join("info/exclude");
-    if fs::symlink_metadata(&exclude).is_ok_and(|found| found.is_file()) {
-        fs::create_dir_all(git.join("info")).map_err(failed)?;
-        fs::copy(exclude, git.join("info/exclude")).map_err(failed)?;
+    files::write(git, "config", config.as_bytes())?;
+    let project = files::below(files::folder(root)?.as_fd(), &[".git"])?;
+    if let Ok(Some(from)) = files::inside(project.as_fd(), "info")
+        && let Ok(Some(lines)) = files::read(from.as_fd(), c"exclude")
+    {
+        files::write(files::made(git, "info")?.as_fd(), "exclude", &lines)?;
     }
     Ok(())
 }
@@ -65,9 +80,12 @@ const REFS_BYTES_MAX: u64 = 1024 * 1024;
 fn inside(git: &Path, name: &str) -> Option<String> {
     let folder = fs::canonicalize(git).ok()?;
     let file = fs::canonicalize(folder.join(name)).ok()?;
-    let found = fs::metadata(&file).ok()?;
-    let plain = file.starts_with(&folder) && found.is_file() && found.len() <= REFS_BYTES_MAX;
-    plain.then(|| fs::read_to_string(&file).ok()).flatten()
+    let file = plain_file::below(&folder, file.strip_prefix(&folder).ok()?).ok()?;
+    let mut text = String::new();
+    file.take(REFS_BYTES_MAX + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= REFS_BYTES_MAX).then_some(text)
 }
 
 fn is_commit(text: &str) -> bool {

@@ -726,7 +726,12 @@ fn an_editor_request_needs_a_session_and_is_no_capability() {
     let session = rig.session();
     let asked =
         |action: Value| rig.ask(&json!({"op": "editor", "session": session, "action": action}));
-    assert_eq!(asked(action)["refused"], "project_unknown");
+    let opening = if cfg!(target_os = "macos") {
+        "project_unknown"
+    } else {
+        "editor_platform_unqualified"
+    };
+    assert_eq!(asked(action)["refused"], opening);
     assert_eq!(
         asked(json!({"do": "open", "project": "p1", "path": "/"}))["refused"],
         "editor_action_invalid"
@@ -742,8 +747,6 @@ fn an_editor_request_needs_a_session_and_is_no_capability() {
             "editor.spawn",
             "editor.extensions",
             "editor.approve_extension",
-            "editor.run_mode",
-            "editor.save_run_mode",
         ]
     );
 }

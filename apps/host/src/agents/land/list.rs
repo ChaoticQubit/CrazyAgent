@@ -14,6 +14,10 @@ use super::below::{Below, Mark, folders_of};
 
 const FOLDER: &str = "landings";
 const UNWRITTEN: &str = "agents_record_write_failed";
+const UNREADABLE: &str = "agents_landing_list_unreadable";
+
+/// The lock git holds a project's index with, below its git folder.
+pub(crate) const INDEX_LOCK: &[u8] = b"index.lock";
 
 /// A name or path as its bytes, which need not be text.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,10 +57,12 @@ impl Same {
     }
 
     /// Whether the file at a path is this one. Inputs: the folder it is below and the path.
-    pub(crate) fn is(&self, below: &Below, path: &[u8]) -> bool {
-        let found = below.file(path).ok().flatten();
-        let found = found.and_then(|file| file.metadata().ok());
-        found.is_some_and(|found| Self::of(&found) == *self)
+    /// Output: the answer, or the error of a file that cannot be looked at.
+    pub(crate) fn is(&self, below: &Below, path: &[u8]) -> io::Result<bool> {
+        let Some(file) = below.file(path)? else {
+            return Ok(false);
+        };
+        Ok(Self::of(&file.metadata()?) == *self)
     }
 }
 
@@ -91,13 +97,18 @@ pub(crate) struct Folder {
     pub(crate) had: Option<(Bytes, u32)>,
 }
 
-/// How far a change is. Once its branch has moved it is only ever finished, whatever the
-/// branch does afterwards.
+/// How far a change is. Once it is seen to have moved its branch it is only ever finished,
+/// and once it is being taken back it is only ever undone, whatever the branch does
+/// afterwards.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Stage {
-    /// Its branch has not been seen to have moved.
+    /// The list does not say; what the change left on the disk does.
     #[default]
     Open,
+    /// The project's files and next index are whole, and the branch is next.
+    Ready,
+    /// The change is being taken back.
+    Back,
     Moved,
     /// Its branch has moved and the agent's record is saved.
     Saved,
@@ -128,7 +139,8 @@ pub(crate) struct List {
     pub(crate) folders: Vec<Folder>,
 }
 
-/// A list on disk, removed with this value unless it is kept.
+/// A list on disk, removed with this value unless it is kept or the project's index lock is
+/// still the change's own or cannot be looked at.
 pub(crate) struct Noted {
     file: PathBuf,
     pub(crate) list: List,
@@ -197,35 +209,69 @@ impl Noted {
     }
 
     /// Every list on disk, each kept until it is settled. Input: the host's state folder.
-    pub(crate) fn all(state_root: &Path) -> Vec<Self> {
-        let files = fs::read_dir(state_root.join(FOLDER));
-        let files = files.into_iter().flatten().flatten();
-        let mut all: Vec<Self> = files
-            .map(|entry| entry.path())
-            .filter(|file| file.extension().is_some_and(|end| end == "json"))
-            .filter_map(|file| {
-                let plain = fs::symlink_metadata(&file).is_ok_and(|found| found.is_file());
-                let bytes = plain.then(|| fs::read(&file).ok()).flatten();
-                let list = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
-                if list.is_none() {
-                    eprintln!("agents_landing_list_unreadable file={}", file.display());
+    /// Output: those the disk gives, and whether they are all there are.
+    pub(crate) fn all(state_root: &Path) -> (Vec<Self>, bool) {
+        let mut files = Vec::new();
+        let mut whole = true;
+        let mut unread = |file: &Path, error: &io::Error| {
+            if error.kind() != io::ErrorKind::NotFound {
+                eprintln!("{UNREADABLE} file={} {error}", file.display());
+                whole = false;
+            }
+        };
+        let folder = state_root.join(FOLDER);
+        match fs::read_dir(&folder) {
+            Err(error) => unread(&folder, &error),
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Err(error) => unread(&folder, &error),
+                        Ok(entry) => files.push(entry.path()),
+                    }
                 }
-                let keep = true;
-                Some(Self {
-                    list: list?,
+            }
+        }
+        files.retain(|file| file.extension().is_some_and(|end| end == "json"));
+        files.sort();
+        let mut all = Vec::new();
+        for file in files {
+            match Self::read(&file) {
+                Err(error) => unread(&file, &error),
+                Ok(list) => all.push(Self {
                     file,
-                    keep,
-                })
-            })
-            .collect();
-        all.sort_by(|one, other| one.file.cmp(&other.file));
-        all
+                    list,
+                    keep: true,
+                }),
+            }
+        }
+        (all, whole)
+    }
+
+    /// The list a file holds, or the error of one that is no file or holds something else.
+    fn read(file: &Path) -> io::Result<List> {
+        if !fs::symlink_metadata(file)?.is_file() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(serde_json::from_slice(&fs::read(file)?)?)
+    }
+
+    /// Whether the change's own lock is off the project's index, no when that cannot be told.
+    fn unlocked(&self) -> bool {
+        let Some(lock) = self.list.lock else {
+            return true;
+        };
+        let git = match Below::open(&self.list.root).and_then(|root| root.below(b".git")) {
+            Ok(Some(git)) => git,
+            Ok(None) => return true,
+            Err(error) => return error.kind() == io::ErrorKind::NotFound,
+        };
+        matches!(lock.is(&git, INDEX_LOCK), Ok(false))
     }
 }
 
 impl Drop for Noted {
     fn drop(&mut self) {
-        if !self.keep && !std::thread::panicking() {
+        if !self.keep && !std::thread::panicking() && self.unlocked() {
             let _ = fs::remove_file(&self.file);
         }
     }

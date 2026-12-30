@@ -4,12 +4,13 @@
 extern crate alloc;
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::agent_desk::{
     Accepted, Activity, ActivityList, Agent, AgentCount, AgentCounts, AgentList, AgentOutput,
     BranchList, ChangeList, ChangedFile, CleanupMode, CleanupSettings, Diff, DiffFile, DiffLarge,
     DiffLink, DiffStatus, GivenText, Graph, GraphState, Landing, LandingMode, LeftoverList,
-    Repository, Serve,
+    Repository, Serve, Unkept,
 };
 use sdk::generated::agents;
 
@@ -256,6 +257,7 @@ impl Serve for AgentDesk {
                 .map(|file| ChangedFile {
                     path: file.path,
                     status: file.status,
+                    part: file.part,
                 })
                 .collect(),
             total: page.total,
@@ -320,6 +322,25 @@ impl Serve for AgentDesk {
         check::agent(&id)?;
         check::tree(&tree)?;
         agents::discard(host, id, tree)
+    }
+
+    fn unkept(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<Unkept, Refusal> {
+        check::agent(&id)?;
+        let files = agents::unkept(host, id)?.files;
+        Ok(Unkept { files })
+    }
+
+    fn discard_without(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        tree: String,
+        files: Vec<String>,
+    ) -> Result<(), Refusal> {
+        check::agent(&id)?;
+        check::tree(&tree)?;
+        agents::discard_without(host, id, tree, files)
     }
 
     fn restore(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {

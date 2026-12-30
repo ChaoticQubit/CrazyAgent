@@ -3,13 +3,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installStandIn } from "./editor-stand-in.mjs";
+import { editorWindow } from "./editor-window.mjs";
 import { dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
 import { waitUntil } from "./wait.mjs";
 
 /** Opens a project's IDE tab in the real app over a stand-in editor, so nothing is downloaded:
  * progress, then the editor in the window, typing, a sheet over it, leaving and returning, a
  * second project beside it, the questions before an end, its web process killed, a failed start
- * with its way on, and a project kept because of its unsaved text:
+ * with its way on, a project kept because of its unsaved text, and the editor in a window of its
+ * own (`editor-window.mjs`):
  * `node apps/desktop-shell/test/live/editor.mjs [folder for pictures]`. */
 const shots = process.argv[2] === undefined ? null : resolve(process.argv[2]);
 const ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
@@ -130,6 +132,38 @@ try {
   assert.ok(mine.includes("Paste") && !mine.includes("Close Window") && !mine.includes("Undo"), `the editor's menu: ${mine}`);
   await pictures("editor-shown");
   await until("the editor on its box after a resize", matches);
+
+  await go(`#/project/${project}/overview`);
+  await press("Install & use", ".frame-main", "Edit");
+  await press("Edit", ".frame-main", "Save");
+  await page(`const field = document.querySelector(".frame-main textarea");
+    field.focus();
+    field.value = ["\x60\x60\x60sh", "echo ran-in-the-editor", "\x60\x60\x60"].join(String.fromCharCode(10));
+    field.setSelectionRange(field.value.length, field.value.length);
+    return null`);
+  await app.send("key", " ");
+  await settled(app);
+  await press("Save", ".frame-main", "Run in editor");
+  await pictures("overview-run");
+  await app.tap("Run in editor", ".frame-main");
+  await until("the sheet of the run", () => page(`return document.querySelector(".ask-panel .btn.primary:not(:disabled)") !== null`));
+  assert.ok(await sees("new terminal of the project's editor"), "the sheet says where it runs");
+  await pictures("run-sheet");
+  await app.tap("Run", ".ask-panel");
+  await until("the line in the editor's terminal", () => /^ran-in-the-editor/mu.test(read("ran") ?? ""));
+  await until("word of the run", () => sees("Typed into a new terminal in the editor."));
+  await until("the editor on its box", matches);
+  await pictures("editor-ran");
+
+  writeFileSync(join(home, "Projects", "Test", "notes.txt"), "one\ntwo\n");
+  await until("the file shown", () => page(`return window.__TAURI__.core.invoke("editor_ask",
+    { project: ${JSON.stringify(project)}, action: { reveal: { path: "notes.txt", line: 2 } } })
+    .then((told) => told.shown === true, () => false)`));
+  const asks = () => (read("asked") ?? "").trim().split("\n").map((line) => JSON.parse(line));
+  const revealed = asks().find((ask) => ask.kind === "reveal");
+  assert.equal(revealed.line, 2);
+  assert.ok(revealed.path.endsWith("/Projects/Test/notes.txt"), revealed.path);
+  assert.equal(asks().filter((ask) => ask.kind === "terminal").length, 1, "the line ran once");
 
   await app.send("key", "x");
   await app.send("stroke", "40 k cmd");
@@ -265,6 +299,11 @@ try {
   await appears("the editor of the project the owner kept");
   await typed("kept");
   answer("Close anyway");
+
+  const [first, twin] = [{ id: project, name: "Test" }, { id: other, name: "Other" }];
+  await editorWindow({ app, editor, first, second: twin, go, press, asked, answer, pictures, shots });
+  await app.tap("Open in its own window", ".frame-main");
+  await until("the editor in its own window at the end", async () => (await app.send("views", "")).some((each) => each.visible && each.title === "Test IDE"));
 
   for (const name of ["build/.download", "build-state.json"]) {
     assert.ok(!existsSync(join(editor.ide, name)), `nothing was fetched: ${name}`);

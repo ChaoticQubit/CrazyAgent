@@ -5,7 +5,7 @@ use crate::*;
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 353] = [
+const SHIPPED_ACCESS: [(&str, Access); 356] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.accept_unshown", Access::Write),
     ("agent_desk.activity", Access::Read),
@@ -17,6 +17,7 @@ const SHIPPED_ACCESS: [(&str, Access); 353] = [
     ("agent_desk.create_repository", Access::Write),
     ("agent_desk.diff", Access::Read),
     ("agent_desk.discard", Access::Write),
+    ("agent_desk.discard_without", Access::Write),
     ("agent_desk.finished", Access::Read),
     ("agent_desk.given", Access::Read),
     ("agent_desk.graph", Access::Read),
@@ -38,6 +39,7 @@ const SHIPPED_ACCESS: [(&str, Access); 353] = [
     ("agent_desk.start", Access::Write),
     ("agent_desk.stop", Access::Write),
     ("agent_desk.undo", Access::Write),
+    ("agent_desk.unkept", Access::Read),
     ("agent_desk.update", Access::Write),
     ("agents.accept", Access::Write),
     ("agents.accept_unshown", Access::Write),
@@ -50,6 +52,7 @@ const SHIPPED_ACCESS: [(&str, Access); 353] = [
     ("agents.create_repository", Access::Write),
     ("agents.diff", Access::Read),
     ("agents.discard", Access::Write),
+    ("agents.discard_without", Access::Write),
     ("agents.finished", Access::Read),
     ("agents.given", Access::Read),
     ("agents.graph", Access::Read),
@@ -76,6 +79,7 @@ const SHIPPED_ACCESS: [(&str, Access); 353] = [
     ("agents.start", Access::Write),
     ("agents.stop", Access::Write),
     ("agents.undo", Access::Write),
+    ("agents.unkept", Access::Read),
     ("agents.update", Access::Write),
     ("app_settings.check_update", Access::Write),
     ("app_settings.hide_guide", Access::Write),
@@ -105,8 +109,6 @@ const SHIPPED_ACCESS: [(&str, Access); 353] = [
     ("context_rows.texts", Access::Read),
     ("editor.approve_extension", Access::Write),
     ("editor.extensions", Access::Read),
-    ("editor.run_mode", Access::Read),
-    ("editor.save_run_mode", Access::Write),
     ("editor.spawn", Access::Write),
     ("events.read", Access::Read),
     ("exec.read", Access::Read),
@@ -262,6 +264,7 @@ const SHIPPED_ACCESS: [(&str, Access); 353] = [
     ("model_store.usage_table", Access::Read),
     ("net.request", Access::Write),
     ("process.install", Access::Write),
+    ("programs.elsewhere", Access::Read),
     ("programs.find", Access::Read),
     ("programs.pin", Access::Read),
     ("project_policy.choices", Access::Read),

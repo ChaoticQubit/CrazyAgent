@@ -77,17 +77,17 @@ fn the_shared_questions_page_draws_a_waiting_question_in_the_terminal_engine() {
     assert!(drawn.iter().any(
         |component| matches!(component, Component::Heading { text } if text == "Fix the cart")
     ));
-    let offered: Vec<(&str, bool)> = drawn
-        .iter()
-        .filter_map(|component| match component {
-            Component::Switch { label, on, .. } => Some((label.as_str(), *on)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        offered,
-        [("SQLite (recommended)", false), ("Postgres", false)]
-    );
+    let offered = drawn.iter().find_map(|component| match component {
+        Component::RadioGroup {
+            choices, selected, ..
+        } => {
+            let labels: Vec<&str> = choices.iter().map(|each| each.label.as_str()).collect();
+            Some((labels, *selected))
+        }
+        _ => None,
+    });
+    let expected = (vec!["SQLite (recommended)", "Postgres"], None);
+    assert_eq!(offered, Some(expected));
 }
 
 #[test]

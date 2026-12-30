@@ -274,8 +274,10 @@ fn at_full_access_a_process_that_left_the_group_is_reported_until_it_ends() {
     assert!(servers.unconfirmed("p1"));
     assert!(gone(grouped));
     assert!(runs(escaped));
+    assert_eq!(servers.touch("p1", None, true), Err(STOP_UNCONFIRMED));
     drop(left);
     assert!(soon(|| !servers.unconfirmed("p1")));
+    assert_eq!(servers.touch("p1", None, true), Ok(false));
 }
 
 #[test]

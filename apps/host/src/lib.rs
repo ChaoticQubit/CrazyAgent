@@ -29,6 +29,8 @@ mod agent_desk_tests;
 /// the host's agent sandbox, and its changes accepted or discarded by the owner.
 #[cfg(unix)]
 pub mod agents;
+/// Opening an address in the owner's browser.
+mod browser;
 /// The `context_rows` provider over the context plugin's own records.
 pub mod context_rows;
 #[cfg(test)]
@@ -47,6 +49,8 @@ pub mod model_rows;
 /// The owner capability files the host keeps for its owner clients, and the check that
 /// admits an owner client by them.
 pub mod owner_auth;
+#[cfg(unix)]
+mod plain_file;
 #[cfg(test)]
 #[path = "../../../crates/test_support/poll_support/mod.rs"]
 mod poll_support;

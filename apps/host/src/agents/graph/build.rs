@@ -273,7 +273,7 @@ impl Build<'_> {
         run(&add, &kept, nothing, LIST_BYTES_MAX * 2)?;
         let write = ["checkout-index", "-a", "-f", "-q"];
         run(&write, nothing, nothing, SOURCE_FILE_BYTES_MAX * 4)?;
-        for (_, path) in files.iter().filter(|(_, path)| !is_source(path)) {
+        for (_, path) in &files {
             let file = source.join(path);
             if holds_private_key(&file) {
                 fs::remove_file(file).map_err(|_| FAILED)?;

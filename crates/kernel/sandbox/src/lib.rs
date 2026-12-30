@@ -92,13 +92,16 @@ pub mod windows;
 
 #[cfg(test)]
 mod low_ports_tests;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../../../test_support/poll_support/mod.rs"]
+mod poll_support;
 /// The test agents rows start under the real project profile: a private project, home,
 /// peer home and engine runtime, and a shell run inside the sandbox.
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 pub mod test_agent;
-/// The stand-in profile hooks the kernel's own rows build sandboxes on, in place of the
-/// engine's real ones.
-#[cfg(test)]
-pub(crate) mod test_hooks;
+/// The stand-in profile hooks test rows build sandboxes on, in place of a product's real
+/// ones.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hooks;
 #[cfg(test)]
 mod tests;

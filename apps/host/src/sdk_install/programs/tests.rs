@@ -166,6 +166,32 @@ fn uv_and_node_are_looked_for_only_where_the_app_keeps_its_own() {
     }
 }
 
+#[test]
+fn a_uv_or_node_of_the_owners_is_told_apart_and_never_run() {
+    let case = Case::new();
+    let uv = case.program("brew", "uv");
+    case.program("brew", "git");
+    let own = case.program(".", "node");
+    fs::remove_file(own).expect("removed");
+    let seed = layout::host_finding_seed(&case.layout);
+    let mut read = seed.clone();
+    read.hooks.registered_projects = |_| Some(Vec::new());
+    let folders = vec![case.layout.setup().uv, case.base.join("brew")];
+    let places = Places::new(folders, Some(case.base.join("home")), read);
+    let theirs = Programs::of_owner(&case.layout, places, seed);
+    assert_eq!(
+        theirs.elsewhere("test", "uv".into()),
+        Ok(uv.to_str().map(String::from))
+    );
+    assert_eq!(theirs.elsewhere("test", "node".into()), Ok(None));
+    assert_eq!(
+        theirs.elsewhere("test", "git".into()),
+        Ok(None),
+        "git is used where it is"
+    );
+    assert_eq!(theirs.find("test", "uv".into()).unwrap()[0].version, None);
+}
+
 /// Through the bundled grant table the harnesses plugin lists what this search finds in a
 /// temp folder, and holds `programs.find` to do it.
 #[test]

@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 pub const VIEWS_MAX: usize = DESKTOP_VIEWS_MAX;
 
 /// The most view events held while the host is busy further up the main thread's stack.
+#[cfg(any(test, target_os = "macos", windows))]
 pub const OUTBOX_MAX: usize = 64;
 
 /// What a view last told its panel, so `mouse` and `behind` go out only on a change.
@@ -150,6 +151,7 @@ impl<T> Default for Outbox<T> {
 impl<T> Outbox<T> {
     /// Keeps one event. Inputs: the page id and the event. Output: whether it was kept; a
     /// full outbox keeps nothing and marks the view overflowed.
+    #[cfg(any(test, target_os = "macos", windows))]
     pub fn push(&mut self, page: u64, event: T) -> bool {
         assert!(page > 0);
         if self.queue.len() >= OUTBOX_MAX {

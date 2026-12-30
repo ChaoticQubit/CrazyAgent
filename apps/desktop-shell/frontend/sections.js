@@ -1,7 +1,7 @@
 import { SVG_NS, iconShapes } from "./icons.js";
 import { projectSections, projectTabs, tabOf } from "./places.js";
 import { formatRoute, withSegment } from "./route.js";
-import { LATER_AREA, LATER_TITLE, laterNames, shownGroups } from "./settings.js";
+import { LATER_AREA, LATER_TITLE, laterGroups, shownGroups } from "./settings.js";
 import { TERMINAL_AREA } from "./terminal-settings.js";
 import { THEME_AREA, applyTheme, readTheme, themeSection } from "./theme.js";
 
@@ -188,9 +188,12 @@ export function createSections({ document: doc, storage, mac, places, settings, 
   function drawLater(route, main) {
     if (route.name !== "settings" || route.area !== LATER_AREA) return;
     later.textContent = "";
-    const list = el("ul", "settings-later-list");
-    list.append(...laterNames(settings).map((name) => el("li", "", name)));
-    later.append(el("h2", "", LATER_TITLE), list);
+    later.append(el("h2", "", LATER_TITLE));
+    for (const [title, names] of laterGroups(settings)) {
+      const list = el("ul", "settings-later-list");
+      list.append(...names.map((name) => el("li", "", name)));
+      later.append(el("h3", "", title), list);
+    }
     main.append(later);
   }
 

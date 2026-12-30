@@ -118,12 +118,15 @@ function encodeBytes(value            )         {
   return text;
 }
 
+const room = (size        )             =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0)                          : new Uint8Array(size);
+
 function decodeBytes(value      )             {
   if (typeof value !== "string" || value.length % 4 !== 0) {
     throw new TypeError("sdk_wire_bytes");
   }
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  const out = room((value.length / 4) * 3 - pad);
   let at = 0;
   for (let index = 0; index < value.length; index += 4) {
     const quad = [0, 1, 2, 3].map((offset) => {
@@ -490,6 +493,31 @@ function discard(host      , id        , tree        )                        {
   return call(host, DISCARD, { id, tree }, () => null);
 }
 
+const UNKEPT             = {
+  name: "agent_desk.unkept",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function unkept(host      , id        )                          {
+  return call(host, UNKEPT, { id }, (value) => value          );
+}
+
+const DISCARD_WITHOUT             = {
+  name: "agent_desk.discard_without",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function discardWithout(
+  host      ,
+  id        ,
+  tree        ,
+  files                   ,
+)                        {
+  return call(host, DISCARD_WITHOUT, { id, tree, files }, () => null);
+}
+
 const RESTORE             = {
   name: "agent_desk.restore",
   tier: "t2",
@@ -708,7 +736,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, UNKEPT, unkept, DISCARD_WITHOUT, discardWithout, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m2 = (() => {
@@ -734,7 +762,7 @@ const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
   label        , id        , inputs                    = [],
-  drawn                                                   = {},
+  drawn                                                                           = {},
 )       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
@@ -825,6 +853,20 @@ const WORDS                                      = {
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_copy_end_unknown:
+    "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
+  agents_copy_nested_repository:
+    "This agent's copy has another Git repository inside it, whose settings could run programs at Full access, so the agent didn't start. Remove that repository from the copy, or start a new agent.",
+  agents_copy_runs_programs:
+    "This agent's copy is in the middle of a rebase or cherry-pick that could run programs at Full access, so the agent didn't start. Finish it at the project's earlier access level, or start a new agent.",
+  agents_copy_still_written:
+    "The app can't tell whether everything this agent started before has ended, so the agent didn't start at Full access. Restart this computer, or start a new agent.",
+  agents_copy_terminal_open:
+    "A terminal of this project, in the app or in the project's editor, runs below Full access, so the agent didn't start at Full access. Close the project's terminals and the editor's, then try again.",
+  agents_copy_terminal_unended:
+    "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.",
+  agents_copy_unsafe:
+    "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
   agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
@@ -877,6 +919,8 @@ const WORDS                                      = {
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
   agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
+  agents_ignored_files_not_kept: "Nothing was discarded: the files Git ignores in the agent's copy could not be set aside. Check that the disk has room and the project's folder can be written to, then try again.",
+  agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
   agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",
   agents_landing_write_failed: "The files couldn't be written, so your project is as it was. Check that the disk has room and that the project's folders can be changed, then try again.",
@@ -884,6 +928,7 @@ const WORDS                                      = {
   agents_project_folder_unsafe: "The project's folder or its .git folder is missing or was replaced by a link, so nothing was changed.",
   agents_index_locked: "Another git command is using this project. Wait until it ends, then try again.",
   agents_index_lock_taken: "Git's lock on this project was taken away while your files were changing, so the change was stopped and your branch is as it was. Try again.",
+  agents_disk_cannot_lock: "This project is on a disk that has no safe way to lock Git's files, so nothing was changed. Move the project to the disk of this computer, then try again.",
   agents_index_left_old: "The change is on your branch, but Git's list of the project's files could not be updated, so git status shows it as undone. Run git reset in the project's folder before you commit.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
@@ -892,7 +937,9 @@ const WORDS                                      = {
   agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_held: "Git couldn't move your branch, so your project is as it was. Another git command may be using it, or the disk may be full. Try again in a moment.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_copy_unreadable: "The agent's copy can't be read right now, so nothing was changed. Check that the project's folder can be opened, then try again.",
   agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
@@ -2945,7 +2992,7 @@ const SPECS                                                                  = {
   stack: { direction: ["row", "column"], gap: "u8" },
   heading: { text: "text" },
   text: { text: "text", tone: TONES },
-  button: { label: "text", action: "action", key: "text?", look: "look?", icon: "text?" },
+  button: { label: "text", action: "action", key: "text?", look: "look?", icon: "text?", needs: "needs?" },
   list: { selectable: "bool" },
   list_row: { action: "action?", icon: "text?", current: "bool?" },
   card: { action: "action?" },
@@ -2953,6 +3000,7 @@ const SPECS                                                                  = {
   field: { id: "text", label: "text", value: "text", multiline: "bool", focus: "bool?" },
   select: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
   segmented: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  radio_group: { id: "text", label: "text", choices: "choices", selected: "u16?" },
   switch: { id: "text", label: "text", on: "bool", change: "action?" },
   dialog: { title: "text", close: "text?" },
   drawer: { title: "text", close: "text?" },
@@ -3071,6 +3119,11 @@ function isAction(value         , budget        )          {
     && (value.inputs === undefined || isArrayOf(value.inputs, (each) => isText(each, budget), budget));
 }
 
+function isNeeds(value         , budget        )          {
+  return isBag(value, budget) && hasKeys(value, ["any", "why"], [], budget)
+    && isArrayOf(value.any, (each) => isText(each, budget), budget) && isText(value.why, budget);
+}
+
 function fits(value         , spec      , budget        )          {
   if (typeof spec !== "string") {
     charge(budget, 1);
@@ -3083,9 +3136,11 @@ function fits(value         , spec      , budget        )          {
     case "u8": return isUint(value, 0xff, budget);
     case "u8?": return isAbsent(value, budget) || isUint(value, 0xff, budget);
     case "u16": return isUint(value, 0xffff, budget);
+    case "u16?": return isAbsent(value, budget) || isUint(value, 0xffff, budget);
     case "bool": charge(budget, 1); return typeof value === "boolean";
     case "bool?": return isAbsent(value, budget) || typeof value === "boolean";
     case "look?": return isAbsent(value, budget) || fits(value, LOOKS, budget);
+    case "needs?": return isAbsent(value, budget) || isNeeds(value, budget);
     case "action": return isAction(value, budget);
     case "action?": return isAbsent(value, budget) || isAction(value, budget);
     case "labels": return isArrayOf(value, text, budget);
@@ -3173,7 +3228,11 @@ const __m18 = (() => {
 const { clean } = __m3;
 const PICK_COMMENT_BYTES_MAX = 2048;
 const LONE_ANSWER_BYTES_MAX = 4096;
-const ONE_LINE = "Turn on one option only. This question takes one.";
+const WAITS = Object.freeze({
+  single: "Pick one, or add a comment.",
+  multi: "Pick at least one, or add a comment.",
+  text: "Write your answer first.",
+});
 const STALE_LINE = "This question changed. Review it again.";
 const EMPTY_LINE = `Pick an option or add a comment. A comment can be up to ${PICK_COMMENT_BYTES_MAX} bytes with a pick, ${LONE_ANSWER_BYTES_MAX} on its own.`;
 
@@ -3277,15 +3336,15 @@ function bulkDismissedLine(settled        , stale        , refused              
   if (refused.length > 0) parts.push(`${refused.length} could not be dismissed: ${refusalLine(refused[0] .code)}`);
   return parts.join(" ");
 }
-return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, ONE_LINE, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
+return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, WAITS, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
 })();
 
 const __m19 = (() => {
 const { list } = __m16;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m3;
-const { ago, askerTitle, codeOf, prose, refusalLine, statusChip } = __m18;
+const { WAITS, ago, askerTitle, codeOf, prose, refusalLine, statusChip } = __m18;
 const fresh = (project        )       => ({
-  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), single: new Set(), commenting: new Set(),
+  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), commenting: new Set(),
 });
 
 const view       = fresh("");
@@ -3305,22 +3364,26 @@ function mark(words        )         {
   return hash.toString(16).padStart(16, "0");
 }
 
-function choices(question          , key        )                                                           {
-  const ids = question.options.map((option, at) => `pick-${key}-${at}-${mark(option)}`);
-  const rows = question.options.map((option, at) => el(
-    { kind: "list_row", action: null },
-    el({ kind: "switch", id: ids[at] , label: option === question.recommended ? `${clean(option)} (recommended)` : clean(option), on: false }),
-  ));
-  return { ids, tree: el({ kind: "list", selectable: false }, ...rows) };
+function choices(question          , key        )          {
+  const options = question.options.map((option, at) => ({
+    value: `${at}-${mark(option)}`, label: option === question.recommended ? `${clean(option)} (recommended)` : clean(option),
+  }));
+  if (question.kind !== "multi") {
+    const id = `pick-${key}`;
+    return { ids: [id], trees: [el({ kind: "radio_group", id, label: "Pick one", choices: options, selected: null })] };
+  }
+  const ids = options.map(({ value }) => `pick-${key}-${value}`);
+  const rows = options.map(({ label }, at) => el({ kind: "list_row", action: null }, el({ kind: "switch", id: ids[at] , label, on: false })));
+  return { ids, trees: [text("Pick any", "muted"), el({ kind: "list", selectable: false }, ...rows)] };
 }
 
-function form(question          )                                                                       {
+const isTyped = (question          )          => question.kind === "text" || question.options.length === 0;
+
+function form(question          )          {
   const key = `${question.id}.${question.version}`;
-  const typing = question.kind === "text";
-  const trees         = [];
-  const offered = typing ? null : choices(question, key);
-  const ids = offered?.ids ?? [];
-  if (offered !== null) trees.push(text(question.kind === "multi" ? "Pick any" : "Pick one", "muted"), offered.tree);
+  const typing = isTyped(question);
+  const { ids, trees: offered } = typing ? { ids: [], trees: [] } : choices(question, key);
+  const trees         = [...offered];
   const suggestion = typing ? question.recommended : null;
   if (suggestion !== null) {
     trees.push(row(text(`Suggested: ${clean(suggestion)}`, "muted"), button("Use suggested answer", `suggest:${question.id}`)));
@@ -3352,7 +3415,8 @@ function card(question          , now        )       {
       body.push(text("Answer it in that agent's terminal. It is marked answered here when the question leaves the screen.", "muted"), row(dismissal));
     } else {
       const drawn = form(question);
-      body.push(...drawn.trees, row(button("Answer", `answer:${target}`, drawn.ids, { look: "primary" }), dismissal));
+      const needs = { any: drawn.ids, why: isTyped(question) ? WAITS.text : question.kind === "multi" ? WAITS.multi : WAITS.single };
+      body.push(...drawn.trees, row(button("Answer", `answer:${target}`, drawn.ids, { look: "primary", needs }), dismissal));
     }
   } else if (question.answer !== null) {
     body.push(text(`Answer: ${prose(question.answer)}`));
@@ -3362,7 +3426,6 @@ function card(question          , now        )       {
 
 function remember(items                     )       {
   view.askers = new Map(items.map((item) => [String(item.id), item.asker]));
-  view.single = new Set(items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
 }
 
 function body(page              , now        )         {
@@ -3408,12 +3471,15 @@ const __m20 = (() => {
 const { answer, dismiss, dismissMany } = __m16;
 const { utf8Bytes } = __m17;
 const { view } = __m19;
-const { EMPTY_LINE, LONE_ANSWER_BYTES_MAX, PICK_COMMENT_BYTES_MAX, ONE_LINE, STALE_LINE, bulkDismissedLine, codeOf, refusalLine, settledNote } = __m18;
+const { EMPTY_LINE, LONE_ANSWER_BYTES_MAX, PICK_COMMENT_BYTES_MAX, STALE_LINE, bulkDismissedLine, codeOf, refusalLine, settledNote } = __m18;
 function choice(key        , inputs        )                                                                {
-  const chosen = `pick-${key}-`;
-  const picks = Object.entries(inputs)
-    .filter(([id, value]) => id.startsWith(chosen) && value === "true")
-    .map(([id]) => Number(id.slice(chosen.length).split("-")[0]))
+  const group = `pick-${key}`;
+  const chosen = inputs[group] ?? "";
+  const on = Object.entries(inputs)
+    .filter(([id, value]) => id.startsWith(`${group}-`) && value === "true")
+    .map(([id]) => id.slice(group.length + 1));
+  const picks = [...(chosen === "" ? [] : [chosen]), ...on]
+    .map((option) => Number(option.split("-")[0]))
     .sort((left, right) => left - right);
   const words = (inputs[`note-${key}`] ?? "").trim();
   return { picks, comment: words === "" ? null : words };
@@ -3429,7 +3495,6 @@ async function answerOne(host      , id        , version        , inputs        
   const { picks, comment } = choice(`${id}.${version}`, inputs);
   const bytesMax = picks.length > 0 ? PICK_COMMENT_BYTES_MAX : LONE_ANSWER_BYTES_MAX;
   if (picks.length === 0 && comment === null) view.note = EMPTY_LINE;
-  else if (picks.length > 1 && view.single.has(`${id}.${version}`)) view.note = ONE_LINE;
   else if (comment !== null && utf8Bytes(comment) > bytesMax) view.note = `Write at most ${bytesMax} bytes.`;
   else {
     settle(await answer(host, BigInt(id), BigInt(version), picks, comment), "answered", id);
@@ -3608,6 +3673,7 @@ const { failed, words } = __m5;
 
 const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged", ...QUESTION_KINDS];
 const LIST_PAGE = 64;
+const ROWS_ABOVE_QUESTION = 4;
 const TYPED_KEPT = 8;
 const TERMINAL_SHARE = 66;
 
@@ -3723,20 +3789,22 @@ async function agentsPage(host      , project        )                       {
   const ready = form?.component.kind === "form";
   const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
   const note = shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown);
+  const question = await waitingQuestion(host, project);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
       ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(note ?? []),
-    ...await waitingQuestion(host, project),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
     ...(form !== null || inPlace ? [] : [block ]),
     ...(page.desktop && ready ? [] : begin),
+    ...(question.length > 0 && rows.length > ROWS_ABOVE_QUESTION ? [text("A question waits for you below.", "accent")] : []),
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
     ...pager("open", all.more && work.length + 1 >= LIST_PAGE),
+    ...question,
     ...(full ? await elsewhere(host, project, running, now) : []),
     ...await folds(closed, left, drawn, session, now),
     ...await usageCard(host, project, now),

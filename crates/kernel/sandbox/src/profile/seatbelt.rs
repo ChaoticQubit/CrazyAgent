@@ -270,7 +270,9 @@ pub fn any_depth_git(root: &Path) -> String {
 /// The Seatbelt rule that refuses reading, writing, linking or cloning any path with a part made of
 /// ASCII, [`crate::paths::ASCII_FOLDS`] points and at least one code point HFS+ ignores in names,
 /// since such a volume opens `.g\u{200c}it/config` as `.git/config` past every name deny. A part in
-/// another script keeps its joiners. Output: the rule, ending in a line break.
+/// another script keeps its joiners. A path without such a code point, which is nearly every
+/// one, is passed by the first and cheap of the two patterns. Output: the rule, ending in a
+/// line break.
 pub fn hfs_ignored_deny() -> String {
     let ignored: Vec<String> = crate::paths::HFS_IGNORED
         .iter()
@@ -283,9 +285,9 @@ pub fn hfs_ignored_deny() -> String {
     let ignored = ignored.join("|");
     let part = format!("([ -.0-~]|{}|{ignored})", folds.join("|"));
     let rule = format!(
-        "(deny file-read-data file-write* file-link file-clone\n  (regex #\"^(.*/)?{part}*({ignored}){part}*(/.*)?$\"))\n"
+        "(deny file-read-data file-write* file-link file-clone\n  (require-all\n    (regex #\"({ignored})\")\n    (regex #\"^(.*/)?{part}*({ignored}){part}*(/.*)?$\")))\n"
     );
-    assert!(rule.len() <= SBPL_STRING_MAX && rule.matches('"').count() == 2);
+    assert!(rule.len() <= SBPL_STRING_MAX && rule.matches('"').count() == 4);
     rule
 }
 

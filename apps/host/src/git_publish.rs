@@ -4,13 +4,18 @@
 //! under the state root; the host itself reads the files that are published and writes what
 //! goes into the project, through open folders that follow no link.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use sdk::Refusal;
 use sdk::generated::git_publish::{self, Approved, Committed, Local, Prepared, Scan};
 
+#[cfg(unix)]
 use crate::layout::HostLayout;
+#[cfg(unix)]
 use crate::sdk_exec::ExecCaps;
+#[cfg(unix)]
 use crate::sdk_install::Installs;
 
 #[cfg(unix)]
@@ -40,17 +45,21 @@ mod tests;
 /// The folder under the state root that holds the private folders of running calls.
 const SCRATCH: &str = "github-publish";
 
+#[cfg(unix)]
 const FAILED: &str = "github_publish_failed";
 
 /// The host's folders and the maker of a run's own, or none where the host has no git.
+#[cfg(unix)]
 type Sandbox<'a> = Box<dyn Fn() -> Option<(HostLayout, ExecCaps)> + 'a>;
 
 /// Where the owner's git keeps its settings: the home folder and the folder of settings.
+#[cfg(unix)]
 pub(crate) struct OwnerGit {
     pub(crate) home: PathBuf,
     pub(crate) config: PathBuf,
 }
 
+#[cfg(unix)]
 impl OwnerGit {
     fn from_environment() -> Option<Self> {
         let set = |name| {
@@ -68,6 +77,7 @@ impl OwnerGit {
 
 /// The `git_publish` provider of one job: how a project id names its folder, what a sandbox
 /// is made from, where the owner's git keeps its settings, the count of work a host stop asks about and whether the host is stopping.
+#[cfg(unix)]
 pub(crate) struct GitPublish<'a> {
     pub(crate) root_of: &'a dyn Fn(&str) -> Option<PathBuf>,
     pub(crate) sandbox: Sandbox<'a>,
@@ -79,6 +89,11 @@ pub(crate) struct GitPublish<'a> {
     pub(crate) at: &'a dyn Fn(&str),
 }
 
+/// The `git_publish` provider on a system where no project is published: every call is refused.
+#[cfg(not(unix))]
+pub(crate) struct GitPublish;
+
+#[cfg(unix)]
 impl<'a> GitPublish<'a> {
     /// The host's own provider. Inputs: the project lookup, the count and the stop flag.
     /// Output: the provider.
@@ -111,6 +126,7 @@ impl<'a> GitPublish<'a> {
 
 /// The lookup of a project's folder in the host's saved records. Input: the state root.
 /// Output: the lookup.
+#[cfg(unix)]
 pub(crate) fn saved_projects(state_root: &Path) -> impl Fn(&str) -> Option<PathBuf> {
     use crate::agents::Projects as _;
     let projects = crate::agents::host::HostProjects(state_root.to_path_buf());
@@ -198,7 +214,7 @@ impl git_publish::Provide for GitPublish<'_> {
 }
 
 #[cfg(not(unix))]
-impl git_publish::Provide for GitPublish<'_> {
+impl git_publish::Provide for GitPublish {
     fn inspect(&self, _: &'static str, _: String, _: bool) -> Result<Local, Refusal> {
         Err(refused("github_publish_unsupported"))
     }

@@ -3,6 +3,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { el, reply } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { HEAD_KINDS, headAct, headPage } from "./head.ts";
 import { overviewAct, overviewPage, pickedTab } from "./overview.ts";
+import { underSections } from "./sections.ts";
 import { isSettings, settingsAct, settingsPage } from "./settings.ts";
 
 const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
@@ -17,7 +18,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   page = input.page;
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
   if (isSettings(page)) {
-    return reply(await settingsPage(host, page, input.target.id, { terminal: input.client === "tui", mac: input.modifier === "Cmd" }), KINDS);
+    return reply(underSections(input, page, await settingsPage(host, page, input.target.id, input.modifier === "Cmd")), KINDS);
   }
   const drawn = await overviewPage(host, input.target.id, input.client === "desktop", input.keep);
   return reply(drawn, KINDS, { keep: pickedTab() });

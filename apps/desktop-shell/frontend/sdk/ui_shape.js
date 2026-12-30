@@ -36,7 +36,7 @@ const SPECS                                                                  = {
   stack: { direction: ["row", "column"], gap: "u8" },
   heading: { text: "text" },
   text: { text: "text", tone: TONES },
-  button: { label: "text", action: "action", key: "text?", look: "look?", icon: "text?" },
+  button: { label: "text", action: "action", key: "text?", look: "look?", icon: "text?", needs: "needs?" },
   list: { selectable: "bool" },
   list_row: { action: "action?", icon: "text?", current: "bool?" },
   card: { action: "action?" },
@@ -44,6 +44,7 @@ const SPECS                                                                  = {
   field: { id: "text", label: "text", value: "text", multiline: "bool", focus: "bool?" },
   select: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
   segmented: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  radio_group: { id: "text", label: "text", choices: "choices", selected: "u16?" },
   switch: { id: "text", label: "text", on: "bool", change: "action?" },
   dialog: { title: "text", close: "text?" },
   drawer: { title: "text", close: "text?" },
@@ -187,6 +188,13 @@ function isAction(value         , budget        )          {
     && (value.inputs === undefined || isArrayOf(value.inputs, (each) => isText(each, budget), budget));
 }
 
+/** Whether a value has the shape of what a button waits for. Inputs: the value and the budget.
+ * Output: the answer. */
+function isNeeds(value         , budget        )          {
+  return isBag(value, budget) && hasKeys(value, ["any", "why"], [], budget)
+    && isArrayOf(value.any, (each) => isText(each, budget), budget) && isText(value.why, budget);
+}
+
 /** Whether one field value has the shape its spec names. Inputs: the value, the spec and the
  * budget. Output: the answer. */
 function fits(value         , spec      , budget        )          {
@@ -201,9 +209,11 @@ function fits(value         , spec      , budget        )          {
     case "u8": return isUint(value, 0xff, budget);
     case "u8?": return isAbsent(value, budget) || isUint(value, 0xff, budget);
     case "u16": return isUint(value, 0xffff, budget);
+    case "u16?": return isAbsent(value, budget) || isUint(value, 0xffff, budget);
     case "bool": charge(budget, 1); return typeof value === "boolean";
     case "bool?": return isAbsent(value, budget) || typeof value === "boolean";
     case "look?": return isAbsent(value, budget) || fits(value, LOOKS, budget);
+    case "needs?": return isAbsent(value, budget) || isNeeds(value, budget);
     case "action": return isAction(value, budget);
     case "action?": return isAbsent(value, budget) || isAction(value, budget);
     case "labels": return isArrayOf(value, text, budget);

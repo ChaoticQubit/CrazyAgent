@@ -63,6 +63,47 @@
         "command": "crazyagent.context.refresh",
         "title": "Refresh",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "crazyagent.editAnyway",
+        "title": "Edit anyway",
+        "category": "CrazyAgent",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "crazyagent.terminal.sandboxed",
+        "title": "Sandboxed",
+        "category": "New terminal at access level"
+      },
+      {
+        "command": "crazyagent.terminal.ownBranch",
+        "title": "Own branch",
+        "category": "New terminal at access level"
+      },
+      {
+        "command": "crazyagent.terminal.ownBranchRaise",
+        "title": "Own branch - Raise project access to use this",
+        "enablement": "false"
+      },
+      {
+        "command": "crazyagent.terminal.ownBranchAbove",
+        "title": "Own branch - Raise project access to use this",
+        "category": "New terminal at access level"
+      },
+      {
+        "command": "crazyagent.terminal.full",
+        "title": "Full access",
+        "category": "New terminal at access level"
+      },
+      {
+        "command": "crazyagent.terminal.fullRaise",
+        "title": "Full access - Raise project access to use this",
+        "enablement": "false"
+      },
+      {
+        "command": "crazyagent.terminal.fullAbove",
+        "title": "Full access - Raise project access to use this",
+        "category": "New terminal at access level"
       }
     ],
     "menus": {
@@ -75,6 +116,11 @@
         {
           "command": "crazyagent.context.refresh",
           "when": "view == crazyagent.context",
+          "group": "navigation"
+        },
+        {
+          "submenu": "crazyagent.terminalLevels",
+          "when": "view == terminal",
           "group": "navigation"
         }
       ],
@@ -98,6 +144,67 @@
         {
           "command": "crazyagent.agents.worktree",
           "when": "false"
+        },
+        {
+          "command": "crazyagent.editAnyway",
+          "when": "activeEditorIsReadonly"
+        },
+        {
+          "command": "crazyagent.terminal.ownBranchRaise",
+          "when": "false"
+        },
+        {
+          "command": "crazyagent.terminal.fullRaise",
+          "when": "false"
+        },
+        {
+          "command": "crazyagent.terminal.ownBranch",
+          "when": "crazyagent.ideAccess != sandboxed"
+        },
+        {
+          "command": "crazyagent.terminal.ownBranchAbove",
+          "when": "crazyagent.ideAccess == sandboxed"
+        },
+        {
+          "command": "crazyagent.terminal.full",
+          "when": "crazyagent.ideAccess == full"
+        },
+        {
+          "command": "crazyagent.terminal.fullAbove",
+          "when": "crazyagent.ideAccess != full"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "crazyagent.editAnyway",
+          "when": "activeEditorIsReadonly && resourcePath =~ /\\/\\.crazyagent\\/worktrees\\/[^\\/]+\\/./",
+          "group": "navigation"
+        }
+      ],
+      "crazyagent.terminalLevels": [
+        {
+          "command": "crazyagent.terminal.sandboxed",
+          "group": "levels@1"
+        },
+        {
+          "command": "crazyagent.terminal.ownBranch",
+          "when": "crazyagent.ideAccess != sandboxed",
+          "group": "levels@2"
+        },
+        {
+          "command": "crazyagent.terminal.ownBranchRaise",
+          "when": "crazyagent.ideAccess == sandboxed",
+          "group": "levels@2"
+        },
+        {
+          "command": "crazyagent.terminal.full",
+          "when": "crazyagent.ideAccess == full",
+          "group": "levels@3"
+        },
+        {
+          "command": "crazyagent.terminal.fullRaise",
+          "when": "crazyagent.ideAccess != full",
+          "group": "levels@3"
         }
       ]
     },
@@ -112,7 +219,33 @@
         "uiTheme": "vs",
         "path": "./themes/light.json"
       }
-    ]
+    ],
+    "submenus": [
+      {
+        "id": "crazyagent.terminalLevels",
+        "label": "New terminal at access level",
+        "icon": "$(shield)"
+      }
+    ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "crazyagent.sandboxed",
+          "title": "Sandboxed",
+          "icon": "shield"
+        },
+        {
+          "id": "crazyagent.ownBranch",
+          "title": "Own branch",
+          "icon": "shield"
+        },
+        {
+          "id": "crazyagent.full",
+          "title": "Full access",
+          "icon": "shield"
+        }
+      ]
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

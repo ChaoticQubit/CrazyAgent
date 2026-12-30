@@ -192,13 +192,11 @@ fn each_none_provider_answers_provider_absent() {
         .map(drop),
     );
     {
-        use sdk::generated::editor::{Provide, RunMode};
+        use sdk::generated::editor::Provide;
         let editor = none.editor;
         seen(Provide::extensions(editor, "plugin", String::new()).map(drop));
         let (project, id, version) = (String::new(), String::new(), String::new());
         seen(Provide::approve_extension(editor, "plugin", project, id, version).map(drop));
-        seen(Provide::run_mode(editor, "plugin", String::new()).map(drop));
-        seen(Provide::save_run_mode(editor, "plugin", String::new(), RunMode::Off).map(drop));
     }
     {
         use sdk::generated::folders::Provide;
@@ -221,6 +219,10 @@ fn each_none_provider_answers_provider_absent() {
     );
     seen(sdk::generated::events::Provide::read(none.events, "plugin", 0, Vec::new()).map(drop));
     seen(sdk::generated::programs::Provide::find(none.programs, "plugin", String::new()).map(drop));
+    seen(
+        sdk::generated::programs::Provide::elsewhere(none.programs, "plugin", String::new())
+            .map(drop),
+    );
     seen(sdk::generated::programs::Provide::pin(none.programs, "plugin", String::new()).map(drop));
     seen(
         sdk::generated::exec::Provide::start(
@@ -666,5 +668,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 166);
+    assert_eq!(kernel, 167);
 }

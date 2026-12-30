@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sdk::generated::agents::{Agent, Provide};
@@ -130,6 +130,24 @@ fn each_act_is_one_row_in_order_and_outlives_a_restart_and_the_agent() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
+    let root = file(&case)
+        .parent()
+        .and_then(Path::parent)
+        .expect("the state folder")
+        .to_path_buf();
+    let project = file(&case)
+        .file_stem()
+        .expect("a name")
+        .to_str()
+        .expect("text")
+        .to_owned();
+    let at_ms = rows(&case)[2]["at_ms"].as_u64().expect("a time");
+    assert_eq!(accepted(&root), [(project.clone(), at_ms)]);
+    let marker = file(&case).with_extension("accepted");
+    let mode = fs::metadata(marker).expect("the time").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    forget(&root, &project);
+    assert_eq!(accepted(&root), []);
 }
 
 #[test]

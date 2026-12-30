@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::process::Command;
 
 const KEEP: &str = "Keep running";
@@ -7,6 +8,7 @@ const INSTALL: &str = "Install and restart";
 const VERSION_CHARS_MAX: usize = 64;
 #[cfg(target_os = "macos")]
 const NAME_CHARS_MAX: usize = 64;
+#[cfg(unix)]
 const TITLE: &str = "CrazyAgent";
 #[cfg(target_os = "macos")]
 const WORK_ON: &str = "Keep working";

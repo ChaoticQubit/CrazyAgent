@@ -118,12 +118,15 @@ function encodeBytes(value            )         {
   return text;
 }
 
+const room = (size        )             =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0)                          : new Uint8Array(size);
+
 function decodeBytes(value      )             {
   if (typeof value !== "string" || value.length % 4 !== 0) {
     throw new TypeError("sdk_wire_bytes");
   }
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  const out = room((value.length / 4) * 3 - pad);
   let at = 0;
   for (let index = 0; index < value.length; index += 4) {
     const quad = [0, 1, 2, 3].map((offset) => {
@@ -490,6 +493,31 @@ function discard(host      , id        , tree        )                        {
   return call(host, DISCARD, { id, tree }, () => null);
 }
 
+const UNKEPT             = {
+  name: "agent_desk.unkept",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function unkept(host      , id        )                          {
+  return call(host, UNKEPT, { id }, (value) => value          );
+}
+
+const DISCARD_WITHOUT             = {
+  name: "agent_desk.discard_without",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function discardWithout(
+  host      ,
+  id        ,
+  tree        ,
+  files                   ,
+)                        {
+  return call(host, DISCARD_WITHOUT, { id, tree, files }, () => null);
+}
+
 const RESTORE             = {
   name: "agent_desk.restore",
   tier: "t2",
@@ -708,7 +736,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, UNKEPT, unkept, DISCARD_WITHOUT, discardWithout, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m2 = (() => {
@@ -734,7 +762,7 @@ const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
   label        , id        , inputs                    = [],
-  drawn                                                   = {},
+  drawn                                                                           = {},
 )       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
@@ -783,6 +811,20 @@ const WORDS                                      = {
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_copy_end_unknown:
+    "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
+  agents_copy_nested_repository:
+    "This agent's copy has another Git repository inside it, whose settings could run programs at Full access, so the agent didn't start. Remove that repository from the copy, or start a new agent.",
+  agents_copy_runs_programs:
+    "This agent's copy is in the middle of a rebase or cherry-pick that could run programs at Full access, so the agent didn't start. Finish it at the project's earlier access level, or start a new agent.",
+  agents_copy_still_written:
+    "The app can't tell whether everything this agent started before has ended, so the agent didn't start at Full access. Restart this computer, or start a new agent.",
+  agents_copy_terminal_open:
+    "A terminal of this project, in the app or in the project's editor, runs below Full access, so the agent didn't start at Full access. Close the project's terminals and the editor's, then try again.",
+  agents_copy_terminal_unended:
+    "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.",
+  agents_copy_unsafe:
+    "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
   agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
@@ -835,6 +877,8 @@ const WORDS                                      = {
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
   agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
+  agents_ignored_files_not_kept: "Nothing was discarded: the files Git ignores in the agent's copy could not be set aside. Check that the disk has room and the project's folder can be written to, then try again.",
+  agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
   agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",
   agents_landing_write_failed: "The files couldn't be written, so your project is as it was. Check that the disk has room and that the project's folders can be changed, then try again.",
@@ -842,6 +886,7 @@ const WORDS                                      = {
   agents_project_folder_unsafe: "The project's folder or its .git folder is missing or was replaced by a link, so nothing was changed.",
   agents_index_locked: "Another git command is using this project. Wait until it ends, then try again.",
   agents_index_lock_taken: "Git's lock on this project was taken away while your files were changing, so the change was stopped and your branch is as it was. Try again.",
+  agents_disk_cannot_lock: "This project is on a disk that has no safe way to lock Git's files, so nothing was changed. Move the project to the disk of this computer, then try again.",
   agents_index_left_old: "The change is on your branch, but Git's list of the project's files could not be updated, so git status shows it as undone. Run git reset in the project's folder before you commit.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
@@ -850,7 +895,9 @@ const WORDS                                      = {
   agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_held: "Git couldn't move your branch, so your project is as it was. Another git command may be using it, or the disk may be full. Try again in a moment.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_copy_unreadable: "The agent's copy can't be read right now, so nothing was changed. Check that the project's folder can be opened, then try again.",
   agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
@@ -877,8 +924,314 @@ return { words, failed, leftOutWords };
 })();
 
 const __m5 = (() => {
+function lossyUtf8(bytes            )         {
+  const out           = [];
+  let at = 0;
+  while (at < bytes.length) {
+    const first = bytes[at];
+    if (first < 0x80) {
+      out.push(String.fromCharCode(first));
+      at += 1;
+      continue;
+    }
+    let need = 0;
+    let point = 0;
+    let lower = 0x80;
+    let upper = 0xbf;
+    if (first >= 0xc2 && first <= 0xdf) {
+      need = 1;
+      point = first & 0x1f;
+    } else if (first >= 0xe0 && first <= 0xef) {
+      need = 2;
+      point = first & 0x0f;
+      if (first === 0xe0) lower = 0xa0;
+      if (first === 0xed) upper = 0x9f;
+    } else if (first >= 0xf0 && first <= 0xf4) {
+      need = 3;
+      point = first & 0x07;
+      if (first === 0xf0) lower = 0x90;
+      if (first === 0xf4) upper = 0x8f;
+    }
+    let next = at + 1;
+    let taken = 0;
+    while (taken < need && next < bytes.length && bytes[next] >= lower && bytes[next] <= upper) {
+      point = (point << 6) | (bytes[next] & 0x3f);
+      lower = 0x80;
+      upper = 0xbf;
+      next += 1;
+      taken += 1;
+    }
+    out.push(String.fromCodePoint(need > 0 && taken === need ? point : 0xfffd));
+    at = next;
+  }
+  return out.join("");
+}
+return { lossyUtf8 };
+})();
+
+const __m6 = (() => {
+const NODES_MAX = 2_048;
+const ITEMS_MAX = 64;
+const TABLE_COLUMNS_MAX = 8;
+const DIFF_LINES_MAX = 512;
+const KEEP_BYTES_MAX = 1_024;
+const ICON_NAMES                      = new Set(`
+arrow-left arrow-right blocks book-open bot boxes brain check chevron-down chevron-left
+chevron-right circle-alert circle-check circle-dashed circle-pause circle-stop circle-x clock
+copy cpu ellipsis external-link file file-code file-image file-spreadsheet file-text folder
+folder-input folder-open folder-plus funnel git-branch globe hard-drive hourglass house inbox
+info key-round layers layout-template lightbulb link list-checks loader-circle lock log-in
+log-out message-square minus monitor moon palette pencil plug plus power-off puzzle
+refresh-cw search send server settings shield-check sparkles square square-terminal sun
+swords terminal trash trending-up triangle-alert upload user-round users wifi-off wrench x
+zap
+`.trim().split(/\s+/u));
+const REPLY_BYTES_MAX = 4_194_304;
+
+const LOOKS = ["primary", "quiet", "danger"]         ;
+const TONES = ["normal", "muted", "accent", "success", "warning", "danger"]         ;
+const DIFF_KINDS = ["hunk", "context", "add", "remove", "no_newline"]         ;
+const SPECS                                                                  = {
+  stack: { direction: ["row", "column"], gap: "u8" },
+  heading: { text: "text" },
+  text: { text: "text", tone: TONES },
+  button: { label: "text", action: "action", key: "text?", look: "look?", icon: "text?", needs: "needs?" },
+  list: { selectable: "bool" },
+  list_row: { action: "action?", icon: "text?", current: "bool?" },
+  card: { action: "action?" },
+  key_list: { title: "text", rows: "rows", key_width: "u8?" },
+  field: { id: "text", label: "text", value: "text", multiline: "bool", focus: "bool?" },
+  select: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  segmented: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  radio_group: { id: "text", label: "text", choices: "choices", selected: "u16?" },
+  switch: { id: "text", label: "text", on: "bool", change: "action?" },
+  dialog: { title: "text", close: "text?" },
+  drawer: { title: "text", close: "text?" },
+  tabs: { id: "text", labels: "labels", selected: "u16", change: "action?" },
+  status_chip: { text: "text", tone: TONES },
+  notice: { text: "text", tone: TONES },
+  empty: { text: "text" },
+  loading: { text: "text" },
+  load_error: { text: "text" },
+  icon: { name: "text" },
+  desktop_only: { feature: ["chart", "terminal", "graph", "editor"], title: "text", handle: "text?" },
+  split: { direction: ["row", "column"], ratio: "u8", fill: "bool?" },
+  table: { columns: "columns", rows: "table_rows" },
+  kv: { rows: "kv_rows" },
+  form: { id: "text", label: "text", submit: "action" },
+  markdown: { text: "text" },
+  diff: { path: "text", lines: "diff_lines" },
+  grid: { columns: "u8" },
+  message: { author: "text", tone: TONES, text: "text", time: "text?" },
+  chart: { title: "text", series: "labels", bars: "bars" },
+  meter: { label: "text", percent: "u8", text: "text", tone: TONES },
+  menu: { label: "text" },
+  fold: { title: "text", open: "bool" },
+  owner_confirmation: {},
+};
+
+function invariant(belief         , name        )                 {
+  if (!belief) {
+    throw new Error(`ui invariant broken: ${name}`);
+  }
+}
+
+class Spent {}
+
+function charge(budget        , work        )       {
+  budget.left -= work;
+  if (budget.left < 0) throw new Spent();
+}
+
+function isBag(value         , budget        )               {
+  charge(budget, 1);
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hasKeys(
+  bag     ,
+  required                   ,
+  optional                   ,
+  budget        ,
+)          {
+  const keys = Object.keys(bag);
+  charge(budget, keys.length);
+  return required.every((key) => key in bag)
+    && keys.every((key) => required.includes(key) || optional.includes(key));
+}
+
+function utf8Bytes(text        )         {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return -1;
+      bytes += 4;
+      index += 1;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return -1;
+    else bytes += 3;
+  }
+  invariant(bytes >= text.length, "utf8 length covers every unit");
+  return bytes;
+}
+
+function isText(value         , budget        )                  {
+  charge(budget, 1);
+  if (typeof value !== "string") return false;
+  charge(budget, value.length);
+  const bytes = utf8Bytes(value);
+  if (bytes < 0) return false;
+  charge(budget, bytes - value.length);
+  return true;
+}
+
+function isUint(value         , max        , budget        )                  {
+  charge(budget, 1);
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+}
+
+function isAbsent(value         , budget        )          {
+  charge(budget, 1);
+  return value === undefined || value === null;
+}
+
+function isArrayOf(
+  value         ,
+  item                            ,
+  budget        ,
+)                     {
+  charge(budget, 1);
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return false;
+  const length = value.length;
+  for (let index = 0; index < length; index += 1) {
+    charge(budget, 1);
+    if (!Object.prototype.propertyIsEnumerable.call(value, index)) return false;
+    if (!item(value[index])) return false;
+  }
+  return Object.keys(value).length === length;
+}
+
+function isAction(value         , budget        )          {
+  return isBag(value, budget) && hasKeys(value, ["id"], ["inputs"], budget)
+    && isText(value.id, budget)
+    && (value.inputs === undefined || isArrayOf(value.inputs, (each) => isText(each, budget), budget));
+}
+
+function isNeeds(value         , budget        )          {
+  return isBag(value, budget) && hasKeys(value, ["any", "why"], [], budget)
+    && isArrayOf(value.any, (each) => isText(each, budget), budget) && isText(value.why, budget);
+}
+
+function fits(value         , spec      , budget        )          {
+  if (typeof spec !== "string") {
+    charge(budget, 1);
+    return typeof value === "string" && spec.includes(value);
+  }
+  const text = (each         )          => isText(each, budget);
+  switch (spec) {
+    case "text": case "id": return isText(value, budget);
+    case "text?": return isAbsent(value, budget) || isText(value, budget);
+    case "u8": return isUint(value, 0xff, budget);
+    case "u8?": return isAbsent(value, budget) || isUint(value, 0xff, budget);
+    case "u16": return isUint(value, 0xffff, budget);
+    case "u16?": return isAbsent(value, budget) || isUint(value, 0xffff, budget);
+    case "bool": charge(budget, 1); return typeof value === "boolean";
+    case "bool?": return isAbsent(value, budget) || typeof value === "boolean";
+    case "look?": return isAbsent(value, budget) || fits(value, LOOKS, budget);
+    case "needs?": return isAbsent(value, budget) || isNeeds(value, budget);
+    case "action": return isAction(value, budget);
+    case "action?": return isAbsent(value, budget) || isAction(value, budget);
+    case "labels": return isArrayOf(value, text, budget);
+    case "rows": return isArrayOf(value, (row) => isBag(row, budget)
+      && hasKeys(row, ["keys", "meaning"], [], budget) && text(row.keys) && text(row.meaning),
+    budget);
+    case "choices": return isArrayOf(value, (choice) => isBag(choice, budget)
+      && hasKeys(choice, ["value", "label"], [], budget) && text(choice.value) && text(choice.label),
+    budget);
+    case "columns": return isArrayOf(value, (column) => isBag(column, budget)
+      && hasKeys(column, ["label"], ["width"], budget) && text(column.label)
+      && (column.width === undefined || isAbsent(column.width, budget)
+        || isUint(column.width, 0xff, budget)),
+    budget);
+    case "table_rows": return isArrayOf(value, (row) => isBag(row, budget)
+      && hasKeys(row, ["cells"], ["action"], budget)
+      && isArrayOf(row.cells, text, budget)
+      && (row.action === undefined || isAbsent(row.action, budget) || isAction(row.action, budget)),
+    budget);
+    case "kv_rows": return isArrayOf(value, (row) => isBag(row, budget)
+      && hasKeys(row, ["key", "value", "tone"], [], budget) && text(row.key) && text(row.value)
+      && fits(row.tone, TONES, budget),
+    budget);
+    case "bars": return isArrayOf(value, (bar) => isBag(bar, budget)
+      && hasKeys(bar, ["label", "values", "texts"], [], budget) && text(bar.label)
+      && isArrayOf(bar.values, (each) => isUint(each, 0xffff_ffff, budget), budget)
+      && isArrayOf(bar.texts, text, budget),
+    budget);
+    case "diff_lines": return isArrayOf(value, (line) => isBag(line, budget)
+      && hasKeys(line, ["kind", "text", "clipped"], [], budget) && fits(line.kind, DIFF_KINDS, budget)
+      && text(line.text) && fits(line.clipped, "bool", budget),
+    budget);
+  }
+}
+
+function isComponent(value         , budget        )          {
+  if (!isBag(value, budget) || typeof value.kind !== "string" || !Object.hasOwn(SPECS, value.kind)) {
+    return false;
+  }
+  const spec = SPECS[value.kind];
+  invariant(spec !== undefined, "a known kind has a spec");
+  const fields = Object.keys(spec);
+  const optional = fields.filter((field) => {
+    const each = spec[field];
+    return typeof each === "string" && each.endsWith("?");
+  });
+  const required = ["kind", ...fields.filter((field) => !optional.includes(field))];
+  return hasKeys(value, required, optional, budget)
+    && fields.every((field) => fits(value[field], spec[field] , budget));
+}
+
+function isNode(node         , budget        )          {
+  return isBag(node, budget)
+    && hasKeys(node, ["component"], ["children", "width"], budget)
+    && isComponent(node.component, budget)
+    && (node.width === undefined || isAbsent(node.width, budget) || isUint(node.width, 0xffff, budget))
+    && (node.children === undefined
+      || isArrayOf(node.children, (at) => isUint(at, 0xffff, budget), budget));
+}
+
+function replyShape(value         )        {
+  const budget         = { left: REPLY_BYTES_MAX };
+  try {
+    if (!isBag(value, budget) || !hasKeys(value, ["page", "kinds"], ["keep", "go"], budget)
+      || ![value.keep, value.go].every((each) => isAbsent(each, budget) || isText(each, budget))) {
+      return "malformed";
+    }
+    const page = value.page;
+    if (!isBag(page, budget) || !hasKeys(page, ["nodes", "root"], [], budget)
+      || !isUint(page.root, 0xffff, budget)) {
+      return "malformed";
+    }
+    const nodes = isArrayOf(page.nodes, (node) => isNode(node, budget), budget);
+    return nodes && isArrayOf(value.kinds, (kind) => isText(kind, budget), budget)
+      ? "fits" : "malformed";
+  } catch (error) {
+    if (error instanceof Spent) return "too_large";
+    throw error;
+  }
+}
+return { NODES_MAX, ITEMS_MAX, TABLE_COLUMNS_MAX, DIFF_LINES_MAX, KEEP_BYTES_MAX, ICON_NAMES, REPLY_BYTES_MAX, invariant, utf8Bytes, replyShape };
+})();
+
+const __m7 = (() => {
 const { diff } = __m1;
 const { button, el, heading, row, stack, text } = __m3;
+const { lossyUtf8 } = __m5;
+const { utf8Bytes } = __m6;
 const { failed } = __m4;
 const LINES_PER_BLOCK = 512;
 const BYTES_PER_BLOCK = 98_304;
@@ -892,9 +1245,11 @@ const STATUS                                        = {
   added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", copied: "Copied",
 };
 
-const unseen = (id        )        => ({ id, part: 0, read: null, newer: false });
+const unseen = (id        )        => ({ id, part: 0, read: null, newer: false, turned: false });
 
-const utf8 = (value        )         => new TextEncoder().encode(value).length;
+const reading = (refusal         )          => "code" in refusal && refusal.code === "agents_changes_reading";
+
+const wait = ()       => el({ kind: "loading", text: "Reading the changes..." });
 
 const visible = (value        )         => value.replaceAll("\t", "    ").replace(HIDDEN, "�");
 
@@ -906,7 +1261,7 @@ const path = (value                           )         => {
 function line(row        )           {
   const characters = [...visible(row.slice(2))];
   let clipped = row[1] === "!";
-  while (utf8(characters.join("")) > LINE_BYTES_MAX) {
+  while (utf8Bytes(characters.join("")) > LINE_BYTES_MAX) {
     characters.length = Math.floor(characters.length * 0.9);
     clipped = true;
   }
@@ -914,7 +1269,7 @@ function line(row        )           {
 }
 
 function blocks(name        , data            )         {
-  const lines = new TextDecoder().decode(data).split("\n").filter((row) => row !== "").map(line);
+  const lines = lossyUtf8(data).split("\n").filter((row) => row !== "").map(line);
   const built         = [];
   let held             = [];
   let bytes = 0;
@@ -924,7 +1279,7 @@ function blocks(name        , data            )         {
     bytes = 0;
   };
   for (const next of lines) {
-    const size = utf8(next.text);
+    const size = utf8Bytes(next.text);
     if (held.length === LINES_PER_BLOCK || bytes + size > BYTES_PER_BLOCK) close();
     held.push(next);
     bytes += size;
@@ -966,7 +1321,29 @@ function about(file          )         {
   ];
 }
 
-function body(read      , after        )         {
+function firstLine(data            )         {
+  const found = /^@.[^\n]*?\+([0-9]{1,9})/mu.exec(lossyUtf8(data));
+  return found === null ? 0 : Number(found[1]);
+}
+
+function showable(file          )          {
+  const name = file.new_path ?? "";
+  const mode = file.new_mode ?? file.old_mode;
+  return file.status !== "deleted" && name !== "" && path(name) === name && kind(mode) === "";
+}
+
+function opened(file          , agent        , line        )         {
+  const [first, ...notes] = about(file);
+  const moved = file.status === "renamed" || file.status === "copied";
+  const status = STATUS[file.status] ?? visible(file.status);
+  const said = moved ? `${status}: ${path(file.old_path)} →` : `${status}:`;
+  return first === undefined ? [] : [
+    row(text(said), text(file.new_path ?? ""), button("Open in editor", `editor:show:${agent}:${line}`, [], { look: "quiet" })),
+    ...notes,
+  ];
+}
+
+function body(read      , after        , lines        , agent               )         {
   const file = read.files[0];
   const count = `${read.total} changed ${read.total === 1 ? "file" : "files"}`;
   const pager = [
@@ -985,19 +1362,19 @@ function body(read      , after        )         {
   if (file === undefined) return [text("No changes to show.", "muted")];
   return [
     text(`Part ${after + 1} of ${read.pages}, ${count}`, "muted"),
-    ...about(file),
+    ...(agent !== null && showable(file) ? opened(file, agent, lines) : about(file)),
     ...blocks(path(file.new_path ?? file.old_path), read.lines),
     ...(read.continued ? [text("This file continues in the next part.", "muted")] : []),
     ...turns,
   ];
 }
 
-async function unchanged(host      , shown       )                   {
-  if (shown.read === null) return true;
-  const latest = await diff(host, shown.id, shown.part);
-  const same = latest.ok && latest.value.tree === shown.read.tree;
-  if (latest.ok || shown.part > 0) shown.newer = !same;
-  return same;
+async function unchanged(host      , shown       )                                                                 {
+  if (shown.read === null) return { same: true, reading: false };
+  const latest = await diff(host, shown.id, 0);
+  if (!latest.ok) return { same: false, reading: reading(latest.refusal) };
+  shown.newer = latest.value.tree !== shown.read.tree;
+  return { same: !shown.newer, reading: false };
 }
 
 async function turn(host      , shown       , part        )                          {
@@ -1006,29 +1383,37 @@ async function turn(host      , shown       , part        )                     
   if (shown.read === null || next.value.tree === shown.read.tree) {
     shown.part = part;
     shown.read = next.value;
+    shown.turned = true;
   } else shown.newer = true;
   return null;
 }
 
-async function review(host      , shown       )                   {
+async function review(host      , shown       , agent               )                   {
+  let late = false;
   if (shown.read === null) {
     const first = await diff(host, shown.id, shown.part);
-    if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false, unshown: false };
+    if (!first.ok) {
+      late = reading(first.refusal);
+      return { tree: late ? wait() : failed("the diff", first.refusal), acceptable: false, unshown: false, reading: late };
+    }
     shown.read = first.value;
     shown.newer = false;
-  } else await unchanged(host, shown);
+  } else if (!shown.turned) late = (await unchanged(host, shown)).reading;
+  shown.turned = false;
   return {
-    tree: stack(heading("Diff"), ...body(shown.read, shown.part)),
+    tree: stack(heading("Diff"), ...body(shown.read, shown.part, firstLine(shown.read.lines), agent)),
     acceptable: !shown.newer && shown.read.tree !== "",
     unshown: shown.read.cut,
+    reading: late,
   };
 }
-return { unseen, unchanged, turn, review };
+return { unseen, reading, wait, unchanged, turn, review };
 })();
 
-const __m6 = (() => {
+const __m8 = (() => {
 const { changes } = __m1;
 const { actionable, clean, el, text } = __m3;
+const { reading } = __m7;
 const STATES                                                                               = {
   running: { word: "Agent is working", tone: "accent" },
   stopped: { word: "Ready to review", tone: "warning" },
@@ -1050,46 +1435,47 @@ function sets(agents                  , picked        )       {
   )));
 }
 
-const known = new Map                                                         ();
+const known = new Map                                                                                    ();
 
 function forget()       {
   known.clear();
 }
 
-async function changed(host      , agents                  , picked        )                   {
-  const listed          = [];
-  for (const agent of agents) {
+async function changed(host      , agents                  , picked        )                {
+  const read = new Map                    ();
+  let late = false;
+  const has = await Promise.all(agents.map(async (agent) => {
     const run = `${agent.state}:${agent.started_ms}`;
     const before = known.get(agent.id);
-    let has = before?.run === run && before.has;
-    if (agent.id !== picked && before?.run !== run) {
-      const read = await changes(host, agent.id, 0);
-      has = !read.ok || read.value.total > 0;
-      if (read.ok && agent.state !== "running") known.set(agent.id, { run, has });
+    if (agent.id === picked) return true;
+    if (before?.run === run && before.stopped) return before.has;
+    const files = await changes(host, agent.id, 0);
+    if (!files.ok) {
+      if (!reading(files.refusal)) return true;
+      late = true;
+      return before?.has ?? false;
     }
-    if (agent.id === picked || has) listed.push(agent);
-  }
-  return listed;
+    read.set(agent.id, files.value);
+    known.set(agent.id, { run, has: files.value.total > 0, stopped: agent.state !== "running" });
+    return files.value.total > 0;
+  }));
+  return { listed: agents.filter((_, at) => has[at]), read, reading: late };
 }
 return { chip, sets, forget, changed };
 })();
 
-const __m7 = (() => {
+const __m9 = (() => {
 const { changes } = __m1;
 const { actionable, button, clean, el, heading, row, stack, text } = __m3;
 const { failed } = __m4;
-const { review } = __m5;
-const { chip } = __m6;
+const { reading, review, wait } = __m7;
+const { chip } = __m8;
 const STATUS                                        = {
   added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", copied: "Copied",
 };
 
-async function files(host      , id        , paging        )                                               {
-  if (paging.read === null) {
-    const first = await changes(host, id, paging.after);
-    if (!first.ok) return { tree: failed("the changed files", first.refusal), next: null };
-    paging.read = first.value;
-  }
+function files(paging        , refusal                )       {
+  if (paging.read === null) return refusal === null || reading(refusal) ? wait() : failed("the changed files", refusal);
   const { files: found, total, cut } = paging.read;
   const end = paging.after + found.length;
   const next = end < total && found.length > 0 ? end : null;
@@ -1101,20 +1487,34 @@ async function files(host      , id        , paging        )                    
     : [el(
       { kind: "table", columns: [{ label: "Change" }, { label: "File" }], rows: found.map((file) => ({
         cells: [STATUS[file.status] ?? clean(file.status), clean(file.path)],
+        action: file.part == null ? null : { id: `file:${file.part}` },
       })) },
     ), text(`${total} changed ${total === 1 ? "file" : "files"}`, "muted")];
-  return {
-    tree: stack(
-      heading("Changed files"),
-      ...list,
-      ...(cut ? [text("Part of these changes is not listed: there is more than CrazyAgent reads at once.", "muted")] : []),
-      ...(pager.length > 0 ? [row(...pager)] : []),
-    ),
-    next,
-  };
+  return stack(
+    heading("Changed files"),
+    ...list,
+    ...(cut ? [text("Part of these changes is not listed: there is more than CrazyAgent reads at once.", "muted")] : []),
+    ...(pager.length > 0 ? [row(...pager)] : []),
+  );
 }
 
-function choices(agent       , shown       , acceptable         , unshown         )         {
+async function look(
+  host      , id        , paging        , shown       , from               ,
+)                                                                        {
+  let refusal                 = null;
+  const list = async ()                => {
+    const read = await changes(host, id, paging.after);
+    if (read.ok) paging.read = read.value;
+    else refusal = read.refusal;
+  };
+  const first = shown.read === null;
+  const [diff] = await Promise.all([review(host, shown, from), paging.read === null ? list() : null]);
+  const unnamed = paging.read !== null && paging.read.total > 0 && paging.read.files.every((file) => file.part == null);
+  if (first && shown.read !== null && !diff.unshown && unnamed) await list();
+  return { diff, refusal };
+}
+
+function choices(agent       , shown       , { acceptable, unshown, reading: late }         )         {
   const id = agent.id;
   const newer         = shown.newer
     ? [el({ kind: "status_chip", text: "Newer changes are waiting", tone: "warning" }), button("Show new changes", "show")]
@@ -1122,32 +1522,37 @@ function choices(agent       , shown       , acceptable         , unshown       
   if (!actionable(id)) return newer;
   if (agent.state === "accepted") return [...newer, button("Undo accept", `undo:${id}`)];
   if (agent.state === "discarded") return [...newer, button("Restore", `restore:${id}`)];
-  const update = agent.state === "running" ? [] : [button("Update from your branch", `update:${id}`)];
+  const update = agent.state === "running" || (late && shown.read === null) ? [] : [button("Update from your branch", `update:${id}`)];
   const take = acceptable ? [button(unshown ? "Accept without the full diff" : "Accept", `accept:${id}`)] : [];
   const drop = shown.newer || shown.read === null ? [] : [button("Discard", `discard:${id}`)];
   return [...newer, ...take, ...update, ...drop];
 }
 
 async function detail(
-  host      , agent       , paging        , shown       , commit                 ,
-)                {
-  const diff = await review(host, shown);
-  const table = diff.unshown ? [] : [(await files(host, agent.id, paging)).tree];
-  return el(
+  host      , agent       , paging        , shown       , asked                 , desktop         ,
+)                                            {
+  const kept = agent.state !== "accepted" && agent.state !== "discarded";
+  const from = desktop && kept && actionable(agent.id) ? agent.id : null;
+  const { diff, refusal } = await look(host, agent.id, paging, shown, from);
+  const late = diff.reading || (refusal !== null && reading(refusal));
+  const table = diff.unshown ? [] : [files(paging, refusal)];
+  const tree = el(
     { kind: "card", action: null },
     heading(`Changes from ${clean(agent.task)}`),
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
-    row(...choices(agent, shown, diff.acceptable, diff.unshown)),
-    ...commit,
+    row(...choices(agent, shown, diff)),
+    ...asked,
     ...table,
-    diff.tree,
+    ...(paging.read === null && diff.reading ? [] : [diff.tree]),
   );
+  return { tree, reading: late };
 }
 return { detail };
 })();
 
-const __m8 = (() => {
+const __m10 = (() => {
+const { utf8Bytes } = __m6;
 const { button, el, row, text } = __m3;
 const MESSAGE_BYTES_MAX = 4_096;
 const SUBJECT_BYTES_MAX = 72;
@@ -1181,8 +1586,6 @@ const none = (turn = 0)        => ({ id: "", open: false, turn, seed: "", typed:
 
 const fieldId = (draft       )         => `message.turn${draft.turn}`;
 
-const bytes = (value        )         => new TextEncoder().encode(value).length;
-
 function hiddenAt(points                   , at        )          {
   if (!within(points[at], HIDDEN)) return false;
   const point = code(points[at]);
@@ -1201,7 +1604,7 @@ function drawable(value        , tab        , mark                           )  
 
 function mayCommit(message        )          {
   const points = [...message];
-  return message.trim() !== "" && bytes(message) <= MESSAGE_BYTES_MAX && !message.startsWith("-")
+  return message.trim() !== "" && utf8Bytes(message) <= MESSAGE_BYTES_MAX && !message.startsWith("-")
     && !points.some((_, at) => hiddenAt(points, at));
 }
 
@@ -1209,7 +1612,7 @@ function proposed(task        )                                     {
   const [first = ""] = task.trim().split(/\r?\n/u);
   let kept = "";
   for (const point of first) {
-    if (bytes(kept + point) > SUBJECT_BYTES_MAX) break;
+    if (utf8Bytes(kept + point) > SUBJECT_BYTES_MAX) break;
     kept += point;
   }
   const shown = drawable(kept, " ", () => "�");
@@ -1220,7 +1623,7 @@ function held(typed        )         {
   let kept = "";
   let size = 0;
   for (const point of drawable(typed, "    ", (mark) => `[U+${code(mark).toString(16).toUpperCase()}]`)) {
-    size += bytes(point);
+    size += utf8Bytes(point);
     if (size > FIELD_BYTES_MAX) break;
     kept += point;
   }
@@ -1255,14 +1658,37 @@ function dialog(draft       , newer         )       {
 return { INVALID, MOVED, none, fieldId, mayCommit, opened, dialog };
 })();
 
-const { accept, acceptUnshown, commitOwnerFiles, discard, list, restore, undo, update } = __m1;
+const __m11 = (() => {
+const { unkept } = __m1;
+const { button, clean, el, heading, row, text } = __m3;
+const NOTHING         = { id: "", files: [] };
+
+async function lost(host      , id        )                  {
+  const read = await unkept(host, id);
+  return read.ok && read.value.files.length > 0 ? { id, files: read.value.files } : NOTHING;
+}
+
+function without({ id, files }        )       {
+  return el(
+    { kind: "card", action: null },
+    heading("Files that cannot be kept"),
+    text("These files could not be set aside. If you go on, they are deleted for good. Everything else can be restored."),
+    ...files.map((file) => text(clean(file), "muted")),
+    row(button("Discard without these files", `without:${id}`)),
+  );
+}
+return { NOTHING, lost, without };
+})();
+
+const { accept, acceptUnshown, commitOwnerFiles, discard, discardWithout, list, restore, undo, update } = __m1;
 const { TICK } = __m2;
 const { button, el, heading, reply, row, stack, text } = __m3;
 const { failed, words } = __m4;
-const { detail } = __m7;
-const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m8;
-const { turn, unchanged, unseen } = __m5;
-const { changed, forget, sets } = __m6;
+const { detail } = __m9;
+const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m10;
+const { turn, unchanged, unseen, wait } = __m7;
+const { changed, forget, sets } = __m8;
+const { NOTHING, lost, without } = __m11;
 
 const KINDS = ["agent_desk.AgentsChanged"];
 
@@ -1271,6 +1697,7 @@ const page = {
   note: "",
   problem: "",
   blocked: { id: "", message: "" },
+  unkept: NOTHING,
   turn: 0,
   older: 0,
   agent: null                ,
@@ -1286,6 +1713,7 @@ function pick(id        )       {
   }
   page.paging = { after: 0, earlier: [], read: null };
   page.shown = unseen(id);
+  page.unkept = NOTHING;
 }
 
 function commitForm(id        )         {
@@ -1299,12 +1727,15 @@ function commitForm(id        )         {
   ];
 }
 
-async function changesPage(host      , project        )                                            {
+async function changesPage(host      , project        , desktop         )                                            {
   const all = await list(host, project, page.older);
   if (!all.ok && page.agent === null) return { tree: failed("changes", all.refusal), waiting: false };
   const agents = all.ok ? all.value.items : [];
-  const listed = await changed(host, agents, page.shown.id);
-  if (page.shown.id === "" && listed[0] !== undefined) pick(listed[0].id);
+  const { listed, read, reading } = await changed(host, agents, page.shown.id);
+  if (page.shown.id === "" && listed[0] !== undefined) {
+    pick(listed[0].id);
+    page.paging.read = read.get(listed[0].id) ?? null;
+  }
   page.agent = agents.find((agent) => agent.id === page.shown.id) ?? page.agent;
   const shown = page.agent;
   const older = [
@@ -1318,23 +1749,30 @@ async function changesPage(host      , project        )                         
     ...(listed.length === 0 ? [] : [sets(listed, page.shown.id)]),
     ...(older.length > 0 ? [row(...older)] : []),
   ];
-  const body = shown === null
-    ? [
-      ...aside,
-      el({ kind: "empty", text: "No changes yet" }),
-      text("When an agent edits files, its changes wait here for you to review and accept.", "muted"),
-    ]
+  const card = shown === null
+    ? null
+    : await detail(host, shown, page.paging, page.shown, [
+      ...(page.blocked.id === shown.id ? commitForm(shown.id) : []),
+      ...(page.unkept.id === shown.id ? [without(page.unkept)] : []),
+    ], desktop);
+  const nothing = reading ? [wait()] : [
+    el({ kind: "empty", text: "No changes yet" }),
+    text("When an agent edits files, its changes wait here for you to review and accept.", "muted"),
+  ];
+  const body = card === null
+    ? [...aside, ...nothing]
     : [el(
       { kind: "split", direction: "row", ratio: 28, fill: true },
       stack(...aside),
-      await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []),
+      card.tree,
     )];
   const accepting = shown !== null && page.draft.open && page.draft.id === shown.id
     && shown.state !== "accepted" && shown.state !== "discarded";
   if (accepting) body.push(dialog(page.draft, page.shown.newer));
-  const waiting = shown === null
+  const works = shown === null
     ? agents.some((agent) => agent.state === "running")
     : shown.state === "running" && !page.shown.newer;
+  const waiting = works || reading || card?.reading === true;
   return { tree: stack(heading("Changes"), ...body), waiting };
 }
 
@@ -1349,7 +1787,7 @@ async function render(host      , input             )                       {
     page.draft = none(page.draft.turn);
     pick("");
   }
-  const { tree, waiting } = await changesPage(host, page.project);
+  const { tree, waiting } = await changesPage(host, page.project, input.client === "desktop");
   return reply(tree, waiting ? [...KINDS, TICK] : KINDS);
 }
 
@@ -1366,17 +1804,27 @@ function movedSince(id        )       {
   pick(id);
 }
 
-async function discardChanges(host      , id        )                {
+async function discardChanges(host      , id        , read                          )                {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
   if (tree === "") {
     page.problem = "Read the changes, then discard them.";
-  } else if (!await unchanged(host, page.shown) && page.shown.newer) {
+  } else if (!(await unchanged(host, page.shown)).same && page.shown.newer) {
     movedSince(id);
   } else {
-    const discarded = await discard(host, id, tree);
-    if (!discarded.ok && "code" in discarded.refusal && discarded.refusal.code === "agents_changes_moved") {
+    const discarded = read === null ? await discard(host, id, tree) : await discardWithout(host, id, tree, read);
+    const code = !discarded.ok && "code" in discarded.refusal ? discarded.refusal.code : "";
+    page.unkept = code === "agents_ignored_files_not_kept" ? await lost(host, id) : NOTHING;
+    if (code === "agents_changes_moved") {
       movedSince(id);
-    } else if (settled(discarded, "Discarded. You can restore these changes.")) pick(id);
+    } else if (settled(discarded, read === null
+      ? "Discarded. You can restore these changes."
+      : "Discarded without the files that were listed. You can restore the rest.")) {
+      pick(id);
+    } else if (page.unkept.id === id) {
+      page.problem = read === null
+        ? "Nothing was discarded: some files cannot be kept."
+        : "Nothing was discarded: the files that cannot be kept are other ones now.";
+    }
   }
 }
 
@@ -1437,7 +1885,7 @@ async function act(
     pick(verb === "show" ? page.shown.id : id);
     page.note = "";
     page.problem = "";
-  } else if (verb === "part") {
+  } else if (verb === "part" || verb === "file") {
     const refusal = await turn(host, page.shown, Number(id));
     page.problem = refusal === null ? "" : words(refusal);
   } else if (verb === "older" || verb === "newer") {
@@ -1458,7 +1906,8 @@ async function act(
   } else if (verb === "send" || verb === "keep" || verb === "review") {
     await answered(host, verb, id, action.inputs?.[fieldId(page.draft)] ?? page.draft.typed);
   }
-  else if (verb === "discard") await discardChanges(host, id);
+  else if (verb === "discard") await discardChanges(host, id, null);
+  else if (verb === "without" && page.unkept.id === id) await discardChanges(host, id, page.unkept.files);
   else if (verb === "restore") await wrote(await restore(host, id), id, "Restored. The changes are ready to review again.");
   else if (verb === "undo") await wrote(await undo(host, id), id, "Taken off your branch. The changes are kept.");
   else if (verb === "update") await wrote(await update(host, id), id, "Your branch is merged into the agent's copy.");

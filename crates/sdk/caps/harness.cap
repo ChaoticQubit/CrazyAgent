@@ -1,6 +1,6 @@
 events "Follow the agent harness you chose"
-type HarnessRow { id: text, name: text, path: option<text>, version: option<text>, chosen: bool }
-type HarnessFound { id: text, candidates: list<text>, path: option<text>, chosen: bool }
+type HarnessRow { id: text, name: text, path: option<text>, version: option<text>, chosen: bool, gone: bool }
+type HarnessFound { id: text, candidates: list<text>, path: option<text>, chosen: bool, gone: bool }
 type HarnessVersions { id: text, installed: option<text>, latest: option<text> }
 enum SignInState { signed_out, starting, waiting, signed_in, failed }
 type SignIn { state: SignInState, url: text, code: text, wants_code: bool, error: text }
@@ -23,6 +23,7 @@ capability harness.choose_path(id: text, path: option<text>) -> HarnessFound
   tier: t3
   needs: harness.write
   access: write
+  confirm: owner
   words: "Choose which file runs an agent harness"
   emits: HarnessPathChosen { id: text }
 capability harness.sign_in(harness: text, account: u64, device_code: bool) -> SignIn

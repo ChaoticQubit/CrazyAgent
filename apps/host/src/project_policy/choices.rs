@@ -5,7 +5,12 @@ use kernel_sandbox::toolchains::{ToolHomes, Toolchain};
 use sdk::Refusal;
 use sdk::generated::project_policy::{LevelRow, PolicyChoices, ToolchainRow};
 
+use super::caches::stored;
 use super::{POLICY_INVALID, rejected};
+
+/// Why a system gives agents no tool cache of the app's.
+const NO_TOOL_CACHE: &str =
+    "Only macOS gives agents a tool cache here. On this computer their tools use their own.";
 
 /// The saved access level, network and toolchains of a project as a launch reads them,
 /// with what this computer cannot run. Inputs: the saved policy, none when never saved,
@@ -18,9 +23,7 @@ pub(super) fn choices(
 ) -> Result<PolicyChoices, Refusal> {
     let policy = match saved {
         None => AgentPolicy::default(),
-        Some(text) => {
-            serde_json::from_str::<AgentPolicy>(text).map_err(|_| rejected(POLICY_INVALID))?
-        }
+        Some(text) => stored(text).map_err(|_| rejected(POLICY_INVALID))?,
     };
     let allowed = policy.allowed(root);
     let levels = AgentAccess::ALL
@@ -50,5 +53,10 @@ pub(super) fn choices(
         network: policy.network.id().to_owned(),
         levels,
         toolchains,
+        tool_cache: policy.tool_cache.id().to_owned(),
+        tool_cache_unavailable: match cfg!(target_os = "macos") {
+            true => String::new(),
+            false => NO_TOOL_CACHE.to_owned(),
+        },
     })
 }

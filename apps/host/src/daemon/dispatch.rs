@@ -53,6 +53,7 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 use super::requests::refused;
 
+#[cfg(unix)]
 mod mcp_check;
 mod mcp_keys;
 #[cfg(test)]
@@ -70,7 +71,9 @@ mod running;
 mod running_tests;
 mod security;
 pub(crate) use model_keys::LeftKeys;
-pub(crate) use security::{SavedKeys, Security};
+#[cfg(unix)]
+pub(crate) use security::SavedKeys;
+pub(crate) use security::Security;
 
 #[cfg(test)]
 mod first_pool_tests;
@@ -165,14 +168,13 @@ pub struct Dispatch {
     #[cfg(unix)]
     editor: Arc<EditorHost>,
     moving: Mutex<Option<Moving>>,
-    #[cfg(unix)]
     copying: Arc<Mutex<Option<String>>>,
     installs: Arc<Installs>,
 }
 
 impl Dispatch {
     /// Keeps secrets in another store, so no test reaches the owner's.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn use_store(&self, store: Arc<dyn kernel_security::store::Store>) {
         self.security.use_store(store);
     }
@@ -194,7 +196,6 @@ impl Dispatch {
             #[cfg(unix)]
             editor: Arc::new(EditorHost::new(&state_root)),
             moving: Mutex::new(None),
-            #[cfg(unix)]
             copying: Arc::default(),
             installs: Arc::default(),
             security,
@@ -302,9 +303,12 @@ impl Dispatch {
             (true, Phase::Act) if model_keys::KEYED_CALLS.contains(&capability) => {
                 self.keyed(plugin, capability, input, confirmed, turn)
             }
-            (true, Phase::Act) if capability == mcp_check::CHECK => {
+            #[cfg(unix)]
+            (true, Phase::Act) if capability == mcp_keys::CHECK => {
                 self.check_server(plugin, capability, input, confirmed, turn)
             }
+            #[cfg(not(unix))]
+            (true, Phase::Act) if capability == mcp_keys::CHECK => refused("mcp_check_unserved"),
             (true, Phase::Act) if capability == mcp_keys::SAVE => {
                 self.save_server_key(plugin, capability, input, confirmed, turn)
             }
@@ -331,6 +335,7 @@ impl Dispatch {
             agents.enforce_access();
             if capability == PROJECT_REMOVE {
                 agents.forget_activity(input);
+                agents.discard_removed_caches();
             }
         }
         #[cfg(unix)]
@@ -365,7 +370,9 @@ impl Dispatch {
     /// Serves one action of the owner's editor. Input: the action. Output: the reply.
     pub(crate) fn editor(&self, action: serde_json::Value) -> Vec<u8> {
         #[cfg(unix)]
-        return self.editor.serve(self.agents.as_deref(), action);
+        return self
+            .editor_command(&action)
+            .unwrap_or_else(|| self.editor.serve(self.agents.as_deref(), action));
         #[cfg(not(unix))]
         {
             let _ = action;

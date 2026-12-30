@@ -21,7 +21,9 @@ const RANGES: readonly Option[] = [["today", "Today"], ["7d", "7 days"], ["30d",
 const SPAN: Readonly<Record<string, string>> = { today: "Used today", "7d": "Used in the last 7 days", "30d": "Used in the last 30 days", all: "Used so far" };
 const DAYS_BACK: Readonly<Record<string, number>> = { today: 0, "7d": 6, "30d": 29 };
 const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
-const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const COMPACT = typeof Intl === "undefined"
+  ? null
+  : new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
 let range = "7d";
 
@@ -33,7 +35,7 @@ function rangeStart(now: number): bigint {
 }
 
 const dollars = (cents: bigint): string => `$${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
-const tokens = (count: bigint): string => COMPACT.format(count);
+const tokens = (count: bigint): string => COMPACT?.format(count) ?? `${count}`;
 const desc = (a: bigint, b: bigint): number => (a > b ? -1 : a < b ? 1 : 0);
 const sum = (rows: readonly ModelUsage[], of: (row: ModelUsage) => bigint): bigint => rows.reduce((total, row) => total + of(row), 0n);
 const counted = (row: ModelUsage): bigint => row.input_tokens + row.output_tokens;

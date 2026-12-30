@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use kernel_sandbox::paths;
-use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork, ToolCacheScope};
 use kernel_sandbox::shared_folders::{SharedAccess, SharedFolders, SharedScope};
 use kernel_sandbox::toolchains::Toolchain;
 
@@ -17,9 +17,15 @@ pub(super) struct Began {
     shared: Option<SharedFolders>,
     hidden: Vec<PathBuf>,
     reads: Vec<PathBuf>,
+    shared_cache: bool,
 }
 
 impl Began {
+    /// Whether it runs inside a sandbox.
+    pub(super) fn confined(&self) -> bool {
+        self.access != AgentAccess::Full
+    }
+
     /// What a launch gets. Inputs: the launch's paths and the project's folder.
     pub(super) fn under(paths: &LaunchPaths, project: &Path) -> Self {
         let policy = paths.policy();
@@ -30,12 +36,15 @@ impl Began {
             shared: Some(policy.shared_folders.clone()),
             hidden: settled(paths.hidden_folders()),
             reads: settled(paths.read_folders()),
+            shared_cache: policy.tool_cache == ToolCacheScope::Shared,
         }
     }
 
-    /// Narrows the folders choice to what a sandbox granted. Input: whether it opened any
-    /// shared folder to writes. Output: the same, holding no writing when it opened none.
-    pub(super) fn granted(mut self, writable: bool) -> Self {
+    /// Narrows the choices to what a sandbox granted. Inputs: whether it opened any shared
+    /// folder to writes, and whether it holds a tool cache. Output: the same, holding no
+    /// writing and no shared cache where it was given none.
+    pub(super) fn granted(mut self, writable: bool, cached: bool) -> Self {
+        self.shared_cache &= cached;
         if let Some(shared) = &mut self.shared
             && !writable
         {
@@ -50,6 +59,7 @@ impl Began {
         Self {
             access: shell_access(paths.policy().access),
             shared: None,
+            shared_cache: false,
             ..Self::under(paths, project)
         }
     }
@@ -58,7 +68,8 @@ impl Began {
     /// Output: true for a wider level and, unless the level now is Full access, which
     /// limits none of them, for a wider network, a toolchain no longer allowed, a folder or
     /// shared-back secret no longer shared, folders that are now Read-only, a folder now
-    /// hidden that was open, or an extra read folder no longer covered by one that is left.
+    /// hidden that was open, an extra read folder no longer covered by one that is left, or a
+    /// shared tool cache where each agent now has its own.
     pub(super) fn wider_than(&self, now: &Self) -> bool {
         if self.access.wider_than(now.access) {
             return true;
@@ -72,7 +83,8 @@ impl Began {
                     .any(|each| !now.toolchains.contains(each))
                 || matches!((&self.shared, &now.shared), (Some(held), Some(next)) if more(held, next))
                 || beyond(&now.hidden, &self.hidden)
-                || beyond(&self.reads, &now.reads))
+                || beyond(&self.reads, &now.reads)
+                || (self.shared_cache && !now.shared_cache))
     }
 }
 
@@ -243,12 +255,12 @@ mod tests {
         let held = || launched("sandboxed", written);
         assert!(
             held()
-                .granted(true)
+                .granted(true, false)
                 .wider_than(&launched("sandboxed", read))
         );
         assert!(
             !held()
-                .granted(false)
+                .granted(false, false)
                 .wider_than(&launched("sandboxed", read))
         );
     }

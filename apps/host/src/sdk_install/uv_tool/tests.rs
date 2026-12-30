@@ -181,13 +181,12 @@ fn the_pinned_lock_installs_with_the_fixed_arguments_and_environment() {
         .expect("a listed name");
     let listed: Vec<PathBuf> = found.into_iter().map(|one| one.path.into()).collect();
     assert_eq!(listed, [case.link("graphify")]);
-    assert_eq!(
-        fs::read_dir(&case.owner)
-            .unwrap()
-            .filter(|one| { one.as_ref().is_ok_and(|one| one.file_name() == ".local") })
-            .count(),
-        0
-    );
+    let unmade = if cfg!(target_os = "linux") {
+        ".local/bin"
+    } else {
+        ".local"
+    };
+    assert!(!case.owner.join(unmade).exists(), "{unmade}");
 }
 
 #[test]
@@ -338,6 +337,28 @@ fn a_new_environment_leaves_files_and_links_beside_the_old_ones() {
     assert!(tool_home.join("pointer").is_symlink());
     assert!(outside.join("inner").is_dir());
     assert!(!first.exists());
+}
+
+#[test]
+fn a_tool_is_not_removed_or_installed_through_a_linked_folder() {
+    let case = Case::new();
+    case.run(&graphify()).expect("graphify");
+    let uv = case.setup().uv;
+    let elsewhere = case.owner.join("elsewhere");
+    for part in ["tools", ""] {
+        let inside = uv.join(part);
+        let inside = inside.components().as_path();
+        fs::rename(inside, &elsewhere).expect("moved");
+        symlink(&elsewhere, inside).expect("a link");
+        let unsafe_folder = Err("install_setup_unsafe");
+        let removed = remove_on(&case.layout, "graphifyy").map(|ran| ran.code);
+        assert_eq!(removed, unsafe_folder, "{part}");
+        let installed = case.run(&graphify()).map(|(code, _)| code);
+        assert_eq!(installed, unsafe_folder, "{part}");
+        fs::remove_file(inside).expect("the link");
+        fs::rename(&elsewhere, inside).expect("back");
+    }
+    assert_eq!(case.environments("graphifyy").len(), 1);
 }
 
 #[test]

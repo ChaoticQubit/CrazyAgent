@@ -118,12 +118,15 @@ function encodeBytes(value            )         {
   return text;
 }
 
+const room = (size        )             =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0)                          : new Uint8Array(size);
+
 function decodeBytes(value      )             {
   if (typeof value !== "string" || value.length % 4 !== 0) {
     throw new TypeError("sdk_wire_bytes");
   }
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  const out = room((value.length / 4) * 3 - pad);
   let at = 0;
   for (let index = 0; index < value.length; index += 4) {
     const quad = [0, 1, 2, 3].map((offset) => {
@@ -646,7 +649,7 @@ const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
   label        , id        , inputs                    = [],
-  drawn                                                   = {},
+  drawn                                                                           = {},
 )       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
@@ -1612,12 +1615,22 @@ function found(finding         )         {
 
 const hasHistory = (shown         )          => !shown.sends.startsWith("Every file");
 
-function blocked(project        , shown         )                  {
+function place(finding         , desktop         )                  {
+  if (!desktop || clean(finding.path) !== finding.path) return [text(found(finding))];
+  const kind = FINDING_KINDS[finding.kind] ?? "looks like a secret";
+  const open = button("Open in editor", `editor:show:-:${finding.line}`, [], { look: "quiet" });
+  return [
+    row(text(finding.path), open),
+    text(finding.line === 0 ? kind : `Line ${finding.line}: ${kind}`, "muted"),
+  ];
+}
+
+function blocked(project        , shown         , desktop         )                  {
   const history = hasHistory(shown);
   return [
     notice(sentence("github_publish_secret_found")),
     ...shown.findings.map((finding, at) => stack(
-      text(found(finding)),
+      ...place(finding, desktop),
       ...(history ? [] : [row(button("Leave this file out", `publish-exclude:${project}:${at}`))]),
     )),
     ...(shown.more ? [text("There are more. Check again after these.", "muted")] : []),
@@ -1652,7 +1665,7 @@ function finished(shown         )                  {
   ];
 }
 
-function inProgress(project        , open      , shown         )                  {
+function inProgress(project        , open      , shown         , desktop         )                  {
   if (shown.busy) {
     return [row(el({ kind: "status_chip", tone: "accent", text: "Working" }), text(BUSY[shown.step])),
       text("You can leave this page; it carries on.", "muted")];
@@ -1664,7 +1677,7 @@ function inProgress(project        , open      , shown         )                
       row(press("Discard", "discard-yes", project, "danger"), press("Keep it", "keep", project))];
   }
   if (shown.step === "lines" && shown.ready && shown.plan !== null) return approval(project, shown, shown.plan);
-  if (shown.step === "blocked") return blocked(project, shown);
+  if (shown.step === "blocked") return blocked(project, shown, desktop);
   return stopped(project, shown);
 }
 
@@ -1698,7 +1711,7 @@ async function publishPage(host      , input             )                      
   const shown = read.value;
   const body = open.form !== null
     ? await formCard(host, project, open.form)
-    : shown.step === "not_started" ? await unpublished(host, project, shown) : inProgress(project, open, shown);
+    : shown.step === "not_started" ? await unpublished(host, project, shown) : inProgress(project, open, shown, input.client === "desktop");
   return reply(card(heading("GitHub"), ...(open.note === "" ? [] : [notice(sentence(open.note))]), ...body), KINDS);
 }
 
@@ -1788,8 +1801,25 @@ return { defaultsCard, defaultsAct };
 })();
 
 const __m9 = (() => {
+const { actionable, button, row, stack, text } = __m2;
+const SECTIONS                                         = [
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
+];
+
+function underSections(input                                        , tab        , drawn      )       {
+  const { client, target } = input;
+  if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
+  const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
+  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+}
+return { underSections };
+})();
+
+const __m10 = (() => {
 const { rules, rulesLoad, setRule } = __m1;
 const { button, clean, el, heading, reply, row, stack, text } = __m2;
+const { underSections } = __m9;
 const { codeOf, notice, prose, ruleLabel, sentence } = __m5;
 const KINDS = ["github.GithubChanged"];
 const FILES                    = ["dependabot_version_updates", "security_policy"];
@@ -1840,7 +1870,8 @@ async function rulesPage(host      , input             )                       {
   const read = await rules(host, project);
   const note = notes.get(project);
   const kids = read.ok ? body(project, read.value) : [el({ kind: "load_error", text: "Couldn't load this project's branch rules." })];
-  return reply(el({ kind: "card", action: null }, heading("GitHub branch rules"), ...(note === undefined ? [] : [notice(sentence(note))]), ...kids), KINDS);
+  const drawn = el({ kind: "card", action: null }, heading("GitHub branch rules"), ...(note === undefined ? [] : [notice(sentence(note))]), ...kids);
+  return reply(underSections(input, "settings-github", drawn), KINDS);
 }
 
 async function rulesAct(host      , id        , inputs                                  )                {
@@ -1859,7 +1890,7 @@ const { button, clean, el, heading, reply, row, stack, text } = __m2;
 const { cloneAct, clonePage } = __m3;
 const { publishAct, publishPage } = __m7;
 const { defaultsAct, defaultsCard } = __m8;
-const { rulesAct, rulesPage } = __m9;
+const { rulesAct, rulesPage } = __m10;
 
 const KINDS = ["github.GithubChanged"];
 const USER_CODE = /^[A-Z0-9-]{4,16}$/u;
@@ -1935,11 +1966,7 @@ function waiting(read        , client        )                  {
   ];
 }
 
-function body(read        , client        )                  {
-  if (read.problem === "github_sign_in_unavailable") {
-    return notice("Signing in to GitHub is off on Linux in this version.", "warning");
-  }
-  const problem = notice(read.problem === null ? "" : sentence(read.problem));
+function step(read        , client        )                  {
   if (read.state === "signed_in") {
     return [
       text(`Signed in as ${clean(read.login ?? "")}`),
@@ -1947,10 +1974,19 @@ function body(read        , client        )                  {
       row(button("Clone a repository", "clone-open", [], { look: "primary" }), button("Sign out of GitHub", "sign-out", [], { look: "danger" })),
     ];
   }
-  if (read.state === "starting") return [...problem, text("Asking GitHub for a code..."), cancel()];
-  if (read.state === "checking") return [...problem, text("Checking the sign-in with GitHub..."), cancel()];
-  if (read.state === "waiting") return [...problem, ...waiting(read, client)];
-  return [...problem, ...signedOut()];
+  if (read.state === "starting") return [text("Asking GitHub for a code..."), cancel()];
+  if (read.state === "checking") return [text("Checking the sign-in with GitHub..."), cancel()];
+  return read.state === "waiting" ? waiting(read, client) : signedOut();
+}
+
+function body(read        , client        )                  {
+  if (read.problem === "github_sign_in_unavailable") {
+    return notice("Signing in to GitHub is off on Linux in this version.", "warning");
+  }
+  return [
+    ...notice(read.problem === null ? "" : sentence(read.problem)),
+    el({ kind: "card", action: null }, heading("Your account"), ...step(read, client)),
+  ];
 }
 
 async function render(host      , input             )                       {

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::terminal::SESSION_TASK;
+use super::writer::Writer;
 
 /// The most record files read at start.
 const RECORDS_MAX: usize = 4096;
@@ -87,6 +88,9 @@ pub(crate) struct Record {
     /// When the changes were accepted, in milliseconds since the epoch.
     #[serde(default)]
     pub(crate) accepted_at_ms: u64,
+    /// Whether the agent's copy was written to after its accept, so only the owner removes it.
+    #[serde(default)]
+    pub(crate) copy_changed: bool,
     /// The chosen branch an accept landed on, none when it went to `target`.
     #[serde(default)]
     pub(crate) landed_on: Option<String>,
@@ -97,6 +101,9 @@ pub(crate) struct Record {
     /// written before the role was kept.
     #[serde(default)]
     pub(crate) session: Option<bool>,
+    /// What could last write the agent's copy.
+    #[serde(default)]
+    pub(crate) writer: Writer,
 }
 
 impl Record {
@@ -229,6 +236,15 @@ impl Records {
     /// One agent's record. Input: the id, used as a key and never as a path. Output: it.
     pub(crate) fn get(&self, id: &str) -> Option<&Record> {
         self.held.get(id)
+    }
+
+    /// Whether an agent is seen to have no record: none is held and its file is not there. One
+    /// that cannot be looked at or read is not absent. Input: the agent's id.
+    pub(crate) fn is_absent(&self, id: &str) -> bool {
+        let file = self.folder.join(format!("{id}.json"));
+        !self.held.contains_key(id)
+            && fs::symlink_metadata(file)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 
     /// Forgets a record. Input: the id of one held. Output: nothing, or the disk error.

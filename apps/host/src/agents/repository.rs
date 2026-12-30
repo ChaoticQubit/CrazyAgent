@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use landing::{Lease, Verb};
@@ -9,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 use super::git::{Git, OwnerIndex};
 use super::land::list::{List, Noted};
+use super::land::settle::UNSETTLED;
+use super::land::steps::at;
 use super::{AgentCaps, failed, rejected};
 
 /// The branch a repository the host makes starts on.
@@ -82,7 +85,8 @@ impl Plan {
     }
 }
 
-fn bounded(lines: impl Iterator<Item = String>) -> Vec<String> {
+/// The first lines of a list for the owner to read, and how many more there are.
+pub(super) fn bounded(lines: impl Iterator<Item = String>) -> Vec<String> {
     let mut all: Vec<String> = lines.collect();
     if all.len() > LINES_MAX {
         let rest = all.len() - LINES_MAX;
@@ -114,11 +118,9 @@ pub(super) fn named_secret(path: &str) -> bool {
 
 /// Whether a plain file starts with a private key. Input: the file.
 pub(super) fn holds_private_key(file: &Path) -> bool {
-    if !fs::symlink_metadata(file).is_ok_and(|found| found.is_file()) {
-        return false;
-    }
     let mut head = Vec::new();
-    let read = fs::File::open(file).and_then(|open| open.take(HEAD_BYTES).read_to_end(&mut head));
+    let read = crate::plain_file::opened(file)
+        .and_then(|open| open.take(HEAD_BYTES).read_to_end(&mut head));
     read.is_ok() && String::from_utf8_lossy(&head).contains("PRIVATE KEY-----")
 }
 
@@ -232,6 +234,7 @@ fn exclude(root: &Path, paths: &[String]) -> Result<(), &'static str> {
     fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .custom_flags(crate::plain_file::unfollowed())
         .open(file)
         .and_then(|mut open| open.write_all(text.as_bytes()))
         .map_err(|_| FAILED)
@@ -250,10 +253,7 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
     index.emptied().map_err(failed)?;
     let lease: Lease = index.lease();
     git.no_programs(&lease).map_err(failed)?;
-    git.output(&Verb::StageAll {
-        lease: lease.clone(),
-    })
-    .map_err(failed)?;
+    git.stage_all(&lease).map_err(failed)?;
     let tree = git.id(&Verb::WriteTree { lease }).map_err(failed)?;
     let added = git
         .output(&Verb::ChangedTree {
@@ -290,7 +290,10 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
         .and_then(|parent| fs::create_dir_all(parent).map_err(drop))
         .and_then(|()| fs::write(&head, format!("{commit}\n")).map_err(drop));
     written.map_err(|()| failed("agents_repository_failed"))?;
-    index.install().map_err(failed)?;
+    at("moved");
+    let installed = index.install();
+    noted.keep = installed == Err(UNSETTLED);
+    installed.map_err(failed)?;
     Ok(commit)
 }
 
@@ -318,7 +321,8 @@ impl AgentCaps {
 
     /// Makes a folder that holds nothing yet a repository with one empty commit, so agents
     /// can work in it at once. A folder that already is or lies in a repository is left as
-    /// it is, and a repository made here is removed again when the commit fails.
+    /// it is, and a repository made here is removed again when the commit fails, but for one
+    /// that is settled later.
     ///
     /// # Errors
     ///
@@ -340,14 +344,23 @@ impl AgentCaps {
         init(root).map_err(failed)?;
         let done = commit(&git, root, &plan);
         if done.is_err() {
-            let _ = fs::remove_dir_all(root.join(".git"));
+            self.taken_back(root);
         }
         done.map(drop)
     }
 
+    /// Removes a repository made here whose first commit failed, unless a change of it may
+    /// still have to be settled, which needs the repository. Input: the folder.
+    fn taken_back(&self, root: &Path) {
+        let (lists, whole) = Noted::all(self.layout.state_root());
+        if whole && lists.iter().all(|noted| noted.list.root != root) {
+            let _ = fs::remove_dir_all(root.join(".git"));
+        }
+    }
+
     /// Makes the folder a repository with its first commit, as the owner confirmed it: the
     /// lists and the digest must still be those of the folder. A repository made here is
-    /// removed again when the commit fails.
+    /// removed again when the commit fails, but for one that is settled later.
     pub(super) fn created_repository(
         &self,
         project: &str,
@@ -375,7 +388,7 @@ impl AgentCaps {
         }
         let done = commit(&git, &root, &plan);
         if done.is_err() && made {
-            let _ = fs::remove_dir_all(root.join(".git"));
+            self.taken_back(&root);
         }
         Ok(Accepted { commit: done? })
     }

@@ -188,6 +188,11 @@ export function encodeBytes(value: Uint8Array): string {
   return text;
 }
 
+/** Room for a number of bytes: a plain list in an engine that has no byte arrays, as the
+ * terminal app's. */
+const room = (size: number): Uint8Array =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0) as unknown as Uint8Array : new Uint8Array(size);
+
 /** Reads bytes the kernel sent. Input: the wire value. Output: the bytes; anything but
  * canonical padded base64 breaks the wire contract and throws. */
 export function decodeBytes(value: Wire): Uint8Array {
@@ -195,7 +200,7 @@ export function decodeBytes(value: Wire): Uint8Array {
     throw new TypeError("sdk_wire_bytes");
   }
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  const out = room((value.length / 4) * 3 - pad);
   let at = 0;
   for (let index = 0; index < value.length; index += 4) {
     const quad = [0, 1, 2, 3].map((offset) => {

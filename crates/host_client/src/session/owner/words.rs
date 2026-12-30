@@ -11,8 +11,9 @@ const NAMING: Duration = Duration::from_secs(2);
 
 /// The input fields with no row: a revision or digest the host checks and writes nowhere, and
 /// the warning the sheet shows as its own words.
-const ROWLESS: [(&str, &str); 8] = [
+const ROWLESS: [(&str, &str); 9] = [
     ("agent_desk.create_repository", "digest"),
+    ("agent_desk.discard_without", "tree"),
     ("mcp.approve", "version"),
     ("project_policy.save", "version"),
     ("project_policy.save_full_access", "version"),
@@ -27,6 +28,12 @@ pub(super) const FILES: &str = "Changed files";
 
 /// How long the read of what a large change holds may take.
 const READING: Duration = Duration::from_secs(20);
+
+/// The host's refusal while it still reads a change, on which it is asked again.
+const STILL_READ: &str = "agents_changes_reading";
+
+/// How long after such a refusal it is asked again.
+const ASKED_AGAIN: Duration = Duration::from_millis(100);
 
 /// A workflow start input that carries nothing, as it is on the wire.
 const NO_START_INPUT: &str = "AAAAAA==";
@@ -66,8 +73,11 @@ pub(super) const ACTIONS: &[Action] = actions![
         "This change is too large to show in full. All of it lands on your branch."
         ["id" "Agent", "tree" "Changed files", "message" "Commit message"];
     "agent_desk.discard" "Discard an agent's changes"
-        "The agent is stopped and its copy removed. Its changes are set aside, so you can restore them."
+        "The agent is stopped and its copy removed. Its changes are set aside, so you can restore them, with the files Git ignores, such as .env. Not kept: ignored folders that tools make again, such as installed npm packages, target, dist and build, and the largest ignored files once all of them pass 64 MB or 4,096 files."
         ["id" "Agent"];
+    "agent_desk.discard_without" "Discard an agent's changes without some files"
+        "The agent is stopped and its copy deleted. Its changes are set aside, so you can restore them. The files listed here cannot be set aside. They are deleted and cannot come back."
+        ["id" "Agent", "files" "Lost for good"];
     "agent_desk.remove" "Remove a finished agent's copy"
         "The agent's separate copy of the project and its branch are deleted." ["id" "Agent"];
     "agent_desk.remove_leftover" "Delete a left over agent copy"
@@ -95,9 +105,6 @@ pub(super) const ACTIONS: &[Action] = actions![
     "editor.approve_extension" "Approve an editor extension"
         "This project's editor gets this exact version. An extension reads and changes the files the editor can reach."
         ["project" "Project", "id" "Extension", "version" "Version"];
-    "editor.save_run_mode" "Change how the editor runs commands"
-        "Decides whether a command from the editor's pages is run, only typed, or refused in a project terminal."
-        ["project" "Project", "mode" "Commands"];
     "folders.keep_found" "Copy skills from your other coding tools"
         "The app keeps its own copy of each skill named below." ["names" "Skill"];
     "mcp.approve" "Approve an MCP server"
@@ -116,6 +123,9 @@ pub(super) const ACTIONS: &[Action] = actions![
     "github.set_rule" "Change a rule of a GitHub repository"
         "The rule is changed on GitHub for this project's repository."
         ["project" "Project", "rule" "Rule", "on" "Change"];
+    "harness.choose_path" "Choose which file runs a harness"
+        "Agents and sign-ins of this harness run this file. With no file named, the one the app finds runs."
+        ["id" "Harness", "path" "File"];
     "harness.sign_in" "Sign an account in" "The account is signed in with its maker."
         ["harness" "Harness", "account" "Account number", "device_code" "Sign-in"];
     "harness.sign_out" "Sign an account out" "The account is signed out."
@@ -304,9 +314,10 @@ fn item<'a>(reply: &'a Value, id: &Value) -> Option<&'a Value> {
 }
 
 impl Session {
-    /// A read the shell makes for its own words. Inputs: when naming ends, the bundled screen
-    /// whose reads are used, the capability and its input. Output: the value, none when the
-    /// host refused or the time ran out.
+    /// A read the shell makes for its own words, asked again while the host still reads a
+    /// change. Inputs: when naming ends, the bundled screen whose reads are used, the
+    /// capability and its input. Output: the value, none when the host refused or the time ran
+    /// out.
     async fn held(
         &self,
         until: Instant,
@@ -314,13 +325,19 @@ impl Session {
         capability: &str,
         input: Value,
     ) -> Option<Value> {
-        if Instant::now() >= until {
-            return None;
+        loop {
+            if Instant::now() >= until {
+                return None;
+            }
+            let read = Box::pin(self.call(screen, Phase::Render, capability, &input));
+            let mut answer = tokio::time::timeout_at(until, read).await.ok()?;
+            if answer["reply"]["refused"]["code"] == STILL_READ {
+                tokio::time::sleep(ASKED_AGAIN).await;
+                continue;
+            }
+            let value = answer["reply"]["ok"].take();
+            return (!value.is_null()).then_some(value);
         }
-        let read = Box::pin(self.call(screen, Phase::Render, capability, &input));
-        let mut answer = tokio::time::timeout_at(until, read).await.ok()?;
-        let value = answer["reply"]["ok"].take();
-        (!value.is_null()).then_some(value)
     }
 
     /// The host's projects as id and name, up to [`PROJECT_PAGES_MAX`] pages.

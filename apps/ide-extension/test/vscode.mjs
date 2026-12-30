@@ -48,14 +48,15 @@ function view() {
 
 /**
  * A stand-in `vscode` module with what the extension uses. Inputs: the workspace folders as
- * names and paths, the owner's settings and the answer to the input box. Output: the module
- * and what the extension did with it.
+ * names and paths, the owner's settings, the answer to the input box, the button pressed in a
+ * dialog and the file in the active editor. Output: the module and what the extension did with it.
  */
-export function editor({ folders = [], settings = {}, typed } = {}) {
+export function editor({ folders = [], settings = {}, typed, chosen, active } = {}) {
   const views = new Map();
   const commands = new Map();
   const said = [];
   const ran = [];
+  const contexts = new Map();
   const asked = [];
   const written = [];
   const configured = emitter();
@@ -63,13 +64,30 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
   const watched = emitter();
   const edited = emitter();
   const tabs = [];
+  const terminals = [];
+  const profiles = new Map();
+  const open = ({ name, pty }) => {
+    const written = [];
+    const made = { name, pty, revealed: false, closed: false, text: () => written.join("") };
+    pty.onDidWrite((text) => written.push(text));
+    pty.onDidClose(() => {
+      made.closed = true;
+      pty.close();
+    });
+    terminals.push(made);
+    pty.open({ rows: 30, columns: 100 });
+    return made;
+  };
   const documents = [];
   const user = new Map(Object.entries(settings));
   const workspaceFolders = folders.map(([name, path]) => ({ name, uri: uri(path) }));
   function uri(path) {
-    return { scheme: "file", path, fsPath: path };
+    return { scheme: "file", path, fsPath: path, toString: () => `file://${path}` };
   }
-  const say = (level) => async (text) => void said.push([level, text]);
+  const say = (level) => async (...told) => {
+    said.push([level, ...told]);
+    return chosen;
+  };
   const vscode = {
     FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
     ConfigurationTarget: { Global: 1 },
@@ -94,7 +112,26 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
       return emitter();
     },
     Uri: { file: uri, joinPath: (from, ...parts) => uri(join(from.fsPath, ...parts)) },
+    Range: class {
+      constructor(...at) {
+        this.at = at;
+      }
+    },
+    TerminalProfile: class {
+      constructor(options) {
+        this.options = options;
+      }
+    },
     window: {
+      createTerminal: (options) => {
+        const made = open(options);
+        return { show: () => (made.revealed = true) };
+      },
+      registerTerminalProfileProvider(id, provider) {
+        profiles.set(id, provider);
+        return { dispose: () => profiles.delete(id) };
+      },
+      activeTextEditor: active && { document: { uri: uri(active) } },
       tabGroups: { get all() { return [{ tabs }]; }, onDidChangeTabs: edited.event, onDidChangeTabGroups: edited.event },
       createTreeView(id, { treeDataProvider }) {
         const made = view();
@@ -116,7 +153,7 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
         commands.set(name, run);
         return { dispose: () => commands.delete(name) };
       },
-      executeCommand: async (...call) => void ran.push(call),
+      executeCommand: async (...call) => void (call[0] === "setContext" ? contexts.set(call[1], call[2]) : ran.push(call)),
     },
     workspace: {
       workspaceFolders,
@@ -125,7 +162,9 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
       onDidSaveTextDocument: edited.event,
       onDidCloseTextDocument: edited.event,
       getWorkspaceFolder: (of) =>
-        workspaceFolders.find(({ uri: { fsPath } }) => of.fsPath === fsPath || of.fsPath.startsWith(`${fsPath}/`)),
+        workspaceFolders
+          .filter(({ uri: { fsPath } }) => of.fsPath === fsPath || of.fsPath.startsWith(`${fsPath}/`))
+          .sort((one, other) => other.uri.fsPath.length - one.uri.fsPath.length)[0],
       onDidChangeWorkspaceFolders: moved.event,
       onDidChangeConfiguration: configured.event,
       createFileSystemWatcher: () => ({
@@ -151,7 +190,7 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
     user.set(key, value);
     configured.fire({ affectsConfiguration: (asked) => asked === key });
   };
-  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents };
+  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents, terminals, profiles, open, contexts };
 }
 
 /** Loads a fresh copy of the built extension over a stand-in. Input: the stand-in. */

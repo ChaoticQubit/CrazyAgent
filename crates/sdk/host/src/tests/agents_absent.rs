@@ -64,6 +64,14 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         String::new(),
         String::new(),
     ));
+    seen(sdk::generated::agents::Provide::unkept(none.agents, "plugin", String::new()).map(drop));
+    seen(sdk::generated::agents::Provide::discard_without(
+        none.agents,
+        "plugin",
+        String::new(),
+        String::new(),
+        Vec::new(),
+    ));
     seen(sdk::generated::agents::Provide::restore(
         none.agents,
         "plugin",

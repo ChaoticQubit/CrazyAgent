@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 23] = [
+const PERMISSIONS_ALLOWED: [&str; 24] = [
     "allow-shell-status",
     "allow-engine-start",
     "allow-host-call",
@@ -27,6 +27,7 @@ const PERMISSIONS_ALLOWED: [&str; 23] = [
     "allow-editor-open",
     "allow-editor-place",
     "allow-editor-leave",
+    "allow-editor-window",
 ];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
@@ -343,7 +344,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         assert!(!text.contains("plugins/"), "{name} names a plugin bundle");
         assert!(!text.contains("keys-help.js"), "{name}");
         let allowed: &[&str] = if name.starts_with("sdk/") {
-            &["./ui_shape.js", "./plain.js"]
+            &["./ui_shape.js", "./plain.js", "./utf8.js"]
         } else if name == "plugin.js" {
             &["./sdk/ui.js"]
         } else if name == "view.js" {
@@ -460,6 +461,8 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &["./terminals.js"]
         } else if name == "editor-box.js" {
             &["./editor-words.js", "./terminal-box.js"]
+        } else if name == "editor-asks.js" {
+            &["./editor-words.js", "./terminals.js"]
         } else if name == "editor-words.js" {
             &[]
         } else if name == "terminal-settings.js" {
@@ -468,6 +471,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             assert_eq!(name, "shell.js", "an unexpected page script");
             &[
                 "./context-menu.js",
+                "./editor-asks.js",
                 "./editor-box.js",
                 "./frame.js",
                 "./session.js",
@@ -600,7 +604,7 @@ fn the_plugin_worker_is_served_under_its_own_policy() {
 
 fn run_checker(cases: &str) -> Value {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["ui.js", "plain.js", "ui_shape.js"] {
+    for name in ["ui.js", "plain.js", "ui_shape.js", "utf8.js"] {
         std::fs::copy(
             root().join("frontend/sdk").join(name),
             dir.path().join(name),

@@ -10,7 +10,10 @@ use sdk::generated::agents::{Agent, Provide};
 
 use super::putback_tests::{Thing, accept, commit, file, finished, kept, on_disk, put, undo};
 use super::steps::acting;
+use crate::agents::records::State;
 use crate::agents::tests::{Case, PLUGIN, git};
+use crate::agents::writer::boot;
+use crate::agents::{AgentAccess, AgentCaps};
 
 /// Stops at the point numbered `number` as a killed host does, with nothing cleaned up.
 /// Output: the points passed, and the answer when the run came to its end before that.
@@ -117,7 +120,7 @@ fn settled_whole(case: &Case, passed: &[String]) {
 }
 
 /// Every point of a change in the order it passes them.
-const POINTS: [&str; 14] = [
+const POINTS: [&str; 15] = [
     "noted",
     "locked",
     "seen",
@@ -128,6 +131,7 @@ const POINTS: [&str; 14] = [
     "placed",
     "switched",
     "indexed",
+    "ready",
     "moved",
     "installed",
     "saved",
@@ -319,22 +323,24 @@ fn a_lock_of_the_owners_own_git_is_left_after_a_stop() {
     assert_eq!(on_disk(&case.project), before);
 }
 
+/// Takes the right to write the records away once a landing's branch has moved.
+fn closed_once_moved(records: &Path) -> impl Fn(&str) + 'static {
+    let records = records.to_path_buf();
+    move |point: &str| {
+        if point == "moved" {
+            let read = fs::Permissions::from_mode(0o500);
+            fs::set_permissions(&records, read).expect("read only");
+        }
+    }
+}
+
 #[test]
 fn a_record_that_cannot_be_saved_after_the_branch_moved_can_still_be_undone() {
     let (mut case, agent, _copy) = every_kind();
     let before = on_disk(&case.project);
     let old = head(&case);
     let records = case.records_folder();
-    let lock = {
-        let records = records.clone();
-        move |point: &str| {
-            if point == "moved" {
-                let read = fs::Permissions::from_mode(0o500);
-                fs::set_permissions(&records, read).expect("read only");
-            }
-        }
-    };
-    let landed = acting(lock, || accept(&case, &agent));
+    let landed = acting(closed_once_moved(&records), || accept(&case, &agent));
     let open = fs::Permissions::from_mode(0o700);
     let landed = landed.expect("the change is on the branch");
     assert_eq!(head(&case), landed);
@@ -347,6 +353,30 @@ fn a_record_that_cannot_be_saved_after_the_branch_moved_can_still_be_undone() {
     undo(&case, &agent).expect("undone");
     assert_eq!(head(&case), old);
     assert_eq!(on_disk(&case.project), before);
+}
+
+#[test]
+fn a_change_settled_late_keeps_what_was_since_noted_as_able_to_write_the_copy() {
+    let (mut case, agent, _copy) = every_kind();
+    accept(&case, &agent).expect("accepted");
+    let records = case.records_folder();
+    let _ = acting(closed_once_moved(&records), || undo(&case, &agent));
+    let open = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(&records, open).expect("writable");
+    let writer = {
+        let mut held = case.caps.held();
+        let mut record = AgentCaps::record(&held, &agent.id).expect("a record");
+        assert_eq!(record.state, State::Stopped, "it can start again");
+        AgentCaps::written_by(&mut held, &mut record, |writer| {
+            writer.begun(AgentAccess::OwnBranch, boot()).ended(false)
+        })
+        .expect("saved");
+        record.writer
+    };
+    assert!(writer.may_remain(boot()));
+    case.caps = case.restarted();
+    let record = AgentCaps::record(&case.caps.held(), &agent.id).expect("a record");
+    assert_eq!(record.writer, writer);
 }
 
 #[test]

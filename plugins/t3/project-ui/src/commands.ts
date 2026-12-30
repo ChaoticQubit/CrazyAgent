@@ -53,7 +53,7 @@ async function offer(host: Host, project: string, desktop: boolean): Promise<{ r
 }
 
 /** The Install & use tab's command lines, each on its own row with Copy, then why it is not
- * offered or a Run button that names the list's version and the line's place, never its text. Inputs: the
+ * offered or a Run and a Run in editor button that name the list's version and the line's place, never its text. Inputs: the
  * host, the project id, the tab shown and whether the desktop app draws it. Output: the part
  * drawn under the tab's text, none on another tab. */
 export async function commandsSection(host: Host, project: string, selected: string, desktop: boolean): Promise<Tree[]> {
@@ -75,7 +75,10 @@ export async function commandsSection(host: Host, project: string, selected: str
       text(shown),
       ...(desktop && shown === item.text && !CHANGED.has(item.problem) ? [button("Copy", `copy-line:${at}`)] : []),
       ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
-        : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
+        : run ? [
+          button("Run", `term:run:${project}:${version}:${at}`),
+          button("Run in editor", `editor:run:${project}:${version}:${at}`, [], { look: "quiet" }),
+        ] : []),
     ));
   });
   return [

@@ -12,17 +12,18 @@ const FOLDER = Object.freeze({ ...ASK, ticket: 7, kind: "folder", review: false 
 const asked = (ask) => ({ reply: { refused: {} }, uncertain: false, ask });
 
 /** A frame whose one page has an act running that just made a host call. */
-function calling({ answer, choose, ...options }) {
+function calling({ answer, choose, switches, extra = [], ...options }) {
   const settled = [];
   const session = {
     answer,
     choose,
+    switches,
     settle: async (...args) => (settled.push(args), { reply: { ok: 1 }, uncertain: false }),
     close: async () => undefined,
   };
   const env = setup({ places: place({}), session, hash: "#/home", ...options });
   const [worker] = env.workers;
-  worker.reply(page("Home", [GO]));
+  worker.reply(page("Home", [GO, ...extra]));
   where(env.root, (node) => node.tag === "button" && node.textContent === "Go")[0].click(trusted());
   worker.onmessage({
     data: { type: "host_call", id: 1, call: actsOf(worker)[0].call, capability: "projects.remove", input: {} },
@@ -125,4 +126,82 @@ test("the app's plugins are read again once an act settles", async () => {
   await tick();
   assert.equal(reads, before + 1);
   assert.equal(rendersOf(worker), 2);
+});
+
+/** A frame whose page asked for a folder, with the system's dialog open. Inputs: the ask and
+ * what the page draws beside its button. */
+async function choosing(ask, extra = []) {
+  let pick = null;
+  let state = "on";
+  let answer = null;
+  const env = calling({
+    extra,
+    answer: () => new Promise((resolve) => { answer = resolve; }),
+    choose: () => new Promise((resolve) => { pick = resolve; }),
+    switches: async () => [{ id: "alpha", name: "Alpha", state }],
+  });
+  await tick();
+  const open = async () => {
+    answer(asked(ask));
+    await tick();
+    await tick();
+    assert.notEqual(pick, null, "the dialog is open");
+  };
+  const switchOff = async () => {
+    state = "off";
+    env.frame.refresh();
+    await tick();
+    assert.equal(env.location.hash, "#/home");
+  };
+  const choose = async () => {
+    pick({ path: "/made/up" });
+    await tick();
+    await tick();
+  };
+  return { ...env, open, switchOff, choose };
+}
+
+const REVIEWED = Object.freeze({ ...FOLDER, review: true });
+const DECLINED = [[7, false, undefined]];
+
+test("a folder picked while its page waits is approved", async () => {
+  const env = await choosing(FOLDER);
+  await env.open();
+  await env.choose();
+  assert.deepEqual(env.settled, [[7, true, undefined]]);
+});
+
+for (const [name, ask] of [["a folder", FOLDER], ["a folder to look at twice", REVIEWED]]) {
+  test(`${name} picked after its plugin stopped is declined with no sheet`, async () => {
+    const env = await choosing(ask);
+    await env.open();
+    env.worker.onerror();
+    await env.choose();
+    assert.equal(env.sheets(), 0);
+    assert.deepEqual(env.settled, DECLINED);
+  });
+
+  test(`${name} picked after its page was switched off is declined with no sheet`, async () => {
+    const env = await choosing(ask);
+    await env.open();
+    await env.switchOff();
+    assert.equal(env.worker.ended, 1);
+    await env.choose();
+    assert.equal(env.sheets(), 0);
+    assert.deepEqual(env.settled, DECLINED);
+  });
+}
+
+test("a folder picked after its page is gone is declined while the plugin still finishes", async () => {
+  const mode = {
+    kind: "segmented", id: "mode", label: "Mode", selected: 0,
+    choices: ["a", "b"].map((value) => ({ value, label: value })), change: { id: "save", inputs: ["mode"] },
+  };
+  const env = await choosing(FOLDER, [mode]);
+  where(env.root, (node) => node.attrs.get("role") === "radio")[1].click(trusted());
+  await env.open();
+  await env.switchOff();
+  assert.equal(env.worker.ended, 0, "the held pick is still to be sent");
+  await env.choose();
+  assert.deepEqual(env.settled, DECLINED);
 });

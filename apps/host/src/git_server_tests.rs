@@ -285,6 +285,25 @@ fn backend(
     ((status, kind), out[end + 4..].to_vec())
 }
 
+/// The arguments and environment of one process on a line of its own, as `/proc` gives
+/// them. A process that has just started can show no environment yet, so it is read again
+/// for a moment. Input: the process id. Output: the line, empty words for one that ended.
+fn proc_words(pid: u32) -> String {
+    let read = |name: &str| std::fs::read(format!("/proc/{pid}/{name}")).unwrap_or_default();
+    let started = std::time::Instant::now();
+    let command = read("cmdline");
+    let mut environment = read("environ");
+    while environment.is_empty()
+        && !command.is_empty()
+        && started.elapsed() < std::time::Duration::from_millis(200)
+    {
+        std::thread::yield_now();
+        environment = read("environ");
+    }
+    let words = [command, environment].concat();
+    format!("{}\n", String::from_utf8_lossy(&words).replace('\0', " "))
+}
+
 /// The command and environment `ps` shows for every process this test started, and for no
 /// other.
 fn descendants() -> String {
@@ -319,6 +338,9 @@ fn descendants() -> String {
     }
     if ours.len() == 1 {
         return String::new();
+    }
+    if cfg!(target_os = "linux") {
+        return ours[1..].iter().map(|pid| proc_words(*pid)).collect();
     }
     let named: Vec<String> = ours[1..].iter().map(u32::to_string).collect();
     ps(&["-ww", "-E", "-o", "command=", "-p", &named.join(",")])

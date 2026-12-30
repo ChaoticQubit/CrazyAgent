@@ -68,7 +68,7 @@ test("a refused move says why, and a declined one says nothing", async () => {
   const busy = await open({ "owner.move_project": refused("projects_move_terminals") });
   await page(busy);
   await busy.act("move-project");
-  assert.ok(texts(await page(busy)).includes("Close this project's terminals first."));
+  assert.ok(texts(await page(busy)).includes("Close this project's terminals first, those in its editor too."));
   const declined = await open({ "owner.move_project": refused("owner_declined") });
   await page(declined);
   const before = texts(await page(declined));
@@ -145,6 +145,26 @@ test("what a move said stays with its project, and a done one is no warning", as
   assert.match(JSON.stringify(await page(plugin)), /"text":"Moved into your projects folder\.","tone":"success"/u);
   const other = (await plugin.renderBoth({ page: "settings", target: { kind: "project", id: "p2" } })).desktop.page;
   assert.ok(!texts(other).includes(said));
+});
+
+test("a move that left an agent copy with its old git link says so in place of a plain success", async () => {
+  let state = null;
+  let outside = ok(true);
+  const plugin = await open({ "project_policy.move_state": () => ok(state), "project_policy.placed_outside": () => outside });
+  await page(plugin);
+  state = "projects_move_unlinked";
+  outside = ok(false);
+  await plugin.act("move-project");
+  const drawn = JSON.stringify(await page(plugin));
+  assert.match(drawn, /but Git may not work in some agent copies.*Activity/u);
+  assert.doesNotMatch(drawn, /Moved into your projects folder\.|projects_move_unlinked|"tone":"success"/u);
+});
+
+test("a refusal after such a move is still shown", async () => {
+  const plugin = await open({ "project_policy.move_state": ok("projects_move_unlinked"), "owner.move_project": refused("projects_move_terminals") });
+  await page(plugin);
+  await plugin.act("move-project");
+  assert.ok(texts(await page(plugin)).includes("Close this project's terminals first, those in its editor too."));
 });
 
 test("a move that cannot go on says what stands in the way and offers no dead button", async () => {

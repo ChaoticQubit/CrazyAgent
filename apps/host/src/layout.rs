@@ -19,8 +19,9 @@ use kernel_sandbox::error::{SandboxError, invalid};
 #[cfg(unix)]
 use kernel_sandbox::ide_shell;
 use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::policy::AgentAccess;
 #[cfg(unix)]
-use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
+use kernel_sandbox::policy::AgentNetwork;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
 #[cfg(unix)]
@@ -30,7 +31,9 @@ use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
 
 mod hooks;
-pub(crate) use hooks::{NoHookFolder, remove_hooks};
+#[cfg(unix)]
+pub(crate) use hooks::NoHookFolder;
+pub(crate) use hooks::remove_hooks;
 mod search;
 
 #[cfg(all(test, unix))]
@@ -82,6 +85,7 @@ const HARNESSES_FOLDER: &str = "harnesses";
 const NODE_FOLDER: &str = "node";
 
 /// The leaf under the setup folder of the pinned uv.
+#[cfg(unix)]
 const UV_FOLDER: &str = "uv";
 
 /// The leaf of the home folder an install child sees, inside the setup folder.
@@ -623,6 +627,7 @@ pub(crate) enum Checkout {
     /// A linked worktree, whose history only the host writes.
     Linked,
     /// A worktree with a git folder of its own, where the agent has full git.
+    #[cfg(unix)]
     Own,
 }
 
@@ -634,6 +639,7 @@ pub(crate) fn shell_unserved() -> Option<&'static str> {
 /// The access level a project's shell runs at for the saved one. A shell works in the
 /// project's own folder, where Own branch gives nothing more than Sandboxed. Input: the saved
 /// level. Output: Sandboxed or Full access.
+#[cfg(unix)]
 pub(crate) fn shell_access(saved: AgentAccess) -> AgentAccess {
     match saved {
         AgentAccess::Full => AgentAccess::Full,
@@ -671,7 +677,7 @@ pub(crate) fn project_shell(
             level: shell_access(paths.policy().access),
             network: AgentNetwork::None,
             kept_ports: &[],
-            agent_files: Default::default(),
+            agent_files: paths.agent_files(),
         },
         network,
         |sandbox| {
@@ -680,6 +686,32 @@ pub(crate) fn project_shell(
             paths.applied(&HOST_ACCESS, sandbox, root, &layout.state_root, reader)
         },
     )
+}
+
+/// What decides which programs a project's agents may have the host run, before any agent has
+/// files of its own: the project and what its saved choices open. Inputs: the layout, the
+/// project's folder, the choices and what to find there. Output: what was found; the sandbox
+/// itself is never installed or handed out.
+#[cfg(target_os = "macos")]
+pub(crate) fn agent_program(
+    layout: &HostLayout,
+    project_root: &Path,
+    paths: &LaunchPaths,
+    found: fn(&ProjectSandbox) -> Option<PathBuf>,
+) -> Result<Option<PathBuf>, SandboxError> {
+    let own = layout.agents();
+    let network = SandboxNetwork::Open;
+    let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
+    let sandbox =
+        ProjectSandbox::new(&HOST_HOOKS, project_root, own, own, network)?.guard_engine(&engine)?;
+    let sandbox = paths.applied(
+        &HOST_ACCESS,
+        sandbox,
+        project_root,
+        &layout.state_root,
+        Reader::Agent,
+    )?;
+    Ok(found(&sandbox))
 }
 
 /// [`agent_sandbox`] for an agent whose harness is installed outside the project: the
@@ -720,6 +752,7 @@ pub(crate) fn agent_sandbox_running(
     sandbox = sandbox.guard_retained(layout.hooks_root())?;
     let sandbox = match checkout {
         Checkout::Linked => sandbox.confine_to_worktree(worktree)?,
+        #[cfg(unix)]
         Checkout::Own => sandbox.confine_to_clone(worktree)?,
     };
     kernel_sandbox::toolchains::prepare_cargo_home(
@@ -755,6 +788,13 @@ pub(crate) fn agent_sandbox_running(
         &layout.state_root,
         Reader::Agent,
     )?;
+    let sandbox = paths.cached(
+        sandbox,
+        &layout.state_root,
+        project_root,
+        worktree,
+        checkout,
+    );
     let sandbox = match paths.asking() {
         Some(socket) => sandbox.reach_unix_socket(socket)?,
         None => sandbox,
@@ -1135,12 +1175,43 @@ fn remove_home_entry_in(
     {
         return Err(code);
     }
+    remove_entry(home, entry, code)
+}
+
+/// Removes one entry of a tool cache folder of the layout with all it holds, never
+/// following a link. Inputs: the open folder, the entry and the fallback code. Output:
+/// done, or the refusal code, also for a folder outside the layout's tool caches.
+#[cfg(target_os = "macos")]
+pub(crate) fn remove_cache_entry(
+    folder: std::os::fd::BorrowedFd<'_>,
+    entry: &str,
+    code: &'static str,
+) -> Result<(), &'static str> {
+    let layout = hook_layout().ok_or("host_layout_unset")?;
+    let at = handle_path(folder).map_err(|_| code)?;
+    let caches = kernel_sandbox::paths::canonical(layout.state_root())
+        .map_err(|_| code)?
+        .join(kernel_sandbox::tool_cache::FOLDER);
+    if !at.starts_with(&caches) {
+        return Err(code);
+    }
+    remove_entry(folder, entry, code)
+}
+
+/// Removes one plain name of an open folder with all it holds. Inputs: the folder, the
+/// name and the fallback code. Output: done, or the refusal code.
+#[cfg(unix)]
+fn remove_entry(
+    folder: std::os::fd::BorrowedFd<'_>,
+    entry: &str,
+    code: &'static str,
+) -> Result<(), &'static str> {
     if entry.is_empty() || entry == "." || entry == ".." || entry.contains('/') {
         return Err(code);
     }
     let name = std::ffi::CString::new(entry).map_err(|_| code)?;
     let mut left = HOME_WALK_NAMES_MAX;
-    remove_below(home, &name, 0, &mut left).map_err(|refusal| refusal.unwrap_or(code))
+    remove_below(folder, &name, 0, &mut left).map_err(|refusal| refusal.unwrap_or(code))
 }
 
 /// Removes one entry of an agent's cargo home, refusing when no layout is set. Inputs: the

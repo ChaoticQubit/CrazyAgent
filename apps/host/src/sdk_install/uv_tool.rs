@@ -63,6 +63,7 @@ pub(super) fn install(
     let cache = setup.uv.join("cache");
     let pythons = setup.uv.join("python");
     let python_bin = setup.uv.join("python-bin");
+    own_folders(setup)?;
     for folder in [&bin, &home, &cache, &pythons, &python_bin] {
         private_folder(folder).map_err(|_| "install_setup_unsafe")?;
     }
@@ -126,6 +127,7 @@ pub(super) fn install(
 pub(super) fn remove(setup: &SetupFolders, pin: &ToolPin) -> Result<(), &'static str> {
     let bin = setup.setup.join(PROGRAMS_FOLDER);
     let home = setup.uv.join("tools").join(pin.package);
+    own_folders(setup)?;
     for folder in [&bin, &home] {
         private_folder(folder).map_err(|_| "install_setup_unsafe")?;
     }
@@ -134,6 +136,20 @@ pub(super) fn remove(setup: &SetupFolders, pin: &ToolPin) -> Result<(), &'static
         _ => {}
     }
     fs::remove_dir_all(home).map_err(|_| STORE)
+}
+
+/// Refuses when uv's folder or the one of its tools is a link, so nothing outside the setup
+/// folder is written or removed. Input: the setup folders. Output: done, or
+/// `install_setup_unsafe`.
+fn own_folders(setup: &SetupFolders) -> Result<(), &'static str> {
+    for folder in [&setup.uv, &setup.uv.join("tools")] {
+        match fs::symlink_metadata(folder) {
+            Ok(found) if found.is_dir() => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            _ => return Err("install_setup_unsafe"),
+        }
+    }
+    Ok(())
 }
 
 /// Runs the recipe's uv steps into `staged`. Output: the exit code and output of the step

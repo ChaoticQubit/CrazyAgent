@@ -2,6 +2,7 @@
 
 pub mod check;
 pub mod diff;
+pub mod reads;
 pub mod tree;
 pub mod write;
 
@@ -128,6 +129,11 @@ pub enum Verb {
     BranchCommit {
         branch: String,
     },
+    /// A branch's commit, that commit's tree and whether the repository's own checkout is
+    /// on the branch, for [`reads::branch_tip`].
+    BranchTip {
+        branch: String,
+    },
     Add {
         branch: String,
         path: PathBuf,
@@ -163,6 +169,9 @@ pub enum Verb {
         commit: String,
     },
     Untracked {
+        lease: Lease,
+    },
+    Ignored {
         lease: Lease,
     },
     ChangedTree {
@@ -232,6 +241,8 @@ pub enum Verb {
         key: IdentityKey,
         file: PathBuf,
     },
+    /// Every value of the owner's name and email, for [`reads::identity`].
+    OwnerIdentity,
     PrivateRead {
         tip: String,
     },
@@ -246,8 +257,11 @@ pub enum Verb {
         lease: Lease,
     },
     Branches,
+    /// Stages all of a working copy; `packed` writes the new contents as one pack, not as a
+    /// file each.
     StageAll {
         lease: Lease,
+        packed: bool,
     },
     WriteTree {
         lease: Lease,
@@ -367,6 +381,14 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             tail.push(format!("refs/heads/{}^{{commit}}", branch_name(branch)?));
             tail
         }
+        Verb::BranchTip { branch } => {
+            let mut tail = fixed(&["for-each-ref", reads::TIP_FORMAT]);
+            tail.push(format!("refs/heads/{}", branch_name(branch)?));
+            tail
+        }
+        Verb::OwnerIdentity => {
+            fixed(&["config", "--null", "--get-regexp", "^user\\.(name|email)$"])
+        }
         Verb::Add {
             branch,
             path,
@@ -447,6 +469,17 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             words.extend(scoped(lease)?);
             fixed(&["ls-files", "-z", "--others", "--exclude-standard"])
         }
+        Verb::Ignored { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ])
+        }
         Verb::TreeFolder { tree, folder } => {
             let tree = object(tree)?;
             let spec = if folder.is_empty() {
@@ -464,8 +497,11 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             fixed(&["config", "--null", "--list"])
         }
         Verb::Branches => fixed(&["for-each-ref", "--format=%(refname)", "refs/heads/"]),
-        Verb::StageAll { lease } => {
+        Verb::StageAll { lease, packed } => {
             words.extend(scoped(lease)?);
+            if *packed {
+                words.extend(fixed(&["-c", "core.bigFileThreshold=1"]));
+            }
             fixed(&["add", "-A"])
         }
         Verb::WriteTree { lease } => {
@@ -627,8 +663,9 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         | Verb::CatFileBatch
         | Verb::CurrentBranch
         | Verb::Branches
+        | Verb::OwnerIdentity
         | Verb::List => {}
-        Verb::StageAll { lease: held }
+        Verb::StageAll { lease: held, .. }
         | Verb::WriteTree { lease: held }
         | Verb::EffectiveConfig { lease: held } => {
             all.extend(lease(held));
@@ -661,7 +698,9 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             ]);
         }
         Verb::DropBranch { branch, old } => all.extend([branch.as_bytes(), old.as_bytes()]),
-        Verb::BranchRefs { branch } | Verb::BranchCommit { branch } => {
+        Verb::BranchRefs { branch }
+        | Verb::BranchCommit { branch }
+        | Verb::BranchTip { branch } => {
             all.push(branch.as_bytes());
         }
         Verb::Add {
@@ -683,7 +722,8 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         }
         Verb::Refresh { lease: held }
         | Verb::DiffFiles { lease: held }
-        | Verb::Untracked { lease: held } => {
+        | Verb::Untracked { lease: held }
+        | Verb::Ignored { lease: held } => {
             all.extend(lease(held));
         }
         Verb::StagedEntries { paths } => all.extend(paths.iter().map(String::as_bytes)),
@@ -844,9 +884,8 @@ fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str
         Verb::KeepRef { kind, id, new } => {
             let reference = own_ref(*kind, id)?;
             let new = real_object(new)?.to_owned();
-            let absent = "0".repeat(new.len());
             let mut tail = fixed(&["update-ref", "--no-deref", "--end-of-options"]);
-            tail.extend([reference, new, absent]);
+            tail.extend([reference, new]);
             tail
         }
         Verb::DropRef { kind, id, old } => {

@@ -118,12 +118,15 @@ function encodeBytes(value            )         {
   return text;
 }
 
+const room = (size        )             =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0)                          : new Uint8Array(size);
+
 function decodeBytes(value      )             {
   if (typeof value !== "string" || value.length % 4 !== 0) {
     throw new TypeError("sdk_wire_bytes");
   }
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  const out = room((value.length / 4) * 3 - pad);
   let at = 0;
   for (let index = 0; index < value.length; index += 4) {
     const quad = [0, 1, 2, 3].map((offset) => {
@@ -1056,7 +1059,7 @@ const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
   label        , id        , inputs                    = [],
-  drawn                                                   = {},
+  drawn                                                                           = {},
 )       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
@@ -1253,6 +1256,53 @@ return { encodeEnded, decodeEnded, SETTINGS, settings, SAVE_SETTINGS, saveSettin
 })();
 
 const __m7 = (() => {
+function lossyUtf8(bytes            )         {
+  const out           = [];
+  let at = 0;
+  while (at < bytes.length) {
+    const first = bytes[at];
+    if (first < 0x80) {
+      out.push(String.fromCharCode(first));
+      at += 1;
+      continue;
+    }
+    let need = 0;
+    let point = 0;
+    let lower = 0x80;
+    let upper = 0xbf;
+    if (first >= 0xc2 && first <= 0xdf) {
+      need = 1;
+      point = first & 0x1f;
+    } else if (first >= 0xe0 && first <= 0xef) {
+      need = 2;
+      point = first & 0x0f;
+      if (first === 0xe0) lower = 0xa0;
+      if (first === 0xed) upper = 0x9f;
+    } else if (first >= 0xf0 && first <= 0xf4) {
+      need = 3;
+      point = first & 0x07;
+      if (first === 0xf0) lower = 0x90;
+      if (first === 0xf4) upper = 0x8f;
+    }
+    let next = at + 1;
+    let taken = 0;
+    while (taken < need && next < bytes.length && bytes[next] >= lower && bytes[next] <= upper) {
+      point = (point << 6) | (bytes[next] & 0x3f);
+      lower = 0x80;
+      upper = 0xbf;
+      next += 1;
+      taken += 1;
+    }
+    out.push(String.fromCodePoint(need > 0 && taken === need ? point : 0xfffd));
+    at = next;
+  }
+  return out.join("");
+}
+return { lossyUtf8 };
+})();
+
+const __m8 = (() => {
+const { lossyUtf8 } = __m7;
 const { last } = __m6;
 const { clean, text } = __m5;
 const OUTPUT_SHOWN = 240;
@@ -1302,7 +1352,7 @@ function jobLines(found     )         {
   const ended = found.ended;
   if (ended === null) return [];
   if (ended.ok) return [text("The last install finished.", "success")];
-  const output = new TextDecoder().decode(ended.output).trim();
+  const output = lossyUtf8(ended.output).trim();
   return [
     text(codeWords(ended.code ?? "install_failed"), "danger"),
     ...(output === "" ? [] : [text(clean(output.slice(-OUTPUT_SHOWN)), "muted")]),
@@ -1311,11 +1361,11 @@ function jobLines(found     )         {
 return { codeWords, refusalWords, marker, job, jobLines };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { last, queued } = __m6;
 const { remove, run, status } = __m4;
 const { actionable, button, clean, el, heading, row, stack, text } = __m5;
-const { job, jobLines, refusalWords } = __m7;
+const { job, jobLines, refusalWords } = __m8;
 const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 const REMOVABLE                      = new Set(["graphify", "headroom", "context-mode"]);
@@ -1441,6 +1491,12 @@ async function card(host      , one      , waiting                          , ea
       ] })]
       : []),
     ...(present && each && found !== null && REMOVABLE.has(one.id) ? removal(one.id, found) : []),
+    ...(!present && one.other !== null
+      ? [
+        text(`Yours was found at ${clean(one.other)}. CrazyAgent doesn't use it.`, "muted"),
+        text("It uses only its own copy, at a version it was tested with. Installing that leaves yours as it is.", "muted"),
+      ]
+      : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
     ...(busy ? jobLines(found) : []),
     ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
@@ -1494,7 +1550,7 @@ async function removeTool(host      , id        )                  {
 return { toolName, recall, held, forgetInstalls, keepDrawing, installing, ask, follow, failedWords, stallLines, toolSection, installTool, removeTool };
 })();
 
-const __m9 = (() => {
+const __m10 = (() => {
 const { call } = __m0;
 const SAVE_NOTIFY             = {
   name: "app_settings.save_notify",
@@ -1623,7 +1679,7 @@ function unlockEssential(host      , on         )                        {
 return { SAVE_NOTIFY, saveNotify, SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate, SET_CHANNEL, setChannel, SAVE_PROFILE, saveProfile, HIDE_GUIDE, hideGuide, SWITCH_PLUGIN, switchPlugin, SAVE_WHEN_OFF, saveWhenOff, TRUST_PLUGIN, trustPlugin, REMOVE_PLUGIN, removePlugin, LOCK_ADVANCED, lockAdvanced, UNLOCK_ESSENTIAL, unlockEssential };
 })();
 
-const __m10 = (() => {
+const __m11 = (() => {
 const { button, clean, el, heading, stack, text } = __m5;
 function codeOf(refusal         )         {
   return "code" in refusal ? refusal.code : refusal.kind;
@@ -1643,11 +1699,11 @@ const unread = (sentence        )       =>
 return { codeOf, failed, top, noted, unread };
 })();
 
-const __m11 = (() => {
+const __m12 = (() => {
 const { profile } = __m1;
-const { hideGuide, saveProfile } = __m9;
+const { hideGuide, saveProfile } = __m10;
 const { button, el, heading, stack, text } = __m5;
-const { failed, noted, top, unread } = __m10;
+const { failed, noted, top, unread } = __m11;
 const DETAILS                                               = [["terse", "Short"], ["detailed", "Detailed"]];
 const INITIATIVES                                             = [["ask_first", "Ask first"], ["act_first", "Act first"]];
 const FIELDS = ["name", "role", "bio", "stack", "detail", "initiative"]         ;
@@ -1745,10 +1801,10 @@ function forget()       {
 return { form, draw, save, showGuide, forget };
 })();
 
-const __m12 = (() => {
+const __m13 = (() => {
 const { home } = __m3;
 const { button, clean, list, listRow, row, stack, text } = __m5;
-const { codeOf, failed, noted, top, unread } = __m10;
+const { codeOf, failed, noted, top, unread } = __m11;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
   projects_home_unset: "Choose your projects folder first.",
@@ -1829,7 +1885,7 @@ function forget()       {
 return { chooseFolder, draw, change, end, forget };
 })();
 
-const __m13 = (() => {
+const __m14 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
@@ -2622,7 +2678,7 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, encodeAccountResets, decodeAccountResets, encodeResetList, decodeResetList, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, RESETS, resets, SPEND_RESET, spendReset, SPEND_RESET_NOW, spendResetNow, ALLOW_SPEND, allowSpend, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m14 = (() => {
+const __m15 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -2644,10 +2700,10 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m15 = (() => {
-const { accounts } = __m13;
+const __m16 = (() => {
+const { accounts } = __m14;
 const { button, clean, el, stack, text } = __m5;
-const { UNWRITTEN } = __m14;
+const { UNWRITTEN } = __m15;
 const PAGE_SIZE = 32;
 const PAGES_MAX = 2;
 
@@ -2740,10 +2796,10 @@ const form = (id        , label        , action        , inputs                 
 return { why, pickRefused, allAccounts, andList, note, failed, field, hint, picker, form };
 })();
 
-const __m16 = (() => {
+const __m17 = (() => {
 const { signIn, signInCancel, signInCode, signInStatus } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m5;
-const { field, form, hint, note, why } = __m15;
+const { field, form, hint, note, why } = __m16;
 const MAKERS                                                                                        = {
   chatgpt: { harness: "codex", maker: "ChatGPT" },
   claude: { harness: "claude-code", maker: "Claude" },
@@ -2862,12 +2918,12 @@ async function signInAct(
 return { subscriptionProvider, harnessOf, openPanel, waitsOnSignIn, forgetWait, starts, readSignIn, signInPanel, signInAct };
 })();
 
-const __m17 = (() => {
-const { add, catalog, check, localModels, pools, remove, savePool } = __m13;
+const __m18 = (() => {
+const { add, catalog, check, localModels, pools, remove, savePool } = __m14;
 const { button, clean, el, heading, row, stack, text } = __m5;
 const { signInStatus } = __m2;
-const { allAccounts, failed, field, form, hint, note, picker, why } = __m15;
-const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } = __m16;
+const { allAccounts, failed, field, form, hint, note, picker, why } = __m16;
+const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } = __m17;
 const MODELS_MAX = 64;
 const MEMBERS_MAX = 15;
 
@@ -3149,16 +3205,16 @@ async function addAct(host      , id        , inputs        )                {
 return { adding, addPage, addAct };
 })();
 
-const __m18 = (() => {
+const __m19 = (() => {
 const TICK = "clock.Tick";
 return { TICK };
 })();
 
-const __m19 = (() => {
+const __m20 = (() => {
 const { install, installMany, queued, settings } = __m6;
 const { actionable, button, clean, el, heading, row, text } = __m5;
-const { job, jobLines, refusalWords } = __m7;
-const { ask, failedWords, follow, keepDrawing, stallLines } = __m8;
+const { job, jobLines, refusalWords } = __m8;
+const { ask, failedWords, follow, keepDrawing, stallLines } = __m9;
 async function harnessesDone(host      , listed                       )                   {
   const waiting = await queued(host);
   let landed = false;
@@ -3223,8 +3279,8 @@ async function installHarnesses(host      , id        , inputs                  
 return { harnessesDone, harnessStep, installHarnesses };
 })();
 
-const __m20 = (() => {
-const { accounts } = __m13;
+const __m21 = (() => {
+const { accounts } = __m14;
 const ACCOUNTS_PAGE = 32;
 const ACCOUNT_PAGES = 2;
 
@@ -3272,14 +3328,14 @@ const { list } = __m2;
 const { home } = __m3;
 const { skip, skipped, status } = __m4;
 const { button, clean, el, heading, reply, row, stack, text } = __m5;
-const { forgetInstalls, held, installing, installTool, recall, toolSection } = __m8;
-const { form, save: saveProfile } = __m11;
-const { chooseFolder } = __m12;
-const { addAct, adding, addPage } = __m17;
-const { forgetWait, waitsOnSignIn } = __m16;
-const { TICK } = __m18;
-const { harnessesDone, harnessStep, installHarnesses } = __m19;
-const { firstAccounts, firstRun } = __m20;
+const { forgetInstalls, held, installing, installTool, recall, toolSection } = __m9;
+const { form, save: saveProfile } = __m12;
+const { chooseFolder } = __m13;
+const { addAct, adding, addPage } = __m18;
+const { forgetWait, waitsOnSignIn } = __m17;
+const { TICK } = __m19;
+const { harnessesDone, harnessStep, installHarnesses } = __m20;
+const { firstAccounts, firstRun } = __m21;
 
 const KINDS = [
   "harness.HarnessPathChosen",

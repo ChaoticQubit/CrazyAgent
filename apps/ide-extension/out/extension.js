@@ -36,12 +36,16 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.activate = activate;
 const vscode = __importStar(require("vscode"));
 const agents_js_1 = require("./agents.js");
+const asked_js_1 = require("./asked.js");
 const context_js_1 = require("./context.js");
+const readonly_js_1 = require("./readonly.js");
+const reveal_js_1 = require("./reveal.js");
 const session_js_1 = require("./session.js");
 const settings_js_1 = require("./settings.js");
+const terminal_js_1 = require("./terminal.js");
 const unsaved_js_1 = require("./unsaved.js");
 const LOST = "This editor is not connected to CrazyAgent, so its side panel cannot work. Press Close editor above it in CrazyAgent, then open it again.";
 function activate(context) {
     const call = (0, session_js_1.connectHost)(process.env, context.secrets, () => void vscode.window.showErrorMessage(LOST));
-    context.subscriptions.push(...(0, settings_js_1.keepSettings)(process.env), ...(0, unsaved_js_1.reportUnsaved)(call), ...(0, agents_js_1.agentsView)(call), ...(0, context_js_1.contextView)());
+    context.subscriptions.push(...(0, settings_js_1.keepSettings)(process.env), ...(0, unsaved_js_1.reportUnsaved)(call), ...(0, agents_js_1.agentsView)(call), ...(0, context_js_1.contextView)(), ...(0, readonly_js_1.editAnywayCommand)(call), ...(0, terminal_js_1.terminals)(call, process.env), ...(call ? (0, asked_js_1.doAsked)(call, new Map([["reveal", reveal_js_1.reveal], ["terminal", (0, terminal_js_1.showTerminal)(call)]])) : []));
 }

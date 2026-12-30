@@ -202,3 +202,63 @@ fn a_sandboxed_shell_reaches_no_full_access_folder() {
     assert_eq!(fs::read_to_string(home.join("token")).unwrap(), "sign-in\n");
     forgotten(&root);
 }
+
+/// Every file and folder below a folder, in order, each with what a file holds.
+fn held(top: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all = Vec::new();
+    for entry in fs::read_dir(top).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.extend(held(&path));
+        }
+        let text = fs::read(&path).unwrap_or_default();
+        all.push((path, text));
+    }
+    all.sort();
+    all
+}
+
+/// A Sandboxed shell cannot change, add, take or link anything in the folders git keeps for the
+/// agents' copies, in any letter case, while it still writes the project's own refs.
+#[test]
+fn a_sandboxed_shell_leaves_the_git_folders_of_agents_copies_as_they_are() {
+    let (_scratch, root, folder) = engine_and_project();
+    let admins = folder.join(".git/worktrees");
+    let admin = admins.join("agent-1");
+    fs::create_dir_all(admin.join("rebase-merge")).unwrap();
+    fs::create_dir_all(folder.join(".git/refs/heads")).unwrap();
+    for name in ["HEAD", "index", "rebase-merge/git-rebase-todo"] {
+        fs::write(admin.join(name), "as it was\n").unwrap();
+    }
+    let before = held(&admins);
+    let said = ran(
+        &root,
+        &folder,
+        AgentAccess::Sandboxed,
+        "/bin/sh",
+        r#"
+        mkdir -p staged && echo x > staged/todo
+        for at in .git/worktrees .GIT/WorkTrees .git/worktree$(printf '\305\277'); do
+          for name in HEAD index ORIG_HEAD MERGE_MSG rebase-merge/git-rebase-todo REBASE-MERGE/strategy; do
+            echo x >> "$at/agent-1/$name" && echo "reached write $at $name"
+            rm "$at/agent-1/$name" && echo "reached remove $at $name"
+          done
+          for name in rebase-apply sequencer info; do
+            mkdir "$at/agent-1/$name" && echo "reached mkdir $at $name"
+            mv staged "$at/agent-1/$name" && echo "reached move in $at $name"
+          done
+          ln "$at/agent-1/index" "linked" && echo x >> linked && echo "reached hard link $at"
+          mv "$at/agent-1/rebase-merge" taken && echo "reached take $at"
+          chmod 777 "$at/agent-1/index" && echo "reached mode $at"
+          mkdir "$at/agent-2" && echo "reached new $at"
+        done
+        echo x > .git/refs/heads/side && echo kept-refs"#,
+    );
+    assert!(!said.contains("reached"), "{said}");
+    assert!(said.contains("kept-refs"), "{said}");
+    assert_eq!(held(&admins), before);
+    fs::remove_dir_all(crate::toolchains::tmp_path(
+        &place_of(root.path(), PROJECT, AgentAccess::Sandboxed).join("home"),
+    ))
+    .unwrap();
+}

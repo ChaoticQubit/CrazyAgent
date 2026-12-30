@@ -9,6 +9,9 @@ use sdk::secrets::Secret;
 use sdk::settings::{NotifySettings, QuitSettings};
 use sdk::{Refusal, net, process, secrets, settings};
 
+/// The fewest characters of a key whose cover in a reply does not give it away to guesses.
+pub(crate) const KEY_CHARS_MIN: usize = 16;
+
 const _: () = assert!(
     kernel_security::net::REPLY_BYTES_MAX == sdk::BYTES_MAX
         && kernel_security::net::REPLY_TEXT_BYTES_MAX == sdk::TEXT_BYTES_MAX
@@ -223,14 +226,6 @@ impl editor::Provide for Absent {
         _: String,
         _: String,
     ) -> Result<editor::Extension, Refusal> {
-        Err(absent())
-    }
-
-    fn run_mode(&self, _: &'static str, _: String) -> Result<editor::RunMode, Refusal> {
-        Err(absent())
-    }
-
-    fn save_run_mode(&self, _: &'static str, _: String, _: editor::RunMode) -> Result<(), Refusal> {
         Err(absent())
     }
 }
@@ -820,6 +815,20 @@ impl agents::Provide for Absent {
     }
 
     fn discard(&self, _: &'static str, _: String, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn unkept(&self, _: &'static str, _: String) -> Result<agents::Unkept, Refusal> {
+        Err(absent())
+    }
+
+    fn discard_without(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: Vec<String>,
+    ) -> Result<(), Refusal> {
         Err(absent())
     }
 

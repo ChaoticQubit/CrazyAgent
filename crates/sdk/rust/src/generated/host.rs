@@ -112,6 +112,17 @@ pub trait Host {
         tree: alloc::string::String,
     ) -> Result<(), Refusal>;
 
+    /// Calls agent_desk.unkept (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_unkept(&self, id: alloc::string::String) -> Result<agent_desk::Unkept, Refusal>;
+
+    /// Calls agent_desk.discard_without (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_discard_without(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
     /// Calls agent_desk.restore (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;
 
@@ -296,6 +307,17 @@ pub trait Host {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls agents.unkept (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_unkept(&self, id: alloc::string::String) -> Result<agents::Unkept, Refusal>;
+
+    /// Calls agents.discard_without (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_discard_without(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        files: alloc::vec::Vec<alloc::string::String>,
     ) -> Result<(), Refusal>;
 
     /// Calls agents.restore (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -584,16 +606,6 @@ pub trait Host {
         id: alloc::string::String,
         version: alloc::string::String,
     ) -> Result<editor::Extension, Refusal>;
-
-    /// Calls editor.run_mode (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn editor_run_mode(&self, project: alloc::string::String) -> Result<editor::RunMode, Refusal>;
-
-    /// Calls editor.save_run_mode (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn editor_save_run_mode(
-        &self,
-        project: alloc::string::String,
-        mode: editor::RunMode,
-    ) -> Result<(), Refusal>;
 
     /// Calls events.read (events.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn events_read(
@@ -1430,6 +1442,12 @@ pub trait Host {
         &self,
         program: alloc::string::String,
     ) -> Result<alloc::vec::Vec<programs::Program>, Refusal>;
+
+    /// Calls programs.elsewhere (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_elsewhere(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
 
     /// Calls programs.pin (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn programs_pin(

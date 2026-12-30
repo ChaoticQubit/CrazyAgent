@@ -1,3 +1,4 @@
+use crazyagent_plugin_harnesses::spec::{self, Harness};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -5,10 +6,12 @@ use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_model_access::catalog::NATIVE_MODEL;
 use crazyagent_plugin_model_access::order;
 use crazyagent_plugin_model_access::serve::{first, strategy};
+use kernel_storage::fs_home::home;
 use rusqlite::{Connection, Transaction};
 use sdk::Refusal;
 use sdk::generated::model_rows::Provide as _;
 use sdk::generated::model_store::Provide as _;
+use sdk::generated::storage::Provide as _;
 
 use super::{Accounts, Keys, Picked, Projects, SavedKey};
 use crate::model_rows::{ModelRows, NO_POOL};
@@ -27,6 +30,22 @@ fn reading<T>(state_root: &Path, read: impl FnOnce(&Transaction<'_>) -> T) -> Op
     let mut db: Connection = store::reader(state_root).ok()?;
     let tx = db.transaction().ok()?;
     Some(read(&tx))
+}
+
+/// The file the owner chose for a harness, as the harnesses plugin stored it, read from the
+/// host's own store. Inputs: the state root and the harness. Output: the stored bytes, none
+/// without a choice, or `agents_choice_unreadable`.
+pub(super) fn chosen_file(
+    state_root: &Path,
+    harness: &Harness,
+) -> Result<Option<Vec<u8>>, &'static str> {
+    const UNREADABLE: &str = "agents_choice_unreadable";
+    reading(state_root, |tx| {
+        let log = HostLog::reading(tx);
+        StorageCaps::new(&log, 0).get(spec::PLUGIN, spec::path_key(harness))
+    })
+    .ok_or(UNREADABLE)?
+    .map_err(|_| UNREADABLE)
 }
 
 /// The owner's projects as the host's store holds them.
@@ -119,6 +138,21 @@ impl HostAccounts {
             value: Arc::new(self.1.key(account, &host)?),
         })
     }
+}
+
+/// Whether an agent of a project could be given an account now. Inputs: the host store, the
+/// harness, the project and the time. Output: false while the project or the projects folder
+/// is being moved, and while its pool has no account that is under its limits.
+pub(crate) fn could_pick(db: &Connection, harness: &str, project: &str, now_ms: u64) -> bool {
+    let still = matches!(home::pending(db), Ok(None))
+        && matches!(home::project_pending_of(db, project), Ok(None));
+    still
+        && ModelRows::new(db, now_ms)
+            .choice(MODELS, harness.to_owned(), Some(project.to_owned()))
+            .is_ok_and(|choice| {
+                let now_ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
+                first(strategy(choice.strategy), now_ms, &choice.candidates).is_some()
+            })
 }
 
 impl Accounts for HostAccounts {

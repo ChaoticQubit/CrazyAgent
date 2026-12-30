@@ -5,7 +5,7 @@ use landing::{RefKind, Verb, Why};
 use sdk::Refusal;
 
 use super::super::activity::{self, Told};
-use super::super::git::{Git, OwnerIndex};
+use super::super::git::{DETACHED, Git, OwnerIndex};
 use super::super::records::{Record, State};
 use super::super::{AgentCaps, Held, SEQ, failed, now_ms};
 use super::list::{List, Noted, Stage};
@@ -15,7 +15,7 @@ use super::{change_id, in_the_way};
 use in_the_way::{IN_THE_WAY, Tracked};
 
 /// The refusal while an earlier change of the project is neither done nor undone.
-pub(super) const UNSETTLED: &str = "agents_landing_unsettled";
+pub(crate) const UNSETTLED: &str = "agents_landing_unsettled";
 
 /// The failure of a change that stopped part way and could not put the project back.
 const LEFT_CHANGED: &str = "agents_project_left_changed";
@@ -63,12 +63,26 @@ impl List {
 fn not_moved(git: &Git<'_>, list: &List) -> &'static str {
     let branch = list.branch.clone();
     match git.id(&Verb::BranchCommit { branch }) {
-        Ok(now) if list.old.as_ref() == Some(&now) => "agents_branch_held",
-        _ => "agents_branch_moved",
+        Ok(now) if list.old.as_ref() != Some(&now) => "agents_branch_moved",
+        _ => "agents_branch_held",
     }
 }
 
-/// Whether a change's branch holds what the change set out to do.
+/// Whether a stopped change moved its branch. A branch that is where the change was to move
+/// it counts only when the change had come that far, since the owner may have moved it.
+fn went_through(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
+    if list.stage == Stage::Back {
+        return Ok(false);
+    }
+    let swap = Swap::open(list)?;
+    if !swap.may_have_moved().map_err(|_| UNSETTLED)? {
+        return Ok(false);
+    }
+    Ok(matches!(list.stage, Stage::Moved | Stage::Saved) || moved(git, list)?)
+}
+
+/// Whether a change's branch holds what the change set out to do. Git says nothing of a branch
+/// it cannot read, so none counts only when its files are seen to be absent.
 fn moved(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
     let Some(new) = &list.new else {
         return Ok(false);
@@ -80,7 +94,10 @@ fn moved(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
         })?
         .is_empty()
     {
-        return Ok(false);
+        return match Swap::open(list)?.no_branch() {
+            Ok(true) => Ok(false),
+            _ => Err(UNSETTLED),
+        };
     }
     let now = git.id(&Verb::BranchCommit { branch })?;
     if now == *new || list.old.as_ref() == Some(&now) {
@@ -146,15 +163,24 @@ impl AgentCaps {
         list.back = to.why == Why::Undo;
         list.record = Some(record);
         let mut noted = Noted::new(self.layout.state_root(), list).map_err(failed)?;
-        let ready = if git.current_branch().ok().as_deref() == Some(to.branch) {
-            Self::switched(git, &mut noted, to)
-        } else {
-            Self::free(git, to.branch)
+        let ready = match git.current_branch() {
+            Ok(on) if on == to.branch => Self::switched(git, &mut noted, to),
+            Ok(_) | Err(DETACHED) => Self::free(git, to.branch),
+            Err(why) => Err(why),
         };
         let ran = ready.and_then(|()| {
-            if noted.list.lock.is_some() && !Swap::open(&noted.list)?.lock_ours() {
-                return Err(LOCK_TAKEN);
+            if noted.list.lock.is_some() {
+                let ours = Swap::open(&noted.list)?.lock_ours();
+                if !ours.map_err(|_| UNSETTLED)? {
+                    return Err(LOCK_TAKEN);
+                }
             }
+            noted.list.stage = Stage::Ready;
+            if let Err(why) = noted.write() {
+                noted.list.stage = Stage::Open;
+                return Err(why);
+            }
+            at("ready");
             advanced(git, &noted.list, to.why, id)
         });
         match ran {
@@ -200,7 +226,7 @@ impl AgentCaps {
             let swap = Swap::open(&noted.list)?;
             let seen = swap.seen(&changes)?;
             at("seen");
-            in_the_way::clear(git, git.root, to.old, to.new, Tracked::OwnersIndex)?;
+            in_the_way::clear_of(git, git.root, &changes, Tracked::OwnersIndex(to.old))?;
             at("cleared");
             let may = git.run(&Verb::MaySwitch {
                 lease: lease.clone(),
@@ -238,7 +264,9 @@ impl AgentCaps {
     /// record, and the older files, of which one written to meanwhile is kept. From its first
     /// step the list says that the branch has moved, so nothing is taken back any more. A
     /// record that cannot be written now is held in memory and its list stays for the next
-    /// time. Output: whether the project's index is up to date.
+    /// time, as it does when a lock cannot be looked at. What can write the agent's copy stays
+    /// as last noted, since a list can be older. Output: whether the project's index is up to
+    /// date, or the refusal while that cannot be told.
     fn finished_change(
         &self,
         held: &mut Held,
@@ -246,29 +274,36 @@ impl AgentCaps {
         mut noted: Noted,
     ) -> Result<bool, &'static str> {
         noted.keep = true;
-        if noted.list.stage == Stage::Open {
+        if !matches!(noted.list.stage, Stage::Moved | Stage::Saved) {
             noted.list.stage = Stage::Moved;
             let _ = noted.write();
         }
         let list = &noted.list;
         let swap = Swap::open(list).map_err(|_| UNSETTLED)?;
-        let indexed = swap.install() || !swap.index_differs(git);
+        let installed = swap.install().map_err(|_| UNSETTLED)?;
+        let indexed = installed || !swap.index_differs(git);
         if !indexed {
             self.told(list, Told::OldIndex);
         }
-        swap.unlock();
+        let unlocked = swap.unlock().is_ok();
         at("installed");
         let mut saved = true;
         if let Some(record) = &list.record
             && list.stage != Stage::Saved
-            && held.records.get(&record.id).is_some()
         {
-            if let (State::Discarded, Some(kept)) = (record.state, &record.kept) {
-                saved = Self::kept_again(git, &record.id, kept);
-            }
-            if Self::put(held, record.clone()).is_err() {
-                held.records.hold(record.clone());
-                saved = false;
+            let stored = held.records.get(&record.id);
+            if let Some(writer) = stored.map(|stored| stored.writer.clone()) {
+                let mut record = record.clone();
+                record.writer = writer;
+                if let (State::Discarded, Some(kept)) = (record.state, &record.kept) {
+                    saved = Self::kept_again(git, &record.id, kept);
+                }
+                if Self::put(held, record.clone()).is_err() {
+                    held.records.hold(record);
+                    saved = false;
+                }
+            } else {
+                saved = held.records.is_absent(&record.id);
             }
         }
         at("saved");
@@ -278,7 +313,7 @@ impl AgentCaps {
             self.told(list, Told::Kept(&places));
         }
         noted.keep = false;
-        if !saved || !left.whole() || swap.lock_ours() {
+        if !saved || !left.whole() || !unlocked {
             if saved {
                 noted.list.stage = Stage::Saved;
             }
@@ -297,45 +332,50 @@ impl AgentCaps {
 
     /// Has the discarded ref of an agent hold a commit, whatever held it before.
     fn kept_again(git: &Git<'_>, id: &str, commit: &str) -> bool {
-        let (kind, id) = (RefKind::Discarded, change_id(id));
-        let _ = git.run(&Verb::DropRef {
-            kind,
-            id: id.clone(),
-            old: commit.to_owned(),
-        });
         git.output(&Verb::KeepRef {
-            kind,
-            id,
+            kind: RefKind::Discarded,
+            id: change_id(id),
             new: commit.to_owned(),
         })
         .is_ok()
     }
 
-    /// Takes a change back whose branch has not moved. Inputs: its list and why it stopped.
-    /// Output: that reason, or the failure that says where files of the owner's are now.
+    /// Takes a change back that has not moved its branch. The list says so before the first
+    /// file is put back; one that said the change was ready and cannot be written leaves
+    /// everything for the next time, and so does a lock that cannot be looked at. Inputs: its
+    /// list and why it stopped. Output: that reason, or the failure that says where files of
+    /// the owner's are now.
     fn undone_change(&self, mut noted: Noted, why: &'static str) -> &'static str {
         noted.keep = true;
+        let said = std::mem::replace(&mut noted.list.stage, Stage::Back);
+        if said != Stage::Back && noted.write().is_err() && said == Stage::Ready {
+            return UNSETTLED;
+        }
         let list = &noted.list;
         let Ok(swap) = Swap::open(list) else {
             return UNSETTLED;
         };
-        let unsettled = swap.undo();
-        swap.unlock();
+        let Ok(unsettled) = swap.undo() else {
+            return UNSETTLED;
+        };
+        let unlocked = swap.unlock().is_ok();
         at("unlocked");
         let left = swap.sweep(unsettled, false);
         if let Some(kept) = &left.kept {
             self.told(list, Told::Kept(std::slice::from_ref(kept)));
         }
-        if !left.whole() {
+        let stay = !left.unsettled.is_empty() || !left.waiting.is_empty();
+        if stay {
             self.told(list, Told::Left(&left.waiting));
         }
-        let why = match (left.whole(), &left.kept) {
-            (false, _) => LEFT_CHANGED,
-            (true, Some(_)) => SET_ASIDE,
-            (true, None) => why,
+        let why = match &left.kept {
+            _ if stay => LEFT_CHANGED,
+            _ if left.unread || !unlocked => UNSETTLED,
+            Some(_) => SET_ASIDE,
+            None => why,
         };
         noted.keep = false;
-        if !left.whole() || swap.lock_ours() {
+        if !left.whole() || !unlocked {
             noted.keep_only(&left.unsettled);
         }
         why
@@ -344,20 +384,34 @@ impl AgentCaps {
     /// Finishes or undoes every change a stopped host left, or one that could not be settled
     /// when it was made: done once its branch has moved, undone when it has not. One that
     /// cannot be settled now stays for the next time. Inputs: what is held, and the project
-    /// folder, none for every project at a start. Output: the refusal when one stays.
+    /// folder, none for every project at a start. Output: the refusal when one stays or the
+    /// disk does not give every list.
     pub(in super::super) fn settled(
         &self,
         held: &mut Held,
         root: Option<&Path>,
     ) -> Result<(), Refusal> {
         let mut all = Ok(());
-        for noted in Noted::all(self.layout.state_root()) {
+        if root.is_none() {
+            self.ignored_back(held);
+        }
+        let (lists, whole) = Noted::all(self.layout.state_root());
+        if !whole {
+            all = Err(failed(UNSETTLED));
+        }
+        for noted in lists {
             if root.is_some_and(|root| root != noted.list.root) {
                 continue;
             }
-            let at_a_start = root.is_none();
-            if at_a_start && let Ok(swap) = Swap::open(&noted.list) {
-                swap.unlock_head();
+            let name = noted.list.name.clone();
+            if held.heads.remove(&name) || root.is_none() {
+                let looked = Swap::open(&noted.list).map(|swap| swap.unlock_head());
+                if !matches!(looked, Ok(Ok(()))) {
+                    eprintln!("{UNSETTLED} HEAD.lock");
+                    held.heads.insert(name);
+                    all = Err(failed(UNSETTLED));
+                    continue;
+                }
             }
             if let Err(why) = self.settled_one(held, noted) {
                 eprintln!("{UNSETTLED} {why}");
@@ -371,7 +425,10 @@ impl AgentCaps {
         let root = noted.list.root.clone();
         let git = self.git(&root);
         let record = noted.list.record.clone();
-        let done = noted.list.stage != Stage::Open || moved(&git, &noted.list)?;
+        let done = went_through(&git, &noted.list)?;
+        let branch = noted.list.branch.clone();
+        let on = git.id(&Verb::BranchCommit { branch }).ok();
+        let stays = !done && on.is_some() && on != noted.list.old;
         let why = if done {
             self.finished_change(held, &git, noted)?;
             None
@@ -382,14 +439,15 @@ impl AgentCaps {
         if let Some(record) = record
             && why.is_none()
         {
-            let told = Told::Settled { done };
+            let told = Told::Settled { done, stays };
             activity::tell(self.layout.state_root(), &record, told, now_ms());
         }
         why.map_or(Ok(()), Err)
     }
 
-    /// Whether a change of any project is neither done nor undone.
+    /// Whether a change of any project is neither done nor undone, yes when that cannot be told.
     pub(super) fn unsettled(&self) -> bool {
-        !Noted::all(self.layout.state_root()).is_empty()
+        let (lists, whole) = Noted::all(self.layout.state_root());
+        !whole || !lists.is_empty()
     }
 }

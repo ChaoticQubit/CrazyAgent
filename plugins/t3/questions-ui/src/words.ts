@@ -5,7 +5,12 @@ import type { Tone } from "../../../../crates/sdk/ts/src/ui.ts";
 
 export const PICK_COMMENT_BYTES_MAX = 2048;
 export const LONE_ANSWER_BYTES_MAX = 4096;
-export const ONE_LINE = "Turn on one option only. This question takes one.";
+/** Why Answer is off, by what the question takes. */
+export const WAITS = Object.freeze({
+  single: "Pick one, or add a comment.",
+  multi: "Pick at least one, or add a comment.",
+  text: "Write your answer first.",
+});
 export const STALE_LINE = "This question changed. Review it again.";
 export const EMPTY_LINE = `Pick an option or add a comment. A comment can be up to ${PICK_COMMENT_BYTES_MAX} bytes with a pick, ${LONE_ANSWER_BYTES_MAX} on its own.`;
 

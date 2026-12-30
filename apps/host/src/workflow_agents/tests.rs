@@ -11,17 +11,18 @@ use std::time::{Duration, Instant};
 use bus_gateway::AllOn;
 use crazyagent_plugin_workflow::{Delta, Value, encode_delta, serve};
 use kernel_processes::finding::Places;
-use kernel_storage::fs_home::home;
+use kernel_storage::fs_home::home::{self, MoveMode, ProjectPending};
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::agents::{AgentOutput, Provide as _};
-use sdk::generated::projects::{self, OverviewTabId};
+use sdk::generated::projects::{self, ApplyWhen, OverviewTabId, RefreshSettings, RefreshWhen};
 use sdk::generated::storage::Provide as _;
 use sdk::generated::{model_store, workflow};
 
 use super::bindings::{Binding, Bindings, End};
 use super::{Agents, BINDINGS_FOLDER, EVERY, Runner, Store, spawn};
 use crate::agents::AgentCaps;
+use crate::agents::activity;
 use crate::agents::host::{HostAccounts, HostProjects};
 use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
 use crate::model_rows::ModelRows;
@@ -686,4 +687,198 @@ fn the_spawned_runner_follows_the_switches_it_is_given() {
     runtime.block_on(working).expect("the runner stops");
     assert!(!early, "an agent started with the plugin off");
     assert!(started, "no agent started once it was on");
+}
+
+const MINUTE: u64 = 60 * 1000;
+const START: u64 = 1_800_000_000_000;
+
+fn accepted(rig: &Rig, at_ms: u64) {
+    activity::note_accepted(&rig.root, PROJECT, at_ms);
+}
+
+fn passes(rig: &Rig, runner: &mut Runner, now_ms: u64) {
+    for _ in 0..3 {
+        runner.pass_at(&rig.store(), now_ms).expect("a pass");
+    }
+}
+
+fn started(fake: &Fake) -> usize {
+    fake.started.load(Ordering::SeqCst)
+}
+
+/// Ends the overview run whose agent has this number with a saved reply.
+fn answer(fake: &Fake, agent: usize) {
+    fake.output.lock().unwrap().insert(
+        format!("ag-{agent}"),
+        b"{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"~~~quick-info\\nAn app.\\n~~~\"}\n"
+            .to_vec(),
+    );
+}
+
+fn refresh_choice(rig: &Rig, overview: RefreshWhen) {
+    rig.store()
+        .projects(&projects::OVERVIEW_SAVE, |host| {
+            let choices = RefreshSettings {
+                overview,
+                apply: ApplyWhen::AlwaysAsk,
+                roadmap: RefreshWhen::Off,
+            };
+            crazyagent_plugin_projects::save_refresh(host, PROJECT.into(), choices)
+        })
+        .expect("the choice is saved");
+}
+
+fn pool_of(rig: &Rig, projects: Vec<String>) {
+    let mut db = rig.db.lock().unwrap();
+    let tx = db.transaction().expect("a write");
+    let pool = model_store::PoolRow {
+        id: "main".into(),
+        name: "Main".into(),
+        members: vec![1],
+        projects,
+        strategy: None,
+        fallback_allowed: false,
+    };
+    model_store::Provide::save_pool(&ModelRows::new(&tx, 1), "model-access", pool)
+        .expect("the pool");
+    tx.commit().expect("committed");
+}
+
+#[test]
+fn two_accepts_inside_ten_minutes_give_one_overview_run() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    let mut runner = rig.runner(fake.clone());
+    accepted(&rig, START);
+    passes(&rig, &mut runner, START + 9 * MINUTE);
+    accepted(&rig, START + 9 * MINUTE);
+    passes(&rig, &mut runner, START + 18 * MINUTE);
+    assert_eq!(
+        started(&fake),
+        0,
+        "the wait is counted from the last accept"
+    );
+    passes(&rig, &mut runner, START + 19 * MINUTE);
+    assert_eq!(started(&fake), 1);
+    answer(&fake, 0);
+    passes(&rig, &mut runner, START + 40 * MINUTE);
+    assert_eq!(started(&fake), 1, "one landing is refreshed once");
+}
+
+#[test]
+fn a_restart_inside_the_wait_and_after_a_run_keeps_one_run() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    accepted(&rig, START);
+    passes(&rig, &mut rig.runner(fake.clone()), START + MINUTE);
+    passes(&rig, &mut rig.runner(fake.clone()), START + 10 * MINUTE);
+    assert_eq!(started(&fake), 1);
+    answer(&fake, 0);
+    passes(&rig, &mut rig.runner(fake.clone()), START + 30 * MINUTE);
+    passes(&rig, &mut rig.runner(fake.clone()), START + 60 * MINUTE);
+    assert_eq!(started(&fake), 1);
+}
+
+#[test]
+fn a_project_that_refreshes_only_on_request_gets_no_run_after_an_accept() {
+    for choice in [RefreshWhen::RefreshOnly, RefreshWhen::Off] {
+        let rig = Rig::new();
+        refresh_choice(&rig, choice);
+        let fake = Arc::new(Fake::default());
+        accepted(&rig, START);
+        passes(&rig, &mut rig.runner(fake.clone()), START + 11 * MINUTE);
+        assert_eq!(started(&fake), 0, "{choice:?}");
+        refresh_choice(&rig, RefreshWhen::AfterLanding);
+        passes(&rig, &mut rig.runner(fake.clone()), START + 12 * MINUTE);
+        assert_eq!(started(&fake), 0, "an old landing stays settled");
+    }
+}
+
+#[test]
+fn an_accept_during_an_overview_run_gives_one_more_run_after_it() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    let mut runner = rig.runner(fake.clone());
+    accepted(&rig, START);
+    passes(&rig, &mut runner, START + 10 * MINUTE);
+    accepted(&rig, START + 11 * MINUTE);
+    passes(&rig, &mut runner, START + 25 * MINUTE);
+    assert_eq!(started(&fake), 1, "never two at once");
+    answer(&fake, 0);
+    passes(&rig, &mut runner, START + 26 * MINUTE);
+    assert_eq!(started(&fake), 2);
+}
+
+#[test]
+fn a_failed_refresh_is_not_tried_again_until_something_else_lands() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    *fake.refusing.lock().unwrap() = Some("agents_copy_failed");
+    let mut runner = rig.runner(fake.clone());
+    accepted(&rig, START);
+    passes(&rig, &mut runner, START + 10 * MINUTE);
+    *fake.refusing.lock().unwrap() = None;
+    passes(&rig, &mut runner, START + 90 * MINUTE);
+    assert_eq!(started(&fake), 0, "a failed refresh waits");
+    accepted(&rig, START + 100 * MINUTE);
+    passes(&rig, &mut runner, START + 110 * MINUTE);
+    assert_eq!(started(&fake), 1);
+}
+
+#[test]
+fn a_project_without_a_usable_pool_waits_and_looks_again_a_minute_later() {
+    let rig = Rig::new();
+    pool_of(&rig, Vec::new());
+    let fake = Arc::new(Fake::default());
+    let mut runner = rig.runner(fake.clone());
+    accepted(&rig, START);
+    passes(&rig, &mut runner, START + 10 * MINUTE);
+    assert_eq!(started(&fake), 0);
+    assert_eq!(rig.live(), 0, "no run is made to fail");
+    pool_of(&rig, vec![PROJECT.into()]);
+    passes(&rig, &mut runner, START + 10 * MINUTE + MINUTE / 2);
+    assert_eq!(started(&fake), 0, "not looked at again yet");
+    passes(&rig, &mut runner, START + 11 * MINUTE);
+    assert_eq!(started(&fake), 1);
+}
+
+#[test]
+fn a_project_whose_accounts_are_at_a_limit_or_that_is_moving_gets_no_run() {
+    let rig = Rig::new();
+    let sql = |statement: &str| {
+        let db = rig.db.lock().unwrap();
+        db.execute_batch(statement).expect("a write");
+    };
+    sql(
+        "INSERT INTO model_limit_polls(account, five_used, five_resets)
+         VALUES (1, 100.0, 9000000000000)",
+    );
+    let fake = Arc::new(Fake::default());
+    let mut runner = rig.runner(fake.clone());
+    accepted(&rig, START);
+    passes(&rig, &mut runner, START + 10 * MINUTE);
+    assert_eq!(started(&fake), 0);
+    sql("DELETE FROM model_limit_polls");
+    let mut db = rig.db.lock().unwrap();
+    let tx = db.transaction().expect("a write");
+    let pending = ProjectPending {
+        request: "move-7".into(),
+        exchange: 7,
+        project: PROJECT.into(),
+        origin: rig.root.join("demo"),
+        target: rig.root.join("there"),
+        mode: MoveMode::Move,
+    };
+    home::record_project_pending(&tx, &pending).expect("a move on record");
+    tx.commit().expect("committed");
+    drop(db);
+    passes(&rig, &mut runner, START + 20 * MINUTE);
+    assert_eq!(started(&fake), 0);
+    let mut db = rig.db.lock().unwrap();
+    let tx = db.transaction().expect("a write");
+    home::clear_project_pending(&tx, 7).expect("the move ends");
+    tx.commit().expect("committed");
+    drop(db);
+    passes(&rig, &mut runner, START + 30 * MINUTE);
+    assert_eq!(started(&fake), 1);
 }

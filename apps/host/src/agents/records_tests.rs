@@ -21,9 +21,11 @@ fn record(id: &str, project: &str, state: State) -> Record {
         kept: None,
         accepted: None,
         accepted_at_ms: 0,
+        copy_changed: false,
         landed_on: None,
         started_from: None,
         session: None,
+        writer: Default::default(),
     }
 }
 

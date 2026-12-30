@@ -208,6 +208,7 @@ fn main() {
             editor_commands::editor_ask,
             editor_commands::editor_open,
             editor_commands::editor_place,
+            editor_commands::editor_window,
             editor_commands::editor_leave
         ])
         .manage(terminal_menu::MenuTarget::default())
@@ -266,6 +267,16 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("the shell builds");
     app.run(|handle, event| {
+        #[cfg(target_os = "macos")]
+        if let RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Focused(true),
+            ..
+        } = &event
+            && label == "main"
+        {
+            editor_commands::main_has_keys(handle);
+        }
         if let RunEvent::WindowEvent {
             label,
             event: WindowEvent::CloseRequested { api, .. },
@@ -285,6 +296,8 @@ fn main() {
         if !matches!(event, RunEvent::Exit) {
             return;
         }
+        #[cfg(target_os = "macos")]
+        editor_commands::remember_windows(handle);
         native_terminal::host::leave();
         if let Some(host) = handle.try_state::<Host>() {
             drop(host.0.lock().expect("the host slot is not poisoned").take());

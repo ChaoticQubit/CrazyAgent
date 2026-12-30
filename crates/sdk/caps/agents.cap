@@ -4,7 +4,7 @@ type ActivityList { items: list<Activity>, more: bool }
 type AgentList { items: list<Agent>, more: bool }
 type AgentCount { project: text, running: u32 }
 type AgentCounts { items: list<AgentCount>, places: list<AgentCount>, more: bool }
-type ChangedFile { path: text, status: text }
+type ChangedFile { path: text, status: text, part: option<u32> }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }
 type BranchList { items: list<text> }
@@ -99,6 +99,17 @@ capability agents.discard(id: text, tree: text) -> unit
   needs: agents.manage
   access: write
   words: "Set an agent's changes aside"
+type Unkept { files: list<text> }
+capability agents.unkept(id: text) -> Unkept
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "See which files could not be set aside with an agent's changes"
+capability agents.discard_without(id: text, tree: text, files: list<text>) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Set an agent's changes aside without the files that are listed"
 capability agents.restore(id: text) -> unit
   tier: kernel
   needs: agents.manage

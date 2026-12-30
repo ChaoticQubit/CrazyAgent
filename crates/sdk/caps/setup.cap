@@ -1,5 +1,5 @@
 events "Follow the setup of the agent tools"
-type Tool { id: text, path: option<text>, version: option<text>, installable: bool }
+type Tool { id: text, path: option<text>, version: option<text>, installable: bool, other: option<text> }
 capability setup.status() -> list<Tool>
   tier: t2
   needs: setup.read

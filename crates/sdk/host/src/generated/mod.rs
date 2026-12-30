@@ -238,6 +238,30 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn unkept(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Unkept, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn discard_without(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _tree: alloc::string::String,
+        _files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn restore(
         &self,
         _host: &dyn sdk::Host,
@@ -2636,6 +2660,56 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agent_desk.unkept (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_unkept(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Unkept, Refusal> {
+        self.caller.serve(
+            &agent_desk::UNKEPT,
+            id,
+            |id| agent_desk::check_unkept_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .unkept(&host, self.caller.plugin(), id)
+            },
+            agent_desk::check_unkept_output,
+        )
+    }
+
+    /// Calls agent_desk.discard_without (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_discard_without(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &agent_desk::DISCARD_WITHOUT,
+            (id, tree, files),
+            |(id, tree, files)| agent_desk::check_discard_without_input(id, tree, files),
+            |provider, (id, tree, files)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .discard_without(&host, self.caller.plugin(), id, tree, files)
+            },
+            agent_desk::check_discard_without_output,
+        )
+    }
+
     /// Calls agent_desk.restore (agent_desk.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_restore(&self, id: alloc::string::String) -> Result<(), Refusal> {
@@ -3321,6 +3395,42 @@ impl sdk::Host for Bound<'_, '_> {
                     .discard(self.caller.plugin(), id, tree)
             },
             agents::check_discard_output,
+        )
+    }
+
+    /// Calls agents.unkept (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_unkept(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Unkept, Refusal> {
+        self.caller.call(
+            &agents::UNKEPT,
+            id,
+            |id| agents::check_unkept_input(id),
+            |id| self.providers.agents.unkept(self.caller.plugin(), id),
+            agents::check_unkept_output,
+        )
+    }
+
+    /// Calls agents.discard_without (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_discard_without(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::DISCARD_WITHOUT,
+            (id, tree, files),
+            |(id, tree, files)| agents::check_discard_without_input(id, tree, files),
+            |(id, tree, files)| {
+                self.providers
+                    .agents
+                    .discard_without(self.caller.plugin(), id, tree, files)
+            },
+            agents::check_discard_without_output,
         )
     }
 
@@ -4423,45 +4533,6 @@ impl sdk::Host for Bound<'_, '_> {
                     .approve_extension(self.caller.plugin(), project, id, version)
             },
             editor::check_approve_extension_output,
-        )
-    }
-
-    /// Calls editor.run_mode (editor.cap) through the gateway.
-    /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn editor_run_mode(
-        &self,
-        project: alloc::string::String,
-    ) -> Result<sdk::generated::editor::RunMode, Refusal> {
-        self.caller.call(
-            &editor::RUN_MODE,
-            project,
-            |project| editor::check_run_mode_input(project),
-            |project| {
-                self.providers
-                    .editor
-                    .run_mode(self.caller.plugin(), project)
-            },
-            editor::check_run_mode_output,
-        )
-    }
-
-    /// Calls editor.save_run_mode (editor.cap) through the gateway.
-    /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn editor_save_run_mode(
-        &self,
-        project: alloc::string::String,
-        mode: sdk::generated::editor::RunMode,
-    ) -> Result<(), Refusal> {
-        self.caller.call(
-            &editor::SAVE_RUN_MODE,
-            (project, mode),
-            |(project, mode)| editor::check_save_run_mode_input(project, mode),
-            |(project, mode)| {
-                self.providers
-                    .editor
-                    .save_run_mode(self.caller.plugin(), project, mode)
-            },
-            editor::check_save_run_mode_output,
         )
     }
 
@@ -7960,6 +8031,25 @@ impl sdk::Host for Bound<'_, '_> {
             |program| programs::check_find_input(program),
             |program| self.providers.programs.find(self.caller.plugin(), program),
             |output| programs::check_find_output(output),
+        )
+    }
+
+    /// Calls programs.elsewhere (programs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_elsewhere(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        self.caller.call(
+            &programs::ELSEWHERE,
+            program,
+            |program| programs::check_elsewhere_input(program),
+            |program| {
+                self.providers
+                    .programs
+                    .elsewhere(self.caller.plugin(), program)
+            },
+            programs::check_elsewhere_output,
         )
     }
 

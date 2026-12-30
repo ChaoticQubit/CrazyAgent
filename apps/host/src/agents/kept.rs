@@ -404,7 +404,7 @@ pub(super) fn forget(state_root: &Path, id: &str) {
     }
 }
 
-/// Deletes what is kept for ids that have no record. Inputs: the host's state folder and the
+/// Deletes what is kept for ids that are seen to have no record. Inputs: the host's state folder and the
 /// records.
 pub(super) fn sweep(state_root: &Path, records: &Records) {
     let Ok(entries) = fs::read_dir(state_root.join(KEPT_FOLDER)) else {
@@ -416,9 +416,9 @@ pub(super) fn sweep(state_root: &Path, records: &Records) {
             continue;
         };
         let id = name.strip_suffix(".next").unwrap_or(name);
-        let recorded =
-            records.get(id).is_some() || exists(&records.folder().join(format!("{id}.json")));
-        if !recorded && let Err(error) = fs::remove_dir_all(entry.path()) {
+        if records.is_absent(id)
+            && let Err(error) = fs::remove_dir_all(entry.path())
+        {
             eprintln!("agents_conversation_uncleared kind={:?}", error.kind());
         }
     }

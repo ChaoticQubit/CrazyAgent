@@ -141,6 +141,24 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn unkept(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Unkept, Refusal> {
+        Err(unprovided())
+    }
+
+    fn discard_without(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _tree: alloc::string::String,
+        _files: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
     fn restore(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
         Err(unprovided())
     }
@@ -379,23 +397,6 @@ impl editor::Provide for Unprovided {
         _id: alloc::string::String,
         _version: alloc::string::String,
     ) -> Result<sdk::generated::editor::Extension, Refusal> {
-        Err(unprovided())
-    }
-
-    fn run_mode(
-        &self,
-        _caller: &'static str,
-        _project: alloc::string::String,
-    ) -> Result<sdk::generated::editor::RunMode, Refusal> {
-        Err(unprovided())
-    }
-
-    fn save_run_mode(
-        &self,
-        _caller: &'static str,
-        _project: alloc::string::String,
-        _mode: sdk::generated::editor::RunMode,
-    ) -> Result<(), Refusal> {
         Err(unprovided())
     }
 }
@@ -943,6 +944,14 @@ impl programs::Provide for Unprovided {
         _caller: &'static str,
         _program: alloc::string::String,
     ) -> Result<alloc::vec::Vec<sdk::generated::programs::Program>, Refusal> {
+        Err(unprovided())
+    }
+
+    fn elsewhere(
+        &self,
+        _caller: &'static str,
+        _program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
         Err(unprovided())
     }
 

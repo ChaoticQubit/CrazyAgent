@@ -1,7 +1,7 @@
 //! The one terminal session of a project: found again, started by the host itself, and given
 //! up while nobody has typed into it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crazyagent_plugin_harnesses::spec::{catalog, harness as known_harness};
@@ -23,6 +23,33 @@ pub(super) fn has_folder(record: &Record) -> bool {
 }
 
 impl AgentCaps {
+    /// A project's session to show or start again: a running one first, else the newest one
+    /// of the wanted harness that still has its folder.
+    fn session_of(
+        held: &Held,
+        project: &str,
+        root: &Path,
+        harness: Option<&str>,
+    ) -> Option<Record> {
+        held.records
+            .all()
+            .filter(|record| record.project == project && record.root == root)
+            .filter(|record| record.is_session())
+            .filter(|record| !matches!(record.state, State::Accepted | State::Discarded))
+            .filter(|record| {
+                let asked = harness.is_none_or(|named| named == record.harness);
+                record.state == State::Running || (asked && has_folder(record))
+            })
+            .max_by_key(|record| {
+                (
+                    record.state == State::Running,
+                    record.started_ms,
+                    &record.id,
+                )
+            })
+            .cloned()
+    }
+
     /// The terminal of a project's session: the running one, else the newest stopped one
     /// started again, else a new one. Inputs: the project, the harness the caller wants, or
     /// none for the host's choice, and the size. Output: [`Answer::Running`] for a session
@@ -41,28 +68,20 @@ impl AgentCaps {
             known_harness(named).map_err(rejected)?;
         }
         let root = self.project_root(&project)?;
+        let next = Self::session_of(&self.held(), &project, &root, harness.as_deref());
+        let waiting = match &next {
+            Some(record) if record.state == State::Running => None,
+            stopped => {
+                let again = stopped.as_ref().map(|record| record.id.as_str());
+                Some(self.warmed(&project, again))
+            }
+        };
         let mut held = self.held();
+        if waiting.as_ref().is_some_and(|waiting| waiting.given_up()) {
+            return Err(rejected("agents_not_running"));
+        }
         self.reap(&mut held)?;
-        let found = held
-            .records
-            .all()
-            .filter(|record| record.project == project && record.root == root)
-            .filter(|record| record.is_session())
-            .filter(|record| !matches!(record.state, State::Accepted | State::Discarded))
-            .filter(|record| {
-                let asked = harness
-                    .as_ref()
-                    .is_none_or(|named| *named == record.harness);
-                record.state == State::Running || (asked && has_folder(record))
-            })
-            .max_by_key(|record| {
-                (
-                    record.state == State::Running,
-                    record.started_ms,
-                    &record.id,
-                )
-            })
-            .cloned();
+        let found = Self::session_of(&held, &project, &root, harness.as_deref());
         match found {
             Some(record) if record.state == State::Running => {
                 if has_folder(&record) || !held.records.untouched(&record.id) {
@@ -143,10 +162,9 @@ impl AgentCaps {
         };
         let mut refused = None;
         for id in wanted {
-            let installed = known_harness(id).ok().is_some_and(|spec| {
-                let program = spec.programs.first().expect("a harness names a program");
-                self.exec.found(program).is_ok()
-            });
+            let installed = known_harness(id)
+                .ok()
+                .is_some_and(|spec| self.harness_file(spec).is_ok());
             if !installed {
                 continue;
             }

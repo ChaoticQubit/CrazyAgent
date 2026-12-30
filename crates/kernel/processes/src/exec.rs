@@ -17,6 +17,10 @@ pub const RUNS_PER_OWNER_MAX: usize = 8;
 /// The most output one run keeps: the newest bytes, in a ring.
 pub const KEPT_BYTES_MAX: usize = 1024 * 1024;
 
+/// The most a run started by [`Runs::start_apart`] keeps of its stderr: the newest bytes, in a
+/// ring of its own, so that it takes no room from the output.
+pub const SAID_BYTES_MAX: usize = 256 * 1024;
+
 /// The most output one read returns.
 pub const READ_BYTES_MAX: usize = 64 * 1024;
 
@@ -27,7 +31,7 @@ pub const WRITE_BYTES_MAX: usize = 64 * 1024;
 pub const INPUT_QUEUED_BYTES_MAX: usize = 64 * 1024;
 
 /// The most output all runs of one table keep together.
-const KEPT_TOTAL_BYTES_MAX: usize = 32 * 1024 * 1024;
+const KEPT_TOTAL_BYTES_MAX: usize = 40 * 1024 * 1024;
 
 /// The most bytes the reader takes from the output pipe, or the writer hands to the input
 /// pipe, in one call.
@@ -41,7 +45,7 @@ const DRAIN_TIME: Duration = Duration::from_secs(2);
 const EXIT_WAIT: Duration = Duration::from_secs(3600);
 
 const _: () = assert!(RUNS_PER_OWNER_MAX <= RUNS_MAX);
-const _: () = assert!(RUNS_MAX * KEPT_BYTES_MAX <= KEPT_TOTAL_BYTES_MAX);
+const _: () = assert!(RUNS_MAX * (KEPT_BYTES_MAX + SAID_BYTES_MAX) <= KEPT_TOTAL_BYTES_MAX);
 const _: () = assert!(READ_BYTES_MAX <= KEPT_BYTES_MAX);
 const _: () = assert!(WRITE_BYTES_MAX <= INPUT_QUEUED_BYTES_MAX);
 const _: () = assert!(CHUNK_BYTES <= READ_BYTES_MAX);
@@ -89,6 +93,26 @@ pub const CLEANUP_UNCONFIRMED: &str = "exec_cleanup_unconfirmed";
 pub trait Containment: Send {
     /// Ends those processes. Output: Ok once confirmed, otherwise a cause code.
     fn end(self: Box<Self>) -> Result<(), &'static str>;
+
+    /// What it has done by itself so far, for the log line of a run that a signal ended before
+    /// its table did. Output: words that start with a space, or none.
+    fn told(&mut self) -> String {
+        String::new()
+    }
+}
+
+/// What is known of the processes of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The run has not ended.
+    Open,
+    /// The run ended, and every process it started is confirmed to have ended with it.
+    Whole,
+    /// The run ended where nothing tells whether a process that left its group ended too, as
+    /// on Linux, and with a command nothing contains, or its leader was not seen to end.
+    Untold,
+    /// The run ended, and its [`Containment`] did not confirm that every process of it did.
+    Unconfirmed,
 }
 
 /// Spawns a run's command. Output: the child, not yet reaped, and what contains its
@@ -99,6 +123,27 @@ pub type Spawn = fn(&mut Command) -> std::io::Result<(Child, Option<Box<dyn Cont
 /// unknown and never names another run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RunId(pub u64);
+
+/// A pipe run whose stderr is no part of its output. Only [`Runs::start_apart`] makes one, so
+/// what takes an `Apart` never reads a warning as a part of an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Apart(RunId);
+
+impl Apart {
+    /// The run's id in its table. Output: it.
+    #[must_use]
+    pub fn id(self) -> RunId {
+        self.0
+    }
+}
+
+/// What a run wrote to its stderr: the newest [`SAID_BYTES_MAX`] bytes, and whether they are
+/// all of it, from the first byte to the end of the pipe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub data: Vec<u8>,
+    pub whole: bool,
+}
 
 /// The caller a run belongs to, an opaque key the caller sets; every call names one, and a
 /// run is seen only under its own.
@@ -262,15 +307,73 @@ impl Drop for Live {
     }
 }
 
-/// A run's newest output, as a ring whose first byte sits at absolute position `start`;
-/// `closed` once the output is no longer read, and the exit once the run has ended.
+/// A run's newest output, what it said on a stderr of its own, how many pipes are still read,
+/// `closed` once nothing of them is kept any more, and the exit once the run has ended.
 #[derive(Default)]
 struct Kept {
-    ring: VecDeque<u8>,
-    start: u64,
-    reader_done: bool,
+    out: Ring,
+    said: Ring,
+    reading: usize,
     closed: bool,
     exit: Option<Ending>,
+}
+
+/// The newest bytes of one pipe, of which the first sits at absolute position `start`, and
+/// whether the pipe was read to its end.
+#[derive(Default)]
+struct Ring {
+    bytes: VecDeque<u8>,
+    start: u64,
+    ended: bool,
+}
+
+impl Ring {
+    /// Adds bytes, dropping the oldest past a bound. Inputs: the bytes and the bound.
+    fn keep(&mut self, chunk: &[u8], most: usize) {
+        self.bytes.extend(chunk);
+        let over = self.bytes.len().saturating_sub(most);
+        self.bytes.drain(..over);
+        self.start += over as u64;
+        assert!(self.bytes.len() <= most);
+    }
+}
+
+/// What a run's child gets to write to.
+enum Streams {
+    /// One pipe for its stdout and its stderr.
+    One,
+    /// A pipe for each of the two.
+    Apart,
+    /// A new terminal of a size.
+    #[cfg(unix)]
+    Terminal(Size),
+}
+
+/// One of the pipes a run is read from.
+#[derive(Clone, Copy)]
+enum Pipe {
+    Output,
+    Said,
+}
+
+impl Pipe {
+    /// The most bytes kept of it. Output: the bound.
+    fn most(self) -> usize {
+        match self {
+            Self::Output => KEPT_BYTES_MAX,
+            Self::Said => SAID_BYTES_MAX,
+        }
+    }
+}
+
+impl Kept {
+    /// The ring a pipe is read into. Input: the pipe. Output: the ring.
+    fn ring(&mut self, pipe: Pipe) -> &mut Ring {
+        match pipe {
+            Pipe::Output => &mut self.out,
+            Pipe::Said => &mut self.said,
+        }
+    }
 }
 
 /// A run's queued input, whether an empty write ended it, and whether nothing will take it
@@ -285,7 +388,7 @@ struct Queue {
 /// What ends a run's processes: the group its leader leads on Unix, the kill-on-close job
 /// on Windows, whether the leader was reaped, after which nothing is signalled, whether its
 /// table ended the run before its leader was seen to exit, and on macOS the leader's unique
-/// id, which its descendants name as their forking parent.
+/// id, which its descendants name as their forking parent; and what is known of them.
 struct Life {
     reaped: bool,
     ended_here: bool,
@@ -296,7 +399,20 @@ struct Life {
     #[cfg(windows)]
     tree: Option<crazyagent_win_sandbox::ProcessTree>,
     containment: Option<Box<dyn Containment>>,
-    unconfirmed: bool,
+    end: End,
+    #[cfg(target_os = "macos")]
+    reason: String,
+    #[cfg(target_os = "macos")]
+    ended_first: bool,
+}
+
+impl Life {
+    /// Takes back that the run ended whole, since its leader was not seen to end. Output: none.
+    fn unseen(&mut self) {
+        if self.end == End::Whole {
+            self.end = End::Untold;
+        }
+    }
 }
 
 /// Puts bytes on a run's input queue as [`Runs::write`] describes. Inputs: the run and the
@@ -362,7 +478,39 @@ impl Runs {
             return Err(NOT_CONFINED);
         }
         self.started(owner, |threads| {
-            launch(command, None, self.contain, threads)
+            launch(command, &Streams::One, self.contain, threads)
+        })
+    }
+
+    /// Starts a pipe run as [`Runs::start`] does, with the child's stderr kept apart: reads
+    /// give its stdout alone, and [`Runs::said`] its stderr, which never holds the child up
+    /// however much it is. Inputs and output: as `start`, the run as an [`Apart`].
+    pub fn start_apart(
+        &self,
+        owner: Owner,
+        command: &mut Command,
+        launcher: &Path,
+        required: bool,
+    ) -> Result<Apart, &'static str> {
+        assert!(launcher.is_absolute());
+        if required && command.get_program() != launcher.as_os_str() {
+            return Err(NOT_CONFINED);
+        }
+        self.started(owner, |threads| {
+            launch(command, &Streams::Apart, self.contain, threads)
+        })
+        .map(Apart)
+    }
+
+    /// What a run has said on its stderr so far, all of it once a read says the run ended.
+    /// Inputs: the owner and the run. Output: it, or `RUN_UNKNOWN`.
+    pub fn said(&self, owner: Owner, run: Apart) -> Result<Said, &'static str> {
+        let run = self.found(owner, run.0)?;
+        let kept = locked(&run.output);
+        assert!(kept.said.bytes.len() <= SAID_BYTES_MAX);
+        Ok(Said {
+            data: kept.said.bytes.iter().copied().collect(),
+            whole: kept.said.ended && kept.said.start == 0,
         })
     }
 
@@ -385,7 +533,7 @@ impl Runs {
         }
         size.checked()?;
         self.started(owner, |threads| {
-            launch(command, Some(size), self.contain, threads)
+            launch(command, &Streams::Terminal(size), self.contain, threads)
         })
     }
 
@@ -473,15 +621,16 @@ impl Runs {
     pub fn read(&self, owner: Owner, id: RunId, from: u64) -> Result<Output, &'static str> {
         let run = self.found(owner, id)?;
         let kept = locked(&run.output);
-        assert!(kept.ring.len() <= KEPT_BYTES_MAX);
-        let end = kept.start + kept.ring.len() as u64;
+        let ring = &kept.out;
+        assert!(ring.bytes.len() <= KEPT_BYTES_MAX);
+        let end = ring.start + ring.bytes.len() as u64;
         if from > end {
             return Err(POSITION_INVALID);
         }
-        let at = from.max(kept.start);
-        let skip = usize::try_from(at - kept.start).expect("a kept offset fits a usize");
-        let take = (kept.ring.len() - skip).min(READ_BYTES_MAX);
-        let data: Vec<u8> = kept.ring.range(skip..skip + take).copied().collect();
+        let at = from.max(ring.start);
+        let skip = usize::try_from(at - ring.start).expect("a kept offset fits a usize");
+        let take = (ring.bytes.len() - skip).min(READ_BYTES_MAX);
+        let data: Vec<u8> = ring.bytes.range(skip..skip + take).copied().collect();
         let next = at + take as u64;
         assert!(next <= end && data.len() <= READ_BYTES_MAX);
         Ok(Output {
@@ -541,9 +690,24 @@ impl Runs {
         Err(NOT_TERMINAL)
     }
 
+    /// What is known of a run's processes, waiting while the run is being ended. Inputs: the
+    /// owner and the run. Output: it, or `RUN_UNKNOWN`.
+    pub fn end(&self, owner: Owner, id: RunId) -> Result<End, &'static str> {
+        let run = self.found(owner, id)?;
+        let end = locked(&run.life).end;
+        Ok(end)
+    }
+
+    /// Ends a run as [`Self::stop`] does but keeps it in the table, so its output and its end
+    /// stay readable until it is stopped. Inputs: the owner and the run. Output: what is known
+    /// of its processes, never [`End::Open`], or `RUN_UNKNOWN`.
+    pub fn kill(&self, owner: Owner, id: RunId) -> Result<End, &'static str> {
+        Ok(self.found(owner, id)?.retired())
+    }
+
     /// Ends a run's whole group, or job on Windows, unless it already ended, then removes
     /// it, so its id is unknown from then on. Inputs: the owner and the run. Output: none,
-    /// or `RUN_UNKNOWN`.
+    /// `RUN_UNKNOWN`, or `CLEANUP_UNCONFIRMED` once it is removed.
     pub fn stop(&self, owner: Owner, id: RunId) -> Result<(), &'static str> {
         let run = {
             let mut table = locked(&self.table);
@@ -556,7 +720,10 @@ impl Runs {
             table.slots.remove(&id);
             run
         };
-        run.retired()
+        match run.retired() {
+            End::Unconfirmed => Err(CLEANUP_UNCONFIRMED),
+            _ => Ok(()),
+        }
     }
 
     /// Test helper: how many reader, writer and waiter threads of this table's runs are
@@ -589,14 +756,15 @@ impl Slot {
 impl Run {
     /// Makes the run terminal once it leaves its table or fails to start: ends its group or
     /// job while the leader is not reaped, ends its input and its output, then rouses its
-    /// reader and writer. Output: none.
-    fn retired(&self) -> Result<(), &'static str> {
-        let unconfirmed = {
+    /// reader and writer. Output: what is known of its processes.
+    fn retired(&self) -> End {
+        let end = {
             let mut life = locked(&self.life);
             life.ended_here = true;
             end_group(&mut life);
-            life.unconfirmed
+            life.end
         };
+        assert_ne!(end, End::Open);
         {
             let mut queue = locked(&self.input);
             queue.gone = true;
@@ -606,10 +774,7 @@ impl Run {
         locked(&self.output).closed = true;
         self.drained.notify_all();
         self.roused();
-        if unconfirmed {
-            return Err(CLEANUP_UNCONFIRMED);
-        }
-        Ok(())
+        end
     }
 
     /// Wakes the reader and the writer waiting on their pipes; called only once the run is
@@ -627,17 +792,50 @@ impl Run {
     }
 }
 
+/// The log words of a run whose table ended its [`Containment`] before any signal to the leader
+/// was noted, so that the signal may be the containment's own.
+#[cfg(target_os = "macos")]
+const ENDED_FIRST: &str = " containment=ended_by_table";
+
+/// Notes, while the leader is not reaped and its [`Containment`] is still held, which program's
+/// signal ended it and what that containment had done, or [`ENDED_FIRST`]. Input: the run's process hold, whose
+/// note stays empty for a leader that runs or exited by itself. Output: none.
+#[cfg(target_os = "macos")]
+fn noted(life: &mut Life) {
+    let Some(reason) = i32::try_from(life.group)
+        .ok()
+        .filter(|_| life.reason.is_empty())
+        .and_then(crazyagent_macos_fs::exit_reason)
+    else {
+        return;
+    };
+    let held = match life.containment.as_mut() {
+        Some(held) => held.told(),
+        None if life.ended_first => ENDED_FIRST.to_owned(),
+        None => String::new(),
+    };
+    life.reason = format!(" {reason}{held}");
+}
+
 /// Ends what a run's [`Containment`] holds, once and before the sweep that would kill it,
-/// recording a failure to confirm. Then kills every process of the run's group, or ends its
+/// recording whether that confirmed them ended. Then kills every process of the run's group, or ends its
 /// job, while the leader is not reaped, so a group number is never signalled once it may
 /// lead another group; on macOS it first kills the leader's descendants that left the
 /// group. Input: the run's process hold. Output: none.
 fn end_group(life: &mut Life) {
-    if let Some(containment) = life.containment.take()
-        && let Err(cause) = containment.end()
-    {
-        eprintln!("{CLEANUP_UNCONFIRMED} cause={cause}");
-        life.unconfirmed = true;
+    #[cfg(target_os = "macos")]
+    if life.containment.is_some() {
+        life.ended_first = life.reason.is_empty();
+    }
+    if life.end == End::Open {
+        life.end = match life.containment.take().map(Containment::end) {
+            Some(Ok(())) => End::Whole,
+            Some(Err(cause)) => {
+                eprintln!("{CLEANUP_UNCONFIRMED} cause={cause}");
+                End::Unconfirmed
+            }
+            None => End::Untold,
+        };
     }
     if life.reaped {
         return;
@@ -649,30 +847,32 @@ fn end_group(life: &mut Life) {
     #[cfg(unix)]
     crate::run::signal_group(life.group, rustix::process::Signal::KILL);
     #[cfg(windows)]
-    if let Some(tree) = life.tree.take() {
-        let _ = tree.ended();
+    if let Some(tree) = life.tree.take()
+        && matches!(tree.ended(), Ok(true))
+        && life.end == End::Untold
+    {
+        life.end = End::Whole;
     }
 }
 
-/// Spawns the command with its output pipe and input, and starts the run's reader, writer
+/// Spawns the command with its output pipes and input, and starts the run's readers, writer
 /// and waiter threads, each counted in `threads`. Inputs: the command, whose stdio is reset
-/// after the spawn so it holds no pipe end, and the table's thread count. Output: the run,
-/// or `SPAWN_FAILED` with no process left behind.
+/// after the spawn so it holds no pipe end, what it writes to, what contains it and the
+/// table's thread count. Output: the run,
+/// `SPAWN_FAILED` with no process left behind, or `CLEANUP_UNCONFIRMED` when one may be.
 fn launch(
     command: &mut Command,
-    size: Option<Size>,
+    streams: &Streams,
     contain: Option<Spawn>,
     threads: &Arc<AtomicUsize>,
 ) -> Result<Arc<Run>, &'static str> {
     #[cfg(unix)]
     let (wake, woken) = crate::fd_wait::wake_pair().map_err(|_| SPAWN_FAILED)?;
     #[cfg(unix)]
-    let pty = match size {
-        Some(size) => Some(pty::open(command, size).map_err(|_| SPAWN_FAILED)?),
-        None => None,
+    let pty = match streams {
+        Streams::Terminal(size) => Some(pty::open(command, *size).map_err(|_| SPAWN_FAILED)?),
+        Streams::One | Streams::Apart => None,
     };
-    #[cfg(not(unix))]
-    let _ = size;
     #[cfg(unix)]
     let piped = pty.is_none();
     #[cfg(not(unix))]
@@ -680,8 +880,13 @@ fn launch(
     let pipe = || {
         spawn_gate::guarded(|| {
             let (reader, out) = std::io::pipe()?;
-            let err = out.try_clone()?;
-            std::io::Result::Ok((reader, out, err))
+            let (said, err) = if matches!(streams, Streams::Apart) {
+                let (said, err) = std::io::pipe()?;
+                (Some(said), err)
+            } else {
+                (None, out.try_clone()?)
+            };
+            std::io::Result::Ok((reader, out, said, err))
         })
     };
     #[cfg(unix)]
@@ -689,12 +894,12 @@ fn launch(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let reader = if piped {
-        let (reader, out, err) = pipe().map_err(|_| SPAWN_FAILED)?;
+    let (reader, said) = if piped {
+        let (reader, out, said, err) = pipe().map_err(|_| SPAWN_FAILED)?;
         command.stdin(Stdio::piped()).stdout(out).stderr(err);
-        Some(reader)
+        (Some(reader), said)
     } else {
-        None
+        (None, None)
     };
     #[cfg(windows)]
     {
@@ -730,7 +935,11 @@ fn launch(
             }
         },
         containment,
-        unconfirmed: false,
+        end: End::Open,
+        #[cfg(target_os = "macos")]
+        reason: String::new(),
+        #[cfg(target_os = "macos")]
+        ended_first: false,
     };
     #[cfg(unix)]
     let (reader, stdin, terminal) = match pty {
@@ -747,7 +956,10 @@ fn launch(
         child.stdin.take().expect("stdin was piped"),
     );
     let run = Arc::new(Run {
-        output: Mutex::new(Kept::default()),
+        output: Mutex::new(Kept {
+            reading: 1 + usize::from(said.is_some()),
+            ..Kept::default()
+        }),
         drained: Condvar::new(),
         input: Mutex::new(Queue::default()),
         queued: Condvar::new(),
@@ -763,6 +975,8 @@ fn launch(
     #[cfg(unix)]
     if exit_wait::has_exited(&child) == Ok(true) {
         let mut life = locked(&run.life);
+        #[cfg(target_os = "macos")]
+        noted(&mut life);
         end_group(&mut life);
         life.reaped = true;
     }
@@ -771,10 +985,13 @@ fn launch(
         Err(_) => return Err(abandoned(&run, child, None)),
     };
     #[cfg(unix)]
-    if nonblocking(&reader).is_err() || nonblocking(&stdin).is_err() {
+    if nonblocking(&reader).is_err()
+        || nonblocking(&stdin).is_err()
+        || said.as_ref().is_some_and(|said| nonblocking(said).is_err())
+    {
         return Err(abandoned(&run, child, Some(watch)));
     }
-    if threads_started(&run, reader, stdin, threads).is_err() {
+    if threads_started(&run, reader, said, stdin, threads).is_err() {
         return Err(abandoned(&run, child, Some(watch)));
     }
     let (hand, handed) = std::sync::mpsc::sync_channel::<(Child, ExitWatch)>(1);
@@ -845,20 +1062,25 @@ fn nonblocking(end: &impl std::os::fd::AsFd) -> rustix::io::Result<()> {
 
 /// Ends and reaps a child whose run could not start all its threads, then retires the run so
 /// a thread that did start ends. Inputs: the run, the child and its watch, if armed.
-/// Output: `SPAWN_FAILED`.
+/// Output: `SPAWN_FAILED`, or `CLEANUP_UNCONFIRMED` when a process of it may still run.
 fn abandoned(run: &Run, mut child: Child, watch: Option<ExitWatch>) -> &'static str {
     let mut life = locked(&run.life);
     end_group(&mut life);
     let _ = child.kill();
-    match watch {
-        Some(watch) => drop(watch.reap(&mut child)),
-        None => drop(child.wait()),
+    let reaped = match watch {
+        Some(watch) => watch.reap(&mut child),
+        None => child.wait(),
+    };
+    if reaped.is_err() {
+        life.unseen();
     }
     life.reaped = true;
     drop(life);
     run.exited.store(true, Ordering::Release);
-    let _ = run.retired();
-    SPAWN_FAILED
+    match run.retired() {
+        End::Whole => SPAWN_FAILED,
+        _ => CLEANUP_UNCONFIRMED,
+    }
 }
 
 /// Waits until a pipe end is ready for `events` or the run's wake is roused, which happens
@@ -890,24 +1112,28 @@ fn ready_or_terminal(
     true
 }
 
-/// Starts the reader thread, which keeps the output, and the writer thread, which feeds the
-/// queue into stdin, each counted in `threads`. Inputs: the run, the output pipe's read end,
-/// the child's stdin and the table's thread count. Output: none, or the error starting a
-/// thread.
+/// Starts a reader thread for each pipe, which keeps what comes, and the writer thread, which
+/// feeds the queue into stdin, each counted in `threads`. Inputs: the run, the read end of the
+/// output pipe and of a stderr of its own, the child's stdin and the table's thread count.
+/// Output: none, or the error starting a thread.
 fn threads_started(
     run: &Arc<Run>,
     reader: PipeReader,
+    said: Option<PipeReader>,
     stdin: ChildStdin,
     threads: &Arc<AtomicUsize>,
 ) -> std::io::Result<()> {
-    let reading = run.clone();
-    let live = Live::counted(threads);
-    std::thread::Builder::new()
-        .name("exec-reader".into())
-        .spawn(move || {
-            let _live = live;
-            kept(&reading, reader);
-        })?;
+    let said = said.map(|said| (said, Pipe::Said));
+    for (reader, pipe) in [(reader, Pipe::Output)].into_iter().chain(said) {
+        let reading = run.clone();
+        let live = Live::counted(threads);
+        std::thread::Builder::new()
+            .name("exec-reader".into())
+            .spawn(move || {
+                let _live = live;
+                kept(&reading, reader, pipe);
+            })?;
+    }
     let writing = run.clone();
     let live = Live::counted(threads);
     std::thread::Builder::new()
@@ -919,15 +1145,19 @@ fn threads_started(
     Ok(())
 }
 
-/// Reads the output pipe into the run's ring until the end or until the output is closed,
-/// dropping the oldest bytes past `KEPT_BYTES_MAX`. On Unix it waits for the pipe in poll(2)
+/// Reads a pipe into one of the run's rings until the end or until the output is closed,
+/// dropping the oldest bytes past the ring's bound. On Unix it waits for the pipe in poll(2)
 /// with the run's wake, so a descendant that holds the pipe and never writes cannot keep it.
-/// Inputs: the run and the pipe's read end. Output: none.
-fn kept(run: &Run, mut reader: PipeReader) {
+/// Inputs: the run, the pipe's read end and which pipe it is. Output: none.
+fn kept(run: &Run, mut reader: PipeReader, pipe: Pipe) {
     let mut chunk = vec![0u8; CHUNK_BYTES];
+    let mut ended = false;
     loop {
         let count = match reader.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => {
+                ended = true;
+                break;
+            }
             Ok(count) => count,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             #[cfg(unix)]
@@ -944,13 +1174,13 @@ fn kept(run: &Run, mut reader: PipeReader) {
         if output.closed {
             break;
         }
-        output.ring.extend(&chunk[..count]);
-        let over = output.ring.len().saturating_sub(KEPT_BYTES_MAX);
-        output.ring.drain(..over);
-        output.start += over as u64;
-        assert!(output.ring.len() <= KEPT_BYTES_MAX);
+        output.ring(pipe).keep(&chunk[..count], pipe.most());
     }
-    locked(&run.output).reader_done = true;
+    let mut output = locked(&run.output);
+    output.ring(pipe).ended = ended;
+    assert!(output.reading > 0);
+    output.reading -= 1;
+    drop(output);
     run.drained.notify_all();
 }
 
@@ -1013,7 +1243,8 @@ fn written(run: &Run, stdin: &mut ChildStdin, chunk: &[u8]) -> bool {
 /// output `DRAIN_TIME` to reach its end, then records how it ended. A leader someone else
 /// reaped has its group left alone, since the number may name another one by now. A run that
 /// ended without an exit code, and was not ended by its table, is named on stderr with its
-/// process number, its age and, on macOS, the program that sent the signal. Inputs: the run, the child and its armed watch. Output: none.
+/// process number, its age and, on macOS, the program that sent the signal and what the run's
+/// own [`Containment`] had done. Inputs: the run, the child and its armed watch. Output: none.
 fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
     let began = Instant::now();
     let unseen = loop {
@@ -1026,10 +1257,9 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
     let (ending, ended_here, reason) = {
         let mut life = locked(&run.life);
         #[cfg(target_os = "macos")]
-        let reason = i32::try_from(child.id())
-            .ok()
-            .and_then(crazyagent_macos_fs::exit_reason)
-            .map_or_else(String::new, |reason| format!(" {reason}"));
+        noted(&mut life);
+        #[cfg(target_os = "macos")]
+        let reason = std::mem::take(&mut life.reason);
         #[cfg(not(target_os = "macos"))]
         let reason = "";
         #[cfg(unix)]
@@ -1040,6 +1270,9 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         let reaped = Ending::of(watch.reap(&mut child));
         life.reaped = true;
         let ending = unseen.map_or(reaped, Ending::WatchFailed);
+        if matches!(ending, Ending::ReapFailed(_) | Ending::WatchFailed(_)) {
+            life.unseen();
+        }
         (ending, life.ended_here, reason)
     };
     if ending.code().is_none() && !ended_here {
@@ -1056,7 +1289,7 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
     let output = locked(&run.output);
     let (mut output, _) = run
         .drained
-        .wait_timeout_while(output, DRAIN_TIME, |output| !output.reader_done)
+        .wait_timeout_while(output, DRAIN_TIME, |output| output.reading > 0)
         .unwrap_or_else(PoisonError::into_inner);
     output.closed = true;
     output.exit = Some(ending);

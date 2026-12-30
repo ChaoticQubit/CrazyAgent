@@ -7,7 +7,6 @@ use std::process::Command;
 use sdk::Refusal;
 use sdk::generated::git_publish::{Approved, Committed, Local, Prepared, Provide as _, Scan};
 
-use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
 
 use super::{GitPublish, OwnerGit};
@@ -62,7 +61,7 @@ impl Case {
         })
         .expect("the layout resolves");
         layout.prepare().expect("the layout's folders");
-        fs::write(layout.state_root().join(ENGINE_DATABASE), b"").expect("the database");
+        crate::store::open(layout.state_root()).expect("the database");
         Self {
             folder,
             project,
@@ -588,6 +587,14 @@ fn the_hosts_own_provider_scans_and_commits() {
     let root_of = move |id: &str| (id == PROJECT).then(|| project.clone());
     let mut publish = GitPublish::host(&root_of, &installs, &|| false);
     publish.owner = None;
+    if cfg!(target_os = "linux") {
+        publish.sandbox = Box::new(|| {
+            let folders = vec!["/usr/bin".into(), "/bin".into()];
+            let places = Places::new(folders, None, host_finding_seed(&case.layout));
+            let exec = ExecCaps::new(case.layout.clone(), places);
+            Some((case.layout.clone(), exec))
+        });
+    }
     let scan = publish.scan(CALLER, PROJECT.into(), Vec::new(), false);
     assert!(scan.expect("scanned").findings.is_empty());
     let local = publish.inspect(CALLER, PROJECT.into(), false);

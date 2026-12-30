@@ -673,6 +673,11 @@ impl ProjectSandbox {
         self.shared_held_read_only
     }
 
+    /// Whether this sandbox grants a tool cache.
+    pub fn holds_tool_cache(&self) -> bool {
+        self.tool_cache.is_some()
+    }
+
     /// The shared top-level project folders this sandbox lets the agent write.
     pub fn shared_writes(&self) -> &[PathBuf] {
         &self.shared_writes

@@ -16,7 +16,7 @@ const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
   label        , id        , inputs                    = [],
-  drawn                                                   = {},
+  drawn                                                                           = {},
 )       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
@@ -162,12 +162,15 @@ function encodeBytes(value            )         {
   return text;
 }
 
+const room = (size        )             =>
+  typeof Uint8Array === "undefined" ? new Array(size).fill(0)                          : new Uint8Array(size);
+
 function decodeBytes(value      )             {
   if (typeof value !== "string" || value.length % 4 !== 0) {
     throw new TypeError("sdk_wire_bytes");
   }
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  const out = room((value.length / 4) * 3 - pad);
   let at = 0;
   for (let index = 0; index < value.length; index += 4) {
     const quad = [0, 1, 2, 3].map((offset) => {
@@ -534,6 +537,31 @@ function discard(host      , id        , tree        )                        {
   return call(host, DISCARD, { id, tree }, () => null);
 }
 
+const UNKEPT             = {
+  name: "agent_desk.unkept",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function unkept(host      , id        )                          {
+  return call(host, UNKEPT, { id }, (value) => value          );
+}
+
+const DISCARD_WITHOUT             = {
+  name: "agent_desk.discard_without",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function discardWithout(
+  host      ,
+  id        ,
+  tree        ,
+  files                   ,
+)                        {
+  return call(host, DISCARD_WITHOUT, { id, tree, files }, () => null);
+}
+
 const RESTORE             = {
   name: "agent_desk.restore",
   tier: "t2",
@@ -752,7 +780,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, UNKEPT, unkept, DISCARD_WITHOUT, discardWithout, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m3 = (() => {
@@ -2807,7 +2835,11 @@ const __m10 = (() => {
 const { clean } = __m0;
 const PICK_COMMENT_BYTES_MAX = 2048;
 const LONE_ANSWER_BYTES_MAX = 4096;
-const ONE_LINE = "Turn on one option only. This question takes one.";
+const WAITS = Object.freeze({
+  single: "Pick one, or add a comment.",
+  multi: "Pick at least one, or add a comment.",
+  text: "Write your answer first.",
+});
 const STALE_LINE = "This question changed. Review it again.";
 const EMPTY_LINE = `Pick an option or add a comment. A comment can be up to ${PICK_COMMENT_BYTES_MAX} bytes with a pick, ${LONE_ANSWER_BYTES_MAX} on its own.`;
 
@@ -2911,7 +2943,7 @@ function bulkDismissedLine(settled        , stale        , refused              
   if (refused.length > 0) parts.push(`${refused.length} could not be dismissed: ${refusalLine(refused[0] .code)}`);
   return parts.join(" ");
 }
-return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, ONE_LINE, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
+return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, WAITS, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
 })();
 
 const __m11 = (() => {
@@ -3088,7 +3120,10 @@ async function commandsSection(host      , project        , selected        , de
       text(shown),
       ...(desktop && shown === item.text && !CHANGED.has(item.problem) ? [button("Copy", `copy-line:${at}`)] : []),
       ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
-        : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
+        : run ? [
+          button("Run", `term:run:${project}:${version}:${at}`),
+          button("Run in editor", `editor:run:${project}:${version}:${at}`, [], { look: "quiet" }),
+        ] : []),
     ));
   });
   return [
@@ -3524,9 +3559,131 @@ return { pickedTab, overviewPage, overviewAct };
 })();
 
 const __m18 = (() => {
+const { actionable, button, row, stack, text } = __m0;
+const SECTIONS                                         = [
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
+];
+
+function underSections(input                                        , tab        , drawn      )       {
+  const { client, target } = input;
+  if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
+  const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
+  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+}
+return { underSections };
+})();
+
+const __m19 = (() => {
+const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
+
+const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
+
+function picks() {
+  const saved = new Map                ();
+  return {
+    drawn(key        , stored        )       {
+      if (saved.get(key) !== stored) saved.delete(key);
+    },
+    older(key        , seen                    , stored        )          {
+      return seen !== stored && saved.get(key) !== stored;
+    },
+    wrote(key        , value        )       {
+      saved.set(key, value);
+    },
+  };
+}
+return { ELSEWHERE, UNWRITTEN, picks };
+})();
+
+const __m20 = (() => {
+const { get, save } = __m4;
+const { el, text } = __m0;
+const { ELSEWHERE, UNWRITTEN, picks } = __m19;
+const { codeOf, declined, titled } = __m8;
+const FILES                                                                                       = [
+  { value: "allow_all", label: "Allow all changes", means: "The editor, its terminals and its tasks may edit, delete and rename files in agent folders." },
+  { value: "no_delete_or_rename", label: "No delete or rename", means: "Files in agent folders can be edited, with Edit anyway too, but not deleted or renamed. Tools that delete as they go fail there." },
+  { value: "read_only", label: "Read only", means: "Nothing in the editor may write in agent folders, and Edit anyway is refused." },
+];
+const FULL = "Full access runs the editor without a sandbox, so this choice doesn't apply.";
+const HOOKS_HELP = "On, a commit made in the editor runs the scripts the project has as git hooks. Off, it runs none.";
+const RESTART = "A change closes this project's open editor. It takes effect when you open it again.";
+const WAITS = "Save or undo your change above first. Then you can change what the editor may do.";
+const UNSAVED = { access: "sandboxed", toolchains: [] };
+
+let note = "";
+let saved = false;
+const made = picks();
+
+const policyOf = (held              )         => (held.policy === null ? UNSAVED : JSON.parse(held.policy))          ;
+const filesOf = (policy        )        => FILES.find((each) => each.value === policy.ide_agent_files)?.value ?? "allow_all";
+const hooksOf = (policy        )         => String(policy.ide_git_hooks === true);
+
+function editorChoices(held              , waiting         )         {
+  if (waiting) return [titled("IDE", false), text(WAITS, "muted")];
+  const policy = policyOf(held);
+  const [files, hooks] = [filesOf(policy), hooksOf(policy)];
+  made.drawn("files", files);
+  made.drawn("hooks", hooks);
+  const selected = FILES.findIndex((each) => each.value === files);
+  return [
+    titled("IDE", saved),
+    el({
+      kind: "segmented", id: "editor-files", label: "IDE changes in agent folders", choices: FILES.map(({ value, label }) => ({ value, label })),
+      selected, change: { id: `editor:files:${files}`, inputs: ["editor-files"] },
+    }),
+    text(policy.access === "full" ? FULL : FILES[selected].means, "muted"),
+    el({
+      kind: "switch", id: "editor-hooks", label: "IDE git runs the project's hooks", on: hooks === "true",
+      change: { id: `editor:hooks:${hooks}`, inputs: ["editor-hooks"] },
+    }),
+    text(HOOKS_HELP, "muted"),
+    text(RESTART, "muted"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+  ];
+}
+
+async function store(host      , project        , which                   , seen                    , wanted        )                  {
+  const held = await get(host, project);
+  if (!held.ok) return UNWRITTEN;
+  const policy = policyOf(held.value);
+  const now = which === "files" ? filesOf(policy) : hooksOf(policy);
+  if (wanted === now) return "";
+  if (made.older(which, seen, now)) return ELSEWHERE;
+  const next = which === "files" ? { ide_agent_files: wanted } : { ide_git_hooks: wanted === "true" };
+  const { read_paths, hidden_paths, version } = held.value;
+  const done = await save(host, project, JSON.stringify({ ...policy, ...next }), read_paths, hidden_paths, version);
+  if (!done.ok) return declined(codeOf(done.refusal)) ? "" : UNWRITTEN;
+  made.wrote(which, wanted);
+  saved = true;
+  return "";
+}
+
+async function editorAct(
+  host      ,
+  project        ,
+  id        ,
+  inputs                                    ,
+  waiting         ,
+)                   {
+  const [own, which, seen] = id.split(":");
+  note = "";
+  saved = false;
+  if (own !== "editor") return false;
+  const wanted = inputs[`editor-${which}`];
+  const offered = which === "files" ? FILES.some((each) => each.value === wanted) : which === "hooks" && ["true", "false"].includes(wanted);
+  if (offered && !waiting) note = await store(host, project, which                     , seen, wanted);
+  return true;
+}
+return { editorChoices, editorAct };
+})();
+
+const __m21 = (() => {
 const { choices, get, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, option, titled, unread } = __m8;
+const { editorAct, editorChoices } = __m20;
 const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 const CHANGED = "Agent access changed since you opened it. The page now shows the saved access; make your change again.";
 
@@ -3539,6 +3696,10 @@ const NETWORKS                   = [
   { value: "open", label: "Open", means: "Public web addresses on any port, for programs that use the proxy CrazyAgent sets." },
   { value: "https", label: "Port 443 only", means: "Public web addresses on port 443, for programs that use the proxy CrazyAgent sets." },
   { value: "none", label: "None", means: "Only the model the agent runs on." },
+];
+const CACHES                   = [
+  { value: "shared", label: "Shared by agents with the same access", means: "A package downloads once, but one agent can change what another installs." },
+  { value: "per_agent", label: "One per agent", means: "No agent sees what another downloaded, but each downloads its own packages." },
 ];
 
 let shown               = null;
@@ -3558,10 +3719,11 @@ const stored = (read               )         => ({
   access: read.access,
   network: read.network,
   allowed: new Set(read.toolchains.filter((each) => each.allowed).map((each) => each.id)),
+  cache: read.tool_cache,
 });
 
 const same = (a        , b        )          =>
-  a.access === b.access && a.network === b.network && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
+  a.access === b.access && a.network === b.network && a.cache === b.cache && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
 
 const cards = (group       , list                  , value        )         =>
   list.map((each) => option(each.label, each.means, each.value === value, `${group}:${each.value}`));
@@ -3583,6 +3745,16 @@ function toolchains(rows                         , allowed                     )
       }),
       text(usage(each), "muted"),
     ))),
+  ];
+}
+
+function toolCache(read               , picked        )         {
+  const title = titled("Tool cache for uv and pnpm", saved === "tool_cache");
+  if (read.tool_cache_unavailable !== "") return [title, text(clean(read.tool_cache_unavailable), "muted")];
+  return [
+    title,
+    ...(picked.access === "full" ? [text("Full access runs agents without a sandbox, so their tools use their own caches.", "muted")] : []),
+    ...cards("tool_cache", CACHES, picked.cache),
   ];
 }
 
@@ -3618,15 +3790,18 @@ async function accessSection(host      , project        )                {
     ...saving("network"),
     ...toolchains(read.value.toolchains, picked.allowed),
     ...saving("toolchains"),
+    ...toolCache(read.value, picked),
+    ...saving("tool_cache"),
     el(
       { kind: "fold", title: "What a change does to running agents", open: false },
       text("A change reaches each agent and shell when it next starts.", "muted"),
-      text("Lowering the level, narrowing the network or turning a toolchain off stops the agents and shells running with more. An agent with its own branch can't restart once the project is Sandboxed.", "muted"),
+      text("Lowering the level, narrowing the network or turning a toolchain off stops the agents and shells running with more. Choosing one tool cache per agent stops the agents that share one. An agent with its own branch can't restart once the project is Sandboxed.", "muted"),
     ),
     ...(full || levels.every((each) => each.value !== "full") ? [] : [el(
       { kind: "fold", title: "What Full access allows", open: false },
       text(FULL_ACCESS_WARNING, "muted"),
     )]),
+    ...editorChoices(held.value, draft !== null),
   );
 }
 
@@ -3636,7 +3811,8 @@ function composed({ held, read }       , picked        )         {
     .filter((each) => picked.allowed.has(each.id) !== each.allowed)
     .map((each) => ({ toolchain: each.id, allowed: !each.allowed }));
   const kept = (before.toolchains ?? []).filter((each) => changed.every((next) => next.toolchain !== each.toolchain));
-  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed] });
+  const cache = before.tool_cache !== undefined || picked.cache !== read.tool_cache ? { tool_cache: picked.cache } : {};
+  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed], ...cache });
 }
 
 function change({ held, read }       , group       , next                 )       {
@@ -3647,6 +3823,7 @@ function change({ held, read }       , group       , next                 )     
 function pick(at       , group                    , value        , inputs                                    )       {
   if (group === "access" && offered(at.read).some((each) => each.value === value)) change(at, "access", { access: value });
   if (group === "network" && NETWORKS.some((each) => each.value === value)) change(at, "network", { network: value });
+  if (group === "tool_cache" && at.read.tool_cache_unavailable === "" && CACHES.some((each) => each.value === value)) change(at, "tool_cache", { cache: value });
   if (group !== "toolchain" || at.read.toolchains.every((each) => each.id !== value)) return;
   const allowed = new Set((draft?.picked ?? stored(at.read)).allowed);
   if (inputs[`toolchain-${value}`] === "true") allowed.add(value);
@@ -3678,6 +3855,7 @@ async function accessAct(host      , project        , id        , inputs        
   if (shown === null) return;
   note = "";
   saved = null;
+  if (await editorAct(host, project, id, inputs, draft !== null)) return;
   const at = id.indexOf(":");
   if (at > 0) pick(shown, id.slice(0, at), id.slice(at + 1), inputs);
   if (id === "access-undo") draft = null;
@@ -3686,7 +3864,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { accessSection, accessAct };
 })();
 
-const __m19 = (() => {
+const __m22 = (() => {
 const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, titled, unread } = __m8;
@@ -3838,7 +4016,7 @@ async function foldersAct(host      , project        , id        , inputs       
 return { foldersSection, foldersAct };
 })();
 
-const __m20 = (() => {
+const __m23 = (() => {
 const { button, el, stack, text } = __m0;
 const WORDS                                      = {
   project_files_no_git: "Files can be found once the project has a first commit.",
@@ -3861,6 +4039,20 @@ const WORDS                                      = {
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_copy_end_unknown:
+    "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
+  agents_copy_nested_repository:
+    "This agent's copy has another Git repository inside it, whose settings could run programs at Full access, so the agent didn't start. Remove that repository from the copy, or start a new agent.",
+  agents_copy_runs_programs:
+    "This agent's copy is in the middle of a rebase or cherry-pick that could run programs at Full access, so the agent didn't start. Finish it at the project's earlier access level, or start a new agent.",
+  agents_copy_still_written:
+    "The app can't tell whether everything this agent started before has ended, so the agent didn't start at Full access. Restart this computer, or start a new agent.",
+  agents_copy_terminal_open:
+    "A terminal of this project, in the app or in the project's editor, runs below Full access, so the agent didn't start at Full access. Close the project's terminals and the editor's, then try again.",
+  agents_copy_terminal_unended:
+    "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.",
+  agents_copy_unsafe:
+    "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
   agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
@@ -3913,6 +4105,8 @@ const WORDS                                      = {
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
   agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
+  agents_ignored_files_not_kept: "Nothing was discarded: the files Git ignores in the agent's copy could not be set aside. Check that the disk has room and the project's folder can be written to, then try again.",
+  agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
   agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",
   agents_landing_write_failed: "The files couldn't be written, so your project is as it was. Check that the disk has room and that the project's folders can be changed, then try again.",
@@ -3920,6 +4114,7 @@ const WORDS                                      = {
   agents_project_folder_unsafe: "The project's folder or its .git folder is missing or was replaced by a link, so nothing was changed.",
   agents_index_locked: "Another git command is using this project. Wait until it ends, then try again.",
   agents_index_lock_taken: "Git's lock on this project was taken away while your files were changing, so the change was stopped and your branch is as it was. Try again.",
+  agents_disk_cannot_lock: "This project is on a disk that has no safe way to lock Git's files, so nothing was changed. Move the project to the disk of this computer, then try again.",
   agents_index_left_old: "The change is on your branch, but Git's list of the project's files could not be updated, so git status shows it as undone. Run git reset in the project's folder before you commit.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
@@ -3928,7 +4123,9 @@ const WORDS                                      = {
   agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_held: "Git couldn't move your branch, so your project is as it was. Another git command may be using it, or the disk may be full. Try again in a moment.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_copy_unreadable: "The agent's copy can't be read right now, so nothing was changed. Check that the project's folder can be opened, then try again.",
   agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
@@ -3954,10 +4151,10 @@ const leftOutWords = (count        )         => count === 1
 return { words, failed, leftOutWords };
 })();
 
-const __m21 = (() => {
+const __m24 = (() => {
 const { graph, saveGraph } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m20;
+const { words } = __m23;
 const { ago } = __m10;
 const { titled } = __m8;
 const NEXT_COMMIT = "It's tried again after the next commit.";
@@ -4032,10 +4229,10 @@ async function graphAct(host      , project        , id        , inputs         
 return { graphSection, graphAct };
 })();
 
-const __m22 = (() => {
+const __m25 = (() => {
 const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m20;
+const { words } = __m23;
 const { codeOf, declined, option, titled } = __m8;
 const MODES                                                                                             = [
   { value: "squash", label: "Squash", means: "Each accepted change set lands as one commit." },
@@ -4084,12 +4281,12 @@ async function landingAct(host      , project        , id        , inputs       
 return { landingSection, landingAct };
 })();
 
-const __m23 = (() => {
+const __m26 = (() => {
 const { saveSetup, setup } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { PLATFORMS, codeOf, prose, titled, unread } = __m8;
-const { graphAct, graphSection } = __m21;
-const { landingAct, landingSection } = __m22;
+const { graphAct, graphSection } = __m24;
+const { landingAct, landingSection } = __m25;
 const FAILURES                                      = {
   project_about_invalid: "The description is too long or has characters that can't be saved.",
   tech_stack_too_long: "Pick at most 32 tech stack items.",
@@ -4159,11 +4356,12 @@ async function generalAct(host      , project        , id        , inputs       
 return { generalSection, generalAct };
 })();
 
-const __m24 = (() => {
+const __m27 = (() => {
 const { moveState, placedOutside } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
 const UNFINISHED = "projects_move_unfinished";
+const UNLINKED = "projects_move_unlinked";
 const DONE = "This project is in your projects folder now.";
 const WORDS                                   = {
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
@@ -4173,11 +4371,12 @@ const WORDS                                   = {
   projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   projects_move_finished: DONE,
   projects_move_inside: DONE,
+  [UNLINKED]: "The project uses its new folder now, but Git may not work in some agent copies or other worktrees inside it, because their links to the project could not be changed. Activity names the agents.",
   [UNFINISHED]: "The folder is in its new place, but CrazyAgent couldn't finish switching the project to it. Try again.",
   projects_move_stopped: "CrazyAgent closed before the folder was moved or copied, so the project stays where it was.",
   projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was moved.",
-  projects_move_terminals: "Close this project's terminals first.",
+  projects_move_terminals: "Close this project's terminals first, those in its editor too.",
   projects_move_exists: "Your projects folder already has a folder with this name. Nothing was moved.",
   projects_move_cross_volume: "This folder is on another disk, so it can't be moved. Use Copy.",
   projects_move_changed: "The folders changed since you were asked. Nothing was moved.",
@@ -4238,7 +4437,8 @@ async function moveSection(host      , project        )                {
   const [placed, state] = await Promise.all([placedOutside(host, project), moveState(host, project)]);
   const outside = placed.ok && placed.value;
   const code = state.ok ? state.value : null;
-  const line = note?.project === project ? note : code === null ? null : said(code, "ended");
+  const own = note?.project === project && !(code === UNLINKED && note.tone === "success") ? note : null;
+  const line = own !== null ? own : code === null ? null : said(code, "ended");
   const unfinished = code === UNFINISHED;
   if (!placed.ok && line === null && codeOf(placed.refusal) === "fs_home_unset") {
     return stack(heading("Move into your projects folder"), text(NO_HOME, "muted"));
@@ -4290,7 +4490,7 @@ async function moveAct(host      , project        , id        )                {
 return { moveSection, findAct, moveAct };
 })();
 
-const __m25 = (() => {
+const __m28 = (() => {
 const { rename } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, projectName } = __m8;
@@ -4322,7 +4522,7 @@ async function renameAct(host      , project        , inputs                    
 return { nameSection, renameAct };
 })();
 
-const __m26 = (() => {
+const __m29 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4378,32 +4578,10 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m27 = (() => {
-const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
-
-const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
-
-function picks() {
-  const saved = new Map                ();
-  return {
-    drawn(key        , stored        )       {
-      if (saved.get(key) !== stored) saved.delete(key);
-    },
-    older(key        , seen                    , stored        )          {
-      return seen !== stored && saved.get(key) !== stored;
-    },
-    wrote(key        , value        )       {
-      saved.set(key, value);
-    },
-  };
-}
-return { ELSEWHERE, UNWRITTEN, picks };
-})();
-
-const __m28 = (() => {
+const __m30 = (() => {
 const { commands, overview, saveCommandMode, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
-const { ELSEWHERE, UNWRITTEN, picks } = __m27;
+const { ELSEWHERE, UNWRITTEN, picks } = __m19;
 const { titled, unread } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -4512,7 +4690,7 @@ async function refreshAct(host      , project        , id        , inputs       
 return { refreshSection, refreshAct };
 })();
 
-const __m29 = (() => {
+const __m31 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4577,22 +4755,21 @@ async function removeAct(host      , project        , id        )               
 return { removeSection, removeAct };
 })();
 
-const __m30 = (() => {
-const { actionable, button, el, row, stack, text } = __m0;
-const { accessAct, accessSection } = __m18;
-const { foldersAct, foldersSection } = __m19;
-const { generalAct, generalSection } = __m23;
-const { findAct, moveAct, moveSection } = __m24;
-const { nameSection, renameAct } = __m25;
-const { poolSection, savePoolChoice } = __m26;
-const { refreshAct, refreshSection } = __m28;
-const { removeAct, removeSection } = __m29;
+const __m32 = (() => {
+const { el, stack } = __m0;
+const { accessAct, accessSection } = __m21;
+const { foldersAct, foldersSection } = __m22;
+const { generalAct, generalSection } = __m26;
+const { findAct, moveAct, moveSection } = __m27;
+const { nameSection, renameAct } = __m28;
+const { poolSection, savePoolChoice } = __m29;
+const { refreshAct, refreshSection } = __m30;
+const { removeAct, removeSection } = __m31;
 let poolNote = "";
 
 const SECTIONS                     = [
   {
     page: "settings",
-    label: "General",
     draw: async (host, project) =>
       stack(await nameSection(host, project), await generalSection(host, project), await moveSection(host, project)),
     act: (host, project, id, inputs) => id === "rename" ? renameAct(host, project, inputs)
@@ -4600,10 +4777,9 @@ const SECTIONS                     = [
       : id === "find-folder" ? findAct(host, project)
       : generalAct(host, project, id, inputs),
   },
-  { page: "settings-overview", label: "Overview", draw: refreshSection, act: refreshAct },
+  { page: "settings-overview", draw: refreshSection, act: refreshAct },
   {
     page: "settings-pool",
-    label: "Pool",
     async draw(host, project) {
       const drawn = await poolSection(host, project);
       return poolNote === "" ? drawn : stack(drawn, el({ kind: "notice", text: poolNote, tone: "warning" }));
@@ -4612,33 +4788,19 @@ const SECTIONS                     = [
       poolNote = id === "save-pool" ? await savePoolChoice(host, project, inputs) : "";
     },
   },
-  { page: "settings-access", label: "Agent access", draw: accessSection, act: accessAct },
-  { page: "settings-sandbox", label: "Sandbox", draw: foldersSection, act: foldersAct },
-  { page: "settings-remove", label: "Remove project", draw: removeSection, act: removeAct },
+  { page: "settings-access", draw: accessSection, act: accessAct },
+  { page: "settings-sandbox", draw: foldersSection, act: foldersAct },
+  { page: "settings-remove", draw: removeSection, act: removeAct },
 ];
 
 let open                                                                 = null;
 
 const isSettings = (page        )          => SECTIONS.some((section) => section.page === page);
 
-const OTHERS                                                                                        = [
-  { page: "settings-mcp", label: "MCP servers", before: "settings-access" },
-  { page: "settings-github", label: "GitHub", before: "settings-remove" },
-];
-
-const listed = SECTIONS.flatMap((section) => [...OTHERS.filter(({ before }) => before === section.page), section]);
-
-function links(project        , page        )       {
-  const all = listed.map((section) =>
-    section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`));
-  return stack(row(...all.slice(0, 4)), row(...all.slice(4)));
-}
-
-async function settingsPage(host      , page        , project        , client                                                       )                {
+async function settingsPage(host      , page        , project        , mac         )                {
   const section = SECTIONS.find((each) => each.page === page) ?? SECTIONS[0] ;
   open = { section, project };
-  const drawn = await section.draw(host, project, client.mac);
-  return client.terminal && actionable(project) ? stack(links(project, section.page), drawn) : drawn;
+  return section.draw(host, project, mac);
 }
 
 async function settingsAct(host      , id        , inputs        )                {
@@ -4650,7 +4812,8 @@ return { isSettings, settingsPage, settingsAct };
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage, pickedTab } = __m17;
-const { isSettings, settingsAct, settingsPage } = __m30;
+const { underSections } = __m18;
+const { isSettings, settingsAct, settingsPage } = __m32;
 
 const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
 
@@ -4661,7 +4824,7 @@ async function render(host      , input             )                       {
   page = input.page;
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
   if (isSettings(page)) {
-    return reply(await settingsPage(host, page, input.target.id, { terminal: input.client === "tui", mac: input.modifier === "Cmd" }), KINDS);
+    return reply(underSections(input, page, await settingsPage(host, page, input.target.id, input.modifier === "Cmd")), KINDS);
   }
   const drawn = await overviewPage(host, input.target.id, input.client === "desktop", input.keep);
   return reply(drawn, KINDS, { keep: pickedTab() });

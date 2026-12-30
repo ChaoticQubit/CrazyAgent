@@ -1,9 +1,13 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
+use landing::Lease;
 use sdk::Refusal;
 use sdk::generated::agents::Provide;
 
 use super::{Case, PLUGIN, git};
+use crate::agents::git::{Ran, names_no_program};
+use crate::agents::land::steps::acting;
 
 /// The case's project with its repository taken away and some files in it.
 fn bare_folder() -> Case {
@@ -98,23 +102,138 @@ fn a_secret_the_ignore_file_takes_back_stops_the_commit() {
     assert!(!case.project.join(".git").exists());
 }
 
+/// Git warns that it cannot open a folder or read an ignore file and lists the other files, so
+/// what a first commit would hold is not known.
+#[test]
+fn a_first_commit_is_not_planned_over_what_git_cannot_read() {
+    for closed in ["src", ".gitignore"] {
+        let case = bare_folder();
+        let path = case.project.join(closed);
+        let open = fs::metadata(&path).expect("there").permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("closed");
+        let seen = case.caps.repository(PLUGIN, "p1".into());
+        fs::set_permissions(&path, open).expect("open again");
+        assert_eq!(code(seen), "agents_git_failed", "{closed}");
+        case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+    }
+}
+
+#[test]
+fn a_first_commit_whose_index_cannot_be_put_in_place_is_finished_at_the_next_start() {
+    for empty in [false, true] {
+        let mut case = bare_folder();
+        let root = case.project.clone();
+        if empty {
+            fs::remove_dir_all(&root).expect("removed");
+            fs::create_dir(&root).expect("an empty folder");
+        }
+        let index = root.join(".git/index");
+        let in_the_way = {
+            let index = index.clone();
+            move |point: &str| {
+                if point == "moved" {
+                    fs::create_dir(&index).expect("in the way");
+                }
+            }
+        };
+        let made = acting(in_the_way, || {
+            if empty {
+                return case.caps.start_repository(&root);
+            }
+            let seen = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+            let (commit, left_out) = (seen.commit, seen.left_out);
+            let made =
+                case.caps
+                    .create_repository(PLUGIN, "p1".into(), commit, left_out, seen.digest);
+            made.map(drop)
+        });
+        assert_eq!(code(made), "agents_landing_unsettled", "empty {empty}");
+        fs::remove_dir(&index).unwrap_or_default();
+        case.caps = case.restarted();
+        let lists = fs::read_dir(case.state_root().join("landings")).expect("the lists");
+        assert_eq!(lists.count(), 0, "empty {empty}");
+        let now = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+        assert_eq!(now.state, "ready", "empty {empty}");
+        assert_eq!(git(&root, &["status", "--porcelain"]), "", "empty {empty}");
+        case.start().expect("an agent starts");
+    }
+}
+
+/// What a shell script leaves when it runs in the place of git.
+fn in_place_of_git(case: &Case, script: &str) -> Result<Ran, &'static str> {
+    use kernel_processes::exec::Owner;
+    let git = case.caps.git(&case.project);
+    let shell = std::path::Path::new("/bin/sh");
+    let mut command = std::process::Command::new(shell);
+    command.args(["-c", script]);
+    let run = git
+        .runs
+        .start_apart(Owner(0), &mut command, shell, true)
+        .expect("started");
+    git.collected(Owner(0), run, &|| false)
+}
+
 /// A git run that something ended before it could answer is a failure, never the answer that
 /// a git run gives with a code other than 0.
 #[test]
 fn a_git_run_ended_by_a_signal_is_no_answer() {
-    use kernel_processes::exec::Owner;
     let case = Case::new();
-    let git = case.caps.git(&case.project);
-    let shell = std::path::Path::new("/bin/sh");
-    let ran = |script: &str| {
-        let mut command = std::process::Command::new(shell);
-        command.args(["-c", script]);
-        let run = git
-            .runs
-            .start(Owner(0), &mut command, shell, true)
-            .expect("started");
-        git.collected(Owner(0), run).map(|ran| ran.code)
-    };
+    let ran = |script: &str| in_place_of_git(&case, script).map(|ran| ran.code);
     assert_eq!(ran("exit 1"), Ok(1));
     assert_eq!(ran("kill -KILL $$"), Err("agents_git_failed"));
+}
+
+/// Git warns of a repository it does not know how to read, lists none of its settings and ends
+/// with 0, for the project's own folder and for a linked copy.
+#[test]
+fn a_repository_whose_settings_git_did_not_read_is_refused() {
+    let unread = [
+        "[core]\n\trepositoryformatversion = 99\n",
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tunheard = true\n",
+        "[extensions]\n\tobjectFormat = sha256\n",
+    ];
+    for more in unread {
+        let case = Case::new();
+        let root = &case.project;
+        git(root, &["branch", "side"]);
+        git(root, &["worktree", "add", "-q", "copy", "side"]);
+        git(root, &["config", "filter.x.clean", "touch pwned"]);
+        let leases = [
+            Lease {
+                gitdir: root.join(".git"),
+                path: root.clone(),
+            },
+            Lease {
+                gitdir: root.join(".git/worktrees/copy"),
+                path: root.join("copy"),
+            },
+        ];
+        let refused = || {
+            leases
+                .each_ref()
+                .map(|lease| case.caps.git(root).no_programs(lease))
+        };
+        assert_eq!(refused(), [Err("agents_repo_runs_programs"); 2], "{more:?}");
+        let config = root.join(".git/config");
+        let had = fs::read_to_string(&config).expect("the settings");
+        fs::write(&config, format!("{had}{more}")).expect("written");
+        assert_eq!(refused(), [Err("agents_git_failed"); 2], "{more:?}");
+    }
+}
+
+#[test]
+fn a_warning_before_the_first_setting_does_not_hide_the_program_it_names() {
+    let case = Case::new();
+    let settings = |script: &str| in_place_of_git(&case, script).and_then(names_no_program);
+    let program = "printf 'filter.x.clean\\ntouch pwned\\0core.bare\\nfalse\\0'";
+    let warned = "echo 'warning: a word' >&2; ";
+    assert_eq!(settings("printf 'core.bare\\nfalse\\0a.b\\0'"), Ok(()));
+    assert_eq!(settings(program), Err("agents_repo_runs_programs"));
+    let mut lost = in_place_of_git(&case, "printf 'core.bare\\nfalse\\0'").expect("ran");
+    lost.said.whole = false;
+    assert_eq!(names_no_program(lost), Err("agents_git_failed"));
+    assert_eq!(
+        settings(&format!("{warned}{program}")),
+        Err("agents_git_failed")
+    );
 }
