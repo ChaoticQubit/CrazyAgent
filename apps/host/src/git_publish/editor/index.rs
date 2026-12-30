@@ -26,6 +26,8 @@ const BUSY: &str = "Unable to create '.git/index.lock': File exists. Another git
      to be running in this repository.";
 const FAILED: &str = "CrazyAgent could not put the change into the project's index, which is as \
      it was. Run the command again.";
+const DISK: &str = "This project is on a disk that has no safe way to lock Git's files, so nothing \
+     was changed. Move the project to the disk of this computer, then try again.";
 const TOO_LARGE: &str = "The project's index is too large for the editor. Use your own terminal.";
 const UNKNOWN_FILES: &str = "The staged files are not in the project's repository, so its index \
      is as it was. Run the command again.";
@@ -56,6 +58,7 @@ pub(crate) fn take(publish: &GitPublish<'_>, project: &str) -> Result<Taken, &'s
     let held = Held::take(publish, &records, place, "", Locked::Index);
     let held = held.map_err(|refused| match refused {
         Refused::Taken => BUSY,
+        Refused::Disk => DISK,
         Refused::Failed => FAILED,
     })?;
     Ok(Taken { git, path, held })

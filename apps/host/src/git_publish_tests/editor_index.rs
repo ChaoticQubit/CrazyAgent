@@ -76,6 +76,18 @@ fn what_a_command_staged_reaches_the_projects_index_and_nothing_else_does() {
 }
 
 #[test]
+fn an_editor_is_told_of_a_disk_a_lock_cannot_be_known_again_on() {
+    let case = project();
+    case.write("a.txt", "two\n");
+    let private = case.privately(&[&["add", "a.txt"]]);
+    let before = fs::read(case.index()).unwrap();
+    let told = crate::own_lock::disk::plain(|| case.carried(&private)).unwrap_err();
+    assert!(told.contains("Move the project"), "{told}");
+    assert_eq!(fs::read(case.index()).unwrap(), before);
+    assert!(!case.lock().exists());
+}
+
+#[test]
 fn a_commit_leaves_the_index_that_goes_with_it() {
     let case = project();
     case.write("a.txt", "two\n");

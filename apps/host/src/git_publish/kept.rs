@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use super::commit::{Project, STOPPED};
 use super::confined::{Call, STORE, Work};
 use super::held::{Held, Locked, Refused};
-use super::{FAILED, GitPublish, files, ignores};
+use super::{CANNOT_LOCK, FAILED, GitPublish, files, ignores};
 use crate::git_remote::plain;
 use crate::git_remote::push::{CONFIG, Making, PUSHES, branch_plain, commit_plain, store_of};
 use crate::sdk_install::Task;
@@ -194,6 +194,7 @@ pub(super) fn changed(
         let lock = Held::take(work.publish, work.beside(), place, branch, Locked::Config);
         let mut lock = lock.map_err(|refused| match refused {
             Refused::Taken => LOCKED,
+            Refused::Disk => CANNOT_LOCK,
             Refused::Failed => FAILED,
         })?;
         if read(git)?.unwrap_or_default() != config {
