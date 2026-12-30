@@ -251,15 +251,14 @@ pub fn agent_command<'a>(
     Ok(command)
 }
 
-/// The AppContainer capabilities for a network reach: CrazyAgent's own in every one, which
-/// opens what an administrator opened to agents only; the internet client beside it
+/// The AppContainer capabilities for a network reach: the internet client
 /// when open or limited to ports on any host, a limit the AppContainer cannot hold and so
-/// widens; nothing beside it when no endpoint is allowed; and [`MODEL_LOOPBACK_WINDOWS_LINE`] for any
+/// widens; none when no endpoint is allowed; and [`MODEL_LOOPBACK_WINDOWS_LINE`] for any
 /// loopback port, which it cannot reach. Input: the network. Output: the list or refusal.
 pub fn capabilities(network: &SandboxNetwork) -> Result<Vec<Capability>, SandboxError> {
     match network {
-        SandboxNetwork::Open => Ok(vec![Capability::InternetClient, Capability::AgentPlaces]),
-        SandboxNetwork::Only(remotes) if remotes.is_empty() => Ok(vec![Capability::AgentPlaces]),
+        SandboxNetwork::Open => Ok(vec![Capability::InternetClient]),
+        SandboxNetwork::Only(remotes) if remotes.is_empty() => Ok(Vec::new()),
         SandboxNetwork::Only(remotes)
             if remotes
                 .iter()
@@ -269,7 +268,7 @@ pub fn capabilities(network: &SandboxNetwork) -> Result<Vec<Capability>, Sandbox
                 MODEL_LOOPBACK_WINDOWS_LINE.into(),
             ))
         }
-        SandboxNetwork::Only(_) => Ok(vec![Capability::InternetClient, Capability::AgentPlaces]),
+        SandboxNetwork::Only(_) => Ok(vec![Capability::InternetClient]),
     }
 }
 
@@ -281,7 +280,8 @@ pub fn container_name(sandbox: &ProjectSandbox) -> String {
     container_for(sandbox.project_root(), sandbox.agent_home())
 }
 
-/// The boundary profile for a policy: container, network capabilities, read and writable
+/// The boundary profile for a policy: container, network capabilities, CrazyAgent's own
+/// capability for an agent's sandbox only ([`ProjectSandbox::for_agent`]), read and writable
 /// roots, the protected paths kept read-only but git's config lock, and the project's root
 /// `context` while `.crazyagent` is a real folder, since the state folder then holds the
 /// context the engine reads ([`crate::access::AccessHooks::state_folder`]) and a missing root
@@ -294,7 +294,10 @@ pub fn boundary_profile(
     sandbox: &ProjectSandbox,
     grants: &Path,
 ) -> Result<BoundaryProfile, SandboxError> {
-    let capabilities = capabilities(sandbox.network())?;
+    let mut capabilities = capabilities(sandbox.network())?;
+    if sandbox.is_agents() {
+        capabilities.push(Capability::AgentPlaces);
+    }
     let read_roots = sandbox
         .read_roots()
         .iter()

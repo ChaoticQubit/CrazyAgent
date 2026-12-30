@@ -40,7 +40,8 @@ pub(super) fn stored(text: &str) -> serde_json::Result<AgentPolicy> {
 }
 
 impl LaunchPaths {
-    /// Lets the launch of one agent have a tool cache. Input: the agent's id.
+    /// Names the agent the launch starts: its sandbox is an agent's and may have a tool
+    /// cache. Input: the agent's id.
     #[cfg(unix)]
     pub(crate) fn caching(mut self, agent: &str) -> Self {
         self.agent = Some(agent.to_owned());
