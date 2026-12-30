@@ -13,6 +13,8 @@ use sdk::Refusal;
 use sdk::generated::folders::{FilePart, FolderFile, FoundFolders, KeptFolder, Provide};
 use sha2::{Digest as _, Sha256};
 
+use crate::key_files::marks_a_key;
+
 #[cfg(unix)]
 mod found;
 #[cfg(test)]
@@ -33,41 +35,6 @@ const PART_BYTES: usize = 32 * 1024;
 
 /// The two folders at a picked folder's top that a copy keeps although their names are hidden.
 const MANIFEST_FOLDERS: [&str; 2] = [".claude-plugin", ".codex-plugin"];
-
-/// The endings, starts and words of a file name that marks a key or a password.
-const KEY_ENDINGS: [&str; 12] = [
-    ".asc",
-    ".env",
-    ".gpg",
-    ".jks",
-    ".kdbx",
-    ".key",
-    ".keystore",
-    ".p12",
-    ".p8",
-    ".pem",
-    ".pfx",
-    ".ppk",
-];
-const KEY_STARTS: [&str; 4] = ["id_dsa", "id_ecdsa", "id_ed25519", "id_rsa"];
-const KEY_WORDS: [&str; 13] = [
-    "apikey",
-    "credential",
-    "credentials",
-    "key",
-    "keys",
-    "kubeconfig",
-    "password",
-    "passwords",
-    "secret",
-    "secrets",
-    "serviceaccount",
-    "token",
-    "tokens",
-];
-
-/// Two words that mark a key side by side, as in a service account's file.
-const KEY_PAIR: [&str; 2] = ["service", "account"];
 
 /// The most paths an answer names that are not in a copy.
 pub(crate) const LEFT_OUT_NAMED: usize = 32;
@@ -278,39 +245,6 @@ fn left_out(path: &str) -> bool {
         true => !MANIFEST_FOLDERS.contains(&path),
         false => marks_a_key(name),
     }
-}
-
-/// The lower-case words of a name, split at each mark that is no letter or digit and at each
-/// capital that starts a word.
-fn words(name: &str) -> Vec<String> {
-    let marks: Vec<char> = name.chars().collect();
-    let mut words = vec![String::new()];
-    for (at, &mark) in marks.iter().enumerate() {
-        let after_small = at > 0 && !marks[at - 1].is_uppercase();
-        let before_small = marks.get(at + 1).is_some_and(|next| next.is_lowercase());
-        if !mark.is_alphanumeric() || (mark.is_uppercase() && (after_small || before_small)) {
-            words.push(String::new());
-        }
-        if mark.is_alphanumeric() {
-            let word = words.last_mut().expect("one word at least");
-            word.extend(mark.to_lowercase());
-        }
-    }
-    words.retain(|word| !word.is_empty());
-    words
-}
-
-/// Whether a name ends or starts as a key file does, or holds a word for one, its words split
-/// at its capitals or not.
-fn marks_a_key(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    let parts = words(name);
-    let mut whole = lower.split(|mark: char| !mark.is_alphanumeric());
-    parts.iter().any(|word| KEY_WORDS.contains(&word.as_str()))
-        || whole.any(|word| KEY_WORDS.contains(&word))
-        || parts.windows(2).any(|pair| pair == KEY_PAIR)
-        || KEY_STARTS.iter().any(|start| lower.starts_with(start))
-        || KEY_ENDINGS.iter().any(|ending| lower.ends_with(ending))
 }
 
 /// The kept copy an id names, read whole and checked against the id.

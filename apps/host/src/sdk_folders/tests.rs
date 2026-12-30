@@ -117,12 +117,18 @@ fn hidden_and_key_like_files_of_a_picked_folder_are_not_kept() {
         "apiKey.json",
         "APIKey.txt",
         "myToken.txt",
+        "auth.json",
+        "work_rsa",
+        "server.pem.bak",
+        "prod.env.local",
     ] {
         case.put(left_out, "private");
     }
     for kept in [
         "keyboard.md",
         "tokenizer.py",
+        "authentication.md",
+        "keys.md",
         "notes/monkey.md",
         "notes/accountService.md",
         ".claude-plugin/plugin.json",
@@ -144,7 +150,9 @@ fn hidden_and_key_like_files_of_a_picked_folder_are_not_kept() {
             ".claude-plugin/plugin.json",
             ".codex-plugin/plugin.json",
             "SKILL.md",
+            "authentication.md",
             "keyboard.md",
+            "keys.md",
             "notes/accountService.md",
             "notes/monkey.md",
             "scripts/run.sh",
