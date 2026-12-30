@@ -30,7 +30,7 @@ impl Case {
     }
 
     fn at(&self, name: &str) -> PathBuf {
-        self.top.path().join(name)
+        self.top.path().join(name.replace('/', "\\"))
     }
 
     fn write(&self, name: &str, text: &str) -> PathBuf {
@@ -163,10 +163,14 @@ fn a_file_let_go_within_the_wait_is_moved() {
     let case = Case::new();
     let file = case.write("a.txt", "a");
     let handle = held(&file, SHARE_READ);
+    let below = &case.below;
+    let (done, moved) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
-        let moved = scope.spawn(|| case.below.rename(b"a.txt", &case.below, b"b.txt"));
+        scope.spawn(move || done.send(below.rename(b"a.txt", below, b"b.txt")));
+        let early = moved.recv_timeout(std::time::Duration::from_millis(200));
+        assert!(early.is_err(), "it did not wait: {early:?}");
         drop(handle);
-        moved.join().expect("ended").expect("moved");
+        moved.recv().expect("ended").expect("moved");
     });
     assert_eq!(case.text("b.txt"), "a");
 }
@@ -220,6 +224,16 @@ fn a_file_kept_from_every_reader_is_named_and_can_still_be_looked_at() {
     let case = Case::new();
     let file = case.write("alone.txt", "alone");
     let handle = held(&file, 0);
+    let another = |flags| {
+        let mut options = OpenOptions::new();
+        options.read(true).share_mode(SHARE_ALL).custom_flags(flags);
+        options
+            .open(&file)
+            .err()
+            .and_then(|error| error.raw_os_error())
+    };
+    let kept_out = [another(0), another(FOLDERS_TOO)];
+    assert_eq!(kept_out, [Some(32); 2], "the hold itself keeps nobody out");
     stopped_at(case.below.file(b"alone.txt"), "alone.txt", true);
     assert_eq!(case.mark("alone.txt").size(), 5);
     drop(handle);
@@ -565,14 +579,26 @@ fn a_private_folder_and_file_give_nobody_else_a_right() {
 #[test]
 fn a_folder_with_rights_of_its_own_stays() {
     let case = Case::new();
-    fs::create_dir(case.at("own")).expect("made");
     let own = case.at("own");
-    ran("icacls", &[text(&own), "/grant", "*S-1-5-32-545:R"]);
-    let kept = case.below.remove_empty(b"own");
-    assert_eq!(kind(kept), ErrorKind::PermissionDenied);
-    assert!(own.is_dir());
-    ran("icacls", &[text(&own), "/reset"]);
-    case.below.remove_empty(b"own").expect("removed");
+    case.below.make(b"own", |_| None).expect("made");
+    case.below.remove_empty(b"own").expect("made here");
+    fs::create_dir(&own).expect("made");
+    case.below.remove_empty(b"own").expect("made by another");
+    let changes = [
+        ["/grant", "*S-1-5-32-545:(RD)"],
+        ["/deny", "*S-1-5-32-546:(OI)(CI)R"],
+        ["/inheritance:d", "/q"],
+    ];
+    for change in changes {
+        fs::create_dir(&own).expect("made");
+        ran("icacls", &[text(&own), change[0], change[1]]);
+        let kept = case.below.remove_empty(b"own").expect_err(change[0]);
+        assert_eq!(kept.kind(), ErrorKind::PermissionDenied, "{change:?}");
+        assert!(kept.to_string().contains("rights of its own"), "{kept}");
+        assert!(own.is_dir());
+        ran("icacls", &[text(&own), "/reset"]);
+        case.below.remove_empty(b"own").expect("removed");
+    }
 }
 
 #[test]
@@ -664,6 +690,12 @@ impl Disk {
         assert!(
             made.status.success() && disk.root().exists(),
             "{kind}: {said}"
+        );
+        let told = ran("fsutil", &["fsinfo", "volumeinfo", text(&disk.root())]);
+        let told = told.to_lowercase();
+        assert!(
+            told.contains(&format!("file system name : {kind}")),
+            "{told}"
         );
         disk
     }
