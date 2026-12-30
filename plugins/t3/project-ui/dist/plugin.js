@@ -3563,6 +3563,7 @@ const __m18 = (() => {
 const { actionable, button, row, stack, text } = __m0;
 const SECTIONS                                         = [
   ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"], ["settings-skills", "Skills and hooks"],
+  ["settings-memory", "Memory"],
   ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
 ];
 
@@ -4741,7 +4742,7 @@ async function removeSection()                {
   if (removed) return gone();
   return stack(
     heading("Remove project"),
-    text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),
+    text("CrazyAgent forgets this project, its setup, its notes and its Overview tabs.", "muted"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     el(
       { kind: "card" },

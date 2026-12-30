@@ -39,11 +39,6 @@ capability context.save_process_text(project: option<text>, agent: option<u64>, 
   needs: context.edit
   access: write
   words: "Rewrite your app, project and agent instructions"
-capability context.default_process() -> list<text>
-  tier: t1
-  needs: context.read
-  access: read
-  words: "Read the CrazyAgent default instructions"
 capability context.items(project: text, after: option<text>) -> ItemPage
   tier: t1
   needs: context.read

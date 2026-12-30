@@ -18,6 +18,7 @@ use sdk::Refusal;
 use sdk::launch::{Asked, Role, Server};
 
 use super::account_home::{self, Credential, Handoff, sign_in_home};
+use super::activity;
 use super::began::Began;
 use super::briefed;
 use super::briefed::Given;
@@ -367,11 +368,23 @@ impl AgentCaps {
         let channel = self
             .desk
             .as_ref()
-            .filter(|_| cfg!(target_os = "macos") && !ask_off)
-            .map(|desk| Channel::open(Arc::clone(desk), &record.id, &record.project))
+            .filter(|_| cfg!(target_os = "macos"))
+            .map(|desk| {
+                let from = activity::who(record);
+                Channel::open(
+                    Arc::clone(desk),
+                    &record.id,
+                    &record.project,
+                    &from,
+                    !ask_off,
+                )
+            })
             .transpose()
             .map_err(|_| failed("agents_channel_unavailable"))?;
-        let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
+        let asking = channel
+            .as_ref()
+            .filter(|_| !ask_off)
+            .map_or("", |_| channel::tool::ASK_RULE);
         let bounded = (access != AgentAccess::Full).then_some(choice);
         let saved = |server: &Server, kept: &str| self.desk.as_deref()?.server_key(server, kept);
         let ask = channel.as_ref().map(Channel::server);

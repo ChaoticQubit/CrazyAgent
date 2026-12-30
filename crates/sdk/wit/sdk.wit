@@ -808,8 +808,6 @@ interface context {
     version: u64,
   ) -> result<u64, refusal>;
 
-  default-process: func() -> result<list<string>, refusal>;
-
   items: func(project: string, after: option<string>) -> result<item-page, refusal>;
 
   add-item: func(project: string, id: string, text: string) -> result<_, refusal>;
@@ -1711,6 +1709,103 @@ interface mcp {
   ) -> result<_, refusal>;
 
   restore-tools: func(server: string, project: option<string>) -> result<_, refusal>;
+}
+
+interface memory-types {
+  enum note-state {
+    waiting,
+    approved,
+  }
+
+  record note {
+    id: string,
+    project: option<string>,
+    text: string,
+    state: note-state,
+    left-out: bool,
+    %from: option<string>,
+  }
+
+  record note-page {
+    notes: list<note>,
+    next: option<string>,
+    left-out: u32,
+  }
+
+  record memory-settings {
+    ask-first: bool,
+    this-project-only: bool,
+  }
+
+  record proposed {
+    id: string,
+    text: string,
+    everywhere: bool,
+  }
+
+  record recalled {
+    notes: list<string>,
+    left-out: u32,
+  }
+
+  record left-out {
+    name: string,
+    why: string,
+  }
+
+  record found {
+    name: string,
+    words: string,
+  }
+
+  record imported {
+    notes: list<found>,
+    left-out: list<left-out>,
+  }
+
+  record memory-changed {
+    changed: bool,
+  }
+}
+
+interface memory {
+  use sdk-types.{refusal};
+  use memory-types.{imported, memory-settings, note-page, proposed, recalled};
+
+  notes: func(
+    project: option<string>,
+    search: option<string>,
+    after: option<string>,
+  ) -> result<note-page, refusal>;
+
+  add: func(project: option<string>, text: string) -> result<_, refusal>;
+
+  approve: func(id: string, shown: string, text: option<string>) -> result<_, refusal>;
+
+  remove: func(id: string) -> result<_, refusal>;
+
+  place: func(id: string, project: option<string>) -> result<_, refusal>;
+
+  settings: func() -> result<memory-settings, refusal>;
+
+  save-settings: func(settings: memory-settings) -> result<_, refusal>;
+
+  propose: func(
+    project: string,
+    agent: string,
+    everywhere: bool,
+    text: string,
+  ) -> result<proposed, refusal>;
+
+  save-unchecked: func(id: string, shown: string) -> result<_, refusal>;
+
+  recall: func(project: string, query: string) -> result<recalled, refusal>;
+
+  preview-folder: func(project: string, folder: string) -> result<imported, refusal>;
+
+  drop-folder: func(folder: string) -> result<_, refusal>;
+
+  import-folder: func(project: string, folder: string) -> result<imported, refusal>;
 }
 
 interface message-rows-types {
@@ -3596,6 +3691,7 @@ world plugin {
   import installer;
   import landing;
   import mcp;
+  import memory;
   import message-rows;
   import model;
   import model-rows;

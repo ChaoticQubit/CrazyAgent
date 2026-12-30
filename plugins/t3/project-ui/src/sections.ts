@@ -5,6 +5,7 @@ import type { RenderInput } from "../../../../crates/sdk/ts/src/ui.ts";
 /** Every section of a project's Settings in list order, by the tab it is placed on. */
 const SECTIONS: readonly (readonly [string, string])[] = [
   ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"], ["settings-skills", "Skills and hooks"],
+  ["settings-memory", "Memory"],
   ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
 ];
 

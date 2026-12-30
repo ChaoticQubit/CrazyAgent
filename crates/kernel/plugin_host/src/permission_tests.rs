@@ -262,3 +262,22 @@ fn a_plugin_from_outside_is_handed_exactly_these_fields() {
         "a plugin from outside is handed something else: raise OUTSIDE_REVISION if it is more"
     );
 }
+
+#[test]
+fn a_plugin_from_outside_never_reaches_the_owners_notes() {
+    use crate::generated::permissions::PERMISSIONS;
+    use crate::manifest::{OUTSIDE_PERMISSIONS, check_outside, parse};
+    let page = "plugin = \"tally\"\ntier = \"t3\"\nkind = \"ui\"\nversion = 1\npermissions = []\nmodule = \"page.js\"\nfiles = [\"page.js\"]\n";
+    let mut manifest = parse(page).expect("a page manifest reads");
+    let notes: Vec<&str> = PERMISSIONS
+        .iter()
+        .filter(|row| row.name.starts_with("memory."))
+        .map(|row| row.needs)
+        .collect();
+    assert!(!notes.is_empty());
+    for needed in notes {
+        assert!(!OUTSIDE_PERMISSIONS.contains(&needed), "{needed}");
+        manifest.permissions = vec![needed.to_owned()];
+        assert!(check_outside(&manifest).is_err(), "{needed}");
+    }
+}

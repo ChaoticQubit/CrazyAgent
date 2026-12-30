@@ -18,7 +18,7 @@ use super::{App, Instance, Item};
 use crate::glyphs::Glyphs;
 use crate::modal::draw_lines;
 use crate::render;
-use crate::text::{join, styled, wrap};
+use crate::text::{join, squeeze, styled, wrap};
 use crate::theme::{Role, Theme};
 
 const NAV_CELLS: u16 = 30;
@@ -52,7 +52,7 @@ pub(super) fn spelled(text: &str) -> String {
 pub(super) fn fact(label: &str, value: &str, width: usize) -> Vec<Line<'static>> {
     const INDENT: &str = "  ";
     let room = width.saturating_sub(INDENT.len()).max(1);
-    let lines = wrap(&format!("{label}: {value}"), room).into_iter();
+    let lines = wrap(&squeeze(&format!("{label}: {value}")), room).into_iter();
     lines
         .enumerate()
         .map(|(at, line)| match at {
@@ -262,7 +262,14 @@ fn body(app: &App, width: u16, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'stat
 
 /// The owner's prompt, alone on the screen so no page can imitate or cover it. The keys
 /// that answer it stay on the last line however long the input is.
-fn confirmation(app: &mut App, prompt: &Prompt, buffer: &mut Buffer, area: Rect, theme: &Theme) {
+fn confirmation(
+    app: &mut App,
+    prompt: &Prompt,
+    buffer: &mut Buffer,
+    area: Rect,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) {
     let width = area.width.max(PAGE_CELLS_MIN);
     let mut lines = paragraphs("Confirm this change", Role::Heading, width, theme);
     let asks = format!("{} asks to run {}", prompt.asker, prompt.capability);
@@ -285,7 +292,7 @@ fn confirmation(app: &mut App, prompt: &Prompt, buffer: &mut Buffer, area: Rect,
     let keys = format!("y confirms. n or Esc cancels.{rest}");
     shown.push(Line::default());
     shown.push(styled(keys, Role::Accent, theme));
-    draw_lines(buffer, area, &shown);
+    draw_lines(buffer, area, &shown, glyphs);
     app.prompt_drawn(Instant::now());
 }
 
@@ -327,7 +334,15 @@ fn go_to(app: &App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Gly
         .saturating_sub(lines.len() + end.len())
         .max(1);
     let selected = open.at(&matches);
+    let room = match matches.len() > room {
+        true => room.saturating_sub(2).max(1),
+        false => room,
+    };
     let first = (selected + 1).saturating_sub(room);
+    let hidden = || styled(glyphs.ellipsis.to_owned(), Role::Muted, theme);
+    if first > 0 {
+        lines.push(hidden());
+    }
     for (at, target) in matches.iter().enumerate().skip(first).take(room) {
         let kind = match target.kind.as_str() {
             "" => String::new(),
@@ -349,11 +364,14 @@ fn go_to(app: &App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Gly
             lines.push(join(line));
         }
     }
+    if first + room < matches.len() {
+        lines.push(hidden());
+    }
     if matches.is_empty() {
         lines.push(styled("No match", Role::Muted, theme));
     }
     lines.extend(end);
-    draw_lines(buffer, area, &lines);
+    draw_lines(buffer, area, &lines, glyphs);
 }
 
 /// Draws the whole client. Inputs: the client, the buffer, its area, the theme and the
@@ -362,11 +380,11 @@ pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyph
     let width = area.width.max(PAGE_CELLS_MIN);
     let size = (width, area.height);
     if let Some(lines) = app.owner_lines(size, theme, glyphs.ascii, Instant::now()) {
-        draw_lines(buffer, area, &lines);
+        draw_lines(buffer, area, &lines, glyphs);
         return;
     }
     if let Some(prompt) = app.prompt() {
-        confirmation(app, &prompt, buffer, area, theme);
+        confirmation(app, &prompt, buffer, area, theme, glyphs);
         return;
     }
     if app.go_to.is_some() {
@@ -389,11 +407,17 @@ pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyph
         }
     }
     app.scroll = app.scroll.min(body.len().saturating_sub(room));
+    let past = match (app.scroll > 0, app.scroll + room < body.len()) {
+        (true, true) => "More above and below.   ",
+        (true, false) => "More above.   ",
+        (false, true) => "More below.   ",
+        (false, false) => "",
+    };
     let mut lines = head;
     lines.extend(body.into_iter().skip(app.scroll).take(room));
     lines.resize(usize::from(area.height).saturating_sub(1), Line::default());
-    lines.push(styled(KEY_BAR, Role::Muted, theme));
-    draw_lines(buffer, area, &lines);
+    lines.push(styled([past, KEY_BAR].concat(), Role::Muted, theme));
+    draw_lines(buffer, area, &lines, glyphs);
     if !app.overlay {
         return;
     }

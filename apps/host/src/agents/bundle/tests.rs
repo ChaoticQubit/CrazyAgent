@@ -379,7 +379,10 @@ mod launched {
             }
         };
         let (expected, asking): (&[&str], &str) = match cfg!(target_os = "macos") {
-            true => (&["crazyagent-team", "notes"], "- crazyagent-team: ask\n"),
+            true => (
+                &["crazyagent-team", "notes"],
+                "- crazyagent-team: ask, remember, recall\n",
+            ),
             false => (&["notes"], ""),
         };
         assert_eq!(names, expected, "{route}");

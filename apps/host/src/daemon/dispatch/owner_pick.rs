@@ -57,7 +57,11 @@ pub enum Picking {
 const LEFT_OUT_NAMED: usize = 32;
 
 /// What a page keeps a copy of a folder for, and the permission it must hold to.
-const KEPT_FOR: [(&str, &str); 2] = [("skill", "packs.write"), ("hooks", "packs.write")];
+const KEPT_FOR: [(&str, &str); 3] = [
+    ("skill", "packs.write"),
+    ("hooks", "packs.write"),
+    ("notes", "memory.write"),
+];
 
 /// What a folder is kept for and its path, read from the pick's `[purpose, path]`.
 fn kept_for(value: &str) -> Option<(&'static str, String)> {

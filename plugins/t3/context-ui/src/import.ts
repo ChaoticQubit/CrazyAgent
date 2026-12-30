@@ -29,6 +29,5 @@ export async function importFiles(host: Host, project: string, inputs: Readonly<
     title: "Instructions from your project's files",
     about: "They go after the editor's text. The files stay where they are and nothing is saved until you click Save.",
     text: found.join("\n\n"),
-    append: true,
   }, left.join(" "));
 }

@@ -120,8 +120,8 @@ fn padding_cuts_a_long_line_inside_the_span_that_overflows() {
     let cut = pad(line.clone(), 5, &UNICODE);
     assert_eq!(contents(&cut), ["abc", "d…"]);
     assert_eq!(cut.spans[0].style.fg, Some(Color::Red));
-    assert_eq!(contents(&pad(line.clone(), 7, &ASCII)), ["abc", "defg"]);
-    assert_eq!(contents(&pad(line, 3, &ASCII)), ["abc"]);
+    assert_eq!(contents(&pad(line.clone(), 7, &ASCII)), ["abc", "def."]);
+    assert_eq!(contents(&pad(line, 3, &ASCII)), ["ab."]);
     let wide = pad(Line::from(vec![red("a漢字")]), 4, &UNICODE);
     assert_eq!(plain(&wide), "a漢…");
     assert_eq!(plain(&pad(Line::raw("a漢字"), 3, &UNICODE)), "a… ");

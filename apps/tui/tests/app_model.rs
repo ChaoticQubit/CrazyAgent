@@ -202,6 +202,7 @@ fn a_projects_settings_lead_from_one_section_to_the_next() {
         "Pool",
         "MCP servers",
         "Skills and hooks",
+        "Memory",
         "Agent access",
         "Sandbox",
         "GitHub",

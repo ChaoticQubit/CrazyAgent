@@ -26,7 +26,7 @@ use crate::agents::AgentCaps;
 use crate::context_rows::ContextRows;
 #[cfg(unix)]
 use crate::editor::serve::EditorHost;
-use crate::gateway::host_refusals;
+use crate::gateway::{bundled_grants, host_refusals};
 use crate::generated_served::served::served;
 #[cfg(unix)]
 use crate::git_publish::editor::EditorGit;
@@ -35,7 +35,7 @@ use crate::model_rows::{ModelRows, first_pool};
 use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
-use crate::sdk_folders::FolderCaps;
+use crate::sdk_folders::{self, FolderCaps};
 use crate::sdk_fs::FsCaps;
 use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_install::{Counted, HOST_STOPPING, InstallCaps, Installs};
@@ -111,6 +111,19 @@ const OUTSIDE_THE_STORE: [&str; 10] = [
 
 /// The capability that forgets a project, whose host-owned policy record goes with it.
 const PROJECT_REMOVE: &str = "projects.remove";
+/// The calls that end a pick of a folder of notes, whose copy goes with them.
+const PICK_OVER: [&str; 2] = ["memory.import_folder", "memory.drop_folder"];
+/// The plugin whose notes a removed project takes with it, on or off.
+const MEMORY_PLUGIN: &str = "memory";
+
+/// The switches of work the host does for a plugin whether the owner has it on or off.
+struct Regardless;
+
+impl Switches for Regardless {
+    fn is_on(&self, _: &str) -> bool {
+        true
+    }
+}
 const PROJECT_ADOPT: &str = "projects.adopt";
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
@@ -550,9 +563,17 @@ impl Dispatch {
             .then(|| first_pool::projects(log.tx()))
             .transpose()?;
         let output = call_wire(&host, capability, input)?;
+        if PICK_OVER.contains(&capability) {
+            let read = serde_json::from_slice::<serde_json::Value>(input).ok();
+            let folder = read.as_ref().and_then(|value| value["folder"].as_str());
+            sdk_folders::drop_unused(&self.state_root, &storage, folder.unwrap_or_default())?;
+        }
         if capability == PROJECT_REMOVE {
             let removed = project_policy::forget(&storage, input)?;
             first_pool::leave(log.tx(), &removed)?;
+            let every = Gateway::new(bundled_grants(), host_refusals(), &Regardless);
+            let notes = Bound::new(every.bind(MEMORY_PLUGIN), &providers);
+            crazyagent_plugin_memory::forget_project(&notes, &removed)?;
             if self.switches.is_on(WORKFLOW_PLUGIN) {
                 gateway.bind_for(WORKFLOW_PLUGIN, &workflow::CANCEL, |caller| {
                     forget_project(&Bound::new(caller, &providers), &removed)

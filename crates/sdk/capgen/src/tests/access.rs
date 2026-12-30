@@ -5,7 +5,7 @@ use crate::*;
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 367] = [
+const SHIPPED_ACCESS: [(&str, Access); 379] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.accept_unshown", Access::Write),
     ("agent_desk.activity", Access::Read),
@@ -95,7 +95,6 @@ const SHIPPED_ACCESS: [(&str, Access); 367] = [
     ("app_settings.unlock_essential", Access::Write),
     ("context.add_item", Access::Write),
     ("context.bundle", Access::Read),
-    ("context.default_process", Access::Read),
     ("context.delete_item", Access::Write),
     ("context.item", Access::Read),
     ("context.items", Access::Read),
@@ -197,6 +196,19 @@ const SHIPPED_ACCESS: [(&str, Access); 367] = [
     ("mcp.set_on", Access::Write),
     ("mcp.switch_tool", Access::Write),
     ("mcp.tools", Access::Read),
+    ("memory.add", Access::Write),
+    ("memory.approve", Access::Write),
+    ("memory.drop_folder", Access::Write),
+    ("memory.import_folder", Access::Write),
+    ("memory.notes", Access::Read),
+    ("memory.place", Access::Write),
+    ("memory.preview_folder", Access::Read),
+    ("memory.propose", Access::Write),
+    ("memory.recall", Access::Read),
+    ("memory.remove", Access::Write),
+    ("memory.save_settings", Access::Write),
+    ("memory.save_unchecked", Access::Write),
+    ("memory.settings", Access::Read),
     ("message_rows.delivered_into", Access::Write),
     ("message_rows.mark", Access::Write),
     ("message_rows.message", Access::Read),

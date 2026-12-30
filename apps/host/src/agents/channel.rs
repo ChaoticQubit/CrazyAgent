@@ -3,8 +3,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use super::bundle::Entry;
 use super::desk::{Desk, Outcome};
 use tool::Step;
 
+mod memory;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 pub(super) mod tool;
@@ -63,6 +64,11 @@ struct Run {
     asked: AtomicU32,
     /// Held while the run has a question waiting.
     waiting: AtomicBool,
+    /// The agent as the owner knows it, the host's own words.
+    from: String,
+    /// Whether the run has the `ask` tool.
+    asks: bool,
+    memory: Mutex<memory::Budget>,
 }
 
 /// The tool channel of one run: a Unix socket of its own, served until this is dropped, which
@@ -74,9 +80,16 @@ pub(super) struct Channel {
 }
 
 impl Channel {
-    /// Opens the channel of one run. Inputs: the desk, the agent and its project, all the
-    /// host's own. Output: the channel, listening, or the error making it.
-    pub(super) fn open(desk: Arc<dyn Desk>, agent: &str, project: &str) -> io::Result<Self> {
+    /// Opens the channel of one run. Inputs: the desk, the agent, its project and its name,
+    /// all the host's own, and whether it may ask. Output: the channel, listening, or the
+    /// error making it.
+    pub(super) fn open(
+        desk: Arc<dyn Desk>,
+        agent: &str,
+        project: &str,
+        from: &str,
+        asks: bool,
+    ) -> io::Result<Self> {
         let token = minted()?;
         let mut name = [0_u8; 8];
         getrandom::fill(&mut name).map_err(|_| io::ErrorKind::Other)?;
@@ -92,6 +105,9 @@ impl Channel {
             open: AtomicUsize::new(0),
             asked: AtomicU32::new(0),
             waiting: AtomicBool::new(false),
+            from: from.to_owned(),
+            asks,
+            memory: Mutex::new(memory::Budget::new(Instant::now())),
         });
         let mut channel = Self {
             run,
@@ -120,13 +136,21 @@ impl Channel {
         &self.run.token
     }
 
-    /// The tool's server as a launch's first entry. Output: it, the run's token named and
+    /// The server as a launch's first entry. Output: it, the run's token named and
     /// never written.
     pub(super) fn server(&self) -> Entry {
         let socket = self.socket().display().to_string();
         Entry {
             name: tool::SERVER_NAME.to_owned(),
-            tools: vec![tool::ASK_TOOL.to_owned()],
+            tools: [
+                self.run.asks.then_some(tool::ASK_TOOL),
+                Some(memory::REMEMBER_TOOL),
+                Some(memory::RECALL_TOOL),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::to_owned)
+            .collect(),
             claude: claude_server(&socket),
             codex: codex_server(&socket),
         }
@@ -297,7 +321,8 @@ impl<'r> Connection<'r> {
             return false;
         };
         let number = self.run.asked.load(Ordering::SeqCst);
-        match tool::step(&request, &self.run.project, format!("call-{number}")) {
+        let key = format!("call-{number}");
+        match tool::step(&request, &self.run.project, key, self.run.asks) {
             Step::Reply(reply) => send(stream, &reply),
             Step::Ask(call, question) => match self.ask(&question) {
                 Ok(number) => {
@@ -312,7 +337,26 @@ impl<'r> Connection<'r> {
                 }
                 true
             }
+            Step::Memory(call, asked) => send(stream, &self.remembered(&call, &asked)),
             Step::Nothing => true,
+        }
+    }
+
+    /// Carries out a memory call within the run's bounds. Inputs: the call's id and the
+    /// call. Output: the reply.
+    fn remembered(&self, id: &Value, call: &memory::Call) -> Value {
+        let budget = &self.run.memory;
+        let taken = budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(call, Instant::now());
+        let done = taken.and_then(|()| {
+            let desk = self.run.desk.as_ref();
+            memory::run(desk, &self.run.project, &self.run.from, call)
+        });
+        match done {
+            Ok(data) => tool::said(id, &data),
+            Err(words) => tool::refused(id, words),
         }
     }
 

@@ -43,6 +43,41 @@ pub fn cut(text: &str, limit: usize, ellipsis: &str) -> String {
     shown
 }
 
+/// The most blanks, and the most line feeds, one run of them is drawn with.
+const BLANKS_MAX: usize = 16;
+const BLANK_LINES_MAX: usize = 3;
+const BLANK_MARK: &str = "[blank space]";
+
+/// Shows each long run of blanks short, so it can push no words out of sight. Input: the
+/// text. Output: it with such a run as a mark, on its own line when the run broke lines.
+pub fn squeeze(text: &str) -> String {
+    let blank = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\u{2800}' | '\u{3164}' | '\u{115f}' | '\u{1160}' | '\u{ffa0}'
+            )
+    };
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(blank) {
+        shown.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let end = tail.find(|c: char| !blank(c)).unwrap_or(tail.len());
+        let run = &tail[..end];
+        let feeds = run.matches('\n').count();
+        if feeds <= BLANK_LINES_MAX && run.chars().count() - feeds <= BLANKS_MAX {
+            shown.push_str(run);
+        } else {
+            let gap = if feeds == 0 { " " } else { "\n" };
+            shown.extend([gap, BLANK_MARK, gap]);
+        }
+        rest = &tail[end..];
+    }
+    shown.push_str(rest);
+    shown
+}
+
 /// Breaks text into lines no wider than a width, at spaces where it can.
 /// Inputs: text and a width above zero. Output: the lines; a newline always
 /// breaks, a longer word is split between drawn characters, one wider than the
@@ -133,7 +168,8 @@ pub fn pad(mut line: Line<'static>, limit: usize, glyphs: &Glyphs) -> Line<'stat
             kept.push(span);
             continue;
         }
-        let end = cut(&span.content, room, glyphs.ellipsis);
+        let more = [&*span.content, glyphs.ellipsis].concat();
+        let end = cut(&more, room, glyphs.ellipsis);
         room = room.saturating_sub(width(&end));
         kept.push(Span::styled(end, span.style));
         break;

@@ -348,7 +348,12 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "plugin.js" {
             &["./sdk/ui.js"]
         } else if name == "view.js" {
-            &["./view-chart.js", "./view-inputs.js", "./view-rich.js"]
+            &[
+                "./ask.js",
+                "./view-chart.js",
+                "./view-inputs.js",
+                "./view-rich.js",
+            ]
         } else if name == "view-chart.js" {
             &["./icons.js", "./view-inputs.js"]
         } else if name == "sections.js" {
