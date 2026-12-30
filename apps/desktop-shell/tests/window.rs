@@ -460,6 +460,8 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &["./terminals.js"]
         } else if name == "editor-box.js" {
             &["./editor-words.js", "./terminal-box.js"]
+        } else if name == "editor-asks.js" {
+            &["./terminals.js"]
         } else if name == "editor-words.js" {
             &[]
         } else if name == "terminal-settings.js" {

@@ -76,8 +76,9 @@ function rig(host) {
     for (const run of due) run();
     await settle();
   };
-  createEditorBox({ window, document, invoke });
+  const editor = createEditorBox({ window, document, invoke });
   const app = {
+    editor,
     calls,
     frame,
     names: () => calls.map(([command, args]) => args?.action ?? command.replace("editor_", "")),
@@ -404,4 +405,47 @@ test("every refusal the tab can get has its own sentence", () => {
     assert.ok(!lines.has(line), `${code} says what ${lines.get(line)} says`);
     lines.set(line, code);
   }
+});
+
+test("a caller is told when the editor is open, and at once when it already is", async () => {
+  const app = rig(states([READY]));
+  const first = app.editor.until("p1");
+  await app.show();
+  assert.deepEqual(await first, { open: true });
+  assert.deepEqual(await app.editor.until("p1"), { open: true });
+});
+
+test("a caller is told why the editor did not open, or that the owner left", async () => {
+  const failed = rig(states([READY], { editor_open: () => { throw "editor_server_start_failed"; } }));
+  const why = failed.editor.until("p1");
+  await failed.show();
+  assert.deepEqual(await why, { code: "editor_server_start_failed" });
+  const left = rig(states([{ state: "downloading", bytes: 1, total: 2 }]));
+  const gone = left.editor.until("p1");
+  await left.show();
+  await left.leave();
+  assert.deepEqual(await gone, { left: true });
+  const replaced = rig(states([READY]));
+  const older = replaced.editor.until("p2");
+  const newer = replaced.editor.until("p1");
+  assert.deepEqual(await older, { left: true });
+  await replaced.show();
+  assert.deepEqual(await newer, { open: true });
+});
+
+test("words about a waiting run stand on the tab while it starts and after it opens", async () => {
+  const app = rig(states([READY]));
+  let pressed = 0;
+  app.editor.tell("p1", "It runs once the editor is open.");
+  await app.show();
+  assert.match(app.text(), /It runs once the editor is open\./u);
+  app.editor.tell("p1", "The command was not run.", { label: "Run it elsewhere", run: () => { pressed += 1; } });
+  app.button("editor-asked").press();
+  app.button("editor-asked").press(false);
+  assert.equal(pressed, 1);
+  app.editor.tell("p2", "for another project");
+  assert.doesNotMatch(app.text(), /another project/u);
+  await app.leave();
+  await app.show();
+  assert.doesNotMatch(app.text(), /was not run/u);
 });

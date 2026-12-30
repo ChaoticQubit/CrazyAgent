@@ -15,6 +15,7 @@ const SENTENCES = Object.freeze({
   editor_platform_unqualified: ["The editor is not available on this system yet.", NO_RETRY],
   editor_action_invalid: ["The app and its engine do not agree. Restart CrazyAgent.", NO_RETRY],
   editor_not_open: "The project's editor is not open. Open it first.",
+  editor_command_invalid: "The app could not tell which command you meant. Press it again.",
   editor_not_listening: "The editor is still getting ready. Try again in a moment.",
   editor_unanswered: "The editor did not say that it showed this. Look there before you try again.",
   editor_not_shown: "The editor could not show this.",
