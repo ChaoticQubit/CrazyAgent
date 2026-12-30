@@ -365,7 +365,9 @@ impl Dispatch {
     /// Serves one action of the owner's editor. Input: the action. Output: the reply.
     pub(crate) fn editor(&self, action: serde_json::Value) -> Vec<u8> {
         #[cfg(unix)]
-        return self.editor.serve(self.agents.as_deref(), action);
+        return self
+            .editor_command(&action)
+            .unwrap_or_else(|| self.editor.serve(self.agents.as_deref(), action));
         #[cfg(not(unix))]
         {
             let _ = action;

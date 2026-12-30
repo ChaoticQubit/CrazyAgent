@@ -3544,9 +3544,115 @@ return { underSections };
 })();
 
 const __m19 = (() => {
+const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
+
+const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
+
+function picks() {
+  const saved = new Map                ();
+  return {
+    drawn(key        , stored        )       {
+      if (saved.get(key) !== stored) saved.delete(key);
+    },
+    older(key        , seen                    , stored        )          {
+      return seen !== stored && saved.get(key) !== stored;
+    },
+    wrote(key        , value        )       {
+      saved.set(key, value);
+    },
+  };
+}
+return { ELSEWHERE, UNWRITTEN, picks };
+})();
+
+const __m20 = (() => {
+const { get, save } = __m4;
+const { el, text } = __m0;
+const { ELSEWHERE, UNWRITTEN, picks } = __m19;
+const { codeOf, declined, titled } = __m8;
+const FILES                                                                                       = [
+  { value: "allow_all", label: "Allow all changes", means: "The editor, its terminals and its tasks may edit, delete and rename files in agent folders." },
+  { value: "no_delete_or_rename", label: "No delete or rename", means: "Files in agent folders can be edited, with Edit anyway too, but not deleted or renamed. Tools that delete as they go fail there." },
+  { value: "read_only", label: "Read only", means: "Nothing in the editor may write in agent folders, and Edit anyway is refused." },
+];
+const FULL = "Full access runs the editor without a sandbox, so this choice doesn't apply.";
+const HOOKS_HELP = "On, a commit made in the editor runs the scripts the project has as git hooks. Off, it runs none.";
+const RESTART = "A change closes this project's open editor. It takes effect when you open it again.";
+const WAITS = "Save or undo your change above first. Then you can change what the editor may do.";
+const UNSAVED = { access: "sandboxed", toolchains: [] };
+
+let note = "";
+let saved = false;
+const made = picks();
+
+const policyOf = (held              )         => (held.policy === null ? UNSAVED : JSON.parse(held.policy))          ;
+const filesOf = (policy        )        => FILES.find((each) => each.value === policy.ide_agent_files)?.value ?? "allow_all";
+const hooksOf = (policy        )         => String(policy.ide_git_hooks === true);
+
+function editorChoices(held              , waiting         )         {
+  if (waiting) return [titled("IDE", false), text(WAITS, "muted")];
+  const policy = policyOf(held);
+  const [files, hooks] = [filesOf(policy), hooksOf(policy)];
+  made.drawn("files", files);
+  made.drawn("hooks", hooks);
+  const selected = FILES.findIndex((each) => each.value === files);
+  return [
+    titled("IDE", saved),
+    el({
+      kind: "segmented", id: "editor-files", label: "IDE changes in agent folders", choices: FILES.map(({ value, label }) => ({ value, label })),
+      selected, change: { id: `editor:files:${files}`, inputs: ["editor-files"] },
+    }),
+    text(policy.access === "full" ? FULL : FILES[selected].means, "muted"),
+    el({
+      kind: "switch", id: "editor-hooks", label: "IDE git runs the project's hooks", on: hooks === "true",
+      change: { id: `editor:hooks:${hooks}`, inputs: ["editor-hooks"] },
+    }),
+    text(HOOKS_HELP, "muted"),
+    text(RESTART, "muted"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+  ];
+}
+
+async function store(host      , project        , which                   , seen                    , wanted        )                  {
+  const held = await get(host, project);
+  if (!held.ok) return UNWRITTEN;
+  const policy = policyOf(held.value);
+  const now = which === "files" ? filesOf(policy) : hooksOf(policy);
+  if (wanted === now) return "";
+  if (made.older(which, seen, now)) return ELSEWHERE;
+  const next = which === "files" ? { ide_agent_files: wanted } : { ide_git_hooks: wanted === "true" };
+  const { read_paths, hidden_paths, version } = held.value;
+  const done = await save(host, project, JSON.stringify({ ...policy, ...next }), read_paths, hidden_paths, version);
+  if (!done.ok) return declined(codeOf(done.refusal)) ? "" : UNWRITTEN;
+  made.wrote(which, wanted);
+  saved = true;
+  return "";
+}
+
+async function editorAct(
+  host      ,
+  project        ,
+  id        ,
+  inputs                                    ,
+  waiting         ,
+)                   {
+  const [own, which, seen] = id.split(":");
+  note = "";
+  saved = false;
+  if (own !== "editor") return false;
+  const wanted = inputs[`editor-${which}`];
+  const offered = which === "files" ? FILES.some((each) => each.value === wanted) : which === "hooks" && ["true", "false"].includes(wanted);
+  if (offered && !waiting) note = await store(host, project, which                     , seen, wanted);
+  return true;
+}
+return { editorChoices, editorAct };
+})();
+
+const __m21 = (() => {
 const { choices, get, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, option, titled, unread } = __m8;
+const { editorAct, editorChoices } = __m20;
 const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 const CHANGED = "Agent access changed since you opened it. The page now shows the saved access; make your change again.";
 
@@ -3647,6 +3753,7 @@ async function accessSection(host      , project        )                {
       { kind: "fold", title: "What Full access allows", open: false },
       text(FULL_ACCESS_WARNING, "muted"),
     )]),
+    ...editorChoices(held.value, draft !== null),
   );
 }
 
@@ -3698,6 +3805,7 @@ async function accessAct(host      , project        , id        , inputs        
   if (shown === null) return;
   note = "";
   saved = null;
+  if (await editorAct(host, project, id, inputs, draft !== null)) return;
   const at = id.indexOf(":");
   if (at > 0) pick(shown, id.slice(0, at), id.slice(at + 1), inputs);
   if (id === "access-undo") draft = null;
@@ -3706,7 +3814,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { accessSection, accessAct };
 })();
 
-const __m20 = (() => {
+const __m22 = (() => {
 const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, titled, unread } = __m8;
@@ -3858,7 +3966,7 @@ async function foldersAct(host      , project        , id        , inputs       
 return { foldersSection, foldersAct };
 })();
 
-const __m21 = (() => {
+const __m23 = (() => {
 const { button, el, stack, text } = __m0;
 const WORDS                                      = {
   project_files_no_git: "Files can be found once the project has a first commit.",
@@ -3890,7 +3998,7 @@ const WORDS                                      = {
   agents_copy_still_written:
     "The app can't tell whether everything this agent started before has ended, so the agent didn't start at Full access. Restart this computer, or start a new agent.",
   agents_copy_terminal_open:
-    "A terminal of this project still runs at the earlier access level, so the agent didn't start at Full access. Close the project's terminals, then try again.",
+    "A terminal of this project, in the app or in the project's editor, runs below Full access, so the agent didn't start at Full access. Close the project's terminals and the editor's, then try again.",
   agents_copy_terminal_unended:
     "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.",
   agents_copy_unsafe:
@@ -3989,10 +4097,10 @@ const leftOutWords = (count        )         => count === 1
 return { words, failed, leftOutWords };
 })();
 
-const __m22 = (() => {
+const __m24 = (() => {
 const { graph, saveGraph } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m21;
+const { words } = __m23;
 const { ago } = __m10;
 const { titled } = __m8;
 const NEXT_COMMIT = "It's tried again after the next commit.";
@@ -4067,10 +4175,10 @@ async function graphAct(host      , project        , id        , inputs         
 return { graphSection, graphAct };
 })();
 
-const __m23 = (() => {
+const __m25 = (() => {
 const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m21;
+const { words } = __m23;
 const { codeOf, declined, option, titled } = __m8;
 const MODES                                                                                             = [
   { value: "squash", label: "Squash", means: "Each accepted change set lands as one commit." },
@@ -4119,12 +4227,12 @@ async function landingAct(host      , project        , id        , inputs       
 return { landingSection, landingAct };
 })();
 
-const __m24 = (() => {
+const __m26 = (() => {
 const { saveSetup, setup } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { PLATFORMS, codeOf, prose, titled, unread } = __m8;
-const { graphAct, graphSection } = __m22;
-const { landingAct, landingSection } = __m23;
+const { graphAct, graphSection } = __m24;
+const { landingAct, landingSection } = __m25;
 const FAILURES                                      = {
   project_about_invalid: "The description is too long or has characters that can't be saved.",
   tech_stack_too_long: "Pick at most 32 tech stack items.",
@@ -4194,7 +4302,7 @@ async function generalAct(host      , project        , id        , inputs       
 return { generalSection, generalAct };
 })();
 
-const __m25 = (() => {
+const __m27 = (() => {
 const { moveState, placedOutside } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4212,7 +4320,7 @@ const WORDS                                   = {
   projects_move_stopped: "CrazyAgent closed before the folder was moved or copied, so the project stays where it was.",
   projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was moved.",
-  projects_move_terminals: "Close this project's terminals first.",
+  projects_move_terminals: "Close this project's terminals first, those in its editor too.",
   projects_move_exists: "Your projects folder already has a folder with this name. Nothing was moved.",
   projects_move_cross_volume: "This folder is on another disk, so it can't be moved. Use Copy.",
   projects_move_changed: "The folders changed since you were asked. Nothing was moved.",
@@ -4325,7 +4433,7 @@ async function moveAct(host      , project        , id        )                {
 return { moveSection, findAct, moveAct };
 })();
 
-const __m26 = (() => {
+const __m28 = (() => {
 const { rename } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, projectName } = __m8;
@@ -4357,7 +4465,7 @@ async function renameAct(host      , project        , inputs                    
 return { nameSection, renameAct };
 })();
 
-const __m27 = (() => {
+const __m29 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4413,32 +4521,10 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m28 = (() => {
-const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
-
-const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
-
-function picks() {
-  const saved = new Map                ();
-  return {
-    drawn(key        , stored        )       {
-      if (saved.get(key) !== stored) saved.delete(key);
-    },
-    older(key        , seen                    , stored        )          {
-      return seen !== stored && saved.get(key) !== stored;
-    },
-    wrote(key        , value        )       {
-      saved.set(key, value);
-    },
-  };
-}
-return { ELSEWHERE, UNWRITTEN, picks };
-})();
-
-const __m29 = (() => {
+const __m30 = (() => {
 const { commands, overview, saveCommandMode, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
-const { ELSEWHERE, UNWRITTEN, picks } = __m28;
+const { ELSEWHERE, UNWRITTEN, picks } = __m19;
 const { titled, unread } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -4547,7 +4633,7 @@ async function refreshAct(host      , project        , id        , inputs       
 return { refreshSection, refreshAct };
 })();
 
-const __m30 = (() => {
+const __m31 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4612,16 +4698,16 @@ async function removeAct(host      , project        , id        )               
 return { removeSection, removeAct };
 })();
 
-const __m31 = (() => {
+const __m32 = (() => {
 const { el, stack } = __m0;
-const { accessAct, accessSection } = __m19;
-const { foldersAct, foldersSection } = __m20;
-const { generalAct, generalSection } = __m24;
-const { findAct, moveAct, moveSection } = __m25;
-const { nameSection, renameAct } = __m26;
-const { poolSection, savePoolChoice } = __m27;
-const { refreshAct, refreshSection } = __m29;
-const { removeAct, removeSection } = __m30;
+const { accessAct, accessSection } = __m21;
+const { foldersAct, foldersSection } = __m22;
+const { generalAct, generalSection } = __m26;
+const { findAct, moveAct, moveSection } = __m27;
+const { nameSection, renameAct } = __m28;
+const { poolSection, savePoolChoice } = __m29;
+const { refreshAct, refreshSection } = __m30;
+const { removeAct, removeSection } = __m31;
 let poolNote = "";
 
 const SECTIONS                     = [
@@ -4670,7 +4756,7 @@ const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage, pickedTab } = __m17;
 const { underSections } = __m18;
-const { isSettings, settingsAct, settingsPage } = __m31;
+const { isSettings, settingsAct, settingsPage } = __m32;
 
 const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
 

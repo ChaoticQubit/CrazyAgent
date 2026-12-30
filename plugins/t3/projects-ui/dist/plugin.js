@@ -3190,7 +3190,7 @@ const WORDS                                      = {
   agents_copy_still_written:
     "The app can't tell whether everything this agent started before has ended, so the agent didn't start at Full access. Restart this computer, or start a new agent.",
   agents_copy_terminal_open:
-    "A terminal of this project still runs at the earlier access level, so the agent didn't start at Full access. Close the project's terminals, then try again.",
+    "A terminal of this project, in the app or in the project's editor, runs below Full access, so the agent didn't start at Full access. Close the project's terminals and the editor's, then try again.",
   agents_copy_terminal_unended:
     "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.",
   agents_copy_unsafe:

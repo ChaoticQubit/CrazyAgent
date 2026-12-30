@@ -224,6 +224,7 @@ fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder(
     fs::write(docs.join("note"), "seen").unwrap();
     assert!(!plain.contains(&text(&docs)));
     let paths = LaunchPaths {
+        editor: false,
         policy: Default::default(),
         reads: vec![text(&work), text(&docs), text(&legacy)],
         hidden: vec![text(&secret)],
@@ -264,6 +265,7 @@ fn a_hidden_folder_outside_the_project_or_gone_refuses_the_launch() {
     let outside = folders.root.join("outside");
     fs::create_dir(&outside).unwrap();
     let hidden = |path: &Path| LaunchPaths {
+        editor: false,
         policy: Default::default(),
         reads: Vec::new(),
         hidden: vec![text(path)],
@@ -287,6 +289,7 @@ fn a_hidden_folder_with_tracked_files_refuses_the_launch() {
     fs::write(folders.project.join("secret/key"), "held").unwrap();
     git(&folders.project, &["add", "secret/key"]);
     let paths = LaunchPaths {
+        editor: false,
         policy: Default::default(),
         reads: Vec::new(),
         hidden: vec![text(&folders.project.join("secret"))],

@@ -148,7 +148,17 @@ pub(super) struct Shell {
     pub(super) project: String,
     pub(super) began: super::Began,
     pub(super) run: (Owner, RunId),
+    /// Whether the project's editor shows it, and no tab of the app does.
+    editor: bool,
     _proxy: Option<ModelProxy>,
+}
+
+/// What a new project shell must be: at the choices the owner confirmed, when there are such,
+/// and at a level of the project's editor, for a shell that editor shows.
+#[derive(Default, Clone, Copy)]
+struct Wanted<'a> {
+    confirmed: Option<&'a LaunchPaths>,
+    editor: Option<AgentAccess>,
 }
 
 /// Claude Code's settings word takes this so its own screen does not ask the owner to
@@ -478,13 +488,14 @@ impl AgentCaps {
         Ok(Answer::Done)
     }
 
-    /// The project shells whose process has not ended, each with its project.
+    /// The project shells whose process has not ended, each with its project, save those an
+    /// editor shows, which end with it.
     fn running_shells(&self) -> Vec<(String, String)> {
         let held = self.held();
         let running = held
             .shells
             .iter()
-            .filter(|(_, shell)| self.shell_runs(shell));
+            .filter(|(_, shell)| !shell.editor && self.shell_runs(shell));
         running
             .map(|(id, shell)| (id.clone(), shell.project.clone()))
             .collect()
@@ -582,8 +593,33 @@ impl AgentCaps {
 
     fn shell(&self, project: &str, size: Size) -> Result<Answer, Refusal> {
         let root = self.project_root(project)?;
-        self.shell_at(project, &root, None, size)
+        self.shell_at(project, &root, Wanted::default(), size)
             .map(Answer::Opened)
+    }
+
+    /// Opens a new shell in a project's folder for its editor to show. Inputs: the project,
+    /// the level, the choices the owner confirmed for a command, if there is one, and the size.
+    /// Output: the terminal's id.
+    ///
+    /// # Errors
+    ///
+    /// `terminal_level_above` for a level above the project's saved one,
+    /// `terminal_command_changed` when the choices are no longer the confirmed ones, or the
+    /// refusals of opening a shell.
+    pub(crate) fn editor_shell(
+        &self,
+        project: &str,
+        level: AgentAccess,
+        confirmed: Option<&LaunchPaths>,
+        size: Size,
+    ) -> Result<String, Refusal> {
+        let root = self.project_root(project)?;
+        let wanted = Wanted {
+            confirmed,
+            editor: Some(level),
+        };
+        self.shell_at(project, &root, wanted, size)
+            .inspect_err(|refusal| start_refused("editor_shell", refusal))
     }
 
     /// The folder and the saved choices a shell of a project opens with now.
@@ -607,8 +643,23 @@ impl AgentCaps {
         size: Size,
         keys: &[u8],
     ) -> Result<String, Refusal> {
-        let id = self.shell_at(project, root, Some(confirmed), size)?;
-        let (owner, run) = self.opened(&self.held(), &id)?;
+        let wanted = Wanted {
+            confirmed: Some(confirmed),
+            editor: None,
+        };
+        let id = self.shell_at(project, root, wanted, size)?;
+        self.type_first(&id, keys)?;
+        Ok(id)
+    }
+
+    /// Types bytes into a shell just opened after its first output, or after two seconds. A
+    /// shell that takes no bytes is closed.
+    ///
+    /// # Errors
+    ///
+    /// The run's refusal of the bytes.
+    pub(crate) fn type_first(&self, id: &str, keys: &[u8]) -> Result<(), Refusal> {
+        let (owner, run) = self.opened(&self.held(), id)?;
         let deadline = Instant::now() + FIRST_OUTPUT;
         while self
             .runs
@@ -618,8 +669,7 @@ impl AgentCaps {
         {
             thread::sleep(FIRST_LOOK);
         }
-        self.type_or_close(&id, (owner, run), keys)?;
-        Ok(id)
+        self.type_or_close(id, (owner, run), keys)
     }
 
     /// Types bytes into a shell just opened and closes one that does not take them.
@@ -645,12 +695,21 @@ impl AgentCaps {
         &self,
         project: &str,
         root: &Path,
-        confirmed: Option<&LaunchPaths>,
+        wanted: Wanted<'_>,
         size: Size,
     ) -> Result<String, Refusal> {
         let mut held = self.held();
-        let paths = self.projects.launch_paths(project)?;
-        if confirmed.is_some_and(|confirmed| *confirmed != paths) {
+        let saved = self.projects.launch_paths(project)?;
+        let paths = match wanted.editor {
+            None => saved,
+            Some(level) => saved
+                .in_editor(level)
+                .ok_or_else(|| rejected("terminal_level_above"))?,
+        };
+        if wanted
+            .confirmed
+            .is_some_and(|confirmed| *confirmed != paths)
+        {
             return Err(rejected("terminal_command_changed"));
         }
         if held.closing {
@@ -702,6 +761,7 @@ impl AgentCaps {
             project: project.to_owned(),
             began,
             run: (owner, run),
+            editor: wanted.editor.is_some(),
             _proxy: reach.proxy,
         };
         held.shells.insert(id.clone(), shell);

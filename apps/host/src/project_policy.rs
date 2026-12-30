@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kernel_sandbox::access::AccessHooks;
 use kernel_sandbox::error::{SandboxError, invalid};
-use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
+use kernel_sandbox::policy::{AgentAccess, AgentFilesRule, AgentNetwork, AgentPolicy};
 use kernel_sandbox::profile::ProjectSandbox;
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
 use kernel_sandbox::python_tool::PythonTool;
@@ -79,6 +79,7 @@ struct Record {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Default))]
 pub struct LaunchPaths {
+    editor: bool,
     policy: AgentPolicy,
     reads: Vec<String>,
     hidden: Vec<String>,
@@ -87,10 +88,39 @@ pub struct LaunchPaths {
 }
 
 impl LaunchPaths {
+    /// The choices of a terminal the project's editor shows, which reaches no more than the
+    /// editor's own server at that level: no network at Sandboxed, and the project's choice
+    /// about agents' files. Input: the terminal's level. Output: the paths, none for a level
+    /// above the project's.
+    pub(crate) fn in_editor(mut self, level: AgentAccess) -> Option<Self> {
+        if level.wider_than(self.policy.access) {
+            return None;
+        }
+        self.policy.access = level;
+        if level == AgentAccess::Sandboxed {
+            self.policy.network = AgentNetwork::None;
+        }
+        self.editor = true;
+        Some(self)
+    }
+
+    /// What a project's shell may change in agents' folders: the project's choice for the
+    /// editor's terminals, everything for the owner's other shells.
+    pub(crate) fn agent_files(&self) -> AgentFilesRule {
+        match self.editor {
+            true => AgentFilesRule {
+                choice: self.policy.ide_agent_files,
+                older_agents: false,
+            },
+            false => AgentFilesRule::default(),
+        }
+    }
+
     /// The paths of the sandbox a server is checked in: a new project's policy with no
     /// folder of the owner's added.
     pub(crate) fn for_check() -> Self {
         Self {
+            editor: false,
             policy: new_project_policy(),
             reads: Vec::new(),
             hidden: Vec::new(),
@@ -183,6 +213,7 @@ impl LaunchPaths {
             folder => vec![folder.to_owned()],
         };
         Self {
+            editor: false,
             policy,
             reads: listed(read),
             hidden: listed(hidden),
@@ -205,6 +236,7 @@ impl LaunchPaths {
     #[cfg(test)]
     pub(crate) fn hiding(folder: &str) -> Self {
         Self {
+            editor: false,
             policy: AgentPolicy::default(),
             reads: Vec::new(),
             hidden: vec![folder.to_owned()],
@@ -389,6 +421,7 @@ fn unscoped(text: &str) -> bool {
 pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<LaunchPaths, Refusal> {
     let held = record(storage, project)?;
     Ok(LaunchPaths {
+        editor: false,
         policy: launch_policy(held.policy.as_deref())?,
         reads: held.read_paths,
         hidden: held.hidden_paths,

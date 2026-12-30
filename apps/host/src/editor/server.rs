@@ -629,6 +629,14 @@ impl Servers {
         }
     }
 
+    /// The bridge of a project's running editor, none while none runs.
+    pub(crate) fn bridge(&self, project: &str) -> Option<Arc<bridge::Served>> {
+        match &*locked(&self.known(project)?.stage) {
+            Stage::Running(running) => running.bridge.as_ref().map(Bridge::served),
+            _ => None,
+        }
+    }
+
     /// Whether a project's running editor would go on under this policy and folder.
     pub fn would_keep(&self, project: &str, policy: Policy, root: &Path) -> bool {
         let Some(slot) = self.known(project) else {
@@ -787,7 +795,7 @@ impl Servers {
         let server_data = folder.join("server-data");
         let extensions = folder.join("extensions");
         private(&extensions).map_err(|_| STATE)?;
-        let written = lock::write(folder, &server_data)?;
+        let written = lock::write(folder, &server_data, launch.policy.access)?;
         builtin::install(&extensions)?;
         let workspace = workspace::write(folder, &launch.root, &launch.agents)?;
         let (token_file, token) = token::issue(folder).map_err(|_| STATE)?;

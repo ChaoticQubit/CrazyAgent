@@ -68,7 +68,7 @@ test("a refused move says why, and a declined one says nothing", async () => {
   const busy = await open({ "owner.move_project": refused("projects_move_terminals") });
   await page(busy);
   await busy.act("move-project");
-  assert.ok(texts(await page(busy)).includes("Close this project's terminals first."));
+  assert.ok(texts(await page(busy)).includes("Close this project's terminals first, those in its editor too."));
   const declined = await open({ "owner.move_project": refused("owner_declined") });
   await page(declined);
   const before = texts(await page(declined));

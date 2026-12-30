@@ -12,12 +12,15 @@ use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
 use super::workspace::Section;
 use crate::agents::AgentCaps;
 use crate::layout::HOST_HOOKS;
-use crate::project_policy::{self, PROJECT_UNKNOWN};
+use crate::project_policy::{self, LaunchPaths, PROJECT_UNKNOWN};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+
+/// The refusal while the project has no running editor.
+const NOT_OPEN: &str = "editor_not_open";
 
 /// One thing the owner does with a project's editor. The shell sends it over the owner's
 /// own request; no capability and no plugin reaches it.
@@ -45,6 +48,11 @@ enum Action {
         policy: Option<String>,
     },
     Seats {},
+    Reveal {
+        project: String,
+        agent: Option<String>,
+        path: String,
+    },
 }
 
 /// The editor of one host: its build and its servers.
@@ -159,11 +167,37 @@ impl EditorHost {
                     });
                 Ok(json!({ "keeps": keeps }))
             }
+            Action::Reveal {
+                project,
+                agent,
+                path,
+            } => {
+                let bridge = self.servers.bridge(&project).ok_or(NOT_OPEN)?;
+                bridge.reveal(agent.as_deref(), &path)?;
+                Ok(json!({ "shown": true }))
+            }
             Action::Stop { project } => {
                 self.servers.stop(&project)?;
                 Ok(json!({ "running": false }))
             }
         }
+    }
+
+    /// Types a command the owner confirmed into a new terminal that the project's open editor
+    /// shows, once it shows it. Inputs: the project, the choices confirmed and the bytes.
+    /// Output: the terminal's id.
+    ///
+    /// # Errors
+    ///
+    /// `editor_not_open`, or a fixed code on which nothing was typed.
+    pub(crate) fn run(
+        &self,
+        project: &str,
+        confirmed: &LaunchPaths,
+        keys: &[u8],
+    ) -> Result<String, String> {
+        let bridge = self.servers.bridge(project).ok_or(NOT_OPEN)?;
+        bridge.run(confirmed, keys)
     }
 
     fn state_reply(&self, running: bool) -> Result<Value, String> {

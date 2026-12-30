@@ -40,6 +40,8 @@ mod account_home;
 mod codex;
 #[cfg(target_os = "macos")]
 pub(crate) mod detached;
+#[cfg(target_os = "macos")]
+mod editor_shell;
 mod harness_file;
 #[cfg(target_os = "macos")]
 mod installed;
