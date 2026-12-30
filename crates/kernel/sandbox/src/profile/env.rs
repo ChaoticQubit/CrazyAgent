@@ -73,15 +73,21 @@ impl From<LineageToken> for String {
 }
 
 /// The variables that point an agent's tools at its caches: uv's cache, the pnpm store, the only
-/// store variable pnpm 12 reads, pnpm's metadata, and the folder pnpm locks its store in, which is
-/// the shared `/tmp` when it is not set. [`agent_process_env`] keeps a harness from replacing one
-/// the sandbox set.
-pub const TOOL_CACHE_ENV: [&str; 4] = [
+/// store variable pnpm 12 reads, pnpm's metadata, the folder pnpm locks its store in, which is
+/// the shared `/tmp` when it is not set, and how pnpm brings a package out of its store, which
+/// pnpm reads before a project's `pnpm-workspace.yaml`. [`agent_process_env`] keeps a harness from
+/// replacing one the sandbox set.
+pub const TOOL_CACHE_ENV: [&str; 5] = [
     "UV_CACHE_DIR",
     "pnpm_config_store_dir",
     "pnpm_config_cache_dir",
     "XDG_RUNTIME_DIR",
+    "pnpm_config_package_import_method",
 ];
+
+/// How an agent's pnpm brings a package out of its store: as a clone or a copy, never as a hard
+/// link, so no file of the store is also a file of a project.
+pub(super) const PNPM_IMPORT: &str = "clone-or-copy";
 
 /// Tells whether one variable may reach an agent process with this value: a name
 /// [`agent_env_refused`] accepts, a fixed [`AGENT_GIT_ENV`] pair, a model key name holding the

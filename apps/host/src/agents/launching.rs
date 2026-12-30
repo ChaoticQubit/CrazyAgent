@@ -511,6 +511,7 @@ impl AgentCaps {
                 agent: &record.id,
                 harness: &record.harness,
                 began: &began,
+                servers: servers.plugged(&added.servers).collect(),
                 in_checkout: worktree == record.root,
                 choice: paths.policy().home_caches,
                 home: &leaves.home,
