@@ -12,6 +12,7 @@ pub mod places;
 pub mod route;
 pub mod run;
 pub mod screen;
+mod sheet;
 mod switched;
 pub mod terminal_area;
 pub mod view;

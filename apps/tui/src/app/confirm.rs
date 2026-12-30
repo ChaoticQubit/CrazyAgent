@@ -2,35 +2,33 @@
 //! key press answers. A page's plugin cannot draw on it, answer it or press its keys.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use kernel_plugin_host::generated::permissions::CONFIRMED;
 use serde_json::{Value, json};
 
 use super::screen::{plain, spelled};
+use super::sheet::Sheet;
 use super::{App, Effect};
 use crate::js_host::HostCall;
 use crate::keys::Key;
 
-/// How long a drawn prompt ignores the confirming key, so a key typed before it was seen
+/// How long a prompt whose last row was just drawn ignores the confirming key, so a key typed before it was seen
 /// confirms nothing.
 pub const CONFIRM_DWELL_MS: u64 = 300;
-
-const PAGE_LINES: usize = 10;
 
 struct Ask {
     page: u64,
     plugin: String,
     label: String,
     call: HostCall,
-    drawn: Option<Instant>,
+    sheet: Sheet,
 }
 
 /// The calls waiting on the owner, oldest first.
 #[derive(Default)]
 pub(crate) struct Asks {
     waiting: VecDeque<Ask>,
-    pub(crate) scroll: usize,
 }
 
 /// What the screen draws of the oldest waiting call.
@@ -66,7 +64,7 @@ impl Asks {
             plugin: plugin.to_owned(),
             label: label.to_owned(),
             call,
-            drawn: None,
+            sheet: Sheet::default(),
         });
     }
 
@@ -101,39 +99,25 @@ impl App {
         })
     }
 
-    /// The prompt reached the screen; the confirming key counts from its dwell on.
-    pub(crate) fn prompt_drawn(&mut self, now: Instant) {
-        if let Some(ask) = self.asks.waiting.front_mut() {
-            ask.drawn.get_or_insert(now);
-        }
+    /// How far the owner has seen the prompt, none while no call waits on the owner.
+    pub(super) fn prompt_sheet(&mut self) -> Option<&mut Sheet> {
+        self.asks.waiting.front_mut().map(|ask| &mut ask.sheet)
     }
 
     /// Takes one key while the prompt is up. Inputs: the key and when it was typed.
     pub(crate) fn confirm_key(&mut self, key: &Key, typed: Instant) {
-        let dwell = Duration::from_millis(CONFIRM_DWELL_MS);
-        let seen = self
-            .asks
-            .waiting
-            .front()
-            .and_then(|ask| ask.drawn)
-            .is_some_and(|drawn| typed >= drawn + dwell);
+        let Some(sheet) = self.prompt_sheet() else {
+            return;
+        };
         let yes = match key {
-            Key::Char('y') if seen => true,
+            _ if sheet.turn(key) => return,
+            Key::Char('y') if sheet.answers(typed) => true,
             Key::Char('n') | Key::Esc => false,
-            Key::PageUp => {
-                self.asks.scroll = self.asks.scroll.saturating_sub(PAGE_LINES);
-                return;
-            }
-            Key::PageDown => {
-                self.asks.scroll = self.asks.scroll.saturating_add(PAGE_LINES);
-                return;
-            }
             _ => return,
         };
         let Some(ask) = self.asks.waiting.pop_front() else {
             return;
         };
-        self.asks.scroll = 0;
         let (page, call) = (ask.page, ask.call);
         let mut pages = self.pages.iter_mut().chain(&mut self.leaving);
         let held = pages.find(|held| held.serial == page);
