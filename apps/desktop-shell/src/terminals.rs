@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -566,7 +567,8 @@ async fn type_bytes(
 /// so queries in what it already printed are not answered again. A program that ended or a
 /// host that was lost is told once, and nothing is read after it. A message's Enter follows
 /// its paste after [`ENTER_REST`]: until then what the wire asks next waits, output is still
-/// read, and a view that closes still has the Enter typed.
+/// read, and a view that closes still has the Enter typed. While `tell` waits for the view no
+/// output is read, and what the wire asks still goes to the host.
 pub async fn pump<F, T>(
     session: &Session,
     terminal: &str,
@@ -585,6 +587,7 @@ pub async fn pump<F, T>(
     let mut over = false;
     let mut lost = 0;
     let mut entering: Option<(tokio::time::Instant, Vec<u8>)> = None;
+    let mut telling: Option<Pin<Box<T>>> = None;
     loop {
         let due = entering.as_ref().map(|(at, _)| *at);
         let step = tokio::select! {
@@ -626,7 +629,11 @@ pub async fn pump<F, T>(
                 }
                 Some(_) => Ok(()),
             },
-            () = tokio::time::sleep(gap), if !over => match read(session, terminal, from).await {
+            () = async { telling.as_mut().expect("a view is told").await }, if telling.is_some() => {
+                telling = None;
+                Ok(())
+            }
+            () = tokio::time::sleep(gap), if !over && telling.is_none() => match read(session, terminal, from).await {
                 Err(Ending::Lost) if lost < LOST_READS_MAX => {
                     lost += 1;
                     gap = LOST_WAIT;
@@ -645,7 +652,7 @@ pub async fn pump<F, T>(
                             dropped: output.dropped,
                             quiet,
                         };
-                        tell(fed).await;
+                        telling = Some(Box::pin(tell(fed)));
                     }
                     quiet &= full;
                     gap = match () {
@@ -664,6 +671,9 @@ pub async fn pump<F, T>(
         if let Err(ending) = step {
             over = true;
             entering = None;
+            if let Some(told) = telling.take() {
+                told.await;
+            }
             tell(Fed::Ended { view, ending }).await;
         }
     }
