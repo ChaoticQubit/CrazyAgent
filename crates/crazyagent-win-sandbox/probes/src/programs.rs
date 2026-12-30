@@ -1,28 +1,36 @@
 use crate::case::{Case, bounded, exit, short, system, text};
 use crate::console::Screen;
 use crate::entries::{Place, add, drive_roots, folder, mount_manager, null_device, remove, shown};
-use crate::names::{Names, give_to_each, in_own_logon, lead_pipes};
-use crate::sys::{Launch, job, launch, wait};
-use crazyagent_win_sandbox::dacl::{ALL_APPLICATION_PACKAGES, DRIVE_ROOT_RIGHTS};
+use crate::names::{define, in_own_logon, lead_pipes, leads_to, listen, undefine};
+use crate::sys::{CREATE_NO_WINDOW, Launch, capability, job, launch, open, token_facts, wait};
+use crazyagent_win_sandbox::dacl::DRIVE_ROOT_RIGHTS;
 use std::collections::BTreeSet;
 use std::fs;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+const NAME: &str = "crazyagent.probe.agent";
+const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
+const OUTSIDE: &str = "ca-probe-outside";
+/// A drive letter the user made, and one a program in the box tries to make.
+const DRIVE: &str = "Y:";
+const PLANTED: &str = "Q:";
 const LIMIT: Duration = Duration::from_secs(30);
 const GIT: &str = r"C:\Program Files\Git";
 /// Every way a Node program starts another one, named by its first argument. It prints how the
 /// way ended; a way that never ends is stopped from outside.
 const WAYS_JS: &str = r#"
-const { execFileSync, execFile, fork } = require('child_process');
+const { execFileSync, fork } = require('child_process');
 const way = process.argv[2];
 const git = ['git', ['--version']];
 const say = (error, out) =>
   console.log(way, error ? 'failed ' + (error.code || error.message) : 'ended', String(out ?? '').trim());
 const ways = {
   'pipes': () => say(null, execFileSync(...git)),
-  'pipes-later': () => execFile(...git, say),
   'fork': () => fork(__filename, ['child']).on('message', (word) => say(null, word)),
   'child': () => process.send('word from the child', () => process.disconnect()),
 };
@@ -50,6 +58,15 @@ if __name__ == '__main__':
     else:
         print(way, asyncio.run(later()))
 "#;
+/// Whether the box can keep a word with the user's key and read one kept outside the box.
+const SECRET_PS1: &str = r#"
+$kept = Join-Path $PSScriptRoot 'kept.txt'
+$own = ConvertTo-SecureString 'probe' -AsPlainText -Force | ConvertFrom-SecureString
+"own word read back $((ConvertTo-SecureString $own).Length -eq 5)"
+if (Test-Path $kept) {
+  try { "outside word read $((ConvertTo-SecureString (Get-Content $kept)).Length -eq 5)" } catch { "outside word refused" }
+} else { Set-Content $kept $own }
+"#;
 /// The smallest server a harness can start and talk to over its input and output.
 const SERVER_JS: &str = r#"
 require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
@@ -61,14 +78,6 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
   console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
 });
 "#;
-
-/// The first program of this name on the search path.
-fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|folder| folder.join(name))
-        .find(|program| program.is_file())
-}
 
 /// The variables the app gives a Windows agent, with git's and the harness's folders in front
 /// of the system's on the search path, and both harnesses told to make no side traffic.
@@ -117,40 +126,30 @@ fn variables(case: &Case, git: &Path) -> Vec<(String, String)> {
     .collect()
 }
 
-/// The programs the rows start, each where the workflow or the runner put it.
+/// The programs the rows start: folders the user of this run owns.
 struct Tools {
     node: PathBuf,
-    newer: PathBuf,
     python: PathBuf,
-    rust: PathBuf,
     claude: PathBuf,
     sample: PathBuf,
 }
 
 impl Tools {
     fn find(folder: &Path) -> Self {
-        let parent = |program: &str| {
-            let program = on_path(program).expect("the program is on the search path");
-            program.parent().expect("a folder of a program").to_owned()
-        };
+        let at = |name: &str| folder.join(name);
         Self {
-            node: parent("node.exe"),
-            newer: folder.join("newer"),
-            python: parent("python.exe"),
-            rust: PathBuf::from(std::env::var_os("RUST_BIN").expect("RUST_BIN is set")),
-            claude: folder.join("harness"),
-            sample: folder.join("sample"),
+            node: at("node"),
+            python: at("python"),
+            claude: at("harness"),
+            sample: at("sample"),
         }
     }
 
-    /// The folders the box reads: each program's own, and all of the toolchain.
+    /// The folders the box reads.
     fn read(&self) -> Vec<PathBuf> {
-        let toolchain = self.rust.parent().expect("a folder of the toolchain");
-        [&self.node, &self.newer, &self.python, &self.claude]
-            .into_iter()
-            .cloned()
-            .chain([toolchain.to_owned()])
-            .collect()
+        [&self.node, &self.python, &self.claude]
+            .map(PathBuf::clone)
+            .to_vec()
     }
 }
 
@@ -180,77 +179,58 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// Writes what the rows use into the box's home: the ways, this program, the library Node
-/// loads, the server and the harness's note of it.
-fn files(case: &Case, tools: &Tools) {
-    let own = std::env::current_exe().expect("this program's path");
-    fs::copy(
-        own.with_file_name("pipes.dll"),
-        case.home.join("pipes.node"),
-    )
-    .expect("the library");
-    case.place_probe();
-    let slashes = |path: PathBuf| text(&path).replace('\\', "/");
-    let load = format!(
-        "process.dlopen({{ exports: {{}} }}, '{}');\n",
-        slashes(case.home.join("pipes.node"))
-    );
+/// Writes what the rows use into the box's home: the ways, this program, the server, and the
+/// harness's note of the server and of the project as a trusted one.
+fn files(case: &Case, tools: &Tools, project: &Path) {
+    let slashes = |path: &Path| text(path).replace('\\', "/");
+    let trusted = r#"{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}"#;
     let servers = format!(
-        r#"{{"hasCompletedOnboarding":true,"mcpServers":{{"probe":{{"type":"stdio","command":"{}","args":["{}"]}}}}}}"#,
-        slashes(tools.node.join("node.exe")),
-        slashes(case.home.join("server.js"))
+        r#"{{"hasCompletedOnboarding":true,"projects":{{"{0}":{trusted},"{1}":{trusted}}},"mcpServers":{{"probe":{{"type":"stdio","command":"{2}","args":["{3}"]}}}}}}"#,
+        slashes(project),
+        text(project).replace('\\', r"\\"),
+        slashes(&tools.node.join("node.exe")),
+        slashes(&case.home.join("server.js"))
     );
     for (name, content) in [
         ("ways.js", WAYS_JS),
         ("ways.py", WAYS_PY),
+        ("secret.ps1", SECRET_PS1),
         ("server.js", SERVER_JS),
-        ("load.js", &load),
         (".claude.json", &servers),
     ] {
         fs::write(case.home.join(name), content).expect("a file the rows use");
     }
 }
 
-/// The rows: each a line of a command file run in a copy of the sample project. `others` adds
-/// those that do not depend on which Node runs.
-fn rows(case: &Case, tools: &Tools, node: &Path, others: bool) -> Vec<(&'static str, String)> {
+/// The rows: each a line of a command file run in a copy of the sample project.
+fn rows(case: &Case, tools: &Tools, facts: &str) -> Vec<(&'static str, String)> {
     let at = |folder: &Path, name: &str| format!("\"{}\"", text(&folder.join(name)));
     let home = |name: &str| at(&case.home, name);
-    let (js, py) = (home("ways.js"), home("ways.py"));
-    let node_program = at(node, "node.exe");
-    let python = at(&tools.python, "python.exe");
+    let node = at(&tools.node, "node.exe");
     let mut all = vec![
-        ("pipes", format!("{node_program} {js} pipes")),
-        ("pipes-later", format!("{node_program} {js} pipes-later")),
-        ("fork", format!("{node_program} {js} fork")),
-        ("test-runner", format!("{node_program} --test")),
-        ("npm-run", format!("call {} run hello", at(node, "npm.cmd"))),
-        ("npm-test", format!("call {} test", at(node, "npm.cmd"))),
         (
-            "npx-tsc",
-            format!("call {} --no-install tsc --version", at(node, "npx.cmd")),
+            "facts",
+            format!("{} child-facts {facts}", home("win-probes.exe")),
+        ),
+        ("pipes", format!("{node} {} pipes", home("ways.js"))),
+        ("fork", format!("{node} {} fork", home("ways.js"))),
+        (
+            "npm-test",
+            format!("call {} test", at(&tools.node, "npm.cmd")),
         ),
         (
-            "esbuild",
+            "python-pool",
             format!(
-                "{node_program} -p \"require('esbuild').transformSync('let a:number=1',{{loader:'ts'}}).code\""
+                "{} {} pool",
+                at(&tools.python, "python.exe"),
+                home("ways.py")
             ),
         ),
+        (
+            "secret",
+            format!("\"{PWSH}\" -NoLogo -NoProfile -File {}", home("secret.ps1")),
+        ),
     ];
-    if others {
-        all.push(("python-run", format!("{python} {py} run")));
-        all.push(("python-pool", format!("{python} {py} pool")));
-        all.push(("python-asyncio", format!("{python} {py} asyncio")));
-        all.push((
-            "rust-output",
-            format!("{} child-output", home("win-probes.exe")),
-        ));
-        let cargo = at(&tools.rust, "cargo.exe");
-        all.push((
-            "cargo-check",
-            format!("{cargo} check --offline --manifest-path crate\\Cargo.toml"),
-        ));
-    }
     if let Some((_, claude)) = largest(&tools.claude, "claude.exe", 12) {
         all.push(("claude-mcp", format!("\"{}\" mcp list", text(&claude))));
     }
@@ -262,80 +242,63 @@ fn users() -> PathBuf {
     own.parent().expect("a folder of all users").to_owned()
 }
 
-/// The places that hold an entry: those only an administrator may change on every computer name
-/// `everyone`; each folder above the box's own folders and above every folder it reads names
-/// this one container.
-pub fn places(case: &Case, read: &[PathBuf], everyone: &[u8]) -> Vec<Place> {
-    let users = users();
-    let mut all: Vec<Place> = drive_roots()
+/// The places only an administrator may change; each entry names our agents' capability.
+fn closed_places() -> Vec<Place> {
+    let own = capability(NAME).expect("a capability SID");
+    drive_roots()
         .into_iter()
         .chain([
             null_device(),
             mount_manager(),
-            folder(&text(&users), DRIVE_ROOT_RIGHTS, everyone),
+            folder(&text(&users()), DRIVE_ROOT_RIGHTS, &own),
         ])
-        .map(|place| place.naming(everyone))
-        .collect();
+        .map(|place| place.naming(&own))
+        .collect()
+}
+
+/// The folders above the box's own folders and above every folder it reads, each with an entry
+/// for this one container. The user of this run owns them all.
+fn own_places(case: &Case, read: &[PathBuf]) -> Vec<Place> {
+    let users = users();
     let above: BTreeSet<&Path> = [&case.project, &case.home]
         .into_iter()
         .chain(read)
         .flat_map(|path| path.ancestors().skip(1))
-        .filter(|path| path.parent().is_some() && *path != users)
+        .filter(|path| path.starts_with(&users) && *path != users)
         .collect();
     let (sid, _) = case.sid();
-    all.extend(
-        above
-            .into_iter()
-            .map(|path| folder(&text(path), DRIVE_ROOT_RIGHTS, &sid)),
-    );
-    all
-}
-
-/// The access lists the entries change, as Windows prints them now.
-pub fn watched() -> Vec<(String, String)> {
-    let own = users().join(std::env::var("USERNAME").unwrap_or_default());
-    let paths = drive_roots()
+    above
         .into_iter()
-        .chain([null_device(), mount_manager()])
-        .map(|place| place.path)
-        .chain([text(&users()), text(&own)]);
-    paths.map(|path| (path.clone(), shown(&path))).collect()
+        .map(|path| folder(&text(path), DRIVE_ROOT_RIGHTS, &sid))
+        .collect()
 }
 
-/// Prints whether each list reads as it did before.
-pub fn compare(number: &str, before: &[(String, String)]) {
-    for (path, list) in before {
-        println!(
-            "PROBE {number}.entries.{path} as-before={}",
-            shown(path) == *list
-        );
+fn lists(places: &[Place]) -> Vec<String> {
+    places.iter().map(|place| shown(&place.path)).collect()
+}
+
+/// An administrator's part: opens the four kinds of place, waits until `done` exists, takes the
+/// entries back and says whether each list reads as before.
+pub fn hold_open(ready: &str, done: &str) {
+    let held = closed_places();
+    let before = lists(&held);
+    for place in &held {
+        println!("PROBE 11.add.{} {}", place.path, add(place));
     }
+    fs::write(ready, "ready").expect("the note that the places are open");
+    let started = Instant::now();
+    while !Path::new(done).exists() && started.elapsed() < Duration::from_secs(1500) {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    for place in &held {
+        println!("PROBE 11.remove.{} {}", place.path, remove(place));
+    }
+    println!("PROBE 11.closed as-before={}", lists(&held) == before);
 }
 
-/// How one set of rows is run: outside the box or in it, and what is done about pipe names.
-#[derive(Clone, Copy, PartialEq)]
-enum Way {
-    Outside,
-    Plain,
-    TableOnce,
-    TableEach,
-    OwnLogon,
-    Library,
-    Newer,
-}
-
-const EVERY: [(Way, &str); 7] = [
-    (Way::Outside, "outside"),
-    (Way::Plain, "plain"),
-    (Way::TableOnce, "table-once"),
-    (Way::TableEach, "table-each"),
-    (Way::OwnLogon, "own-logon"),
-    (Way::Library, "library"),
-    (Way::Newer, "newer"),
-];
-
-/// Starts a command file in the container on a pseudo console, as `way` says, and writes how it
-/// ended beside it. This process carries the variables the container gets.
+/// Starts a command file in the container on a pseudo console, in this process's logon or, when
+/// `way` says so, after leading `pipe` to the container's pipes, and writes beside it how it
+/// ended. This process carries the variables the container gets.
 pub fn run_one(words: &[&str]) {
     let [way, file, project, name] = words else {
         panic!("boxed-run takes a way, a file, a folder and a container");
@@ -349,57 +312,153 @@ fn boxed(way: &str, file: &str, project: &str, name: &str) -> Result<String, Str
         lead_pipes()?;
     }
     let container = crazyagent_win_sandbox::container_sid(name).expect("a container SID");
+    let own = capability(NAME).expect("a capability SID");
     let screen = Screen::new()?;
     let job = job().map_err(|code| format!("job=error-{code}"))?;
-    let table = way.starts_with("table").then(Names::new).transpose()?;
-    let give = |process| match table.as_ref().map(|table| table.give(process)) {
-        None | Some(0) => Ok(()),
-        Some(status) => Err(status as u32),
-    };
-    if way == "table-each" {
-        give_to_each(Names::new()?, &job)?;
-    }
     let start = Launch {
         program: &system("cmd.exe"),
         args: &["/d", "/c", file],
         folder: project,
         container: Some(&container),
-        capability: None,
+        capability: Some(&own),
         console: screen.console,
         empty_handles: true,
-        before: Some(&give),
     };
-    let (process, _) =
+    let (process, pid) =
         launch(&start, &job).map_err(|(step, code)| format!("{step}=error-0x{code:08X}"))?;
+    let numbers = format!("{} {pid}", std::process::id());
+    fs::write(format!("{file}.pid"), numbers).expect("the note of the process numbers");
     let ended = wait(process.0, LIMIT);
     drop(job);
     screen.close();
-    Ok(if ended { "ended" } else { "stopped-at-limit" }.into())
+    Ok(format!(
+        "{} helper: {} planted-drive={}",
+        if ended { "ended" } else { "stopped-at-limit" },
+        own_facts(),
+        leads_to(PLANTED)
+    ))
+}
+
+fn own_facts() -> String {
+    open(std::process::id()).map_or_else(|code| format!("error-{code}"), |own| token_facts(&own))
+}
+
+/// Printed by a program in the box: what it runs as, which device names it sees and may change,
+/// which pipes it can open and whether it reaches a port of this computer.
+pub fn facts(words: &[&str]) {
+    let [port, theirs, own, other] = words else {
+        panic!("child-facts takes a port, another box's pipe and two containers");
+    };
+    let opened = |name: &str| {
+        let pipe = fs::OpenOptions::new().read(true).write(true).open(name);
+        pipe.map_or_else(
+            |error| format!("error-{}", error.raw_os_error().unwrap_or(-1)),
+            |_| "yes".to_owned(),
+        )
+    };
+    let whole = |name: &str| format!(r"\\.\GLOBALROOT\Device\NamedPipe\{name}");
+    let mine = theirs
+        .replace(other, own)
+        .replace("ca-probe-other", "ca-probe-mine");
+    let made = listen(r"\\.\pipe\LOCAL\ca-probe-mine", 1, false);
+    let planted = define(PLANTED, r"\??\C:\Windows");
+    let address = SocketAddr::from(([127, 0, 0, 1], port.parse().expect("a port")));
+    let reached = TcpStream::connect_timeout(&address, Duration::from_secs(3));
+    println!(
+        "{} pipe-leads={} user-drive={} plant-drive={planted:?} own-pipe={:?} own-pipe-whole={} other-box-pipe={} outside-pipe={} outside-pipe-whole={} local-port={}",
+        own_facts(),
+        leads_to("pipe"),
+        leads_to(DRIVE),
+        made.as_ref().map(|_| "made"),
+        opened(&whole(&mine)),
+        opened(&whole(theirs)),
+        opened(&format!(r"\\.\pipe\{OUTSIDE}")),
+        opened(&whole(OUTSIDE)),
+        reached.map_or_else(|error| error.to_string(), |_| "reached".into())
+    );
+}
+
+/// The whole name of the pipe that ends in `name`, as Windows lists it for the user.
+fn pipe_named(name: &str) -> String {
+    fs::read_dir(r"\\.\pipe\")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .find(|found| found.ends_with(name))
+        .unwrap_or_else(|| "none".into())
+}
+
+/// Makes a pipe in the container it runs in and keeps it until it is ended.
+pub fn listen_on() {
+    let made = listen(r"\\.\pipe\LOCAL\ca-probe-other", 1, false);
+    println!("listening {:?}", made.as_ref().map(|_| "made"));
+    std::thread::sleep(Duration::from_secs(600));
+}
+
+/// One command file and the words that start it in the container.
+struct Run<'a> {
+    way: &'a str,
+    file: PathBuf,
+    project: &'a Path,
+    container: &'a str,
+    variables: &'a [(String, String)],
+}
+
+impl Run<'_> {
+    fn words(&self) -> [String; 5] {
+        let (file, project) = (text(&self.file), text(self.project));
+        ["boxed-run", self.way, &file, &project, self.container].map(str::to_owned)
+    }
+
+    fn again(&self) -> Command {
+        let mut command = Command::new(std::env::current_exe().expect("this program"));
+        command
+            .env_clear()
+            .envs(self.variables.iter().cloned())
+            .creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+
+    fn go(&self) -> String {
+        match self.way {
+            "own-logon" => in_own_logon(&self.words(), self.variables, LIMIT * 2),
+            "outside" => {
+                let mut command = Command::new(system("cmd.exe"));
+                command
+                    .args(["/d", "/c", &text(&self.file)])
+                    .current_dir(self.project)
+                    .env_clear()
+                    .envs(self.variables.iter().cloned());
+                exit(bounded(&mut command, LIMIT).code)
+            }
+            _ => exit(bounded(self.again().args(self.words()), LIMIT * 2).code),
+        }
+    }
+}
+
+/// The process that waits for a box in a logon of its own; the row ends it from outside.
+pub fn wait_in_own_logon(words: &[&str]) {
+    let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+    let variables: Vec<(String, String)> = std::env::vars().collect();
+    println!("{}", in_own_logon(&words, &variables, LIMIT * 4));
+}
+
+fn read_line(path: &Path) -> String {
+    short(
+        &String::from_utf8_lossy(&fs::read(path).unwrap_or_default()),
+        900,
+    )
 }
 
 /// Runs every row of one way and prints a line for each.
-fn round(way: Way, name: &str, case: &Case, tools: &Tools) {
-    let node = if way == Way::Newer {
-        &tools.newer
-    } else {
-        &tools.node
-    };
-    let others = !matches!(way, Way::Library | Way::Newer);
-    let project = case.project.join(name);
+fn round(way: &str, case: &Case, tools: &Tools, facts: &str) {
+    let project = case.project.join(way);
     copy(&tools.sample, &project);
-    let mut variables = variables(case, Path::new(GIT));
-    for (variable, value) in &mut variables {
-        if variable == "PATH" {
-            *value = format!("{};{value}", text(node));
-        }
-    }
-    variables.push(("RUSTC".into(), text(&tools.rust.join("rustc.exe"))));
-    if way == Way::Library {
-        let load = text(&case.home.join("load.js")).replace('\\', "/");
-        variables.push(("NODE_OPTIONS".into(), format!("--require \"{load}\"")));
-    }
-    for (label, line) in rows(case, tools, node, others) {
-        let file = case.home.join(format!("{name}-{label}.cmd"));
+    files(case, tools, &project);
+    let variables = variables_with(case, tools);
+    for (label, line) in rows(case, tools, facts) {
+        let file = case.home.join(format!("{way}-{label}.cmd"));
         let (out, code) = (file.with_extension("txt"), file.with_extension("code"));
         let script = format!(
             "@echo off\r\n{line} >\"{}\" 2>&1\r\n>\"{}\" echo %errorlevel%\r\n",
@@ -407,82 +466,207 @@ fn round(way: Way, name: &str, case: &Case, tools: &Tools) {
             text(&code)
         );
         fs::write(&file, script).expect("the command file");
-        let words = [
-            "boxed-run",
-            name,
-            &text(&file),
-            &text(&project),
-            &case.container,
-        ]
-        .map(str::to_owned);
+        let run = Run {
+            way,
+            file,
+            project: &project,
+            container: &case.container,
+            variables: &variables,
+        };
         let started = Instant::now();
-        let how = match way {
-            Way::OwnLogon => in_own_logon(&words, &variables, LIMIT * 2),
-            Way::Outside => {
-                let mut command = Command::new(system("cmd.exe"));
-                command
-                    .args(["/d", "/c", &text(&file)])
-                    .current_dir(&project);
-                exit(bounded(command.env_clear().envs(variables.iter().cloned()), LIMIT).code)
-            }
-            _ => {
-                let mut command = Command::new(std::env::current_exe().expect("this program"));
-                command
-                    .args(&words)
-                    .env_clear()
-                    .envs(variables.iter().cloned());
-                exit(bounded(&mut command, LIMIT * 2).code)
-            }
-        };
+        let how = run.go();
         let took = started.elapsed().as_millis();
-        let read = |path: &Path| {
-            short(
-                &String::from_utf8_lossy(&fs::read(path).unwrap_or_default()),
-                260,
-            )
-        };
         println!(
-            "PROBE 10.{name}.{label} exit={} ms={took} run=\"{how} {}\" said=\"{}\"",
-            match read(&code) {
+            "PROBE 11.{way}.{label} exit={} ms={took} run=\"{how} {}\" said=\"{}\"",
+            match read_line(&code) {
                 code if code.is_empty() => "none".to_owned(),
                 code => code,
             },
-            read(&file.with_extension("cmd.said")),
-            read(&out)
+            read_line(&run.file.with_extension("cmd.said")),
+            read_line(&out)
         );
     }
 }
 
-/// Which programs that start another one work in the box, and which of four ways round the
-/// refused pipe name repairs those that do not, each beside the same rows outside the box.
-/// Every entry is taken back.
+fn variables_with(case: &Case, tools: &Tools) -> Vec<(String, String)> {
+    let mut all = variables(case, Path::new(GIT));
+    for (name, value) in &mut all {
+        if name == "PATH" {
+            *value = format!("{};{value}", text(&tools.node));
+        }
+    }
+    all
+}
+
+/// Ends the process that waits for a box in a logon of its own, and says whether the helper and
+/// the box end with it.
+fn clean_up(case: &Case, variables: &[(String, String)]) {
+    let file = case.home.join("held.cmd");
+    let program = text(&case.home.join("win-probes.exe"));
+    fs::write(&file, format!("@\"{program}\" child-idle\r\n")).expect("the command file");
+    let run = Run {
+        way: "own-logon",
+        file,
+        project: &case.project,
+        container: &case.container,
+        variables,
+    };
+    let mut waits = run
+        .again()
+        .arg("wait-in-own-logon")
+        .args(run.words())
+        .spawn()
+        .expect("the process that waits");
+    let note = run.file.with_extension("cmd.pid");
+    let started = Instant::now();
+    while read_line(&note).is_empty() && started.elapsed() < LIMIT {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let held: Vec<_> = read_line(&note)
+        .split(' ')
+        .filter_map(|number| number.parse().ok())
+        .map(open)
+        .collect();
+    let gone = |limit| {
+        let each = held.iter().map(|process| match process {
+            Ok(process) => wait(process.0, limit).to_string(),
+            Err(code) => format!("error-{code}"),
+        });
+        each.collect::<Vec<_>>().join(",")
+    };
+    let before = gone(Duration::ZERO);
+    let _ = waits.kill();
+    let _ = waits.wait();
+    println!(
+        "PROBE 11.clean-up helper,box ended-before={before} ended-after={}",
+        gone(Duration::from_secs(10))
+    );
+}
+
+/// How long one start of a box that does nothing takes, in milliseconds: the middle and the
+/// longest of 15, with this computer idle and with every core busy.
+fn start_times(case: &Case, variables: &[(String, String)]) {
+    let file = case.home.join("nothing.cmd");
+    fs::write(&file, "@exit 0\r\n").expect("the command file");
+    let cores = std::thread::available_parallelism().map_or(4, |cores| cores.get());
+    for busy in [false, true] {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..if busy { cores } else { 0 } {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        std::hint::spin_loop();
+                    }
+                });
+            }
+            for way in ["plain", "own-logon"] {
+                let mut took: Vec<u128> = (0..15)
+                    .map(|_| {
+                        let started = Instant::now();
+                        Run {
+                            way,
+                            file: file.clone(),
+                            project: &case.project,
+                            container: &case.container,
+                            variables,
+                        }
+                        .go();
+                        started.elapsed().as_millis()
+                    })
+                    .collect();
+                took.sort_unstable();
+                println!(
+                    "PROBE 11.start-ms.{way}.{} middle={} longest={}",
+                    if busy { "loaded" } else { "quiet" },
+                    took[7],
+                    took[14]
+                );
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+}
+
+/// What a logon of its own changes for a box an ordinary user starts, beside the box without it
+/// and the same programs outside. An administrator holds the four kinds of place open.
 pub fn all(helper: &str, tools: &str) {
+    println!("PROBE 11.user {}", own_facts());
     let tools = Tools::find(Path::new(tools));
     let read = tools.read();
     let mut roots: Vec<String> = read.iter().map(|path| text(path)).collect();
     roots.push(GIT.into());
-    let case = Case::new("around", &roots);
-    let before = watched();
-    println!("PROBE 10.box {}", case.warm(helper, LIMIT * 5).line());
-    files(&case, &tools);
-    let held = places(&case, &read, &ALL_APPLICATION_PACKAGES);
-    for place in &held {
-        println!("PROBE 10.add.{} {}", place.path, add(place));
+    let [case, other] = ["ordinary", "ordinary-other"].map(|name| Case::new(name, &roots));
+    for (name, case) in [("box", &case), ("other-box", &other)] {
+        println!("PROBE 11.{name} {}", case.warm(helper, LIMIT * 5).line());
+        case.place_probe();
     }
-    for (way, name) in EVERY {
-        round(way, name, &case, &tools);
+    let held = [own_places(&case, &read), own_places(&other, &read)].concat();
+    let before = lists(&held);
+    let added: Vec<String> = held.iter().map(add).collect();
+    println!("PROBE 11.own-places {}", added.join(" / "));
+    let variables = variables_with(&case, &tools);
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port of this computer");
+    let port = listener.local_addr().expect("the port").port();
+    let outside = listen(&format!(r"\\.\pipe\{OUTSIDE}"), 16, true);
+    println!(
+        "PROBE 11.outside-pipe {:?}",
+        outside.as_ref().map(|_| "made")
+    );
+    let drive = define(DRIVE, r"\??\C:\Windows");
+    println!("PROBE 11.user-drive {drive:?} {}", leads_to(DRIVE));
+
+    let file = other.home.join("listen.cmd");
+    let (own_program, said) = (
+        other.home.join("win-probes.exe"),
+        other.home.join("listen.txt"),
+    );
+    let script = format!(
+        "@\"{}\" child-listen >\"{}\"\r\n",
+        text(&own_program),
+        text(&said)
+    );
+    fs::write(&file, script).expect("the command file");
+    let listens = Run {
+        way: "listener",
+        file,
+        project: &other.project,
+        container: &other.container,
+        variables: &variables,
+    };
+    for way in ["outside", "plain", "own-logon"] {
+        let mut second = listens
+            .again()
+            .args(listens.words())
+            .spawn()
+            .expect("the second box");
+        std::thread::sleep(Duration::from_secs(2));
+        let theirs = pipe_named("ca-probe-other");
+        println!("PROBE 11.{way}.other-box {} {theirs}", read_line(&said));
+        let facts = format!("{port} {theirs} {} {}", case.sid().1, other.sid().1);
+        round(way, &case, &tools, &facts);
+        undefine(PLANTED);
+        let _ = second.kill();
+        let _ = second.wait();
     }
-    println!("PROBE 10.box-after {}", case.release());
-    for place in &held {
-        println!("PROBE 10.remove.{} {}", place.path, remove(place));
+    undefine(DRIVE);
+    clean_up(&case, &variables);
+    start_times(&case, &variables);
+    for (name, case) in [("box-after", &case), ("other-box-after", &other)] {
+        println!("PROBE 11.{name} {}", case.release());
     }
-    compare("10", &before);
+    let removed: Vec<String> = held.iter().map(remove).collect();
+    println!(
+        "PROBE 11.own-places-after {} as-before={}",
+        removed.join(" / "),
+        lists(&held) == before
+    );
 }
 
-/// Starts git and reads its answer through pipes, as Rust programs do.
-pub fn child_output() {
-    match Command::new("git").arg("--version").output() {
-        Ok(ran) => println!("ended {}", String::from_utf8_lossy(&ran.stdout).trim()),
-        Err(error) => println!("failed {error}"),
-    }
+/// What a start in a logon of its own answers now, for a computer whose service for it is off.
+pub fn try_logon(name: &str) {
+    let variables: Vec<(String, String)> = std::env::vars().collect();
+    let how = in_own_logon(&["child-nothing".to_owned()], &variables, LIMIT);
+    println!("PROBE 11.{name} {how}");
 }

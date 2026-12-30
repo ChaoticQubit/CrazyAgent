@@ -189,7 +189,6 @@ pub fn run_one(words: &[&str]) {
         folder: project,
         container: container.as_deref(),
         capability: None,
-        before: None,
         console: screen.console,
         empty_handles: variant.ends_with("empty"),
     };
@@ -264,7 +263,6 @@ pub fn hold_one(words: &[&str]) {
         folder: project,
         container: container.as_deref(),
         capability: None,
-        before: None,
         console: screen.console,
         empty_handles: true,
     };
