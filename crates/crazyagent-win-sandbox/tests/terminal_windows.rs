@@ -197,7 +197,14 @@ struct Run {
     child: Child,
     input: Option<ChildStdin>,
     tree: Option<ProcessTree>,
-    drawn: Arc<(Mutex<Vec<u8>>, Condvar)>,
+    drawn: Arc<(Mutex<Drawn>, Condvar)>,
+}
+
+/// What a run has written so far, and whether no more can come.
+#[derive(Default)]
+struct Drawn {
+    bytes: Vec<u8>,
+    whole: bool,
 }
 
 impl Run {
@@ -218,14 +225,17 @@ impl Run {
         first(&child);
         let tree = Some(ProcessTree::hold(&child).unwrap());
         let input = child.stdin.take();
-        let drawn = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let drawn = Arc::new((Mutex::new(Drawn::default()), Condvar::new()));
         let kept = drawn.clone();
         std::thread::spawn(move || {
             let mut piece = [0u8; 4096];
             while let Ok(count @ 1..) = output.read(&mut piece) {
-                kept.0.lock().unwrap().extend_from_slice(&piece[..count]);
+                let mut drawn = kept.0.lock().unwrap();
+                drawn.bytes.extend_from_slice(&piece[..count]);
                 kept.1.notify_all();
             }
+            kept.0.lock().unwrap().whole = true;
+            kept.1.notify_all();
         });
         Self {
             child,
@@ -236,7 +246,7 @@ impl Run {
     }
 
     fn drawn(&self) -> Vec<u8> {
-        self.drawn.0.lock().unwrap().clone()
+        self.drawn.0.lock().unwrap().bytes.clone()
     }
 
     fn text(&self) -> String {
@@ -247,12 +257,12 @@ impl Run {
         let until = Instant::now() + STEP;
         let (drawn, more) = &*self.drawn;
         let mut held = drawn.lock().unwrap();
-        while !String::from_utf8_lossy(&held).contains(word) {
+        while !String::from_utf8_lossy(&held.bytes).contains(word) {
             let left = until.saturating_duration_since(Instant::now());
             assert!(
                 !left.is_zero(),
                 "{word} never came: {:?}",
-                String::from_utf8_lossy(&held)
+                String::from_utf8_lossy(&held.bytes)
             );
             held = more.wait_timeout(held, left).unwrap().0;
         }
@@ -264,8 +274,8 @@ impl Run {
         input.flush().unwrap();
     }
 
-    /// Waits for the helper to exit by itself, then for its job to count no process. Output:
-    /// its exit code.
+    /// Waits for the helper to exit by itself, then for its job to count no process and for all
+    /// it wrote to be read. Output: its exit code.
     fn ended(&mut self) -> Option<i32> {
         let until = Instant::now() + STEP;
         assert!(
@@ -278,6 +288,13 @@ impl Run {
         while tree.active_processes().unwrap() > 0 {
             assert!(Instant::now() < until, "something outlived the helper");
             std::thread::yield_now();
+        }
+        let (drawn, more) = &*self.drawn;
+        let mut held = drawn.lock().unwrap();
+        while !held.whole {
+            let left = until.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "something still holds the output");
+            held = more.wait_timeout(held, left).unwrap().0;
         }
         code
     }
