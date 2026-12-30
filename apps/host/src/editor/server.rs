@@ -21,13 +21,12 @@ use rustix::process::{Pid, Signal};
 use super::bridge::{self, Bridge};
 use super::git_shim::OwnGit;
 use super::workspace::Section;
-use super::{builtin, env, lock, private, proxy, replace, token, workspace};
+use super::{builtin, env, hide, lock, private, proxy, replace, token, workspace};
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 
 const LAUNCHER: &str = "bin/codium-server";
-const SERVER_MAIN: &str = "out/server-main.js";
 /// The most editors one host runs at once.
 const SERVERS_MAX: usize = 8;
 const POLL: Duration = Duration::from_millis(20);
@@ -1266,7 +1265,7 @@ fn checked(build: &Path) -> Result<PathBuf, &'static str> {
     let real = fs::canonicalize(build).map_err(|_| "editor_build_missing")?;
     let file =
         |name: &str| fs::symlink_metadata(real.join(name)).is_ok_and(|found| found.is_file());
-    if !file(LAUNCHER) || !file("node") || !file(SERVER_MAIN) || !real.join(proxy::PRE).is_dir() {
+    if !file(LAUNCHER) || !file("node") || !file(hide::SERVER) || !real.join(proxy::PRE).is_dir() {
         return Err("editor_build_invalid");
     }
     Ok(real)
