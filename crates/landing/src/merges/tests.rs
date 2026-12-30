@@ -61,6 +61,7 @@ impl Repo {
         let prefix = Prefix {
             repo: self.0.clone(),
             none: "/dev/null".to_owned(),
+            hooks: Vec::new(),
         };
         let verb = Verb::OwnCommits {
             lease: None,
@@ -266,6 +267,7 @@ fn the_walk_takes_checked_tips_and_full_commits_alone() {
     let prefix = Prefix {
         repo: PathBuf::from("/srv/project"),
         none: "/dev/null".to_owned(),
+        hooks: Vec::new(),
     };
     let one = "1".repeat(40);
     let built = |tips: &[&str], known: &[&str]| {
