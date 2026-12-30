@@ -79,8 +79,30 @@ const OPEN: OFlags = OFlags::RDONLY
 
 /// What the tool makes beside the graph when an agent runs it: these names, and every one that
 /// starts with [`LEFTOVER_START`].
-const LEFTOVERS: [&[u8]; 3] = [b"cache", b"graph.html", b"manifest.json"];
+const LEFTOVERS: [&[u8]; 8] = [
+    b"cache",
+    b"graph.html",
+    b"manifest.json",
+    b"cost.json",
+    b"needs_update",
+    b".graph.tmp.json",
+    b".rebuild.lock",
+    b".pending_changes",
+];
 const LEFTOVER_START: &[u8] = b".graphify_";
+
+fn is_leftover(name: &[u8]) -> bool {
+    LEFTOVERS.contains(&name) || name.starts_with(LEFTOVER_START)
+}
+
+/// Whether a name is a day, as `2026-12-30`, which the tool names a folder of its last graph by.
+fn is_day(name: &[u8]) -> bool {
+    let fits = |(at, byte): (usize, &u8)| match at {
+        4 | 7 => *byte == b'-',
+        _ => byte.is_ascii_digit(),
+    };
+    name.len() == 10 && name.iter().enumerate().all(fits)
+}
 
 /// How deep the tool's own folders go, and the most entries of them one start removes.
 const DEPTH_MAX: usize = 16;
@@ -276,9 +298,19 @@ pub(super) fn emptied(
 ) -> io::Result<()> {
     let mut left = ENTRIES_MAX;
     for (name, _) in folder.names(b"")? {
-        if LEFTOVERS.contains(&&name[..]) || name.starts_with(LEFTOVER_START) {
+        if is_leftover(&name) {
             taken_out(folder, &name, DEPTH_MAX, &mut left, stays)?;
         }
+        if !is_day(&name) || !matches!(folder.stood(&name)?, Stood::Folder(_)) {
+            continue;
+        }
+        for (inner, _) in folder.names(&name)? {
+            if is_leftover(&inner) || FILES.iter().any(|file| file.as_bytes() == inner) {
+                let path = [&name[..], b"/", &inner].concat();
+                taken_out(folder, &path, DEPTH_MAX, &mut left, stays)?;
+            }
+        }
+        emptied_out(folder, &name)?;
     }
     without_files(worktree, folder, stays)
 }
@@ -304,6 +336,11 @@ fn taken_out(
     for (name, _) in folder.names(path)? {
         taken_out(folder, &[path, b"/", &name].concat(), depth, left, stays)?;
     }
+    emptied_out(folder, path)
+}
+
+/// Removes the folder at a path unless something is still in it.
+fn emptied_out(folder: &Below, path: &[u8]) -> io::Result<()> {
     match folder.remove_empty(path) {
         Err(error) if error.kind() != ErrorKind::DirectoryNotEmpty => Err(error),
         _ => Ok(()),
