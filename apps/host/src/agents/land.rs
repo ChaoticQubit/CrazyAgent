@@ -422,7 +422,6 @@ impl AgentCaps {
             Rest::whole(snapshot)
         };
         if shown.is_empty() && rest.lost.is_empty() {
-            self.back(&ignored, &record);
             return Err(failed(READING));
         }
         let mut lost = git.within(git.limits.copy_within, || ignored.set_aside(&git, &record));

@@ -70,9 +70,9 @@ pub(crate) const DETACHED: &str = "agents_head_detached";
 /// agent, which is longer than looking again through a large copy takes.
 pub(crate) const COPY_WITHIN: Duration = Duration::from_secs(20);
 
-/// The most memory the processes of one git run hold together. Git holds a file of up to 512 MB
-/// whole, and a merge three versions of it and what it makes of them.
-const MEMORY_MAX: u64 = 4 * (512 << 20);
+/// The most memory the processes of one git run hold together. A merge of a text file of short
+/// lines holds about ten times its size, so files of up to about 200 MB merge.
+const MEMORY_MAX: u64 = 2 << 30;
 
 /// What the host's git may take of the computer.
 #[derive(Clone, Copy, Debug)]

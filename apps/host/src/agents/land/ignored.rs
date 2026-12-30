@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
@@ -11,7 +12,7 @@ use super::super::discarded_git;
 use super::super::git::Git;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, now_ms};
-use super::below::{Below, Stood, folders_of};
+use super::below::{Below, Mark, Stood, folders_of};
 use super::large::{large, line};
 use super::list::Bytes;
 use super::steps::at;
@@ -322,6 +323,8 @@ pub(super) struct Ignored {
     git: Below,
     copy: Below,
     place: String,
+    /// The files put in the place of large ones, as they stood then.
+    placed: RefCell<Vec<(Vec<u8>, Mark)>>,
 }
 
 impl Ignored {
@@ -331,7 +334,12 @@ impl Ignored {
         let git = project.below(b".git").ok().flatten().ok_or(NOT_KEPT)?;
         let copy = Below::open(&AgentCaps::worktree(record)).map_err(|_| NOT_KEPT)?;
         let place = place(&record.id);
-        Ok(Self { git, copy, place })
+        Ok(Self {
+            git,
+            copy,
+            place,
+            placed: RefCell::default(),
+        })
     }
 
     /// The numbers of the parts there are.
@@ -400,10 +408,11 @@ impl Ignored {
         walk.lost
     }
 
-    /// Moves the large files of the copy out of it to a part of their own, tracked or not.
+    /// Moves the large files of the copy out of it to a part of their own and puts what git
+    /// last read of each in its place, if git tracks it. Inputs: the git and the agent's record.
     /// Output: the part, none when there is no such file or no room for a part, and the line of
     /// each large file, moved or not.
-    pub(super) fn large_aside(&self) -> (Option<u32>, Vec<String>) {
+    pub(super) fn large_aside(&self, git: &Git<'_>, record: &Record) -> (Option<u32>, Vec<String>) {
         let files = large(&self.copy);
         let lines = files.iter().map(|path| line(path)).collect();
         if files.is_empty() {
@@ -421,11 +430,27 @@ impl Ignored {
             let out =
                 entered.and_then(|()| moved(&self.copy, &path, &self.git, &to, |_| Some(OWNERS)));
             match out {
-                Ok(()) => at("large file out"),
+                Ok(()) => {
+                    at("large file out");
+                    self.last_read(git, record, path);
+                }
                 Err(error) => eprintln!("agents_large_file_stays {}", error.kind()),
             }
         }
         (Some(number), lines)
+    }
+
+    /// Puts what git last read of a file in its place, which is empty, and notes it. A file git
+    /// does not track gets none.
+    fn last_read(&self, git: &Git<'_>, record: &Record, path: Vec<u8>) {
+        let Ok(name) = String::from_utf8(path.clone()) else {
+            return;
+        };
+        let lease = AgentCaps::lease(record);
+        let out = git.run(&Verb::StagedOut { lease, path: name });
+        if let (Ok(_), Ok(Stood::Thing(mark))) = (out, self.copy.stood(&path)) {
+            self.placed.borrow_mut().push((path, mark));
+        }
     }
 
     /// Deletes the files of a part for good. Input: the part, none for nothing to delete.
@@ -490,6 +515,11 @@ impl Ignored {
     /// its folders the modes they had. Output: the folder, from the project's, of those whose
     /// place is taken, none when all are back.
     pub(super) fn put_back(&self) -> Option<PathBuf> {
+        for (path, mark) in self.placed.take() {
+            if matches!(self.copy.stood(&path), Ok(Stood::Thing(now)) if now == mark) {
+                let _ = self.copy.remove_own(&path);
+            }
+        }
         if let Err(error) = self.parts_back() {
             eprintln!("agents_put_back_failed {}", error.kind());
         }

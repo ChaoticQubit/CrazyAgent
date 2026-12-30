@@ -184,6 +184,40 @@ fn a_copy_git_can_read_is_not_discarded_unseen() {
 }
 
 #[test]
+fn a_large_file_git_can_read_is_not_deleted_unseen() {
+    let (mut case, agent, _, copy) = changed();
+    case.caps.git_limits.copy_within = SOON;
+    let file = copy.join("sub/data.bin");
+    sparse(&file, 513 << 20);
+    assert_eq!(code(discard(&case, &agent, "")), READING);
+    let line = "sub/data.bin (larger than 512 MB)".to_owned();
+    assert_eq!(code(without(&case, &agent, &[line])), READING);
+    assert_eq!(fs::metadata(&file).expect("the file").len(), 513 << 20);
+}
+
+#[test]
+fn a_tracked_file_made_endless_is_restored_as_it_was_last_read() {
+    let mut case = Case::new();
+    case.caps.git_limits.copy_within = Duration::from_secs(3);
+    let agent = finished(&case);
+    let kept = case.worktree(&agent).join("kept.txt");
+    fs::write(&kept, "second\n").expect("a file");
+    let tree = shown(&case, &agent);
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    sparse(&kept, 1 << 40);
+    assert_eq!(code(discard(&case, &agent, "")), NOT_KEPT);
+    assert_eq!(fs::metadata(&kept).expect("the file").len(), 1 << 40);
+    let files = unkept(&case, &agent);
+    assert_eq!(files, ["kept.txt (larger than 512 MB)"]);
+    without(&case, &agent, &files).expect("discarded");
+    case.caps
+        .restore(PLUGIN, agent.id.clone())
+        .expect("restored");
+    assert_eq!(read(&kept), "second\n");
+    assert_eq!(shown(&case, &agent), tree);
+}
+
+#[test]
 fn a_running_agent_is_not_stopped_by_a_discard_of_what_was_not_read() {
     let case = Case::new();
     let agent = case.start().expect("started");

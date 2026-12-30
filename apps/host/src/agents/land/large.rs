@@ -74,17 +74,23 @@ impl Rest {
 }
 
 impl AgentCaps {
-    /// Commits what git can read of a copy it could not read whole: everything beside the large
-    /// files, which are moved out of the copy, else nothing after the agent's last commit.
-    /// Inputs: the git, the record and its files outside the copy. Output: what is kept, or the
-    /// failure with every file back in the copy.
+    /// Commits what git can read of a copy whose changes could not be shown: all of it, else
+    /// everything beside the large files, which are moved out of the copy with those git tracks
+    /// put back as they were last read, else nothing after the agent's last commit. Inputs: the
+    /// git, the record and its files outside the copy. Output: what is kept, or the failure with
+    /// every file back in the copy.
     pub(super) fn rest(
         &self,
         git: &Git<'_>,
         record: &Record,
         ignored: &Ignored,
     ) -> Result<Rest, &'static str> {
-        let (part, mut lost) = ignored.large_aside();
+        match Self::agent_snapshot(git, record) {
+            Ok((snapshot, _)) => return Ok(Rest::whole(snapshot)),
+            Err(UNREAD) => {}
+            Err(code) => return Err(code),
+        }
+        let (part, mut lost) = ignored.large_aside(git, record);
         let snapshot = match Self::agent_snapshot(git, record) {
             Ok((snapshot, _)) => snapshot,
             Err(UNREAD) => {
