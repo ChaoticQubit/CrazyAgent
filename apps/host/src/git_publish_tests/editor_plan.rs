@@ -1,7 +1,15 @@
 use super::super::editor::plan::{Fetch, Plan, Push, plan};
+use super::super::editor::remote::{
+    Remote, Scheme, followed, names, plain_settings, remote, scheme,
+};
 
 fn words(line: &str) -> Vec<String> {
     line.split(' ').map(str::to_owned).collect()
+}
+
+fn settings(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+    let own = |(key, value): &(&str, &str)| ((*key).to_owned(), Some((*value).to_owned()));
+    pairs.iter().map(own).collect()
 }
 
 #[test]
@@ -97,4 +105,100 @@ fn a_word_that_starts_a_program_or_moves_git_is_refused() {
     for long in [vec!["fetch".to_owned(); 17], vec!["x".repeat(1025)], vec![]] {
         assert!(plan(&long).is_err());
     }
+}
+
+#[test]
+fn only_https_and_ssh_lead_to_a_remote() {
+    for (address, wanted) in [
+        ("https://example.invalid/x.git", Scheme::Https),
+        ("ssh://git@example.invalid:22/x", Scheme::Ssh),
+        ("git@example.invalid:x/y.git", Scheme::Ssh),
+        ("work:x/y.git", Scheme::Ssh),
+    ] {
+        assert_eq!(scheme(address), Ok(wanted), "{address}");
+    }
+    for address in [
+        "",
+        "ext::sh -c touch% ran",
+        "ext::sh",
+        "fd::7",
+        "https::https://example.invalid/x",
+        "file:///tmp/x",
+        "/tmp/x",
+        "../x",
+        "./a:b",
+        "x",
+        "http://example.invalid/x",
+        "git://example.invalid/x",
+        "ssh://-oProxyCommand=x/y",
+        "ssh://a@-oProxyCommand=x/y",
+        "-oProxyCommand=x:y",
+        "a@-oProxyCommand=x:y",
+        "https:///x",
+        "https://example.invalid/x\ny",
+    ] {
+        assert!(scheme(address).is_err(), "{address}");
+    }
+}
+
+#[test]
+fn a_setting_that_changes_where_a_remote_is_stops_the_command() {
+    let own = [
+        ("remote.origin.url", "https://example.invalid/x"),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/trunk"),
+        ("filter.x.clean", "touch ran"),
+        ("alias.fetch", "!touch ran"),
+    ];
+    let held = settings(&own);
+    plain_settings(&held).unwrap();
+    assert_eq!(names(&held), ["origin"]);
+    assert_eq!(
+        followed(&held, "main"),
+        Some(("origin".into(), "trunk".into()))
+    );
+    assert_eq!(followed(&held, "side"), None);
+    let wanted = Remote {
+        name: "origin".into(),
+        from: "https://example.invalid/x".into(),
+        to: "https://example.invalid/x".into(),
+        branches: None,
+    };
+    assert_eq!(remote(&held, "origin"), Ok(wanted));
+    assert!(remote(&held, "other").is_err());
+
+    for key in [
+        "include.path",
+        "includeif.gitdir:/x/.path",
+        "extensions.worktreeconfig",
+        "url.https://elsewhere.invalid/.insteadof",
+        "remote.origin.vcs",
+        "remote.origin.uploadpack",
+        "remote.origin.receivepack",
+        "remote.origin.proxy",
+        "http.proxy",
+        "http.https://example.invalid/.extraheader",
+        "credential.helper",
+        "credential.https://example.invalid.helper",
+        "core.sshcommand",
+        "core.askpass",
+        "core.gitproxy",
+    ] {
+        let mut changed = own.to_vec();
+        changed.push((key, "x"));
+        let refused = plain_settings(&settings(&changed)).expect_err(key);
+        assert!(refused.contains(key), "{refused}");
+    }
+    for more in [
+        ("remote.origin.url", "https://second.invalid/x"),
+        ("remote.origin.fetch", "+refs/*:refs/*"),
+        ("remote.origin.fetch", "+refs/heads/*:refs/heads/*"),
+    ] {
+        let mut changed = own.to_vec();
+        changed.push(more);
+        assert!(remote(&settings(&changed), "origin").is_err(), "{more:?}");
+    }
+    let odd = settings(&[("remote.../heads.url", "https://example.invalid/x")]);
+    assert!(remote(&odd, "../heads").is_err());
 }

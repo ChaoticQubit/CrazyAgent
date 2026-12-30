@@ -1,0 +1,166 @@
+//! How the owner signs in to a remote: the owner's own git settings, and of those only the ones
+//! that name the way there and who signs in. A project cannot add to them.
+
+use std::path::{Path, PathBuf};
+
+use super::remote::Settings;
+
+/// The start of every setting that is taken from the owner.
+const TAKEN: [&str; 5] = [
+    "credential.",
+    "http.",
+    "core.sshcommand",
+    "ssh.variant",
+    "url.",
+];
+
+/// The owner's settings for reaching a remote.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct SignIn {
+    kept: Vec<(String, Option<String>)>,
+}
+
+/// One setting of the owner's and the file it is in.
+pub(crate) struct Found {
+    pub file: PathBuf,
+    pub key: String,
+    pub value: Option<String>,
+}
+
+/// Reads the listing of git, where a zero byte ends each file's name and each setting. Output:
+/// the settings that are in files, in order.
+pub(crate) fn found(listing: &[u8]) -> Vec<Found> {
+    let mut parts = listing.split(|byte| *byte == 0);
+    let mut found = Vec::new();
+    while let (Some(origin), Some(setting)) = (parts.next(), parts.next()) {
+        let (origin, setting) = (
+            String::from_utf8_lossy(origin),
+            String::from_utf8_lossy(setting),
+        );
+        let Some(file) = origin.strip_prefix("file:") else {
+            continue;
+        };
+        let (key, value) = match setting.split_once('\n') {
+            Some((key, value)) => (key.to_owned(), Some(value.to_owned())),
+            None => (setting.into_owned(), None),
+        };
+        found.push(Found {
+            file: PathBuf::from(file),
+            key,
+            value,
+        });
+    }
+    found
+}
+
+/// The files the owner's settings add for repositories in a folder, when the project is in it:
+/// git's `includeIf "gitdir:…"` with a folder that ends in a slash. Inputs: the settings, the
+/// project's git folder and the owner's home. Output: the files, in order.
+pub(crate) fn added_for(found: &[Found], git: &Path, home: &Path) -> Vec<PathBuf> {
+    let at_home = |path: &str| match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(path),
+    };
+    found
+        .iter()
+        .filter_map(|one| {
+            let rest = one.key.strip_prefix("includeif.gitdir")?;
+            let (caseless, rest) = match rest.strip_prefix("/i:") {
+                Some(rest) => (true, rest),
+                None => (false, rest.strip_prefix(':')?),
+            };
+            let folder = at_home(rest.strip_suffix(".path")?.strip_suffix('/')?);
+            let within = match caseless {
+                true => PathBuf::from(git.to_string_lossy().to_lowercase())
+                    .starts_with(folder.to_string_lossy().to_lowercase()),
+                false => git.starts_with(&folder),
+            };
+            let file = at_home(one.value.as_deref()?);
+            (within && folder.is_absolute() && file.is_absolute()).then_some(file)
+        })
+        .collect()
+}
+
+/// Keeps what decides how a remote is reached. Inputs: the owner's settings in order, the
+/// folders an agent or the project's files are in, and the owner's home. Output: the settings, or the sentence for
+/// one that is in such a folder or names it.
+pub(crate) fn kept(found: Vec<Found>, theirs: &[&Path], home: &Path) -> Result<SignIn, String> {
+    let mut kept = Vec::new();
+    for Found { file, key, value } in found {
+        if !TAKEN.iter().any(|start| key.starts_with(start)) {
+            continue;
+        }
+        let real = std::fs::canonicalize(&file).unwrap_or(file);
+        let named = |folder: &&Path| {
+            let whole = folder.to_string_lossy().into_owned();
+            let short = folder.strip_prefix(home).ok();
+            let short = short.map(|rest| format!("~/{}", rest.to_string_lossy()));
+            [Some(whole), short].into_iter().flatten().any(|folder| {
+                key.contains(&folder) || value.as_deref().is_some_and(|text| text.contains(&folder))
+            })
+        };
+        if theirs.iter().any(|folder| real.starts_with(folder)) || theirs.iter().any(named) {
+            return Err(format!(
+                "Your git setting `{key}` is in this project's folder or runs something there, \
+                 where an agent may change it. Use your own terminal."
+            ));
+        }
+        kept.push((key, value));
+    }
+    Ok(SignIn { kept })
+}
+
+impl SignIn {
+    /// Where an address leads once the owner's `insteadOf` settings are followed, the longest
+    /// match first. Inputs: the address, whether it is pushed to, and whether the project names
+    /// it for pushes alone, where git leaves `pushInsteadOf` out.
+    pub(crate) fn leads(&self, address: &str, push: bool, named: bool) -> String {
+        let rewritten = |last: &str| {
+            let rules = self.kept.iter().filter_map(|(key, value)| {
+                let base = key.strip_prefix("url.")?.strip_suffix(last)?;
+                Some((base, value.as_deref()?))
+            });
+            rules
+                .filter(|(_, start)| address.starts_with(start))
+                .max_by_key(|(_, start)| start.len())
+                .map(|(base, start)| format!("{base}{}", &address[start.len()..]))
+        };
+        let pushed = (push && !named).then(|| rewritten(".pushinsteadof"));
+        let found = pushed.flatten().or_else(|| rewritten(".insteadof"));
+        found.unwrap_or_else(|| address.to_owned())
+    }
+
+    /// The settings as a git config of their own, without those [`Self::leads`] followed.
+    pub(crate) fn config(&self) -> String {
+        let settings: Vec<_> = self
+            .kept
+            .iter()
+            .filter(|(key, _)| !key.starts_with("url."))
+            .cloned()
+            .collect();
+        written(&settings)
+    }
+}
+
+/// Writes settings as a git config. Output: the text, which git reads back as they were.
+fn written(settings: &Settings) -> String {
+    let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut text = String::new();
+    for (key, value) in settings {
+        let Some((section, rest)) = key.split_once('.') else {
+            continue;
+        };
+        match rest.rsplit_once('.') {
+            Some((part, last)) => {
+                text.push_str(&format!("[{section} \"{}\"]\n\t{last}", quoted(part)));
+            }
+            None => text.push_str(&format!("[{section}]\n\t{rest}")),
+        }
+        if let Some(value) = value {
+            let value = quoted(value).replace('\n', "\\n").replace('\t', "\\t");
+            text.push_str(&format!(" = \"{value}\""));
+        }
+        text.push('\n');
+    }
+    text
+}

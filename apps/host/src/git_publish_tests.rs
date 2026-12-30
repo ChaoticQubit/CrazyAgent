@@ -18,6 +18,8 @@ use crate::sdk_install::Installs;
 mod editor_index;
 #[path = "git_publish_tests/editor_plan.rs"]
 mod editor_plan;
+#[path = "git_publish_tests/editor_reach.rs"]
+mod editor_reach;
 #[path = "git_publish_tests/hostile.rs"]
 mod hostile;
 #[path = "git_publish_tests/ignored.rs"]
@@ -143,6 +145,7 @@ impl Case {
             owner: Some(OwnerGit {
                 home: self.home(),
                 config: self.home().join(".config"),
+                system: false,
             }),
             installs: &installs,
             stopping,

@@ -1,0 +1,368 @@
+//! The host's own copy of one remote. The git that signs in for the owner runs here and nowhere
+//! else: it opens no file of the project, so nothing in the project can change what it does.
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{Read as _, Seek as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use kernel_processes::spawn_gate;
+use sha2::{Digest as _, Sha256};
+
+use super::super::{GitPublish, OwnerGit};
+use super::remote::Scheme;
+use super::sign_in::{self, SignIn};
+use crate::editor::private;
+use crate::git_remote::command;
+use crate::git_remote::push::{CONFIG, Making};
+
+/// The folder under the state root that holds the copies, and the mark of one that changes.
+pub(crate) const COPIES: &str = "editor-remotes";
+const CHANGING: &str = "changing";
+
+/// The longest one command's work with a remote takes, and the most of its words kept.
+const WORK_TIME: Duration = Duration::from_secs(600);
+const SAID_BYTES_MAX: u64 = 64 << 10;
+const OUT_BYTES_MAX: u64 = 32 << 20;
+const LINES_MAX: usize = 200;
+
+pub(crate) const FAILED: &str = "CrazyAgent could not reach the remote. Run the command again.";
+const NO_OWNER: &str = "CrazyAgent cannot find your own git settings. Use your own terminal.";
+const STOPPED: &str = "This was stopped before it was done.";
+const TOO_LONG: &str = "The remote took longer than ten minutes. Use your own terminal.";
+
+/// What the host's environment gives a git that signs in.
+const PASSED: [&str; 5] = ["USER", "LOGNAME", "SSH_AUTH_SOCK", "LANG", "LC_ALL"];
+const TOLD: [(&str, &str); 6] = [
+    ("GIT_ATTR_NOSYSTEM", "1"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ("GIT_ASKPASS", ""),
+    ("SSH_ASKPASS_REQUIRE", "never"),
+];
+const SETTINGS: [&str; 10] = [
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "core.attributesFile=/dev/null",
+    "credential.interactive=never",
+    "submodule.recurse=false",
+    "fetch.recurseSubmodules=false",
+    "protocol.allow=never",
+    "push.gpgSign=false",
+    "gc.auto=0",
+    "maintenance.auto=false",
+];
+
+/// What a git left: how it ended, its output and what it said.
+pub(crate) struct Ran {
+    pub code: i32,
+    pub out: Vec<u8>,
+    pub said: String,
+}
+
+/// The git that signs in for the owner, with a private folder for what it is told.
+pub(crate) struct Signed<'a> {
+    publish: &'a GitPublish<'a>,
+    owner: &'a OwnerGit,
+    git: PathBuf,
+    path: OsString,
+    folder: Making,
+    since: Instant,
+    pub(crate) sign_in: SignIn,
+}
+
+impl<'a> Signed<'a> {
+    /// Takes the owner's sign-in settings for one command. Inputs: the provider and the
+    /// project's folder, from which no setting is taken. Output: the git, or the sentence that
+    /// says why not.
+    pub(crate) fn new(publish: &'a GitPublish<'a>, project: &Path) -> Result<Self, String> {
+        let owner = publish.owner.as_ref().ok_or(NO_OWNER)?;
+        let (layout, exec) = (publish.sandbox)().ok_or(FAILED)?;
+        let git = exec.git.clone().ok_or(FAILED)?;
+        let state = layout.state_root();
+        private(&state.join(COPIES)).map_err(|_| FAILED)?;
+        let folder = Making::new(&state.join(COPIES)).ok_or(FAILED)?;
+        let places = crate::search_places::places(&layout);
+        let found = places.folders().iter().cloned();
+        let found = found.filter(|place| !place.starts_with(project) && !place.starts_with(state));
+        let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
+        let path = std::env::join_paths(found.chain(system)).map_err(|_| FAILED)?;
+        let mut signed = Self {
+            publish,
+            owner,
+            git,
+            path,
+            folder,
+            since: Instant::now(),
+            sign_in: SignIn::default(),
+        };
+        let mut found = signed.settings(&[])?;
+        for file in sign_in::added_for(&found, &project.join(".git"), &owner.home) {
+            if file.is_file() {
+                let file = file.to_str().ok_or(FAILED)?;
+                found.extend(signed.settings(&["--file", file])?);
+            }
+        }
+        signed.sign_in = sign_in::kept(found, &[project, state], &owner.home)?;
+        let config = signed.folder.folder.join("gitconfig");
+        fs::write(config, signed.sign_in.config()).map_err(|_| FAILED)?;
+        Ok(signed)
+    }
+
+    /// The settings the owner's git reads outside any repository, or those of one file.
+    fn settings(&self, of: &[&str]) -> Result<Vec<sign_in::Found>, String> {
+        let mut command = self.plain();
+        command
+            .env("XDG_CONFIG_HOME", &self.owner.config)
+            .arg("config")
+            .args(of)
+            .args(["--includes", "--show-origin", "-z", "--list"]);
+        if !self.owner.system {
+            command.env("GIT_CONFIG_NOSYSTEM", "1");
+        }
+        let ran = self.ran(&mut command, "", None)?;
+        Ok(sign_in::found(&ran.out))
+    }
+
+    /// A git with none of the host's variables but those a sign-in needs, in the private folder.
+    fn plain(&self) -> Command {
+        let mut command = Command::new(&self.git);
+        let passed = PASSED
+            .into_iter()
+            .filter_map(|name| Some(name).zip(std::env::var_os(name)));
+        command
+            .env_clear()
+            .envs(passed)
+            .envs(TOLD)
+            .env("PATH", &self.path)
+            .env("HOME", &self.owner.home)
+            .env("GIT_CEILING_DIRECTORIES", &self.folder.folder)
+            .current_dir(&self.folder.folder);
+        command
+    }
+
+    /// A git in one copy, with the owner's sign-in settings alone and one transport.
+    fn over(&self, copy: &Path, scheme: Scheme) -> Command {
+        let mut command = self.plain();
+        command
+            .env("GIT_CONFIG_GLOBAL", self.folder.folder.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ALLOW_PROTOCOL", scheme.word())
+            .env("GIT_DIR", copy);
+        for setting in SETTINGS {
+            command.args(["-c", setting]);
+        }
+        let allowed = format!("protocol.{}.allow=always", scheme.word());
+        command.args(["-c", &allowed]);
+        command
+    }
+
+    /// Runs one git to its end. Inputs: the command, the text it reads and where its output
+    /// goes, when it is not kept. Output: what it left, or the sentence for one that was stopped.
+    fn ran(&self, command: &mut Command, input: &str, into: Option<File>) -> Result<Ran, String> {
+        use std::os::unix::process::CommandExt as _;
+        let new = |name: &str| {
+            let place = self.folder.folder.join(name);
+            let _last_one = fs::remove_file(&place);
+            let mut both = File::options();
+            both.read(true).write(true).create_new(true).open(place)
+        };
+        let (mut out, mut said) = (
+            new("out").map_err(|_| FAILED)?,
+            new("said").map_err(|_| FAILED)?,
+        );
+        let mut given = new("given").map_err(|_| FAILED)?;
+        given
+            .write_all(input.as_bytes())
+            .and_then(|()| given.rewind())
+            .map_err(|_| FAILED)?;
+        let kept = |file: &File| file.try_clone().map(Stdio::from);
+        command
+            .process_group(0)
+            .stdin(Stdio::from(given))
+            .stdout(match into {
+                Some(file) => Stdio::from(file),
+                None => kept(&out).map_err(|_| FAILED)?,
+            })
+            .stderr(kept(&said).map_err(|_| FAILED)?);
+        let child = spawn_gate::spawn(command).map_err(|_| FAILED)?;
+        let status = command::wait(child, FAILED, || self.give_up())?;
+        let mut text = Vec::new();
+        said.rewind()
+            .and_then(|()| said.take(SAID_BYTES_MAX).read_to_end(&mut text))
+            .map_err(|_| FAILED)?;
+        let mut bytes = Vec::new();
+        out.rewind()
+            .and_then(|()| out.take(OUT_BYTES_MAX + 1).read_to_end(&mut bytes))
+            .map_err(|_| FAILED)?;
+        if bytes.len() as u64 > OUT_BYTES_MAX {
+            return Err(FAILED.to_owned());
+        }
+        Ok(Ran {
+            code: status.code().unwrap_or(128),
+            out: bytes,
+            said: shown(&String::from_utf8_lossy(&text)),
+        })
+    }
+
+    fn give_up(&self) -> Option<&'static str> {
+        command::overdue(
+            self.since,
+            WORK_TIME,
+            self.publish.stopping,
+            STOPPED,
+            TOO_LONG,
+        )
+    }
+}
+
+/// What git said, for the editor: no control character but line ends, and no address with a
+/// name or password in it.
+pub(crate) fn shown(text: &str) -> String {
+    let plain = |line: &str| {
+        let line = line.trim_end_matches('\r');
+        let line = line.rsplit('\r').next().unwrap_or_default();
+        let line: String = line.chars().filter(|each| !each.is_control()).collect();
+        let mut words = Vec::new();
+        for word in line.split(' ') {
+            let start = word.find("://").map(|at| at + 3);
+            let hidden = start.and_then(|start| {
+                let rest = &word[start..];
+                let end = rest.find('/').unwrap_or(rest.len());
+                let at = rest[..end].rfind('@')?;
+                Some(format!("{}{}", &word[..start], &rest[at + 1..]))
+            });
+            words.push(hidden.unwrap_or_else(|| word.to_owned()));
+        }
+        words.join(" ")
+    };
+    let trimmed = text.trim_end_matches(['\n', '\r']);
+    let lines: Vec<String> = trimmed.split('\n').take(LINES_MAX).map(plain).collect();
+    lines.join("\n")
+}
+
+/// The host's copy of what one address holds, for one project.
+pub(crate) struct Mirror<'s, 'a> {
+    signed: &'s Signed<'a>,
+    pub(crate) place: PathBuf,
+    address: String,
+    scheme: Scheme,
+}
+
+/// Where the copy keeps the branches of the remote.
+pub(crate) const FAR: &str = "refs/far/";
+
+impl<'s, 'a> Mirror<'s, 'a> {
+    /// Opens the copy, new when there is none or when the last work on it was cut off. Inputs:
+    /// the git, the state root, the project's folder and the address with its transport.
+    /// Output: the copy, or the sentence that says why not.
+    pub(crate) fn open(
+        signed: &'s Signed<'a>,
+        project: &Path,
+        (address, scheme): (String, Scheme),
+    ) -> Result<Self, String> {
+        let mut hash = Sha256::new();
+        hash.update(project.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(address.as_bytes());
+        let name: String = hash.finalize()[..16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let copies = signed.folder.folder.parent().ok_or(FAILED)?;
+        let place = copies.join(format!("{name}.git"));
+        if place.join(CHANGING).exists() || !place.join("HEAD").exists() {
+            let _none_yet = fs::remove_dir_all(&place);
+        }
+        for folder in [
+            "",
+            "objects",
+            "objects/info",
+            "objects/pack",
+            "refs",
+            "refs/heads",
+        ] {
+            private(&place.join(folder)).map_err(|_| FAILED)?;
+        }
+        for (file, text) in [("config", CONFIG), ("HEAD", "ref: refs/heads/main\n")] {
+            File::create(place.join(file))
+                .and_then(|mut file| file.write_all(text.as_bytes()))
+                .map_err(|_| FAILED)?;
+        }
+        Ok(Self {
+            signed,
+            place,
+            address,
+            scheme,
+        })
+    }
+
+    /// Runs git in the copy, which is marked as changing until git ended by itself. Inputs: its
+    /// words, the text it reads and where its output goes, when it is not kept. Output: what it
+    /// left, or the sentence for one that was stopped.
+    pub(crate) fn git(
+        &self,
+        args: &[&str],
+        input: &str,
+        into: Option<File>,
+    ) -> Result<Ran, String> {
+        let mark = self.place.join(CHANGING);
+        fs::write(&mark, "").map_err(|_| FAILED)?;
+        let mut command = self.signed.over(&self.place, self.scheme);
+        let ran = self.signed.ran(command.args(args), input, into)?;
+        fs::remove_file(&mark).map_err(|_| FAILED)?;
+        Ok(ran)
+    }
+
+    /// The text output of a git that must end well.
+    pub(crate) fn told(&self, args: &[&str], input: &str) -> Result<String, String> {
+        let ran = self.git(args, input, None)?;
+        match ran.code {
+            0 => String::from_utf8(ran.out).map_err(|_| FAILED.to_owned()),
+            _ => Err(FAILED.to_owned()),
+        }
+    }
+
+    /// Brings the copy's branches up to what the remote has. Inputs: the branches, every one
+    /// when none are named, and whether every tag comes too. Output: what git left.
+    pub(crate) fn fetch(&self, branches: Option<&[String]>, tags: bool) -> Result<Ran, String> {
+        let rules: Vec<String> = match branches {
+            None => vec![format!("+refs/heads/*:{FAR}*")],
+            Some(named) => named
+                .iter()
+                .map(|branch| format!("+refs/heads/{branch}:{FAR}{branch}"))
+                .collect(),
+        };
+        let mut args = vec!["fetch", "--quiet", "--no-write-fetch-head"];
+        args.push("--no-recurse-submodules");
+        args.extend(branches.is_none().then_some("--prune"));
+        args.extend(tags.then_some("--tags"));
+        args.extend(["--", &self.address]);
+        args.extend(rules.iter().map(String::as_str));
+        self.git(&args, "", None)
+    }
+
+    /// The copy's refs below a start, each as its id and the rest of its name.
+    pub(crate) fn refs(&self, below: &str) -> Result<Vec<(String, String)>, String> {
+        let told = self.told(
+            &["for-each-ref", "--format=%(objectname) %(refname)", below],
+            "",
+        )?;
+        let row = |line: &str| {
+            let (id, name) = line.split_once(' ')?;
+            Some((id.to_owned(), name.strip_prefix(below)?.to_owned()))
+        };
+        Ok(told.lines().filter_map(row).collect())
+    }
+
+    /// Which of these ids the copy has. Input: the ids, in full.
+    pub(crate) fn has(&self, ids: &[String]) -> Result<Vec<String>, String> {
+        let asked: String = ids.iter().map(|id| format!("{id}\n")).collect();
+        let told = self.told(&["cat-file", "--batch-check=%(objectname)"], &asked)?;
+        let held = told.lines().filter(|line| !line.ends_with(" missing"));
+        Ok(held.map(str::to_owned).collect())
+    }
+}

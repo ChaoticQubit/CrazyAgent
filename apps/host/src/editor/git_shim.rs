@@ -24,7 +24,6 @@ pub(crate) trait OwnGit: Send + Sync {
 }
 
 /// What the editor's git asks of a remote.
-#[allow(dead_code)]
 pub(crate) struct Reach<'r> {
     /// The words of the command, from its verb on.
     pub words: &'r [String],

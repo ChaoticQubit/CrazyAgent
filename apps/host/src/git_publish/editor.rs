@@ -10,8 +10,16 @@ use crate::sdk_install::{Installs, Task};
 
 /// The project's own index, held and changed for one command.
 pub(super) mod index;
+/// The host's own copy of a remote, where its git signs in.
+pub(super) mod mirror;
 /// What a command that reaches a remote asks for, with none of its words left for git.
 pub(super) mod plan;
+/// Fetching for the editor.
+pub(super) mod reach;
+/// Where a remote is, as the project's own settings alone say it.
+pub(super) mod remote;
+/// How the owner signs in.
+pub(super) mod sign_in;
 
 const STOPPING: &str = "CrazyAgent is closing. Run the command again once it is open.";
 
@@ -80,9 +88,10 @@ impl OwnGit for EditorGit {
         Ok(Box::new(Holding(Arc::clone(&self.0), taken)))
     }
 
-    fn reach(&self, _: &str, asked: &Reach<'_>) -> Result<Reached, String> {
-        let _understood = plan::plan(asked.words)?;
-        Err("The editor cannot reach a remote yet. Use your own terminal.".to_owned())
+    fn reach(&self, project: &str, asked: &Reach<'_>) -> Result<Reached, String> {
+        let _running = self.0.installs.begin(Task::Pushes).ok_or(STOPPING)?;
+        self.0
+            .with(asked.stop, |publish| reach::reach(publish, project, asked))
     }
 }
 

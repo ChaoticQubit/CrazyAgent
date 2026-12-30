@@ -67,6 +67,8 @@ fn installed() -> Option<(HostLayout, ExecCaps)> {
 pub(crate) struct OwnerGit {
     pub(crate) home: PathBuf,
     pub(crate) config: PathBuf,
+    /// Whether the settings of the whole computer count too.
+    pub(crate) system: bool,
 }
 
 #[cfg(unix)]
@@ -81,6 +83,7 @@ impl OwnerGit {
         Some(Self {
             config: set("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
             home,
+            system: true,
         })
     }
 }
@@ -140,10 +143,14 @@ pub(crate) fn saved_projects(state_root: &Path) -> impl Fn(&str) -> Option<PathB
 }
 
 /// Finishes or undoes the commits a stopped host was in the middle of, and removes the
-/// private folders it left. Input: the state root. Output: nothing.
+/// private folders it left and the copies of remotes nobody used for long. Input: the state
+/// root. Output: nothing.
 pub(crate) fn sweep_at_start(state_root: &Path) {
     #[cfg(unix)]
-    held::settle(&state_root.join(SCRATCH));
+    {
+        held::settle(&state_root.join(SCRATCH));
+        crate::git_remote::push::sweep(&state_root.join(editor::mirror::COPIES));
+    }
     #[cfg(not(unix))]
     let _ = std::fs::remove_dir_all(state_root.join(SCRATCH));
 }
