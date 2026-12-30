@@ -32,11 +32,14 @@ const EVENTS: [&str; 28] = [
     "post-index-change",
 ];
 
-/// A project whose settings name a hook for every event, and the file each run of it adds to.
+/// A project whose settings name a hook for every event, the folder the project moves to, and the
+/// name of the file each run of a hook adds to in whichever of the two is there.
 struct Hooked {
     case: Case,
-    mark: PathBuf,
+    moved: PathBuf,
 }
+
+const MARK: &str = "ran";
 
 impl Hooked {
     /// Gives a project its hooks. Inputs: their names, the file below the git folder that holds
@@ -44,12 +47,16 @@ impl Hooked {
     /// printed, where the owner's git runs no configured hook.
     fn new(names: &[&str], file: &str, leading: &[(&str, &str)]) -> Option<Self> {
         let case = Case::new();
-        let mark = case.project.join("ran");
+        let moved = case.project.with_file_name("moved");
+        let marks = [&case.project, &moved].map(|root| root.join(MARK));
+        let [here, there] = marks.each_ref().map(|mark| mark.display());
         let mut text = String::new();
         for name in names {
             let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
             text.push_str(&format!("[hook \"{quoted}\"]\n"));
-            text.push_str(&format!("\tcommand = echo x >> '{}'\n", mark.display()));
+            text.push_str(&format!(
+                "\tcommand = echo x >> '{here}' || echo x >> '{there}'\n"
+            ));
             for event in EVENTS {
                 text.push_str(&format!("\tevent = {event}\n"));
             }
@@ -62,18 +69,35 @@ impl Hooked {
         let file = git_dir.join(file);
         let had = fs::read_to_string(&file).unwrap_or_default();
         fs::write(&file, had + &text).expect("the hooks");
-        let hooked = Self { case, mark };
-        git(&hooked.case.project, &["update-ref", "refs/x/one", "HEAD"]);
-        if !hooked.mark.exists() {
+        let hooked = Self { case, moved };
+        if !hooked.fires(&hooked.case.project) {
             eprintln!("skipped: this computer's git runs no configured hook");
             return None;
         }
-        fs::remove_file(&hooked.mark).expect("removed");
         Some(hooked)
     }
 
+    /// Whether the owner's own git runs a hook in the project, whose mark is taken away again.
+    /// Input: where the project is.
+    fn fires(&self, root: &Path) -> bool {
+        git(root, &["update-ref", "refs/x/one", "HEAD"]);
+        git(root, &["update-ref", "-d", "refs/x/one"]);
+        fs::remove_file(root.join(MARK)).is_ok()
+    }
+
     fn quiet(&self, step: &str) {
-        assert!(!self.mark.exists(), "a hook ran at {step}");
+        for root in [&self.case.project, &self.moved] {
+            assert!(!root.join(MARK).exists(), "a hook ran at {step}");
+        }
+    }
+
+    /// Moves the project to its other folder as the app does.
+    fn moves(&self) {
+        let (from, to) = (&self.case.project, &self.moved);
+        fs::rename(from, to).expect("moved");
+        crate::agents::project_move::relink(from, to).expect("relinked");
+        self.case.caps.repoint("p1", from, to).expect("repointed");
+        self.quiet("move");
     }
 
     /// Starts an agent and takes it through each step the app's own git has a part in.
@@ -104,8 +128,10 @@ impl Hooked {
         self.quiet("discard");
         case.caps.restore(PLUGIN, id()).expect("restored");
         self.quiet("restore");
+        self.moves();
         let shown = super::shown(case, &agent);
         case.caps.discard(PLUGIN, id(), shown).expect("discarded");
+        self.quiet("discard after a move");
         case.caps.remove(PLUGIN, id()).expect("removed");
         self.quiet("remove");
     }
@@ -116,6 +142,10 @@ fn no_hook_the_projects_settings_name_runs_from_start_to_removal() {
     let names = ["plain", "dot.ted", "sp ace\"q\\b", "Case", ""];
     if let Some(hooked) = Hooked::new(&names, "config", &[]) {
         hooked.walked();
+        assert!(
+            hooked.fires(&hooked.moved),
+            "the moved project names its hooks"
+        );
     }
 }
 
