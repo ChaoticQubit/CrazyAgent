@@ -97,6 +97,9 @@ pub(crate) struct Record {
     /// The commit the agent first started from, which an update leaves as it is.
     #[serde(default)]
     pub(crate) started_from: Option<String>,
+    /// The commits earlier updates brought in that a later one no longer held.
+    #[serde(default)]
+    pub(crate) brought: Vec<String>,
     /// Whether the run is the project's own session and no agent at a task; none in a record
     /// written before the role was kept.
     #[serde(default)]

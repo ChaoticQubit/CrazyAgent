@@ -30,6 +30,7 @@ mod outside_merges;
 pub(super) mod settle;
 pub(super) mod steps;
 pub(super) mod swap;
+pub(super) mod update;
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;
@@ -477,53 +478,6 @@ impl AgentCaps {
         )
     }
 
-    /// Merges the target branch's newer commits into a stopped agent's copy.
-    pub(super) fn updated(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        self.reap(held)?;
-        self.settled_for(held, id)?;
-        let mut record = Self::record(held, id)?;
-        open(&record)?;
-        if record.state == State::Running {
-            return Err(rejected("agents_still_running"));
-        }
-        let git = self.git(&record.root);
-        let branch = Self::landing_of(held, &record.project)?
-            .branch
-            .unwrap_or_else(|| record.target.clone());
-        let target = git.id(&Verb::BranchCommit { branch }).map_err(failed)?;
-        if target == record.base {
-            return Ok(());
-        }
-        let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
-        let merged = Self::merge(
-            &git,
-            &record.base,
-            &snapshot,
-            &target,
-            "agents_update_conflict",
-        )
-        .map_err(failed)?;
-        let lease = Self::lease(&record);
-        in_the_way::clear(&git, &lease.path, &tree, &merged, Tracked::FromTree).map_err(failed)?;
-        git.output(&Verb::SwitchFiles {
-            lease: Some(lease),
-            from: tree,
-            to: merged,
-        })
-        .map_err(failed)?;
-        git.output(&Verb::MoveBranch {
-            branch: record.branch.clone(),
-            new: target.clone(),
-            old: record.base.clone(),
-            why: Why::Reset,
-            id: change_id(id),
-            identity: landing::engine_identity(),
-        })
-        .map_err(failed)?;
-        record.base = target;
-        Self::put(held, record)
-    }
-
     /// Commits the owner's uncommitted files on the branch the project is on.
     pub(super) fn owner_committed(
         &self,
@@ -631,6 +585,10 @@ mod replace_tests;
 #[cfg(test)]
 #[path = "land/unread_tests.rs"]
 mod unread_tests;
+
+#[cfg(test)]
+#[path = "land/update_tests.rs"]
+mod update_tests;
 
 #[cfg(test)]
 #[path = "land/window_tests.rs"]

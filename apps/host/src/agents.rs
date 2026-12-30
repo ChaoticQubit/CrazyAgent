@@ -1400,6 +1400,7 @@ impl AgentCaps {
             copy_changed: false,
             landed_on: None,
             started_from: Some(base),
+            brought: Vec::new(),
             session: Some(session),
             own_branch: access != AgentAccess::Sandboxed,
             writer: Writer::of_new(access),

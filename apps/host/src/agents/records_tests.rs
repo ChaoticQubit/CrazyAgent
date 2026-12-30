@@ -24,6 +24,7 @@ fn record(id: &str, project: &str, state: State) -> Record {
         copy_changed: false,
         landed_on: None,
         started_from: None,
+        brought: Vec::new(),
         session: None,
         writer: Default::default(),
     }

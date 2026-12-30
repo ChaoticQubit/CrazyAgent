@@ -17,7 +17,7 @@ const UNREADABLE: &str = "agents_merges_unreadable";
 
 /// The merges in an agent's work that brought in a commit held neither by the branch the work
 /// goes to, nor by the branch the project is on, nor by the commits the agent's copy started
-/// from and was last updated to. A merge's first parent is not asked about. Inputs: the git,
+/// from and was updated to. A merge's first parent is not asked about. Inputs: the git,
 /// the agent, the commit of the branch the work goes to, and the agent's own commit when that
 /// lands as it is; without it the agent's branch is read where the agent keeps it. What else
 /// the copy has checked out is read either way. Output: the merges, newest first, or
@@ -30,7 +30,7 @@ pub(super) fn outside(
 ) -> Result<Vec<Outside>, &'static str> {
     let started = record.started_from.as_ref().unwrap_or(&record.base);
     let mut known = vec![onto.to_owned()];
-    for commit in [&record.base, started] {
+    for commit in [&record.base, started].into_iter().chain(&record.brought) {
         if !known.contains(commit) {
             known.push(commit.clone());
         }
@@ -117,15 +117,30 @@ fn in_own_git(
     let Some(first) = tips.first() else {
         return Ok(Vec::new());
     };
+    let first = first.clone();
+    beside_own(record, &first, |lease| {
+        walked(git, Some(lease), tips, known)
+    })
+}
+
+/// Has `run` read the commits of a copy with a git folder of its own through a repository of the
+/// host's that borrows its objects, and removes that. Inputs: the agent, one of its commits and
+/// what runs. Output: what that gave, or `agents_own_branch_failed`.
+pub(super) fn beside_own<T>(
+    record: &Record,
+    commit: &str,
+    run: impl FnOnce(Lease) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    let copy = AgentCaps::worktree(record);
     let folder = AgentCaps::lease(record).gitdir.join("merges.git");
     let lease = Lease {
         gitdir: folder.clone(),
         path: copy.clone(),
     };
-    let found = own_branch::staging(&folder, &record.root, &copy, &record.branch, first)
-        .and_then(|()| walked(git, Some(lease), tips, known));
+    let done = own_branch::staging(&folder, &record.root, &copy, &record.branch, commit)
+        .and_then(|()| run(lease));
     let _ = fs::remove_dir_all(&folder);
-    found
+    done
 }
 
 /// Walks the commits the tips hold and no known one does. Inputs: the git, the repository when

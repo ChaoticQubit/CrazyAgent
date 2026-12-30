@@ -74,7 +74,7 @@ pub(super) fn undo(case: &Case, agent: &Agent) -> Result<(), String> {
     case.caps.undo(PLUGIN, agent.id.clone()).map_err(code)
 }
 
-fn code(refusal: Refusal) -> String {
+pub(super) fn code(refusal: Refusal) -> String {
     match refusal {
         Refusal::Failed { code } | Refusal::Rejected { code } => code,
         other => format!("{other:?}"),
