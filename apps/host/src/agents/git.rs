@@ -287,6 +287,7 @@ impl Git<'_> {
         let prefix = Prefix {
             repo: self.root.to_path_buf(),
             none: "/dev/null".to_owned(),
+            hooks: Vec::new(),
         };
         let program = self
             .exec

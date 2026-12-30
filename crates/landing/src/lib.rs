@@ -2,6 +2,7 @@
 
 pub mod check;
 pub mod diff;
+pub mod hooks;
 pub mod reads;
 pub mod tree;
 pub mod write;
@@ -63,12 +64,14 @@ const SETTINGS: [&str; 13] = [
     "advice.graftFileDeprecated=false",
 ];
 
-/// The repository every verb runs in and the value its hook folder, signature programs
-/// and attributes file are set to, which git cannot start or read.
+/// The repository every verb runs in, the value its hook folder, signature programs
+/// and attributes file are set to, which git cannot start or read, and the hooks its settings
+/// name ([`hooks::named`]), each of which is switched off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prefix {
     pub repo: PathBuf,
     pub none: String,
+    pub hooks: Vec<String>,
 }
 
 /// The metadata folder and the folder of one leased worktree.
@@ -383,6 +386,21 @@ impl Verb {
             | Verb::CheckPack { .. } => false,
         }
     }
+
+    /// The worktree a command that writes in a repository's git folder stands in. Output: its
+    /// lease, or none for one in the repository's own folder and for one that does not write.
+    pub fn written(&self) -> Option<&Lease> {
+        match self {
+            Verb::ReadTree { lease, .. }
+            | Verb::SkipWorktree { lease, .. }
+            | Verb::Refresh { lease }
+            | Verb::MaySwitch { lease, .. }
+            | Verb::StageAll { lease, .. }
+            | Verb::WriteTree { lease } => Some(lease),
+            Verb::SwitchFiles { lease, .. } | Verb::Unbundle { lease, .. } => lease.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// One worktree of a `worktree list --porcelain -z` output.
@@ -427,6 +445,7 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
         };
         words.push(named);
     }
+    words.extend(hooks::off(&prefix.hooks)?);
     let git_dir = text_path(&prefix.repo.join(".git"))?;
     words.extend(["--git-dir".into(), git_dir, "--work-tree".into(), repo]);
     let tail: Vec<String> = match verb {
@@ -710,7 +729,7 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
         }
     };
     words.extend(tail);
-    assert!(words.len() <= 50 + SKIP_PATHS_MAX);
+    assert!(words.len() <= 50 + SKIP_PATHS_MAX + hooks::WORDS_MAX);
     Ok(words.into_iter().map(OsString::from).collect())
 }
 
