@@ -8,6 +8,7 @@ use landing::{Lease, RefKind, Verb, Why};
 use sdk::Refusal;
 use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
 
+use super::activity::{self, Told};
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
@@ -187,7 +188,7 @@ impl AgentCaps {
     /// Stops an agent and puts its changes on the project's chosen branch, else the one it
     /// started from, as the chosen kind of commit with `message` as typed, refused unless
     /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says,
-    /// and refused when the agent merged work the project does not have.
+    /// and refused when the agent merged work the project does not have, which Activity names.
     /// A copy that was written to since it was read is not removed.
     pub(super) fn accepted(
         &self,
@@ -232,7 +233,10 @@ impl AgentCaps {
             kept = over;
         }
         let merged = outside_merges::outside(&git, &record, &old, own.as_deref());
-        if !merged.map_err(failed)?.is_empty() {
+        let merged = merged.map_err(failed)?;
+        if !merged.is_empty() {
+            let told = Told::Merged(&merged);
+            activity::tell(self.layout.state_root(), &record, told, now_ms());
             return Err(failed(outside_merges::MERGED));
         }
         let tree = if old == record.base {

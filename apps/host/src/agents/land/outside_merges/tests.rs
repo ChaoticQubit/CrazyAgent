@@ -104,6 +104,40 @@ fn work_that_merged_another_branch_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn activity_names_what_was_merged_once() {
+    let case = Case::new();
+    let other = side(&case, "side");
+    let (agent, copy) = worked(&case);
+    let said = "x\u{202e}".repeat(200);
+    let merge = ["merge", "-q", "--no-ff", "-m"];
+    for number in 1..=4 {
+        let other = match number {
+            1 => other.clone(),
+            _ => side(&case, &format!("side{number}")),
+        };
+        run(
+            &copy,
+            &[&merge[..], &[&format!("{number}{said}"), &other]].concat(),
+        );
+    }
+    let newest = run(&copy, &["rev-parse", "--short=8", "HEAD"]);
+    for _ in 0..2 {
+        refused(&case, &agent, OUTSIDE, "refused");
+    }
+    let told = case.caps.activity(PLUGIN, "p1".into(), 0).expect("rows");
+    let rows = told.items.iter().filter(|row| row.kind == "not_accepted");
+    let rows: Vec<&str> = rows.map(|row| row.text.as_str()).collect();
+    let [row] = rows[..] else {
+        panic!("{rows:?}");
+    };
+    assert!(row.contains("\"4xxx"), "{row}");
+    assert!(row.contains(&format!("({newest})")), "{row}");
+    assert!(row.contains("and 2 more merges"), "{row}");
+    assert!(row.contains("Nothing in your project was changed"), "{row}");
+    assert!(!row.contains('\u{202e}'), "{row}");
+}
+
+#[test]
 fn a_merge_whose_files_were_thrown_away_is_refused_too() {
     each(|case, _, what| {
         let other = side(case, "side");
