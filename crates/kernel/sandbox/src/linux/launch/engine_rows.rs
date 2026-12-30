@@ -1338,6 +1338,31 @@ fn no_agent_is_granted_the_git_state_the_owners_git_reads_and_runs() {
     }
 }
 
+/// What the host sets aside in a project's git folder to read back is in no grant, a file or a
+/// folder of any name of its own, while what an agent may write beside it is.
+#[test]
+fn no_agent_is_granted_what_the_host_set_aside_in_a_git_folder() {
+    let (_temp, sandbox) = project(SandboxNetwork::Only(Vec::new()));
+    let git = sandbox.project_root().join(".git");
+    let folders = [
+        "crazyagent-kept-7/older",
+        "crazyagent-ignored-agent-1/1",
+        "crazyagent-discarded/agent-1",
+        "refs",
+    ];
+    for name in folders {
+        fs::create_dir_all(git.join(name)).unwrap();
+    }
+    for name in ["crazyagent-owner-7.lock", "crazyagent-probe-7", "HEAD"] {
+        fs::write(git.join(name), "as it was\n").unwrap();
+    }
+    let grants = Grants::of(&sandbox).unwrap();
+    let granted = grants.write.iter().chain(&grants.git_write);
+    let mut below: Vec<_> = granted.filter(|path| path.starts_with(&git)).collect();
+    below.sort();
+    assert_eq!(below, [&git.join("HEAD"), &git.join("refs")]);
+}
+
 mod helper_paths;
 
 /// The Landlock rules of a guarded launch grant no write in any engine record folder: no
