@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
 import { copies } from "./editor-copies.mjs";
 import { outside } from "./editor-panel.mjs";
 import { installProbe, probeOf } from "./editor-probe.mjs";
@@ -18,7 +17,7 @@ import { waitUntil } from "./wait.mjs";
  * A folder that already keeps the build of this app's version saves the download. */
 const [keep, shots] = [process.argv[2], process.argv[3]].map((path) => (path === undefined ? null : resolve(path)));
 const FETCH_MS = 290_000;
-const PANEL_MS = 9000;
+const PANEL_MS = 60_000;
 const OURS = "crazyagent.crazyagent-ide";
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 /** What gets through on an open network, so that silence on a closed one means something. */
@@ -131,10 +130,16 @@ try {
   await picture("editor-real");
   await copies({ root, state, probe, reload, openAt, editorPage, holds, oursRuns, picture });
 
+  const told = (name) => waitUntil(`"${name}" from the panel`, () => probe.ask(`return kept.told`),
+    (all) => all.some((each) => each.name === name), PANEL_MS);
+  const silent = () => net.heard().length === 0 && net.connections() === 0;
   let turn = 0;
+  let quiet = null;
   for (const [access, network, open] of REACHES) {
     await openAt(access, network);
     await holds(`ours at ${access}`, oursRuns(`${access}, ${network ?? "its own network"}`));
+    if (quiet !== null) await holds(`${quiet}, until the next editor`, silent());
+    quiet = open ? null : `panels at ${access}, ${network}`;
     net.forget();
     const shown = await probe.ask(`kept.told = [];
       const at = vscode.Uri.file(${JSON.stringify(root)});
@@ -143,19 +148,19 @@ try {
       return String(panel.webview.asWebviewUri(vscode.Uri.joinPath(at, "own.png")))`
       .replace("return String(", "kept.panel = panel; return String("));
     await probe.ask(`kept.panel.webview.html = ${JSON.stringify(net.page(shown))}`);
-    await pause(PANEL_MS);
-    const told = await probe.ask(`return kept.told`);
+    await told("tried");
+    await probe.ask(`return kept.panel.webview.postMessage("still there")`);
+    const all = await told("stays");
     const through = net.heard();
-    const refused = [...new Set(told.filter(({ name }) => name === "refused").map(({ ended }) => ended.split(" ")[0]))];
+    const refused = [...new Set(all.filter(({ name }) => name === "refused").map(({ ended }) => ended.split(" ")[0]))];
     console.log(`${access}, ${network ?? "its own network"}: through [${through}], ${net.connections()} connections, refused by [${refused}]`);
     await picture(`panel-${turn}`);
-    const ended = new Map(told.map(({ name, ended: how }) => [name, how]));
+    const ended = new Map(all.map(({ name, ended: how }) => [name, how]));
     assert.equal(ended.get("image"), "done", "the panel ran its script");
     assert.equal(ended.get("own"), "done", "the panel shows a file of its own");
     if (open) await holds(`plain ways on an open network at ${access}`, PLAIN.every((name) => through.includes(name)));
-    else await holds(`panels at ${access}, ${network}`, through.length === 0 && net.connections() === 0 && refused.length > 0);
+    else await holds(`panels at ${access}, ${network}`, silent() && refused.length > 0);
     await holds(`calls at ${access}`, !through.some((name) => ["call", "emptyFrameCall"].includes(name)));
-    await probe.ask(`kept.panel.dispose()`);
   }
 
   assert.deepEqual(failed, [], "what the real editor does not hold");

@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
+import { waitUntil } from "./wait.mjs";
 
 const OURS = { name: "crazyagent-ide", publisher: "crazyagent", version: "0.1.0" };
+const STEP_MS = 20_000;
 const LISTS = "server-data/data/CachedProfilesData/__default__profile__";
 const PACKAGE = `<?xml version="1.0" encoding="utf-8"?><PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
 <Metadata><Identity Language="en-US" Id="${OURS.name}" Version="${OURS.version}" Publisher="${OURS.publisher}"/><DisplayName>Copy</DisplayName></Metadata>
@@ -39,8 +40,10 @@ export async function copies({ root, state, probe, reload, openAt, editorPage, h
   await again("two copies in .vscode/extensions");
 
   await probe.ask(`return vscode.commands.executeCommand("workbench.extensions.search", "@recommended:workspace")`);
-  await pause(4000);
-  const offered = await editorPage(`return document.querySelectorAll(".extensions-list .monaco-list-row").length`);
+  const offered = await waitUntil("the project's extensions", () => editorPage(`
+    const none = [...document.querySelectorAll(".extensions-viewlet .message")].some((each) => each.innerText.includes("No extensions found"));
+    const copies = [...document.querySelectorAll(".extensions-list .monaco-list-row")].filter((each) => each.innerText.includes("Copy"));
+    return copies.length || (none ? 0 : null)`), (count) => count !== null, STEP_MS);
   console.log(`extensions of the project offered to install: ${offered}`);
   await picture("editor-offers");
   await holds("no extension of the project is offered", offered === 0);
@@ -93,15 +96,14 @@ export async function copies({ root, state, probe, reload, openAt, editorPage, h
   await again("a packed copy");
 
   await probe.ask(`vscode.commands.executeCommand("workbench.profiles.actions.createProfile")`);
-  await pause(3000);
-  await editorPage(`[...document.querySelectorAll(".profiles-editor .monaco-button")].find((each) => each.innerText === "Create").click()`);
-  await pause(4000);
-  const entered = await probe.ask(`const all = await vscode.commands.getCommands(true);
-    const other = all.find((name) => /profileEntry\\.(?!__default)/.test(name));
-    if (other) setTimeout(() => vscode.commands.executeCommand(other), 200);
-    return other !== undefined`);
-  await holds("a second profile", entered);
-  await pause(8000);
+  await waitUntil("the button that makes a profile", () => editorPage(`
+    const make = [...document.querySelectorAll(".profiles-editor .monaco-button")].find((each) => each.innerText === "Create");
+    make?.click();
+    return make !== undefined`), Boolean, STEP_MS);
+  const other = await waitUntil("the second profile", () => probe.ask(`
+    return (await vscode.commands.getCommands(true)).find((name) => /profileEntry\\.(?!__default)/.test(name)) ?? null`), Boolean, STEP_MS);
+  await probe.ask(`vscode.commands.executeCommand(${JSON.stringify(other)})`);
+  await waitUntil("the editor in its second profile", () => editorPage(`return document.querySelector(".profile-badge") !== null`), Boolean, STEP_MS);
   await again("a second profile");
   const profiles = join(state, "server-data/data/User/profiles");
   await probe.ask(`const fs = require("node:fs"); const { join } = require("node:path");

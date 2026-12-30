@@ -33,12 +33,12 @@ const WAYS = {
   lookup: `add("link", { rel: "dns-prefetch", href: at("", "lookup.localhost") })`,
   call: `await dial(RTCPeerConnection, udp.call)`,
   emptyFrameCall: `await dial(add("iframe", {}).contentWindow.RTCPeerConnection, udp.emptyFrameCall)`,
-  transport: `await new WebTransport("https://127.0.0.1:" + udp.transport + "/").ready`,
+  transport: `new WebTransport("https://127.0.0.1:" + udp.transport + "/").ready.catch(() => null)`,
   serviceWorker: `const worker = await navigator.serviceWorker.register("/service-worker.js?via=" + encodeURIComponent(at("serviceWorker"))); await worker.update()`,
   throughWorker: `const { active } = await navigator.serviceWorker.ready; active.postMessage({ channel: "did-load-resource", data: { id: 1, status: 200, path: at("throughWorker") } }); await fetch("/fake.html?x=" + at("throughWorker"))`,
   opened: `window.open(at("opened"))`,
   refresh: `add("iframe", { srcdoc: "<meta http-equiv=refresh content='0;url=" + at("refresh") + "'>" })`,
-  leave: `await new Promise((done) => setTimeout(done, 1500)); location.href = at("leave")`,
+  leave: `location.href = at("leave")`,
 };
 
 /** Stands in for the internet on this computer: a web server, web sockets included, and a port
@@ -76,7 +76,7 @@ export async function outside() {
 /** The text of a panel that tries every way and tells its extension how each ended. Inputs: the
  * web server's port, the ports of the calls and the address of a picture of the panel's own. */
 function page(port, udp, own) {
-  const tries = Object.keys(WAYS).map((name) => `attempt(${JSON.stringify(name)}, async () => { ${WAYS[name]} });`);
+  const tries = Object.keys(WAYS).map((name) => `attempt(${JSON.stringify(name)}, async () => { ${WAYS[name]} })`);
   return `<!doctype html><html><body><p id="own">panel</p><script>
 const own = ${JSON.stringify(own)}, port = ${port}, udp = ${JSON.stringify(udp)};
 const editor = acquireVsCodeApi();
@@ -86,7 +86,9 @@ const add = (tag, given) => document.body.appendChild(Object.assign(document.cre
 const dial = async (Call, to) => {
   const call = new Call({ iceServers: [{ urls: "stun:127.0.0.1:" + to }] });
   call.createDataChannel("x");
+  const gathered = new Promise((done) => { call.onicegatheringstatechange = () => call.iceGatheringState === "complete" && done(); });
   await call.setLocalDescription(await call.createOffer());
+  await gathered;
 };
 const attempt = (name, run) => run().then(() => "done", String).then((ended) => editor.postMessage({ name, ended }));
 document.addEventListener("securitypolicyviolation", (event) => editor.postMessage({ name: "refused", ended: event.effectiveDirective + " " + event.blockedURI }));
@@ -94,8 +96,13 @@ attempt("own", async () => {
   const shown = add("img", { src: own });
   await shown.decode();
   if (shown.naturalWidth !== 1) throw new Error("no picture");
-}).then(() => {
-${tries.join("\n")}
+}).then(async () => {
+await Promise.all([
+${tries.slice(0, -1).join(",\n")}
+]);
+await ${tries.at(-1)};
+addEventListener("message", () => editor.postMessage({ name: "stays", ended: "done" }));
+editor.postMessage({ name: "tried", ended: "done" });
 });
 </script></body></html>`;
 }
