@@ -1125,7 +1125,12 @@ const NAMES_PAGE = 32;
 const NAME_PAGES_MAX = 8;
 const FOUND_PAGE = 32;
 
-const folders                                                                                        = { after: null, shown: [], next: null, note: "" };
+const folders                                                                                                      = { after: null, shown: [], turn: 0, next: null, note: "" };
+
+function show(shown                   )       {
+  if (JSON.stringify(shown) !== JSON.stringify(folders.shown)) folders.turn += 1;
+  folders.shown = shown;
+}
 
 async function readNames(host      )                                              {
   const names = new Map                ();
@@ -1154,16 +1159,19 @@ async function takenFolders(host      )                                      {
 }
 
 async function foundSection(host      , names                                    )                  {
-  folders.shown = [];
   const saved = await home(host);
-  if (!saved.ok || !saved.value.set) return [];
+  if (!saved.ok || !saved.value.set) {
+    show([]);
+    return [];
+  }
   const note = folders.note === "" ? [] : [text(folders.note, "accent")];
   const taken = await takenFolders(host);
   const read = await found(host, folders.after, FOUND_PAGE);
   if (!read.ok || !read.value.readable || names === null || taken === null) {
+    show([]);
     return [stack(heading("In your projects folder"), ...note, text("Couldn't read your projects folder.", "warning"), button("Try again", "retry"))];
   }
-  folders.shown = read.value.folders.filter((folder) => !taken.has(folder));
+  show(read.value.folders.filter((folder) => !taken.has(folder)));
   const last = read.value.folders.at(-1);
   const pager         = [];
   if (folders.after !== null) pager.push(button("First folders", "found:first"));
@@ -1174,7 +1182,7 @@ async function foundSection(host      , names                                   
     heading("In your projects folder"),
     ...note,
     ...(folders.shown.length === 0 ? [] : [list(...folders.shown.map((folder, at) =>
-      listRow("folder", row(text(clean(folder)), button("Add project", `adopt:${at}`)))))]),
+      listRow("folder", row(text(clean(folder)), button("Add project", `adopt:${folders.turn}:${at}`)))))]),
     ...(pager.length > 0 ? [row(...pager)] : []),
   )];
 }
@@ -1184,7 +1192,13 @@ const WORDS                                   = {
   fs_scope: "That folder's name can't be used for a project.",
 };
 
-async function addFolder(host      , at        )                {
+const CHANGED = "The list of folders changed, so nothing was added. Press Add project on the folder you want.";
+
+async function addFolder(host      , turn        , at        )                {
+  if (turn !== folders.turn) {
+    folders.note = CHANGED;
+    return;
+  }
   const folder = folders.shown[at];
   if (folder === undefined) return;
   const added = await adopt(host, folder);
@@ -2776,7 +2790,10 @@ async function act(host      , action                         )                {
   if (action.id === "needs:toggle") expanded = !expanded;
   else if (action.id === "found:first") folders.after = null;
   else if (action.id === "found:more") folders.after = folders.next;
-  else if (action.id.startsWith("adopt:")) await addFolder(host, Number(action.id.slice("adopt:".length)));
+  else if (action.id.startsWith("adopt:")) {
+    const [turn, at] = action.id.slice("adopt:".length).split(":");
+    await addFolder(host, Number(turn), Number(at));
+  }
 }
 
 export { render, act };
