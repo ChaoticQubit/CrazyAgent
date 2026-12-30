@@ -1,5 +1,7 @@
 use super::super::{open, open_by, refused, steps, steps::Step};
-use super::old::{and_then, bytes, everything, keeps, made_by, number, old_store, store_of, today};
+#[cfg(unix)]
+use super::old::keeps;
+use super::old::{and_then, bytes, everything, made_by, number, old_store, store_of, today};
 use rusqlite::{Connection, Transaction};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,6 +114,7 @@ fn the_three_newest_copies_stay_and_nothing_else_in_the_folder_goes() {
 }
 
 /// Opens an old store that must stay as it is for want of a copy. Input: the root.
+#[cfg(unix)]
 #[track_caller]
 fn has_no_copy(root: &Path) {
     let before = bytes(root);

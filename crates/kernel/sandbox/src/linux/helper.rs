@@ -35,6 +35,9 @@ pub const BWRAP_PATHS: &[&str] = &["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/b
 
 pub(crate) const GRANTS_MAX: usize = 1024;
 
+/// The most places the call supervisor holds in one launch, some eight for each copy.
+pub(crate) const HELD_MAX: usize = 2 * GRANTS_MAX;
+
 pub(crate) const HELPER_PATHS_MAX: usize = GRANTS_MAX + 64;
 
 const READ: &str = "--read";

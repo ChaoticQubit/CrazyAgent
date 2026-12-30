@@ -267,6 +267,8 @@ pub struct ProjectSandbox {
     tool_roots: Vec<PathBuf>,
     tool_files: Vec<PathBuf>,
     execs: Vec<PathBuf>,
+    #[cfg(unix)]
+    only_git: Option<[PathBuf; 2]>,
     scratch: Option<PathBuf>,
     hidden: Vec<PathBuf>,
     kept_out: Vec<PathBuf>,
@@ -383,6 +385,8 @@ impl ProjectSandbox {
             tool_roots: Vec::new(),
             tool_files: Vec::new(),
             execs: Vec::new(),
+            #[cfg(unix)]
+            only_git: None,
             scratch: None,
             hidden: Vec::new(),
             kept_out: Vec::new(),
@@ -892,6 +896,22 @@ impl ProjectSandbox {
     pub fn adding_worktrees(mut self) -> Self {
         self.adds_worktrees = true;
         self
+    }
+
+    /// Lets the run start no program but one git and the programs that ship with it, so a hook, a
+    /// filter or any other program a project's settings name does not start, whenever it was
+    /// named. macOS enforces it; the other systems start what they did before. Input: git's own
+    /// file. Output: the narrowed sandbox, or the failure when nothing is there.
+    #[cfg(unix)]
+    pub fn starting_only_git(mut self, git: &Path) -> Result<Self, SandboxError> {
+        let git = canonical(git)?;
+        let shipped = git
+            .parent()
+            .and_then(Path::parent)
+            .map(|prefix| prefix.join("libexec/git-core"))
+            .ok_or_else(|| invalid("a git to start must be in a folder of programs"))?;
+        self.only_git = Some([git, shipped]);
+        Ok(self)
     }
 
     /// Confines the agent's writes to its own worktree, its `.git/worktrees` admin folder

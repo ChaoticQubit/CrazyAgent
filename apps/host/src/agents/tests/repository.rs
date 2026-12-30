@@ -224,14 +224,17 @@ fn a_repository_whose_settings_git_did_not_read_is_refused() {
 #[test]
 fn a_warning_before_the_first_setting_does_not_hide_the_program_it_names() {
     let case = Case::new();
-    let settings = |script: &str| in_place_of_git(&case, script).and_then(names_no_program);
+    let settings = |script: &str| {
+        let settings = in_place_of_git(&case, script)?.unwarned()?;
+        names_no_program(&settings)
+    };
     let program = "printf 'filter.x.clean\\ntouch pwned\\0core.bare\\nfalse\\0'";
     let warned = "echo 'warning: a word' >&2; ";
     assert_eq!(settings("printf 'core.bare\\nfalse\\0a.b\\0'"), Ok(()));
     assert_eq!(settings(program), Err("agents_repo_runs_programs"));
     let mut lost = in_place_of_git(&case, "printf 'core.bare\\nfalse\\0'").expect("ran");
     lost.said.whole = false;
-    assert_eq!(names_no_program(lost), Err("agents_git_failed"));
+    assert_eq!(lost.unwarned(), Err("agents_git_failed"));
     assert_eq!(
         settings(&format!("{warned}{program}")),
         Err("agents_git_failed")

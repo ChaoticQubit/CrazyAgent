@@ -57,6 +57,7 @@ fn the_apps_git_writes_the_git_folder_less_exactly_the_names_that_are_held() {
         "worktrees/ag-1/commondir",
         "worktrees/ag-1/gitdir",
         "worktrees/ag-1/config.worktree",
+        "objects/pack/multi-pack-index",
     ];
     let trees = [
         "hooks",
@@ -69,6 +70,10 @@ fn the_apps_git_writes_the_git_folder_less_exactly_the_names_that_are_held() {
         "info",
         "objects/info",
         "worktrees/ag-1/modules",
+        "worktrees/ag-1/rebase-merge",
+        "worktrees/ag-1/rebase-apply",
+        "worktrees/ag-1/sequencer",
+        "objects/pack/multi-pack-index.d",
     ];
     assert_eq!(own.entries.len(), entries.len());
     assert_eq!(own.trees.len(), trees.len());
@@ -80,6 +85,31 @@ fn the_apps_git_writes_the_git_folder_less_exactly_the_names_that_are_held() {
         own.trees.iter().cloned().collect::<BTreeSet<_>>(),
         below(&git, &trees)
     );
+}
+
+/// The `.git` of a copy that is there is held, a link file or a folder, and one of a copy to come
+/// is not. A link in place of the copies' folder, or of a copy, holds nothing behind it.
+#[test]
+fn the_git_link_of_each_copy_that_is_there_is_held() {
+    let (temp, git, sandbox) = repository();
+    let sandbox = sandbox.adding_worktrees();
+    let links = || opened(&sandbox).unwrap().expect("one grant").links;
+    assert_eq!(links(), Vec::<PathBuf>::new());
+    let copies = git.with_file_name(".crazyagent").join("worktrees");
+    fs::create_dir_all(copies.join("ag-1")).unwrap();
+    fs::create_dir_all(copies.join("ag-2/.git")).unwrap();
+    fs::create_dir_all(copies.join("empty")).unwrap();
+    fs::write(copies.join("ag-1/.git"), "gitdir: x\n").unwrap();
+    fs::write(copies.join("note"), "x\n").unwrap();
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(outside.join("ag-3/.git")).unwrap();
+    std::os::unix::fs::symlink(outside.join("ag-3"), copies.join("linked")).unwrap();
+    let mut found = links();
+    found.sort();
+    assert_eq!(found, [copies.join("ag-1/.git"), copies.join("ag-2/.git")]);
+    fs::rename(&copies, copies.with_file_name("aside")).unwrap();
+    std::os::unix::fs::symlink(&outside, &copies).unwrap();
+    assert_eq!(links(), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -148,6 +178,12 @@ fn a_missing_or_linked_folder_of_the_git_folder_is_held_whole() {
     assert!(held(&own, &git.join("worktrees/linked/gitdir")));
     assert!(held(&own, &git.join("objects/ab/cdef")));
     assert!(!own.trees.contains(&git.join("objects/info")));
+    assert!(
+        !own.trees
+            .iter()
+            .chain(&own.entries)
+            .any(|path| path.starts_with(git.join("objects/pack")))
+    );
     fs::remove_dir_all(git.join("worktrees")).unwrap();
     std::os::unix::fs::symlink(&outside, git.join("worktrees")).unwrap();
     let own = opened(&sandbox).unwrap().expect("one grant");

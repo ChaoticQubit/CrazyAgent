@@ -8,6 +8,7 @@ use landing::{Lease, RefKind, Verb, Why};
 use sdk::Refusal;
 use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
 
+use super::activity::{self, Told};
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
@@ -25,6 +26,7 @@ pub(super) mod below;
 pub(super) mod ignored;
 mod in_the_way;
 pub(super) mod list;
+mod outside_merges;
 pub(super) mod settle;
 pub(super) mod steps;
 pub(super) mod swap;
@@ -185,7 +187,8 @@ impl AgentCaps {
 
     /// Stops an agent and puts its changes on the project's chosen branch, else the one it
     /// started from, as the chosen kind of commit with `message` as typed, refused unless
-    /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says.
+    /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says,
+    /// and refused when the agent merged work the project does not have, which Activity names.
     /// A copy that was written to since it was read is not removed.
     pub(super) fn accepted(
         &self,
@@ -196,7 +199,9 @@ impl AgentCaps {
         read: Read,
     ) -> Result<Accepted, Refusal> {
         self.settled_for(held, id)?;
-        open(&Self::record(held, id)?)?;
+        let now = Self::record(held, id)?;
+        open(&now)?;
+        self.git(&now.root).may_write().map_err(failed)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
@@ -219,8 +224,23 @@ impl AgentCaps {
         }
         let (mode, chosen, target, tip) = to?;
         let (old, _) = tip.map_err(failed)?;
-        let (agent_tree, copied) = (tree.clone(), tree.clone());
+        let copied = tree.clone();
         record.copy_changed = false;
+        let mut kept = snapshot.clone();
+        let mut own = None;
+        if mode == LandingMode::Merge {
+            let commits = Self::own_commits(&git, &record, &old, tree.clone());
+            let (head, over) = commits.map_err(failed)?;
+            own = Some(head);
+            kept = over;
+        }
+        let merged = outside_merges::outside(&git, &record, &old, own.as_deref());
+        let merged = merged.map_err(failed)?;
+        if !merged.is_empty() {
+            let told = Told::Merged(&merged);
+            activity::tell(self.layout.state_root(), &record, told, now_ms());
+            return Err(failed(outside_merges::MERGED));
+        }
         let tree = if old == record.base {
             tree
         } else {
@@ -234,9 +254,7 @@ impl AgentCaps {
             .map_err(failed)?
         };
         let mut parents = vec![old.clone()];
-        let mut kept = snapshot.clone();
         if mode == LandingMode::Merge {
-            kept = Self::own_commits(&git, &record, &old, agent_tree).map_err(failed)?;
             parents.push(kept.clone());
         }
         let new = git
@@ -317,7 +335,9 @@ impl AgentCaps {
         without: Option<&[String]>,
     ) -> Result<(), Refusal> {
         self.settled_for(held, id)?;
-        open(&Self::record(held, id)?)?;
+        let now = Self::record(held, id)?;
+        open(&now)?;
+        self.git(&now.root).may_write().map_err(failed)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
@@ -359,13 +379,15 @@ impl AgentCaps {
 
     /// Removes an agent's worktree, its admin folder, its branch and its own tool caches.
     /// Each folder must be
-    /// the real folder at its own path, so a link removes nothing outside the project.
+    /// the real folder at its own path, so a link removes nothing outside the project. Nothing is
+    /// removed where git may not change the project ([`Git::may_change`]).
     pub(super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
+        let git = self.git(&record.root);
+        git.may_change()?;
         let lease = Self::lease(record);
         for folder in [&lease.path, &lease.gitdir] {
             remove_real_folder(folder)?;
         }
-        let git = self.git(&record.root);
         let branch = git.run(&Verb::BranchCommit {
             branch: record.branch.clone(),
         })?;
@@ -380,13 +402,12 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes in it. Input: the record, still
-    /// discarded, and the commit of the changes.
-    fn copy_again(&self, record: &Record, kept: &str) -> Result<(), &'static str> {
-        let git = self.git(&record.root);
-        self.checkout(record, &Self::worktree(record))?;
+    /// Makes a discarded agent's copy again with its changes in it. Inputs: the git, the record,
+    /// still discarded, and the commit of the changes.
+    fn copy_again(&self, git: &Git<'_>, record: &Record, kept: &str) -> Result<(), &'static str> {
+        Self::checkout(git, record, &Self::worktree(record))?;
         let lease = Self::lease(record);
-        in_the_way::clear(&git, &lease.path, &record.base, kept, Tracked::FromTree)?;
+        in_the_way::clear(git, &lease.path, &record.base, kept, Tracked::FromTree)?;
         git.output(&Verb::SwitchFiles {
             lease: Some(lease),
             from: record.base.clone(),
@@ -417,7 +438,7 @@ impl AgentCaps {
             discarded_git::keep_left(&record, &Self::worktree(&record)).map_err(failed)?;
         }
         self.remove_copy(&record).map_err(failed)?;
-        let made = self.copy_again(&record, &kept).map_err(failed);
+        let made = self.copy_again(&git, &record, &kept).map_err(failed);
         let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
         record.state = State::Stopped;
         record.kept = None;

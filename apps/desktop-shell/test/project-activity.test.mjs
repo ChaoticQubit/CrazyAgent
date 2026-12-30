@@ -52,7 +52,7 @@ test("the choice of views is named once and a row's button follows its words", a
 });
 
 test("several accepts, and every way a change can end, draw as one page with one button", async () => {
-  const kinds = ["landing_finished", "landing_undone", "files_kept", "files_left", "index_left"];
+  const kinds = ["landing_finished", "landing_undone", "files_kept", "files_left", "index_left", "not_accepted"];
   const plugin = await open(listed([
     row("Fix login", "accepted", 1), row("Add search", "accepted", 2, "a2"), row("Fix login", "accepted", 3),
     ...kinds.map((kind) => row("Fix login", kind, 4)),

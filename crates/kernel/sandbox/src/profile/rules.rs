@@ -13,6 +13,10 @@ impl ProjectSandbox {
             self.writable_roots(),
             self.execs.iter().filter(|program| !self.writes(program)),
         ));
+        #[cfg(unix)]
+        if let Some([git, shipped]) = &self.only_git {
+            text.push_str(&only_git_starts(git, shipped));
+        }
         text.push_str("(allow signal (target same-sandbox))\n");
         text.push_str("(allow sysctl-read)\n");
         text.push_str("(deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))\n");
