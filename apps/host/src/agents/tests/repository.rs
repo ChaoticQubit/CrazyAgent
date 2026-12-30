@@ -22,6 +22,7 @@ fn bare_folder() -> Case {
         ("src/a file [1].txt", "x\n"),
         ("build/out.bin", "x\n"),
         (".env", "TOKEN=value\n"),
+        ("auth.json", "{}\n"),
         ("src/deploy", "-----BEGIN OPENSSH PRIVATE KEY-----\n"),
     ] {
         fs::write(root.join(path), text).expect("a file");
@@ -43,7 +44,7 @@ fn a_folder_becomes_a_repository_only_with_the_files_the_owner_was_shown() {
     let seen = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
     assert_eq!(seen.state, "no_repository");
     assert_eq!(seen.commit, [".gitignore", "kept.txt", "src/ (2 files)"]);
-    assert_eq!(seen.left_out, [".env", "src/deploy"]);
+    assert_eq!(seen.left_out, [".env", "auth.json", "src/deploy"]);
     assert!(
         !case.project.join(".git").exists(),
         "looking writes nothing"
