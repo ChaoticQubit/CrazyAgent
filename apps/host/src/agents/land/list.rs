@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::super::records::Record;
 use super::below::{Below, Mark, folders_of};
+use super::swap::same_files;
 
 const FOLDER: &str = "landings";
 const UNWRITTEN: &str = "agents_record_write_failed";
@@ -18,6 +19,10 @@ const UNREADABLE: &str = "agents_landing_list_unreadable";
 
 /// The lock git holds a project's index with, below its git folder.
 pub(crate) const INDEX_LOCK: &[u8] = b"index.lock";
+
+/// The mode of a lock this host has made and its list does not name yet, its owner's alone and
+/// to run, which no git gives a file.
+const UNNAMED: u32 = 0o700;
 
 /// A name or path as its bytes, which need not be text.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,6 +68,68 @@ impl Same {
             return Ok(false);
         };
         Ok(Self::of(&file.metadata()?) == *self)
+    }
+}
+
+/// A change's lock on its project's index. It is a new file under git's own name for that lock,
+/// which no confined program may write, and has no other name before or after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Lock {
+    /// It is made next, or it was made and the list does not name it yet.
+    Next,
+    #[serde(untagged)]
+    Made(Same),
+}
+
+impl Lock {
+    /// Makes the lock that a list on disk says is next. Input: the project's git folder.
+    /// Output: it, open to be written, or the error, `AlreadyExists` while another git has one.
+    pub(crate) fn make(git: &Below) -> io::Result<File> {
+        git.create_as(INDEX_LOCK, rustix::fs::Mode::RWXU)
+    }
+
+    /// Whether the project's index lock is this one. Input: the project's git folder. Output:
+    /// the answer, or the error of a lock that cannot be looked at.
+    pub(crate) fn stands(self, git: &Below) -> io::Result<bool> {
+        let lock = match self {
+            Self::Made(lock) => return lock.is(git, INDEX_LOCK),
+            Self::Next => git.file(INDEX_LOCK)?,
+        };
+        let about = lock.map(|lock| lock.metadata()).transpose()?;
+        Ok(about.is_some_and(|about| about.len() == 0 && about.mode() & 0o777 == UNNAMED))
+    }
+
+    /// Whether the project's index is the file this lock was. Input and output: as
+    /// [`Lock::stands`] has them.
+    pub(crate) fn is_the_index(self, git: &Below) -> io::Result<bool> {
+        match self {
+            Self::Made(lock) => lock.is(git, b"index"),
+            Self::Next => Ok(false),
+        }
+    }
+
+    /// Whether the lock can take the place of the project's index: it is still this one, has
+    /// no other name and holds the whole next index. Inputs: the project's git folder and the
+    /// next index as [`holds_next`] takes it. Output: the answer, or the error of a file that
+    /// cannot be looked at.
+    pub(crate) fn is_whole(self, git: &Below, next: &[u8]) -> io::Result<bool> {
+        let alone = |lock: File| Ok::<_, io::Error>(lock.metadata()?.nlink() == 1);
+        let alone = git.file(INDEX_LOCK)?.map(alone).transpose()?;
+        Ok(alone == Some(true) && self.stands(git)? && holds_next(git, next)?)
+    }
+}
+
+/// Whether the project's index lock holds the whole next index: every byte of the private one
+/// it is copied from, or anything at all where git has removed that one. Inputs: the project's
+/// git folder and the private index below it. Output: the answer, or the error of a file that
+/// cannot be read.
+pub(crate) fn holds_next(git: &Below, next: &[u8]) -> io::Result<bool> {
+    let Some(lock) = git.file(INDEX_LOCK)? else {
+        return Ok(false);
+    };
+    match git.file(next)? {
+        Some(next) => same_files(lock, next),
+        None => Ok(lock.metadata()?.len() > 0),
     }
 }
 
@@ -130,8 +197,8 @@ pub(crate) struct List {
     pub(crate) back: bool,
     #[serde(default)]
     pub(crate) stage: Stage,
-    /// The project's index lock while the change holds it.
-    pub(crate) lock: Option<Same>,
+    /// The project's index lock, none for a change that takes none.
+    pub(crate) lock: Option<Lock>,
     /// The agent's record once the change is done, none for the owner's own commit.
     pub(crate) record: Option<Record>,
     /// The paths that may still have to be put back or cleaned up.
@@ -265,7 +332,7 @@ impl Noted {
             Ok(None) => return true,
             Err(error) => return error.kind() == io::ErrorKind::NotFound,
         };
-        matches!(lock.is(&git, INDEX_LOCK), Ok(false))
+        matches!(lock.stands(&git), Ok(false))
     }
 }
 

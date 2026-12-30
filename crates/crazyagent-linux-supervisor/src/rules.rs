@@ -251,16 +251,20 @@ impl GitOwn {
 /// The entries an agent may not write, truncate, move, link or remove (DEC-185 S2): each
 /// path in `entries`, and each path in `trees` with everything below it; and the `stores`,
 /// trees where no symlink is made and no symlink or folder is moved or linked in (S2b).
-/// Paths are real and absolute, as the engine names them from the launch's guarded list.
+/// Each path in `openings` is one name directly in a held tree that the tree leaves free, spelled
+/// exactly so, with everything below it. Paths are real and absolute, as the engine names them
+/// from the launch's guarded list.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Held {
     pub entries: Vec<PathBuf>,
     pub trees: Vec<PathBuf>,
     pub stores: Vec<PathBuf>,
+    pub openings: Vec<PathBuf>,
 }
 
 impl Held {
-    /// Tells whether nothing is held. Output: true with no entry, tree or store.
+    /// Tells whether nothing is held. Output: true with no entry, tree or store, whatever the
+    /// openings.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.trees.is_empty() && self.stores.is_empty()
     }
@@ -274,7 +278,13 @@ impl Held {
             return true;
         };
         let entry = |held: &PathBuf| folded_parts(held).is_none_or(|held| held == path);
-        let tree = |held: &PathBuf| folded_parts(held).is_none_or(|held| path.starts_with(&held));
+        let opened = |tree: &Path| {
+            let mut openings = self.openings.iter();
+            openings.any(|free| free.parent() == Some(tree) && real.starts_with(free))
+        };
+        let tree = |held: &PathBuf| {
+            folded_parts(held).is_none_or(|parts| path.starts_with(&parts)) && !opened(held)
+        };
         self.entries.iter().any(entry) || self.trees.iter().any(tree)
     }
 
@@ -286,6 +296,14 @@ impl Held {
         };
         let below = |held: &PathBuf| folded_parts(held).is_none_or(|held| held.starts_with(&path));
         self.holds(real) || self.entries.iter().chain(&self.trees).any(below)
+    }
+
+    /// Tells whether an entry is what a held path names now, for an entry reached by another of its
+    /// names. Inputs: the entry's node and a stat that follows no link, giving none for a path that
+    /// is not there. Output: true also when a stat fails.
+    pub fn linked<E>(&self, entry: Node, now: impl Fn(&Path) -> Result<Option<Node>, E>) -> bool {
+        let mut paths = self.entries.iter().chain(&self.trees);
+        paths.any(|path| !matches!(now(path), Ok(seen) if seen != Some(entry)))
     }
 
     /// Tells whether a path lies in a held store, where no symlink or folder may be put,
@@ -318,27 +336,36 @@ pub type Node = (u64, u64);
 /// The held entries as the kernel knows them, taken once before the harness starts
 /// (DEC-185 S2a): the node of each held entry and tree that exists, the node of each held
 /// tree, the node of every folder above a held path, each held path's folder node with its
-/// last name, for a name that does not exist yet, and the node of each held store that
-/// exists (S2b).
+/// last name, for a name that does not exist yet, those of the trees alone in `grown`, the node
+/// of each held store that exists (S2b), for each opening the node of its tree with its name, and
+/// the node of the root every folder is reached from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HeldNodes {
     pub nodes: Vec<Node>,
     pub trees: Vec<Node>,
     pub above: Vec<Node>,
     pub names: Vec<(Node, OsString)>,
+    pub grown: Vec<(Node, OsString)>,
     pub stores: Vec<Node>,
+    pub openings: Vec<(Node, OsString)>,
+    pub root: Node,
 }
 
 impl HeldNodes {
     /// Takes the nodes of the held paths. Inputs: the held paths and a stat that does not
     /// follow a link, giving none for a path that does not exist. Output: the nodes, or an
-    /// error when a path is not absolute, a stat fails otherwise or the folder of a held
-    /// entry or tree does not exist; a store that does not exist has no node.
+    /// error when a path is not absolute, a stat fails otherwise, the folder of a held
+    /// entry or tree does not exist or an opening does not lie directly in a held tree; a
+    /// store, and the tree of an opening, that does not exist has no node.
     pub fn taken(
         held: &Held,
         stat: impl Fn(&Path) -> io::Result<Option<Node>>,
     ) -> io::Result<Self> {
-        let mut nodes = Self::default();
+        let root = stat(Path::new("/"))?.ok_or(io::ErrorKind::NotFound)?;
+        let mut nodes = Self {
+            root,
+            ..Self::default()
+        };
         let entries = held.entries.iter().map(|path| (path, false));
         for (path, tree) in entries.chain(held.trees.iter().map(|path| (path, true))) {
             let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
@@ -355,7 +382,11 @@ impl HeldNodes {
             }
             let there =
                 |path: &Path| stat(path)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound));
-            nodes.names.push((there(folder)?, name.to_os_string()));
+            let named = (there(folder)?, name.to_os_string());
+            if tree {
+                nodes.grown.push(named.clone());
+            }
+            nodes.names.push(named);
             for above in path.ancestors().skip(1) {
                 nodes.above.push(there(above)?);
             }
@@ -366,9 +397,20 @@ impl HeldNodes {
             }
             nodes.stores.extend(stat(store)?);
         }
+        for opening in &held.openings {
+            let (Some(tree), Some(name)) = (opening.parent(), opening.file_name()) else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            if !held.trees.iter().any(|held| held == tree) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let node = stat(tree)?.map(|node| (node, name.to_os_string()));
+            nodes.openings.extend(node);
+        }
         nodes.above.sort_unstable();
         nodes.above.dedup();
         assert_eq!(nodes.names.len(), held.entries.len() + held.trees.len());
+        assert_eq!(nodes.grown.len(), held.trees.len());
         assert!(nodes.stores.len() <= held.stores.len());
         assert!(nodes.trees.iter().all(|tree| nodes.nodes.contains(tree)));
         Ok(nodes)
@@ -380,6 +422,66 @@ impl HeldNodes {
     pub fn holds(&self, target: Option<Node>, chain: &[Node]) -> bool {
         target.is_some_and(|node| self.nodes.contains(&node))
             || chain.iter().any(|folder| self.trees.contains(folder))
+    }
+
+    /// Tells whether a name in a folder is a held one, whether or not anything has it yet and
+    /// whatever path reached the folder. Inputs: the folder's node and the name. Output: true when
+    /// some folder reads the name as one held there.
+    pub fn named(&self, folder: Node, name: &OsStr) -> bool {
+        let name = folded(name);
+        let mut names = self.names.iter();
+        names.any(|(parent, held)| *parent == folder && folded(held) == name)
+    }
+
+    /// Tells whether a folder leads up to the root the held paths start at. Input: its node and
+    /// that of each folder above it, nearest first. Output: false for a folder of a mount that is
+    /// placed nowhere under that root, whose chain shows no held folder above it.
+    pub fn leads_up(&self, chain: &[Node]) -> bool {
+        chain.last() == Some(&self.root)
+    }
+
+    /// The chain of a target as [`HeldNodes::holds`] judges it: without a held tree that the
+    /// target's path enters through the tree's opening. Inputs: the nodes of the target's folder
+    /// and each folder above it, nearest first, and the target's real path. Output: the chain
+    /// left.
+    pub fn entered(&self, chain: &[Node], real: &Path) -> Vec<Node> {
+        let below: Vec<Option<&OsStr>> = real.ancestors().map(Path::file_name).collect();
+        let opened = |at: usize, folder: Node| {
+            let name = below.get(at).copied().flatten();
+            let mut openings = self.openings.iter();
+            openings.any(|(tree, free)| *tree == folder && name == Some(free.as_os_str()))
+        };
+        let left = chain.iter().copied().enumerate();
+        left.filter(|(at, folder)| !opened(*at, *folder))
+            .map(|(_, folder)| folder)
+            .collect()
+    }
+
+    /// Tells whether a target is, or lies in, what a held name has come to be since the nodes
+    /// were taken, whatever spelling reached it. Inputs: the target's node, none when it does not
+    /// exist, the nodes of its folder and each folder above it, nearest first, and a stat of a
+    /// name in the folder that many steps up that chain, giving none for a name that is not
+    /// there. Output: true for the entry of a held name or a target in the folder of a held tree,
+    /// and when a stat fails.
+    pub fn late<E>(
+        &self,
+        target: Option<Node>,
+        chain: &[Node],
+        now: impl Fn(usize, &OsStr) -> Result<Option<Node>, E>,
+    ) -> bool {
+        let is = |at: usize, name: &OsStr, reached: Node| match now(at, name) {
+            Ok(seen) => seen == Some(reached) && !self.nodes.contains(&reached),
+            Err(_) => true,
+        };
+        let here = |(folder, name): &(Node, OsString)| {
+            let reached = target.filter(|_| chain.first() == Some(folder));
+            reached.is_some_and(|reached| is(0, name, reached))
+        };
+        let above = |(folder, name): &(Node, OsString)| {
+            let mut steps = chain.windows(2).enumerate();
+            steps.any(|(at, pair)| pair[1] == *folder && is(at + 1, name, pair[0]))
+        };
+        self.names.iter().any(here) || self.grown.iter().any(above)
     }
 
     /// Tells whether moving a target away would carry a held entry with it. Inputs: as
@@ -936,7 +1038,7 @@ mod tests {
                 PathBuf::from("/p/worktrees/a/.git"),
             ],
             trees: vec![PathBuf::from("/p/.git/worktrees/a/modules")],
-            stores: Vec::new(),
+            ..Held::default()
         }
     }
 

@@ -10,6 +10,7 @@ pub(super) const BODY_BYTES_MAX: usize = 64 << 20;
 /// One request the harness sent: method, origin-form target, headers in order with
 /// lowercase names, and the whole body.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Incoming {
     pub(super) method: String,
     pub(super) target: String,

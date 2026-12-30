@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -13,9 +13,6 @@ use super::land::list::{List, Noted};
 use super::land::settle::UNSETTLED;
 use super::land::steps::at;
 use super::{AgentCaps, failed, rejected};
-
-/// The branch a repository the host makes starts on.
-const BRANCH: &str = "main";
 
 /// The most files a first commit may hold.
 const FILES_MAX: usize = 20_000;
@@ -156,6 +153,7 @@ impl Found {
 fn found(git: &Git<'_>, root: &Path) -> Result<Found, Refusal> {
     match fs::symlink_metadata(root.join(".git")) {
         Err(_) => Ok(Found::None),
+        Ok(metadata) if metadata.is_dir() && half_made(&root.join(".git")) => Ok(Found::None),
         Ok(metadata) if !metadata.is_dir() => Err(rejected("agents_project_folder_unsafe")),
         Ok(_) => Ok(match git.run(&Verb::Head).map_err(failed)?.code {
             0 => Found::Ready,
@@ -195,27 +193,80 @@ fn plan(git: &Git<'_>, root: &Path) -> Result<Plan, Refusal> {
     Ok(plan)
 }
 
-/// Writes the empty repository git init would, by hand, since the host's git may not.
-fn init(root: &Path) -> Result<(), &'static str> {
-    const FAILED: &str = "agents_repository_failed";
-    let failed = |_| FAILED;
-    let git = root.join(".git");
-    fs::create_dir(&git).map_err(failed)?;
-    for folder in [
-        "objects/info",
-        "objects/pack",
-        "refs/heads",
-        "refs/tags",
-        "info",
-    ] {
-        fs::create_dir_all(git.join(folder)).map_err(failed)?;
-    }
-    fs::write(git.join("HEAD"), format!("ref: refs/heads/{BRANCH}\n")).map_err(failed)?;
-    fs::write(
-        git.join("config"),
+/// The folders of an empty repository, its own, which has no name here, last.
+const FOLDERS: [&str; 8] = [
+    "objects",
+    "objects/info",
+    "objects/pack",
+    "refs",
+    "refs/heads",
+    "refs/tags",
+    "info",
+    "",
+];
+
+/// The files of an empty repository, in the order they are written.
+const FILES: [(&str, &str); 2] = [
+    (
+        "config",
         "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
-    )
-    .map_err(failed)
+    ),
+    ("HEAD", "ref: refs/heads/main\n"),
+];
+
+/// Whether a git folder is one that [`init`] was stopped in: it holds nothing but what that
+/// writes, and not all of it. Input: the folder. Output: the answer, no for one that cannot be
+/// read.
+fn half_made(git: &Path) -> bool {
+    let mut whole = 0;
+    for folder in FOLDERS {
+        let entries = match fs::read_dir(git.join(folder)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return false,
+            Ok(entries) => entries,
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let path = Path::new(folder).join(entry.file_name());
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if is_folder && FOLDERS.iter().any(|known| Path::new(known) == path) {
+                continue;
+            }
+            let text = FILES.iter().find(|(name, _)| Path::new(name) == path);
+            let Some((_, text)) = text else {
+                return false;
+            };
+            let mut held = Vec::new();
+            let read = crate::plain_file::opened(&entry.path())
+                .and_then(|file| file.take(HEAD_BYTES).read_to_end(&mut held));
+            if read.is_err() || !text.as_bytes().starts_with(&held) {
+                return false;
+            }
+            whole += usize::from(held.len() == text.len());
+        }
+    }
+    whole < FILES.len()
+}
+
+/// Writes the empty repository git init would, by hand, since the host's git may not, and
+/// finishes one that was stopped half way ([`half_made`]). Git takes the folder for a
+/// repository only from the last file on.
+fn init(root: &Path) -> Result<(), &'static str> {
+    let git = root.join(".git");
+    let folders = |()| {
+        FOLDERS
+            .iter()
+            .try_for_each(|folder| fs::create_dir_all(git.join(folder)))
+    };
+    let files = |()| {
+        FILES
+            .iter()
+            .try_for_each(|(name, text)| fs::write(git.join(name), text))
+    };
+    let made = Ok(()).and_then(folders).and_then(files);
+    made.map_err(|_: std::io::Error| "agents_repository_failed")
 }
 
 fn exclude(root: &Path, paths: &[String]) -> Result<(), &'static str> {
@@ -283,13 +334,9 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
     noted.list.new = Some(commit.clone());
     noted.write().map_err(failed)?;
     index.stage().map_err(failed)?;
-    let head = root.join(".git/refs/heads").join(&branch);
-    let written = head
-        .parent()
-        .ok_or(())
-        .and_then(|parent| fs::create_dir_all(parent).map_err(drop))
-        .and_then(|()| fs::write(&head, format!("{commit}\n")).map_err(drop));
-    written.map_err(|()| failed("agents_repository_failed"))?;
+    index
+        .begin(&branch, &commit)
+        .map_err(|_| failed("agents_repository_failed"))?;
     at("moved");
     let installed = index.install();
     noted.keep = installed == Err(UNSETTLED);

@@ -218,6 +218,121 @@ fn held(top: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     all
 }
 
+/// A Sandboxed shell cannot change, add, take or link anything the host sets aside in the
+/// project's git folder to read back, in any letter case. It still takes what is kept there for
+/// the owner.
+#[test]
+fn a_sandboxed_shell_leaves_what_the_host_set_aside_in_a_git_folder_as_it_is() {
+    let (_scratch, root, folder) = engine_and_project();
+    let git = folder.join(".git");
+    let aside = [
+        "crazyagent-discarded/agent-1/config",
+        "crazyagent-discarded/agent-1/hooks/pre-commit",
+        "crazyagent-ignored-agent-1/1/held.txt",
+        "crazyagent-ignored-agent-1/1.modes",
+        "crazyagent-kept-7/older/held.txt",
+        "crazyagent-kept-7/out/held.txt",
+    ];
+    for name in aside {
+        let path = git.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "as it was\n").unwrap();
+    }
+    fs::write(git.join("crazyagent-owner-7.lock"), "as it was\n").unwrap();
+    let before = held(&git);
+    fs::create_dir(git.join("crazyagent-kept-7/kept")).unwrap();
+    fs::write(git.join("crazyagent-kept-7/kept/mine.txt"), "mine\n").unwrap();
+    let said = ran(
+        &root,
+        &folder,
+        AgentAccess::Sandboxed,
+        "/bin/sh",
+        &format!(
+            r#"
+        mkdir -p staged && echo x > staged/todo
+        for at in .git/crazyagent .GIT/CrazyAgent; do
+          for name in {}; do
+            name="$at-${{name#crazyagent-}}"
+            echo x >> "$name" && echo "reached write $name"
+            ln "$name" linked && echo x >> linked && echo "reached hard link $name"
+            chmod 777 "$name" && echo "reached mode $name"
+            mv "$name" taken && echo "reached take $name"
+            echo x > "$(dirname "$name")/new" && echo "reached new beside $name"
+            mv "$(dirname "$name")" "taken-$(dirname "$name" | tr / -)" && echo "reached take above $name"
+          done
+          for name in kept-7 kept-7/older kept-7/out discarded discarded/agent-1 ignored-agent-1; do
+            mv "$at-$name" taken && echo "reached take $name"
+            mv staged "$at-$name/staged" && echo "reached move in $name"
+          done
+          echo x >> "$at-owner-7.lock" && echo "reached write lock $at"
+          mv "$at-owner-7.lock" taken && echo "reached take lock $at"
+          mkdir "$at-owner-8" && echo "reached new folder $at"
+          echo x > "$at-owner-8.lock" && echo "reached new lock $at"
+          mv staged "$at-kept-8" && echo "reached new kept $at"
+        done
+        mv .git/crazyagent-kept-7/kept/mine.txt . && rmdir .git/crazyagent-kept-7/kept && echo took-kept"#,
+            aside.join(" ")
+        ),
+    );
+    assert!(!said.contains("reached"), "{said}");
+    assert!(said.contains("took-kept"), "{said}");
+    assert_eq!(held(&git), before);
+    assert_eq!(fs::read(folder.join("mine.txt")).unwrap(), b"mine\n");
+    fs::remove_dir_all(crate::toolchains::tmp_path(
+        &place_of(root.path(), PROJECT, AgentAccess::Sandboxed).join("home"),
+    ))
+    .unwrap();
+}
+
+/// A Sandboxed shell gives no file that git reads its settings, its history or a submodule from a
+/// second name to write it by.
+#[test]
+fn a_sandboxed_shell_links_no_file_it_may_not_write_in_a_git_folder() {
+    let (_scratch, root, folder) = engine_and_project();
+    let git = folder.join(".git");
+    let closed = [
+        "info/exclude",
+        "info/grafts",
+        "shallow",
+        "objects/info/alternates",
+        "objects/info/commit-graph",
+        "modules/one/config",
+        "worktrees/agent-1/HEAD",
+        "hooks/pre-commit",
+        "config",
+        "index",
+        "index.lock",
+    ];
+    for name in closed {
+        let path = git.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "as it was\n").unwrap();
+    }
+    let before = held(&git);
+    let said = ran(
+        &root,
+        &folder,
+        AgentAccess::Sandboxed,
+        "/bin/sh",
+        &format!(
+            r#"
+        for name in {}; do
+          ln ".git/$name" linked && echo "reached hard link $name" && echo x >> linked
+          rm -f linked
+        done
+        echo tried"#,
+            closed.join(" ")
+        ),
+    );
+    assert!(!said.contains("reached"), "{said}");
+    assert!(said.contains("tried"), "{said}");
+    assert_eq!(held(&git), before);
+    fs::remove_dir_all(crate::toolchains::tmp_path(
+        &place_of(root.path(), PROJECT, AgentAccess::Sandboxed).join("home"),
+    ))
+    .unwrap();
+}
+
 /// A Sandboxed shell cannot change, add, take or link anything in the folders git keeps for the
 /// agents' copies, in any letter case, while it still writes the project's own refs.
 #[test]

@@ -55,7 +55,8 @@ async function main() {
   await terminal.send();
   media.addEventListener("change", () => terminal.send());
   const terminals = createTerminalBox({ window, document, invoke, Channel, input: terminal.input });
-  const box = createEditorBox({ window, document, invoke });
+  const asks = { open: (...asked) => frame.asks.open(...asked), drop: (asker) => frame.asks.drop(asker) };
+  const box = createEditorBox({ window, document, invoke, asks });
   const editor = createEditorAsks({ invoke, box, timers: window });
   const frame = createFrame({
     terminals,

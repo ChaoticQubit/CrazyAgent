@@ -8,7 +8,7 @@ use super::super::activity::{self, Told};
 use super::super::git::{DETACHED, Git, OwnerIndex};
 use super::super::records::{Record, State};
 use super::super::{AgentCaps, Held, SEQ, failed, now_ms};
-use super::list::{List, Noted, Stage};
+use super::list::{List, Lock, Noted, Stage};
 use super::steps::at;
 use super::swap::{Swap, UNWRITTEN};
 use super::{change_id, in_the_way};
@@ -20,7 +20,7 @@ pub(crate) const UNSETTLED: &str = "agents_landing_unsettled";
 /// The failure of a change that stopped part way and could not put the project back.
 const LEFT_CHANGED: &str = "agents_project_left_changed";
 
-/// The refusal when the project's index lock is no longer the change's own.
+/// The refusal when the project's index lock is no longer the change's own, as it wrote it.
 const LOCK_TAKEN: &str = "agents_index_lock_taken";
 
 /// The failure of a change that is on its branch while the project's index is an older one.
@@ -38,8 +38,8 @@ pub(super) struct Move<'a> {
 }
 
 impl List {
-    /// A list of a change that names no file yet. Inputs: the project's folder, the branch
-    /// and the commit it is on, if any.
+    /// A list of a change that names no file yet and says that the project's index is locked
+    /// next. Inputs: the project's folder, the branch and the commit it is on, if any.
     pub(in super::super) fn new(root: &Path, branch: &str, old: Option<&str>) -> Self {
         let number = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
@@ -50,7 +50,7 @@ impl List {
             new: None,
             back: false,
             stage: Stage::Open,
-            lock: None,
+            lock: Some(Lock::Next),
             record: None,
             entries: Vec::new(),
             folders: Vec::new(),
@@ -165,13 +165,16 @@ impl AgentCaps {
         let mut noted = Noted::new(self.layout.state_root(), list).map_err(failed)?;
         let ready = match git.current_branch() {
             Ok(on) if on == to.branch => Self::switched(git, &mut noted, to),
-            Ok(_) | Err(DETACHED) => Self::free(git, to.branch),
+            Ok(_) | Err(DETACHED) => {
+                noted.list.lock = None;
+                Self::free(git, to.branch)
+            }
             Err(why) => Err(why),
         };
         let ran = ready.and_then(|()| {
             if noted.list.lock.is_some() {
-                let ours = Swap::open(&noted.list)?.lock_ours();
-                if !ours.map_err(|_| UNSETTLED)? {
+                let whole = Swap::open(&noted.list)?.lock_whole();
+                if !whole.map_err(|_| UNSETTLED)? {
                     return Err(LOCK_TAKEN);
                 }
             }
@@ -275,8 +278,10 @@ impl AgentCaps {
     ) -> Result<bool, &'static str> {
         noted.keep = true;
         if !matches!(noted.list.stage, Stage::Moved | Stage::Saved) {
+            Self::whole_or_none(&noted.list).map_err(|_| UNSETTLED)?;
             noted.list.stage = Stage::Moved;
             let _ = noted.write();
+            at("told");
         }
         let list = &noted.list;
         let swap = Swap::open(list).map_err(|_| UNSETTLED)?;
@@ -321,6 +326,18 @@ impl AgentCaps {
         }
         at("swept");
         Ok(indexed)
+    }
+
+    /// Removes a change's own lock that cannot take the place of the index any more, so that a
+    /// list that says its branch has moved never stands beside one that is not whole, which
+    /// says that it has not. Input: the list. Output: the error of a lock that cannot be looked
+    /// at or removed.
+    fn whole_or_none(list: &List) -> std::io::Result<()> {
+        let swap = Swap::open(list).map_err(|_| std::io::ErrorKind::NotFound)?;
+        if swap.lock_ours()? && !swap.lock_whole()? {
+            swap.unlock()?;
+        }
+        Ok(())
     }
 
     /// Adds a row on a change to its project's activity, none for the owner's own commit.

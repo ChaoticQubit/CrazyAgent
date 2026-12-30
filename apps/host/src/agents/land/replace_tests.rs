@@ -87,29 +87,18 @@ fn a_lock_another_program_makes_at_that_moment_is_never_replaced() {
 }
 
 #[test]
-fn a_change_lands_and_is_undone_on_a_disk_that_only_gives_second_names() {
-    let case = Case::new();
-    let (agent, copy) = finished(&case);
-    put(&copy, "kept.txt", "the agent's\n");
-    let before = on_disk(&case.project);
-    lacking(&[RenameNew], || {
-        accept(&case, &agent).expect("accepted");
-        undo(&case, &agent).expect("undone");
-    });
-    assert_eq!(on_disk(&case.project), before);
-    assert!(leftovers(&case).is_empty());
-}
-
-#[test]
-fn a_disk_that_cannot_lock_the_index_safely_is_refused_before_anything_moves() {
-    let case = Case::new();
-    let (agent, copy) = finished(&case);
-    put(&copy, "kept.txt", "the agent's\n");
-    let before = on_disk(&case.project);
-    let refused = lacking(&[RenameNew, Link], || accept(&case, &agent));
-    assert_eq!(refused, Err("agents_disk_cannot_lock".into()));
-    assert_eq!(on_disk(&case.project), before);
-    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
-    assert!(leftovers(&case).is_empty());
-    accept(&case, &agent).expect("accepted on a disk that can");
+fn a_change_lands_and_is_undone_on_any_disk() {
+    for disk in DISKS {
+        let case = Case::new();
+        let (agent, copy) = finished(&case);
+        put(&copy, "kept.txt", "the agent's\n");
+        let before = on_disk(&case.project);
+        lacking(disk, || {
+            accept(&case, &agent).expect("accepted");
+            undo(&case, &agent).expect("undone");
+        });
+        assert_eq!(on_disk(&case.project), before);
+        assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+        assert!(leftovers(&case).is_empty());
+    }
 }

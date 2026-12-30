@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::bridge::Agents;
 use super::build::{self, Builds, Pin, State};
+use super::git_shim::OwnGit;
 use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
 use super::workspace::Section;
 use crate::agents::AgentCaps;
@@ -50,6 +51,13 @@ enum Action {
     Seats {},
     Page {
         project: String,
+        #[serde(default)]
+        used: bool,
+    },
+    Push {
+        project: String,
+        id: String,
+        approve: bool,
     },
     Reveal {
         project: String,
@@ -77,12 +85,13 @@ impl EditorHost {
         )
     }
 
-    /// The editor whose servers are each given a bridge to these agents. Each launch gets a
-    /// one-time capability, after the shipped extension alone was put in its place.
-    pub(crate) fn bridged(state: &Path, agents: Arc<AgentCaps>) -> Self {
+    /// The editor whose servers are each given a bridge to these agents and to the host's half
+    /// of git. Each launch gets a one-time capability, after the shipped extension alone was put
+    /// in its place.
+    pub(crate) fn bridged(state: &Path, agents: Arc<AgentCaps>, git: Arc<dyn OwnGit>) -> Self {
         let mut host = Self::new(state);
         let servers = Servers::new(state, &HOST_HOOKS, Timing::default());
-        host.servers = Arc::new(servers.with_bridge(agents));
+        host.servers = Arc::new(servers.with_bridge(agents).with_git(git));
         host
     }
 
@@ -171,9 +180,19 @@ impl EditorHost {
                     });
                 Ok(json!({ "keeps": keeps }))
             }
-            Action::Page { project } => {
+            Action::Page { project, used } => {
                 let bridge = self.servers.bridge(&project).ok_or(NOT_OPEN)?;
-                Ok(json!({ "changes": bridge.page_wanted() }))
+                let changes = used && bridge.page_wanted();
+                Ok(json!({ "changes": changes, "push": bridge.push_asked() }))
+            }
+            Action::Push {
+                project,
+                id,
+                approve,
+            } => {
+                let bridge = self.servers.bridge(&project).ok_or(NOT_OPEN)?;
+                bridge.push_answered(&id, approve)?;
+                Ok(json!({ "answered": true }))
             }
             Action::Reveal {
                 project,

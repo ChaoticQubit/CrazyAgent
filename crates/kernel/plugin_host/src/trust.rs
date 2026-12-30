@@ -152,7 +152,7 @@ pub(crate) fn settle(
 /// Trusts a user plugin folder as the owner reviewed it and turns it on. Inputs: database,
 /// engine facts, plugin name, the SHA-256 its trust screen showed, and the time. Output: Ok,
 /// or `app_plugin_changed` when the plugin.toml changed since, `_refused`, `_bundled`,
-/// `_not_found`.
+/// `_not_found`, `_name_shared` when a page plugin the owner approved holds the name.
 pub fn trust_file(
     db: &Connection,
     engine: &Engine<'_>,
@@ -169,6 +169,9 @@ pub fn trust_file(
         .map_err(|_| refused("app_plugin_refused"))?;
     if manifest.sha256 != sha256 {
         return Err(refused("app_plugin_changed"));
+    }
+    if crate::sources::approval(db, name)?.is_some() {
+        return Err(refused(registry::NAME_SHARED));
     }
     settle(db, engine, &manifest, now_ms)
 }

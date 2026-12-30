@@ -5,14 +5,14 @@
 use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sdk::generated::git_publish::{Approved, Committed, Local, Scan};
 
 use super::confined::{Call, STORE, THEIRS, Work};
 use super::files::{self, Repository};
-use super::held::{Held, Locked};
+use super::held::{Held, Locked, Refused};
 use super::ignores;
 use super::kept;
 use super::scan::{self, LISTING_BYTES_MAX, PATHS_SHOWN_MAX, Scanned, TOO_LARGE};
@@ -39,7 +39,7 @@ pub(super) const STOPPED: &str = "github_publish_stopped";
 const LISTING_STUCK: Duration = Duration::from_secs(2);
 const LISTING_STUCK_MAX: Duration = Duration::from_secs(60);
 
-const INDEX_BYTES_MAX: u64 = 64 << 20;
+pub(super) const INDEX_BYTES_MAX: u64 = 64 << 20;
 const GITIGNORE_REPLY_MAX: u64 = 64 << 10;
 const REMOTE_BYTES_MAX: usize = 4096;
 const LOGIN_BYTES_MAX: usize = 39;
@@ -95,9 +95,10 @@ fn object_id(text: &[u8]) -> Result<String, &'static str> {
         .ok_or(FAILED)
 }
 
-/// Lets the borrowing git folder read the project's objects.
-fn borrow(work: &Work<'_>, project: &Project) -> Result<(), &'static str> {
-    let objects = project.path.join(".git/objects");
+/// Lets the borrowing git folder read the objects of a project. Inputs: the work and the
+/// project's folder.
+pub(super) fn borrow(work: &Work<'_>, project: &Path) -> Result<(), &'static str> {
+    let objects = project.join(".git/objects");
     let line = objects
         .to_str()
         .filter(|path| !path.contains('\n') && !path.starts_with(['"', '#']))
@@ -132,14 +133,14 @@ pub(super) fn has_history(
     let Some(head) = repository.and_then(|repository| repository.head.as_deref()) else {
         return Ok(false);
     };
-    borrow(work, project)?;
+    borrow(work, &project.path)?;
     Ok(!is_start(work, THEIRS, head)?)
 }
 
 /// Copies everything a commit of the project reaches into the store, where each object is
 /// checked against its name.
 fn copied(work: &Work<'_>, project: &Project, commit: &str) -> Result<(), &'static str> {
-    borrow(work, project)?;
+    borrow(work, &project.path)?;
     work.write(IDS, format!("{commit}\n").as_bytes())?;
     work.publish.reached("checked");
     let packing = ["pack-objects", "--revs", "--stdout", "-q"];
@@ -465,20 +466,16 @@ pub(super) fn scan(
     Ok(build(&work, &project, &repository, &choice, author)?.scan)
 }
 
-/// A lock file in the project's git folder, removed unless it took its place.
-pub(super) struct Lock<'a> {
+/// The lock of a branch in the project's git folder, removed unless it took its place.
+struct Lock<'a> {
     at: BorrowedFd<'a>,
     name: String,
-    pub file: File,
+    file: File,
     held: bool,
 }
 
 impl<'a> Lock<'a> {
-    pub(super) fn take(
-        at: BorrowedFd<'a>,
-        leaf: &str,
-        code: &'static str,
-    ) -> Result<Self, &'static str> {
+    fn take(at: BorrowedFd<'a>, leaf: &str, code: &'static str) -> Result<Self, &'static str> {
         let name = format!("{leaf}.lock");
         let file = files::new_file(at, &name).map_err(|_| code)?;
         Ok(Self {
@@ -489,7 +486,7 @@ impl<'a> Lock<'a> {
         })
     }
 
-    pub(super) fn fill(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+    fn fill(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
         let durable = |file: &mut File| {
             file.write_all(bytes)?;
             file.sync_all()
@@ -497,7 +494,7 @@ impl<'a> Lock<'a> {
         durable(&mut self.file).map_err(|_| FAILED)
     }
 
-    pub(super) fn put(mut self, leaf: &str) -> Result<(), &'static str> {
+    fn put(mut self, leaf: &str) -> Result<(), &'static str> {
         files::rename(self.at, &self.name, leaf)?;
         self.held = false;
         Ok(())
@@ -590,15 +587,18 @@ pub(super) fn commit(
     }
     let git = repository.git.as_fd();
     let work = Work::new(publish, &project.path)?;
-    let mut held;
-    let mut index = Lock::take(git, "index", LOCKED)?;
-    held = Held::new(
+    let place = (project.path.as_path(), git);
+    let index = Held::take(
+        publish,
         work.beside(),
-        &project.path,
+        place,
         &repository.branch,
         Locked::Index,
-        &index.file,
-    )?;
+    );
+    let mut index = index.map_err(|refused| match refused {
+        Refused::Taken => LOCKED,
+        Refused::Failed => FAILED,
+    })?;
     let built = build(&work, &project, &repository, &choice, (login, &email))?;
     if !built.scan.findings.is_empty() {
         return Err(SECRET);
@@ -624,7 +624,7 @@ pub(super) fn commit(
     let after = index_after(&work, git, &built, &choice.written)?;
     publish.reached("indexed");
     index.fill(&after)?;
-    held.ready(commit)?;
+    index.ready(commit)?;
     hand_over(&work, &repository, commit)?;
     let (folder, leaf) = files::ref_place(git, &repository.branch, true)?.ok_or(FAILED)?;
     let mut moved = Lock::take(folder.as_fd(), leaf, MOVED)?;
@@ -636,6 +636,6 @@ pub(super) fn commit(
     publish.reached("ready");
     moved.put(leaf)?;
     publish.reached("moved");
-    index.put("index")?;
+    index.put()?;
     Ok(done)
 }

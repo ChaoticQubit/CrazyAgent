@@ -48,6 +48,7 @@ fn every() -> Vec<Event> {
         Event::CodeApproved {
             plugin: "counter".into(),
             sha256: SHA.into(),
+            revision: 1,
             approved_ms: 9,
         },
     ]
@@ -298,7 +299,7 @@ fn a_write_outside_a_capture_is_refused_and_leaves_no_row() {
     assert_eq!(rows(&db, "app_plugin_state").len(), 1);
 }
 
-/// A code approval is written as the trust row of `code:<id>`, with no hosts, so no
+/// A code approval is written as the trust row of `code:<id>`, with the revision in place of hosts, so no
 /// embedding plugin's trust lookup by name ever reads it; it is refused for a bundled
 /// code plugin, a bad id, a short hash or a time past i64.
 #[test]
@@ -308,6 +309,7 @@ fn code_approved_writes_the_code_key_trust_row_and_refuses_bad_fields() {
     let approved = Event::CodeApproved {
         plugin: "counter".into(),
         sha256: SHA.into(),
+        revision: 1,
         approved_ms: 9,
     };
     assert_eq!(approved.kind(), "AppPluginCodeApproved");
@@ -318,7 +320,7 @@ fn code_approved_writes_the_code_key_trust_row_and_refuses_bad_fields() {
         vec![vec![
             text("code:counter"),
             text(SHA),
-            text(""),
+            text("1"),
             Value::Integer(9)
         ]]
     );
@@ -326,21 +328,25 @@ fn code_approved_writes_the_code_key_trust_row_and_refuses_bad_fields() {
         Event::CodeApproved {
             plugin: QUIT.into(),
             sha256: SHA.into(),
+            revision: 1,
             approved_ms: 9,
         },
         Event::CodeApproved {
             plugin: "Counter".into(),
             sha256: SHA.into(),
+            revision: 1,
             approved_ms: 9,
         },
         Event::CodeApproved {
             plugin: "counter".into(),
             sha256: SHA[1..].into(),
+            revision: 1,
             approved_ms: 9,
         },
         Event::CodeApproved {
             plugin: "counter".into(),
             sha256: SHA.into(),
+            revision: 1,
             approved_ms: u64::MAX,
         },
     ] {
@@ -383,4 +389,16 @@ fn forgetting_a_bundled_code_plugin_id_keeps_its_code_switch() {
         rows(&db, "app_plugin_state"),
         vec![vec![text(&format!("code:{QUIT}")), Value::Integer(0)]]
     );
+}
+
+/// Every kind that can name a plugin the owner added goes with it; only the removal itself and
+/// the kind that names bundled plugins alone stay.
+#[test]
+fn a_removal_redacts_every_kind_that_names_an_added_plugin() {
+    let stay = ["AppPluginForgotten", "AppPluginCodeSwitched"];
+    let goes: Vec<&str> = crate::store_log::KINDS
+        .into_iter()
+        .filter(|kind| !stay.contains(kind))
+        .collect();
+    assert_eq!(crate::store_log::REDACTED_ON_REMOVE.to_vec(), goes);
 }

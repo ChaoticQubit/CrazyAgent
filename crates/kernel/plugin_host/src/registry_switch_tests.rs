@@ -1,4 +1,7 @@
 use super::*;
+use crate::generated::permissions::BUNDLED_GRANTS;
+use crate::registry::{code_key, prepare, set_flag_row};
+use crate::{sources, store_log};
 
 #[test]
 fn bundled_plugins_turn_on_and_off_and_unknown_names_are_refused() {
@@ -334,4 +337,220 @@ fn a_user_plugin_named_like_a_code_plugin_is_refused() {
         "app_plugin_name_taken"
     );
     assert!(off_code_plugins(&case.db).unwrap().is_empty());
+}
+
+/// The manifest of a page plugin the owner adds from a folder, under the name `acme`.
+const PAGE: &str = "plugin = \"acme\"\ntier = \"t3\"\nkind = \"ui\"\nversion = 1\npermissions = []\nmodule = \"page.js\"\nfiles = [\"page.js\"]\n";
+
+/// A folder the owner picks, holding the page plugin. Input: the case. Output: the folder.
+fn page_folder(case: &Case) -> PathBuf {
+    let source = picked(case, "page", PAGE);
+    std::fs::write(source.join("page.js"), "export const render = 1;\n").unwrap();
+    source
+}
+
+/// Reviews and approves the page plugin. Input: the case.
+fn approve_page(case: &Case) {
+    let source = page_folder(case);
+    let review = crate::sources::stage(&case.db, &case.root, &source).unwrap();
+    crate::sources::approve(&case.db, &case.root, "acme", &review.sha256, 1).unwrap();
+}
+
+/// Everything in the folder that keeps the app's copies.
+fn kept_copies(case: &Case) -> Vec<String> {
+    std::fs::read_dir(case.root.join(crate::sources::CODE_FOLDER))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// Removing a plugin added from a folder takes its approval, its switch, its copy and a newer
+/// copy still waiting for an answer, and leaves every other plugin; removing it again is
+/// refused as unknown.
+#[test]
+fn removing_a_page_plugin_leaves_nothing_of_it() {
+    let case = case();
+    trusted(&case, NEAR);
+    let rows = |table| cells(&case.db, table);
+    let before = (rows("app_plugin_trust"), rows("app_plugin_state"));
+    approve_page(&case);
+    crate::registry::set_flag_row(&case.db, "code:acme", false).unwrap();
+    let newer = page_folder(&case);
+    std::fs::write(newer.join("page.js"), "export const render = 2;\n").unwrap();
+    crate::sources::stage(&case.db, &case.root, &newer).unwrap();
+    assert_eq!(kept_copies(&case).len(), 2);
+    remove(&case.db, &case.engine(), "acme").unwrap();
+    assert!(kept_copies(&case).is_empty());
+    assert_eq!((rows("app_plugin_trust"), rows("app_plugin_state")), before);
+    assert!(ready(&case.db, &case.engine(), "near").is_ok());
+    assert_eq!(
+        code(remove(&case.db, &case.engine(), "acme")),
+        "app_plugin_not_found"
+    );
+}
+
+/// A removal stopped once its copies are gone leaves an approval that never runs, and the next
+/// removal finishes; another plugin's waiting copy stays.
+#[test]
+fn a_removal_that_stopped_part_way_is_finished_by_the_next() {
+    let case = case();
+    approve_page(&case);
+    let other = picked(&case, "other", &PAGE.replace("acme", "other"));
+    std::fs::write(other.join("page.js"), "export const render = 1;\n").unwrap();
+    crate::sources::stage(&case.db, &case.root, &other).unwrap();
+    for name in kept_copies(&case) {
+        if name.starts_with("acme.") {
+            std::fs::remove_dir_all(case.root.join(crate::sources::CODE_FOLDER).join(name))
+                .unwrap();
+        }
+    }
+    let loaded = crate::sources::load(&case.db, &case.root, "acme");
+    assert_eq!(loaded.unwrap_err().code, "plugin_code_changed");
+    remove(&case.db, &case.engine(), "acme").unwrap();
+    assert!(cells(&case.db, "app_plugin_trust").is_empty());
+    assert_eq!(kept_copies(&case), [".waiting"]);
+}
+
+/// A page plugin whose name an embedding plugin of the owner's holds, trusted or only dropped
+/// into the plugins folder, is refused, so removing one never takes the other's rows or keys.
+#[test]
+fn a_page_plugin_never_takes_an_embedding_plugins_name() {
+    let case = case();
+    drop_in(&case, "acme", ACME);
+    let source = page_folder(&case);
+    let review = || crate::sources::stage(&case.db, &case.root, &source);
+    assert_eq!(review().unwrap_err().code, "app_plugin_name_shared");
+    trust_file(&case.db, &case.engine(), "acme", &sha(ACME), 1).unwrap();
+    std::fs::remove_dir_all(case.root.join(FOLDER).join("acme")).unwrap();
+    assert_eq!(
+        review().unwrap_err().code,
+        "app_plugin_name_shared",
+        "its rows alone hold the name"
+    );
+}
+
+/// An embedding plugin whose name an approved page plugin holds is refused on its trust screen,
+/// when it is added and when a dropped-in folder is trusted.
+#[test]
+fn an_embedding_plugin_never_takes_a_page_plugins_name() {
+    let case = case();
+    approve_page(&case);
+    assert_eq!(
+        code(add_text(&case, ACME, false, 2)),
+        "app_plugin_name_shared"
+    );
+    let source = picked(&case, "acme", ACME);
+    let shown = preview(&case.db, &case.engine(), &source).unwrap();
+    assert!(matches!(
+        shown,
+        Preview::Refused { problem } if problem.code == "app_plugin_name_shared"
+    ));
+    drop_in(&case, "acme", ACME);
+    assert_eq!(
+        code(trust_file(&case.db, &case.engine(), "acme", &sha(ACME), 3)),
+        "app_plugin_name_shared"
+    );
+    assert!(crate::sources::load(&case.db, &case.root, "acme").is_ok());
+}
+
+/// Every bundled plugin keeps its answer to a removal: the ones with a switch of their own are
+/// unknown to it, the embedding ones can only be turned off.
+#[test]
+fn a_bundled_plugin_is_never_removed() {
+    let case = case();
+    for grant in &crate::generated::permissions::BUNDLED_GRANTS {
+        assert_eq!(
+            code(remove(&case.db, &case.engine(), grant.plugin)),
+            "app_plugin_not_found",
+            "{}",
+            grant.plugin
+        );
+    }
+    assert_eq!(
+        code(remove(&case.db, &case.engine(), "ollama")),
+        "app_plugin_bundled"
+    );
+}
+
+/// Writes a copy of the approved page plugin as another one of the store folder would be kept.
+/// Inputs: the copy to take, the folder to make and the id its `plugin.toml` names.
+fn copy_as(from: &Path, to: &Path, id: &str) {
+    std::fs::create_dir(to).unwrap();
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for file in ["plugin.toml", "page.js"] {
+        std::fs::copy(from.join(file), to.join(file)).unwrap();
+    }
+    let manifest = to.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(manifest, text.replace("tally", id)).unwrap();
+}
+
+#[test]
+fn an_approval_under_a_name_now_bundled_goes_with_its_copy_and_switch() {
+    let case = case();
+    let source = case.temp.path().join("picked");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(
+        source.join("plugin.toml"),
+        "plugin = \"tally\"\ntier = \"t3\"\nkind = \"ui\"\nversion = 1\npermissions = []\nmodule = \"page.js\"\nfiles = [\"page.js\"]\n",
+    )
+    .unwrap();
+    std::fs::write(source.join("page.js"), "export const render = () => [];\n").unwrap();
+    let review = sources::stage(&case.db, &case.root, &source).unwrap();
+    sources::approve(&case.db, &case.root, "tally", &review.sha256, 1).unwrap();
+    let store = case.root.join(sources::CODE_FOLDER);
+    let tally = format!("tally.{}", review.sha256);
+    let code = BUNDLED_GRANTS[0].plugin;
+    for name in ["openai", code] {
+        let approved = store_log::Event::CodeApproved {
+            plugin: name.into(),
+            sha256: review.sha256.clone(),
+            revision: 1,
+            approved_ms: 1,
+        };
+        store_log::apply(&case.db, &approved).unwrap();
+        set_flag_row(&case.db, name, false).unwrap();
+        copy_as(
+            &store.join(&tally),
+            &store.join(format!("{name}.{}", review.sha256)),
+            name,
+        );
+    }
+    set_flag_row(&case.db, &code_key(code), false).unwrap();
+    copy_as(&store.join(&tally), &store.join(".waiting"), "openai");
+    let listed = || -> Vec<String> {
+        let approvals = sources::approvals(&case.db).unwrap();
+        approvals.into_iter().map(|kept| kept.plugin).collect()
+    };
+    assert_eq!(listed(), ["tally"]);
+
+    prepare(&case.db, &case.engine()).unwrap();
+
+    let mut kept: Vec<String> = std::fs::read_dir(&store)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, [tally]);
+    let trust = cells(&case.db, "app_plugin_trust");
+    let state = cells(&case.db, "app_plugin_state");
+    assert_eq!((trust.len(), state.len()), (4, 2), "{trust:?} {state:?}");
+    assert!(trust[0].contains("code:tally"), "{trust:?}");
+    assert!(state[0].contains(&code_key(code)), "{state:?}");
+    assert!(off_code_plugins(&case.db).unwrap().contains(code));
+}
+
+#[test]
+fn a_copy_store_that_cannot_be_opened_never_stops_the_bundled_plugins() {
+    let case = case();
+    let approved = store_log::Event::CodeApproved {
+        plugin: "openai".into(),
+        sha256: "a".repeat(64),
+        revision: 1,
+        approved_ms: 1,
+    };
+    store_log::apply(&case.db, &approved).unwrap();
+    std::fs::write(case.root.join(sources::CODE_FOLDER), b"not a folder").unwrap();
+    list(&case.db, &case.engine()).unwrap();
+    assert!(cells(&case.db, "app_plugin_trust").is_empty());
 }

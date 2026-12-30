@@ -41,6 +41,8 @@ fn site() -> Site {
     }
 }
 
+/// The scratch is written whole. A supervisor holds the names of the run's home alone, as the
+/// macOS profile denies them to every run, and none in the scratch.
 #[test]
 fn an_engine_scratch_is_one_written_folder_and_a_plain_project_is_not() {
     let site = site();
@@ -49,7 +51,11 @@ fn an_engine_scratch_is_one_written_folder_and_a_plain_project_is_not() {
         let grants = Grants::for_launch(&site.sandbox, supervised).unwrap();
         assert!(grants.write.contains(&scratch));
         assert_eq!(grants.git_write, Vec::<PathBuf>::new());
-        assert!(grants.guarded.is_empty());
+        let held = &grants.guarded;
+        assert_eq!(held.is_empty(), !supervised);
+        let mut paths = held.entries.iter().chain(&held.trees);
+        assert!(paths.all(|path| path.starts_with(site.root.join("home"))));
+        assert!(held.stores.is_empty() && !held.pins(&scratch.join("config")));
         assert!(
             grants
                 .write

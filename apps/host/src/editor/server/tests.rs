@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::git_shim::{Hold, Reach, Reached};
 use crate::layout::HOST_HOOKS;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -594,4 +595,41 @@ fn a_start_holds_only_the_shipped_extension_before_it_hands_out_the_capability()
     assert_eq!(refused, Err("editor_extension_unavailable"));
     assert!(!place.folder().join("capability").exists());
     assert!(servers.running().is_empty());
+}
+
+/// A host that has git for its editors.
+struct HasGit;
+
+impl OwnGit for HasGit {
+    fn program(&self) -> Option<PathBuf> {
+        Some("/usr/bin/git".into())
+    }
+
+    fn hold(&self, _: &str) -> Result<Box<dyn Hold>, String> {
+        Err("no index".into())
+    }
+
+    fn reach(&self, _: &str, _: &Reach<'_>) -> Result<Reached, String> {
+        Err("no remote".into())
+    }
+}
+
+#[test]
+fn an_editor_below_full_access_starts_the_hosts_program_as_its_git() {
+    for (access, wanted) in [(AgentAccess::Sandboxed, true), (AgentAccess::Full, false)] {
+        let place = place(access);
+        let timing = Timing {
+            idle: Duration::from_secs(60),
+            start: Duration::from_secs(20),
+            grace: Duration::from_millis(500),
+        };
+        let servers = Servers::new(&place.state, &HOST_HOOKS, timing);
+        let servers = Arc::new(servers.with_git(Arc::new(HasGit)));
+        place.open(&servers).unwrap();
+        assert_eq!(servers.stop("p1").is_ok(), wanted);
+        let machine = lock::machine_folder(&place.folder().join("server-data"));
+        let settings = fs::read_to_string(machine.join("settings.json")).unwrap();
+        assert_eq!(settings.contains("\"git.path\""), wanted, "{access:?}");
+        assert_eq!(machine.join("git").exists(), wanted);
+    }
 }
