@@ -300,6 +300,78 @@ function removeSkill(host      , name        )                        {
   return call(host, REMOVE_SKILL, { name }, () => null);
 }
 
+const HOOKS             = {
+  name: "packs.hooks",
+  tier: "t2",
+  needs: "packs.read",
+};
+
+function hooks(host      , project               )                                        {
+  return call(host, HOOKS, { project }, (value) => value                        );
+}
+
+const HOOKS_IN             = {
+  name: "packs.hooks_in",
+  tier: "t2",
+  needs: "packs.read",
+};
+
+function hooksIn(host      , folder        )                              {
+  return call(host, HOOKS_IN, { folder }, (value) => value              );
+}
+
+const ADD_HOOKS             = {
+  name: "packs.add_hooks",
+  tier: "t2",
+  needs: "packs.confirm",
+};
+
+function addHooks(
+  host      ,
+  project               ,
+  folder        ,
+  name        ,
+  hooks                 ,
+)                        {
+  return call(host, ADD_HOOKS, { project, folder, name, hooks }, () => null);
+}
+
+const SWITCH_HOOK             = {
+  name: "packs.switch_hook",
+  tier: "t2",
+  needs: "packs.write",
+};
+
+function switchHook(
+  host      ,
+  name        ,
+  at               ,
+  project               ,
+  on         ,
+)                        {
+  return call(host, SWITCH_HOOK, { name, at, project, on }, () => null);
+}
+
+const REMOVE_HOOKS             = {
+  name: "packs.remove_hooks",
+  tier: "t2",
+  needs: "packs.write",
+};
+
+function removeHooks(host      , name        )                        {
+  return call(host, REMOVE_HOOKS, { name }, () => null);
+}
+
+const LEAVE_FOLDER             = {
+  name: "packs.leave_folder",
+  tier: "t2",
+  needs: "packs.write",
+};
+
+function leaveFolder(host      , folder        )                        {
+  return call(host, LEAVE_FOLDER, { folder }, () => null);
+}
+
 const PACKS_EVENT_KINDS = ["PacksChanged"]         ;
 
 function decodePacksEvent(kind        , body      )                    {
@@ -310,7 +382,7 @@ function decodePacksEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeSkillFile, decodeSkillFile, encodeSkillDetail, decodeSkillDetail, SKILLS, skills, SKILL, skill, ADD_SKILL, addSkill, SWITCH_SKILL, switchSkill, REMOVE_SKILL, removeSkill, PACKS_EVENT_KINDS, decodePacksEvent };
+return { encodeSkillFile, decodeSkillFile, encodeSkillDetail, decodeSkillDetail, SKILLS, skills, SKILL, skill, ADD_SKILL, addSkill, SWITCH_SKILL, switchSkill, REMOVE_SKILL, removeSkill, HOOKS, hooks, HOOKS_IN, hooksIn, ADD_HOOKS, addHooks, SWITCH_HOOK, switchHook, REMOVE_HOOKS, removeHooks, LEAVE_FOLDER, leaveFolder, PACKS_EVENT_KINDS, decodePacksEvent };
 })();
 
 const __m3 = (() => {
@@ -803,6 +875,109 @@ return { written, reading };
 
 const __m6 = (() => {
 const { actionable, button, clean, el, heading, icon, row, stack, text } = __m0;
+const NO_MATCHER = ["Interrupt", "Stop", "UserPromptSubmit"];
+const BRIEF = ["Interrupt", "SessionEnd"];
+
+const whole = (value        )         => (value.match(/.{1,200}/gsu) ?? []).map((part) => clean(part)).join("");
+
+const PROBLEMS                                                     = {
+  event: (name) => `There is no event called ${name}.`,
+  field: (name) => `The field ${name} is not supported.`,
+  type: (name) => name === "none" ? "A hook has no type." : `A hook has the type ${name}. Only commands can run.`,
+  timeout: (name) => `A hook on ${name} needs a timeout of 1 to 600 whole seconds.`,
+  no_command: (name) => `A hook on ${name} has no command.`,
+  long: (name) => `A hook on ${name} is too long. A command can have 4096 bytes and a matcher 256.`,
+  hidden: (name) => `A hook on ${name} has a line break, or hidden or right-to-left characters.`,
+  variable: (name) => `A command uses ${name}, which would change it after you approve it.`,
+  file: (name) => `${name} is named but is not in the app's copy.`,
+  inline: () => "plugin.json holds hooks itself. Move them to hooks/hooks.json.",
+  more: (name) => `And ${name} more.`,
+};
+
+function refusedLine(problem             )         {
+  const name = whole(problem.name);
+  return PROBLEMS[problem.what]?.(name) ?? `${name} is not supported.`;
+}
+
+function facts(hook                   )                  {
+  return [
+    text(`When: ${whole(hook.event)}`),
+    ...(hook.matcher === null ? [] : [text(`Matching: ${whole(hook.matcher)}`)]),
+    text(`Runs: ${whole(hook.command)}`),
+    ...(hook.timeout === null ? [] : [text(`Stopped after ${hook.timeout} s`, "muted")]),
+  ];
+}
+
+function codexLines(hooks                                , claudeOnly                   )                  {
+  const events = (test                                      )         =>
+    [...new Set(hooks.filter(test).map((hook) => hook.event))].join(", ");
+  const unmatched = events((hook) => hook.matcher !== null && NO_MATCHER.includes(hook.event));
+  const brief = events((hook) => BRIEF.includes(hook.event));
+  return [
+    ...(claudeOnly.length === 0 ? [] : [`Only Claude Code runs hooks on ${claudeOnly.join(", ")}. Codex does not have ${claudeOnly.length === 1 ? "that event" : "those events"}.`]),
+    ...(unmatched === "" ? [] : [`Codex ignores the matcher on ${unmatched}.`]),
+    ...(brief === "" ? [] : [`Codex stops a hook on ${brief} after 3 seconds at most, or 1 second when it has no timeout.`]),
+  ].map((line) => text(line, "muted"));
+}
+
+function preview(found            , out                   )       {
+  const taken = found.refused.length === 0;
+  return el(
+    { kind: "card" },
+    stack(
+      row(icon("plug"), heading(whole(found.name)), el({
+        kind: "status_chip", text: taken ? "Needs approval" : "Can't be added", tone: taken ? "warning" : "danger",
+      })),
+      ...(found.description === "" ? [] : [text(whole(found.description), "muted")]),
+      ...found.hooks.map((hook) => stack(...facts(hook))),
+      ...codexLines(found.hooks, found.claude_only),
+      ...(taken ? [] : [
+        text("Nothing was added. These parts can't be used:"),
+        ...found.refused.map((problem) => text(refusedLine(problem), "warning")),
+      ]),
+      ...(out.length === 0 ? [] : [text("Left out of the app's copy:", "muted"), ...out.map((line) => text(line, "muted"))]),
+      row(
+        ...(taken ? [button("Approve", "approve")] : []),
+        button(taken ? "Cancel" : "Close", "leave", [], { look: "quiet" }),
+      ),
+    ),
+  );
+}
+
+function toggle(group           , at        , said        , state                                                     , here               )       {
+  if (here !== null && !state.on) return text("Turned off for every project in Settings.", "muted");
+  const id = `hook.${at}.${group.name}`;
+  return el({
+    kind: "switch", id, label: here === null ? said : `${said} in this project`, on: here === null ? state.on : state.on_here,
+    change: { id: `hook:${group.name}:${at}`, inputs: [id] },
+  });
+}
+
+function groupCard(group           , here               , name         )       {
+  if (!actionable(group.name)) return text("Hooks with an unreadable name are stored.", "warning");
+  const runs = (state                                                     )          => state.on && state.on_here;
+  const running = runs(group) ? group.hooks.filter(runs).length : 0;
+  const [word, tone] = running === 0 ? ["Turned off", "muted"]
+    : running < group.hooks.length ? ["Partly on", "warning"]          : ["On", "success"]         ;
+  const place = group.project === null ? "Every project" : here === null ? name ?? "One project" : "This project";
+  return el(
+    { kind: "card" },
+    stack(
+      row(icon("plug"), heading(group.name), el({ kind: "status_chip", text: word, tone })),
+      el({ kind: "kv", rows: [{ key: "For", value: clean(place), tone: "normal" }] }),
+      toggle(group, "all", "All on", group, here),
+      ...group.hooks.map((hook, at) => stack(...facts(hook), toggle(group, String(at), "On", hook, here))),
+      ...codexLines(group.hooks, group.claude_only),
+      ...(here === null || group.project === here
+        ? [row(button("Remove", `hooks-remove:${group.name}`, [], { look: "quiet" }))] : []),
+    ),
+  );
+}
+return { preview, groupCard };
+})();
+
+const __m7 = (() => {
+const { actionable, button, clean, el, heading, icon, row, stack, text } = __m0;
 function toggle(skill       , here               )       {
   const own = here !== null && skill.project === here;
   if (here !== null && !own && !skill.on) return text("Turned off for every project in Settings.", "muted");
@@ -841,16 +1016,18 @@ return { card };
 })();
 
 const { button, el, heading, reply, row, stack, text } = __m0;
-const { addSkill, removeSkill, skill, skills, switchSkill } = __m2;
+const { addHooks, addSkill, hooks, hooksIn, leaveFolder, removeHooks, removeSkill, skill, skills, switchHook, switchSkill } = __m2;
 const { list: projects } = __m3;
 const { underSections } = __m4;
 const { reading, written } = __m5;
-const { card } = __m6;
+const { groupCard, preview } = __m6;
+const { card } = __m7;
 
 const KINDS = ["packs.PacksChanged"];
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
 const WHAT = "A skill is a folder with a SKILL.md file that teaches agents how to do one thing.";
+const HOOKS = "Hooks are commands that agents run on their own at set moments. Add them from a Claude Code plugin folder.";
 const SENTENCES                                   = {
   folders_changed: "A file changed while it was read. Nothing was added.",
   folders_empty: "That folder has no files to keep.",
@@ -859,9 +1036,25 @@ const SENTENCES                                   = {
   folders_name: "A file name in that folder hides characters, so nothing was added.",
   folders_not_folder: "That is not a folder.",
   folders_special: "That folder holds something that is not a plain file, so nothing was added.",
-  folders_too_large: "A skill folder can be up to 8 MB and 8 folders deep.",
-  folders_unsafe: "Pick the skill's own folder, not your home folder or the app's data.",
-  folders_unsupported: "Skills can't be added on Windows yet.",
+  folders_too_large: "A folder can be up to 200 files, 8 MB and 8 folders deep.",
+  folders_unsafe: "Pick the skill's or plugin's own folder, not your home folder or the app's data.",
+  folders_unsupported: "Skills and hooks can't be added on Windows yet.",
+  packs_hooks_differ: "These are not the hooks you were shown, so nothing was added. Add the folder again.",
+  packs_hooks_file_too_large: "hooks.json and plugin.json can be up to 128 KB each.",
+  packs_hooks_files: "A plugin folder can have up to 64 files.",
+  packs_hooks_group_limit: "One plugin can have up to 64 hooks.",
+  packs_hooks_limit: "All your hooks together are more than one agent can be started with. You can have up to 100. Remove some first.",
+  packs_hooks_missing: "These hooks were removed.",
+  packs_hooks_name: "The name in .claude-plugin/plugin.json must start with a letter or digit and have at most 64 letters, digits, dots, - or _.",
+  packs_hooks_no_manifest: "That folder has no .claude-plugin/plugin.json file.",
+  packs_hooks_none: "That plugin has no hooks.",
+  packs_hooks_off_limit: "These hooks are turned off in too many places.",
+  packs_hooks_refused: "Some of these hooks can't be used, so nothing was added.",
+  packs_hooks_repeated: "A file in that plugin names a field twice, so nothing was added.",
+  packs_hooks_shape: "hooks.json is not written the way Claude Code reads it.",
+  packs_hooks_taken: "Hooks from a plugin with this name are already added. Remove them first.",
+  packs_hooks_too_long: "The commands of one plugin's hooks can be up to 12 KB together.",
+  packs_hooks_unreadable: "hooks.json or plugin.json can't be read as JSON.",
   packs_skill_description: "SKILL.md needs a description of at most 1024 bytes, without ---.",
   packs_skill_file_too_large: "SKILL.md can be up to 128 KB.",
   packs_skill_files: "A skill can have up to 64 files.",
@@ -874,13 +1067,14 @@ const SENTENCES                                   = {
   packs_skill_off_limit: "This skill is turned off in too many projects.",
   packs_skill_two_files: "That folder has two files named like SKILL.md. Keep one and add it again.",
   packs_skill_taken: "A skill with this name is already added. Remove it first.",
-  plugin_off: "Skills are turned off under App plugins.",
-  packs_skills_too_large: "All your skills together can be up to 32 MB and 1800 files and folders. Remove one first.",
+  plugin_off: "Skills and hooks are turned off under App plugins.",
+  packs_skills_too_large: "All your skills and hooks together can be up to 32 MB and 1800 files and folders. Remove one first.",
 };
 
 let here                = null;
 let open                                                          = null;
-let removing                = null;
+let removing                                                            = null;
+let picked                                                                                                                                   = null;
 let problem = "";
 let leftOut                    = [];
 
@@ -889,15 +1083,16 @@ function sentence(refusal         )         {
   return SENTENCES[code] ?? "That did not work. Try again.";
 }
 
-function removal(name        )       {
+function removal({ name, hooks: group }                                                    )       {
   return el(
-    { kind: "dialog", title: "Remove this skill?", close: "remove-no" },
-    text(`Agents stop getting ${name} from their next start. The app's copy is deleted.`),
-    row(button("Cancel", "remove-no"), button("Remove", `remove-yes:${name}`, [], { look: "danger" })),
+    { kind: "dialog", title: group ? "Remove these hooks?" : "Remove this skill?", close: "remove-no" },
+    text(group ? `Agents stop running the hooks of ${name} from their next start. The app's copy is deleted.`
+      : `Agents stop getting ${name} from their next start. The app's copy is deleted.`),
+    row(button("Cancel", "remove-no"), button("Remove", "remove-yes", [], { look: "danger" })),
   );
 }
 
-async function projectNames(host      , all                  )                                       {
+async function projectNames(host      , all                                                )                                       {
   const names = new Map                ();
   const wanted = new Set(all.flatMap((each) => each.project ?? []));
   let after                = null;
@@ -927,13 +1122,15 @@ async function render(host      , input             )                       {
   const paged = (tree      )              => reply(underSections(input, "settings-skills", tree), KINDS);
   const top = [heading("Skills"), text("Agents get this from their next start.", "muted")];
   const read = await skills(host, here);
-  if (!read.ok) {
-    const off = "code" in read.refusal ? read.refusal.code === "plugin_off" : read.refusal.kind === "plugin_off";
-    const said = off ? sentence(read.refusal) : "Couldn't load your skills.";
+  const groups = await hooks(host, here);
+  if (!read.ok || !groups.ok) {
+    const refusal = !read.ok ? read.refusal : (groups                                 ).refusal;
+    const off = "code" in refusal ? refusal.code === "plugin_off" : refusal.kind === "plugin_off";
+    const said = off ? sentence(refusal) : "Couldn't load your skills and hooks.";
     return paged(stack(...top, el({ kind: "load_error", text: said }), row(button("Try again", "retry"))));
   }
   if (open !== null) return paged(stack(...top, ...await opened(host)));
-  const names = here === null ? await projectNames(host, read.value) : new Map                ();
+  const names = here === null ? await projectNames(host, [...read.value, ...groups.value]) : new Map                ();
   return paged(stack(
     ...top,
     ...(problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })]),
@@ -943,6 +1140,14 @@ async function render(host      , input             )                       {
     text("The app keeps its own copy and runs nothing in it. Hidden files and files that look like keys are left out.", "muted"),
     text("Claude Code running on an API key gets no skills.", "muted"),
     ...read.value.map((each) => card(each, here, names.get(each.project ?? ""))),
+    heading("Hooks"),
+    ...(groups.value.length === 0 ? [text(HOOKS)] : []),
+    ...(picked !== null && picked.project === here ? [preview(picked.found, picked.out)]
+      : [row(button("Add hooks", "add-hooks", [], { icon: "plus" }))]),
+    text("Agents run hooks inside their sandbox. In a project with Full access there is no sandbox, so hooks run with your own permissions. Hooks never run in your own terminal.", "muted"),
+    text("Claude Code running on an API key runs no hooks.", "muted"),
+    text("Only the hooks of a plugin are used, not its skills, commands, agents or servers.", "muted"),
+    ...groups.value.map((each) => groupCard(each, here, names.get(each.project ?? ""))),
     ...(removing === null ? [] : [removal(removing)]),
   ));
 }
@@ -951,7 +1156,7 @@ function report(done                 )       {
   if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
 }
 
-async function kept(host      , purpose         )                                                                               {
+async function kept(host      , purpose                   )                                                                               {
   const answer = await host.call("owner.keep_folder", { for: purpose });
   if (!("ok" in answer)) {
     report({ ok: false, refusal: answer.refused });
@@ -975,20 +1180,56 @@ async function adding(host      )                {
   if (done.ok) leftOut = copy.out;
 }
 
+async function picking(host      )                {
+  const copy = await kept(host, "hooks");
+  if (copy === null) return;
+  const read = await hooksIn(host, copy.folder);
+  if (read.ok) {
+    if (picked !== null && picked.folder !== copy.folder) await leaveFolder(host, picked.folder);
+    picked = { folder: copy.folder, project: here, found: read.value, out: copy.out };
+    return;
+  }
+  report(read);
+  await leaveFolder(host, copy.folder);
+}
+
+async function approving(host      )                {
+  if (picked === null) return;
+  const { folder, project, found } = picked;
+  const done = await addHooks(host, project, folder, found.name, found.hooks);
+  report(done);
+  if (!done.ok && problem === "") return;
+  picked = null;
+  if (!done.ok) await leaveFolder(host, folder);
+}
+
 async function act(host      , press                                                                             )                {
-  const [verb, first = ""] = press.id.split(":");
+  const [verb, first = "", at = "all"] = press.id.split(":");
   problem = "";
   leftOut = [];
   if (verb === "add") await adding(host);
+  if (verb === "add-hooks") await picking(host);
+  if (verb === "approve") await approving(host);
+  if (verb === "leave" && picked !== null) {
+    const { folder } = picked;
+    picked = null;
+    report(await leaveFolder(host, folder));
+  }
+  if (verb === "hook") {
+    const on = press.inputs?.[`hook.${at}.${first}`] === "true";
+    report(await switchHook(host, first, at === "all" ? null : Number(at), here, on));
+  }
   if (verb === "toggle") report(await switchSkill(host, first, here, press.inputs?.[`on.${first}`] === "true"));
   if (verb === "read") open = { name: first, from: "0" };
   if (verb === "more" && open !== null) open = { ...open, from: first };
   if (verb === "close") open = null;
-  if (verb === "remove") removing = first;
+  if (verb === "remove") removing = { name: first, hooks: false };
+  if (verb === "hooks-remove") removing = { name: first, hooks: true };
   if (verb === "remove-no") removing = null;
-  if (verb === "remove-yes") {
+  if (verb === "remove-yes" && removing !== null) {
+    const { name, hooks: group } = removing;
     removing = null;
-    report(await removeSkill(host, first));
+    report(group ? await removeHooks(host, name) : await removeSkill(host, name));
   }
 }
 
