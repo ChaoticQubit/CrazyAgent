@@ -80,10 +80,10 @@ impl Notes {
         noted.is_some_and(|noted| number_of(folder).is_ok_and(|number| number == noted))
     }
 
-    /// Drops the note of a folder that is gone or was not moved. Input: its name.
-    pub(super) fn drop(&self, name: &str) {
+    /// Drops the note of a folder that is gone or was not moved. Input: the folder.
+    pub(super) fn drop(&self, folder: &Path) {
         let mut held = self.held();
-        if held.remove(name).is_some() {
+        if name_of(folder).is_some_and(|name| held.remove(name).is_some()) {
             self.saved_or_told(&held);
         }
     }

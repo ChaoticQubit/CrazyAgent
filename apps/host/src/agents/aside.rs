@@ -97,13 +97,12 @@ impl Shared {
 
     fn remove(&self, folder: &Path) -> Result<(), &'static str> {
         remove_real_folder(folder)?;
-        if let Some(name) = folder.file_name().and_then(OsStr::to_str) {
-            self.notes.drop(name);
-        }
+        self.notes.drop(folder);
         Ok(())
     }
 
-    /// Deletes the next folder. Output: false once none waits, with the thread's place given up.
+    /// Deletes the next folder, unless another one has its place by now. Output: false once none
+    /// waits, with the thread's place given up.
     fn deleted_next(&self) -> bool {
         let mut held = self.queue();
         let Some(Set { folder, owner }) = held.waiting.pop_front() else {
@@ -113,6 +112,10 @@ impl Shared {
         };
         held.now = Some(folder.clone());
         drop(held);
+        if !self.notes.has(&folder) {
+            self.notes.drop(&folder);
+            return true;
+        }
         if let Err(code) = self.remove(&folder) {
             eprintln!(
                 "agents_copy_removal_left code={code} folder={}",
@@ -161,7 +164,7 @@ impl Leaving {
         let name = self.0.notes.add(folder, named).map_err(|_| UNREMOVED)?;
         let aside = into.join(&name);
         move_folder(folder, &aside).map_err(|error| {
-            self.0.notes.drop(&name);
+            self.0.notes.drop(&aside);
             match error.kind() {
                 ErrorKind::ResourceBusy => HOLDS_DISK,
                 _ => UNREMOVED,
