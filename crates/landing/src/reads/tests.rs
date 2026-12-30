@@ -10,6 +10,7 @@ fn words(verb: &Verb) -> Result<Vec<String>, &'static str> {
     let prefix = Prefix {
         repo: PathBuf::from("/srv/project"),
         none: "/dev/null".to_owned(),
+        hooks: Vec::new(),
     };
     let built = argv(&prefix, verb)?;
     let text = built.into_iter().map(|word| word.into_string().unwrap());

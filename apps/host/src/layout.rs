@@ -825,12 +825,13 @@ pub(crate) fn agent_sandbox_running(
 
 /// Builds the installed sandbox the host's own git runs in for a project's agents: the same
 /// guards as [`agent_sandbox`] with the whole project writable, so it can add a worktree and
-/// move a branch, and no network. No agent program ever runs in it. Inputs: the layout, the
-/// project, the run's home and temp folders and the profile. Output: the installed sandbox,
-/// or the refusal.
+/// move a branch, and no network. No program but git runs in it. Inputs: the layout, git's own
+/// file, the project, the run's home and temp folders and the profile. Output: the installed
+/// sandbox, or the refusal.
 #[cfg(unix)]
 pub(crate) fn repo_sandbox(
     layout: &HostLayout,
+    git: &Path,
     project_root: &Path,
     agent_home: &Path,
     agent_tmp: &Path,
@@ -855,7 +856,7 @@ pub(crate) fn repo_sandbox(
         sandbox = sandbox.guard_retained(root)?;
     }
     sandbox = sandbox.guard_retained(layout.hooks_root())?;
-    let sandbox = sandbox.adding_worktrees();
+    let sandbox = sandbox.adding_worktrees().starting_only_git(git)?;
     let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
         HOST_HOOKS.toolchain,
         agent_home,

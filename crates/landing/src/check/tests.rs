@@ -40,6 +40,7 @@ fn prefix() -> Prefix {
         } else {
             "/dev/null".to_owned()
         },
+        hooks: Vec::new(),
     }
 }
 
@@ -67,7 +68,7 @@ fn head() -> Vec<String> {
     let mut head = words(&Verb::Toplevel).unwrap();
     let own = head.split_off(head.len() - 2);
     assert_eq!(own, owned(&["rev-parse", "--show-toplevel"]));
-    assert_eq!(head.len(), 36);
+    assert_eq!(head.len(), 36 + 2 * 28);
     head
 }
 
