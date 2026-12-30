@@ -166,3 +166,51 @@ test("every command and profile the manifest names is one the extension serves",
   }
   assert.deepEqual(manifest.terminal.profiles.map(({ id }) => id), [...stand.profiles.keys()]);
 });
+
+const drawn = async (t, parts) => {
+  const one = shell();
+  const { stand } = await begun(t, one.answer);
+  one.shows.push(...parts.map(hex), hex("<end>"));
+  await stand.commands.get("crazyagent.terminal.sandboxed")();
+  const [shown] = stand.terminals;
+  await until(() => shown.text().endsWith("<end>"), "the end of the output");
+  return shown.text().slice(0, -"<end>".length);
+};
+
+test("a program cannot reach the clipboard, the title, links, notices or the window through its output", async (t) => {
+  const strings = ["52;c;ZXZpbA==", "52;c;?", "0;title", "2;title", "8;;https://x.example", "7;file://h/f", "9;note", "777;notify;a;b", "633;E;rm", "11;?"];
+  const dropped = [
+    ...strings.flatMap((said) => [`\x1b]${said}\x07`, `\x1b]${said}\x1b\\`, `\u009d${said}\u009c`]),
+    ...["8;40;100", "14", "18", "21", "22;0", ">1"].flatMap((asked) => [`\x1b[${asked}t`, `\u009b${asked}t`]),
+    ...["P$qm", "Xtext", "^text", "_text"].map((said) => `\x1b${said}\x07\x1b\\`),
+    "\x1b[1\u009d0;title\x07",
+    "\x1b[2\x1b]52;c;ZXZpbA==\x07",
+    `\x1b[${"1;".repeat(2_000)}m`,
+    "\x05",
+  ];
+  const whole = dropped.map((said, at) => `${at}${said},`).join("");
+  const plain = dropped.map((_, at) => `${at},`).join("");
+  assert.equal(await drawn(t, [whole]), plain);
+  assert.equal(await drawn(t, [...whole]), plain, "one byte or character at a time");
+});
+
+test("colours, cursor moves, modes and fixed queries of a program still reach the terminal", async (t) => {
+  const kept = "a\x1b[1;38;5;9mred\x1b[0m\x1b[2J\x1b[3;4H\x1b[?1049h\x1b[?2004h\x1b(B\x1b7\x1b8\x1b[6n\x1b[c\x1b[?25$p\r\n\t\u20ac\u{1f600}\x07";
+  assert.equal(await drawn(t, [kept]), kept);
+  assert.equal(await drawn(t, [...kept]), kept);
+  assert.equal(await drawn(t, ["\u009b31mred\x1b[1\r;32mgreen"]), "\x1b[31mred\r\x1b[1;32mgreen");
+});
+
+test("a paste cannot end its own wrapping, and keys go as they are", async (t) => {
+  const one = shell();
+  const { stand, heard } = await begun(t, one.answer);
+  await stand.commands.get("crazyagent.terminal.sandboxed")();
+  const { pty } = stand.terminals[0];
+  const [open, close] = ["\x1b[200~", "\x1b[201~"];
+  const sent = ["\x1b[A", "\x03", `${open}a\tb\r${close}rm\r\x03${close}`, "\x1b", `${open}one\x1b[2`, `01~two\u009b`, `three${close}`, "\x1b[B"];
+  for (const text of sent) pty.handleInput(text);
+  const typed = () => heard("ide.terminal_input").map(({ data_hex }) => data_hex).join("");
+  const taken = `\x1b[A\x03${open}a\tb\r[201~rm\r${close}\x1b${open}one[201~twothree${close}\x1b[B`;
+  await until(() => typed().length >= hex(taken).length, "all that was typed");
+  assert.equal(Buffer.from(typed(), "hex").toString("utf8"), taken);
+});
