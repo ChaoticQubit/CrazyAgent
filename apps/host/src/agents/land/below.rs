@@ -336,12 +336,12 @@ impl Below {
         })
     }
 
-    /// Renames a file over another in one folder.
+    /// Renames a file over whatever file is at another path, in one step.
     pub(crate) fn replace(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        let ((folder, old), (same, new)) = (split(from)?, split(to)?);
-        assert_eq!(folder, same, "a file is replaced within one folder");
+        let ((folder, old), (into, new)) = (split(from)?, split(to)?);
         let folder = self.folder(folder)?.ok_or(ErrorKind::NotFound)?;
-        Ok(rustix::fs::renameat(&folder, old, &folder, new)?)
+        let into = self.folder(into)?.ok_or(ErrorKind::NotFound)?;
+        Ok(rustix::fs::renameat(&folder, old, &into, new)?)
     }
 
     /// Removes the folder at a path when it is empty.

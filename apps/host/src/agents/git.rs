@@ -15,7 +15,7 @@ use landing::diff::DIFF_BYTES_MAX;
 use landing::reads::{self, Tip};
 use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
-use super::land::below::Below;
+use super::land::below::{Below, folders_of};
 use super::land::list::{INDEX_LOCK, Lock, Noted, Same};
 use super::land::settle::{INDEX_LEFT, UNSETTLED};
 use super::land::steps::{at, git_began, git_ended};
@@ -625,8 +625,8 @@ impl<'a> Git<'a> {
         Ok(worktrees)
     }
 
-    /// Adds a line to the repository's exclude file once, which keeps what it names out of
-    /// every worktree's changes. Input: the line. Output: done, or
+    /// Adds a line at the end of the repository's exclude file once, which keeps what it names
+    /// out of every worktree's changes. Input: the line. Output: done, or
     /// `agents_project_folder_unsafe` for a link or anything else that is no file there.
     pub(crate) fn exclude(&self, line: &str) -> Result<(), &'static str> {
         let info = self.root.join(".git/info");
@@ -646,17 +646,14 @@ impl<'a> Git<'a> {
         {
             return Ok(());
         }
-        if !text.is_empty() && !text.ends_with(b"\n") {
-            text.push(b'\n');
-        }
-        text.extend_from_slice(line.as_bytes());
-        text.push(b'\n');
-        let mut options = fs::File::options();
-        options.write(true).create(true).truncate(true);
-        options
+        let ended = text.is_empty() || text.ends_with(b"\n");
+        let added = format!("{}{line}\n", if ended { "" } else { "\n" });
+        fs::File::options()
+            .append(true)
+            .create(true)
             .custom_flags(plain_file::unfollowed())
             .open(&exclude)
-            .and_then(|mut file| file.write_all(&text))
+            .and_then(|mut file| file.write_all(added.as_bytes()))
             .map_err(|_| UNSAFE)
     }
 }
@@ -806,6 +803,19 @@ impl OwnerIndex {
             Err(error) if error.kind() != ErrorKind::NotFound => Err("agents_index_write_failed"),
             _ => Ok(()),
         }
+    }
+
+    /// Puts a branch that has no commit yet on its first one, in one step. Inputs: the branch
+    /// and the commit. Output: done, or the error, with the branch as it was.
+    pub(crate) fn begin(&self, branch: &str, commit: &str) -> std::io::Result<()> {
+        let head = format!("refs/heads/{branch}").into_bytes();
+        for folder in folders_of(&head) {
+            self.git.make(folder, |_| None)?;
+        }
+        self.write("first", format!("{commit}\n").as_bytes())?
+            .sync_all()?;
+        let staged = format!("{}/first", self.folder);
+        self.git.replace(staged.as_bytes(), &head)
     }
 
     /// Writes the private index into the lock beside the owner's, which stays as it was.
