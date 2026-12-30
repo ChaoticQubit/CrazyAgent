@@ -9,7 +9,7 @@ use std::time::Instant;
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, Trust, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues, Proxy};
-use kernel_processes::exec::{Owner, RunId, Size};
+use kernel_processes::exec::{CLEANUP_UNCONFIRMED, End, Owner, RunId, Size};
 use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -25,9 +25,14 @@ use super::bundle;
 use super::channel::{self, Channel};
 use super::kept::{self, Restored};
 use super::records::Record;
-use super::{AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected};
-use super::{codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
+use super::writer::boot;
+use super::{
+    AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected, stopped,
+    unstarted,
+};
+use super::{clone_git, codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
+use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{Leaves, run_key, torn_down};
 
 /// The endpoint a harness with its own sign-in or key and no address of its own reaches.
@@ -36,6 +41,32 @@ const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
 /// The endpoints Codex's model traffic goes to with its own sign-in: ChatGPT and the OpenAI
 /// API.
 const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.com"];
+
+/// Why a harness did not start, and whether nothing its launch started may still run.
+struct Unstarted {
+    refusal: Refusal,
+    whole: bool,
+}
+
+impl Unstarted {
+    /// What a code of the run table says.
+    fn of(code: &str) -> Self {
+        Self {
+            refusal: unstarted(code),
+            whole: code != CLEANUP_UNCONFIRMED,
+        }
+    }
+}
+
+impl From<Refusal> for Unstarted {
+    /// A refusal before anything was started.
+    fn from(refusal: Refusal) -> Self {
+        Self {
+            refusal,
+            whole: true,
+        }
+    }
+}
 
 /// A harness that has started: its run and everything that lives as long as it.
 struct Spawned {
@@ -65,7 +96,7 @@ impl AgentCaps {
     pub(super) fn launch(
         &self,
         held: &mut Held,
-        record: &Record,
+        record: &mut Record,
         picked: &Picked,
         screen: Option<Size>,
     ) -> Result<(), Refusal> {
@@ -93,15 +124,23 @@ impl AgentCaps {
             .map(|word| word.into_string())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| failed("agents_program_path_not_text"))?;
+        let paths = self.projects.launch_paths(&record.project)?;
+        self.readied(held, record, paths.policy().access)?;
         held.owners += 1;
         let owner = Owner(held.owners);
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-        let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
+        let leaves = match self.exec.reserve(&key, owner) {
+            Ok(leaves) => leaves,
+            Err(code) => {
+                Self::written_by(held, record, |writer| writer.ended(true))?;
+                return Err(failed(code));
+            }
+        };
         let role = match held.records.workflow(&record.id) {
             true => Role::Workflow,
             false => Role::Agent,
         };
-        match self.spawn(record, picked, (start, role), &leaves, screen) {
+        match self.spawn(record, picked, (start, role), paths, &leaves, screen) {
             Ok(Spawned {
                 run,
                 driver,
@@ -139,10 +178,11 @@ impl AgentCaps {
                 let usage = match followed {
                     Ok(usage) => Some(usage),
                     Err(code) => {
-                        let _ = self.runs.stop(owner, run);
+                        let end = self.end_run(owner, run);
                         drop(credential);
                         torn_down(&leaves.folder, &leaves.profile);
-                        return Err(failed(code));
+                        Self::written_by(held, record, |writer| writer.ended(end == End::Whole))?;
+                        return stopped(end).and(Err(failed(code)));
                     }
                 };
                 let note = typing::note_file(self.layout.state_root(), &record.id);
@@ -188,11 +228,52 @@ impl AgentCaps {
                 );
                 Ok(())
             }
-            Err(refusal) => {
+            Err(Unstarted { refusal, whole }) => {
                 torn_down(&leaves.folder, &leaves.profile);
+                Self::written_by(held, record, |writer| writer.ended(whole))?;
                 Err(refusal)
             }
         }
+    }
+
+    /// Makes an agent's copy ready for a run at a level and saves that such a run can write
+    /// it. Before Full access, a copy a confined run could write gets a git folder made anew
+    /// or, with none of its own, is looked through. Inputs: what is held, the record and the
+    /// level. Output: done, or the refusal, on which the copy counts as confined still.
+    fn readied(
+        &self,
+        held: &mut Held,
+        record: &mut Record,
+        access: AgentAccess,
+    ) -> Result<(), Refusal> {
+        if record.writer.confined_before(access) {
+            if held.unended.open(&record.project) {
+                return Err(failed("agents_copy_terminal_open"));
+            }
+            if held.unended.may_remain(&record.project) {
+                return Err(failed(match boot() {
+                    Some(_) => "agents_copy_terminal_unended",
+                    None => "agents_copy_end_unknown",
+                }));
+            }
+            if record.writer.may_remain(boot()) {
+                return Err(failed(match record.writer.restart_tells(boot()) {
+                    true => "agents_copy_still_written",
+                    false => "agents_copy_end_unknown",
+                }));
+            }
+            let copy = clone_git::Copy {
+                root: &record.root,
+                id: &record.id,
+                base: &record.base,
+            };
+            match record.own_branch {
+                true => copy.renewed(),
+                false => copy.judged(),
+            }
+            .map_err(failed)?;
+        }
+        Self::written_by(held, record, |writer| writer.begun(access, boot()))
     }
 
     fn spawn(
@@ -200,9 +281,10 @@ impl AgentCaps {
         record: &Record,
         picked: &Picked,
         (start, role): (Vec<String>, Role),
+        paths: LaunchPaths,
         leaves: &Leaves,
         screen: Option<Size>,
-    ) -> Result<Spawned, Refusal> {
+    ) -> Result<Spawned, Unstarted> {
         let text = |path: &Path| {
             path.to_str()
                 .map(str::to_owned)
@@ -223,7 +305,6 @@ impl AgentCaps {
             None => (None, picked.account.clone()),
         };
         let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
-        let paths = self.projects.launch_paths(&record.project)?;
         let paths = paths.running(self.graph_tool_for(&record.project));
         let access = paths.policy().access;
         let holds = cfg!(target_os = "macos") && access != AgentAccess::Full;
@@ -254,7 +335,7 @@ impl AgentCaps {
         .map_err(rejected)?;
         let (harness, endpoints) = harness_of(codex, &account, picked.model.as_deref());
         if record.own_branch && access == AgentAccess::Sandboxed {
-            return Err(failed("agent_access_lowered"));
+            return Err(failed("agent_access_lowered").into());
         }
         let choice = paths.policy().network;
         let mut reach = match access {
@@ -442,7 +523,7 @@ impl AgentCaps {
         .map_err(failed)?;
         if let Some(size) = screen {
             let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
-                .map_err(failed)?;
+                .map_err(Unstarted::of)?;
             let driver = Driver::Terminal;
             let proxy = reach.proxy;
             return Ok(Spawned {
@@ -461,7 +542,8 @@ impl AgentCaps {
                 key_files,
             });
         }
-        let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
+        let run =
+            kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(Unstarted::of)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok(Spawned {
                 began: Began::under(&paths, &record.root).granted(writable),
@@ -479,8 +561,11 @@ impl AgentCaps {
                 key_files,
             }),
             Err(code) => {
-                let _ = self.runs.stop(leaves.owner, run);
-                Err(failed(code))
+                let end = self.end_run(leaves.owner, run);
+                Err(Unstarted {
+                    refusal: stopped(end).err().unwrap_or_else(|| failed(code)),
+                    whole: end == End::Whole,
+                })
             }
         }
     }

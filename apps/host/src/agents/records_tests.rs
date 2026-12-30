@@ -24,6 +24,7 @@ fn record(id: &str, project: &str, state: State) -> Record {
         landed_on: None,
         started_from: None,
         session: None,
+        writer: Default::default(),
     }
 }
 

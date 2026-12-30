@@ -121,7 +121,7 @@ impl Containment for Unconfirming {
     }
 }
 
-fn unconfirming(
+pub(super) fn unconfirming(
     command: &mut Command,
 ) -> std::io::Result<(std::process::Child, Option<Box<dyn Containment>>)> {
     let child = kernel_processes::spawn_gate::spawn(command)?;

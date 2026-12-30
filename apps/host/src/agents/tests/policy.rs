@@ -62,6 +62,12 @@ pub(in crate::agents) fn under(policy: AgentPolicy) -> (Case, Arc<Mutex<AgentPol
     (case, saved)
 }
 
+/// The projects of [`under`] for another provider of the same case.
+#[cfg(target_os = "macos")]
+pub(super) fn saved_for(case: &Case, saved: &Arc<Mutex<AgentPolicy>>) -> Box<dyn Projects> {
+    Box::new(Saved(case.project.clone(), saved.clone()))
+}
+
 fn ran(policy: AgentPolicy) -> String {
     let (case, _) = under(policy);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");

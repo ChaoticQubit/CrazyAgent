@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::terminal::SESSION_TASK;
+use super::writer::Writer;
 
 /// The most record files read at start.
 const RECORDS_MAX: usize = 4096;
@@ -97,6 +98,9 @@ pub(crate) struct Record {
     /// written before the role was kept.
     #[serde(default)]
     pub(crate) session: Option<bool>,
+    /// What could last write the agent's copy.
+    #[serde(default)]
+    pub(crate) writer: Writer,
 }
 
 impl Record {

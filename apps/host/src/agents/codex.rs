@@ -315,7 +315,7 @@ impl Session {
                     for line in lines.push(&read.data, read.dropped > 0) {
                         if let Err(code) = answer(&pumped, &table, owner, run, &line) {
                             eprintln!("{code}");
-                            let _ = table.stop(owner, run);
+                            let _ = table.kill(owner, run);
                             return;
                         }
                     }

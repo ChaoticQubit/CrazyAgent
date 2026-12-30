@@ -88,6 +88,20 @@ pub trait Containment: Send {
     fn end(self: Box<Self>) -> Result<(), &'static str>;
 }
 
+/// What is known of the processes of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The run has not ended.
+    Open,
+    /// The run ended, and every process it started is confirmed to have ended with it.
+    Whole,
+    /// The run ended where nothing tells whether a process that left its group ended too, as
+    /// on Linux, and with a command nothing contains, or its leader was not seen to end.
+    Untold,
+    /// The run ended, and its [`Containment`] did not confirm that every process of it did.
+    Unconfirmed,
+}
+
 /// Spawns a run's command. Output: the child, not yet reaped, and what contains its
 /// processes where this command and platform have it, or the spawn's error.
 pub type Spawn = fn(&mut Command) -> std::io::Result<(Child, Option<Box<dyn Containment>>)>;
@@ -282,7 +296,7 @@ struct Queue {
 /// What ends a run's processes: the group its leader leads on Unix, the kill-on-close job
 /// on Windows, whether the leader was reaped, after which nothing is signalled, whether its
 /// table ended the run before its leader was seen to exit, and on macOS the leader's unique
-/// id, which its descendants name as their forking parent.
+/// id, which its descendants name as their forking parent; and what is known of them.
 struct Life {
     reaped: bool,
     ended_here: bool,
@@ -293,7 +307,16 @@ struct Life {
     #[cfg(windows)]
     tree: Option<crazyagent_win_sandbox::ProcessTree>,
     containment: Option<Box<dyn Containment>>,
-    unconfirmed: bool,
+    end: End,
+}
+
+impl Life {
+    /// Takes back that the run ended whole, since its leader was not seen to end. Output: none.
+    fn unseen(&mut self) {
+        if self.end == End::Whole {
+            self.end = End::Untold;
+        }
+    }
 }
 
 /// Locks a mutex, taking the data of one a panicking thread left. Input: the mutex.
@@ -514,9 +537,24 @@ impl Runs {
         Err(NOT_TERMINAL)
     }
 
+    /// What is known of a run's processes, waiting while the run is being ended. Inputs: the
+    /// owner and the run. Output: it, or `RUN_UNKNOWN`.
+    pub fn end(&self, owner: Owner, id: RunId) -> Result<End, &'static str> {
+        let run = self.found(owner, id)?;
+        let end = locked(&run.life).end;
+        Ok(end)
+    }
+
+    /// Ends a run as [`Self::stop`] does but keeps it in the table, so its output and its end
+    /// stay readable until it is stopped. Inputs: the owner and the run. Output: what is known
+    /// of its processes, never [`End::Open`], or `RUN_UNKNOWN`.
+    pub fn kill(&self, owner: Owner, id: RunId) -> Result<End, &'static str> {
+        Ok(self.found(owner, id)?.retired())
+    }
+
     /// Ends a run's whole group, or job on Windows, unless it already ended, then removes
     /// it, so its id is unknown from then on. Inputs: the owner and the run. Output: none,
-    /// or `RUN_UNKNOWN`.
+    /// `RUN_UNKNOWN`, or `CLEANUP_UNCONFIRMED` once it is removed.
     pub fn stop(&self, owner: Owner, id: RunId) -> Result<(), &'static str> {
         let run = {
             let mut table = locked(&self.table);
@@ -529,7 +567,10 @@ impl Runs {
             table.slots.remove(&id);
             run
         };
-        run.retired()
+        match run.retired() {
+            End::Unconfirmed => Err(CLEANUP_UNCONFIRMED),
+            _ => Ok(()),
+        }
     }
 
     /// Test helper: how many reader, writer and waiter threads of this table's runs are
@@ -562,14 +603,15 @@ impl Slot {
 impl Run {
     /// Makes the run terminal once it leaves its table or fails to start: ends its group or
     /// job while the leader is not reaped, ends its input and its output, then rouses its
-    /// reader and writer. Output: none.
-    fn retired(&self) -> Result<(), &'static str> {
-        let unconfirmed = {
+    /// reader and writer. Output: what is known of its processes.
+    fn retired(&self) -> End {
+        let end = {
             let mut life = locked(&self.life);
             life.ended_here = true;
             end_group(&mut life);
-            life.unconfirmed
+            life.end
         };
+        assert_ne!(end, End::Open);
         {
             let mut queue = locked(&self.input);
             queue.gone = true;
@@ -579,10 +621,7 @@ impl Run {
         locked(&self.output).closed = true;
         self.drained.notify_all();
         self.roused();
-        if unconfirmed {
-            return Err(CLEANUP_UNCONFIRMED);
-        }
-        Ok(())
+        end
     }
 
     /// Wakes the reader and the writer waiting on their pipes; called only once the run is
@@ -601,16 +640,20 @@ impl Run {
 }
 
 /// Ends what a run's [`Containment`] holds, once and before the sweep that would kill it,
-/// recording a failure to confirm. Then kills every process of the run's group, or ends its
+/// recording whether that confirmed them ended. Then kills every process of the run's group, or ends its
 /// job, while the leader is not reaped, so a group number is never signalled once it may
 /// lead another group; on macOS it first kills the leader's descendants that left the
 /// group. Input: the run's process hold. Output: none.
 fn end_group(life: &mut Life) {
-    if let Some(containment) = life.containment.take()
-        && let Err(cause) = containment.end()
-    {
-        eprintln!("{CLEANUP_UNCONFIRMED} cause={cause}");
-        life.unconfirmed = true;
+    if life.end == End::Open {
+        life.end = match life.containment.take().map(Containment::end) {
+            Some(Ok(())) => End::Whole,
+            Some(Err(cause)) => {
+                eprintln!("{CLEANUP_UNCONFIRMED} cause={cause}");
+                End::Unconfirmed
+            }
+            None => End::Untold,
+        };
     }
     if life.reaped {
         return;
@@ -622,15 +665,18 @@ fn end_group(life: &mut Life) {
     #[cfg(unix)]
     crate::run::signal_group(life.group, rustix::process::Signal::KILL);
     #[cfg(windows)]
-    if let Some(tree) = life.tree.take() {
-        let _ = tree.ended();
+    if let Some(tree) = life.tree.take()
+        && matches!(tree.ended(), Ok(true))
+        && life.end == End::Untold
+    {
+        life.end = End::Whole;
     }
 }
 
 /// Spawns the command with its output pipe and input, and starts the run's reader, writer
 /// and waiter threads, each counted in `threads`. Inputs: the command, whose stdio is reset
 /// after the spawn so it holds no pipe end, and the table's thread count. Output: the run,
-/// or `SPAWN_FAILED` with no process left behind.
+/// `SPAWN_FAILED` with no process left behind, or `CLEANUP_UNCONFIRMED` when one may be.
 fn launch(
     command: &mut Command,
     size: Option<Size>,
@@ -703,7 +749,7 @@ fn launch(
             }
         },
         containment,
-        unconfirmed: false,
+        end: End::Open,
     };
     #[cfg(unix)]
     let (reader, stdin, terminal) = match pty {
@@ -818,20 +864,25 @@ fn nonblocking(end: &impl std::os::fd::AsFd) -> rustix::io::Result<()> {
 
 /// Ends and reaps a child whose run could not start all its threads, then retires the run so
 /// a thread that did start ends. Inputs: the run, the child and its watch, if armed.
-/// Output: `SPAWN_FAILED`.
+/// Output: `SPAWN_FAILED`, or `CLEANUP_UNCONFIRMED` when a process of it may still run.
 fn abandoned(run: &Run, mut child: Child, watch: Option<ExitWatch>) -> &'static str {
     let mut life = locked(&run.life);
     end_group(&mut life);
     let _ = child.kill();
-    match watch {
-        Some(watch) => drop(watch.reap(&mut child)),
-        None => drop(child.wait()),
+    let reaped = match watch {
+        Some(watch) => watch.reap(&mut child),
+        None => child.wait(),
+    };
+    if reaped.is_err() {
+        life.unseen();
     }
     life.reaped = true;
     drop(life);
     run.exited.store(true, Ordering::Release);
-    let _ = run.retired();
-    SPAWN_FAILED
+    match run.retired() {
+        End::Whole => SPAWN_FAILED,
+        _ => CLEANUP_UNCONFIRMED,
+    }
 }
 
 /// Waits until a pipe end is ready for `events` or the run's wake is roused, which happens
@@ -1013,6 +1064,9 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         let reaped = Ending::of(watch.reap(&mut child));
         life.reaped = true;
         let ending = unseen.map_or(reaped, Ending::WatchFailed);
+        if matches!(ending, Ending::ReapFailed(_) | Ending::WatchFailed(_)) {
+            life.unseen();
+        }
         (ending, life.ended_here, reason)
     };
     if ending.code().is_none() && !ended_here {

@@ -869,6 +869,51 @@ fn unconfirming(
     Ok((child, Some(Box::new(Unconfirming))))
 }
 
+/// A containment that confirms at once.
+struct Confirming;
+
+impl Containment for Confirming {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        Ok(())
+    }
+}
+
+fn confirming(
+    command: &mut Command,
+) -> std::io::Result<(std::process::Child, Option<Box<dyn Containment>>)> {
+    let child = crate::spawn_gate::spawn(command)?;
+    Ok((child, Some(Box::new(Confirming))))
+}
+
+#[test]
+fn a_run_says_what_is_known_of_its_processes_however_it_ended() {
+    let alone = if cfg!(unix) {
+        &[End::Untold][..]
+    } else {
+        &[End::Untold, End::Whole]
+    };
+    for (runs, known) in [
+        (Runs::contained(confirming), &[End::Whole][..]),
+        (Runs::contained(unconfirming), &[End::Unconfirmed]),
+        (Runs::default(), alone),
+    ] {
+        let owner = Owner(1);
+        let killed = started(&runs, owner, "echo");
+        assert_eq!(runs.end(owner, killed), Ok(End::Open));
+        let end = runs.kill(owner, killed).expect("a run");
+        assert!(known.contains(&end), "{end:?}");
+        assert!(runs.read(owner, killed, 0).is_ok(), "it stays readable");
+        assert_eq!(runs.end(owner, killed), Ok(end));
+        assert_eq!(runs.kill(owner, killed), Ok(end));
+        let ended = started(&runs, owner, "say");
+        drained(&runs, owner, ended);
+        let end = runs.end(owner, ended).expect("a run");
+        assert!(known.contains(&end), "{end:?}");
+        assert_eq!(runs.end(Owner(2), ended), Err(RUN_UNKNOWN));
+        assert_eq!(runs.kill(Owner(2), ended), Err(RUN_UNKNOWN));
+    }
+}
+
 #[test]
 fn a_stop_of_a_run_not_confirmed_ended_is_refused() {
     let runs = Runs::contained(unconfirming);
@@ -919,12 +964,23 @@ fn a_run_outlives_a_failed_watch() {
     hooks::refuse_pidfd(None);
 }
 
+/// Lets the leader of a run that waits for a file exit, and takes its status before the run
+/// can. Inputs: the table, the owner, the run and the file.
+#[cfg(unix)]
+fn status_taken(runs: &Runs, owner: Owner, run: RunId, release: &Path) {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let run = runs.found(owner, run).expect("the run");
+    let life = locked(&run.life);
+    std::fs::write(release, b"").unwrap();
+    let leader = Pid::from_raw(i32::try_from(life.group).unwrap()).unwrap();
+    waitid(WaitId::Pid(leader), WaitIdOptions::EXITED).expect("its status is taken");
+}
+
 /// Each way a run can end reads as its own value: a code, a signal by its number, and a
 /// leader whose status someone else took.
 #[cfg(unix)]
 #[test]
 fn every_way_a_run_ends_has_its_own_value() {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     let folder = tempfile::tempdir().unwrap();
     let release = folder.path().join("release");
     let runs = Runs::default();
@@ -945,12 +1001,7 @@ fn every_way_a_run_ends_has_its_own_value() {
         assert_eq!(last.exit_code, ending.code(), "{script}");
     }
     let taken = shell("while [ ! -e \"$1\" ]; do :; done");
-    let run = runs.found(owner, taken).expect("the run");
-    let life = locked(&run.life);
-    std::fs::write(&release, b"").unwrap();
-    let leader = Pid::from_raw(i32::try_from(life.group).unwrap()).unwrap();
-    waitid(WaitId::Pid(leader), WaitIdOptions::EXITED).expect("its status is taken");
-    drop(life);
+    status_taken(&runs, owner, taken, &release);
     let (_, last) = drained(&runs, owner, taken);
     let gone = rustix::io::Errno::CHILD.raw_os_error();
     assert_eq!(last.ending, Some(Ending::ReapFailed(gone)));
@@ -986,4 +1037,38 @@ fn a_run_that_cannot_be_watched_says_so() {
     let failed = Ending::WatchFailed(Errno::PERM.raw_os_error());
     assert_eq!(last.ending, Some(failed));
     assert_eq!(last.exit_code, None);
+}
+
+/// A run whose leader was not seen to end is never known to have ended whole, whatever its
+/// containment confirmed, and a stop of it is not refused for that.
+#[cfg(unix)]
+#[test]
+fn a_run_not_seen_to_end_is_not_confirmed_ended() {
+    use crate::exit_wait::tests::hooks;
+    use rustix::io::Errno;
+    let runs = Runs::contained(confirming);
+    let owner = Owner(1);
+    let shell = |script: &str, file: &Path| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script, "sh"]).arg(file);
+        runs.start(owner, &mut command, Path::new("/bin/sh"), true)
+            .expect("started")
+    };
+    let told = |run: RunId, ending: Ending| {
+        assert_eq!(drained(&runs, owner, run).1.ending, Some(ending));
+        assert_eq!(runs.end(owner, run), Ok(End::Untold), "{ending}");
+        assert_eq!(runs.kill(owner, run), Ok(End::Untold), "{ending}");
+        assert_eq!(runs.stop(owner, run), Ok(()), "{ending}");
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let release = folder.path().join("release");
+    let taken = shell("while [ ! -e \"$1\" ]; do :; done", &release);
+    status_taken(&runs, owner, taken, &release);
+    told(taken, Ending::ReapFailed(Errno::CHILD.raw_os_error()));
+    hooks::fail_poll(Some(Errno::INVAL));
+    hooks::fail_look(Some(Errno::PERM));
+    let unwatched = shell("/bin/sleep 5", &release);
+    hooks::fail_poll(None);
+    hooks::fail_look(None);
+    told(unwatched, Ending::WatchFailed(Errno::PERM.raw_os_error()));
 }

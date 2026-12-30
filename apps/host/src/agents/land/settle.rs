@@ -238,7 +238,8 @@ impl AgentCaps {
     /// record, and the older files, of which one written to meanwhile is kept. From its first
     /// step the list says that the branch has moved, so nothing is taken back any more. A
     /// record that cannot be written now is held in memory and its list stays for the next
-    /// time. Output: whether the project's index is up to date.
+    /// time. What can write the agent's copy stays as last noted, since a list can be older.
+    /// Output: whether the project's index is up to date.
     fn finished_change(
         &self,
         held: &mut Held,
@@ -261,13 +262,15 @@ impl AgentCaps {
         let mut saved = true;
         if let Some(record) = &list.record
             && list.stage != Stage::Saved
-            && held.records.get(&record.id).is_some()
+            && let Some(stored) = held.records.get(&record.id)
         {
+            let mut record = record.clone();
+            record.writer = stored.writer.clone();
             if let (State::Discarded, Some(kept)) = (record.state, &record.kept) {
                 saved = Self::kept_again(git, &record.id, kept);
             }
             if Self::put(held, record.clone()).is_err() {
-                held.records.hold(record.clone());
+                held.records.hold(record);
                 saved = false;
             }
         }
