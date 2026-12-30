@@ -36,6 +36,7 @@ tokio = { version = "=1.53.2", features = ["rt", "time", "net", "sync", "macros"
 zeroize = "=1.9.1"
 
 [dev-dependencies]
+alacritty_terminal = "=0.25.1"
 crazyagent-host = { path = "../host", features = ["test-support"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.2", features = ["macros", "rt", "test-util", "time"] }

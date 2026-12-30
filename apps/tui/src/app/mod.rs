@@ -8,6 +8,7 @@ mod go_to_live;
 mod keep;
 mod keyboard;
 pub mod owner_entry;
+mod paint;
 pub mod places;
 pub mod route;
 pub mod run;
