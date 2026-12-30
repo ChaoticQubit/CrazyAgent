@@ -926,6 +926,78 @@ fn a_stop_of_a_run_not_confirmed_ended_is_refused() {
     assert_eq!(runs.stop(owner, ended), Err(RUN_UNKNOWN));
 }
 
+/// How often the table asked a [`Telling`] what it had done.
+#[cfg(target_os = "macos")]
+static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A containment that counts how often it is asked what it did.
+#[cfg(target_os = "macos")]
+struct Telling;
+
+#[cfg(target_os = "macos")]
+impl Containment for Telling {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    fn told(&mut self) -> String {
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        " told".to_owned()
+    }
+}
+
+/// A run that a signal ended asks its containment what it had done, once, however early the
+/// signal came; a run that exited by itself does not.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_a_signal_ended_asks_its_containment_what_it_did() {
+    let runs = Runs::contained(|command| {
+        let child = crate::spawn_gate::spawn(command)?;
+        Ok((child, Some(Box::new(Telling))))
+    });
+    let owner = Owner(1);
+    for (script, asked) in [
+        ("exit 3", 0),
+        ("/bin/sleep 0.3; kill -KILL $$", 1),
+        ("kill -KILL $$", 2),
+    ] {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        let run = runs
+            .start(owner, &mut command, Path::new("/bin/sh"), true)
+            .expect("started");
+        drained(&runs, owner, run);
+        let seen = ASKED.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(seen, asked, "{script}");
+    }
+}
+
+/// A run whose table ended its containment while the leader still ran says so, so that signal
+/// does not read as one from outside.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_its_table_ended_first_says_so() {
+    let runs = Runs::contained(unconfirming);
+    let owner = Owner(1);
+    let mut command = Command::new("/bin/sleep");
+    command.arg("60");
+    let id = runs
+        .start(owner, &mut command, Path::new("/bin/sleep"), true)
+        .expect("started");
+    let run = runs.found(owner, id).expect("the run");
+    let mut life = locked(&run.life);
+    noted(&mut life);
+    assert_eq!(life.reason, "");
+    end_group(&mut life);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    assert!(poll_until(until, || {
+        noted(&mut life);
+        !life.reason.is_empty()
+    }));
+    assert!(life.reason.starts_with(" sender="), "{}", life.reason);
+    assert!(life.reason.ends_with(ENDED_FIRST), "{}", life.reason);
+}
+
 /// Runs a shell that says `done` after a moment and exits 3. Input: the table. Output: what
 /// it printed and the last read.
 #[cfg(unix)]

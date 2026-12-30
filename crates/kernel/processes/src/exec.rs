@@ -86,6 +86,12 @@ pub const CLEANUP_UNCONFIRMED: &str = "exec_cleanup_unconfirmed";
 pub trait Containment: Send {
     /// Ends those processes. Output: Ok once confirmed, otherwise a cause code.
     fn end(self: Box<Self>) -> Result<(), &'static str>;
+
+    /// What it has done by itself so far, for the log line of a run that a signal ended before
+    /// its table did. Output: words that start with a space, or none.
+    fn told(&mut self) -> String {
+        String::new()
+    }
 }
 
 /// What is known of the processes of a run.
@@ -308,6 +314,10 @@ struct Life {
     tree: Option<crazyagent_win_sandbox::ProcessTree>,
     containment: Option<Box<dyn Containment>>,
     end: End,
+    #[cfg(target_os = "macos")]
+    reason: String,
+    #[cfg(target_os = "macos")]
+    ended_first: bool,
 }
 
 impl Life {
@@ -639,12 +649,41 @@ impl Run {
     }
 }
 
+/// The log words of a run whose table ended its [`Containment`] before any signal to the leader
+/// was noted, so that the signal may be the containment's own.
+#[cfg(target_os = "macos")]
+const ENDED_FIRST: &str = " containment=ended_by_table";
+
+/// Notes, while the leader is not reaped and its [`Containment`] is still held, which program's
+/// signal ended it and what that containment had done, or [`ENDED_FIRST`]. Input: the run's process hold, whose
+/// note stays empty for a leader that runs or exited by itself. Output: none.
+#[cfg(target_os = "macos")]
+fn noted(life: &mut Life) {
+    let Some(reason) = i32::try_from(life.group)
+        .ok()
+        .filter(|_| life.reason.is_empty())
+        .and_then(crazyagent_macos_fs::exit_reason)
+    else {
+        return;
+    };
+    let held = match life.containment.as_mut() {
+        Some(held) => held.told(),
+        None if life.ended_first => ENDED_FIRST.to_owned(),
+        None => String::new(),
+    };
+    life.reason = format!(" {reason}{held}");
+}
+
 /// Ends what a run's [`Containment`] holds, once and before the sweep that would kill it,
 /// recording whether that confirmed them ended. Then kills every process of the run's group, or ends its
 /// job, while the leader is not reaped, so a group number is never signalled once it may
 /// lead another group; on macOS it first kills the leader's descendants that left the
 /// group. Input: the run's process hold. Output: none.
 fn end_group(life: &mut Life) {
+    #[cfg(target_os = "macos")]
+    if life.containment.is_some() {
+        life.ended_first = life.reason.is_empty();
+    }
     if life.end == End::Open {
         life.end = match life.containment.take().map(Containment::end) {
             Some(Ok(())) => End::Whole,
@@ -750,6 +789,10 @@ fn launch(
         },
         containment,
         end: End::Open,
+        #[cfg(target_os = "macos")]
+        reason: String::new(),
+        #[cfg(target_os = "macos")]
+        ended_first: false,
     };
     #[cfg(unix)]
     let (reader, stdin, terminal) = match pty {
@@ -782,6 +825,8 @@ fn launch(
     #[cfg(unix)]
     if exit_wait::has_exited(&child) == Ok(true) {
         let mut life = locked(&run.life);
+        #[cfg(target_os = "macos")]
+        noted(&mut life);
         end_group(&mut life);
         life.reaped = true;
     }
@@ -1037,7 +1082,8 @@ fn written(run: &Run, stdin: &mut ChildStdin, chunk: &[u8]) -> bool {
 /// output `DRAIN_TIME` to reach its end, then records how it ended. A leader someone else
 /// reaped has its group left alone, since the number may name another one by now. A run that
 /// ended without an exit code, and was not ended by its table, is named on stderr with its
-/// process number, its age and, on macOS, the program that sent the signal. Inputs: the run, the child and its armed watch. Output: none.
+/// process number, its age and, on macOS, the program that sent the signal and what the run's
+/// own [`Containment`] had done. Inputs: the run, the child and its armed watch. Output: none.
 fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
     let began = Instant::now();
     let unseen = loop {
@@ -1050,10 +1096,9 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
     let (ending, ended_here, reason) = {
         let mut life = locked(&run.life);
         #[cfg(target_os = "macos")]
-        let reason = i32::try_from(child.id())
-            .ok()
-            .and_then(crazyagent_macos_fs::exit_reason)
-            .map_or_else(String::new, |reason| format!(" {reason}"));
+        noted(&mut life);
+        #[cfg(target_os = "macos")]
+        let reason = std::mem::take(&mut life.reason);
         #[cfg(not(target_os = "macos"))]
         let reason = "";
         #[cfg(unix)]

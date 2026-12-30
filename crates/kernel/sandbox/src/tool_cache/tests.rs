@@ -1,9 +1,6 @@
 use super::*;
+use crate::poll_support::poll_until;
 use std::process::Command;
-
-#[path = "../../../../test_support/poll_support/mod.rs"]
-mod poll_support;
-use poll_support::poll_until;
 
 #[test]
 fn a_folder_name_from_uv_is_lowercase_letters_digits_and_dashes_only() {
