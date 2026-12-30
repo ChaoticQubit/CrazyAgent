@@ -143,7 +143,7 @@ fn the_editor_lists_the_sets_the_page_lists_with_the_tree_an_accept_takes() {
     }
     let row = |path: &str, status: &str, kind: &str, marks: Value| {
         json!({ "path": path, "named": true, "old_path": null, "status": status,
-            "kind": kind, "marks": marks })
+            "kind": kind, "marks": marks, "same": false })
     };
     assert_eq!(
         files,
@@ -197,6 +197,29 @@ fn a_change_whose_two_sides_can_look_equal_is_marked() {
             "{path}: {marks:?}"
         );
     }
+}
+
+#[test]
+fn a_file_whose_mode_alone_changed_says_its_content_is_the_same() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = place();
+    let (_, copy) = place.stopped();
+    let kept = place.case.project.join("kept.txt");
+    fs::write(copy.join("kept.txt"), fs::read(kept).unwrap()).unwrap();
+    fs::set_permissions(copy.join("kept.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (id, head) = place.only();
+    let files = place.data(
+        "ide.change_files",
+        json!({ "id": id, "head": head, "after": 0 }),
+    );
+    let same: Vec<_> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| (word(&file["path"]), file["same"] == true))
+        .collect();
+    assert!(same.contains(&("kept.txt".to_owned(), true)), "{same:?}");
+    assert!(same.contains(&("added.txt".to_owned(), false)), "{same:?}");
 }
 
 #[test]

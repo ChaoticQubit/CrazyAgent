@@ -49,6 +49,47 @@ const MARKS: Readonly<Record<string, string>> = {
   bom: "Byte order mark changed, which looks the same",
 };
 
+/** What the Accept prompt says of a set's files, each with the files it holds for. */
+const TOLD: readonly (readonly [string, (file: ChangedFile) => boolean])[] = [
+  ["Can run as a program", (file) => file.marks.includes("program")],
+  ["No longer runs as a program", (file) => file.marks.includes("mode") && !file.marks.includes("program")],
+  ["Symlink", (file) => file.kind === "link"],
+  ["Submodule", (file) => file.kind === "submodule"],
+  ["Changes .gitattributes", (file) => file.marks.includes("attributes")],
+  ["Changes .gitmodules", (file) => file.marks.includes("modules")],
+  ["IDE settings", (file) => file.marks.includes("settings")],
+  ["Line endings changed", (file) => file.marks.includes("endings")],
+  ["Byte order mark changed", (file) => file.marks.includes("bom")],
+  ["Not UTF-8", (file) => file.marks.includes("encoding")],
+];
+const TOLD_MAX = 3;
+
+/** What the files of a set are beyond their lines, in words. */
+function told(files: ChangedFile[]): string {
+  return TOLD.map(([words, holds]) => {
+    const held = files.filter(holds);
+    const rest = held.length > TOLD_MAX ? ` and ${held.length - TOLD_MAX} more` : "";
+    const names = held.slice(0, TOLD_MAX).map((file) => plain(shownPath(file.path))).join(", ");
+    return held.length === 0 ? "" : ` ${words}: ${names}${rest}.`;
+  }).join("");
+}
+
+/** Why a changed file has no diff to open, none for one that has. */
+function withoutText(set: ChangeSet, file: ChangedFile): string | undefined {
+  if (!file.named) return "The name of this file is not UTF-8, so it cannot be opened here.";
+  if (file.kind === "submodule") {
+    if (file.status === "added") return "This is a submodule that the change adds, so there is no text to show.";
+    if (file.status === "deleted") return "This is a submodule that the change removes, so there is no text to show.";
+    return "This is a submodule. The change points it at another commit, so there is no text to show.";
+  }
+  if (file.same && file.marks.includes("mode")) {
+    const now = file.marks.includes("program") ? "can now" : "can no longer";
+    return `Only the file mode changed: ${plain(shownPath(file.path))} ${now} run as a program.`;
+  }
+  const gone = file.kind === "binary" && (file.status === "deleted" || !set.open);
+  return gone ? "This is a binary file, so there is no text to show." : undefined;
+}
+
 /** The marks of a file whose two sides can look equal though they are not. */
 const UNSEEN: readonly string[] = ["encoding", "endings", "bom"];
 
@@ -186,7 +227,7 @@ export function sourceControl(call: Call, sets: ChangeSets): vscode.Disposable[]
     const stops = set.running ? " The agent stops." : "";
     const message = await vscode.window.showInputBox({
       title: `Accept ${set.name}`,
-      prompt: `Commit message. CrazyAgent puts these changes on ${set.target}.${stops}`,
+      prompt: `Commit message. CrazyAgent puts these changes on ${set.target}.${stops}${told(set.files ?? [])}`,
       value: set.message,
       ignoreFocusOut: true,
       validateInput: problem,
@@ -224,8 +265,9 @@ export function sourceControl(call: Call, sets: ChangeSets): vscode.Disposable[]
     }
     read.opened(set, file);
     draw();
-    if (!file.named || file.kind === "submodule" || (file.kind === "binary" && (file.status === "deleted" || !set.open))) {
-      void vscode.window.showInformationMessage("This change has no text to show.");
+    const why = withoutText(set, file);
+    if (why !== undefined) {
+      void vscode.window.showInformationMessage(why);
     } else if (file.kind === "binary") {
       await executeCommand("vscode.open", vscode.Uri.file(`${sets.listing().worktrees}/${id}/${path}`), ...how);
     } else if (file.status === "deleted" || file.status === "added") {

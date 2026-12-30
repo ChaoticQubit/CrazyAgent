@@ -284,6 +284,7 @@ fn row(file: &SetFile) -> Value {
         },
         "marks": file.marks,
         "content": file.after,
+        "same": file.before == file.after,
     })
 }
 

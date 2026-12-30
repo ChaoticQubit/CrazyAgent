@@ -19,6 +19,8 @@ export interface ChangedFile {
   marks: string[];
   /** What git names the file's content after the change by, none for a deleted one. */
   content: string | null;
+  /** Whether that is what it held before, so that only its name or mode changed. */
+  same: boolean;
 }
 
 /** The changes of one agent as the host last read them. */
