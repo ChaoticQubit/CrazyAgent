@@ -1269,6 +1269,29 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0, p1) = crate::wire::call_input::<memory::PlaceInput>(input)?.into_parts();
             crate::wire::call_output(host.memory_place(p0, p1).map(memory::PlaceOutput::from))
         }
+        "memory.settings" => {
+            crate::wire::call_input::<memory::SettingsInput>(input)?.into_parts();
+            crate::wire::call_output(host.memory_settings().map(memory::SettingsOutput::from))
+        }
+        "memory.save_settings" => {
+            let (p0,) = crate::wire::call_input::<memory::SaveSettingsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.memory_save_settings(p0)
+                    .map(memory::SaveSettingsOutput::from),
+            )
+        }
+        "memory.propose" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<memory::ProposeInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.memory_propose(p0, p1, p2, p3)
+                    .map(memory::ProposeOutput::from),
+            )
+        }
+        "memory.recall" => {
+            let (p0, p1) = crate::wire::call_input::<memory::RecallInput>(input)?.into_parts();
+            crate::wire::call_output(host.memory_recall(p0, p1).map(memory::RecallOutput::from))
+        }
         "message_rows.send" => {
             let (p0, p1) = crate::wire::call_input::<message_rows::SendInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -2469,6 +2492,10 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "memory.approve" => Some(&super::memory::APPROVE),
         "memory.remove" => Some(&super::memory::REMOVE),
         "memory.place" => Some(&super::memory::PLACE),
+        "memory.settings" => Some(&super::memory::SETTINGS),
+        "memory.save_settings" => Some(&super::memory::SAVE_SETTINGS),
+        "memory.propose" => Some(&super::memory::PROPOSE),
+        "memory.recall" => Some(&super::memory::RECALL),
         "message_rows.send" => Some(&super::message_rows::SEND),
         "message_rows.reply" => Some(&super::message_rows::REPLY),
         "message_rows.withdraw" => Some(&super::message_rows::WITHDRAW),

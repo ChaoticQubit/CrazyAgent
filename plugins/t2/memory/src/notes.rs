@@ -23,8 +23,8 @@ const PROJECT_BYTES_MAX: usize = 256;
 const SEARCH_BYTES_MAX: usize = 100;
 const PAGE_MAX: usize = 20;
 /// The most notes of one launch and their bytes as the agent reads them.
-const GIVEN_MAX: usize = 24;
-const GIVEN_BYTES_MAX: usize = 12 * 1024;
+pub(crate) const GIVEN_MAX: usize = 24;
+pub(crate) const GIVEN_BYTES_MAX: usize = 12 * 1024;
 
 /// The plugin's own store.
 pub(crate) trait Store {
@@ -40,9 +40,11 @@ pub(crate) trait Store {
 pub(crate) struct Record {
     number: u64,
     /// The one project it is for, none for every project.
-    project: Option<String>,
-    text: String,
-    state: NoteState,
+    pub(crate) project: Option<String>,
+    pub(crate) text: String,
+    pub(crate) state: NoteState,
+    /// The agent that suggested it, none for a note the owner wrote.
+    from: Option<String>,
 }
 
 /// What one launch of a project is given of the notes.
@@ -54,13 +56,13 @@ pub(crate) struct Given {
     left: Vec<u64>,
 }
 
-fn refused(code: &str) -> Refusal {
+pub(crate) fn refused(code: &str) -> Refusal {
     Refusal::Rejected { code: code.into() }
 }
 
 /// Controls other than a line feed and a tab, and the characters a reader cannot see or
 /// that reorder what is read.
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
         || matches!(
             c,
@@ -113,7 +115,7 @@ fn emoji_base(c: char) -> bool {
 
 /// Whether a text holds a hidden character, the selector right after an emoji and the
 /// joiner between two aside.
-fn hides(text: &str) -> bool {
+pub(crate) fn hides(text: &str) -> bool {
     let base = |found: Option<char>| found.is_some_and(emoji_base);
     let mut before = [None; 2];
     let mut rest = text.chars().peekable();
@@ -137,7 +139,7 @@ fn hides(text: &str) -> bool {
 
 /// A note's words as they are stored. Input: what was typed. Output: it with plain line
 /// breaks and no blank ends, or the refusal of a blank, long or hidden text.
-fn words(typed: &str) -> Result<String, Refusal> {
+pub(crate) fn words(typed: &str) -> Result<String, Refusal> {
     let text = typed.replace("\r\n", "\n");
     let text = text.trim_matches(|c: char| c == ' ' || c == '\n' || c == '\t');
     if text.is_empty() {
@@ -176,6 +178,10 @@ fn written(record: &Record) -> Vec<u8> {
         ),
         ("text", Json::text(&record.text)),
         ("waiting", Json::bool(record.state == NoteState::Waiting)),
+        (
+            "from",
+            record.from.as_deref().map_or_else(Json::null, Json::text),
+        ),
     ])
     .write()
 }
@@ -195,11 +201,15 @@ fn read(number: u64, bytes: &[u8]) -> Option<Record> {
             true => NoteState::Waiting,
             false => NoteState::Approved,
         },
+        from: match value.field("from") {
+            Some(from) if !from.is_null() => Some(from.as_text()?.into()),
+            _ => None,
+        },
     })
 }
 
 /// Every stored note that reads back as one that could have been saved, newest first.
-fn records(store: &dyn Store) -> Result<Vec<Record>, Refusal> {
+pub(crate) fn records(store: &dyn Store) -> Result<Vec<Record>, Refusal> {
     let mut found = Vec::new();
     for stored in store.keys()? {
         let Some(number) = stored.strip_prefix(KEY).and_then(|n| n.parse().ok()) else {
@@ -307,13 +317,15 @@ fn room(records: &[Record], note: &Record) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Stores a new note. Inputs: the store, the project, the words and whether it waits for
-/// the owner. Output: nothing, or the refusal of the words, the project or a full place.
+/// Stores a new note. Inputs: the store, the project, the words, whether it waits for the
+/// owner and the agent that suggested it. Output: nothing, or the refusal of the words, the
+/// project or a full place.
 pub(crate) fn keep(
     store: &mut dyn Store,
     project: Option<String>,
     typed: &str,
     state: NoteState,
+    from: Option<String>,
 ) -> Result<(), Refusal> {
     place_of(project.as_deref())?;
     let last = store
@@ -325,6 +337,7 @@ pub(crate) fn keep(
         project,
         text: words(typed)?,
         state,
+        from,
     };
     let records = records(store)?;
     if records.len() >= NOTES_MAX {
@@ -342,7 +355,7 @@ pub(crate) fn add(
     project: Option<String>,
     typed: &str,
 ) -> Result<(), Refusal> {
-    keep(store, project, typed, NoteState::Approved)
+    keep(store, project, typed, NoteState::Approved, None)
 }
 
 /// Approves a note, with the owner's words for it when given.
@@ -374,6 +387,16 @@ pub(crate) fn place(
     store.put(&key(note.number), written(&note))
 }
 
+/// A search's words without blank ends. Input: them. Output: them, or the refusal of a
+/// search past its bound.
+pub(crate) fn searched(query: &str) -> Result<&str, Refusal> {
+    let query = query.trim();
+    if query.len() > SEARCH_BYTES_MAX {
+        return Err(refused("memory_search_long"));
+    }
+    Ok(query)
+}
+
 /// The notes a screen shows. Inputs: the store, the project looked at, none for all of
 /// them, the words searched for and the last note already shown. Output: up to 20 of them,
 /// the waiting ones first, then the project's own or those of every project, newest first.
@@ -384,11 +407,7 @@ pub(crate) fn page(
     after: Option<&str>,
 ) -> Result<NotePage, Refusal> {
     place_of(project)?;
-    let search = search.map(str::trim).unwrap_or_default();
-    if search.len() > SEARCH_BYTES_MAX {
-        return Err(refused("memory_search_long"));
-    }
-    let search = search.to_lowercase();
+    let search = searched(search.unwrap_or_default())?.to_lowercase();
     let records = records(store)?;
     let left = left_out(&records, project);
     let mut shown: Vec<&Record> = records
@@ -417,6 +436,7 @@ pub(crate) fn page(
             text: record.text.clone(),
             state: record.state,
             left_out: left.contains(&record.number),
+            from: record.from.clone(),
         })
         .collect();
     let more = shown.len() > start + notes.len();

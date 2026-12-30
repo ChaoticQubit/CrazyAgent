@@ -1471,6 +1471,53 @@ impl memory::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn settings(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::memory::MemorySettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn save_settings(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _settings: sdk::generated::memory::MemorySettings,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn propose(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _agent: alloc::string::String,
+        _everywhere: bool,
+        _text: alloc::string::String,
+    ) -> Result<sdk::generated::memory::Proposed, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn recall(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _query: alloc::string::String,
+    ) -> Result<sdk::generated::memory::Recalled, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl model::Serve for Unserved {
@@ -6838,6 +6885,108 @@ impl sdk::Host for Bound<'_, '_> {
                     .place(&host, self.caller.plugin(), id, project)
             },
             memory::check_place_output,
+        )
+    }
+
+    /// Calls memory.settings (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_settings(&self) -> Result<sdk::generated::memory::MemorySettings, Refusal> {
+        self.caller.serve(
+            &memory::SETTINGS,
+            (),
+            |_| memory::check_settings_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.memory.settings(&host, self.caller.plugin())
+            },
+            memory::check_settings_output,
+        )
+    }
+
+    /// Calls memory.save_settings (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_save_settings(
+        &self,
+        settings: sdk::generated::memory::MemorySettings,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &memory::SAVE_SETTINGS,
+            settings,
+            memory::check_save_settings_input,
+            |provider, settings| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .save_settings(&host, self.caller.plugin(), settings)
+            },
+            memory::check_save_settings_output,
+        )
+    }
+
+    /// Calls memory.propose (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_propose(
+        &self,
+        project: alloc::string::String,
+        agent: alloc::string::String,
+        everywhere: bool,
+        text: alloc::string::String,
+    ) -> Result<sdk::generated::memory::Proposed, Refusal> {
+        self.caller.serve(
+            &memory::PROPOSE,
+            (project, agent, everywhere, text),
+            |(project, agent, everywhere, text)| {
+                memory::check_propose_input(project, agent, everywhere, text)
+            },
+            |provider, (project, agent, everywhere, text)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.memory.propose(
+                    &host,
+                    self.caller.plugin(),
+                    project,
+                    agent,
+                    everywhere,
+                    text,
+                )
+            },
+            memory::check_propose_output,
+        )
+    }
+
+    /// Calls memory.recall (memory.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_recall(
+        &self,
+        project: alloc::string::String,
+        query: alloc::string::String,
+    ) -> Result<sdk::generated::memory::Recalled, Refusal> {
+        self.caller.serve(
+            &memory::RECALL,
+            (project, query),
+            |(project, query)| memory::check_recall_input(project, query),
+            |provider, (project, query)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .memory
+                    .recall(&host, self.caller.plugin(), project, query)
+            },
+            memory::check_recall_output,
         )
     }
 

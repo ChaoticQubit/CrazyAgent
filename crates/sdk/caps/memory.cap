@@ -1,7 +1,10 @@
 events "Follow your notes"
 enum NoteState { waiting, approved }
-type Note { id: text, project: option<text>, text: text, state: NoteState, left_out: bool }
+type Note { id: text, project: option<text>, text: text, state: NoteState, left_out: bool, from: option<text> }
 type NotePage { notes: list<Note>, next: option<text>, left_out: u32 }
+type MemorySettings { ask_first: bool, this_project_only: bool }
+type Proposed { waiting: bool, everywhere: bool }
+type Recalled { notes: list<text>, left_out: u32 }
 capability memory.notes(project: option<text>, search: option<text>, after: option<text>) -> NotePage
   tier: t2
   needs: memory.read
@@ -31,3 +34,25 @@ capability memory.place(id: text, project: option<text>) -> unit
   access: write
   words: "Move a note to one project or to every project"
   emits: MemoryChanged { changed: bool }
+capability memory.settings() -> MemorySettings
+  tier: t2
+  needs: memory.read
+  access: read
+  words: "See how your agents' notes are kept"
+capability memory.save_settings(settings: MemorySettings) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Choose how your agents' notes are kept"
+  emits: MemoryChanged { changed: bool }
+capability memory.propose(project: text, agent: text, everywhere: bool, text: text) -> Proposed
+  tier: t2
+  needs: memory.agent
+  access: write
+  words: "Suggest a note as one of your agents"
+  emits: MemoryChanged { changed: bool }
+capability memory.recall(project: text, query: text) -> Recalled
+  tier: t2
+  needs: memory.agent
+  access: read
+  words: "Search your notes as one of your agents"

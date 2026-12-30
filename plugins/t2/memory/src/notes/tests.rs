@@ -12,7 +12,7 @@ use super::{Store, add, approve, keep, page, place, remove};
 use crate::launch::given;
 
 #[derive(Default)]
-struct Kept(BTreeMap<String, Vec<u8>>);
+pub(crate) struct Kept(BTreeMap<String, Vec<u8>>);
 
 impl Store for Kept {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Refusal> {
@@ -34,7 +34,7 @@ impl Store for Kept {
     }
 }
 
-fn told(store: &Kept, project: &str) -> Option<String> {
+pub(crate) fn told(store: &Kept, project: &str) -> Option<String> {
     let asked = Asked {
         project,
         harness: "claude",
@@ -48,7 +48,7 @@ fn told(store: &Kept, project: &str) -> Option<String> {
     })
 }
 
-fn shown(store: &Kept, project: Option<&str>) -> NotePage {
+pub(crate) fn shown(store: &Kept, project: Option<&str>) -> NotePage {
     page(store, project, None, None).expect("read")
 }
 
@@ -70,7 +70,7 @@ fn code(done: Result<(), Refusal>) -> String {
     }
 }
 
-fn texts(notes: &[Note]) -> Vec<&str> {
+pub(crate) fn texts(notes: &[Note]) -> Vec<&str> {
     notes.iter().map(|note| note.text.as_str()).collect()
 }
 
@@ -83,6 +83,7 @@ fn a_waiting_note_is_in_no_launch_until_it_is_approved() {
         Some("p1".into()),
         "Use pnpm.",
         NoteState::Waiting,
+        None,
     )
     .expect("kept");
     assert_eq!(told(&store, "p1"), None);
@@ -237,7 +238,7 @@ fn the_page_reads_in_pages_waiting_first_and_searches() {
     }
     add(&mut store, Some("p1".into()), "Mine").expect("added");
     add(&mut store, Some("p2".into()), "Theirs").expect("added");
-    keep(&mut store, None, "Waits", NoteState::Waiting).expect("kept");
+    keep(&mut store, None, "Waits", NoteState::Waiting, None).expect("kept");
 
     let first = shown(&store, Some("p1"));
     assert_eq!(texts(&first.notes)[..3], ["Waits", "Mine", "App 24"]);
