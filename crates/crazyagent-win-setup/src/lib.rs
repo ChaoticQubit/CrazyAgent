@@ -14,34 +14,34 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 /// The lasting program as the build put it in here, empty in a build that was given none.
-#[cfg(windows)]
 const CARRIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent-access.exe"));
+
+/// Stands in on other systems, where the workspace's checks still build both programs.
+#[cfg(not(windows))]
+mod win {
+    use crate::request::{Access, Ended, Setup};
+
+    const ELSEWHERE: &str = "this runs only on Windows\n";
+
+    pub fn setup(_: &Setup, _: &[u8]) -> (Ended, String) {
+        (Ended::Failed, ELSEWHERE.into())
+    }
+
+    pub fn access(_: &Access) -> (Ended, String) {
+        (Ended::Failed, ELSEWHERE.into())
+    }
+}
 
 /// Runs the program inside the installer. Input: its arguments. Output: how it ended, as an
 /// [`request::Ended`].
 pub fn setup(args: &[OsString]) -> ExitCode {
-    ended(request::setup(args).map(|request| {
-        #[cfg(windows)]
-        return win::setup(&request, CARRIED);
-        #[cfg(not(windows))]
-        elsewhere(request)
-    }))
+    ended(request::setup(args).map(|request| win::setup(&request, CARRIED)))
 }
 
 /// Runs the lasting program. Input: its arguments. Output: how it ended, as an
 /// [`request::Ended`].
 pub fn access(args: &[OsString]) -> ExitCode {
-    ended(request::access(args).map(|request| {
-        #[cfg(windows)]
-        return win::access(&request);
-        #[cfg(not(windows))]
-        elsewhere(request)
-    }))
-}
-
-#[cfg(not(windows))]
-fn elsewhere<T>(_request: T) -> (request::Ended, String) {
-    (request::Ended::Failed, "this runs only on Windows\n".into())
+    ended(request::access(args).map(|request| win::access(&request)))
 }
 
 fn ended(told: Result<(request::Ended, String), &'static str>) -> ExitCode {
