@@ -57,8 +57,12 @@ fn blank(mark: char) -> bool {
     mark.is_whitespace() && mark != ' ' && !mark.is_control() && !unseen(mark)
 }
 
-/// Whether a line holds only what its reader sees, left to right, with plain spaces.
+/// Whether a line holds only what its reader sees, left to right, with plain spaces and no
+/// letter piled with marks.
 pub fn plain(line: &str) -> bool {
+    if crate::marks::piled(line) {
+        return false;
+    }
     !line
         .chars()
         .any(|mark| mark.is_control() || unseen(mark) || blank(mark) || right_to_left(mark))
@@ -95,6 +99,20 @@ mod tests {
             assert!(!plain(&format!("echo{blank}x")), "{blank:?}");
         }
         assert!(plain("echo x"));
+    }
+
+    #[test]
+    fn a_letter_piled_with_marks_is_not_plain_and_accents_are() {
+        assert!(!plain(&format!("echo done_{}", "\u{320}".repeat(500))));
+        assert!(!plain(&format!("echo done_{}", "\u{94d}".repeat(500))));
+        for line in [
+            "cafe\u{301}",
+            "\u{915}\u{94d}\u{937}\u{93f}",
+            "\u{d55c}\u{ae00}",
+            "\u{1f600}",
+        ] {
+            assert!(plain(line), "{line:?}");
+        }
     }
 
     #[test]
