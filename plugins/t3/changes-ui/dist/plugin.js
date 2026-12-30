@@ -811,6 +811,8 @@ const WORDS                                      = {
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_graph_copy_stays:
+    "The agent's copy of the code graph lists a folder that's now hidden and couldn't be removed, so the agent didn't start.",
   agents_copy_end_unknown:
     "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
   agents_copy_nested_repository:
@@ -896,7 +898,7 @@ const WORDS                                      = {
   agents_index_locked: "Another git command is using this project. Wait until it ends, then try again.",
   agents_index_lock_taken: "Git's lock on this project was taken away while your files were changing, so the change was stopped and your branch is as it was. Try again.",
   agents_disk_cannot_lock: "This project is on a disk that has no safe way to lock Git's files, so nothing was changed. Move the project to the disk of this computer, then try again.",
-  agents_index_left_old: "The change is on your branch, but Git's list of the project's files could not be updated, so git status shows it as undone. Run git reset in the project's folder before you commit.",
+  agents_index_left_old: "Your branch was moved, but Git's list of the project's files could not be updated, so git status shows the move backwards. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
   agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
@@ -1595,7 +1597,7 @@ const within = (point                    , ranges        )          =>
 const INVALID = "Write a commit message of up to 4096 bytes that has no hidden characters and does not start with a dash.";
 const MOVED = "The agent's files changed since you read them, so nothing was accepted. Read the new changes, then accept.";
 
-const none = (turn = 0)        => ({ id: "", open: false, turn, seed: "", typed: "", altered: false, problem: "" });
+const none = (turn = 0)        => ({ id: "", open: false, turn, seed: "", typed: "", altered: false, problem: "", why: "" });
 
 const fieldId = (draft       )         => `message.turn${draft.turn}`;
 
@@ -1646,12 +1648,12 @@ function held(typed        )         {
 function opened(draft       , id        , task        )        {
   const typed = draft.id === id ? draft.typed : "";
   const first = typed === "" ? proposed(task) : { text: held(typed), altered: false };
-  return { id, open: true, turn: draft.turn + 1, seed: first.text, typed, altered: first.altered, problem: "" };
+  return { id, open: true, turn: draft.turn + 1, seed: first.text, typed, altered: first.altered, problem: "", why: "" };
 }
 
 function dialog(draft       , newer         )       {
   const field = fieldId(draft);
-  const problem = newer ? MOVED : draft.problem;
+  const problem = newer ? draft.why || MOVED : draft.problem;
   return el(
     { kind: "dialog", title: "Accept these changes?", close: `keep:${draft.id}` },
     ...(problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })]),
@@ -1873,7 +1875,15 @@ async function acceptChanges(host      , id        , message        )           
     return;
   }
   page.note = "";
+  if (!accepted.ok && code === "agents_index_left_old") {
+    page.draft = none(page.draft.turn);
+    page.problem = words(accepted.refusal);
+    forget();
+    pick(id);
+    return;
+  }
   page.problem = !accepted.ok && code === "agents_changes_moved_after_stop" ? words(accepted.refusal) : "";
+  page.draft.why = page.problem;
   if (page.problem === "") {
     unaccepted(code === "agents_commit_message_invalid" ? INVALID : code === "agents_changes_moved" ? MOVED : words(accepted.refusal));
   }

@@ -375,7 +375,7 @@ impl ProjectSandbox {
     /// folder out of agent hands: both `context/` folders, the git hooks and the rebase, sequencer,
     /// remotes and branches state, each with everything below it, and the entries `.git`,
     /// `.crazyagent`, the project instructions file `.crazyagent/instructions.md`, the git config
-    /// and its lock, the index and its lock, `commondir`, `config.worktree`, `objects` and
+    /// and its lock, the index with its lock and its second file, `commondir`, `config.worktree`, `objects` and
     /// `objects/info`, none of which an agent may write or hard link under another name it could
     /// write through. Each name below the project folder matches in any letter case, so the rule
     /// does not depend on how Seatbelt folds case on the case-insensitive volume, where git finds a
@@ -398,6 +398,7 @@ impl ProjectSandbox {
             objects,
         ];
         entries.extend(GIT_STATE_FILES.map(|name| format!("{git}/{}", any_case(name))));
+        entries.push(format!("{git}/{}[^/]*", any_case(SHARED_INDEX)));
         let mut text = String::from("(deny file-write* file-link");
         for path in &below {
             text.push_str(&format!(
@@ -409,8 +410,8 @@ impl ProjectSandbox {
             text.push_str(&format!("\n  (regex #\"^{project}/{path}$\")"));
         }
         text.push_str(")\n");
-        assert_eq!(below.len() + entries.len(), 19);
-        assert_eq!(text.matches("(regex #\"^/").count(), 19);
+        assert_eq!(below.len() + entries.len(), 20);
+        assert_eq!(text.matches("(regex #\"^/").count(), 20);
         text
     }
 
@@ -473,7 +474,9 @@ impl ProjectSandbox {
     /// The Seatbelt rule that keeps a process with the whole project writable, such as a project
     /// terminal, out of the git folders of the agents' copies: nothing at or below the project's
     /// `.git/worktrees` is written, made, removed or hard linked, in any letter case, so no rebase,
-    /// cherry-pick, index or `HEAD` it leaves there is taken up by an agent. A copy's own git
+    /// cherry-pick, index or `HEAD` it leaves there is taken up by an agent. The same holds for
+    /// each `.git/crazyagent-*`, where the host sets aside what it reads back, but for the `kept`
+    /// folder of a `.git/crazyagent-kept-*`, whose files are the owner's to take. A copy's own git
     /// folder is kept by [`Self::nested_git_denies`]. A confined agent writes only its own of these
     /// folders and gets no rule, nor does a profile that adds worktrees. Input: the policy.
     /// Output: the rule text, empty when there is none.
@@ -481,13 +484,23 @@ impl ProjectSandbox {
         if self.confinements() > 0 || self.adds_worktrees {
             return String::new();
         }
-        let admins = at_or_below(&format!(
-            "{}/{}/{}",
+        let git = format!(
+            "{}/{}",
             seatbelt_pattern(&self.project_root),
-            any_case(".git"),
-            any_case("worktrees")
+            any_case(".git")
+        );
+        let admins = at_or_below(&format!("{git}/{}", any_case("worktrees")));
+        let aside = at_or_below(&format!("{git}/{}[^/]*", any_case("crazyagent-")));
+        let kept = at_or_below(&format!(
+            "{git}/{}[^/]*/{}",
+            any_case("crazyagent-kept-"),
+            any_case("kept")
         ));
-        format!("(deny file-write* file-link\n  {admins})\n")
+        let text = format!(
+            "(deny file-write* file-link\n  {admins}\n  (require-all {aside} (require-not {kept})))\n"
+        );
+        assert_eq!(text.matches("(regex #\"^/").count(), 3);
+        text
     }
 
     /// The Seatbelt rule that keeps the submodule store out of agent hands. Git keeps a

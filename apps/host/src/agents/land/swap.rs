@@ -10,7 +10,9 @@ use landing::diff::{RawChange, Status};
 use super::super::git::Git;
 use super::below::{Below, Mark, Names, Stood, beside, folders_of};
 use super::in_the_way::{IN_THE_WAY, SUBMODULE};
-use super::list::{Bytes, Entry, Folder, INDEX_LOCK as LOCK, List, Now, Stage, Was};
+use super::list::{
+    Bytes, Entry, Folder, INDEX_LOCK as LOCK, List, Lock, Now, Stage, Was, holds_next,
+};
 use super::steps::at;
 
 /// The refusal when a file changed between the look at it and its turn.
@@ -76,7 +78,7 @@ fn stage_error(error: &io::Error) -> &'static str {
 }
 
 /// Whether two files hold the same bytes.
-fn same_files(one: File, other: File) -> io::Result<bool> {
+pub(super) fn same_files(one: File, other: File) -> io::Result<bool> {
     if one.metadata()?.len() != other.metadata()?.len() {
         return Ok(false);
     }
@@ -99,6 +101,11 @@ fn same_files(one: File, other: File) -> io::Result<bool> {
 /// The name of the folder a change's private index is in.
 pub(crate) fn lease_name(name: &str) -> String {
     format!("crazyagent-owner-{name}")
+}
+
+/// Where a change's private index is, below the project's git folder.
+pub(crate) fn next_index(name: &str) -> Vec<u8> {
+    format!("worktrees/{}/index", lease_name(name)).into_bytes()
 }
 
 /// The name of a change's folder under the project's git folder.
@@ -593,36 +600,35 @@ impl<'a> Swap<'a> {
     /// the error of a lock that cannot be looked at.
     pub(super) fn lock_ours(&self) -> io::Result<bool> {
         let lock = self.list.lock;
-        lock.map_or(Ok(false), |lock| lock.is(&self.git, LOCK))
+        lock.map_or(Ok(false), |lock| lock.stands(&self.git))
     }
 
-    /// Whether the change's own lock holds the whole next index: every byte of the private
-    /// one it is copied from, or anything at all where git has removed that one.
-    fn lock_filled(&self) -> io::Result<bool> {
-        let private = format!("worktrees/{}/index", lease_name(&self.list.name));
-        let Some(lock) = self.git.file(LOCK)? else {
-            return Ok(false);
-        };
-        match self.git.file(private.as_bytes())? {
-            Some(private) => same_files(lock, private),
-            None => Ok(lock.metadata()?.len() > 0),
-        }
+    /// Whether the project's index lock is the change's own and can take the place of the
+    /// index, as [`Lock::is_whole`] says.
+    pub(super) fn lock_whole(&self) -> io::Result<bool> {
+        let next = next_index(&self.list.name);
+        let lock = self.list.lock;
+        lock.map_or(Ok(false), |lock| lock.is_whole(&self.git, &next))
     }
 
     /// Whether the change can have moved its branch, from what it left on the disk. The next
     /// index is written after the last file is switched and before the branch moves, so a
-    /// lock without it says no. A list that does not say how far the change is says yes only
-    /// with that index there and no file taken back. Output: the answer, or the error of
+    /// lock without it says no, but not in a list that says the index was whole. A list that
+    /// does not say how far the change is says yes only with that index there and no file taken
+    /// back. Output: the answer, or the error of
     /// anything it depends on that cannot be read.
     pub(super) fn may_have_moved(&self) -> io::Result<bool> {
-        let Some(lock) = self.list.lock else {
-            return Ok(true);
+        let lock = match self.list.lock {
+            None => return Ok(true),
+            Some(Lock::Next) => return Ok(false),
+            Some(lock) => lock,
         };
         let ours = self.lock_ours()?;
-        if ours && !self.lock_filled()? {
+        let ready = self.list.stage == Stage::Ready;
+        if !ready && ours && !holds_next(&self.git, &next_index(&self.list.name))? {
             return Ok(false);
         }
-        if self.list.stage != Stage::Open || lock.is(&self.git, b"index")? {
+        if self.list.stage != Stage::Open || lock.is_the_index(&self.git)? {
             return Ok(true);
         }
         if !ours || self.place("out")?.is_some() {
@@ -637,18 +643,15 @@ impl<'a> Swap<'a> {
         }))
     }
 
-    /// Puts the index in the lock in place of the owner's when the lock is the change's own
-    /// and holds one. Output: whether the project's index is the change's now, true for a
-    /// change that has none, or the error of a lock or index that cannot be looked at or put
-    /// in place, with the lock where it was.
+    /// Puts the lock in place of the owner's index when it is whole ([`Self::lock_whole`]).
+    /// Output: whether the project's index is the change's now, true for a change that has
+    /// none, or the error of a lock or index that cannot be looked at or put in place, with the
+    /// lock where it was.
     pub(super) fn install(&self) -> io::Result<bool> {
         let Some(lock) = self.list.lock else {
             return Ok(true);
         };
-        if self.lock_ours()?
-            && let Some(held) = self.git.file(LOCK)?
-            && held.metadata()?.len() > 0
-        {
+        if self.lock_whole()? {
             match self.git.replace(LOCK, b"index") {
                 Err(error) if error.kind() != ErrorKind::NotFound => {
                     eprintln!("agents_index_write_failed {}", error.kind());
@@ -657,7 +660,7 @@ impl<'a> Swap<'a> {
                 _ => {}
             }
         }
-        lock.is(&self.git, b"index")
+        lock.is_the_index(&self.git)
     }
 
     /// Whether the project's index holds a path of the change in another way than its commit
@@ -758,7 +761,8 @@ impl<'a> Swap<'a> {
         }
     }
 
-    /// Removes what the change made for itself, and of the files in its folders only the
+    /// Removes what the change made for itself, the lock an earlier version made under a name of
+    /// its own included, and of the files in its folders only the
     /// agent's as they were put in and, once the change is done, the older ones as git has
     /// them. All else is the owner's: it is moved to the kept folder, or stays where it is
     /// when that fails. Inputs: the paths not settled yet and whether the change is done.

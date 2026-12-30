@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
 #[cfg(any(unix, not(test)))]
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -10,20 +12,32 @@ pub(crate) type Browser = Arc<dyn Fn(&str) + Send + Sync>;
 /// address as well.
 #[cfg(not(test))]
 pub(crate) fn system_browser() -> Browser {
-    opening(if cfg!(target_os = "macos") {
-        "/usr/bin/open"
-    } else {
-        "/usr/bin/xdg-open"
-    })
+    let (program, words) = opener(std::env::consts::OS, std::env::var_os("SystemRoot"));
+    opening(program, words)
 }
 
-/// A browser that gives an address to `program` as its only argument, with no shell and no
-/// terminal, and reaps it on a thread of its own.
+/// The system's opener and the words it takes before the address. Inputs: the operating
+/// system and, for Windows, the folder it is in. Output: them.
+fn opener(os: &str, windows: Option<OsString>) -> (PathBuf, &'static [&'static str]) {
+    match os {
+        "macos" => ("/usr/bin/open".into(), &[]),
+        "windows" => {
+            let windows = windows.unwrap_or_else(|| r"C:\Windows".into());
+            let program = PathBuf::from(windows).join("System32").join("rundll32.exe");
+            (program, &["url.dll,FileProtocolHandler"])
+        }
+        _ => ("/usr/bin/xdg-open".into(), &[]),
+    }
+}
+
+/// A browser that gives an address to `program` as its last argument, after `words`, with no
+/// shell and no terminal, and reaps it on a thread of its own.
 #[cfg(any(unix, not(test)))]
-pub(crate) fn opening(program: &'static str) -> Browser {
+pub(crate) fn opening(program: PathBuf, words: &'static [&'static str]) -> Browser {
     Arc::new(move |url| {
-        let mut opener = Command::new(program);
+        let mut opener = Command::new(&program);
         opener
+            .args(words)
             .arg(url)
             .stderr(Stdio::null())
             .stdout(Stdio::null())
@@ -40,4 +54,21 @@ pub(crate) fn opening(program: &'static str) -> Browser {
 #[cfg(test)]
 pub(crate) fn system_browser() -> Browser {
     Arc::new(|_| {})
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn each_system_is_asked_with_an_opener_it_has() {
+        let windows = std::ffi::OsString::from("D:/Windows");
+        let (program, words) = opener("windows", Some(windows));
+        assert!(program.starts_with("D:/Windows") && program.ends_with("System32/rundll32.exe"));
+        assert_eq!(words, ["url.dll,FileProtocolHandler"]);
+        assert_eq!(opener("macos", None).0, Path::new("/usr/bin/open"));
+        assert_eq!(opener("linux", None).0, Path::new("/usr/bin/xdg-open"));
+    }
 }

@@ -85,8 +85,12 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_branch_held:
     "Git could not move your branch, so your project is as it was. Another git command may be using it. Try again in a moment.",
   agents_index_locked: "Another git command is using this project. Wait until it ends, then try again.",
+  agents_update_unfinished: "Your branch's changes are in the agent's copy, but the agent's own Git branch couldn't be moved. Nothing was lost. Check that nothing still works in that copy, then update again.",
+  agents_merges_unreadable: "The agent's commits couldn't be read to check what it merged, so nothing was changed. Try again. If it stays, copy the files you need out of the agent's copy and start a new agent.",
+  agents_merges_too_many: "This agent's work has too many commits to check what it merged, so nothing was changed. Ask a new agent to make the changes in fewer commits.",
+  agents_merged_other_work: "This agent merged another branch into its work, so nothing was changed. The project's Activity names the merge. If you want that branch's work, merge it into yours first, then accept. If not, ask the agent to make its changes again without it.",
   agents_index_left_old:
-    "The change is on your branch, but Git's list of the project's files could not be updated. Run git reset in the project's folder before you commit.",
+    "Your branch was moved, but Git's list of the project's files could not be updated. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_index_write_failed: "Git's list of the project's files could not be written. Check that the disk has room, then try again.",
   agents_index_lock_taken: TRY_AGAIN,
   agents_new_files_changed: TRY_AGAIN,
@@ -126,12 +130,6 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_project_not_a_repo: "This project is not a Git repository, so nothing was changed.",
   agents_too_many_copies:
     "This project has more working copies than CrazyAgent can work with, so nothing was changed. Remove finished agents' copies and Git worktrees you no longer need, then try again.",
-  agents_merged_other_work:
-    "This agent merged another branch into its work, so nothing was changed. The project's Activity names the merge. Merge that branch into yours first, or ask the agent to redo its changes without it.",
-  agents_merges_too_many:
-    "This agent's work has too many commits to check what it merged, so nothing was changed. Ask a new agent to make the changes in fewer commits.",
-  agents_merges_unreadable:
-    "The agent's commits could not be read to check what it merged, so nothing was changed. Try again.",
   agents_own_branch_failed: "The agent's own branch could not be set up.",
   agents_landing_unreadable:
     "CrazyAgent cannot read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",

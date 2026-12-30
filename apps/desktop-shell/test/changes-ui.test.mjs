@@ -342,7 +342,13 @@ test("a refusal after the agent was stopped says so for Accept and Discard", asy
       await plugin.act("send:ag-1", { [field.component.id]: "feat: x" });
     }
     assert.equal(sent(plugin, verb).length, 1, verb);
-    assert.ok(texts(await draw(plugin)).includes(said), verb);
+    const page = await draw(plugin);
+    assert.ok(texts(page).includes(said), verb);
+    if (verb === "accept") {
+      const under = (node) => [node.component.text, ...(node.children ?? []).flatMap((at) => under(page.nodes[at]))];
+      const open = page.nodes.find((node) => node.component.kind === "dialog");
+      assert.ok(under(open).includes(said), JSON.stringify(under(open)));
+    }
   }
 });
 
@@ -547,7 +553,7 @@ const STOPPED = {
   agents_index_locked: /Another git command/u,
   agents_disk_cannot_lock: /no safe way to lock/u,
   agents_index_lock_taken: /lock on this project was taken away/u,
-  agents_index_left_old: /on your branch, but.*git reset/u,
+  agents_index_left_old: /git reset -- followed by the files the agent changed.*bare git reset would also unstage your own staged files/u,
   agents_new_files_changed: /changed the new files/u,
   agents_record_write_failed: /couldn't save/u,
   diff_too_large: /more files than can be read/u,
@@ -564,7 +570,6 @@ test("an accept that is stopped says why in words", async () => {
     assert.ok(!shown.includes("in the way"), code);
   }
 });
-
 
 test("the file being read can be opened in the editor, in the agent's copy at its first change", async () => {
   const lines = rows("@.@@ -3,2 +7,4 @@ fn main", "+.new");

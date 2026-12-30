@@ -4,6 +4,7 @@ import { doAsked } from "./asked.js";
 import { changesView } from "./changes-view.js";
 import { changeComments } from "./comments.js";
 import { contextView } from "./context.js";
+import { gitRelay } from "./git-relay.js";
 import { editAnywayCommand } from "./readonly.js";
 import { reveal } from "./reveal.js";
 import { sourceControl } from "./scm.js";
@@ -38,6 +39,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const call = connectHost(process.env, context.secrets, () => void vscode.window.showErrorMessage(LOST));
   context.subscriptions.push(
     ...keepSettings(process.env),
+    ...gitRelay(call, process.env),
     ...reportUnsaved(call),
     ...agentsView(call),
     ...contextView(),

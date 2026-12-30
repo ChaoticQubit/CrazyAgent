@@ -14,6 +14,23 @@ use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_install::Installs;
 
+#[path = "git_publish_tests/editor_asked.rs"]
+mod editor_asked;
+#[path = "git_publish_tests/editor_index.rs"]
+mod editor_index;
+#[path = "git_publish_tests/editor_places.rs"]
+mod editor_places;
+#[path = "git_publish_tests/editor_plan.rs"]
+mod editor_plan;
+#[path = "git_publish_tests/editor_push.rs"]
+mod editor_push;
+#[path = "git_publish_tests/editor_reach.rs"]
+mod editor_reach;
+#[path = "git_publish_tests/editor_web.rs"]
+mod editor_web;
+#[cfg(target_os = "macos")]
+#[path = "git_publish_tests/editor_whole.rs"]
+mod editor_whole;
 #[path = "git_publish_tests/hostile.rs"]
 mod hostile;
 #[path = "git_publish_tests/ignored.rs"]
@@ -139,6 +156,7 @@ impl Case {
             owner: Some(OwnerGit {
                 home: self.home(),
                 config: self.home().join(".config"),
+                system: false,
             }),
             installs: &installs,
             stopping,

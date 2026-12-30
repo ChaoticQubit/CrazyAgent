@@ -113,6 +113,34 @@ pub const UI_PERMISSIONS: [&str; 45] = [
     "workflow.recover",
     "workflow.start",
 ];
+/// Every permission a page plugin from outside the app may hold, all of them reads. A plugin
+/// that asks for any other, an events one included, is refused whole. They hand it:
+///
+/// - `projects.read`: each project's name and folder name, the folder names in the projects
+///   folder and whether that folder is set up, never its path; each project's setup (about,
+///   tech stack, platforms, research topics, account pool name), saved commands and how they
+///   run, overview pages and roadmap with their waiting proposals, refresh settings, and each
+///   roadmap item's status with its evidence, and the last status check's time and problem.
+/// - `sandbox.settings_read`: the Linux sandbox settings and their version.
+/// - `service.read`: whether the login service is installed, running and current.
+/// - `update.read`: the app's version, its update channel, and an update's stage, version,
+///   byte counts and failure text.
+///
+/// The text in a project's pages, proposals, evidence and commands is whatever the owner or
+/// an agent wrote there.
+pub const OUTSIDE_PERMISSIONS: [&str; 4] = [
+    "projects.read",
+    "sandbox.settings_read",
+    "service.read",
+    "update.read",
+];
+/// The revision of [`OUTSIDE_PERMISSIONS`] and of what its reads hand back, which an approval
+/// keeps: a plugin approved under a lower one does not load until it is approved again. It goes
+/// up whenever such a plugin is handed more, a new field of a reply included.
+pub const OUTSIDE_REVISION: u32 = 1;
+/// The highest `version` a plugin from outside the app may carry, which every reader of a
+/// review holds exactly.
+pub const OUTSIDE_VERSION_MAX: u32 = u32::MAX;
 /// The keys only a code or UI plugin's `plugin.toml` holds: its module and its file list.
 const CODE_KEYS: [&str; 2] = ["module", "files"];
 /// The most files one code plugin may list.
@@ -473,6 +501,30 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
         code,
         ui,
     })
+}
+
+/// Checks a read manifest against what a plugin from outside the app may be: a UI plugin
+/// whose module is the one file it lists, of a version up to [`OUTSIDE_VERSION_MAX`], asking
+/// for nothing past [`OUTSIDE_PERMISSIONS`]. Input: the manifest. Output: Ok, or the
+/// refusal's code and the key it is about.
+pub fn check_outside(manifest: &Manifest) -> Result<(), (&'static str, &'static str)> {
+    let Some(ui) = &manifest.ui else {
+        return Err(("plugin_outside_kind", "kind"));
+    };
+    if manifest.version < 1 || manifest.version > i64::from(OUTSIDE_VERSION_MAX) {
+        return Err(("plugin_manifest_invalid", "version"));
+    }
+    if ui.files != [ui.module.as_str()] {
+        return Err(("plugin_outside_files", "files"));
+    }
+    if !manifest
+        .permissions
+        .iter()
+        .all(|asked| OUTSIDE_PERMISSIONS.contains(&asked.as_str()))
+    {
+        return Err(("plugin_outside_permission", "permissions"));
+    }
+    Ok(())
 }
 
 /// Reads the `subscribes` list: at most [`SUBSCRIBES_MAX`] distinct entries, each

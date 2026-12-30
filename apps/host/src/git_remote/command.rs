@@ -102,7 +102,7 @@ pub(super) fn start(command: &mut Command) -> Option<Child> {
 /// Waits for a started program, then ends everything it started. Inputs: the child and a
 /// look that gives the reason to give up, if there is one. Output: how it exited, or that
 /// reason or the fallback code.
-pub(super) fn wait(
+pub(crate) fn wait(
     mut child: Child,
     failed: &'static str,
     mut give_up: impl FnMut() -> Option<&'static str>,

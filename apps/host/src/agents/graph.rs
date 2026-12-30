@@ -16,7 +16,7 @@ use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{Graph, GraphState};
 
-use super::records::Record;
+use super::records::{Record, Records};
 use super::{AgentCaps, failed, now_ms, rejected};
 use crate::sdk_install::uv_tool;
 use crate::serving::Serving;
@@ -26,6 +26,8 @@ use store::{Basis, Ended, Store};
 #[cfg(all(test, target_os = "macos"))]
 mod agent_tests;
 mod build;
+#[cfg(all(test, target_os = "macos"))]
+mod hidden_tests;
 mod store;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
@@ -63,6 +65,9 @@ const UNKEPT: &str = "graph_not_kept";
 
 /// Why a project has no graph yet: it has no commit to build one from.
 const NO_COMMIT: &str = "graph_no_commit";
+
+/// Why a project's kept graph is not used: the hidden folders changed since it was built.
+const HIDDEN_CHANGED: &str = "graph_hidden_changed";
 
 /// What a file is told from its next version by: its number, its size and when it was written.
 type Mark = Option<(u64, u64, i64, i64)>;
@@ -235,6 +240,9 @@ impl AgentCaps {
             tool: tool.program().display().to_string(),
         };
         let known = |ended: Option<Ended>| ended.is_some_and(|ended| ended.basis == basis);
+        if known(store.built()) && store.forget_failure() {
+            self.graphs.changed();
+        }
         if known(store.built()) || known(store.failed()) {
             return self.graphs.keep_from(project, None);
         }
@@ -295,7 +303,8 @@ impl AgentCaps {
     }
 
     /// Whether a project has a graph, from when, and why not when it has none. Input: the
-    /// project's id. Output: the state, with the kept graph's time and commit when there is one.
+    /// project's id. Output: the state, with the time and commit of the kept graph when
+    /// agents get it, which is not while it was built for other hidden folders.
     pub(super) fn graph_status(&self, project: &str) -> Result<Graph, Refusal> {
         self.project_root(project)?;
         let store = Store::of(self.layout.state_root(), project)
@@ -312,6 +321,13 @@ impl AgentCaps {
                 .is_none_or(|built| built.at_ms <= failed.at_ms)
         });
         let reason = why.or(newer.and_then(|failed| failed.code));
+        let current = self.projects.launch_paths(project);
+        let stale = built.as_ref().is_some_and(|built| {
+            current
+                .as_ref()
+                .is_ok_and(|paths| built.basis.hidden != store::digest(paths.hidden_folders()))
+        });
+        let built = built.filter(|_| !stale);
         let state = if !store.is_on() {
             GraphState::Off
         } else if !cfg!(target_os = "macos") {
@@ -327,8 +343,13 @@ impl AgentCaps {
         } else {
             GraphState::Waiting
         };
+        let reason = match state {
+            GraphState::Failed => reason,
+            GraphState::Waiting | GraphState::Building => stale.then(|| HIDDEN_CHANGED.to_owned()),
+            _ => None,
+        };
         Ok(Graph {
-            reason: reason.filter(|_| state == GraphState::Failed),
+            reason,
             built_ms: built.as_ref().map(|built| built.at_ms),
             commit: built.map(|built| built.basis.tip),
             state,
@@ -373,24 +394,83 @@ impl AgentCaps {
         }
     }
 
-    /// Copies the project's graph into an agent's new worktree and keeps the copy out of its
-    /// changes. An agent starts without one when there is none or it cannot be copied.
-    /// Inputs: the agent's record, its worktree and the folders it is kept out of.
-    pub(super) fn place_graph(&self, record: &Record, worktree: &Path, hidden: &[String]) {
-        let Some(store) = Store::of(self.layout.state_root(), &record.project) else {
-            return;
-        };
-        if self.graph_tool().is_none() || !store.is_on() || store.built().is_none() {
+    /// Has a new agent owed a copy of its project's graph, and keeps that folder out of its
+    /// changes before the agent's own git folder is made. Inputs: the records and the
+    /// agent's record.
+    pub(super) fn owe_graph(&self, records: &Records, record: &Record) {
+        let on = Store::of(self.layout.state_root(), &record.project).is_some_and(|s| s.is_on());
+        if self.graph_tool().is_none() || !on {
             return;
         }
-        let placed = self
+        let owed = self
             .git(&record.root)
             .exclude(&format!("/{FOLDER}/"))
             .map_err(|_| ErrorKind::Other.into())
-            .and_then(|()| store.place(worktree, &store::digest(hidden)));
-        if let Err(error) = placed {
+            .and_then(|()| records.note_graph(&record.id, ""));
+        if let Err(error) = owed {
             eprintln!("graph_not_copied kind={:?}", error.kind());
         }
+    }
+
+    /// Leaves an agent about to run with a graph copy that lists none of the folders now
+    /// hidden from it: a copy made for other folders is removed, and an agent owed one gets
+    /// the kept graph when that was built without these. A folder the host did not make is
+    /// never touched. Inputs: the records, the agent's record and the hidden folders its
+    /// run is kept out of. Output: done, or why the agent must not start.
+    pub(super) fn place_graph(
+        &self,
+        records: &Records,
+        record: &Record,
+        hidden: &[String],
+    ) -> Result<(), &'static str> {
+        let Some(made_for) = records.graph_note(&record.id) else {
+            return Ok(());
+        };
+        let current = store::digest(hidden);
+        if made_for == current {
+            return Ok(());
+        }
+        let noted = |made_for: &str| {
+            records
+                .note_graph(&record.id, made_for)
+                .map_err(|_| "agents_record_write_failed")
+        };
+        let worktree = Self::worktree(record);
+        let copy = worktree.join(FOLDER);
+        if !made_for.is_empty() {
+            removed(&copy).map_err(|_| "agents_graph_copy_stays")?;
+            noted("")?;
+        }
+        let Some(store) = Store::of(self.layout.state_root(), &record.project) else {
+            return Ok(());
+        };
+        let ready = store
+            .built()
+            .is_some_and(|ended| ended.basis.hidden == current);
+        if self.graph_tool().is_none() || !ready || fs::symlink_metadata(&copy).is_ok() {
+            return Ok(());
+        }
+        noted(&current)?;
+        if let Err(error) = store.place(&worktree, &current) {
+            eprintln!("graph_not_copied kind={:?}", error.kind());
+        }
+        if fs::symlink_metadata(&copy).is_err() {
+            noted("")?;
+        }
+        Ok(())
+    }
+}
+
+/// Removes what is at a path, a link as itself and never what it points at. Input: the path.
+/// Output: nothing is there, or the disk error.
+fn removed(path: &Path) -> std::io::Result<()> {
+    let found = fs::symlink_metadata(path).and_then(|found| match found.is_dir() {
+        true => fs::remove_dir_all(path),
+        false => fs::remove_file(path),
+    });
+    match found {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        done => done,
     }
 }
 

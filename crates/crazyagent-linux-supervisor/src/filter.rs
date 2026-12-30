@@ -17,6 +17,7 @@ pub const F_SETOWN: u32 = 8;
 pub const F_SETOWN_EX: u32 = 15;
 pub const FIOSETOWN: u32 = 0x8901;
 pub const SIOCSPGRP: u32 = 0x8902;
+pub const CLONE_NEWNS: u32 = 0x0002_0000;
 pub const PROGRAM_MAX: usize = 4096;
 
 const LOAD: u16 = 0x20;
@@ -94,6 +95,28 @@ pub enum Call {
     PidfdSendSignal,
     Fcntl,
     Ioctl,
+    Mount,
+    Umount2,
+    PivotRoot,
+    OpenTree,
+    MoveMount,
+    Fsopen,
+    Fsconfig,
+    Fsmount,
+    Fspick,
+    MountSetattr,
+    OpenTreeAttr,
+    Unshare,
+    Setns,
+    Clone,
+    Clone3,
+    Prlimit64,
+    SchedSetparam,
+    SchedSetscheduler,
+    SchedSetaffinity,
+    SchedSetattr,
+    Setpriority,
+    IoprioSet,
 }
 
 /// The calls that make a new name in a folder whatever their arguments say.
@@ -156,6 +179,33 @@ pub const SIGNALLING: [Call; 6] = [
     Call::PidfdSendSignal,
 ];
 
+/// The calls that make, change or place a mount.
+pub const MOUNTING: [Call; 11] = [
+    Call::Mount,
+    Call::Umount2,
+    Call::PivotRoot,
+    Call::OpenTree,
+    Call::OpenTreeAttr,
+    Call::MoveMount,
+    Call::Fsopen,
+    Call::Fsconfig,
+    Call::Fsmount,
+    Call::Fspick,
+    Call::MountSetattr,
+];
+
+/// The calls that change how a process named by its id runs: its limits, its processors, its
+/// scheduling and its priorities. The kernel lets one process of a user do so to every other.
+pub const STEERING: [Call; 7] = [
+    Call::Prlimit64,
+    Call::SchedSetaffinity,
+    Call::SchedSetscheduler,
+    Call::SchedSetparam,
+    Call::SchedSetattr,
+    Call::Setpriority,
+    Call::IoprioSet,
+];
+
 /// One architecture's system call numbers: its audit id, whether it has the x32 number
 /// space beside its own, and the number of each [`Call`] it has. An architecture without
 /// the calls that take no folder descriptor leaves them out.
@@ -176,6 +226,7 @@ impl Calls {
             (Call::Connect, 42),
             (Call::Sendto, 44),
             (Call::Sendmsg, 46),
+            (Call::Clone, 56),
             (Call::Kill, 62),
             (Call::Fcntl, 72),
             (Call::Truncate, 76),
@@ -194,6 +245,12 @@ impl Calls {
             (Call::RtSigqueueinfo, 129),
             (Call::Utime, 132),
             (Call::Mknod, 133),
+            (Call::Setpriority, 141),
+            (Call::SchedSetparam, 142),
+            (Call::SchedSetscheduler, 144),
+            (Call::PivotRoot, 155),
+            (Call::Mount, 165),
+            (Call::Umount2, 166),
             (Call::Setxattr, 188),
             (Call::Lsetxattr, 189),
             (Call::Fsetxattr, 190),
@@ -201,8 +258,10 @@ impl Calls {
             (Call::Lremovexattr, 198),
             (Call::Fremovexattr, 199),
             (Call::Tkill, 200),
+            (Call::SchedSetaffinity, 203),
             (Call::Tgkill, 234),
             (Call::Utimes, 235),
+            (Call::IoprioSet, 251),
             (Call::Openat, 257),
             (Call::Mkdirat, 258),
             (Call::Mknodat, 259),
@@ -213,16 +272,29 @@ impl Calls {
             (Call::Linkat, 265),
             (Call::Symlinkat, 266),
             (Call::Fchmodat, 268),
+            (Call::Unshare, 272),
             (Call::Utimensat, 280),
             (Call::RtTgsigqueueinfo, 297),
+            (Call::Prlimit64, 302),
             (Call::OpenByHandleAt, 304),
             (Call::Sendmmsg, 307),
+            (Call::Setns, 308),
+            (Call::SchedSetattr, 314),
             (Call::Renameat2, 316),
             (Call::PidfdSendSignal, 424),
+            (Call::OpenTree, 428),
+            (Call::MoveMount, 429),
+            (Call::Fsopen, 430),
+            (Call::Fsconfig, 431),
+            (Call::Fsmount, 432),
+            (Call::Fspick, 433),
+            (Call::Clone3, 435),
             (Call::Openat2, 437),
+            (Call::MountSetattr, 442),
             (Call::Fchmodat2, 452),
             (Call::Setxattrat, 463),
             (Call::Removexattrat, 466),
+            (Call::OpenTreeAttr, 467),
         ],
     };
 
@@ -238,12 +310,16 @@ impl Calls {
             (Call::Fremovexattr, 16),
             (Call::Fcntl, 25),
             (Call::Ioctl, 29),
+            (Call::IoprioSet, 30),
             (Call::Mknodat, 33),
             (Call::Mkdirat, 34),
             (Call::Unlinkat, 35),
             (Call::Symlinkat, 36),
             (Call::Linkat, 37),
             (Call::Renameat, 38),
+            (Call::Umount2, 39),
+            (Call::Mount, 40),
+            (Call::PivotRoot, 41),
             (Call::Truncate, 45),
             (Call::Fchmod, 52),
             (Call::Fchmodat, 53),
@@ -251,22 +327,40 @@ impl Calls {
             (Call::Fchown, 55),
             (Call::Openat, 56),
             (Call::Utimensat, 88),
+            (Call::Unshare, 97),
+            (Call::SchedSetparam, 118),
+            (Call::SchedSetscheduler, 119),
+            (Call::SchedSetaffinity, 122),
             (Call::Kill, 129),
             (Call::Tkill, 130),
             (Call::Tgkill, 131),
             (Call::RtSigqueueinfo, 138),
+            (Call::Setpriority, 140),
             (Call::Connect, 203),
             (Call::Sendto, 206),
             (Call::Sendmsg, 211),
+            (Call::Clone, 220),
             (Call::RtTgsigqueueinfo, 240),
+            (Call::Prlimit64, 261),
             (Call::OpenByHandleAt, 265),
+            (Call::Setns, 268),
             (Call::Sendmmsg, 269),
+            (Call::SchedSetattr, 274),
             (Call::Renameat2, 276),
             (Call::PidfdSendSignal, 424),
+            (Call::OpenTree, 428),
+            (Call::MoveMount, 429),
+            (Call::Fsopen, 430),
+            (Call::Fsconfig, 431),
+            (Call::Fsmount, 432),
+            (Call::Fspick, 433),
+            (Call::Clone3, 435),
             (Call::Openat2, 437),
+            (Call::MountSetattr, 442),
             (Call::Fchmodat2, 452),
             (Call::Setxattrat, 463),
             (Call::Removexattrat, 466),
+            (Call::OpenTreeAttr, 467),
         ],
     };
 
@@ -297,14 +391,16 @@ impl Calls {
 
 /// Which guards an agent's filter carries: the connect guard (a port on this computer is
 /// reached on loopback only), the create guard (no new `.git` entry), the signal guard
-/// (signals stay inside the agent) and the held guard (no write, move, link or removal of
-/// a held entry, DEC-185 S2).
+/// (signals stay inside the agent), the held guard (no write, move, link or removal of
+/// a held entry, DEC-185 S2) and the steer guard (the limits and priorities of no process
+/// outside the agent change, [`STEERING`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Guards {
     pub connect: bool,
     pub create: bool,
     pub signal: bool,
     pub held: bool,
+    pub steer: bool,
 }
 
 /// What a rule asks of a call's arguments, read from the registers only: nothing, any bit
@@ -374,14 +470,76 @@ pub fn rules(guards: Guards) -> Vec<Rule> {
             add(Call::Ioctl, Test::Equals { arg: 1, value }, NOTIFY);
         }
     }
+    if guards.steer {
+        rules.extend(steering(NOTIFY));
+    }
     rules
 }
 
-/// The seccomp program for one architecture and one set of guards: a call from another
-/// architecture ends the process, an x32 call is answered as missing, each rule's call is
-/// trapped or refused, and every other call runs. Inputs: the architecture's numbers and
-/// the guards. Output: the instructions, at most [`PROGRAM_MAX`].
+/// The rules for a call of [`STEERING`] that names anyone but the calling process or thread: any
+/// id but zero, a process group or a whole user. Input: what the filter then answers. Output: the
+/// rules.
+fn steering(action: u32) -> Vec<Rule> {
+    let named = |arg| Test::AnySet {
+        arg,
+        mask: u32::MAX,
+    };
+    let kind = |value| Test::Equals { arg: 0, value };
+    let mut rules = Vec::new();
+    for call in STEERING {
+        let tests = match call {
+            Call::Setpriority => vec![named(1), named(0)],
+            Call::IoprioSet => vec![named(1), kind(2), kind(3)],
+            _ => vec![named(0)],
+        };
+        rules.extend(tests.into_iter().map(|test| Rule { call, test, action }));
+    }
+    rules
+}
+
+/// The rules of every launch under the Landlock helper, with a call supervisor or without: no call
+/// of [`MOUNTING`], no mount namespace made or joined, and `clone3` answered as on a kernel without
+/// it, so programs fall back to `clone`, whose flags a filter can read. Other namespaces stay open
+/// to a program that shuts itself in one. Input: whether no supervisor judges the calls of
+/// [`STEERING`], which then name no other process at all. Output: the rules.
+pub fn standing(alone: bool) -> Vec<Rule> {
+    let rule = |call, test, error| Rule {
+        call,
+        test,
+        action: ERRNO | error,
+    };
+    let mounts = |arg| Test::AnySet {
+        arg,
+        mask: CLONE_NEWNS,
+    };
+    let mut rules: Vec<Rule> = MOUNTING
+        .into_iter()
+        .map(|call| rule(call, Test::Always, EPERM))
+        .collect();
+    rules.extend([
+        rule(Call::Unshare, mounts(0), EPERM),
+        rule(Call::Clone, mounts(0), EPERM),
+        rule(Call::Setns, mounts(1), EPERM),
+        rule(Call::Setns, Test::Equals { arg: 1, value: 0 }, EPERM),
+        rule(Call::Clone3, Test::Always, ENOSYS),
+    ]);
+    if alone {
+        rules.extend(steering(ERRNO | EPERM));
+    }
+    rules
+}
+
+/// The seccomp program of [`rules`] for one architecture. Inputs: the architecture's numbers and
+/// the guards. Output: the instructions.
 pub fn program(calls: &Calls, guards: Guards) -> Vec<Insn> {
+    assembled(calls, &rules(guards))
+}
+
+/// The seccomp program of some rules for one architecture: a call from another architecture ends
+/// the process, an x32 call is answered as missing, each rule's call is trapped or refused, and
+/// every other call runs. Inputs: the architecture's numbers and the rules. Output: the
+/// instructions, at most [`PROGRAM_MAX`].
+pub fn assembled(calls: &Calls, rules: &[Rule]) -> Vec<Insn> {
     let load = |k| Insn {
         code: LOAD,
         jt: 0,
@@ -405,7 +563,7 @@ pub fn program(calls: &Calls, guards: Guards) -> Vec<Insn> {
         program.push(jump(JUMP_AT_LEAST, X32_BIT, 0, 1));
         program.push(done(ERRNO | ENOSYS));
     }
-    for rule in rules(guards) {
+    for rule in rules {
         let Some(number) = calls.number(rule.call) else {
             continue;
         };
@@ -488,17 +646,19 @@ mod tests {
         create: true,
         signal: true,
         held: false,
+        steer: true,
     };
 
     const HELD: Guards = Guards { held: true, ..ALL };
 
     fn every_guard_set() -> Vec<Guards> {
-        (0..16u8)
+        (0..32u8)
             .map(|bits| Guards {
                 connect: bits & 1 != 0,
                 create: bits & 2 != 0,
                 signal: bits & 4 != 0,
                 held: bits & 8 != 0,
+                steer: bits & 16 != 0,
             })
             .collect()
     }
@@ -786,6 +946,77 @@ mod tests {
                 };
                 args[flags] = fast;
                 assert_eq!(told(&calls, unguarded, nr, args), ALLOW, "{call:?}");
+            }
+        }
+    }
+
+    fn stands(calls: &Calls, alone: bool, call: Call, args: [u64; 6]) -> u32 {
+        let data = Data {
+            nr: calls.number(call).unwrap(),
+            arch: calls.arch,
+            args,
+        };
+        run(&assembled(calls, &standing(alone)), &data)
+    }
+
+    #[test]
+    fn no_launch_makes_a_mount_or_a_mount_namespace_and_other_namespaces_stay_open() {
+        let (mounts, user, child) = (u64::from(CLONE_NEWNS), 0x1000_0000, 17);
+        for calls in [Calls::X86_64, Calls::AARCH64] {
+            for alone in [true, false] {
+                let told = |call, args| stands(&calls, alone, call, args);
+                for call in MOUNTING {
+                    assert_eq!(told(call, [0; 6]), ERRNO | EPERM, "{call:?}");
+                }
+                for call in [Call::Unshare, Call::Clone] {
+                    for flags in [mounts, mounts | user, mounts | user | child] {
+                        let refused = told(call, [flags, 0, 0, 0, 0, 0]);
+                        assert_eq!(refused, ERRNO | EPERM, "{call:?} {flags:#x}");
+                    }
+                    for flags in [0, child, user, user | 0x6000_0000 | child, 0x003d_0f00] {
+                        let args = [flags, mounts, mounts, 0, 0, 0];
+                        assert_eq!(told(call, args), ALLOW, "{call:?} {flags:#x}");
+                    }
+                }
+                for kind in [0, mounts, mounts | user] {
+                    let joined = told(Call::Setns, [3, kind, 0, 0, 0, 0]);
+                    assert_eq!(joined, ERRNO | EPERM, "{kind:#x}");
+                }
+                assert_eq!(told(Call::Setns, [3, 0x4000_0000, 0, 0, 0, 0]), ALLOW);
+                assert_eq!(told(Call::Clone3, [0; 6]), ERRNO | ENOSYS);
+                assert_eq!(told(Call::Openat, [0; 6]), ALLOW);
+            }
+        }
+    }
+
+    /// Each call of [`STEERING`] with whom it names, once for the caller itself and once for each
+    /// way to name someone else.
+    fn steered() -> Vec<(Call, [u64; 6], bool)> {
+        let one = |call, id| (call, [id, 7, 1, 1, 0, 0], id != 0);
+        let mut told = Vec::new();
+        for call in &STEERING[..5] {
+            told.extend([one(*call, 0), one(*call, 4242)]);
+        }
+        for (call, first) in [(Call::Setpriority, 0), (Call::IoprioSet, 1)] {
+            for (which, who) in [(0, 0), (0, 4242), (1, 0), (1, 4242), (2, 0), (2, 1000)] {
+                let other = (which, who) != (0, 0);
+                told.push((call, [first + which, who, 5, 0, 0, 0], other));
+            }
+        }
+        told
+    }
+
+    #[test]
+    fn a_call_that_steers_another_process_is_judged_and_with_no_judge_refused() {
+        for calls in [Calls::X86_64, Calls::AARCH64] {
+            for (call, args, other) in steered() {
+                let nr = calls.number(call).unwrap();
+                let on = |action| if other { action } else { ALLOW };
+                assert_eq!(told(&calls, ALL, nr, args), on(NOTIFY), "{call:?} {args:?}");
+                let alone = stands(&calls, true, call, args);
+                assert_eq!(alone, on(ERRNO | EPERM), "{call:?} {args:?}");
+                let judged = stands(&calls, false, call, args);
+                assert_eq!(judged, ALLOW, "the supervisor's own filter traps it");
             }
         }
     }

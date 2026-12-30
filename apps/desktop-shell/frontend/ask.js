@@ -39,7 +39,7 @@ const CUT = "Make the window taller.";
  * wait in order. An ask not answered within ASK_MS_MAX of being raised is declined, which is
  * sooner than the host drops an idle session. It is drawn from the shell's ask by textContent, and only a trusted click or
  * key press inside it answers yes, one that began while its button was on. A project's command
- * is confirmed only while all it asks for is in view. Inputs: the document, the element to draw in, the timers
+ * and one that reaches a remote are confirmed only while all they ask for is in view. Inputs: the document, the element to draw in, the timers
  * and changed, called when the sheet appears or goes.
  * Output: open, which takes the ask, its asker, the folder dialog and what the frame adds:
  * the asking screen's name, a folder already picked or a dialog's failure. It resolves to the
@@ -112,6 +112,40 @@ export function createAsk({ document: doc, root, timers, changed }) {
     return { title: "Run this command?", verb: mode.verb, pinned, parts: [words, el("p", "ask-words", UNTRUSTED)] };
   }
 
+  /** The rows of an ask. Input: each row's label, its text and "long" for one that may take
+   * many lines, which scrolls in a few. Output: the list and the parts that scroll. */
+  function rowsOf(asked) {
+    const rows = el("dl", "ask-rows");
+    const long = [];
+    let said = null;
+    for (const [label, value, size] of asked) {
+      if (label !== said) rows.append(el("dt", "ask-row", shown(label)));
+      const text = el("dd", size === "long" ? "ask-value ask-long" : "ask-value", shown(value));
+      if (size === "long") {
+        text.setAttribute("tabindex", "0");
+        text.setAttribute("aria-label", shown(label));
+        long.push(text);
+      }
+      rows.append(text);
+      said = label;
+    }
+    return { rows, long };
+  }
+
+  /** What a sheet for a command that reaches a remote says. Inputs: the ask and what the frame
+   * adds. Output: the title, the confirm label, the asker, the rows, which stay in view beside
+   * the buttons, those of them that scroll, and the words. */
+  function remoteParts(ask, from) {
+    const { rows, long } = rowsOf(ask.rows);
+    const pinned = el("div", "ask-pinned");
+    pinned.setAttribute("id", "ask-pinned");
+    pinned.append(rows);
+    const words = el("p", "ask-words", shown(ask.words));
+    words.setAttribute("id", "ask-words");
+    const asker = el("p", "ask-asker", `Asked by the ${from.screen} screen.`);
+    return { title: shown(ask.action), verb: ask.verb, asker, pinned, long, parts: [words] };
+  }
+
   /** What a sheet for a plugin's or a screen's ask says. Inputs: the ask and what the frame
    * adds. Output: the title, the asker, the body's parts, the fold's summary and the box the
    * sent words are in. */
@@ -121,13 +155,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
       ? `Asked by an outside plugin, "${line(ask.plugin)}".` : `Asked by the ${from.screen} screen.`);
     const words = el("p", "ask-words", shown(ask.words));
     words.setAttribute("id", "ask-words");
-    const rows = el("dl", "ask-rows");
-    let said = null;
-    for (const [label, value] of ask.rows) {
-      if (label !== said) rows.append(el("dt", "ask-row", shown(label)));
-      rows.append(el("dd", "ask-value", shown(value)));
-      said = label;
-    }
+    const { rows } = rowsOf(ask.rows.map(([label, value]) => [label, value]));
     const sent = from.picked ?? ask.detail;
     const detail = el("pre", "ask-detail", sent === "" ? (from.failed ?? "") : shown(sent));
     const caption = wantsFolder ? "Folder you picked" : "Everything that will be sent";
@@ -167,15 +195,15 @@ export function createAsk({ document: doc, root, timers, changed }) {
     const { ask, from } = entry;
     const wantsKey = ask.kind === "secret";
     const wantsFolder = ask.kind === "folder";
-    const runs = ask.kind === "run";
     const backdrop = el("div", "overlay-backdrop ask-backdrop");
     const panel = el("div", "overlay-panel ask-panel");
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-labelledby", "ask-title");
-    panel.setAttribute("aria-describedby", runs ? "ask-pinned ask-words" : "ask-words");
-    const made = runs ? commandParts(ask) : askedParts(ask, from);
-    const { summary = null, detail = null, pinned = null } = made;
+    const drawn = { run: commandParts, push: remoteParts }[ask.kind] ?? askedParts;
+    const made = drawn(ask, from);
+    const { summary = null, detail = null, pinned = null, long = [] } = made;
+    panel.setAttribute("aria-describedby", pinned === null ? "ask-words" : "ask-pinned ask-words");
     const title = el("h2", "ask-title", made.title);
     title.setAttribute("id", "ask-title");
     const body = el("div", "ask-body");
@@ -199,7 +227,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
       body.append(el("p", "ask-hosts", to));
       extra.push(label, field);
     }
-    const cut = runs ? el("p", "ask-hosts", CUT) : null;
+    const cut = pinned !== null ? el("p", "ask-hosts", CUT) : null;
     if (cut !== null) {
       cut.setAttribute("role", "status");
       cut.hidden = true;
@@ -269,8 +297,8 @@ export function createAsk({ document: doc, root, timers, changed }) {
     const Watch = pinned === null ? undefined : doc.defaultView?.ResizeObserver;
     const watch = Watch === undefined ? null : new Watch(measure);
     for (const node of watch === null ? [] : [backdrop, pinned, ...pinned.childNodes]) watch.observe(node);
-    const stops = [body, summary, field, cancel, approve].filter((node) => node !== null);
-    sheet = { entry, backdrop, field, timer, watch, stops, skips: runs, opener: doc.activeElement ?? null };
+    const stops = [...long, body, summary, field, cancel, approve].filter((node) => node !== null);
+    sheet = { entry, backdrop, field, timer, watch, stops, skips: pinned !== null, opener: doc.activeElement ?? null };
     root.append(backdrop);
     changed();
     (field ?? cancel).focus();

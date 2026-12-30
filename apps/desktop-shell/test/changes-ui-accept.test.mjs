@@ -179,3 +179,17 @@ test("committing your files never accepts with a message written for another set
   await loaded.plugin.act("commit:ag-1", { [commit.id]: "wip" });
   assert.deepEqual(sent(loaded.plugin), ["words for the first", "words for the first"]);
 });
+
+test("what to run after an Accept that left Git's list behind stays on the page", async () => {
+  let state = "stopped";
+  const loaded = await load({
+    "agent_desk.list": () => ok({ items: [agent({ state })], more: false }),
+    "agent_desk.accept": () => { state = "accepted"; return refused("agents_index_left_old"); },
+  });
+  await loaded.plugin.act("accept:ag-1");
+  const box = (await loaded.draw()).nodes.map((node) => node.component).find((found) => found.kind === "field" && found.id.startsWith("message."));
+  await loaded.plugin.act("send:ag-1", { [box.id]: "feat: x" });
+  const page = await loaded.draw();
+  assert.ok(!page.nodes.some((node) => node.component.kind === "dialog"));
+  assert.ok(texts(page).some((line) => line.includes("git reset -- followed by")), JSON.stringify(texts(page)));
+});

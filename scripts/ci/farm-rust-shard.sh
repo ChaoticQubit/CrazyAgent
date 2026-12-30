@@ -12,6 +12,10 @@ workspace=${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is not set}
 export CRAZYAGENT_FARM_REAL_STORE=1
 run=(cargo nextest run --archive-file "$archive" --workspace-remap "$workspace" --extract-to "$workspace" --extract-overwrite --partition "slice:$part/$parts" --no-tests=warn)
 if [ "${RUNNER_OS:-}" = Linux ]; then
+  group=/sys/fs/cgroup/crazyagent-rows
+  sudo mkdir -p "$group"
+  sudo chown "$(id -u)" "$group" "$group/cgroup.procs"
+  echo "$$" | sudo tee "$group/cgroup.procs" >/dev/null
   dbus-run-session -- bash -euo pipefail -c 'printf "%s\n" ci-keyring | gnome-keyring-daemon --replace --daemonize --unlock --components=secrets >/dev/null; exec "$@"' farm "${run[@]}"
 else
   "${run[@]}"

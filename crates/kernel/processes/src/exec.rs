@@ -109,7 +109,7 @@ pub enum End {
     /// The run ended, and every process it started is confirmed to have ended with it.
     Whole,
     /// The run ended where nothing tells whether a process that left its group ended too, as
-    /// on Linux, and with a command nothing contains, or its leader was not seen to end.
+    /// with a command nothing contains, or its leader was not seen to end.
     Untold,
     /// The run ended, and its [`Containment`] did not confirm that every process of it did.
     Unconfirmed,

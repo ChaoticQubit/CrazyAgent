@@ -4,12 +4,13 @@ use ::landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, NetPort, PathBeneath, RestrictionStatus, Ruleset,
     RulesetAttr, RulesetCreatedAttr, RulesetError, Scope, make_bitflags,
 };
+use crazyagent_linux_supervisor::filter::{self, Calls, Insn};
 use crazyagent_linux_supervisor::rules::{GitOwn, Held, Reach};
 use crazyagent_linux_supervisor::serve::Supervised;
 use rustix::fs::{FileType, Mode, OFlags};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule, TargetArch,
+    SeccompRule, TargetArch, sock_filter,
 };
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -105,6 +106,7 @@ impl Guard {
                 (GUARD_HELD, &held.entries),
                 (GUARD_HELD_TREE, &held.trees),
                 (GUARD_HELD_STORE, &held.stores),
+                (GUARD_HELD_OPENING, &held.openings),
             ] {
                 for path in paths {
                     args.push(flag.into());
@@ -205,6 +207,9 @@ pub(super) fn guard_flag(
         Some(GUARD_HELD) => Some(&mut guard.held.get_or_insert_with(Held::default).entries),
         Some(GUARD_HELD_TREE) => Some(&mut guard.held.get_or_insert_with(Held::default).trees),
         Some(GUARD_HELD_STORE) => Some(&mut guard.held.get_or_insert_with(Held::default).stores),
+        Some(GUARD_HELD_OPENING) => {
+            Some(&mut guard.held.get_or_insert_with(Held::default).openings)
+        }
         Some(OWN_TREE) => guard.git.as_mut().map(|git| &mut git.trees),
         Some(OWN_KIDS) => guard.git.as_mut().map(|git| &mut git.kids),
         Some(OWN_GIT) => guard.git.as_mut().map(|git| &mut git.exact),
@@ -217,8 +222,8 @@ pub(super) fn guard_flag(
 
 /// Refuses a guard that does not fit its policy. A guarded port is one the agent may
 /// connect to, under the network limit with TCP sockets alone, where every connect is one
-/// the supervisor can judge; no guard goes with `--die-with`; the own git places are
-/// bounded. Input: the parsed policy. Output: Ok, or the reason.
+/// the supervisor can judge; no guard goes with `--die-with`; the own git places and the held
+/// ones are bounded, and an opening lies directly in a held tree. Input: the parsed policy. Output: Ok, or the reason.
 pub(crate) fn guard_fits(policy: &LandlockPolicy) -> Result<(), String> {
     let guard = &policy.guard;
     if *guard == Guard::default() {
@@ -244,9 +249,23 @@ pub(crate) fn guard_fits(policy: &LandlockPolicy) -> Result<(), String> {
     if guard.git.as_ref().map_or(0, own) > GRANTS_MAX {
         return Err("too many own git places".into());
     }
-    let held = |held: &Held| held.entries.len() + held.trees.len() + held.stores.len();
+    let held = |held: &Held| {
+        held.entries.len() + held.trees.len() + held.stores.len() + held.openings.len()
+    };
     if guard.held.as_ref().map_or(0, held) > HELD_MAX {
         return Err("too many held places".into());
+    }
+    let astray = |held: &Held| {
+        let within = |opening: &PathBuf| {
+            let tree = opening.parent();
+            held.trees.iter().any(|held| Some(held.as_path()) == tree)
+        };
+        !held.openings.iter().all(within)
+    };
+    if guard.held.as_ref().is_some_and(astray) {
+        return Err(format!(
+            "{GUARD_HELD_OPENING} names no entry of a held tree"
+        ));
     }
     Ok(())
 }
@@ -259,6 +278,13 @@ pub fn git_folder_rights() -> BitFlags<AccessFs> {
     make_bitflags!(AccessFs::{
         ReadFile | ReadDir | WriteFile | Truncate | MakeReg | MakeDir | RemoveFile | RemoveDir
     })
+}
+
+/// The rights a write grant ([`LandlockPolicy::write`]) adds: every one but making a socket file,
+/// which `bind(2)` could leave at a held name for one end of a socket pair, the only Unix-domain
+/// sockets an agent has ([`refuse_sockets`]). No input. Output: the rights.
+pub(super) fn write_rights() -> BitFlags<AccessFs> {
+    AccessFs::from_all(FS_ABI) & !BitFlags::from(AccessFs::MakeSock)
 }
 
 /// The rules for one list of policy paths: a fixed place opens as the crate opens it, a
@@ -301,7 +327,7 @@ fn place_rules(
 /// rules. Output: what the kernel enforced, or the refusal or ruleset error as text.
 pub(super) fn enforce(policy: &LandlockPolicy, rules: bool) -> Result<RestrictionStatus, String> {
     let read = place_rules(&policy.read, AccessFs::from_read(FS_ABI))?;
-    let write = place_rules(&policy.write, AccessFs::from_all(FS_ABI))?;
+    let write = place_rules(&policy.write, write_rights())?;
     let git_write = place_rules(&policy.git_write, git_folder_rights())?;
     held_ruleset(policy, rules, [read, write, git_write]).map_err(|error| error.to_string())
 }
@@ -378,6 +404,24 @@ pub(super) fn refuse_sockets(tcp_only: bool, plain_tcp: bool) -> Result<(), Stri
         .try_into()
         .map_err(|error| format!("seccomp: {error}"))?;
     assert!(!program.is_empty());
+    seccompiler::apply_filter(&program).map_err(|error| format!("seccomp: {error}"))
+}
+
+/// Installs the seccomp filter every launch under the helper's Landlock rules keeps
+/// ([`filter::standing`]): no mount and no mount namespace, and no `clone3`, so programs start
+/// processes and threads by `clone`, which cannot name another control group for the child. Input:
+/// whether the launch runs without the call supervisor. Output: the installed filter, or the reason
+/// this kernel or architecture cannot hold it.
+pub(super) fn refuse_standing(alone: bool) -> Result<(), String> {
+    let calls = Calls::host().ok_or("seccomp: no call numbers for this architecture")?;
+    let kernel = |insn: Insn| sock_filter {
+        code: insn.code,
+        jt: insn.jt,
+        jf: insn.jf,
+        k: insn.k,
+    };
+    let program = filter::assembled(&calls, &filter::standing(alone));
+    let program: BpfProgram = program.into_iter().map(kernel).collect();
     seccompiler::apply_filter(&program).map_err(|error| format!("seccomp: {error}"))
 }
 

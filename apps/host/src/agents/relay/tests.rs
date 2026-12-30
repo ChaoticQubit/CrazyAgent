@@ -50,8 +50,8 @@ impl Provider {
                 stream.set_read_timeout(Some(WAIT)).unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let incoming = read_request(&mut reader).unwrap();
+                recorded.lock().unwrap().push(incoming.clone());
                 answer(&incoming, &mut stream);
-                recorded.lock().unwrap().push(incoming);
                 let _ = stream.shutdown(Shutdown::Both);
             }
         });

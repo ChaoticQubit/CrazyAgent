@@ -353,7 +353,7 @@ fn only_an_open_editor_can_ask_for_the_changes_page() {
     rig.dispatch = rig.dispatch.with_agents(Arc::new(case.restarted()));
     assert_eq!(rig.ask("page")["refused"], "editor_not_open");
     assert_eq!(rig.opened()["refused"], Value::Null);
-    assert_eq!(rig.ask("page"), json!({"changes": false}));
+    assert_eq!(rig.ask("page"), json!({"changes": false, "push": null}));
 }
 
 #[test]

@@ -29,6 +29,7 @@ const SENTENCES = Object.freeze({
   editor_project_folder_invalid: "The editor cannot open this project's folder. It may be missing, or its path may hold a colon.",
   editor_state_unavailable: "CrazyAgent could not read what it keeps about the editor.",
   editor_settings_unwritable: "The editor's safety settings could not be written, so it was not started.",
+  editor_git_unwritable: "The program the editor uses as git could not be written, so it was not started.",
   editor_workspace_unwritable: "The list of folders for the editor could not be written.",
   editor_folder_unsafe: "A folder the editor uses belongs to someone else or is a link, so it was not started.",
   editor_sandbox_invalid: "The editor could not be confined, so it was not started.",

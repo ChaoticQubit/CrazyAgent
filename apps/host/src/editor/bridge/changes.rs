@@ -47,6 +47,28 @@ const PAGE_WAIT: Duration = Duration::from_secs(3);
 
 /// The refusal of a change set that is not one of this project's.
 const UNKNOWN: &str = "ide_changes_unknown";
+/// How much of a commented line's start a comment carries and is matched by.
+const QUOTED_CHARS: usize = 200;
+
+/// The line, counted from 1, that still reads as commented: the same one, else the only one
+/// that does. Inputs: the file's bytes, the line commented on and what it read.
+fn found_again(bytes: &[u8], line: usize, quoted: &str) -> Option<usize> {
+    let text = String::from_utf8_lossy(bytes);
+    let same = text
+        .split_terminator('\n')
+        .enumerate()
+        .filter(|(_, found)| {
+            let found = found.strip_suffix('\r').unwrap_or(found);
+            found.chars().take(QUOTED_CHARS).eq(quoted.chars())
+        });
+    let numbers: Vec<usize> = same.map(|(at, _)| at + 1).collect();
+    match numbers[..] {
+        _ if numbers.contains(&line) => Some(line),
+        [only] => Some(only),
+        _ => None,
+    }
+}
+
 /// The refusal of a head that is not the one last listed.
 const MOVED: &str = "ide_changes_moved";
 /// The refusal of a file that is not one of the change set's, or has no text on that side.
@@ -157,13 +179,16 @@ pub(super) struct Restore {
     id: String,
 }
 
-/// A comment of the owner on one line, counted from 1, of a changed file as it is now.
+/// A comment of the owner on one line, counted from 1, of a changed file, with the head of
+/// the set it was written on and the start of what that line read.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Comment {
     id: String,
+    head: String,
     path: String,
     line: std::num::NonZeroU32,
+    quoted: String,
     text: String,
 }
 
@@ -532,7 +557,10 @@ impl Served {
     pub(super) fn change_comment(&self, asked: &Comment) -> Result<Value, String> {
         self.may_ask()?;
         let text = &asked.text;
-        if text.trim().is_empty() || text.len() > COMMENT_BYTES_MAX {
+        if text.trim().is_empty()
+            || text.len() > COMMENT_BYTES_MAX
+            || asked.quoted.chars().count() > QUOTED_CHARS
+        {
             return Err("ide_message_invalid".to_owned());
         }
         let sets = self.sets()?.sets(&self.project)?;
@@ -545,11 +573,30 @@ impl Served {
         if file.ok_or(NO_FILE)?.kind != FileKind::Text {
             return Err("ide_change_not_text".to_owned());
         }
-        let (path, line) = (&asked.path, asked.line);
-        self.send(
-            &set.id,
-            &format!("On {path:?}, line {line} of your changes:\n{text}"),
-        )
+        let place = self.commented(&set.id, asked)?;
+        self.send(&set.id, &format!("{place}\n{text}"))
+    }
+
+    /// Where a comment's line is in the files as they are now. Inputs: the set and the
+    /// comment. Output: the words naming the line, or saying that it moved.
+    fn commented(&self, id: &str, asked: &Comment) -> Result<String, String> {
+        let now = self.sets()?.files(id)?;
+        let (path, line, quoted) = (&asked.path, asked.line.get() as usize, &asked.quoted);
+        if now.head == asked.head {
+            return Ok(format!("On {path:?}, line {line} of your changes:"));
+        }
+        let file = now.files.iter().find(|file| file.path == *path);
+        let bytes = file
+            .and_then(|file| file.after.as_deref())
+            .and_then(|content| self.sets().ok()?.content(id, content).ok())
+            .unwrap_or_default();
+        Ok(match found_again(&bytes, line, quoted) {
+            Some(at) => format!("On {path:?}, line {at} of your changes, which reads {quoted:?}:"),
+            None => format!(
+                "On {path:?}, about the line {quoted:?}, which was line {line}. Your files have \
+                 changed since and that line has moved or changed:"
+            ),
+        })
     }
 
     /// A content's text in pages, read once for as long as its pages are asked for.

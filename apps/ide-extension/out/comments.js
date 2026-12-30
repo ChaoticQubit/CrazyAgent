@@ -39,6 +39,7 @@ const sides_js_1 = require("./sides.js");
 const words_js_1 = require("./words.js");
 const ID = "crazyagent.comments";
 const TEXT_BYTES_MAX = 2048;
+const QUOTED_CHARS = 200;
 const TOO_LONG = "Not sent. Write a comment of up to 2048 bytes.";
 const UNSURE = "CrazyAgent could not confirm the agent got this comment. Check its terminal before you send it again.";
 function placed(uri, { sets, worktrees }) {
@@ -58,6 +59,12 @@ function placed(uri, { sets, worktrees }) {
     if (set === undefined || file === undefined || !file.named)
         return undefined;
     return file.kind === "text" && file.status !== "deleted" ? { set, file } : undefined;
+}
+function reads(uri, line) {
+    const open = vscode.workspace.textDocuments.find((one) => one.uri.toString() === uri.toString());
+    if (open === undefined || line > open.lineCount)
+        return "";
+    return Array.from(open.lineAt(line - 1).text).slice(0, QUOTED_CHARS).join("");
 }
 function changeComments(call, sets) {
     const control = vscode.comments.createCommentController(ID, "Comment for the agent");
@@ -88,7 +95,9 @@ function changeComments(call, sets) {
         }
         threads.set(thread, at.set.id);
         sending.add(thread);
-        const reply = await call("ide.change_comment", { id: at.set.id, path: at.file.path, line, text }).catch(() => undefined);
+        const { set: { id, head }, file: { path } } = at;
+        const asked = { id, head, path, line, quoted: reads(thread.uri, line), text };
+        const reply = await call("ide.change_comment", asked).catch(() => undefined);
         sending.delete(thread);
         show(thread, text, reply?.kind === "ok");
         if (reply?.kind === "ok")
