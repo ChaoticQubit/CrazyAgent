@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kernel_processes::exec::Runs;
 use sdk::Refusal;
 
-use super::git::{FAILED, Git};
+use super::git::{FAILED, Git, WAIT_MAX};
 use super::records::Record;
 use super::{AgentCaps, failed};
 use crate::layout::HostLayout;
@@ -30,7 +30,11 @@ const SHARED_FOR: Duration = Duration::from_secs(2);
 /// How long a read that ended is given to an asker it kept waiting.
 const TOLD_FOR: Duration = Duration::from_secs(30);
 
-/// The most reads that run git at once.
+/// The longest a read or a change of one agent's copy waits for the reads of others, which take
+/// as long as what is in those copies has them take.
+const OTHERS_WITHIN: Duration = Duration::from_secs(5);
+
+/// The most reads that run git at once, unless one waited [`OTHERS_WITHIN`] for its turn.
 const AT_ONCE_MAX: usize = 2;
 
 /// The most ended reads kept, and the most bytes they hold, apart from the newest.
@@ -118,6 +122,15 @@ impl Reading {
         })
     }
 
+    /// Waits until the read has ended or that moment has come.
+    fn ended(&self, until: Instant) {
+        let within = until.saturating_duration_since(Instant::now());
+        let ended = self
+            .moved
+            .wait_timeout_while(lock(&self.stage), within, |stage| stage.until.is_none());
+        drop(ended.unwrap_or_else(PoisonError::into_inner));
+    }
+
     /// Ends the read. Input: its patch, or why there is none.
     fn end(&self, patch: Result<Arc<Vec<u8>>, &'static str>) {
         let mut stage = lock(&self.stage);
@@ -165,7 +178,7 @@ impl Drop for Ending {
 }
 
 /// How many reads are open, how many of them run git, and whether an agent's copy is being
-/// changed, which no read overlaps.
+/// changed, which no read of that copy overlaps.
 #[derive(Default)]
 struct Doors {
     open: usize,
@@ -211,30 +224,59 @@ impl Reads {
         Some(Open(Arc::clone(self)))
     }
 
-    /// Waits for one of the [`AT_ONCE_MAX`] turns. Output: the turn, given back on drop.
+    /// Waits for one of the [`AT_ONCE_MAX`] turns, at most [`OTHERS_WITHIN`]. Output: the turn,
+    /// given back on drop.
     pub(super) fn turn(&self) -> Turn<'_> {
-        let mut doors = self
+        let (mut doors, _) = self
             .freed
-            .wait_while(lock(&self.doors), |doors| doors.at_git == AT_ONCE_MAX)
+            .wait_timeout_while(lock(&self.doors), OTHERS_WITHIN, |doors| {
+                doors.at_git >= AT_ONCE_MAX
+            })
             .unwrap_or_else(PoisonError::into_inner);
         doors.at_git += 1;
         Turn(self)
     }
 
-    /// Waits until no read looks at a copy and lets none start. Input: the agent whose copy
-    /// changes, or none. Output: the hold; that agent is read anew after it.
-    pub(super) fn changing(&self, id: Option<&str>) -> Changing<'_> {
-        let mut doors = self
-            .freed
-            .wait_while(lock(&self.doors), |doors| doors.changing)
-            .unwrap_or_else(PoisonError::into_inner);
-        doors.changing = true;
-        let doors = self.freed.wait_while(doors, |doors| doors.open > 0);
-        drop(doors.unwrap_or_else(PoisonError::into_inner));
-        Changing {
-            reads: self,
-            id: id.map(str::to_owned),
+    /// Waits until no read looks at the copy that changes and lets none start. The reads of
+    /// other copies are waited for at most [`OTHERS_WITHIN`], and the other agents go on while a
+    /// longer read of this one is waited for. Input: the agent whose copy changes, or none for
+    /// all of them. Output: the hold, after which that agent is read anew, or [`READING`] when a
+    /// read of the copy has not ended within [`WAIT_MAX`], or any read for all of them within
+    /// [`OTHERS_WITHIN`].
+    pub(super) fn changing(&self, id: Option<&str>) -> Result<Changing<'_>, Refusal> {
+        let until = Instant::now() + WAIT_MAX;
+        loop {
+            let mut doors = self
+                .freed
+                .wait_while(lock(&self.doors), |doors| doors.changing)
+                .unwrap_or_else(PoisonError::into_inner);
+            doors.changing = true;
+            let doors = self
+                .freed
+                .wait_timeout_while(doors, OTHERS_WITHIN, |doors| doors.open > 0);
+            let open = doors.unwrap_or_else(PoisonError::into_inner).0.open;
+            let own = id.and_then(|id| self.unended(id));
+            if open == 0 || (id.is_some() && own.is_none()) {
+                return Ok(Changing {
+                    reads: self,
+                    id: id.map(str::to_owned),
+                });
+            }
+            self.leave(|doors| doors.changing = false);
+            match own.filter(|_| Instant::now() < until) {
+                Some(own) => own.ended(until),
+                None => return Err(failed(READING)),
+            }
         }
+    }
+
+    /// The read of an agent's copy that has not ended, if there is one. Input: the agent.
+    fn unended(&self, id: &str) -> Option<Arc<Reading>> {
+        let kept = lock(&self.kept);
+        let own = kept
+            .iter()
+            .find(|(of, reading)| of == id && reading.running());
+        own.map(|(_, reading)| Arc::clone(reading))
     }
 
     /// The read an asker shares, or a new one it is to start. Inputs: the agent, what is

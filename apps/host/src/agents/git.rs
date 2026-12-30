@@ -58,6 +58,26 @@ const RUN_LEAST: Duration = Duration::from_secs(1);
 /// The refusal while the project is on no branch.
 pub(crate) const DETACHED: &str = "agents_head_detached";
 
+/// The longest the git runs that read an agent's copy take together while the host holds every
+/// agent, which is longer than looking again through a large copy takes.
+pub(crate) const COPY_WITHIN: Duration = Duration::from_secs(20);
+
+/// Whether a failure says that git could not start here, and so nothing of what it was to read.
+pub(crate) fn unstarted(code: &str) -> bool {
+    let gaps = [
+        GitGap::SupervisorOff,
+        GitGap::Root,
+        GitGap::NoLandlock,
+        GitGap::SupervisorFails,
+    ];
+    let others = [
+        SANDBOX,
+        crate::sdk_exec::AGENT_GIT_NEEDS_TOOLS,
+        super::entries::TOO_MANY,
+    ];
+    gaps.map(unguarded).contains(&code) || others.contains(&code)
+}
+
 /// The settings the host refuses a repository for, because git would start a program they
 /// name while it reads or writes files.
 const PROGRAM_SETTINGS: [(&str, &str); 5] = [
@@ -83,8 +103,10 @@ pub(crate) struct Git<'a> {
     pub(crate) root: &'a Path,
     /// The longest one run is waited for.
     pub(crate) wait_max: Duration,
+    /// The longest the runs that read an agent's copy for one call take together.
+    pub(crate) copy_within: Duration,
     /// When all of its runs together are over.
-    until: Option<Instant>,
+    until: Cell<Option<Instant>>,
     cut: Cell<bool>,
     owner: OnceCell<Identity>,
     hooks: RefCell<Vec<Hooks>>,
@@ -169,7 +191,8 @@ impl<'a> Git<'a> {
             runs,
             root,
             wait_max,
-            until: None,
+            copy_within: COPY_WITHIN,
+            until: Cell::new(None),
             cut: Cell::new(false),
             owner: OnceCell::new(),
             hooks: RefCell::default(),
@@ -178,12 +201,24 @@ impl<'a> Git<'a> {
 
     /// The same git with one limit for all of its runs together: none starts once `until` has
     /// passed, and one still going then is stopped.
-    pub(crate) fn until(mut self, until: Instant) -> Self {
-        self.until = Some(until);
+    pub(crate) fn until(self, until: Instant) -> Self {
+        self.until.set(Some(until));
         self
     }
 
-    /// Whether a run was refused or stopped for the limit of [`Git::until`].
+    /// Has the runs that `work` starts share one limit, beside the one this git has already.
+    /// Inputs: the longest they take together and what starts them. Output: what that gave.
+    pub(crate) fn within<T>(&self, longest: Duration, work: impl FnOnce() -> T) -> T {
+        let before = self.until.get();
+        let until = Instant::now() + longest;
+        let until = before.map_or(until, |before| before.min(until));
+        self.until.set(Some(until));
+        let done = work();
+        self.until.set(before);
+        done
+    }
+
+    /// Whether the last run was refused or stopped for a limit.
     pub(crate) fn cut(&self) -> bool {
         self.cut.get()
     }
@@ -337,8 +372,12 @@ impl<'a> Git<'a> {
         enough: impl Fn(&Path) -> bool,
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
-        if self.until.is_some_and(|until| Instant::now() >= until) {
-            self.cut.set(true);
+        let over = self
+            .until
+            .get()
+            .is_some_and(|until| Instant::now() >= until);
+        self.cut.set(over);
+        if over {
             return Err(FAILED);
         }
         let program = self.program()?;
@@ -483,6 +522,7 @@ impl<'a> Git<'a> {
         let longest = started + self.wait_max;
         let deadline = self
             .until
+            .get()
             .map_or(longest, |until| until.max(started + RUN_LEAST).min(longest));
         let mut out = Vec::new();
         let mut at = 0;
@@ -508,7 +548,7 @@ impl<'a> Git<'a> {
             }
             if quiet {
                 if Instant::now() >= deadline {
-                    self.cut.set(self.until.is_some());
+                    self.cut.set(true);
                     return Err(FAILED);
                 }
                 std::thread::sleep(POLL);

@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::time::Instant;
 
 use sdk::Refusal;
 use sdk::generated::agents::{CleanupMode, CleanupSettings};
@@ -11,7 +12,7 @@ use super::activity::{self, Told};
 use super::land::ignored::ignored_since;
 use super::land::remove_real_folder;
 use super::records::{Record, State};
-use super::{AgentCaps, Held, discarded_git, failed, kept, now_ms, rejected};
+use super::{AgentCaps, Held, discarded_git, failed, git, kept, now_ms, rejected};
 
 /// The file of the cleanup choice, beside the records and never read as one.
 const CLEANUP_FILE: &str = "cleanup.settings";
@@ -69,7 +70,8 @@ impl AgentCaps {
 
     /// Removes the copies of agents accepted longer ago than the chosen days. Only accepted
     /// agents lose a copy without being asked; unaccepted work stays, and so does a copy that
-    /// was written to since.
+    /// was written to since. Once the removals have taken `check_within` together, the other
+    /// copies wait for the next call.
     pub(super) fn expire(&self, held: &mut Held) {
         let settings = Self::cleanup_settings(held);
         if settings.mode != CleanupMode::AfterDays {
@@ -83,7 +85,11 @@ impl AgentCaps {
                 && Self::worktree(record).exists()
         };
         let over: Vec<Record> = held.records.all().filter(over).cloned().collect();
+        let began = Instant::now();
         for record in over {
+            if began.elapsed() >= self.check_within {
+                break;
+            }
             let git = self.git(&record.root);
             let landed = record.kept.as_ref().ok_or("agents_changes_lost");
             match landed.and_then(|commit| git.tree_of(commit)) {
@@ -94,28 +100,35 @@ impl AgentCaps {
     }
 
     /// Removes the copy of an accepted agent unless it was written to since, files git ignores
-    /// included, or cannot all be looked at. Such a copy
-    /// stays until the owner removes it, and Activity says once that it does and why.
+    /// included, or cannot all be looked at within `check_within`. Such a copy, and one that
+    /// could not be removed, stays until the owner removes it: it is not looked at again, and
+    /// Activity says once that it stays and why. Where git cannot start at all the copy waits
+    /// for the next call.
     /// Inputs: what is held, the agent's record and the tree of its files as accepted.
     pub(super) fn clean_up(&self, held: &mut Held, mut record: Record, accepted: &str) {
         let root = record.root.clone();
         let git = self.git(&root);
-        let now = Self::agent_snapshot(&git, &record);
-        let cleaned = now.and_then(|(_, tree)| {
-            if tree == accepted && !ignored_since(&git, &record, record.accepted_at_ms) {
-                self.remove_landed(&record)?;
-                kept::forget(self.layout.state_root(), &record.id);
-            } else {
+        let same = git.within(self.check_within, || {
+            let (_, tree) = Self::agent_snapshot(&git, &record)?;
+            Ok(tree == accepted && !ignored_since(&git, &record, record.accepted_at_ms))
+        });
+        let removed = same.and_then(|same| match same {
+            true => self.remove_landed(&record).map(|()| true),
+            false => Ok(false),
+        });
+        if let Err(code) = removed {
+            eprintln!("agents_cleanup_failed id={} code={code}", record.id);
+        }
+        match removed {
+            Ok(true) => kept::forget(self.layout.state_root(), &record.id),
+            Err(code) if git::unstarted(code) => {}
+            Ok(false) | Err(_) => {
                 activity::tell(self.layout.state_root(), &record, Told::CopyStays, now_ms());
                 record.copy_changed = true;
                 if Self::put(held, record.clone()).is_err() {
-                    held.records.hold(record.clone());
+                    held.records.hold(record);
                 }
             }
-            Ok(())
-        });
-        if let Err(code) = cleaned {
-            eprintln!("agents_cleanup_failed id={} code={code}", record.id);
         }
     }
 
