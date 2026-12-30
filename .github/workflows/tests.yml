@@ -17,8 +17,10 @@ env:
   NEXTEST_VERSION: "0.9.152"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  EXPECTED_ROWS: "243"
-  EXPECTED_TERMINAL_ROWS: "11"
+  EXPECTED_ROWS: "246"
+  EXPECTED_TERMINAL_ROWS: "13"
+  LAUNCH: crates/crazyagent-win-sandbox/src/win/launch.rs
+  REACH_ROW: hosts::a_program_on_pipes_reaches_no_console_of_the_users
   REPEATS: "5"
 
 defaults:
@@ -29,7 +31,7 @@ jobs:
   windows-terminal:
     name: a contained program on a Windows terminal (W1)
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
@@ -56,7 +58,7 @@ jobs:
       - name: Run every row of the crate
         id: rows
         if: ${{ !cancelled() }}
-        timeout-minutes: 45
+        timeout-minutes: 30
         run: |
           set -o pipefail
           cargo nextest run --profile farm --locked -p crazyagent-win-sandbox --features test-principals --success-output final 2>&1 | tee "$ANSWERS/rows.log"
@@ -83,12 +85,15 @@ jobs:
           grep -o 'MEASURE .*' "$ANSWERS/rows.log" | tr -d '\r' | sort -u | tee "$ANSWERS/measured.txt"
           grep -q 'MEASURE asks asked-all' "$ANSWERS/measured.txt"
           for way in window terminal box; do grep -q "MEASURE link $way looks=" "$ANSWERS/measured.txt"; done
-          if grep -q 'MEASURE link void' "$ANSWERS/measured.txt"; then echo "::warning::the shortcut check proves nothing: its control was not noticed"; fi
-          if ! grep -q 'MEASURE link box looks=0 ' "$ANSWERS/measured.txt"; then echo "::warning::a console a contained program asks for itself looks at a shortcut the program names"; fi
+          for kind in pipes terminal; do
+            grep -q "MEASURE reach $kind reached-all" "$ANSWERS/measured.txt"
+            for stop in job helper; do grep -q "MEASURE leave $kind $stop asked-for-consoles" "$ANSWERS/measured.txt"; done
+          done
+          if grep ' void' "$ANSWERS/measured.txt"; then echo "::warning::a row above got no console to look at, so its answer proves nothing there"; fi
       - name: Run the terminal rows again and again
         id: again
         if: ${{ !cancelled() }}
-        timeout-minutes: 25
+        timeout-minutes: 15
         run: |
           red=0
           for round in $(seq "$REPEATS"); do
@@ -97,6 +102,34 @@ jobs:
           done
           echo "AGAIN rounds=$REPEATS red=$red" | tee "$ANSWERS/again.txt"
           [ "$red" -eq 0 ]
+      - name: The reach row fails on the start the helper had before
+        id: before
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          sed -i 's/^const PIPE_CONSOLE: u32 = [A-Z_]*;/const PIPE_CONSOLE: u32 = 0;/' "$LAUNCH"
+          grep -q '^const PIPE_CONSOLE: u32 = 0;' "$LAUNCH"
+          code=0
+          cargo nextest run --profile farm --locked -p crazyagent-win-sandbox --features test-principals --success-output final -E "test(=$REACH_ROW)" 2>&1 | tee "$ANSWERS/before.log" || code=$?
+          git checkout -- "$LAUNCH"
+          grep -o 'MEASURE .*' "$ANSWERS/before.log" | tr -d '\r' | sort -u | sed 's/^/BEFORE /' | tee "$ANSWERS/before.txt"
+          if [ "$code" -eq 0 ]; then echo "::error::the start before reached no console of the user's, so the new start changes nothing"; exit 1; fi
+          grep -q "a console of the user's: " "$ANSWERS/before.log" || { echo "::error::the row failed for another reason"; exit 1; }
+          echo "BEFORE row=red" | tee -a "$ANSWERS/before.txt"
+      - name: What a detached start would answer
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          sed -i 's/^const PIPE_CONSOLE: u32 = [A-Z_]*;/const PIPE_CONSOLE: u32 = 8;/' "$LAUNCH"
+          grep -q '^const PIPE_CONSOLE: u32 = 8;' "$LAUNCH"
+          code=0
+          cargo nextest run --profile farm --locked -p crazyagent-win-sandbox --features test-principals --success-output final 2>&1 | tee "$ANSWERS/detached.log" || code=$?
+          git checkout -- "$LAUNCH"
+          grep -o 'MEASURE .*' "$ANSWERS/detached.log" | tr -d '\r' | sort -u | sed 's/^/DETACHED /' | tee "$ANSWERS/detached.txt"
+          echo "DETACHED code=$code" | tee -a "$ANSWERS/detached.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
@@ -111,6 +144,7 @@ jobs:
           COUNT: ${{ steps.count.outcome }}
           MEASURED: ${{ steps.measured.outcome }}
           AGAIN: ${{ steps.again.outcome }}
+          BEFORE: ${{ steps.before.outcome }}
         run: |
-          echo "lint=$LINT rows=$ROWS count=$COUNT measured=$MEASURED again=$AGAIN"
-          for outcome in "$LINT" "$ROWS" "$COUNT" "$MEASURED" "$AGAIN"; do [ "$outcome" = success ] || exit 1; done
+          echo "lint=$LINT rows=$ROWS count=$COUNT measured=$MEASURED again=$AGAIN before=$BEFORE"
+          for outcome in "$LINT" "$ROWS" "$COUNT" "$MEASURED" "$AGAIN" "$BEFORE"; do [ "$outcome" = success ] || exit 1; done

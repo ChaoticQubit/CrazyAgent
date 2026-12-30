@@ -11,8 +11,8 @@ use windows_sys::Win32::Security::{SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
 use windows_sys::Win32::System::Console::HPCON;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
@@ -21,6 +21,9 @@ use windows_sys::Win32::System::Threading::{
 
 const STANDARD_HANDLES: usize = 3;
 const RESUME_FAILED: u32 = u32::MAX;
+/// A program on pipes gets a hidden console of its own, never the helper's, whose host runs as
+/// the user outside the container. What it starts shares that console, so no window opens.
+const PIPE_CONSOLE: u32 = CREATE_NO_WINDOW;
 
 /// A started process and its first thread.
 struct Child {
@@ -268,6 +271,10 @@ fn spawn_suspended(
             return Err(last_error());
         }
     }
+    let console = match screen {
+        Screen::Pipes => PIPE_CONSOLE,
+        Screen::Terminal(_) => 0,
+    };
     let null: HANDLE = std::ptr::null_mut();
     let startup = STARTUPINFOEXW {
         StartupInfo: STARTUPINFOW {
@@ -305,7 +312,7 @@ fn spawn_suspended(
             std::ptr::null(),
             std::ptr::null(),
             i32::from(!inherited.is_empty()),
-            CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+            CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | console,
             std::ptr::null(),
             std::ptr::null(),
             (&raw const startup).cast(),
