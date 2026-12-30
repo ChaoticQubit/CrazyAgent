@@ -16,6 +16,8 @@ use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{Graph, GraphState};
 
+use super::land::below::{Below, Stood};
+use super::land::steps::at;
 use super::records::{Record, Records};
 use super::{AgentCaps, failed, now_ms, rejected};
 use crate::sdk_install::uv_tool;
@@ -28,6 +30,8 @@ mod agent_tests;
 mod build;
 #[cfg(all(test, target_os = "macos"))]
 mod hidden_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod removal_tests;
 mod store;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
@@ -71,6 +75,13 @@ const HIDDEN_CHANGED: &str = "graph_hidden_changed";
 
 /// What an agent's graph note says while its copy is being made; no digest reads so.
 const PLACING: &str = "placing";
+
+/// How long git may take to say which files of an agent's graph folder it tracks. The lock of
+/// all agents is held meanwhile.
+const TRACKED_WITHIN: Duration = Duration::from_secs(10);
+
+/// The point between the look at an agent's graph folder and the removal of what is in it.
+const LOOKED: &str = "graph looked at";
 
 /// What a file is told from its next version by: its number, its size and when it was written.
 type Mark = Option<(u64, u64, i64, i64)>;
@@ -445,6 +456,7 @@ impl AgentCaps {
         let copy = worktree.join(FOLDER);
         if !made_for.is_empty() {
             self.cleared(record)
+                .inspect_err(|error| eprintln!("graph_not_removed {error}"))
                 .map_err(|_| "agents_graph_copy_stays")?;
             noted("")?;
         }
@@ -471,58 +483,52 @@ impl AgentCaps {
         }
     }
 
-    /// Removes the host's graph copy from an agent's worktree. A folder git tracks nothing
-    /// of goes whole; else the graph's files git does not track go, and the folder once empty.
-    /// Without git's answer the graph's files go by name. Input: the record. Output: done, or
-    /// the disk error.
+    /// Removes the files the host's graph copy is made of from an agent's worktree, and their
+    /// folder once it is empty. Only those two names go, on whichever branch the agent is, and
+    /// whatever else is in the folder stays. One of them that the project's git tracks in the
+    /// worktree stays too. That git knows nothing of commits an agent made in a git folder of its
+    /// own, so there a file by one of the names goes although the agent committed it. Input: the
+    /// record. Output: neither is there but as a tracked file, or an error: something else than a
+    /// folder has the folder's name, a folder has a file's, git gave no answer within
+    /// [`TRACKED_WITHIN`], or the disk's.
     fn cleared(&self, record: &Record) -> std::io::Result<()> {
-        let copy = Self::worktree(record).join(FOLDER);
-        let git = self.git(&record.root);
-        let lease = Self::lease(record);
-        let ignored = git.output(&Verb::Ignored {
-            lease: lease.clone(),
-        });
-        let untracked = ignored.and_then(|ignored| {
-            let others = git.output(&Verb::Untracked { lease })?;
-            Ok([ignored, others].concat())
-        });
-        let is_untracked = |path: &str| {
-            untracked.as_ref().map_or(true, |listed| {
-                listed
-                    .split(|byte| *byte == 0)
-                    .any(|entry| entry == path.as_bytes())
-            })
+        let worktree = match Below::open(&Self::worktree(record)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            opened => opened?,
         };
-        let whole = [format!("{FOLDER}/"), FOLDER.to_owned()];
-        if untracked.is_ok() && whole.iter().any(|path| is_untracked(path)) {
-            return removed(&copy);
-        }
-        if !fs::symlink_metadata(&copy).is_ok_and(|found| found.is_dir()) {
+        if worktree.stood(FOLDER.as_bytes())? == Stood::Nothing {
             return Ok(());
         }
-        for name in FILES {
-            if is_untracked(&format!("{FOLDER}/{name}")) {
-                removed(&copy.join(name))?;
-            }
-        }
-        match fs::remove_dir(&copy) {
-            Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => Ok(()),
-            done => done,
-        }
+        let copy = worktree.below(FOLDER.as_bytes())?;
+        let copy = copy.ok_or(ErrorKind::NotADirectory)?;
+        let any_case = in_any_case(&worktree, &copy);
+        let listed = self
+            .git(&record.root)
+            .until(Instant::now() + TRACKED_WITHIN)
+            .output(&Verb::TrackedUnder {
+                lease: Self::lease(record),
+                name: FOLDER.to_owned(),
+                any_case,
+            })
+            .map_err(std::io::Error::other)?;
+        let tracked = |name: &str| {
+            let path = format!("{FOLDER}/{name}");
+            listed.split(|byte| *byte == 0).any(|entry| match any_case {
+                true => entry.eq_ignore_ascii_case(path.as_bytes()),
+                false => entry == path.as_bytes(),
+            })
+        };
+        at(LOOKED);
+        store::emptied(&worktree, &copy, &tracked)
     }
 }
 
-/// Removes what is at a path, a link as itself and never what it points at. Input: the path.
-/// Output: nothing is there, or the disk error.
-fn removed(path: &Path) -> std::io::Result<()> {
-    let found = fs::symlink_metadata(path).and_then(|found| match found.is_dir() {
-        true => fs::remove_dir_all(path),
-        false => fs::remove_file(path),
-    });
-    match found {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
+/// Whether the disk finds the graph's folder by its name in any letter case. Inputs: the
+/// worktree and that folder in it.
+fn in_any_case(worktree: &Below, copy: &Below) -> bool {
+    let id = |at: &Below| rustix::fs::fstat(at).map(|found| (found.st_dev, found.st_ino));
+    let other = worktree.below(FOLDER.to_ascii_uppercase().as_bytes());
+    matches!(other, Ok(Some(other)) if id(&other).is_ok_and(|other| id(copy) == Ok(other)))
 }
 
 /// Builds the projects' graphs on a thread of its own until the host stops. Inputs: the agents

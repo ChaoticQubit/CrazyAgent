@@ -4,11 +4,11 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::super::land::below::Below;
+use super::super::land::below::{Below, Stood};
 use super::{FILE_BYTES_MAX, FILES, FOLDER, GRAPH};
 use crate::layout::private_dirs;
 
@@ -198,7 +198,7 @@ impl Store {
         let Some(graph) = kept.file(GRAPH.as_bytes())? else {
             return Ok(false);
         };
-        let worktree = rustix::fs::open(worktree, OPEN, Mode::empty())?;
+        let worktree = Below::open(worktree)?;
         match rustix::fs::mkdirat(&worktree, FOLDER, Mode::from_raw_mode(0o755)) {
             Err(rustix::io::Errno::EXIST) => return Ok(false),
             made => made?,
@@ -207,7 +207,11 @@ impl Store {
         if matches!(filled, Ok(true)) {
             return Ok(true);
         }
-        let stays = emptied(&worktree).is_err();
+        let gone = worktree
+            .below(FOLDER.as_bytes())
+            .and_then(|folder| folder.ok_or(ErrorKind::NotADirectory.into()))
+            .and_then(|folder| emptied(&worktree, &folder, &|_| false));
+        let stays = gone.is_err();
         match filled {
             Err(error) => Err(Unplaced { error, stays }),
             Ok(_) if stays => Err(Unplaced {
@@ -232,16 +236,34 @@ fn filled(kept: &Below, graph: &File, worktree: &impl std::os::fd::AsFd) -> io::
     Ok(())
 }
 
-/// Removes the graph's files and then their folder from a worktree. Input: the open worktree.
-fn emptied(worktree: &impl std::os::fd::AsFd) -> io::Result<()> {
-    let folder = rustix::fs::openat(worktree, FOLDER, OPEN, Mode::empty())?;
-    for name in FILES {
-        match rustix::fs::unlinkat(&folder, name, AtFlags::empty()) {
-            Err(rustix::io::Errno::NOENT) => {}
-            done => done?,
+/// Removes the graph's files from their open folder in a worktree, then the folder once it is
+/// empty. Nothing is reached but through the two open folders, and no folder is removed for a
+/// file. Inputs: the worktree, the folder and which of the files stay. Output: no other is
+/// there, or why one is.
+pub(super) fn emptied(
+    worktree: &Below,
+    folder: &Below,
+    stays: &dyn Fn(&str) -> bool,
+) -> io::Result<()> {
+    let ours = || FILES.into_iter().filter(|name| !stays(name));
+    for name in ours() {
+        match folder.stood(name.as_bytes())? {
+            Stood::Nothing => {}
+            Stood::Folder(_) => return Err(ErrorKind::IsADirectory.into()),
+            Stood::Thing(_) => folder.remove_own(name.as_bytes())?,
         }
     }
-    Ok(rustix::fs::unlinkat(worktree, FOLDER, AtFlags::REMOVEDIR)?)
+    match worktree.remove_empty(FOLDER.as_bytes()) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() != ErrorKind::DirectoryNotEmpty => return Err(error),
+        _ => {}
+    }
+    for name in ours() {
+        if worktree.stood(format!("{FOLDER}/{name}").as_bytes())? != Stood::Nothing {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+    }
+    Ok(())
 }
 
 /// Puts a note in place through a new file renamed over the old one.
