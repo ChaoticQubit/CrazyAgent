@@ -1,3 +1,5 @@
+mod bound;
+
 use super::codec;
 use super::screen::GridSize;
 use crate::host::Ending;
@@ -6,7 +8,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use bound::Bounded;
 use kernel_processes::terminal::paste_keys;
 use kernel_processes::terminal::{INPUT_BYTES_MAX, PASTE_BYTES_MAX, SIZE_MAX, SIZE_MIN};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -186,7 +188,7 @@ impl EventListener for Replies {
 /// live output, its local selection and scrollback, and whether its own keys go through.
 pub struct Pane {
     term: Option<Term<Replies>>,
-    parser: Processor,
+    parser: Bounded,
     pub dirty: bool,
     button_down: bool,
     keys: bool,
@@ -201,7 +203,7 @@ impl Pane {
     pub fn new(keys: bool) -> Pane {
         let pane = Pane {
             term: None,
-            parser: Processor::new(),
+            parser: Bounded::default(),
             dirty: false,
             button_down: false,
             keys,
@@ -236,7 +238,7 @@ impl Pane {
         let size = GridSize { columns, lines };
         let replies = self.replies.clone();
         self.term = Some(Term::new(Config::default(), &size, replies));
-        self.parser = Processor::new();
+        self.parser = Bounded::default();
         self.button_down = false;
         self.dirty = true;
         assert!(self.ready());
@@ -273,7 +275,7 @@ impl Pane {
     /// Says on screen that output was lost: the half read sequence is forgotten, the colours
     /// reset and a line names how many bytes are missing. Input: the count.
     pub fn on_dropped(&mut self, dropped: u64) {
-        self.parser = Processor::new();
+        self.parser = Bounded::default();
         let line = format!("\x1b[0m\r\n[{dropped} bytes of earlier output were dropped]\r\n");
         self.on_output(line.as_bytes());
     }
@@ -293,7 +295,7 @@ impl Pane {
             ),
             Ending::Refused(code) => (code.clone(), format!("the terminal stopped: {code}")),
         };
-        self.parser = Processor::new();
+        self.parser = Bounded::default();
         self.on_output(format!("\x1b[0m\r\n[{words}]\r\n").as_bytes());
         self.set_keys(false);
         code

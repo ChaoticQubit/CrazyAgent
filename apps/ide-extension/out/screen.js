@@ -8,6 +8,7 @@ const PASTE_OVER = `${ESC}[201~`;
 const PLAIN = "\x07\b\t\n\v\f\r\x0e\x0f";
 const STRINGS = "]PX^_";
 const SEQUENCE_MAX = 512;
+const KEY = /^(?:[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]|\x1b(?:\[(?!20[01]~)[0-9;]*[A-HP-S~]|O[A-HP-S]))$/;
 class Screen {
     #state = "text";
     #bell = false;
@@ -65,9 +66,10 @@ class Screen {
 exports.Screen = Screen;
 class Typed {
     #pasting = false;
+    #held = "";
     sent(text) {
         let before = "";
-        let rest = text;
+        let rest = this.#held + text;
         if (!this.#pasting) {
             const at = text.indexOf(PASTE);
             if (at < 0)
@@ -75,10 +77,20 @@ class Typed {
             before = text.slice(0, at) + PASTE;
             rest = text.slice(at + PASTE.length);
         }
-        const end = this.#pasting && !rest.endsWith(PASTE_OVER) ? -1 : rest.lastIndexOf(PASTE_OVER);
-        this.#pasting = end < 0;
-        const pasted = end < 0 ? rest : rest.slice(0, end);
-        return before + pasted.replace(/[^\P{Cc}\t\r\n]/gu, "") + (end < 0 ? "" : rest.slice(end));
+        else if (KEY.test(text)) {
+            return text;
+        }
+        this.#pasting = !rest.endsWith(PASTE_OVER);
+        const end = rest.length - (this.#pasting ? markBegun(rest) : PASTE_OVER.length);
+        this.#held = this.#pasting ? rest.slice(end) : "";
+        const pasted = rest.slice(0, end).replace(/[^\P{Cc}\t\r\n]/gu, "");
+        return before + pasted + (this.#pasting ? "" : PASTE_OVER);
     }
 }
 exports.Typed = Typed;
+function markBegun(text) {
+    for (let length = PASTE_OVER.length - 1; length > 0; length -= 1)
+        if (text.endsWith(PASTE_OVER.slice(0, length)))
+            return length;
+    return 0;
+}

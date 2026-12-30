@@ -466,6 +466,13 @@ impl Life {
             self.end = End::Untold;
         }
     }
+
+    /// Whether a process of the run may still run: its leader is not reaped, or its end is not
+    /// confirmed. Output: the answer.
+    #[cfg(any(windows, test))]
+    fn may_run(&self) -> bool {
+        !self.reaped || self.end == End::Unconfirmed
+    }
 }
 
 /// Puts bytes on a run's input queue as [`Runs::write`] describes. Inputs: the run and the
@@ -596,7 +603,7 @@ impl Runs {
     }
 
     /// Keeps something alive until a run's processes ended, such as an open folder; it goes at
-    /// once when they already have. Inputs: the owner, the run and what to keep. Output: none,
+    /// once when they already have, and with the run when their end is not confirmed. Inputs: the owner, the run and what to keep. Output: none,
     /// or `RUN_UNKNOWN`.
     #[cfg(any(windows, test))]
     pub fn keep_while_running(
@@ -607,7 +614,7 @@ impl Runs {
     ) -> Result<(), &'static str> {
         let run = self.found(owner, id)?;
         let mut life = locked(&run.life);
-        if !life.reaped {
+        if life.may_run() {
             life.kept = Some(Box::new(kept));
         }
         Ok(())
@@ -1393,7 +1400,9 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         let reaped = Ending::of(watch.reap(&mut child));
         life.reaped = true;
         #[cfg(any(windows, test))]
-        drop(life.kept.take());
+        if !life.may_run() {
+            drop(life.kept.take());
+        }
         let ending = unseen.map_or(reaped, Ending::WatchFailed);
         if matches!(ending, Ending::ReapFailed(_) | Ending::WatchFailed(_)) {
             life.unseen();

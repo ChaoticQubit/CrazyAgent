@@ -19,7 +19,7 @@ env:
   CARGO_TERM_COLOR: never
   CRATES: "-p crazyagent-kernel-processes -p crazyagent-kernel-exec-cap -p crazyagent-kernel-cwd-hold"
   W2_ROWS: "(package(crazyagent-kernel-processes) & test(/^exec::/)) | package(crazyagent-kernel-exec-cap) | package(crazyagent-kernel-cwd-hold)"
-  EXPECTED_ROWS: "50"
+  EXPECTED_ROWS: "52"
   EXPECTED_BOX_ROWS: "4"
   REPEATS: "5"
 
