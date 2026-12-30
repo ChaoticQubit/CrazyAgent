@@ -9,6 +9,7 @@ use sdk::generated::agents::{Agent, ChangeList, Diff, Provide};
 use super::super::tests::{Case, PLUGIN};
 use super::super::{AgentCaps, SEQ};
 use super::{AT_ONCE_MAX, Files, READING, Reading, Want};
+use crate::agents::git::PACKS_MAX;
 use crate::poll_support::poll_until;
 
 const SOON: Duration = Duration::from_millis(50);
@@ -162,4 +163,44 @@ fn a_change_of_a_copy_waits_for_the_read_of_it_and_no_read_starts_meanwhile() {
         drop(busy);
         assert!(removed.join().expect("the change went on"));
     });
+}
+
+#[test]
+fn a_change_is_staged_as_one_pack_until_the_project_has_many() {
+    let (case, agent) = ready();
+    let objects = case.project.join(".git/objects");
+    let packs = || {
+        let found = fs::read_dir(objects.join("pack")).expect("the packs");
+        found
+            .filter(|entry| {
+                let entry = entry.as_ref().expect("a pack");
+                entry.path().extension().is_some_and(|end| end == "pack")
+            })
+            .count()
+    };
+    let stage = |word: &str| {
+        let copy = case.worktree(&agent);
+        for at in 0..3 {
+            fs::write(
+                copy.join(format!("{word}{at}.txt")),
+                format!("{word} {at}\n"),
+            )
+            .expect("new");
+        }
+        fs::write(copy.join(format!("{word}.dos")), format!("{word}\r\n")).expect("new");
+        let held = case.caps.held();
+        let record = AgentCaps::record(&held, &agent.id).expect("the agent");
+        let git = case.caps.git(&record.root);
+        AgentCaps::staged(&git, &AgentCaps::lease(&record)).expect("staged")
+    };
+    let before = packs();
+    fs::write(case.worktree(&agent).join(".gitattributes"), "*.dos text\n").expect("written");
+    let tree = stage("few");
+    assert_eq!(packs(), before + 1, "one pack");
+    for at in packs()..PACKS_MAX {
+        fs::write(objects.join(format!("pack/none{at}.pack")), b"").expect("a pack");
+    }
+    fs::remove_file(case.worktree(&agent).join("few0.txt")).expect("gone");
+    assert_ne!(stage("many"), tree);
+    assert_eq!(packs(), PACKS_MAX, "no further pack");
 }

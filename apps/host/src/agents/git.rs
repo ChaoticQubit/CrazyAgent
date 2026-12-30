@@ -83,6 +83,10 @@ impl Ran {
     }
 }
 
+/// The most packs a project may have for a change to be staged as one more. Past some hundreds
+/// each git run takes longer to open them than the pack saves.
+pub(super) const PACKS_MAX: usize = 200;
+
 impl Git<'_> {
     /// What a verb that writes to a file wrote there, read from the run's own home so that
     /// no byte of it is lost. Inputs: what makes the verb from the file, and the bytes
@@ -145,6 +149,22 @@ impl Git<'_> {
         self.id(&Verb::TreeOf {
             commit: commit.to_owned(),
         })
+    }
+
+    /// Stages everything in a working copy, as one pack while the project has few of them.
+    pub(crate) fn stage_all(&self, lease: &Lease) -> Result<(), &'static str> {
+        let packs = fs::read_dir(self.root.join(".git/objects/pack")).map_or(0, |found| {
+            let packs = found.flatten().map(|entry| entry.path());
+            packs
+                .filter(|path| path.extension().is_some_and(|end| end == "pack"))
+                .take(PACKS_MAX)
+                .count()
+        });
+        self.output(&Verb::StageAll {
+            lease: lease.clone(),
+            packed: packs < PACKS_MAX,
+        })
+        .map(drop)
     }
 
     /// The output of a verb that must end with 0. Input: the verb. Output: the bytes.

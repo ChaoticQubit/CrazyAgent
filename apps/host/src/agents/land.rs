@@ -94,9 +94,7 @@ impl AgentCaps {
     /// Stages everything in a working copy. Inputs: the git and the copy. Output: the tree.
     pub(super) fn staged(git: &Git<'_>, lease: &Lease) -> Result<String, &'static str> {
         git.no_programs(lease)?;
-        git.output(&Verb::StageAll {
-            lease: lease.clone(),
-        })?;
+        git.stage_all(lease)?;
         git.id(&Verb::WriteTree {
             lease: lease.clone(),
         })

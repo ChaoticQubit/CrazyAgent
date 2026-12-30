@@ -244,10 +244,7 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
     index.emptied().map_err(failed)?;
     let lease: Lease = index.lease();
     git.no_programs(&lease).map_err(failed)?;
-    git.output(&Verb::StageAll {
-        lease: lease.clone(),
-    })
-    .map_err(failed)?;
+    git.stage_all(&lease).map_err(failed)?;
     let tree = git.id(&Verb::WriteTree { lease }).map_err(failed)?;
     let added = git
         .output(&Verb::ChangedTree {
