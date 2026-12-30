@@ -1,19 +1,26 @@
 //! Terminals drawn natively over a web view. The caller feeds each view its program's output
 //! and takes back what the owner typed; no terminal byte passes through the page.
 
+#[cfg(any(test, target_os = "macos", windows))]
 mod a11y;
 #[cfg(target_os = "macos")]
 mod clip;
 mod codec;
 mod event;
 pub mod host;
+#[cfg(any(test, target_os = "macos", windows))]
 mod ime;
+#[cfg(any(test, target_os = "macos", windows))]
 mod keymap;
 mod pane;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub mod probe;
 #[cfg(target_os = "macos")]
 pub mod quit;
+#[cfg(any(test, target_os = "macos", windows))]
+mod render;
+#[cfg(not(any(test, target_os = "macos", windows)))]
+#[path = "render_absent.rs"]
 mod render;
 mod screen;
 pub mod style;

@@ -48,4 +48,5 @@ pub enum ViewEvent {
 }
 
 /// The host function a view hands its events to, with the view's id.
+#[cfg(any(target_os = "macos", windows))]
 pub type Sink = fn(u64, ViewEvent);
