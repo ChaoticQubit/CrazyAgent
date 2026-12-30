@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::PathBuf;
 
+use kernel_processes::exec::Said;
 use landing::Verb;
 
 use super::super::activity::{self, Told};
@@ -53,10 +54,10 @@ const TOO_MANY: &str = "too many files to look through, so not all of them are k
 /// The rights of its owner a folder needs for its files to be moved.
 const OWNERS: u32 = 0o700;
 
-/// What git says of a folder it cannot open, before the paths it lists.
+/// What git says of a folder it cannot open, before its name.
 const UNOPENED: &[u8] = b"warning: could not open directory '";
 
-/// The failure of a list of ignored files that can be read in more than one way.
+/// The failure of a list of ignored files that may not be all of them.
 const UNCLEAR: &str = "agents_ignored_files_unclear";
 
 /// The most bytes read of a note of modes.
@@ -81,53 +82,37 @@ fn made(path: &[u8]) -> bool {
     MADE.contains(&name)
 }
 
-/// The paths in what git says before its first NUL: the folders of the copy it could not open,
-/// each on a line of its own, and then the first path. A line of git's ends with a newline, so
-/// text without one is a path whatever it begins with. Inputs: the copy and the text. Output:
-/// the paths, none when the text can be read in more than one way or says anything else.
-fn first_told(copy: &Below, told: &[u8]) -> Option<Vec<Vec<u8>>> {
-    let there = |path: &[u8]| {
-        let stood = copy.stood(path.strip_suffix(b"/").unwrap_or(path));
-        stood.is_ok_and(|stood| stood != Stood::Nothing)
-    };
-    if !told.contains(&b'\n') {
-        return Some(vec![told.to_vec()]);
+/// The folders of the copy git said it could not open, each on a line of its own. Inputs: the
+/// copy and what git said. Output: the folders, a slash at the end of each, none when git said
+/// anything else, when a line names no folder that is closed, or when some of it was lost.
+pub(super) fn unopened(copy: &Below, said: &Said) -> Option<Vec<Vec<u8>>> {
+    if !said.whole {
+        return None;
     }
-    let whole = there(told);
-    if !told.starts_with(UNOPENED) {
-        let line = told.split(|byte| *byte == b'\n').next()?;
-        let as_git_says = line.windows(2).any(|pair| pair == b": ");
-        return (whole && !as_git_says).then(|| vec![told.to_vec()]);
-    }
-    let (mut rest, mut paths) = (told, Vec::new());
-    while let Some(after) = rest.strip_prefix(UNOPENED) {
-        let end = after.iter().position(|byte| *byte == b'\n')?;
-        let line = &after[..end];
-        let folder = line[..line.iter().rposition(|byte| *byte == b'\'')?].strip_suffix(b"/")?;
+    let mut folders = Vec::new();
+    for line in said.data.split_inclusive(|byte| *byte == b'\n') {
+        let named = line.strip_suffix(b"\n")?.strip_prefix(UNOPENED)?;
+        let quote = named.iter().rposition(|byte| *byte == b'\'')?;
+        let folder = named[..quote].strip_suffix(b"/")?;
         if !matches!(copy.stood(folder), Ok(Stood::Folder(_))) || copy.names(folder).is_ok() {
             return None;
         }
-        paths.push([folder, b"/"].concat());
-        rest = &after[end + 1..];
+        folders.push([folder, b"/"].concat());
     }
-    paths.push(rest.to_vec());
-    (!whole && !rest.contains(&b'\n')).then_some(paths)
+    Some(folders)
 }
 
 /// The paths git ignores in a copy, a folder with a slash at its end, and the folders git
-/// could not open. Output: the paths, or the failure, also when what git printed does not say
-/// for certain which they are.
+/// could not open. Output: the paths, or the failure, also when what git said does not tell for
+/// certain which folders it left out.
 fn listed(git: &Git<'_>, record: &Record, copy: &Below) -> Result<Vec<Vec<u8>>, &'static str> {
     let lease = AgentCaps::lease(record);
-    let out = git.output(&Verb::Ignored { lease })?;
-    let mut told = out.split(|byte| *byte == 0);
-    let first = told.next().unwrap_or_default();
-    let mut paths = first_told(copy, first).ok_or(UNCLEAR)?;
-    paths.extend(told.map(<[u8]>::to_vec));
-    if out.contains(&0) && paths.pop().is_some_and(|last| !last.is_empty()) {
-        return Err(UNCLEAR);
+    let (out, said) = git.run(&Verb::Ignored { lease })?.heard()?;
+    let mut paths = unopened(copy, &said).ok_or(UNCLEAR)?;
+    if !out.is_empty() {
+        let ended = out.strip_suffix(b"\0").ok_or(UNCLEAR)?;
+        paths.extend(ended.split(|byte| *byte == 0).map(<[u8]>::to_vec));
     }
-    paths.retain(|path| !path.is_empty());
     paths.sort();
     paths.dedup();
     Ok(paths)
