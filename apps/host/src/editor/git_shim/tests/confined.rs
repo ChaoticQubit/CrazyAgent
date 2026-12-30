@@ -33,7 +33,7 @@ impl Desk {
     fn new() -> Self {
         let held = tempfile::Builder::new()
             .prefix("ca-gs-")
-            .tempdir_in("/private/tmp")
+            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
             .unwrap();
         let project = fs::canonicalize(held.path()).unwrap().join("project");
         made(&project);

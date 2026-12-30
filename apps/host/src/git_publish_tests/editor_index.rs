@@ -535,7 +535,7 @@ fn a_program_of_the_editor_never_holds_the_file_that_becomes_the_index() {
     let private = case.privately(&[&["add", "a.txt"]]);
     let held = tempfile::Builder::new()
         .prefix("ca-ei-")
-        .tempdir_in("/private/tmp")
+        .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
         .unwrap();
     let project = case.project.clone();
     let desk = crate::editor::git_shim::tests::Desk::around(held, project, |_, _| Vec::new());
