@@ -11,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const FOLDER: &str = "tool-cache";
 pub const UV: &str = "uv";
 pub const PNPM: &str = "pnpm-store";
+/// Where pnpm keeps the locks of the store beside it.
+pub const LOCKS: &str = "locks";
 pub const MARKER: &str = ".git";
 pub const MARKER_TARGET: &str = "/dev/null";
 const BUCKETS_MAX: usize = 16;
@@ -288,8 +290,8 @@ pub fn warm(
     write_record(&tools, RECORD, &identity, &buckets)
 }
 
-/// Makes, or finds, the tool cache `<project folder>/<key>` for one launch, with `uv` and
-/// `pnpm-store` folders inside, and, when [`warm`] has recorded the given uv binary, a `.git`
+/// Makes, or finds, the tool cache `<project folder>/<key>` for one launch, with `uv`,
+/// `pnpm-store` and `locks` folders inside, and, when [`warm`] has recorded the given uv binary, a `.git`
 /// link to exactly `/dev/null` in each cache bucket uv makes a `.git` file in, so uv runs under
 /// the deny of `.git` in every writable root that is not a working tree, with no exemption. It
 /// starts no program. Every folder is made and opened one part at a time with no link followed,
@@ -350,6 +352,7 @@ fn filled(
 ) -> Result<(), &'static str> {
     let cache = reopened(hooks, engine_folder(owned, name)?)?;
     agent_folder(hooks, &cache, PNPM)?;
+    agent_folder(hooks, &cache, LOCKS)?;
     let store = agent_folder(hooks, &cache, UV)?;
     for bucket in buckets {
         marker(&agent_folder(hooks, &store, bucket)?)?;
@@ -434,8 +437,9 @@ fn agent_folder(
 }
 
 /// Gives an open folder of the cache agents write back to its owner: clears the immutable and
-/// append-only flags an agent may set on it and owner rwx it took away, so no agent at a Shared key
-/// keeps every later launch there from making what it needs inside. A folder of another user keeps
+/// append-only flags an agent may set on it, owner rwx it took away and writing it gave to others,
+/// so no agent at a Shared key keeps every later launch there from making what it needs inside, or
+/// pnpm from locking in a folder it takes only while no one else can write it. A folder of another user keeps
 /// its mode. A link pinned in a folder's place, or an entry pinned at mode 000, cannot be unpinned
 /// safely and still refuses the cache. Input: the open folder. Output: the folder, or
 /// `tool_cache_unmade`.
@@ -443,7 +447,7 @@ fn reopened(hooks: &ToolCacheHooks, folder: OwnedFd) -> Result<OwnedFd, &'static
     (hooks.unpin)(folder.as_fd(), ".");
     let stat = rustix::fs::fstat(&folder).map_err(|_| "tool_cache_unmade")?;
     if stat.st_uid == rustix::process::geteuid().as_raw()
-        && u32::from(stat.st_mode) & 0o700 != 0o700
+        && u32::from(stat.st_mode) & 0o722 != 0o700
     {
         rustix::fs::fchmod(&folder, Mode::RWXU).map_err(|_| "tool_cache_unmade")?;
     }

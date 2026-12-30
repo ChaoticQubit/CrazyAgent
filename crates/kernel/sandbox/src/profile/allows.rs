@@ -342,7 +342,8 @@ impl ProjectSandbox {
 
     /// Grants the agent's tool cache, made by `tool_cache::prepare`, as one more writable
     /// root: a non-working-tree root, so no `.git` entry can be made,
-    /// moved or written there, and the root of `pnpm_config_store_dir`, and of `UV_CACHE_DIR`
+    /// moved or written there, and the root of `pnpm_config_store_dir`, of the `XDG_RUNTIME_DIR`
+    /// pnpm locks that store in, and of `UV_CACHE_DIR`
     /// when its uv markers are in place. Inputs: the cache root, a canonical existing
     /// folder clear of [`Self::secret_paths`] and of every other root, and whether its uv
     /// markers are in place. Output: the widened sandbox, or `Invalid` for an unsafe or second

@@ -66,10 +66,13 @@ fn agents_share_a_cache_only_with_the_same_access() {
 
     let sandbox = build(&folders, &launch(Sandboxed, Shared, ReadOnly, "a1")).unwrap();
     for kept_out in &all[1..] {
-        let file = kept_out.join("pnpm-store/probe");
-        assert!(file.is_file(), "{file:?}");
-        assert!(!reads(&sandbox, &file), "{file:?}");
-        assert!(!writes(&sandbox, &file), "{file:?}");
+        fs::write(kept_out.join("locks/probe"), "x").unwrap();
+        for held in ["pnpm-store/probe", "locks/probe"] {
+            let file = kept_out.join(held);
+            assert!(file.is_file(), "{file:?}");
+            assert!(!reads(&sandbox, &file), "{file:?}");
+            assert!(!writes(&sandbox, &file), "{file:?}");
+        }
     }
     assert!(reads(&sandbox, &narrow.join("pnpm-store/probe")));
 }
@@ -163,11 +166,17 @@ fn full_access_and_a_launch_of_no_agent_get_no_cache() {
     );
     let no_agent = choice(SharedScope::All, SharedAccess::ReadOnly, &[]);
     for paths in [full, no_agent] {
-        let installed = build(&folders, &paths).unwrap();
-        for name in ["pnpm_config_store_dir", "UV_CACHE_DIR"] {
-            assert_eq!(variable(&installed, name), None, "{name}");
-        }
+        no_cache(&build(&folders, &paths).unwrap());
     }
+}
+
+fn no_cache(installed: &InstalledSandbox) {
+    for name in ["UV_CACHE_DIR", "XDG_RUNTIME_DIR"] {
+        assert_eq!(variable(installed, name), None, "{name}");
+    }
+    let home = variable(installed, "HOME").expect("a home");
+    let store = variable(installed, "pnpm_config_store_dir").expect("a store");
+    assert!(store.starts_with(home.join(".cache")), "{store:?}");
 }
 
 #[test]
@@ -184,9 +193,7 @@ fn a_cache_that_cannot_be_checked_starts_the_agent_without_one() {
     fs::create_dir(&outside).unwrap();
     symlink(&outside, folders.layout.state_root().join("tool-cache")).unwrap();
     let installed = build(&folders, &paths).unwrap();
-    for name in ["pnpm_config_store_dir", "UV_CACHE_DIR"] {
-        assert_eq!(variable(&installed, name), None, "{name}");
-    }
+    no_cache(&installed);
     assert!(!writes(&installed, &outside.join("probe")));
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
