@@ -75,6 +75,8 @@ const SOCKETS: Choices = &[
 const SUPERVISOR: Choices = &[("on", "On (recommended)"), ("off", "Off")];
 const STRICT: Choices = &[("off", "Off"), ("on", "On")];
 
+const TOOLS: Choices = &[("claude", "Claude Code"), ("codex", "Codex")];
+
 /// A value as sent: a text as it is, anything else as JSON.
 fn raw(value: &Value) -> String {
     value
@@ -307,6 +309,28 @@ pub(super) fn hooks(sheet: &mut Sheet, label: &'static str, value: &Value) {
         if !entry["timeout"].is_null() {
             sheet.say("Seconds it may take", raw(&entry["timeout"]));
         }
+    }
+}
+
+/// Every skill of a list, one row each for its name, the tool and folder it is copied from and
+/// its description. Inputs: the sheet, the label of a skill that cannot be read and the list.
+pub(super) fn skills(sheet: &mut Sheet, label: &'static str, value: &Value) {
+    let Some(entries) = value.as_array() else {
+        return sheet.unread(label, value);
+    };
+    for entry in entries {
+        let texts = ["name", "tool", "folder", "description"].map(|key| entry[key].as_str());
+        let (Some(record), [Some(name), Some(tool), Some(folder), Some(says)]) =
+            (entry.as_object(), texts)
+        else {
+            sheet.unread(label, entry);
+            continue;
+        };
+        sheet.known(record, &["tool", "folder", "name", "description"]);
+        let tool = choice(&json!(tool), TOOLS);
+        sheet.say(label, name);
+        sheet.say("From", format!("{tool}, folder {folder}"));
+        sheet.say("What it says", says);
     }
 }
 

@@ -1008,6 +1008,34 @@ fn the_sheet_for_hooks_shows_every_event_and_command_whole() {
 }
 
 #[test]
+fn the_sheet_for_an_import_names_each_skill_where_it_is_from_and_what_it_says() {
+    block_on(async {
+        let long = format!("{} end", "x".repeat(1000));
+        let mut input = json!({ "project": null, "skills": [
+            { "tool": "claude", "folder": "review", "name": "review", "description": long },
+            { "tool": "codex", "folder": "old\u{202e}", "name": "deploy", "description": "Deploys." },
+        ] });
+        let ask = asked("packs.import_skills", input.clone()).await;
+        assert_eq!(ask["action"], "Import skills");
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Skill", "review"],
+                ["From", "Claude Code, folder review"],
+                ["What it says", long],
+                ["Skill", "deploy"],
+                ["From", "Codex, folder old\\u202e"],
+                ["What it says", "Deploys."],
+            ])
+        );
+        assert_eq!(ask["open"], false);
+        input["skills"][1]["path"] = json!("/etc");
+        let odd = asked("packs.import_skills", input).await;
+        assert_eq!(odd["open"], true, "a field no row names opens what is sent");
+    });
+}
+
+#[test]
 fn a_policy_is_one_row_for_each_part_and_no_part_is_cut() {
     block_on(async {
         let ask = asked("project_policy.save_full_access", full_access(EVERY_PART)).await;
