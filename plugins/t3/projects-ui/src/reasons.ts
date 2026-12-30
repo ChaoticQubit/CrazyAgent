@@ -12,6 +12,8 @@ const NO_ACCOUNT = "model_pick_none";
 
 const SENTENCES: Readonly<Record<string, string>> = {
   exec_program_missing: "Claude Code wasn't found on this computer.",
+  exec_program_replaceable:
+    "Someone else who uses this computer could replace the program that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
   workflow_run_failed: "A step of this run failed.",
   workflow_graph_changed: "This build changed how that run works. Dismiss it and start again.",
   workflow_agent_refused: "The agent couldn't be started.",
@@ -43,6 +45,7 @@ const FIXES: Readonly<Record<string, Fix>> = {
   agents_account_key_missing: "accounts",
   agents_account_key_refused: "accounts",
   exec_program_missing: "harnesses",
+  exec_program_replaceable: "harnesses",
   agents_program_unreadable: "harnesses",
   agents_program_path_not_text: "harnesses",
   agent_access_unavailable: "settings-access",
