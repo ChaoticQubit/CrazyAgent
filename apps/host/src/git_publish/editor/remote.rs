@@ -45,7 +45,7 @@ impl Scheme {
 
 /// The transport of an address the host may use: `https`, `ssh` or `user@host:path`. A program,
 /// a folder of this Mac, a link without encryption and an address that could be read as an
-/// option are refused. Output: the transport, or the sentence that says why not.
+/// option or as another server are refused. Output: the transport, or the sentence that says why not.
 pub(crate) fn scheme(address: &str) -> Result<Scheme, String> {
     let odd = |each: char| each.is_control() || each.is_whitespace();
     if address.is_empty() || address.len() > ADDRESS_BYTES_MAX || address.contains(odd) {
@@ -63,7 +63,8 @@ pub(crate) fn scheme(address: &str) -> Result<Scheme, String> {
     };
     let server = rest.split('/').next().unwrap_or_default();
     let host = server.rsplit('@').next().unwrap_or_default();
-    match host.is_empty() || server.starts_with('-') || host.starts_with('-') {
+    let two_ways = server.contains(['?', '#', '\\']) || server.matches('@').count() > 1;
+    match two_ways || host.is_empty() || server.starts_with('-') || host.starts_with('-') {
         true => Err(OTHER_WAY.to_owned()),
         false => Ok(scheme),
     }

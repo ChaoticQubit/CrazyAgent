@@ -135,6 +135,11 @@ fn only_https_and_ssh_lead_to_a_remote() {
         "-oProxyCommand=x:y",
         "a@-oProxyCommand=x:y",
         "https:///x",
+        "https://elsewhere.invalid?x@example.invalid/y",
+        "https://elsewhere.invalid#x@example.invalid/y",
+        "https://elsewhere.invalid\\@example.invalid/y",
+        "https://a@elsewhere.invalid@example.invalid/y",
+        "ssh://a@elsewhere.invalid@example.invalid/y",
         "https://example.invalid/x\ny",
     ] {
         assert!(scheme(address).is_err(), "{address}");
