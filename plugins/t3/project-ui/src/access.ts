@@ -4,6 +4,7 @@ import type { PolicyChoices, StoredPolicy, ToolchainRow } from "../../../../crat
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf, declined, option, titled, unread } from "./common.ts";
+import { editorAct, editorChoices } from "./editor-access.ts";
 
 type Level = { readonly value: string; readonly label: string; readonly means: string };
 type Group = "access" | "network" | "toolchains";
@@ -104,6 +105,7 @@ export async function accessSection(host: Host, project: string): Promise<Tree> 
     ...saving("network"),
     ...toolchains(read.value.toolchains, picked.allowed),
     ...saving("toolchains"),
+    ...editorChoices(held.value),
     el(
       { kind: "fold", title: "What a change does to running agents", open: false },
       text("A change reaches each agent and shell when it next starts.", "muted"),
@@ -172,6 +174,7 @@ export async function accessAct(host: Host, project: string, id: string, inputs:
   if (shown === null) return;
   note = "";
   saved = null;
+  if (await editorAct(host, project, id, inputs)) return;
   const at = id.indexOf(":");
   if (at > 0) pick(shown, id.slice(0, at), id.slice(at + 1), inputs);
   if (id === "access-undo") draft = null;
