@@ -121,7 +121,8 @@ fn given(owner: &Owner, harness: &str) -> (Vec<String>, String) {
         poll_until(until, || seen.exists()),
         "{harness}: not started"
     );
-    let list = fs::read_to_string(seen).expect("seen");
+    let list = fs::read(seen).expect("seen");
+    let list = String::from_utf8_lossy(&list);
     let ran = fs::read_to_string(worktree.join("ran")).expect("ran");
     caps.stop(PLUGIN, agent.id).expect("stopped");
     (list.lines().map(str::to_owned).collect(), ran)
@@ -273,4 +274,39 @@ fn a_cancelled_approval_leaves_no_copy_and_one_in_use_stays() {
     owner.call("packs-ui", "packs.add_hooks", &input, true);
     leave();
     assert_eq!(count(), 1);
+}
+
+/// Adds groups of the longest commands, every one escaped at its longest, until no more fit.
+#[test]
+fn the_most_hooks_that_can_be_added_never_stop_a_start() {
+    let owner = owner();
+    let command = format!(
+        "true \"${{CLAUDE_PLUGIN_ROOT}}/scripts/run.sh\" {}",
+        "\\\"'\u{e9}".repeat(740)
+    );
+    let entry = json!({ "type": "command", "command": command, "timeout": 600 });
+    let matcher = format!("start\"up\\{}", "|x".repeat(120));
+    let hooks = json!({ "hooks": { "SessionStart": [{ "matcher": matcher, "hooks": [entry, entry, entry] }] } });
+    let mut added = 0;
+    let refused = loop {
+        let picked = Picked::new();
+        let named = json!({ "name": format!("g{added}") }).to_string();
+        fs::write(picked.file(".claude-plugin/plugin.json"), named).expect("named");
+        fs::write(picked.file("hooks/hooks.json"), hooks.to_string()).expect("written");
+        let input = shown(&owner, &picked.kept(&owner));
+        let reply = owner.call("packs-ui", "packs.add_hooks", &input, true);
+        if reply.get("output").is_none() {
+            break reply;
+        }
+        added += 1;
+        assert!(added < 100, "no bound");
+    };
+    assert!(
+        refused.to_string().contains("packs_hooks_limit"),
+        "{refused}"
+    );
+    assert!(added > 1, "{added}");
+    for harness in HARNESSES {
+        assert_eq!(given(&owner, harness).0.len(), added * 3, "{harness}");
+    }
 }
