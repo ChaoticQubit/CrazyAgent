@@ -1,0 +1,7 @@
+plugin = "memory-ui"
+tier = "t3"
+kind = "ui"
+version = 1
+permissions = ["memory.events", "memory.read", "memory.write", "projects.read"]
+module = "dist/plugin.js"
+files = ["dist/plugin.js"]
