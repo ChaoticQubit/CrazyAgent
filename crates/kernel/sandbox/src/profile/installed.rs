@@ -203,6 +203,17 @@ impl InstalledSandbox {
         self.calls
     }
 
+    /// Why a git in this boundary may not change the project's git folder, for one built by
+    /// [`ProjectSandbox::adding_worktrees`]: on Linux only a call supervisor keeps the hooks, the
+    /// settings and the owner's index from it, so without one such a git may only read. Output:
+    /// the reason, or none when it may, as on every other system.
+    pub fn git_gap(&self) -> Option<crate::host::GitGap> {
+        #[cfg(target_os = "linux")]
+        return self.linux.git_gap(self.calls);
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     /// Rebuilds a harness command to run inside this boundary; see [`ProjectSandbox::wrap`]
     /// on macOS, [`linux::LinuxSandbox`] on Linux and [`windows::WindowsSandbox`] on Windows.
     pub fn wrap(&self, harness: &Command) -> Result<Command, SandboxError> {

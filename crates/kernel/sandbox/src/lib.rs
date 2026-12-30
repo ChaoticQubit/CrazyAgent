@@ -55,6 +55,9 @@ pub mod linux;
 pub mod model_proxy;
 /// A sandboxed agent's network reach: open, or only the listed loopback and any-host ports.
 pub mod net;
+/// What the app's own git writes in a project's git folder on Linux, and what is held there.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod own_git;
 /// Path checks and spellings every sandbox root is held to: one spelling per path, the
 /// canonical form, the plain-path tests for Unix and Windows, the owner's home and the
 /// Seatbelt filter for a path and what is below it.

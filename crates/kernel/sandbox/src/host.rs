@@ -20,6 +20,17 @@ pub struct LinuxHost {
     pub routed: bool,
 }
 
+/// Why the app's own git may not change a project's git folder on this Linux: the owner turned the
+/// call supervisor off, CrazyAgent runs as root, the kernel holds no Landlock rules, or the
+/// supervisor does not work here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitGap {
+    SupervisorOff,
+    Root,
+    NoLandlock,
+    SupervisorFails,
+}
+
 impl LinuxHost {
     /// What this Linux holds under the owner's Linux call supervisor setting: supervised
     /// only while it is On, and run as root only while it is not Off, so the root line says
