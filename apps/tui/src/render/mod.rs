@@ -211,7 +211,16 @@ fn leaf_lines(
         } => message(author, *tone, text, time.as_deref(), budget, theme),
         Component::Icon { .. } => Vec::new(),
         Component::DesktopOnly { .. } => vec![styled(DESKTOP_ONLY_LINE, Role::Muted, theme)],
-        Component::Button { label, .. } => vec![buttons(&[&one_line(label)], None, theme)],
+        Component::Button { label, needs, .. } => {
+            let drawn = buttons(&[&one_line(label)], None, theme);
+            vec![match needs {
+                Some(needs) => {
+                    let off = format!("{drawn} {}", one_line(&needs.why));
+                    styled(off, Role::Muted, theme)
+                }
+                None => drawn,
+            }]
+        }
         Component::Switch { label, on, .. } => vec![Line::raw(checkbox(*on, &one_line(label)))],
         Component::Field { label, value, .. } => {
             let mut out = vec![styled(one_line(label), Role::Muted, theme)];
@@ -249,6 +258,19 @@ fn leaf_lines(
                 Line::raw(picks.join("   ")),
             ]
         }
+        Component::RadioGroup {
+            label,
+            choices,
+            selected,
+            ..
+        } => {
+            let mut out = vec![styled(one_line(label), Role::Muted, theme)];
+            for (index, choice) in choices.iter().enumerate() {
+                let on = selected.map(usize::from) == Some(index);
+                out.extend(radio_lines(on, &one_line(&choice.label), budget));
+            }
+            out
+        }
         Component::OwnerConfirmation {} => unreachable!("ui::check refuses owner_confirmation"),
         Component::Stack { .. }
         | Component::List { .. }
@@ -263,6 +285,22 @@ fn leaf_lines(
         | Component::Menu { .. }
         | Component::Fold { .. } => unreachable!("containers are drawn by lines"),
     }
+}
+
+/// One choice of a radio group, broken to the budget with its words under each other. Inputs:
+/// whether it is picked, its label and the budget in cells. Output: at least one line.
+fn radio_lines(on: bool, label: &str, budget: usize) -> Vec<Line<'static>> {
+    let mark = radio(on, "");
+    let room = budget.saturating_sub(width(&mark)).max(1);
+    let blank = " ".repeat(width(&mark));
+    let mut parts = wrap(label, room);
+    if parts.is_empty() {
+        parts.push(String::new());
+    }
+    let words = parts.into_iter().enumerate();
+    words
+        .map(|(at, part)| Line::raw([if at == 0 { &mark } else { &blank }, part.as_str()].concat()))
+        .collect()
 }
 
 /// The colour role of a tone; a normal tone is unstyled. Input: the tone. Output: the role.

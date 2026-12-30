@@ -1,4 +1,4 @@
-import type { Asks, Component, Look, Node, RenderReply, Tone } from "./ui.ts";
+import type { Asks, Component, Look, Needs, Node, RenderReply, Tone } from "./ui.ts";
 
 /** A component and the components under it, before it is laid out as a page. */
 export type Tree = { readonly component: Component; readonly kids: readonly Tree[] };
@@ -21,7 +21,7 @@ export const heading = (text: string): Tree => el({ kind: "heading", text });
 export const text = (value: string, tone: Tone = "normal"): Tree => el({ kind: "text", text: value, tone });
 export const button = (
   label: string, id: string, inputs: readonly string[] = [],
-  drawn: { readonly look?: Look; readonly icon?: string } = {},
+  drawn: { readonly look?: Look; readonly icon?: string; readonly needs?: Needs } = {},
 ): Tree => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 /** Text from a call made safe to draw: controls and direction marks become spaces and a long

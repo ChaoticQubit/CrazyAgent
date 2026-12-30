@@ -37,11 +37,11 @@ const text = (tone = "normal") => ({ kind: "text", text: "t", tone });
 
 test("the kind set comes from the SDK and the view draws the 21 layout and display kinds, the 7 input kinds, the 3 rich kinds, icon, chart and meter", () => {
   const sdk = sdkKinds();
-  assert.equal(sdk.length, 35);
+  assert.equal(sdk.length, 36);
   assert.deepEqual([...DRAWN_KINDS].sort(), [...DRAWN].sort());
   for (const kind of DRAWN_KINDS) assert.ok(sdk.includes(kind), kind);
   const later = sdk.filter((kind) => !DRAWN_KINDS.includes(kind) && kind !== "owner_confirmation");
-  assert.deepEqual(later, []);
+  assert.deepEqual(later, ["radio_group"]);
 });
 
 test("the reserved kind is refused", () => {

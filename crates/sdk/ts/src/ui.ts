@@ -5,11 +5,11 @@ import {
 } from "./ui_shape.ts";
 
 import type {
-  Action, ChartBar, Column, Component, DiffLine, KeyHint, TableRow,
+  Action, ChartBar, Choice, Column, Component, DiffLine, KeyHint, Needs, TableRow,
 } from "./ui_kinds.ts";
 
 export type {
-  Action, ChartBar, Choice, Column, Component, DiffKind, DiffLine, KeyHint, KvRow, Look, TableRow, Tone,
+  Action, ChartBar, Choice, Column, Component, DiffKind, DiffLine, KeyHint, KvRow, Look, Needs, TableRow, Tone,
 } from "./ui_kinds.ts";
 export { TEXT_BYTES_MAX, diffLine, plainText } from "./plain.ts";
 export {
@@ -118,7 +118,7 @@ const CONTAINERS: ReadonlySet<string> = new Set(
     "stack", "list", "list_row", "card", "dialog", "drawer", "tabs", "split", "grid", "form",
     "menu", "fold",
   ]);
-const INPUTS: ReadonlySet<string> = new Set(["field", "select", "segmented", "switch", "tabs"]);
+const INPUTS: ReadonlySet<string> = new Set(["field", "select", "segmented", "radio_group", "switch", "tabs"]);
 
 invariant(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX,
   "an action id holds an action name, a colon and an engine identity");
@@ -202,6 +202,21 @@ function icon(name: string | null | undefined, at: number): void {
   if (name !== undefined && name !== null && !ICON_NAMES.has(name)) refuse("ui_bad_icon", at);
 }
 
+/** Checks what a button waits for. Inputs: the needs, if any, and its node. */
+function needed(value: Needs | null | undefined, at: number): void {
+  if (value === undefined || value === null) return;
+  items(value.any.length, 0, at);
+  value.any.forEach((input) => id(input, at));
+  text(value.why, at);
+}
+
+/** Checks the options of a select, segmented control or radio group. Inputs: the choices, the
+ * selected index and the node. */
+function choices(values: readonly Choice[], selected: number, at: number): void {
+  items(values.length, selected, at);
+  values.forEach((choice) => { id(choice.value, at); text(choice.label, at); });
+}
+
 /** Checks the fields of one component, in the Rust checker's order. Inputs: the component
  * and its node index. */
 function component(value: Component, at: number): void {
@@ -224,6 +239,7 @@ function component(value: Component, at: number): void {
       text(value.label, at);
       if (value.key !== undefined && value.key !== null) text(value.key, at);
       icon(value.icon, at);
+      needed(value.needs, at);
       return action(value.action, at);
     case "list_row": icon(value.icon, at); return optionalAction(value.action, at);
     case "card": return optionalAction(value.action, at);
@@ -239,9 +255,12 @@ function component(value: Component, at: number): void {
     case "select": case "segmented":
       id(value.id, at);
       text(value.label, at);
-      items(value.choices.length, value.selected, at);
-      value.choices.forEach((choice) => { id(choice.value, at); text(choice.label, at); });
+      choices(value.choices, value.selected, at);
       return optionalAction(value.change, at);
+    case "radio_group":
+      id(value.id, at);
+      text(value.label, at);
+      return choices(value.choices, value.selected ?? 0, at);
     case "tabs":
       id(value.id, at);
       items(value.labels.length, value.selected, at);
@@ -338,7 +357,7 @@ function children(page: Page, node: Node, at: number): void {
   for (const child of below) {
     const target = page.nodes[child];
     if (target === undefined) return refuse("ui_child_out_of_range", at);
-    if (kind === "menu" && target.component.kind !== "button") {
+    if (kind === "menu" && (target.component.kind !== "button" || target.component.needs)) {
       refuse("ui_menu_child_not_button", child);
     }
     const isRow = target.component.kind === "list_row";
@@ -397,7 +416,7 @@ function inputId(value: Component): string | null {
 }
 
 /** Checks that input and form ids are unique together, action ids are unique, and every action
- * input names an input (a form id is not one). Input: the page. */
+ * input and every input a button needs names an input (a form id is not one). Input: the page. */
 function ids(page: Page): void {
   const inputs = new Set<string>();
   const taken = new Set<string>();
@@ -417,14 +436,15 @@ function ids(page: Page): void {
     }
   });
   page.nodes.forEach((node, at) => {
-    const wanted = actionsOf(node.component).flatMap((act) => act.inputs ?? []);
+    const needs = node.component.kind === "button" ? node.component.needs?.any ?? [] : [];
+    const wanted = [...actionsOf(node.component).flatMap((act) => act.inputs ?? []), ...needs];
     if (wanted.some((input) => !inputs.has(input))) refuse("ui_unknown_input", at);
   });
   invariant(inputs.size <= taken.size && taken.size <= page.nodes.length, "one id per node");
 }
 
 /** Checks each form: no form under it, and its submit names exactly the field, select,
- * segmented and switch ids under it in drawing order (a tabs id is navigation, not data).
+ * segmented, radio group and switch ids under it in drawing order (a tabs id is navigation, not data).
  * Input: a page that passed `tree`. */
 function forms(page: Page): void {
   let walked = 0;
