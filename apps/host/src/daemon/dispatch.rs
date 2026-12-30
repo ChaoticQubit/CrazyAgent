@@ -165,7 +165,6 @@ pub struct Dispatch {
     #[cfg(unix)]
     editor: Arc<EditorHost>,
     moving: Mutex<Option<Moving>>,
-    #[cfg(unix)]
     copying: Arc<Mutex<Option<String>>>,
     installs: Arc<Installs>,
 }
@@ -194,7 +193,6 @@ impl Dispatch {
             #[cfg(unix)]
             editor: Arc::new(EditorHost::new(&state_root)),
             moving: Mutex::new(None),
-            #[cfg(unix)]
             copying: Arc::default(),
             installs: Arc::default(),
             security,
