@@ -55,8 +55,10 @@ function chrome(document, box, retry, close) {
   const screen = make("div", "editor-screen");
   screen.setAttribute("role", "group");
   screen.setAttribute("aria-label", "Editor");
-  box.append(status, top, screen);
-  return { box, status, line, bar, seats, again, top, notice, shut, screen, button };
+  const asked = make("div", "editor-asked");
+  asked.hidden = true;
+  box.append(status, asked, top, screen);
+  return { box, status, line, bar, seats, again, asked, top, notice, shut, screen, button };
 }
 
 /** Fills the status. Inputs: the parts and `line`, `busy` for a bar, `value` and `max` when
@@ -77,15 +79,55 @@ function say(parts, told) {
   parts.top.hidden = told !== null;
 }
 
+/** Draws the words about something asked of the editor, with the button that offers another
+ * way; none hides the part. */
+function draw(document, parts, said) {
+  parts.asked.hidden = said === null;
+  parts.asked.textContent = "";
+  if (said === null) return;
+  const line = document.createElement("p");
+  line.className = "editor-line";
+  line.setAttribute("role", "status");
+  line.textContent = said.words;
+  parts.asked.append(line);
+  if (said.offer !== null) parts.asked.append(parts.button("btn quiet", said.offer.label, said.offer.run));
+}
+
 /** Shows a project's editor in the box of its IDE tab: it downloads and starts it with no
  * press, keeps the native view over the box, hides it under anything else and when the tab is
  * left, closes it when the owner asks, and says why when it cannot be shown. Inputs: the window, its document and the
- * shell's `invoke`. */
+ * shell's `invoke`. Output: `until(project)`, which resolves to `{open: true}` once that
+ * project's editor shows, `{code}` when it cannot, or `{left: true}` when the owner left or
+ * another was waited for; and `tell(project, words, offer)`, which says words on that
+ * project's tab, with `offer` as `{label, run}` for a button, until the tab is left. */
 export function createEditorBox({ window, document, invoke }) {
   let visit = null;
   let parts = null;
   let queued = false;
   let left = Promise.resolve();
+  let waiting = null;
+  let said = null;
+
+  function settle(project, result) {
+    if (waiting?.project !== project) return;
+    const { done } = waiting;
+    waiting = null;
+    done(result);
+  }
+
+  function until(project) {
+    if (visit?.project === project && visit.open) return Promise.resolve({ open: true });
+    if (waiting !== null) settle(waiting.project, { left: true });
+    return new Promise((done) => {
+      waiting = { project, done };
+      soon();
+    });
+  }
+
+  function tell(project, words, offer = null) {
+    said = { project, words, offer };
+    if (visit?.project === project) draw(document, visit.parts, said);
+  }
 
   const current = (at) => at === visit;
   const pause = () => new Promise((done) => window.setTimeout(done, POLL_MS));
@@ -101,6 +143,7 @@ export function createEditorBox({ window, document, invoke }) {
     at.busy = false;
     const { line, retry } = failure(code);
     say(at.parts, { line, retry });
+    settle(at.project, { code });
     if (code === "editor_servers_full") offer(at);
   }
 
@@ -171,6 +214,7 @@ export function createEditorBox({ window, document, invoke }) {
     at.busy = false;
     at.open = true;
     say(at.parts, null);
+    settle(at.project, { open: true });
     soon();
   }
 
@@ -185,6 +229,7 @@ export function createEditorBox({ window, document, invoke }) {
       at.open = false;
       at.parts.notice.textContent = "";
       say(at.parts, { line: "The editor is closed.", retry: true, label: "Open the editor" });
+      settle(at.project, { left: true });
     } catch (code) {
       fail(at, String(code));
     } finally {
@@ -234,6 +279,11 @@ export function createEditorBox({ window, document, invoke }) {
     const shown = box !== null && box.isConnected && PROJECT_PAGE.test(window.location.hash);
     const project = shown ? box.getAttribute("data-run") : "";
     if (visit !== null && (project !== visit.project || box !== visit.parts.box)) {
+      if (project !== visit.project) {
+        settle(visit.project, { left: true });
+        if (said?.project === visit.project) said = null;
+        draw(document, parts, null);
+      }
       visit = null;
       parts.notice.textContent = "";
       leave();
@@ -248,6 +298,7 @@ export function createEditorBox({ window, document, invoke }) {
     }
     if (visit === null) {
       visit = { project, parts, open: false, busy: false, sending: false, placed: "" };
+      draw(document, parts, said?.project === project ? said : null);
       open(visit);
     }
     fit();
@@ -272,4 +323,5 @@ export function createEditorBox({ window, document, invoke }) {
   window.setInterval(soon, FOLLOW_MS);
   window.setInterval(recheck, RECHECK_MS);
   soon();
+  return { until, tell };
 }

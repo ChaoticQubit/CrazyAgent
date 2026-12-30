@@ -145,3 +145,11 @@ test("Tab reaches the part that scrolls while Run is off", () => {
   tab();
   assert.equal(doc.activeElement, button("Cancel"));
 });
+
+test("a command for the editor says it goes to the editor's terminal, at its own level", () => {
+  const { all } = runSheet({ ...PLAN, access: "own_branch", place: "editor" });
+  assert.match(all().join("\n"), /new terminal of the project's editor/u);
+  assert.ok(all().includes("Own branch"), all().join("|"));
+  const typed = runSheet({ ...PLAN, mode: "type_only", place: "editor" }).all().join("\n");
+  assert.match(typed, /typed into a new terminal of the project's editor\. You press Enter\./u);
+});

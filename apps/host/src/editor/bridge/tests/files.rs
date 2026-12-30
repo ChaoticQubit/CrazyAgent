@@ -42,10 +42,11 @@ fn a_reveal_reaches_the_editor_as_the_place_with_its_links_followed() {
         ),
     ] {
         let served = place.bridge.served();
-        let asked = thread::spawn(move || served.reveal(agent, path));
+        let asked = thread::spawn(move || served.reveal(agent, path, None));
         let given = place.ask(&session, "ide.next", json!({}))["data"].clone();
         assert_eq!(given["kind"], "reveal", "{given}");
         assert_eq!(given["path"], json!(shown), "{path}");
+        assert_eq!(given.get("line"), None, "{given}");
         let answer = json!({"ask": given["ask"], "done": true});
         assert_eq!(place.ask(&session, "ide.answered", answer)["kind"], "ok");
         assert_eq!(asked.join().unwrap(), Ok(()));
@@ -72,7 +73,11 @@ fn a_reveal_out_of_the_project_or_through_a_link_out_is_refused_before_the_edito
         (Some("b1"), "lib.rs", "ide_agent_unknown"),
         (Some("../../src"), "main.rs", "ide_agent_unknown"),
     ] {
-        assert_eq!(served.reveal(agent, path), Err(code.to_owned()), "{path}");
+        assert_eq!(
+            served.reveal(agent, path, None),
+            Err(code.to_owned()),
+            "{path}"
+        );
     }
     served.asks.end();
     let next = place.ask(&session, "ide.next", json!({}));
@@ -106,4 +111,21 @@ fn edit_anyway_names_the_agent_and_takes_only_a_file_of_its_worktree() {
     }
     place.agents.closed.store(true, Ordering::SeqCst);
     assert_eq!(edit("a1", "lib.rs"), refused("ide_agent_files_closed"));
+}
+
+#[test]
+fn a_reveal_of_a_line_tells_the_editor_the_line_and_refuses_no_line() {
+    let place = filled();
+    let session = place.session();
+    let served = place.bridge.served();
+    assert_eq!(
+        served.reveal(None, "src/main.rs", Some(0)),
+        Err("editor_path_invalid".to_owned())
+    );
+    let asked = thread::spawn(move || served.reveal(None, "src/main.rs", Some(12)));
+    let given = place.ask(&session, "ide.next", json!({}))["data"].clone();
+    assert_eq!(given["line"], 12, "{given}");
+    let answer = json!({"ask": given["ask"], "done": true});
+    assert_eq!(place.ask(&session, "ide.answered", answer)["kind"], "ok");
+    assert_eq!(asked.join().unwrap(), Ok(()));
 }

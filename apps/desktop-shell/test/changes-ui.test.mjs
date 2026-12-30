@@ -38,7 +38,7 @@ async function acceptNow(plugin, id) {
 const forms = (page) => page.nodes.filter((node) => node.component.kind === "form").map((node) => node.component.submit.id);
 const offers = async (plugin, id) => {
   await plugin.act(`pick:${id}`);
-  return actions(await draw(plugin)).filter((action) => action.includes(":") && !/^(pick|next|go|part|retry):/u.test(action));
+  return actions(await draw(plugin)).filter((action) => action.includes(":") && !/^(pick|next|go|part|retry|editor):/u.test(action));
 };
 
 test("each set is listed and the first shows its files, on the desktop and the TUI", async () => {
@@ -183,7 +183,7 @@ test("binary, renamed, mode, link and submodule files are named as such", async 
   ];
   for (const [at, want] of wants.entries()) {
     await plugin.act(`part:${at}`);
-    assert.ok(texts(await draw(plugin)).includes(want), want);
+    assert.ok(texts(await draw(plugin)).join(" ").includes(want), want);
   }
 });
 
@@ -464,3 +464,31 @@ test("an accept that is stopped says why in words", async () => {
   }
 });
 
+
+test("the file being read can be opened in the editor, in the agent's copy at its first change", async () => {
+  const lines = rows("@.@@ -3,2 +7,4 @@ fn main", "+.new");
+  const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": ok(part({ lines })) }));
+  const { desktop, tui } = await plugin.renderBoth({ page: "changes", target });
+  const shows = (page) => actions(page).filter((id) => id.startsWith("editor:"));
+  assert.deepEqual(shows(desktop.page), ["editor:show:ag-1:7"]);
+  assert.deepEqual(shows(tui.page), []);
+  const at = desktop.page.nodes.findIndex((node) => node.component.action?.id === "editor:show:ag-1:7");
+  assert.equal(desktop.page.nodes[at - 1].component.text, "src/f0.rs");
+});
+
+test("there is nothing to open for a deleted file, a link, a hidden name or a closed set", async () => {
+  for (const over of [
+    { status: "deleted", new_path: null },
+    { new_mode: 0o120000 },
+    { new_path: "a\u202eb" },
+  ]) {
+    const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": ok(part({ files: [changed(over)] })) }));
+    assert.ok(!actions(await draw(plugin)).some((id) => id.startsWith("editor:")), JSON.stringify(over));
+  }
+  for (const id of ["ag-2", "ag-3"]) {
+    const plugin = await loadPlugin("changes-ui", fixtures());
+    await draw(plugin);
+    await plugin.act(`pick:${id}`);
+    assert.ok(!actions(await draw(plugin)).some((each) => each.startsWith("editor:")), id);
+  }
+});

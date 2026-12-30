@@ -93,7 +93,7 @@ export function commandForAction(id) {
 
 /** What is said for a run that did not happen. Inputs: the code and what to say for a code
  * with no words of its own. */
-const unrun = (code, otherwise) => (Object.hasOwn(RUN_REFUSED, code) ? RUN_REFUSED[code] : otherwise);
+export const unrun = (code, otherwise) => (Object.hasOwn(RUN_REFUSED, code) ? RUN_REFUSED[code] : otherwise);
 
 /** What a terminal action id asks to open, or null: "term:shell:<project>",
  * "term:session:<harness>:<project>" or "term:agent:<agent>". Input: the action id. */

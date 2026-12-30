@@ -35,8 +35,10 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.reveal = reveal;
 const vscode = __importStar(require("vscode"));
-async function reveal({ path }) {
+async function reveal({ path, line }) {
     if (typeof path !== "string")
+        return false;
+    if (line !== undefined && !(typeof line === "number" && Number.isSafeInteger(line) && line >= 1))
         return false;
     const target = vscode.Uri.file(path);
     if (vscode.workspace.getWorkspaceFolder(target) === undefined)
@@ -45,7 +47,9 @@ async function reveal({ path }) {
     const { executeCommand } = vscode.commands;
     if (type & vscode.FileType.Directory)
         await executeCommand("revealInExplorer", target);
-    else
-        await executeCommand("vscode.open", target, { preview: false });
+    else {
+        const at = line === undefined ? {} : { selection: new vscode.Range(line - 1, 0, line - 1, 0) };
+        await executeCommand("vscode.open", target, { preview: false, ...at });
+    }
     return true;
 }

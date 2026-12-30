@@ -737,17 +737,6 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(editor::ApproveExtensionOutput::from),
             )
         }
-        "editor.run_mode" => {
-            let (p0,) = crate::wire::call_input::<editor::RunModeInput>(input)?.into_parts();
-            crate::wire::call_output(host.editor_run_mode(p0).map(editor::RunModeOutput::from))
-        }
-        "editor.save_run_mode" => {
-            let (p0, p1) = crate::wire::call_input::<editor::SaveRunModeInput>(input)?.into_parts();
-            crate::wire::call_output(
-                host.editor_save_run_mode(p0, p1)
-                    .map(editor::SaveRunModeOutput::from),
-            )
-        }
         "events.read" => {
             let (p0, p1) = crate::wire::call_input::<events::ReadInput>(input)?.into_parts();
             crate::wire::call_output(host.events_read(p0, p1).map(events::ReadOutput::from))
@@ -2343,8 +2332,6 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "editor.spawn" => Some(&super::editor::SPAWN),
         "editor.extensions" => Some(&super::editor::EXTENSIONS),
         "editor.approve_extension" => Some(&super::editor::APPROVE_EXTENSION),
-        "editor.run_mode" => Some(&super::editor::RUN_MODE),
-        "editor.save_run_mode" => Some(&super::editor::SAVE_RUN_MODE),
         "events.read" => Some(&super::events::READ),
         "exec.start" => Some(&super::exec::START),
         "exec.read" => Some(&super::exec::READ),

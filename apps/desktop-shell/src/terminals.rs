@@ -94,7 +94,7 @@ fn plain(text: &str, most: usize) -> bool {
 }
 
 /// Whether a text is a SHA-256 digest in lowercase hex.
-fn is_digest(text: &str) -> bool {
+pub(crate) fn is_digest(text: &str) -> bool {
     let lower_hex = |byte: u8| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase();
     text.len() == 64 && text.bytes().all(lower_hex)
 }
@@ -350,6 +350,19 @@ const FOLDER_BYTES_MAX: usize = 4096;
 /// printable ASCII bytes, an empty or too long folder, an unknown access level, network or
 /// mode, or a digest that is not one.
 pub fn plan_of(reply: &Value) -> Result<Plan, String> {
+    planned(reply, &["sandboxed", "full"])
+}
+
+/// [`plan_of`] for the editor's terminal, which also runs at the `own_branch` level.
+///
+/// # Errors
+///
+/// As [`plan_of`].
+pub fn editor_plan_of(reply: &Value) -> Result<Plan, String> {
+    planned(reply, &["sandboxed", "own_branch", "full"])
+}
+
+fn planned(reply: &Value, levels: &[&str]) -> Result<Plan, String> {
     if let Some(code) = refusal(reply) {
         return Err(code);
     }
@@ -357,7 +370,7 @@ pub fn plan_of(reply: &Value) -> Result<Plan, String> {
     let plan = Plan::deserialize(&reply["plan"]).map_err(|_| malformed())?;
     let line = (1..=LINE_BYTES_MAX).contains(&plan.line.len())
         && plan.line.bytes().all(|byte| (b' '..=b'~').contains(&byte));
-    let said = matches!(plan.access.as_str(), "sandboxed" | "full")
+    let said = levels.contains(&plan.access.as_str())
         && matches!(plan.network.as_str(), "open" | "https" | "none")
         && matches!(plan.mode.as_str(), "type_and_run" | "type_only");
     let folder = (1..=FOLDER_BYTES_MAX).contains(&plan.folder.len());

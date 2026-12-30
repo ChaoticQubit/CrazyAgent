@@ -22,6 +22,7 @@ const reads = (extra = {}) => ({
   ...extra,
 });
 const drawn = async (plugin, input = HOME) => (await plugin.render(input)).page;
+const adds = (page) => actions(page).filter((id) => id.startsWith("adopt:"));
 
 test("waiting questions lead Needs you, by project name, and open that project's questions", async () => {
   const plugin = await loadPlugin("dashboard-ui", reads({
@@ -93,9 +94,24 @@ test("found folders skip projects, keep their order and Add project adopts one",
   const shown = texts(await drawn(plugin, FOUND));
   assert.ok(!shown.includes("beta"));
   assert.ok(shown.indexOf("alpha") < shown.indexOf("Gamma App"));
-  await plugin.act("adopt:1");
+  await plugin.act(adds(await drawn(plugin, FOUND))[1]);
   assert.deepEqual(plugin.calls.slice(-2), [["projects.adopt", { folder: "Gamma App" }], ["github.prompt_load", { project: "gamma-1" }]]);
   assert.ok(texts(await drawn(plugin, FOUND)).includes("Gamma App was added."));
+});
+
+test("a press on an earlier list adds nothing and says the list changed", async () => {
+  let listed = ["beta", "gamma"];
+  const plugin = await loadPlugin("dashboard-ui", reads({
+    "projects.found": () => ok({ folders: listed, more: false, readable: true }),
+    "projects.adopt": ok({ id: "beta-1", name: "beta" }),
+  }));
+  const [, gamma] = adds(await drawn(plugin, FOUND));
+  assert.deepEqual(adds(await drawn(plugin, FOUND))[1], gamma, "the same list keeps its presses");
+  listed = ["alpha", "beta", "gamma"];
+  await drawn(plugin, FOUND);
+  await plugin.act(gamma);
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "projects.adopt"), []);
+  assert.ok(texts(await drawn(plugin, FOUND)).includes("The list of folders changed, so nothing was added. Press Add project on the folder you want."));
 });
 
 test("a long folder list pages from the last name read", async () => {
@@ -119,8 +135,7 @@ test("no saved folder, refused reads and a refused adopt each say so or hide", a
   const gone = await loadPlugin("dashboard-ui", reads({
     "projects.found": ok({ folders: ["alpha"], more: false, readable: true }), "projects.adopt": refused("projects_folder_unknown"),
   }));
-  await drawn(gone, FOUND);
-  await gone.act("adopt:0");
+    await gone.act(adds(await drawn(gone, FOUND))[0]);
   assert.ok(texts(await drawn(gone, FOUND)).includes("That folder is no longer in your projects folder."));
 });
 

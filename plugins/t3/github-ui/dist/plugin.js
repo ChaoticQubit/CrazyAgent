@@ -1612,12 +1612,22 @@ function found(finding         )         {
 
 const hasHistory = (shown         )          => !shown.sends.startsWith("Every file");
 
-function blocked(project        , shown         )                  {
+function place(finding         , desktop         )                  {
+  if (!desktop || clean(finding.path) !== finding.path) return [text(found(finding))];
+  const kind = FINDING_KINDS[finding.kind] ?? "looks like a secret";
+  const open = button("Open in editor", `editor:show:-:${finding.line}`, [], { look: "quiet" });
+  return [
+    row(text(finding.path), open),
+    text(finding.line === 0 ? kind : `Line ${finding.line}: ${kind}`, "muted"),
+  ];
+}
+
+function blocked(project        , shown         , desktop         )                  {
   const history = hasHistory(shown);
   return [
     notice(sentence("github_publish_secret_found")),
     ...shown.findings.map((finding, at) => stack(
-      text(found(finding)),
+      ...place(finding, desktop),
       ...(history ? [] : [row(button("Leave this file out", `publish-exclude:${project}:${at}`))]),
     )),
     ...(shown.more ? [text("There are more. Check again after these.", "muted")] : []),
@@ -1652,7 +1662,7 @@ function finished(shown         )                  {
   ];
 }
 
-function inProgress(project        , open      , shown         )                  {
+function inProgress(project        , open      , shown         , desktop         )                  {
   if (shown.busy) {
     return [row(el({ kind: "status_chip", tone: "accent", text: "Working" }), text(BUSY[shown.step])),
       text("You can leave this page; it carries on.", "muted")];
@@ -1664,7 +1674,7 @@ function inProgress(project        , open      , shown         )                
       row(press("Discard", "discard-yes", project, "danger"), press("Keep it", "keep", project))];
   }
   if (shown.step === "lines" && shown.ready && shown.plan !== null) return approval(project, shown, shown.plan);
-  if (shown.step === "blocked") return blocked(project, shown);
+  if (shown.step === "blocked") return blocked(project, shown, desktop);
   return stopped(project, shown);
 }
 
@@ -1698,7 +1708,7 @@ async function publishPage(host      , input             )                      
   const shown = read.value;
   const body = open.form !== null
     ? await formCard(host, project, open.form)
-    : shown.step === "not_started" ? await unpublished(host, project, shown) : inProgress(project, open, shown);
+    : shown.step === "not_started" ? await unpublished(host, project, shown) : inProgress(project, open, shown, input.client === "desktop");
   return reply(card(heading("GitHub"), ...(open.note === "" ? [] : [notice(sentence(open.note))]), ...body), KINDS);
 }
 

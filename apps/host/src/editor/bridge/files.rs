@@ -88,20 +88,32 @@ impl Served {
     }
 
     /// Has the open editor show a file or folder of the project, or of one agent's worktree,
-    /// and waits until it did. Inputs: the agent, none for the project, and the path below
-    /// that folder. The editor is given the place with every link followed.
+    /// and waits until it did. Inputs: the agent, none for the project, the path below that
+    /// folder and the line to stand on, counted from 1. The editor is given the place with
+    /// every link followed.
     ///
     /// # Errors
     ///
     /// A fixed code, on which nothing is shown later either.
-    pub(crate) fn reveal(&self, agent: Option<&str>, path: &str) -> Result<(), String> {
+    pub(crate) fn reveal(
+        &self,
+        agent: Option<&str>,
+        path: &str,
+        line: Option<u32>,
+    ) -> Result<(), String> {
+        if line == Some(0) {
+            return Err(INVALID.to_owned());
+        }
         let folder = match agent {
             None => self.root.clone(),
             Some(id) => self.worktree(id)?.1,
         };
         let (place, _) = within(&folder, path)?;
         let place = place.to_str().ok_or(INVALID)?;
-        let what = json!({ "kind": "reveal", "path": place });
+        let mut what = json!({ "kind": "reveal", "path": place });
+        if let Some(line) = line {
+            what["line"] = line.into();
+        }
         self.asks.put(what, ANSWER_WAIT).map_err(str::to_owned)
     }
 

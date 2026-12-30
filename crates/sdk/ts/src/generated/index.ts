@@ -180,8 +180,6 @@ export const CAPABILITIES: readonly Capability[] = [
   editor.SPAWN,
   editor.EXTENSIONS,
   editor.APPROVE_EXTENSION,
-  editor.RUN_MODE,
-  editor.SAVE_RUN_MODE,
   events.READ,
   exec.START,
   exec.READ,

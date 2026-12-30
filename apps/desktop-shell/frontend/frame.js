@@ -79,7 +79,7 @@ export function createFrame(env) {
       if (from !== null) follow(reply.go, from);
     },
   });
-  const act = createPageActs({ document: doc, terminals: env.terminals, ask, route: address.route, go: (hash) => goHash(hash), pool });
+  const act = createPageActs({ document: doc, terminals: env.terminals, ask, route: address.route, go: (hash) => goHash(hash), pool, editor: env.editor });
   const pages = createPages({ document: doc, places, route: address.route, switched, pool, notices, act });
   const overlays = createOverlays({
     document: doc, layer, shell, main, places, route: address.route, pages, pool,

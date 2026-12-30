@@ -66,6 +66,20 @@ test("a reveal shows a file, selects a folder and is answered", async (t) => {
   ]);
 });
 
+test("a reveal of a line opens the file with that line selected", async (t) => {
+  const root = project(t);
+  const stand = editor({ folders: [["Project", root]] });
+  const path = join(root, "src/a.ts");
+  const asks = [
+    { ask: 1, kind: "reveal", path, line: 12 },
+    { ask: 2, kind: "reveal", path, line: 0 },
+  ];
+  const { answers } = await begun(t, stand, asks);
+  assert.deepEqual(answers, [{ ask: 1, done: true }, { ask: 2, done: false }]);
+  assert.equal(stand.ran.length, 1);
+  assert.deepEqual(stand.ran[0][2].selection.at, [11, 0, 11, 0]);
+});
+
 test("a path outside the workspace, a gone one and an unknown ask are shown nowhere and said so", async (t) => {
   const root = project(t);
   const stand = editor({ folders: [["Project", join(root, "src")]] });

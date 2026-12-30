@@ -381,23 +381,6 @@ impl editor::Provide for Unprovided {
     ) -> Result<sdk::generated::editor::Extension, Refusal> {
         Err(unprovided())
     }
-
-    fn run_mode(
-        &self,
-        _caller: &'static str,
-        _project: alloc::string::String,
-    ) -> Result<sdk::generated::editor::RunMode, Refusal> {
-        Err(unprovided())
-    }
-
-    fn save_run_mode(
-        &self,
-        _caller: &'static str,
-        _project: alloc::string::String,
-        _mode: sdk::generated::editor::RunMode,
-    ) -> Result<(), Refusal> {
-        Err(unprovided())
-    }
 }
 
 impl events::Provide for Unprovided {

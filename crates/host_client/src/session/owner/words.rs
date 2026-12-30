@@ -101,9 +101,6 @@ pub(super) const ACTIONS: &[Action] = actions![
     "editor.approve_extension" "Approve an editor extension"
         "This project's editor gets this exact version. An extension reads and changes the files the editor can reach."
         ["project" "Project", "id" "Extension", "version" "Version"];
-    "editor.save_run_mode" "Change how the editor runs commands"
-        "Decides whether a command from the editor's pages is run, only typed, or refused in a project terminal."
-        ["project" "Project", "mode" "Commands"];
     "folders.keep_found" "Copy skills from your other coding tools"
         "The app keeps its own copy of each skill named below." ["names" "Skill"];
     "mcp.approve" "Approve an MCP server"

@@ -47,7 +47,7 @@ function files(paging: Paging, refusal: Refusal | null): Tree {
  * the files changed since. Inputs: the host, the agent's id, the page and what is shown.
  * Output: the diff's section and why the files were not read, if they were not. */
 async function look(
-  host: Host, id: string, paging: Paging, shown: Shown,
+  host: Host, id: string, paging: Paging, shown: Shown, from: string | null,
 ): Promise<{ readonly diff: Section; readonly refusal: Refusal | null }> {
   let refusal: Refusal | null = null;
   const list = async (): Promise<void> => {
@@ -56,7 +56,7 @@ async function look(
     else refusal = read.refusal;
   };
   const first = shown.read === null;
-  const [diff] = await Promise.all([review(host, shown), paging.read === null ? list() : null]);
+  const [diff] = await Promise.all([review(host, shown, from), paging.read === null ? list() : null]);
   const unnamed = paging.read !== null && paging.read.total > 0 && paging.read.files.every((file) => file.part == null);
   if (first && shown.read !== null && !diff.unshown && unnamed) await list();
   return { diff, refusal };
@@ -77,13 +77,15 @@ function choices(agent: Agent, shown: Shown, { acceptable, unshown, reading: lat
 }
 
 /** One change set: whose it is, its files and what the owner may do with it. Inputs: the
- * host, the agent, the page of files, what is shown of the diff and the form that commits the
- * owner's files, when it is needed. Output: the tree and whether the host still reads the
- * change. */
+ * host, the agent, the page of files, what is shown of the diff, the form that commits the
+ * owner's files, when it is needed, and whether the desktop app draws it. Output: the tree and
+ * whether the host still reads the change. */
 export async function detail(
-  host: Host, agent: Agent, paging: Paging, shown: Shown, commit: readonly Tree[],
+  host: Host, agent: Agent, paging: Paging, shown: Shown, commit: readonly Tree[], desktop: boolean,
 ): Promise<{ tree: Tree; reading: boolean }> {
-  const { diff, refusal } = await look(host, agent.id, paging, shown);
+  const kept = agent.state !== "accepted" && agent.state !== "discarded";
+  const from = desktop && kept && actionable(agent.id) ? agent.id : null;
+  const { diff, refusal } = await look(host, agent.id, paging, shown, from);
   const late = diff.reading || (refusal !== null && reading(refusal));
   const table = diff.unshown ? [] : [files(paging, refusal)];
   const tree = el(

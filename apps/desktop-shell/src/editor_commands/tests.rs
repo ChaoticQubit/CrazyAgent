@@ -8,7 +8,8 @@ use host_client::session::{Lost, Phase};
 use serde_json::{Value, json};
 
 use super::view::{started, workbench};
-use super::{public, seats};
+use super::wanted::{answer, request};
+use super::{Action, public, seats};
 
 const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
@@ -307,4 +308,85 @@ fn the_open_editors_reach_the_page_as_ids_and_names_only() {
         Err("editor_closed".to_owned())
     );
     assert_eq!(seats(&json!({})), Err("editor_reply_malformed".to_owned()));
+}
+
+fn action(sent: Value) -> Action {
+    serde_json::from_value(sent).unwrap()
+}
+
+#[test]
+fn a_saved_command_is_planned_and_run_by_its_line_and_digest_alone() {
+    let digest = "ab".repeat(32);
+    let plan = action(json!({ "plan": { "version": 3, "line": 1 } }));
+    let (phase, body) = request(&plan, "p1").unwrap().unwrap();
+    assert_eq!(phase, Phase::Act);
+    assert_eq!(
+        body,
+        json!({ "do": "run_plan", "project": "p1", "version": 3, "line": 1 })
+    );
+    let run = action(json!({ "run": { "version": 3, "line": 1, "digest": digest } }));
+    let (_, body) = request(&run, "p1").unwrap().unwrap();
+    assert_eq!(
+        body,
+        json!({ "do": "run", "project": "p1", "version": 3, "line": 1, "digest": digest })
+    );
+    let forged = action(json!({ "run": { "version": 3, "line": 1, "digest": "ls" } }));
+    assert_eq!(
+        request(&forged, "p1").err().as_deref(),
+        Some("editor_command_invalid")
+    );
+    let typed = json!({ "run": { "version": 3, "line": 1, "digest": digest, "text": "ls" } });
+    assert!(serde_json::from_value::<Action>(typed).is_err());
+    assert_eq!(request(&action(json!("state")), "p1"), Ok(None));
+}
+
+#[test]
+fn a_plan_of_any_level_reaches_the_owner_and_a_run_answers_without_the_terminal() {
+    let plan = action(json!({ "plan": { "version": 3, "line": 1 } }));
+    let digest = "ab".repeat(32);
+    let told = json!({ "plan": {
+        "line": "make", "folder": "/a", "project": "a", "access": "own_branch",
+        "network": "open", "mode": "type_only", "digest": digest,
+    } });
+    assert_eq!(answer(&plan, &told).unwrap()["access"], "own_branch");
+    let run = action(json!({ "run": { "version": 3, "line": 1, "digest": digest } }));
+    assert_eq!(
+        answer(&run, &json!({ "terminal": "shell-1" })),
+        Ok(json!({ "ran": true }))
+    );
+    assert_eq!(
+        answer(&run, &json!({ "refused": "editor_not_listening" })),
+        Err("editor_not_listening".to_owned())
+    );
+    assert_eq!(
+        answer(&run, &json!({})),
+        Err("editor_reply_malformed".to_owned())
+    );
+}
+
+#[test]
+fn a_file_is_shown_by_its_plain_path_and_an_agent_by_its_name() {
+    let shown = action(json!({ "reveal": { "path": "src/a.ts", "agent": "a1", "line": 4 } }));
+    let (phase, body) = request(&shown, "p1").unwrap().unwrap();
+    assert_eq!(phase, Phase::Act);
+    assert_eq!(
+        body,
+        json!({ "do": "reveal", "project": "p1", "agent": "a1", "path": "src/a.ts", "line": 4 })
+    );
+    assert_eq!(
+        answer(&shown, &json!({ "shown": true })),
+        Ok(json!({ "shown": true }))
+    );
+    for forged in [
+        json!({ "reveal": { "path": "a\nb" } }),
+        json!({ "reveal": { "path": "" } }),
+        json!({ "reveal": { "path": "a".repeat(4097) } }),
+        json!({ "reveal": { "path": "a", "agent": "../x" } }),
+    ] {
+        assert_eq!(
+            request(&action(forged.clone()), "p1").err().as_deref(),
+            Some("editor_path_invalid"),
+            "{forged}"
+        );
+    }
 }

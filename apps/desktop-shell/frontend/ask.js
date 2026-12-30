@@ -20,11 +20,15 @@ export const NO_DIALOG = "The folder window did not open. Try again.";
 
 const DECLINED = Object.freeze({ approve: false });
 
-const ACCESS = Object.freeze({ sandboxed: "Sandboxed", full: "Full access" });
+const ACCESS = Object.freeze({ sandboxed: "Sandboxed", own_branch: "Own branch", full: "Full access" });
 const NETWORK = Object.freeze({ open: "Open", https: "Port 443 only", none: "None" });
 const MODES = Object.freeze({
   type_and_run: Object.freeze({ verb: "Run", says: "It runs in a new terminal of this project, with the access shown above." }),
   type_only: Object.freeze({ verb: "Type it", says: "It is typed into a new terminal of this project. You press Enter." }),
+});
+const IN_EDITOR = Object.freeze({
+  type_and_run: "It runs in a new terminal of the project's editor, with the access shown above.",
+  type_only: "It is typed into a new terminal of the project's editor. You press Enter.",
 });
 const CHANGED = "This changed since you confirmed it, so nothing ran. Check it again.";
 const UNTRUSTED = "An agent or this project wrote this line. CrazyAgent can't tell what it does. Run it only if you trust it.";
@@ -98,7 +102,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
       ["Network", full ? "Not limited" : NETWORK[plan.network]]]) {
       rows.append(el("dt", "ask-row", label), el("dd", "ask-value", value));
     }
-    const words = el("p", "ask-words", mode.says);
+    const words = el("p", "ask-words", plan.place === "editor" ? IN_EDITOR[plan.mode] : mode.says);
     words.setAttribute("id", "ask-words");
     const pinned = el("div", "ask-pinned");
     pinned.setAttribute("id", "ask-pinned");

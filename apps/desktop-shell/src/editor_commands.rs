@@ -136,8 +136,8 @@ impl Editor {
 }
 
 /// The one action the page asks of the host itself.
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     /// Where the build stands.
     State,
@@ -147,11 +147,25 @@ pub enum Action {
     Close,
     /// Names the editors that are open.
     Seats,
+    /// What the owner is shown of one saved command before the editor's terminal runs it.
+    Plan { version: u64, line: u32 },
+    /// Runs the planned command in a new terminal the open editor shows.
+    Run {
+        version: u64,
+        line: u32,
+        digest: String,
+    },
+    /// Shows a file of the project, or of one agent's copy, in the open editor.
+    Reveal {
+        agent: Option<String>,
+        path: String,
+        line: Option<u32>,
+    },
 }
 
-/// Where the build stands, a fetch of it, the open editors or the end of the project's editor.
-/// Output: the host's reply without any address or path; `running` stays true when the owner
-/// keeps it.
+/// Where the build stands, a fetch of it, the open editors, the end of the project's editor,
+/// a saved command's plan and its run there, or a file shown there. Output: the host's reply without any address or
+/// path but the folder a plan names; `running` stays true when the owner keeps it.
 ///
 /// # Errors
 ///
@@ -166,6 +180,10 @@ pub async fn editor_ask(
         return Err("editor_platform_unqualified".to_owned());
     }
     let project = named(&project)?;
+    if let Some((phase, body)) = wanted::request(&action, project)? {
+        let reply = editor.ask(phase, body).await;
+        return wanted::answer(&action, &reply.map_err(|lost| lost.code().to_owned())?);
+    }
     let (phase, body) = match action {
         Action::State => (Phase::Render, json!({ "do": "state", "project": project })),
         Action::Fetch => (Phase::Act, json!({ "do": "fetch" })),
@@ -177,6 +195,9 @@ pub async fn editor_ask(
         Action::Close => return public(editor.close(project).await?),
         #[cfg(not(target_os = "macos"))]
         Action::Close => return Err("editor_platform_unqualified".to_owned()),
+        Action::Plan { .. } | Action::Run { .. } | Action::Reveal { .. } => {
+            return Err("editor_command_invalid".to_owned());
+        }
     };
     let reply = editor.ask(phase, body).await;
     public(reply.map_err(|lost| lost.code().to_owned())?)
@@ -364,6 +385,7 @@ mod ends;
 mod keeper;
 #[cfg(target_os = "macos")]
 mod view;
+mod wanted;
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;

@@ -1289,7 +1289,29 @@ function about(file          )         {
   ];
 }
 
-function body(read      , after        )         {
+function firstLine(data            )         {
+  const found = /^@.[^\n]*?\+([0-9]{1,9})/mu.exec(new TextDecoder().decode(data));
+  return found === null ? 0 : Number(found[1]);
+}
+
+function showable(file          )          {
+  const name = file.new_path ?? "";
+  const mode = file.new_mode ?? file.old_mode;
+  return file.status !== "deleted" && name !== "" && path(name) === name && kind(mode) === "";
+}
+
+function opened(file          , agent        , line        )         {
+  const [first, ...notes] = about(file);
+  const moved = file.status === "renamed" || file.status === "copied";
+  const status = STATUS[file.status] ?? visible(file.status);
+  const said = moved ? `${status}: ${path(file.old_path)} →` : `${status}:`;
+  return first === undefined ? [] : [
+    row(text(said), text(file.new_path ?? ""), button("Open in editor", `editor:show:${agent}:${line}`, [], { look: "quiet" })),
+    ...notes,
+  ];
+}
+
+function body(read      , after        , lines        , agent               )         {
   const file = read.files[0];
   const count = `${read.total} changed ${read.total === 1 ? "file" : "files"}`;
   const pager = [
@@ -1308,7 +1330,7 @@ function body(read      , after        )         {
   if (file === undefined) return [text("No changes to show.", "muted")];
   return [
     text(`Part ${after + 1} of ${read.pages}, ${count}`, "muted"),
-    ...about(file),
+    ...(agent !== null && showable(file) ? opened(file, agent, lines) : about(file)),
     ...blocks(path(file.new_path ?? file.old_path), read.lines),
     ...(read.continued ? [text("This file continues in the next part.", "muted")] : []),
     ...turns,
@@ -1334,7 +1356,7 @@ async function turn(host      , shown       , part        )                     
   return null;
 }
 
-async function review(host      , shown       )                   {
+async function review(host      , shown       , agent               )                   {
   let late = false;
   if (shown.read === null) {
     const first = await diff(host, shown.id, shown.part);
@@ -1347,7 +1369,7 @@ async function review(host      , shown       )                   {
   } else if (!shown.turned) late = (await unchanged(host, shown)).reading;
   shown.turned = false;
   return {
-    tree: stack(heading("Diff"), ...body(shown.read, shown.part)),
+    tree: stack(heading("Diff"), ...body(shown.read, shown.part, firstLine(shown.read.lines), agent)),
     acceptable: !shown.newer && shown.read.tree !== "",
     unshown: shown.read.cut,
     reading: late,
@@ -1445,7 +1467,7 @@ function files(paging        , refusal                )       {
 }
 
 async function look(
-  host      , id        , paging        , shown       ,
+  host      , id        , paging        , shown       , from               ,
 )                                                                        {
   let refusal                 = null;
   const list = async ()                => {
@@ -1454,7 +1476,7 @@ async function look(
     else refusal = read.refusal;
   };
   const first = shown.read === null;
-  const [diff] = await Promise.all([review(host, shown), paging.read === null ? list() : null]);
+  const [diff] = await Promise.all([review(host, shown, from), paging.read === null ? list() : null]);
   const unnamed = paging.read !== null && paging.read.total > 0 && paging.read.files.every((file) => file.part == null);
   if (first && shown.read !== null && !diff.unshown && unnamed) await list();
   return { diff, refusal };
@@ -1475,9 +1497,11 @@ function choices(agent       , shown       , { acceptable, unshown, reading: lat
 }
 
 async function detail(
-  host      , agent       , paging        , shown       , commit                 ,
+  host      , agent       , paging        , shown       , commit                 , desktop         ,
 )                                            {
-  const { diff, refusal } = await look(host, agent.id, paging, shown);
+  const kept = agent.state !== "accepted" && agent.state !== "discarded";
+  const from = desktop && kept && actionable(agent.id) ? agent.id : null;
+  const { diff, refusal } = await look(host, agent.id, paging, shown, from);
   const late = diff.reading || (refusal !== null && reading(refusal));
   const table = diff.unshown ? [] : [files(paging, refusal)];
   const tree = el(
@@ -1646,7 +1670,7 @@ function commitForm(id        )         {
   ];
 }
 
-async function changesPage(host      , project        )                                            {
+async function changesPage(host      , project        , desktop         )                                            {
   const all = await list(host, project, page.older);
   if (!all.ok && page.agent === null) return { tree: failed("changes", all.refusal), waiting: false };
   const agents = all.ok ? all.value.items : [];
@@ -1670,7 +1694,7 @@ async function changesPage(host      , project        )                         
   ];
   const card = shown === null
     ? null
-    : await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []);
+    : await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : [], desktop);
   const nothing = reading ? [wait()] : [
     el({ kind: "empty", text: "No changes yet" }),
     text("When an agent edits files, its changes wait here for you to review and accept.", "muted"),
@@ -1703,7 +1727,7 @@ async function render(host      , input             )                       {
     page.draft = none(page.draft.turn);
     pick("");
   }
-  const { tree, waiting } = await changesPage(host, page.project);
+  const { tree, waiting } = await changesPage(host, page.project, input.client === "desktop");
   return reply(tree, waiting ? [...KINDS, TICK] : KINDS);
 }
 

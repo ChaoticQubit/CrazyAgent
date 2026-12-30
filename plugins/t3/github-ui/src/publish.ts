@@ -142,12 +142,24 @@ function found(finding: Finding): string {
 /** Whether what is sent is the project's own commits, where leaving a file out removes nothing. */
 const hasHistory = (shown: Publish): boolean => !shown.sends.startsWith("Every file");
 
-function blocked(project: string, shown: Publish): readonly Tree[] {
+/** One finding: its place and kind, and in the desktop app, for a path written as it is,
+ * the press that opens the file there in the editor. */
+function place(finding: Finding, desktop: boolean): readonly Tree[] {
+  if (!desktop || clean(finding.path) !== finding.path) return [text(found(finding))];
+  const kind = FINDING_KINDS[finding.kind] ?? "looks like a secret";
+  const open = button("Open in editor", `editor:show:-:${finding.line}`, [], { look: "quiet" });
+  return [
+    row(text(finding.path), open),
+    text(finding.line === 0 ? kind : `Line ${finding.line}: ${kind}`, "muted"),
+  ];
+}
+
+function blocked(project: string, shown: Publish, desktop: boolean): readonly Tree[] {
   const history = hasHistory(shown);
   return [
     notice(sentence("github_publish_secret_found")),
     ...shown.findings.map((finding, at) => stack(
-      text(found(finding)),
+      ...place(finding, desktop),
       ...(history ? [] : [row(button("Leave this file out", `publish-exclude:${project}:${at}`))]),
     )),
     ...(shown.more ? [text("There are more. Check again after these.", "muted")] : []),
@@ -182,7 +194,7 @@ function finished(shown: Publish): readonly Tree[] {
   ];
 }
 
-function inProgress(project: string, open: Open, shown: Publish): readonly Tree[] {
+function inProgress(project: string, open: Open, shown: Publish, desktop: boolean): readonly Tree[] {
   if (shown.busy) {
     return [row(el({ kind: "status_chip", tone: "accent", text: "Working" }), text(BUSY[shown.step])),
       text("You can leave this page; it carries on.", "muted")];
@@ -194,7 +206,7 @@ function inProgress(project: string, open: Open, shown: Publish): readonly Tree[
       row(press("Discard", "discard-yes", project, "danger"), press("Keep it", "keep", project))];
   }
   if (shown.step === "lines" && shown.ready && shown.plan !== null) return approval(project, shown, shown.plan);
-  if (shown.step === "blocked") return blocked(project, shown);
+  if (shown.step === "blocked") return blocked(project, shown, desktop);
   return stopped(project, shown);
 }
 
@@ -231,7 +243,7 @@ export async function publishPage(host: Host, input: RenderInput): Promise<Rende
   const shown = read.value;
   const body = open.form !== null
     ? await formCard(host, project, open.form)
-    : shown.step === "not_started" ? await unpublished(host, project, shown) : inProgress(project, open, shown);
+    : shown.step === "not_started" ? await unpublished(host, project, shown) : inProgress(project, open, shown, input.client === "desktop");
   return reply(card(heading("GitHub"), ...(open.note === "" ? [] : [notice(sentence(open.note))]), ...body), KINDS);
 }
 

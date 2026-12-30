@@ -3092,7 +3092,10 @@ async function commandsSection(host      , project        , selected        , de
       text(shown),
       ...(desktop && shown === item.text && !CHANGED.has(item.problem) ? [button("Copy", `copy-line:${at}`)] : []),
       ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
-        : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
+        : run ? [
+          button("Run", `term:run:${project}:${version}:${at}`),
+          button("Run in editor", `editor:run:${project}:${version}:${at}`, [], { look: "quiet" }),
+        ] : []),
     ));
   });
   return [
