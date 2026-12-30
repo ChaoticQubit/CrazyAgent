@@ -198,8 +198,9 @@ fn a_terminal_is_asked_how_it_draws_and_no_answer_counts_as_uneven() {
         (narrow, joined)
     };
     assert_eq!(asked(&[Some((6, 0)), Some((8, 0))]), (true, true));
-    assert_eq!(asked(&[Some((12, 0)), Some((7, 0))]), (false, true));
+    assert_eq!(asked(&[Some((12, 0)), Some((8, 0))]), (false, true));
     assert_eq!(asked(&[Some((6, 0)), Some((14, 0))]), (true, false));
+    assert_eq!(asked(&[Some((6, 0)), Some((6, 0))]), (true, false));
     assert_eq!(asked(&[Some((2, 1)), Some((4, 1))]), (false, false));
     assert_eq!(asked(&[None]), (false, false));
 }

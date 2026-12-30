@@ -236,7 +236,7 @@ fn joined_letters_have_a_limit_and_every_one_of_them_shows() {
         let shown = seen(&joined);
         let span = Span::raw(&*shown);
         for drawn in span.styled_graphemes(Style::default()) {
-            assert!(drawn.symbol.len() <= 32, "{:?}", drawn.symbol);
+            assert!(drawn.symbol.len() <= 31, "{:?}", drawn.symbol);
             assert!(width(drawn.symbol) <= 8, "{:?}", drawn.symbol);
         }
         let code = format!("\\u{:04x}", u32::from(one.chars().next().unwrap()));
@@ -252,6 +252,8 @@ fn marks_past_what_a_terminal_keeps_on_one_letter_are_counted() {
     let mark = "\u{10a01}";
     let shown = seen(&format!("a{}b", mark.repeat(8)));
     assert_eq!(shown, format!("a{}[+1 marks]b", mark.repeat(7)));
+    let shown = seen(&format!("\u{10a00}{}b", mark.repeat(7)));
+    assert_eq!(shown, format!("\u{10a00}{}[+1 marks]b", mark.repeat(6)));
 }
 
 #[test]
