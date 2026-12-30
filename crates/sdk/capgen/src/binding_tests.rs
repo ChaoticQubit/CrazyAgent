@@ -62,7 +62,7 @@ fn host_mod_rs_equals_capgen_output() {
 }
 
 /// The stems the prod binding serves through a plugin, not through a kernel provider.
-const SERVED: [&str; 11] = [
+const SERVED: [&str; 12] = [
     "agent_desk",
     "app_settings",
     "context",
@@ -71,6 +71,7 @@ const SERVED: [&str; 11] = [
     "installer",
     "mcp",
     "model",
+    "packs",
     "projects",
     "setup",
     "workflow",
@@ -201,7 +202,7 @@ fn the_host_binding_is_generated_for_every_capability() {
         "no capability without inputs"
     );
     assert_eq!(flat.matches("self.caller.call(").count(), count);
-    assert_eq!(served, 189);
+    assert_eq!(served, 200);
     assert_eq!(flat.matches("self.caller.serve(").count(), served);
     assert!(flat.contains(
         "fnsettings_save_quit(&self,settings:sdk::generated::settings::QuitSettings,)->Result<(),Refusal>{self.caller.call(&settings::SAVE_QUIT,settings,settings::check_save_quit_input,|settings|{self.providers.settings.save_quit(self.caller.plugin(),settings)},settings::check_save_quit_output,)}"
@@ -291,13 +292,13 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
     let prod: String = binding_from_caps()[0].1.split_whitespace().collect();
     assert!(
         prod.contains(
-            "pubstructServed<'p>{pubagent_desk:&'pdynagent_desk::Serve,pubapp_settings:&'pdynapp_settings::Serve,pubcontext:&'pdyncontext::Serve,pubgithub:&'pdyngithub::Serve,pubharness:&'pdynharness::Serve,pubinstaller:&'pdyninstaller::Serve,pubmcp:&'pdynmcp::Serve,pubmodel:&'pdynmodel::Serve,pubprojects:&'pdynprojects::Serve,pubsetup:&'pdynsetup::Serve,pubworkflow:&'pdynworkflow::Serve,}"
+            "pubstructServed<'p>{pubagent_desk:&'pdynagent_desk::Serve,pubapp_settings:&'pdynapp_settings::Serve,pubcontext:&'pdyncontext::Serve,pubgithub:&'pdyngithub::Serve,pubharness:&'pdynharness::Serve,pubinstaller:&'pdyninstaller::Serve,pubmcp:&'pdynmcp::Serve,pubmodel:&'pdynmodel::Serve,pubpacks:&'pdynpacks::Serve,pubprojects:&'pdynprojects::Serve,pubsetup:&'pdynsetup::Serve,pubworkflow:&'pdynworkflow::Serve,}"
         ),
         "{prod}"
     );
     assert!(
         prod.contains(
-            "pubconstNONE:Served<'static>=Served{agent_desk:&Unserved,app_settings:&Unserved,context:&Unserved,github:&Unserved,harness:&Unserved,installer:&Unserved,mcp:&Unserved,model:&Unserved,projects:&Unserved,setup:&Unserved,workflow:&Unserved,};"
+            "pubconstNONE:Served<'static>=Served{agent_desk:&Unserved,app_settings:&Unserved,context:&Unserved,github:&Unserved,harness:&Unserved,installer:&Unserved,mcp:&Unserved,model:&Unserved,packs:&Unserved,projects:&Unserved,setup:&Unserved,workflow:&Unserved,};"
         )
     );
     for capability in ["ACCOUNTS", "PICK", "USAGE"] {
@@ -327,7 +328,7 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
             "{call}"
         );
     }
-    assert_eq!(prod.matches("self.caller.serve(").count(), 189);
+    assert_eq!(prod.matches("self.caller.serve(").count(), 200);
     let flat: String = served_binding()[0].1.split_whitespace().collect();
     assert!(
         flat.starts_with(

@@ -2,6 +2,7 @@
 //! can open. A copy is named by the SHA-256 of its content, written whole or not at all, and
 //! read only while it still has that content.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,44 @@ const ENTRIES_MAX: usize = 2 * FILES_MAX;
 
 /// The most bytes of a file one read answers.
 const PART_BYTES: usize = 32 * 1024;
+
+/// The two folders at a picked folder's top that a copy keeps although their names are hidden.
+const MANIFEST_FOLDERS: [&str; 2] = [".claude-plugin", ".codex-plugin"];
+
+/// The endings, starts and words of a file name that marks a key or a password.
+const KEY_ENDINGS: [&str; 12] = [
+    ".asc",
+    ".env",
+    ".gpg",
+    ".jks",
+    ".kdbx",
+    ".key",
+    ".keystore",
+    ".p12",
+    ".p8",
+    ".pem",
+    ".pfx",
+    ".ppk",
+];
+const KEY_STARTS: [&str; 4] = ["id_dsa", "id_ecdsa", "id_ed25519", "id_rsa"];
+const KEY_WORDS: [&str; 13] = [
+    "apikey",
+    "credential",
+    "credentials",
+    "key",
+    "keys",
+    "kubeconfig",
+    "password",
+    "passwords",
+    "secret",
+    "secrets",
+    "serviceaccount",
+    "token",
+    "tokens",
+];
+
+/// Two words that mark a key side by side, as in a service account's file.
+const KEY_PAIR: [&str; 2] = ["service", "account"];
 
 /// The start of the name of a copy that is not yet, or no longer, a kept folder.
 const PARTIAL: &str = ".partial-";
@@ -65,14 +104,19 @@ struct Left {
     files: usize,
     bytes: usize,
     entries: usize,
+    skipped: fn(&str) -> bool,
+    /// The paths `skipped` named, in the order they were met.
+    left_out: Vec<String>,
 }
 
 impl Left {
-    fn new() -> Self {
+    fn new(skipped: fn(&str) -> bool) -> Self {
         Self {
             files: FILES_MAX,
             bytes: BYTES_MAX,
             entries: ENTRIES_MAX,
+            skipped,
+            left_out: Vec::new(),
         }
     }
 }
@@ -90,10 +134,40 @@ impl Tree {
     }
 
     fn read_watched(root: &Path, watch: Watch<'_>) -> Result<Self, &'static str> {
+        Ok(Self::read_without(root, |_| false, watch)?.0)
+    }
+
+    /// Reads a folder but for the paths `skipped` names, which are never opened. Output: its
+    /// content and those paths.
+    fn read_without(
+        root: &Path,
+        skipped: fn(&str) -> bool,
+        watch: Watch<'_>,
+    ) -> Result<(Self, Vec<String>), &'static str> {
         let mut entries = Vec::new();
-        walk::read(root, &mut Left::new(), &mut entries, watch)?;
+        let mut left = Left::new(skipped);
+        walk::read(root, &mut left, &mut entries, watch)?;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Self(entries))
+        Ok((Self(entries), left.left_out))
+    }
+
+    /// The content without the folders no file is in.
+    fn without_empty(mut self) -> Self {
+        let held: BTreeSet<String> = self
+            .0
+            .iter()
+            .filter(|entry| entry.file.is_some())
+            .flat_map(|entry| {
+                entry
+                    .path
+                    .match_indices('/')
+                    .map(|(at, _)| &entry.path[..at])
+            })
+            .map(str::to_owned)
+            .collect();
+        self.0
+            .retain(|entry| entry.file.is_some() || held.contains(&entry.path));
+        self
     }
 
     /// The digest that names this content: each entry's kind, path and bytes, each length
@@ -173,12 +247,50 @@ fn is_id(id: &str) -> bool {
 
 /// Whether a name is one the owner can read as it is.
 fn shown(name: &str) -> bool {
-    !name.chars().any(|mark| {
-        mark.is_control()
-            || matches!(mark, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
-    })
+    !name.chars().any(char::is_control) && !sdk::text::hides(name)
+}
+
+/// Whether a picked folder's entry stays out of the app's copy: a hidden one but a manifest
+/// folder, or one whose name marks a key or a password.
+fn left_out(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.starts_with('.') {
+        true => !MANIFEST_FOLDERS.contains(&path),
+        false => marks_a_key(name),
+    }
+}
+
+/// The lower-case words of a name, split at each mark that is no letter or digit and at each
+/// capital that starts a word.
+fn words(name: &str) -> Vec<String> {
+    let marks: Vec<char> = name.chars().collect();
+    let mut words = vec![String::new()];
+    for (at, &mark) in marks.iter().enumerate() {
+        let after_small = at > 0 && !marks[at - 1].is_uppercase();
+        let before_small = marks.get(at + 1).is_some_and(|next| next.is_lowercase());
+        if !mark.is_alphanumeric() || (mark.is_uppercase() && (after_small || before_small)) {
+            words.push(String::new());
+        }
+        if mark.is_alphanumeric() {
+            let word = words.last_mut().expect("one word at least");
+            word.extend(mark.to_lowercase());
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+/// Whether a name ends or starts as a key file does, or holds a word for one, its words split
+/// at its capitals or not.
+fn marks_a_key(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let parts = words(name);
+    let mut whole = lower.split(|mark: char| !mark.is_alphanumeric());
+    parts.iter().any(|word| KEY_WORDS.contains(&word.as_str()))
+        || whole.any(|word| KEY_WORDS.contains(&word))
+        || parts.windows(2).any(|pair| pair == KEY_PAIR)
+        || KEY_STARTS.iter().any(|start| lower.starts_with(start))
+        || KEY_ENDINGS.iter().any(|ending| lower.ends_with(ending))
 }
 
 /// The kept copy an id names, read whole and checked against the id.
@@ -206,28 +318,34 @@ pub(crate) fn stored(state_root: &Path, id: &str) -> Result<Tree, &'static str> 
     }
 }
 
-/// Keeps the app's own copy of a folder. Inputs: the state folder and the picked folder by
-/// its real path. Output: the copy's id, the same for the same content.
+/// A copy the app keeps: its id, the same for the same content, and the picked folder's paths
+/// that are not in it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub(crate) id: String,
+    pub(crate) left_out: Vec<String>,
+}
+
+/// Keeps the app's own copy of a folder, but for hidden files, those named like a key and
+/// folders with nothing left in them. Inputs: the state folder and the picked folder by its
+/// real path. Output: the copy.
 ///
 /// # Errors
 ///
 /// What [`Tree::read`] refuses, `folders_empty` for a folder with no file,
 /// `folders_unsupported` where no link-free copy can be made and `folders_failed` for a copy
 /// that cannot be written, which leaves nothing behind.
-pub(crate) fn keep(state_root: &Path, picked: &Path) -> Result<String, &'static str> {
+pub(crate) fn keep(state_root: &Path, picked: &Path) -> Result<Kept, &'static str> {
     keep_watched(state_root, picked, &|_| Ok(()))
 }
 
-fn keep_watched(
-    state_root: &Path,
-    picked: &Path,
-    watch: Watch<'_>,
-) -> Result<String, &'static str> {
+fn keep_watched(state_root: &Path, picked: &Path, watch: Watch<'_>) -> Result<Kept, &'static str> {
     if !cfg!(unix) {
         return Err("folders_unsupported");
     }
-    let tree = Tree::read_watched(picked, watch)?;
-    if tree.0.iter().all(|entry| entry.file.is_none()) {
+    let (tree, left_out) = Tree::read_without(picked, left_out, watch)?;
+    let tree = tree.without_empty();
+    if tree.0.is_empty() {
         return Err("folders_empty");
     }
     let id = tree.id();
@@ -243,14 +361,14 @@ fn keep_watched(
     }
     sweep(&store).map_err(failed)?;
     if stored(state_root, &id).is_ok() {
-        return Ok(id);
+        return Ok(Kept { id, left_out });
     }
     let part = store.join(format!("{PARTIAL}{id}"));
     record(&tree, &store, &part, &id, watch).map_err(|_| {
         let _ = fs::remove_dir_all(&part);
         "folders_failed"
     })?;
-    Ok(id)
+    Ok(Kept { id, left_out })
 }
 
 /// Writes the copy aside, reads it back and only then gives it its id's name, in place of a
@@ -471,6 +589,10 @@ mod walk {
                 FileType::Symlink => return Err("folders_link"),
                 _ => return Err("folders_special"),
             }
+            if (left.skipped)(&path) {
+                left.left_out.push(path);
+                continue;
+            }
             watch(Step::Listed(&path)).map_err(failed)?;
             let opened = openat(folder, name.as_str(), HELD, Mode::empty()).map_err(refusal)?;
             let before = fstat(&opened).map_err(refusal)?;
@@ -572,6 +694,10 @@ mod walk {
                 return Err("folders_name");
             }
             let path = format!("{below}{name}");
+            if (left.skipped)(&path) {
+                left.left_out.push(path);
+                continue;
+            }
             let kind = entry.file_type().map_err(|_| "folders_failed")?;
             if kind.is_dir() {
                 let deeper = depth.checked_sub(1).ok_or("folders_too_large")?;

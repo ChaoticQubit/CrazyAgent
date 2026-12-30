@@ -111,6 +111,10 @@ pub(super) const ACTIONS: &[Action] = actions![
         "Agents you start from now on get this server. A command runs inside their sandbox, which can read the folder its program is in, or with your own permissions in a project with Full access. Agents can read the keys of a command, and never those of an address. Approving an address on this computer opens it to everything the agent runs. With no project named, every project gets it."
         ["id" "Server", "runs" "Command and arguments", "url" "Address", "keys" "Keys it is given",
          "project" "Project"];
+    "packs.add_hooks" "Approve hooks"
+        "Agents you start from now on run these commands on their own, at the moments named here. A command runs inside the agent's sandbox, or with your own permissions in a project with Full access, and reaches what the agent reaches. Where a command names the plugin's own folder, it gets the app's copy of it, which an agent in a sandbox can't change. With no project named, agents in every project run them."
+        ["name" "Hooks of", "project" "Project", "hooks" "Hook",
+         "folder" "Fingerprint of the app's copy"];
     "github.clone" "Clone a GitHub repository"
         "The repository is copied from GitHub into your projects folder."
         ["full_name" "Repository"];
@@ -255,6 +259,7 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
         ("policy", _) => parts::policy(sheet, value),
         ("landing", _) => parts::landing(sheet, value),
         ("settings", _) => parts::sandbox(sheet, value),
+        ("hooks", _) => parts::hooks(sheet, label, value),
         ("input", _) => sheet.unnamed |= value != NO_START_INPUT,
         ("field" | "value", Value::String(word)) if action.capability == "model.allow_spend" => {
             sheet.say(label, choice_words(word));

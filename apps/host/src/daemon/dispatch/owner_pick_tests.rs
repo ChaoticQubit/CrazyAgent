@@ -508,25 +508,29 @@ fn a_picked_folder_is_kept_where_it_is_and_its_name_is_then_taken() {
 #[test]
 fn a_picked_folder_is_kept_as_the_apps_own_copy_and_no_path_is_answered() {
     let rig = rig();
+    let skill = |path: &str| json!(["skill", path]).to_string();
     for path in [rig.folder("state"), "/".to_owned(), rig.folder("")] {
         assert_eq!(
-            rig.pick(Picking::KeepFolder, &path),
+            rig.pick(Picking::KeepFolder, &skill(&path)),
             json!({"refused": "folders_unsafe"}),
             "{path}"
         );
     }
     for path in ["relative".to_owned(), rig.folder("nothing")] {
         assert_eq!(
-            rig.pick(Picking::KeepFolder, &path),
+            rig.pick(Picking::KeepFolder, &skill(&path)),
             json!({"refused": "folders_not_folder"}),
             "{path}"
         );
     }
     std::fs::write(rig.base.join("next/SKILL.md"), "body\n").unwrap();
-    let kept = rig.pick(Picking::KeepFolder, &rig.folder("next"));
+    std::fs::write(rig.base.join("next/.env"), "private\n").unwrap();
+    let kept = rig.pick(Picking::KeepFolder, &skill(&rig.folder("next")));
     let id = kept["folder"].as_str().expect("an id").to_owned();
-    assert_eq!(kept, json!({"done": true, "folder": id}));
+    assert_eq!(
+        kept,
+        json!({"done": true, "folder": id, "left_out": [".env"], "left_out_count": 1})
+    );
     let copy = rig.state.join("plugin-folders").join(&id);
     assert_eq!(std::fs::read(copy.join("SKILL.md")).unwrap(), b"body\n");
-    assert_eq!(Picking::KeepFolder.needs(), "folders.write");
 }

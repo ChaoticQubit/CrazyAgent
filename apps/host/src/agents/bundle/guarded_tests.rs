@@ -231,7 +231,7 @@ printf '%s\n' "$@" > words
 /usr/bin/env > variables
 /usr/bin/curl -s -m 20 -X POST -H "Authorization: $bearer" --data '{}' "$url" > answered
 /usr/bin/curl -s -m 5 -o /dev/null -w '%{http_code}' DIRECT > direct
-echo "$file" > seen
+echo "$file" > seen.part; /bin/mv seen.part seen
 while [ ! -f finish ]; do /bin/sleep 0.2; done
 "#;
 

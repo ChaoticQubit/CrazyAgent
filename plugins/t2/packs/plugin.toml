@@ -2,4 +2,5 @@ plugin = "packs"
 tier = "t2"
 kind = "feature"
 version = 1
-permissions = ["storage.read", "storage.write", "folders.read", "folders.write"]
+permissions = ["folders.read", "folders.write", "storage.read", "storage.write"]
+capabilities = ["packs"]

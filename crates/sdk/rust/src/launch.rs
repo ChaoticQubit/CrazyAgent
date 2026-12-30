@@ -72,6 +72,61 @@ pub struct Hook {
     pub folder: FolderId,
 }
 
+/// Each event Claude Code 2.1.358 runs a hook on, and whether Codex 0.180.0 has it too. Both
+/// ignore a hook on any other.
+pub const HOOK_EVENTS: [(&str, bool); 35] = [
+    ("ConfigChange", false),
+    ("CwdChanged", false),
+    ("DirectoryAdded", false),
+    ("Elicitation", false),
+    ("ElicitationResult", false),
+    ("FileChanged", false),
+    ("InstructionsLoaded", false),
+    ("Interrupt", true),
+    ("MessageDisplay", false),
+    ("Notification", false),
+    ("PermissionDenied", false),
+    ("PermissionRequest", true),
+    ("PostCompact", true),
+    ("PostModelSwitch", false),
+    ("PostToolBatch", false),
+    ("PostToolUse", true),
+    ("PostToolUseFailure", false),
+    ("PreCompact", true),
+    ("PreModelSwitch", false),
+    ("PreSkillShellCommand", false),
+    ("PreToolUse", true),
+    ("SessionEnd", true),
+    ("SessionStart", true),
+    ("Setup", false),
+    ("Stop", true),
+    ("StopFailure", false),
+    ("SubagentStart", true),
+    ("SubagentStop", true),
+    ("TaskCompleted", false),
+    ("TaskCreated", false),
+    ("TeammateIdle", false),
+    ("UserPromptExpansion", false),
+    ("UserPromptSubmit", true),
+    ("WorktreeCreate", false),
+    ("WorktreeRemove", false),
+];
+
+/// Whether some harness runs a hook on an event.
+pub fn hook_event(event: &str) -> bool {
+    HOOK_EVENTS.iter().any(|(known, _)| *known == event)
+}
+
+/// Whether a harness runs a hook on an event. Inputs: the harness's id and the event.
+pub fn runs_hook(harness: &str, event: &str) -> bool {
+    let known = HOOK_EVENTS.iter().find(|(known, _)| *known == event);
+    known.is_some_and(|(_, codex)| match harness {
+        "claude-code" => true,
+        "codex" => *codex,
+        _ => false,
+    })
+}
+
 /// A part added to the end of an agent's instructions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
