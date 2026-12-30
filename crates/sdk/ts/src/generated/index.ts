@@ -340,6 +340,7 @@ export const CAPABILITIES: readonly Capability[] = [
   process.INSTALL,
   programs.FIND,
   programs.ELSEWHERE,
+  programs.REFUSED,
   programs.PIN,
   project_policy.CHOICES,
   project_policy.GET,

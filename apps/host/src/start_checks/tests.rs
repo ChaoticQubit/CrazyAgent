@@ -9,6 +9,8 @@ use super::{
 use crate::git_remote::git_in;
 use crate::layout::{HostLayout, LayoutScope};
 use crate::sdk_exec::{PROGRAM_MISSING, program_words};
+use crate::sdk_install::programs::Programs;
+use sdk::generated::programs::Provide as _;
 
 #[test]
 fn only_the_owners_own_account_starts_the_host() {
@@ -176,6 +178,26 @@ fn a_git_another_user_can_replace_is_refused() {
         others_may_change(part, false);
         starts(&places, &case.program);
     }
+}
+
+/// The search names the file or folder another user can change, and names nothing for a
+/// program that starts or is not there.
+#[test]
+fn a_program_passed_over_names_the_part_others_may_change() {
+    let case = Case::with("claude");
+    let _scope = LayoutScope::enter(&case.layout);
+    let refused = |name: &str| {
+        Programs::over_app_folders(&case.layout, case.places(&case.folder))
+            .refused("test", name.to_owned())
+            .expect("a search")
+    };
+    assert_eq!(refused("claude"), None);
+    for part in [&case.program, &case.folder, &case.root.join("tools")] {
+        others_may_change(part, true);
+        assert_eq!(refused("claude").as_deref(), part.to_str());
+        others_may_change(part, false);
+    }
+    assert_eq!(refused("codex"), None);
 }
 
 #[test]

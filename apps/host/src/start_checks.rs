@@ -140,10 +140,16 @@ const fn reported() -> RunBy {
 /// Whether the finder passed over a program because someone else could replace it. Input:
 /// what the finder answered. Output: the answer.
 pub(crate) fn replaceable(missing: &Missing) -> bool {
-    missing
-        .refused
-        .as_ref()
-        .is_some_and(|refused| matches!(refused.why, Refusal::OthersCanChange(_)))
+    open_part(missing).is_some()
+}
+
+/// The file or folder someone else can change, for which the finder passed over a program.
+/// Input: what the finder answered. Output: the path, or none for another reason.
+pub(crate) fn open_part(missing: &Missing) -> Option<&Path> {
+    match &missing.refused.as_ref()?.why {
+        Refusal::OthersCanChange(part) => Some(part),
+        _ => None,
+    }
 }
 
 /// Refuses a found program unless every file that starts it, the program and what runs it,
