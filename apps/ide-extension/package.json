@@ -63,6 +63,12 @@
         "command": "crazyagent.context.refresh",
         "title": "Refresh",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "crazyagent.editAnyway",
+        "title": "Edit anyway",
+        "category": "CrazyAgent",
+        "icon": "$(unlock)"
       }
     ],
     "menus": {
@@ -98,6 +104,17 @@
         {
           "command": "crazyagent.agents.worktree",
           "when": "false"
+        },
+        {
+          "command": "crazyagent.editAnyway",
+          "when": "activeEditorIsReadonly"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "crazyagent.editAnyway",
+          "when": "activeEditorIsReadonly && resourcePath =~ /\\/\\.crazyagent\\/worktrees\\/[^\\/]+\\/./",
+          "group": "navigation"
         }
       ]
     },

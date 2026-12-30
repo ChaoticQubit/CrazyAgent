@@ -16,6 +16,12 @@ const SENTENCES: Readonly<Record<string, string>> = {
     "That was many messages in a short time, and each can cost a turn. Wait half a minute and send it again.",
   ide_lists_too_many: "They were asked for too often. They are read again in a few seconds.",
   ide_agent_unknown: "The agent is no longer in this project.",
+  ide_agent_files_closed:
+    "The project's settings keep agents' folders read only in the editor. Change that in the project's Settings, Agent access.",
+  ide_ask_unknown: "CrazyAgent stopped waiting for this.",
+  editor_path_invalid: "This is not a file CrazyAgent can name.",
+  editor_path_outside: "A link leads out of the folder.",
+  editor_path_missing: "The file is no longer there.",
   ide_agents_unavailable: "CrazyAgent could not reach its agents.",
   ide_reply_too_large: "There are more than fit in one answer.",
   ide_request_invalid: "The editor and CrazyAgent do not agree. Restart CrazyAgent.",

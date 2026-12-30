@@ -1,6 +1,9 @@
 import * as vscode from "vscode";
 import { agentsView } from "./agents.js";
+import { doAsked } from "./asked.js";
 import { contextView } from "./context.js";
+import { editAnywayCommand } from "./readonly.js";
+import { reveal } from "./reveal.js";
 import { connectHost } from "./session.js";
 import { keepSettings } from "./settings.js";
 import { reportUnsaved } from "./unsaved.js";
@@ -19,5 +22,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ...reportUnsaved(call),
     ...agentsView(call),
     ...contextView(),
+    ...editAnywayCommand(call),
+    ...doAsked(call, new Map([["reveal", reveal]])),
   );
 }

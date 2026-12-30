@@ -25,9 +25,12 @@ macro_rules! shipped_files {
 const FILES: &[(&str, &[u8])] = shipped_files!(
     "package.json",
     "out/agents.js",
+    "out/asked.js",
     "out/context.js",
     "out/extension.js",
     "out/panel.js",
+    "out/readonly.js",
+    "out/reveal.js",
     "out/session.js",
     "out/settings.js",
     "out/unsaved.js",

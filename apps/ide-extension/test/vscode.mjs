@@ -48,10 +48,10 @@ function view() {
 
 /**
  * A stand-in `vscode` module with what the extension uses. Inputs: the workspace folders as
- * names and paths, the owner's settings and the answer to the input box. Output: the module
- * and what the extension did with it.
+ * names and paths, the owner's settings, the answer to the input box, the button pressed in a
+ * dialog and the file in the active editor. Output: the module and what the extension did with it.
  */
-export function editor({ folders = [], settings = {}, typed } = {}) {
+export function editor({ folders = [], settings = {}, typed, chosen, active } = {}) {
   const views = new Map();
   const commands = new Map();
   const said = [];
@@ -67,9 +67,12 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
   const user = new Map(Object.entries(settings));
   const workspaceFolders = folders.map(([name, path]) => ({ name, uri: uri(path) }));
   function uri(path) {
-    return { scheme: "file", path, fsPath: path };
+    return { scheme: "file", path, fsPath: path, toString: () => `file://${path}` };
   }
-  const say = (level) => async (text) => void said.push([level, text]);
+  const say = (level) => async (...told) => {
+    said.push([level, ...told]);
+    return chosen;
+  };
   const vscode = {
     FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
     ConfigurationTarget: { Global: 1 },
@@ -95,6 +98,7 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
     },
     Uri: { file: uri, joinPath: (from, ...parts) => uri(join(from.fsPath, ...parts)) },
     window: {
+      activeTextEditor: active && { document: { uri: uri(active) } },
       tabGroups: { get all() { return [{ tabs }]; }, onDidChangeTabs: edited.event, onDidChangeTabGroups: edited.event },
       createTreeView(id, { treeDataProvider }) {
         const made = view();
@@ -125,7 +129,9 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
       onDidSaveTextDocument: edited.event,
       onDidCloseTextDocument: edited.event,
       getWorkspaceFolder: (of) =>
-        workspaceFolders.find(({ uri: { fsPath } }) => of.fsPath === fsPath || of.fsPath.startsWith(`${fsPath}/`)),
+        workspaceFolders
+          .filter(({ uri: { fsPath } }) => of.fsPath === fsPath || of.fsPath.startsWith(`${fsPath}/`))
+          .sort((one, other) => other.uri.fsPath.length - one.uri.fsPath.length)[0],
       onDidChangeWorkspaceFolders: moved.event,
       onDidChangeConfiguration: configured.event,
       createFileSystemWatcher: () => ({
