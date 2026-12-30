@@ -4426,25 +4426,6 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
-    /// Calls editor.run_mode (editor.cap) through the gateway.
-    /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn editor_run_mode(
-        &self,
-        project: alloc::string::String,
-    ) -> Result<sdk::generated::editor::RunMode, Refusal> {
-        self.caller.call(
-            &editor::RUN_MODE,
-            project,
-            |project| editor::check_run_mode_input(project),
-            |project| {
-                self.providers
-                    .editor
-                    .run_mode(self.caller.plugin(), project)
-            },
-            editor::check_run_mode_output,
-        )
-    }
-
     /// Calls events.read (events.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn events_read(

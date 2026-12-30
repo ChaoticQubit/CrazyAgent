@@ -195,14 +195,6 @@ impl sdk::generated::editor::Provide for NoEditor {
     ) -> Result<sdk::generated::editor::Extension, Refusal> {
         unreachable!("the overhead rows call no editor capability")
     }
-
-    fn run_mode(
-        &self,
-        _: &'static str,
-        _: String,
-    ) -> Result<sdk::generated::editor::RunMode, Refusal> {
-        unreachable!("the overhead rows call no editor capability")
-    }
 }
 
 /// The process provider of the overhead rows, which never call it.

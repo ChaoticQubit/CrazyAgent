@@ -197,7 +197,6 @@ fn each_none_provider_answers_provider_absent() {
         seen(Provide::extensions(editor, "plugin", String::new()).map(drop));
         let (project, id, version) = (String::new(), String::new(), String::new());
         seen(Provide::approve_extension(editor, "plugin", project, id, version).map(drop));
-        seen(Provide::run_mode(editor, "plugin", String::new()).map(drop));
     }
     {
         use sdk::generated::folders::Provide;
@@ -665,5 +664,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 165);
+    assert_eq!(kernel, 164);
 }

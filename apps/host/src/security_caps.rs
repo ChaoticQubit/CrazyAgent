@@ -225,10 +225,6 @@ impl editor::Provide for Absent {
     ) -> Result<editor::Extension, Refusal> {
         Err(absent())
     }
-
-    fn run_mode(&self, _: &'static str, _: String) -> Result<editor::RunMode, Refusal> {
-        Err(absent())
-    }
 }
 
 impl net::Provide for Absent {

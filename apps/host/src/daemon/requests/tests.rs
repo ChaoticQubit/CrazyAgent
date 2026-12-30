@@ -742,7 +742,6 @@ fn an_editor_request_needs_a_session_and_is_no_capability() {
             "editor.spawn",
             "editor.extensions",
             "editor.approve_extension",
-            "editor.run_mode",
         ]
     );
 }
