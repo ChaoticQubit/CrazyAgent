@@ -1,6 +1,7 @@
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Places } from "./notes.ts";
+import type { Imported } from "../../../../crates/sdk/ts/src/generated/memory.ts";
 
 /** A place a new or a moved note can go: its name and its project, null for every project. */
 export type Place = readonly [string, string | null];
@@ -8,7 +9,9 @@ export type Place = readonly [string, string | null];
 export type Form =
   | { readonly kind: "add"; readonly typed: string; readonly picked: string }
   | { readonly kind: "edit"; readonly id: string; readonly stored: string; readonly typed: string }
-  | { readonly kind: "move"; readonly id: string };
+  | { readonly kind: "move"; readonly id: string }
+  | { readonly kind: "from" }
+  | { readonly kind: "found"; readonly project: string; readonly folder: string; readonly found: Imported };
 
 /** The most choices one list of a page holds. */
 const CHOICES_MAX = 64;
@@ -33,9 +36,26 @@ const select = (places: readonly Place[], picked: string): Tree => {
   return el({ kind: "select", id: "place", label: "For", choices, selected: Math.max(0, choices.findIndex((each) => each.value === picked)) });
 };
 
+/** The form that asks which project an import goes to. Inputs: the places offered and what
+ * to say under it. Output: its card. */
+function fromTree(places: readonly Place[], said: readonly Tree[]): Tree {
+  const projects = places.filter(([, project]) => project !== null);
+  return el(
+    { kind: "card" },
+    stack(
+      heading("Import a folder of notes"),
+      el({ kind: "form", id: "from", label: "Choose folder", submit: { id: "import-pick", inputs: ["place"] } }, select(projects, "")),
+      ...said,
+      text("Each markdown file becomes one note. You see the names before anything is saved.", "muted"),
+      row(button("Cancel", "cancel", [], { look: "quiet" })),
+    ),
+  );
+}
+
 /** The form that is open, in a card. Inputs: the form, the places offered and what to say
  * under its button. Output: its tree. */
-export function formTree(form: Form, places: readonly Place[], said: readonly Tree[]): Tree {
+export function formTree(form: Exclude<Form, { readonly kind: "found" }>, places: readonly Place[], said: readonly Tree[]): Tree {
+  if (form.kind === "from") return fromTree(places, said);
   const cancel = row(button("Cancel", "cancel", [], { look: "quiet" }));
   if (form.kind === "move") {
     const projects = places.filter(([, project]) => project !== null);

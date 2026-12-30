@@ -213,3 +213,77 @@ test("a note an agent suggested says which agent", async () => {
   }
 });
 
+const FOUND = { notes: ["style.md", "deep/plan.md"], left_out: [{ name: "long.md", why: "too_long" }, { name: "had.md", why: "duplicate" }] };
+const importing = (more = {}) => served([], {
+  "owner.keep_folder": ok({ done: true, folder: "abc" }), "memory.preview_folder": ok(FOUND), "memory.import_folder": ok(FOUND), ...more,
+});
+const notesWritten = (plugin) => writes(plugin).filter(([name]) => name !== "memory.preview_folder");
+
+test("an import shows the names and the count and saves nothing until confirmed", async () => {
+  const plugin = await importing();
+  await plugin.render(project);
+  await plugin.act("import");
+  const { desktop, tui } = await plugin.renderBoth(project);
+  for (const reply of [desktop, tui]) {
+    for (const word of ["2 files become notes", "style.md", "deep/plan.md", "Left out", "long.md: longer than 2,000 bytes", "had.md: already a note here"]) {
+      assert.ok(texts(reply.page).includes(word), word);
+    }
+    assert.ok(actions(reply.page).includes("import-go") && actions(reply.page).includes("cancel"));
+  }
+  assert.deepEqual(notesWritten(plugin), [["owner.keep_folder", {}]]);
+  await plugin.act("import-go");
+  assert.deepEqual(notesWritten(plugin), [["owner.keep_folder", {}], ["memory.import_folder", { project: "p1", folder: "abc" }]]);
+  assert.ok(!actions((await plugin.render(project)).page).includes("import-go"));
+});
+
+test("on the page for every project an import asks which project first", async () => {
+  const plugin = await importing();
+  await plugin.render(settings);
+  await plugin.act("import");
+  const { page } = await plugin.render(settings);
+  assert.ok(page.nodes.some((node) => node.component.kind === "form" && node.component.submit.id === "import-pick"));
+  assert.deepEqual(writes(plugin), []);
+  await plugin.act("import-pick", { place: "p:p2" });
+  assert.ok(texts((await plugin.render(settings)).page).includes("2 files become notes"));
+  await plugin.act("import-go");
+  assert.deepEqual(notesWritten(plugin).at(-1), ["memory.import_folder", { project: "p2", folder: "abc" }]);
+});
+
+test("a cancelled import and a refused folder save nothing", async () => {
+  const cancelled = await importing();
+  await cancelled.render(project);
+  await cancelled.act("import");
+  await cancelled.render(project);
+  await cancelled.act("cancel");
+  assert.ok(!actions((await cancelled.render(project)).page).includes("import-go"));
+  assert.deepEqual(notesWritten(cancelled), [["owner.keep_folder", {}]]);
+
+  for (const [code, said] of [["folders_link", "That folder holds a link, so none of it was read. Remove the link and pick it again."],
+    ["folders_too_large", "That folder is too big: up to 200 files and 8 MB."], ["owner_declined", null]]) {
+    const plugin = await importing({ "owner.keep_folder": refused(code) });
+    await plugin.render(project);
+    await plugin.act("import");
+    const { page } = await plugin.render(project);
+    assert.deepEqual(writes(plugin), [["owner.keep_folder", {}]], code);
+    assert.ok(said === null ? !texts(page).some((each) => each.startsWith("That ")) : texts(page).includes(said), code);
+  }
+});
+
+test("a folder with nothing to add says so and offers no import", async () => {
+  const plugin = await importing({ "memory.preview_folder": ok({ notes: [], left_out: [] }) });
+  await plugin.render(project);
+  await plugin.act("import");
+  const { page } = await plugin.render(project);
+  assert.ok(texts(page).includes("No new notes in that folder."));
+  assert.ok(!actions(page).includes("import-go"));
+});
+
+
+test("the preview of the largest folder still draws", async () => {
+  const notes = Array.from({ length: 200 }, (_, at) => `note-${at}.md`);
+  const plugin = await importing({ "memory.preview_folder": ok({ notes, left_out: [] }) });
+  await plugin.render(project);
+  await plugin.act("import");
+  const { desktop, tui } = await plugin.renderBoth(project);
+  for (const reply of [desktop, tui]) assert.ok(texts(reply.page).includes("note-199.md"));
+});

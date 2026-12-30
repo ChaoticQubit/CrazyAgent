@@ -303,6 +303,34 @@ function recall(host      , project        , query        )                     
   return call(host, RECALL, { project, query }, (value) => value            );
 }
 
+const PREVIEW_FOLDER             = {
+  name: "memory.preview_folder",
+  tier: "t2",
+  needs: "memory.read",
+};
+
+function previewFolder(
+  host      ,
+  project        ,
+  folder        ,
+)                            {
+  return call(host, PREVIEW_FOLDER, { project, folder }, (value) => value            );
+}
+
+const IMPORT_FOLDER             = {
+  name: "memory.import_folder",
+  tier: "t2",
+  needs: "memory.write",
+};
+
+function importFolder(
+  host      ,
+  project        ,
+  folder        ,
+)                            {
+  return call(host, IMPORT_FOLDER, { project, folder }, (value) => value            );
+}
+
 const MEMORY_EVENT_KINDS = ["MemoryChanged"]         ;
 
 function decodeMemoryEvent(kind        , body      )                     {
@@ -313,7 +341,7 @@ function decodeMemoryEvent(kind        , body      )                     {
       return null;
   }
 }
-return { NOTES, notes, ADD, add, APPROVE, approve, REMOVE, remove, PLACE, place, SETTINGS, settings, SAVE_SETTINGS, saveSettings, PROPOSE, propose, RECALL, recall, MEMORY_EVENT_KINDS, decodeMemoryEvent };
+return { NOTES, notes, ADD, add, APPROVE, approve, REMOVE, remove, PLACE, place, SETTINGS, settings, SAVE_SETTINGS, saveSettings, PROPOSE, propose, RECALL, recall, PREVIEW_FOLDER, previewFolder, IMPORT_FOLDER, importFolder, MEMORY_EVENT_KINDS, decodeMemoryEvent };
 })();
 
 const __m3 = (() => {
@@ -887,7 +915,22 @@ const select = (places                  , picked        )       => {
   return el({ kind: "select", id: "place", label: "For", choices, selected: Math.max(0, choices.findIndex((each) => each.value === picked)) });
 };
 
-function formTree(form      , places                  , said                 )       {
+function fromTree(places                  , said                 )       {
+  const projects = places.filter(([, project]) => project !== null);
+  return el(
+    { kind: "card" },
+    stack(
+      heading("Import a folder of notes"),
+      el({ kind: "form", id: "from", label: "Choose folder", submit: { id: "import-pick", inputs: ["place"] } }, select(projects, "")),
+      ...said,
+      text("Each markdown file becomes one note. You see the names before anything is saved.", "muted"),
+      row(button("Cancel", "cancel", [], { look: "quiet" })),
+    ),
+  );
+}
+
+function formTree(form                                           , places                  , said                 )       {
+  if (form.kind === "from") return fromTree(places, said);
   const cancel = row(button("Cancel", "cancel", [], { look: "quiet" }));
   if (form.kind === "move") {
     const projects = places.filter(([, project]) => project !== null);
@@ -921,6 +964,47 @@ return { offered, choice, formTree };
 })();
 
 const __m7 = (() => {
+const { button, clean, el, heading, row, stack, text } = __m0;
+const PICK_SENTENCES                                   = {
+  folders_link: "That folder holds a link, so none of it was read. Remove the link and pick it again.",
+  folders_special: "That folder holds something that is not a file, so none of it was read.",
+  folders_too_large: "That folder is too big: up to 200 files and 8 MB.",
+  folders_changed: "That folder changed while it was read. Pick it again.",
+  folders_not_folder: "Pick a folder.",
+  folders_unsafe: "That folder can't be picked. Pick one that holds only your notes.",
+};
+
+const WHY                                   = {
+  too_long: "longer than 2,000 bytes",
+  duplicate: "already a note here",
+  blank: "empty",
+  hidden: "has hidden characters",
+  not_text: "not a text file",
+  full: "no room left",
+};
+
+const cancel = (label        )       => button(label, "cancel", [], { look: "quiet" });
+
+function foundCard(found          , said                 )       {
+  const count = found.notes.length;
+  const title = count === 0 ? "No new notes in that folder."
+    : count === 1 ? "1 file becomes a note" : `${count} files become notes`;
+  const left = found.left_out.map((one) => text(clean(`${one.name}: ${WHY[one.why] ?? "not added"}`), "muted"));
+  return el(
+    { kind: "card" },
+    stack(
+      heading(title),
+      ...found.notes.map((name) => text(clean(name))),
+      ...(left.length === 0 ? [] : [heading("Left out"), ...left]),
+      ...said,
+      count === 0 ? row(cancel("Close")) : row(button("Add the notes", "import-go", [], { look: "primary" }), cancel("Cancel")),
+    ),
+  );
+}
+return { PICK_SENTENCES, foundCard };
+})();
+
+const __m8 = (() => {
 const { button, clean, el, heading, row, stack, text } = __m0;
 function shown(words        )         {
   return words.replace(/\t/gu, "    ");
@@ -974,7 +1058,7 @@ function groups(notes                 , here               , places        )    
 return { shown, groups };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { el, heading, stack, text } = __m0;
 const INPUTS = ["ask_first", "this_project_only"];
 
@@ -1005,13 +1089,14 @@ return { chosen, settingsCard };
 })();
 
 const { button, el, heading, reply, row, stack, text } = __m0;
-const { add, approve, notes, place, remove, saveSettings, settings } = __m2;
+const { add, approve, importFolder, notes, place, previewFolder, remove, saveSettings, settings } = __m2;
 const { list: projects } = __m3;
 const { bytes } = __m4;
 const { underSections } = __m5;
 const { choice, formTree, offered } = __m6;
-const { groups, shown } = __m7;
-const { chosen, settingsCard } = __m8;
+const { foundCard, PICK_SENTENCES } = __m7;
+const { groups, shown } = __m8;
+const { chosen, settingsCard } = __m9;
 
 const KINDS = ["memory.MemoryChanged"];
 const NAME_PAGE = 32;
@@ -1026,6 +1111,7 @@ const SENTENCES                                   = {
   memory_note_missing: "This note was deleted.",
   memory_note_changed: "This note changed since you saw it. Read it again.",
   plugin_off: "Memory is turned off under App plugins.",
+  ...PICK_SENTENCES,
 };
 
 let here                = null;
@@ -1102,8 +1188,12 @@ async function render(host      , input             )                       {
   drawn = read.value.notes;
   next = read.value.next;
   const said = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
+  if (form?.kind === "found") return paged(stack(...top, foundCard(form.found, said)));
   const opening = form === null
-    ? [...said, row(button("Add a note", "add", [], { icon: "plus" }))]
+    ? [...said, row(
+      button("Add a note", "add", [], { icon: "plus" }),
+      ...(here === null && names.size === 0 ? [] : [button("Import a folder", "import", [], { look: "quiet" })]),
+    )]
     : [formTree(form, offered(here, names), said)];
   const turning = [
     ...(after === null ? [] : [button("Back to the first", "first", [], { look: "quiet" })]),
@@ -1142,8 +1232,37 @@ async function placed(host      , sent        )                                 
   return found[1];
 }
 
+async function picking(host      , project        )                {
+  const answer = await host.call("owner.keep_folder", {});
+  if (!("ok" in answer)) {
+    const refusal = answer.refused;
+    if (!("code" in refusal) || refusal.code !== "owner_declined") problem = sentence(refusal);
+    return;
+  }
+  const { folder } = (answer.ok ?? {})                                 ;
+  if (typeof folder !== "string") {
+    problem = "That did not work. Try again.";
+    return;
+  }
+  const seen = await previewFolder(host, project, folder);
+  if (!seen.ok) problem = sentence(seen.refusal);
+  else form = { kind: "found", project, folder, found: seen.value };
+}
+
+async function importing(host      , id        , inputs                                  )                {
+  if (id === "import") {
+    if (here === null) form = { kind: "from" };
+    else await picking(host, here);
+  }
+  if (id === "import-pick" && form?.kind === "from") {
+    const project = await placed(host, inputs["place"] ?? "");
+    if (typeof project === "string") await picking(host, project);
+  }
+  if (id === "import-go" && form?.kind === "found" && report(await importFolder(host, form.project, form.folder))) form = null;
+}
+
 async function saving(host      , open      , inputs                                  )                {
-  if (open.kind === "move") return;
+  if (open.kind !== "add" && open.kind !== "edit") return;
   const words = inputs["note"] ?? "";
   if (open.kind === "edit") {
     form = { ...open, typed: words };
@@ -1171,6 +1290,7 @@ async function act(host      , press                                            
   problem = "";
   if (verb === "add") form = { kind: "add", typed: "", picked: "" };
   if (verb === "cancel") form = null;
+  if (verb.startsWith("import")) await importing(host, verb, inputs);
   if (verb === "move") form = { kind: "move", id };
   if (verb === "edit") {
     const note = drawn.find((each) => each.id === id);
