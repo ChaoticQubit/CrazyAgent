@@ -139,7 +139,7 @@ const openFiles = (pid) => {
   }
 };
 
-const frontPid = () => Number(/"pid"=(\d+)/u.exec(run("lsappinfo", ["info", "-only", "pid", run("lsappinfo", ["front"]).trim()]))?.[1] ?? 0);
+export const frontPid = () => Number(/"pid"=(\d+)/u.exec(run("lsappinfo", ["info", "-only", "pid", run("lsappinfo", ["front"]).trim()]))?.[1] ?? 0);
 
 /** Passes the first run's profile step with a typed name. Input: the app, standing on Home. */
 export async function passProfile(app) {

@@ -1,4 +1,5 @@
-//! How an editor is opened and closed in the main window, and the app menu while one is shown.
+//! How an editor is opened and closed in the main window and moved to one of its own, and the app
+//! menu while one is shown.
 
 use std::fs::File;
 use std::future::Future;
@@ -11,12 +12,13 @@ use host_client::session::{Lost, Phase};
 use kernel_processes::host_root::host_data_root_from;
 use serde_json::{Value, json};
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Runtime, Url, Wry};
+use tauri::{AppHandle, Manager, Runtime, Url, Wry};
 use zeroize::Zeroizing;
 
 use super::keeper::{Pane, Window, all_saved};
-use super::{Editor, ends, refusal};
-use crate::editor_view::{self, EditorView};
+use super::{Editor, ends, refusal, seats};
+use crate::editor_view::frame::Frame;
+use crate::editor_view::{self, EditorView, Heard, OwnWindow};
 use crate::updates::dialog;
 
 /// The characters of one launch's token.
@@ -29,6 +31,8 @@ const START_PAUSE: Duration = Duration::from_millis(500);
 const BEAT: Duration = Duration::from_secs(60);
 /// How long the editors are asked whether they hold unsaved files before the owner is.
 const SAVED_WAIT: Duration = Duration::from_secs(2);
+/// The file of a project's editor folder that keeps where its editor's own window was.
+const FRAME_FILE: &str = "window.json";
 /// The pause before looking again at views another thread changes.
 const LOADED_PAUSE: Duration = Duration::from_millis(20);
 
@@ -243,24 +247,116 @@ impl Pane for EditorView<Wry> {
 /// The app's main window.
 pub(super) struct Shell(pub(super) AppHandle);
 
+/// A project's own editor window and the file that keeps its place, if there is one.
+pub(super) struct Apart {
+    window: OwnWindow<Wry>,
+    file: Option<PathBuf>,
+}
+
+/// Has the keeper follow what the owner does to a project's own window. Inputs: the app, the
+/// project and what they did. The main thread calls it and is not kept waiting.
+fn follow_window(app: &AppHandle, project: &str, heard: Heard) {
+    if heard == Heard::Keys
+        && let Some(editor) = app.try_state::<Editor>()
+    {
+        editor.keeper.has_keys(Some(project));
+    }
+    let (app, project) = (app.clone(), project.to_owned());
+    tauri::async_runtime::spawn(async move {
+        let Some(editor) = app.try_state::<Editor>() else {
+            return;
+        };
+        match heard {
+            Heard::Keys => editor.keeper.keys_moved(),
+            Heard::Close => editor.keeper.come_home(&project),
+        }
+    });
+}
+
 impl Window for Shell {
     type View = EditorView<Wry>;
+    type Apart = Apart;
     fn open(&self, found: &Workbench) -> Result<Self::View, &'static str> {
         editor_view::open(&self.0, found.address.clone(), found.webview_port)
     }
     fn menu(&self, editor: bool) {
         set_menu(&self.0, editor);
     }
+    fn move_out(
+        &self,
+        project: &str,
+        title: &str,
+        view: &Self::View,
+    ) -> Result<Apart, &'static str> {
+        let root = host_data_root_from(|name| std::env::var_os(name));
+        let file = root.map(|root| root.join("ide/project").join(project).join(FRAME_FILE));
+        let last = file.as_deref().and_then(Frame::read);
+        let (app, project) = (self.0.clone(), project.to_owned());
+        let heard = move |heard| follow_window(&app, &project, heard);
+        let window = view.move_out(title, last, heard)?;
+        Ok(Apart { window, file })
+    }
+    fn forward(&self, apart: &Apart, title: &str) -> Result<(), &'static str> {
+        apart.window.forward(title)
+    }
+    fn move_home(&self, view: &Self::View) -> Result<(), &'static str> {
+        view.move_home()
+    }
+    fn remember(&self, apart: &Apart) {
+        let kept = apart.window.frame().zip(apart.file.as_deref());
+        if let Some(Err(error)) = kept.map(|(frame, file)| frame.write(file)) {
+            eprintln!("editor_frame_unwritten {error}");
+        }
+    }
+    fn shut(&self, apart: Apart) {
+        if let Err(code) = apart.window.shut() {
+            eprintln!("{code}");
+        }
+    }
 }
 
 impl Editor {
+    /// Opens the editor of the project whose tab the owner entered. One that is loaded can be
+    /// shown at once; whether its server still runs is asked after that, and a view without one
+    /// is taken out, so the page opens the editor anew.
     pub(super) async fn open(&self, project: &str) -> Result<(), String> {
+        if !self.keeper.enter(project) {
+            return self.bring(project).await;
+        }
+        let (app, project) = (self.app.clone(), project.to_owned());
+        tauri::async_runtime::spawn(async move {
+            let editor = app.state::<Self>();
+            let ask = |phase, action| editor.ask(phase, action);
+            editor.keeper.beat(ask, Some(&project)).await;
+            if editor.keeper.holds(&project)
+                && let Err(code) = editor.bring(&project).await
+            {
+                eprintln!("editor_not_told_of_agents {code}");
+            }
+        });
+        Ok(())
+    }
+
+    async fn bring(&self, project: &str) -> Result<(), String> {
         let root =
             host_data_root_from(|name| std::env::var_os(name)).ok_or("editor_state_unavailable")?;
         let ask = |phase, action| self.ask(phase, action);
         self.keeper
             .open(ask, project, &root, START_WAIT, START_PAUSE)
             .await
+    }
+
+    /// Gives a project's open editor a window of its own, titled with the project's name, or
+    /// brings that window forward.
+    pub(super) async fn move_out(&self, project: &str) -> Result<(), String> {
+        let reply = self.ask(Phase::Render, json!({ "do": "seats" })).await;
+        let open = reply.ok().and_then(|reply| seats(&reply).ok());
+        let named = open.as_ref().and_then(|open| {
+            let mut open = open["open"].as_array()?.iter();
+            open.find(|each| each["project"] == project)?["name"].as_str()
+        });
+        let title = named.map_or("IDE".to_owned(), |name| format!("{name} IDE"));
+        Ok(self.keeper.move_out(project, title.trim())?)
     }
 
     /// Closes a project's editor, its view and its server, unless the owner keeps it when
@@ -307,10 +403,16 @@ impl Editor {
     pub(super) async fn keep(&self) {
         loop {
             tokio::time::sleep(BEAT).await;
-            self.keeper
-                .beat(|phase, action| self.ask(phase, action))
-                .await;
+            self.look().await;
         }
+    }
+
+    /// Keeps the servers of the loaded views from idling, and takes out the views whose server
+    /// is gone.
+    pub(super) async fn look(&self) {
+        self.keeper
+            .beat(|phase, action| self.ask(phase, action), None)
+            .await;
     }
 
     /// Whether every loaded editor may close. It asks the owner unless each is known to hold

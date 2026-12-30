@@ -3,13 +3,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installStandIn } from "./editor-stand-in.mjs";
+import { editorWindow } from "./editor-window.mjs";
 import { dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
 import { waitUntil } from "./wait.mjs";
 
 /** Opens a project's IDE tab in the real app over a stand-in editor, so nothing is downloaded:
  * progress, then the editor in the window, typing, a sheet over it, leaving and returning, a
  * second project beside it, the questions before an end, its web process killed, a failed start
- * with its way on, and a project kept because of its unsaved text:
+ * with its way on, a project kept because of its unsaved text, and the editor in a window of its
+ * own (`editor-window.mjs`):
  * `node apps/desktop-shell/test/live/editor.mjs [folder for pictures]`. */
 const shots = process.argv[2] === undefined ? null : resolve(process.argv[2]);
 const ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
@@ -297,6 +299,11 @@ try {
   await appears("the editor of the project the owner kept");
   await typed("kept");
   answer("Close anyway");
+
+  const [first, twin] = [{ id: project, name: "Test" }, { id: other, name: "Other" }];
+  await editorWindow({ app, editor, first, second: twin, go, press, asked, answer, pictures, shots });
+  await app.tap("Open in its own window", ".frame-main");
+  await until("the editor in its own window at the end", async () => (await app.send("views", "")).some((each) => each.visible && each.title === "Test IDE"));
 
   for (const name of ["build/.download", "build-state.json"]) {
     assert.ok(!existsSync(join(editor.ide, name)), `nothing was fetched: ${name}`);

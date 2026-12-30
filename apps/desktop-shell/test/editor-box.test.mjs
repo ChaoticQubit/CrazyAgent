@@ -112,17 +112,24 @@ function rig(host) {
       const held = all(box.node).find((node) => node.className === place);
       return held === undefined || held.hidden ? undefined : all(held).find((node) => node.tagName === "BUTTON" && !node.hidden);
     },
+    named: (label) => all(box.node).filter((node) => node.className !== "editor-seats")
+      .find((node) => node.tagName === "BUTTON" && node.textContent === label && !node.hidden),
+    away: () => all(box.node).find((node) => node.className === "editor-away" && !node.hidden)?.textContent ?? "",
+    async tap(label, trusted = true) { app.named(label).press(trusted); await settle(); await frame(); },
     notice: () => all(box.node).find((node) => node.className === "editor-bar")?.textContent ?? "",
   };
   return app;
 }
+
+const IN_TAB = { lost: false, apart: false };
+const LOST = { lost: true, apart: false };
 
 /** A host whose `editor_ask` state is taken from a list, the last one repeated. */
 function states(list, extra = {}) {
   let at = 0;
   return async (command, args) => {
     if (Object.hasOwn(extra, command)) return extra[command](args);
-    if (command === "editor_place") return false;
+    if (command === "editor_place") return IN_TAB;
     if (command !== "editor_ask") return null;
     const next = list[Math.min(at, list.length - 1)];
     at += 1;
@@ -198,7 +205,7 @@ test("leaving the tab hides the editor, and a late start is not placed", async (
 test("a view that is gone is opened again, with word that unsaved text may be gone", async () => {
   const answers = [];
   const app = rig(states([READY], { editor_place: () => {
-    const answer = answers.shift() ?? false;
+    const answer = answers.shift() ?? IN_TAB;
     if (typeof answer === "string") throw answer;
     return answer;
   } }));
@@ -206,7 +213,7 @@ test("a view that is gone is opened again, with word that unsaved text may be go
   await app.show();
   await app.frame();
   assert.doesNotMatch(app.notice(), /not saved/u);
-  answers.push("editor_view_missing", true);
+  answers.push("editor_view_missing", LOST);
   await app.second();
   await app.frame();
   await app.frame();
@@ -219,7 +226,7 @@ test("a view that is gone is opened again, with word that unsaved text may be go
 
 test("an editor whose page stopped twice says so and offers one more try", async () => {
   let crashed = true;
-  const app = rig(states([READY], { editor_place: () => { if (crashed) throw "editor_view_crashed"; return true; } }));
+  const app = rig(states([READY], { editor_place: () => { if (crashed) throw "editor_view_crashed"; return LOST; } }));
   await app.show();
   await app.frame();
   assert.match(app.text(), /stopped working/u);
@@ -236,7 +243,7 @@ test("the owner closes the editor, and it stays closed until it is opened", asyn
   const app = rig(states([READY], { editor_ask: ({ action }) => (action === "close" ? { running: keep } : READY) }));
   await app.show();
   await app.frame();
-  const close = app.button("editor-bar");
+  const close = app.named("Close editor");
   assert.equal(close.textContent, "Close editor");
   close.press(false);
   await settle();
@@ -268,13 +275,13 @@ test("a place that was under way does not open the editor that is being closed",
   let slow = false;
   const app = rig(states([READY], {
     editor_ask: ({ action }) => (action === "close" ? new Promise((done) => { closed = done; }) : READY),
-    editor_place: () => (slow ? new Promise((_, no) => { refuse = no; }) : false),
+    editor_place: () => (slow ? new Promise((_, no) => { refuse = no; }) : IN_TAB),
   }));
   await app.show();
   await app.frame();
   slow = true;
   await app.second();
-  app.button("editor-bar").press();
+  app.named("Close editor").press();
   await settle();
   refuse("editor_view_missing");
   await settle();
@@ -341,6 +348,112 @@ test("a refused start says why, without the code, with one way on", async () => 
   assert.equal(app.retry(), undefined);
 });
 
+/** A host whose editor is in its tab or in a window of its own, as the page asks. */
+function movable(refused = () => null) {
+  const at = { apart: false };
+  const host = states([READY], {
+    editor_place: () => ({ lost: false, apart: at.apart }),
+    editor_window: ({ apart }) => {
+      if (refused() !== null) throw refused();
+      at.apart = apart;
+      return null;
+    },
+  });
+  return { at, host };
+}
+
+test("the editor moves to its own window, and the tab says so and offers it back", async () => {
+  const { host } = movable();
+  const app = rig(host);
+  await app.show();
+  await app.frame();
+  assert.equal(app.away(), "");
+  await app.tap("Open in its own window", false);
+  assert.ok(!app.names().includes("window"), "a press made by a script does nothing");
+  await app.tap("Open in its own window");
+  assert.deepEqual(app.calls.find(([command]) => command === "editor_window")[1], { project: "p1", apart: true });
+  assert.match(app.away(), /The editor is in its own window\./u);
+  assert.equal(app.named("Open in its own window"), undefined);
+  assert.ok(app.named("Close editor"), "it can still be closed from here");
+  await app.tap("Bring it forward");
+  assert.deepEqual(app.calls.filter(([command]) => command === "editor_window").map(([, { apart }]) => apart), [true, true]);
+  await app.tap("Show it here");
+  assert.equal(app.away(), "");
+  assert.ok(app.named("Open in its own window"));
+  assert.equal(app.names().filter((name) => name === "open").length, 1, "nothing is opened again");
+});
+
+test("the box stays told of while the editor is away, so that it can return to it", async () => {
+  const { at, host } = movable();
+  const app = rig(host);
+  await app.show();
+  await app.frame();
+  await app.tap("Open in its own window");
+  const places = () => app.calls.filter(([command]) => command === "editor_place");
+  const before = places().length;
+  await app.sheet(true);
+  assert.equal(places().at(-1)[1].covered, true);
+  await app.sheet(false);
+  await app.second();
+  assert.ok(places().length >= before + 2);
+  assert.deepEqual(places().at(-1)[1], { project: "p1", rect: [10, 100, 600, 400], viewport: 800, covered: false });
+  at.apart = false;
+  await app.second();
+  assert.equal(app.away(), "", "a window the owner closed is noticed");
+});
+
+test("a window that cannot open says so and leaves the editor in the tab", async () => {
+  let code = "editor_apart_failed";
+  const { host } = movable(() => code);
+  const app = rig(host);
+  await app.show();
+  await app.frame();
+  await app.tap("Open in its own window");
+  assert.match(app.notice(), /could not open in its own window/u);
+  assert.equal(app.away(), "");
+  code = null;
+  await app.tap("Open in its own window");
+  assert.doesNotMatch(app.notice(), /could not/u);
+  code = "editor_apart_hidden";
+  await app.tap("Bring it forward");
+  assert.match(app.notice(), /could not be brought forward/u);
+  assert.notEqual(app.away(), "");
+});
+
+test("an editor that is closed or fails while it is away leaves no word of a window", async () => {
+  const { host } = movable();
+  const app = rig(async (command, args) => (args?.action === "close" ? { running: false } : host(command, args)));
+  await app.show();
+  await app.frame();
+  await app.tap("Open in its own window");
+  await app.tap("Close editor");
+  assert.match(app.text(), /The editor is closed\./u);
+  assert.equal(app.away(), "");
+});
+
+test("an editor that was open shows on the way back with no question first", async () => {
+  let finish = null;
+  let slow = false;
+  const app = rig(states([READY], { editor_open: () => (slow ? new Promise((done) => { finish = done; }) : null) }));
+  await app.show();
+  await app.frame();
+  await app.leave();
+  const before = app.names().length;
+  await app.show();
+  assert.deepEqual(app.names().slice(before), ["open", "place"]);
+  assert.equal(app.progress(), undefined);
+  await app.leave();
+  slow = true;
+  await app.show();
+  assert.doesNotMatch(app.text(), /Starting the editor/u, "a short wait says nothing");
+  await app.wait();
+  assert.match(app.text(), /Starting the editor/u, "a long one does");
+  finish(null);
+  await settle();
+  assert.equal(app.names().at(-1), "place");
+  assert.equal(app.progress(), undefined);
+});
+
 test("a full house names the open editors and closes the one the owner picks", async () => {
   let full = true;
   let kept = true;
@@ -395,7 +508,7 @@ test("every refusal the tab can get has its own sentence", () => {
   ];
   const unused = new Set(["editor_build_state_unwritten", "editor_build_state", "editor_menu_unset"]);
   const codes = new Set(sources.flatMap((path) => [...read(path).matchAll(/["`](editor_[a-z_]+)["`]/gu)].map((match) => match[1]))
-    .filter((code) => !unused.has(code) && !/^editor_(ask|open|place|leave|proxy_)/u.test(code)));
+    .filter((code) => !unused.has(code) && !/^editor_(ask|open|place|leave|window$|proxy_)/u.test(code)));
   assert.ok(codes.size > 25, `${codes.size} codes found`);
   const fallback = failure("no_such_code").line;
   const lines = new Map();

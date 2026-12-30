@@ -9,8 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_processes::exec::{
-    CLEANUP_UNCONFIRMED, End, KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RunId, Runs, Size,
-    WRITE_BYTES_MAX,
+    End, KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RunId, Runs, Size, WRITE_BYTES_MAX,
 };
 use kernel_processes::finding::Places;
 use kernel_sandbox::model_proxy::ModelProxy;
@@ -70,6 +69,7 @@ pub(crate) mod project_move;
 mod reach;
 pub(crate) mod reads;
 mod records;
+mod refusals;
 mod relay;
 pub(crate) use relay::KEY_CHARS_MIN;
 mod repository;
@@ -100,6 +100,7 @@ use diff::Read;
 use git::Git;
 use page::{at_work, paged};
 use records::{Record, Records, State};
+use refusals::{failed, rejected, start_refused, stopped, unstarted};
 use writer::{Writer, boot};
 
 /// The most bytes of a task.
@@ -1443,33 +1444,6 @@ impl Drop for AgentCaps {
     }
 }
 
-/// The answer of a stop. Input: what is known of what was stopped. Output: Ok, or
-/// `agents_stop_unconfirmed` when what should have confirmed all of it ended did not.
-fn stopped(end: End) -> Result<(), Refusal> {
-    match end {
-        End::Unconfirmed => Err(failed("agents_stop_unconfirmed")),
-        _ => Ok(()),
-    }
-}
-
-/// The refusal of a run that did not start. Input: the run table's code.
-fn unstarted(code: &str) -> Refusal {
-    match code {
-        CLEANUP_UNCONFIRMED => failed("agents_stop_unconfirmed"),
-        code => failed(code),
-    }
-}
-
-/// Logs why something the owner started did not start, by its fixed code alone. Inputs: what
-/// was started and the refusal.
-fn start_refused(what: &'static str, refusal: &Refusal) {
-    let code = match refusal {
-        Refusal::Rejected { code } | Refusal::Failed { code } => code.as_str(),
-        _ => "not_allowed",
-    };
-    eprintln!("agents_start_refused what={what} code={code}");
-}
-
 /// The wall clock in milliseconds since the epoch, 0 before it.
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -1492,16 +1466,4 @@ fn write_line(
         runs.write(owner, run, chunk)?;
     }
     Ok(())
-}
-
-fn rejected(code: &str) -> Refusal {
-    Refusal::Rejected {
-        code: code.to_owned(),
-    }
-}
-
-fn failed(code: &str) -> Refusal {
-    Refusal::Failed {
-        code: code.to_owned(),
-    }
 }
