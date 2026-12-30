@@ -32,6 +32,8 @@ mod launch_tests;
 #[cfg(all(test, unix))]
 mod mcp_tests;
 mod packs;
+#[cfg(all(test, unix))]
+mod skills_tests;
 #[cfg(test)]
 mod tests;
 
