@@ -176,6 +176,17 @@ impl Desk {
         Ok(id)
     }
 
+    /// Stops a job and forgets what it leaves.
+    fn forget(&self, id: &str) {
+        locked(&self.jobs).retain(|job| {
+            let other = job.id != id;
+            if !other {
+                job.stop.store(true, Ordering::SeqCst);
+            }
+            other
+        });
+    }
+
     /// Waits a while for a job. Output: what it left, once, or none while it runs.
     fn wait(&self, id: &str, wait: Duration) -> Result<Option<Left>, String> {
         let left = {
@@ -303,6 +314,11 @@ impl Served {
                     None => json!({ "done": false }),
                     Some(left) => json!({ "done": true, "left": sentence(left) }),
                 })
+            }
+            "stop" => {
+                let Waiting { job } = read(args)?;
+                self.desk.forget(&job);
+                Ok(Value::Null)
             }
             _ => Err(INVALID.to_owned()),
         }

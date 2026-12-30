@@ -300,6 +300,10 @@ fn a_command_that_reaches_a_remote_runs_alone_and_leaves_what_it_said() {
     assert!(poll_until(Instant::now() + Duration::from_secs(20), ended));
     let free = || !desk.running.load(Ordering::SeqCst);
     assert!(poll_until(Instant::now() + Duration::from_secs(20), free));
+    let job = run("waits", &place.project)["job"].clone();
+    let stopped = place.ask("ide.git_stop", json!({ "job": job }));
+    assert_eq!(stopped["kind"], "ok");
+    assert!(poll_until(Instant::now() + Duration::from_secs(20), free));
     assert!(run("fetch", &place.project)["job"].is_string());
 }
 
