@@ -63,7 +63,9 @@ pub(super) fn push(
     let far = remote::remote(&project.settings, &name)?;
 
     let signed = Signed::new(publish, &project.path)?;
-    let address = address(&signed.sign_in.leads(&far.to, true, far.to != far.from))?;
+    let named = far.pushed.is_some();
+    let far = far.pushed.unwrap_or(far.from);
+    let address = address(&signed.sign_in.leads(&far, true, named))?;
     let place = address.shown();
     let mut sending = Sending {
         branch: to.clone(),
