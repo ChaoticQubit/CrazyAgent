@@ -1,10 +1,12 @@
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 
-use sdk::generated::agents::{CleanupMode, CleanupSettings, Provide};
+use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Landing, LandingMode, Provide};
 
 use super::policy::under;
 use super::{Case, PLUGIN, git, read, shown};
+use crate::agents::land::putback_tests::accept;
+use crate::agents::land::settle_tests::stopped_at;
 use crate::project_policy::new_project_policy;
 use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 
@@ -237,4 +239,119 @@ fn an_accepted_agent_whose_copy_was_removed_starts_again_after_undo_and_restore(
 
     assert_eq!(read(case.worktree(&agent).join("added.txt")), "new\n");
     case.caps.restart(PLUGIN, agent.id).expect("starts again");
+}
+
+/// A stopped agent in a copy that shares the project's git folder, with a commit of its own and
+/// a file after it. Output: the agent and its commits.
+fn committed(case: &Case) -> (Agent, String) {
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let copy = case.worktree(&agent);
+    git(&copy, &["add", "added.txt"]);
+    git(&copy, &["commit", "-qm", "the agent's own commit"]);
+    fs::write(copy.join("loose.txt"), "not committed\n").expect("a file");
+    (agent, git(&copy, &["log", "--format=%H"]))
+}
+
+/// Restores an agent and compares its commits and files with what it had.
+fn has_all_again(case: &Case, agent: &Agent, commits: &str) {
+    case.caps
+        .restore(PLUGIN, agent.id.clone())
+        .expect("restored");
+    has_all(case, agent, commits);
+}
+
+/// Compares the commits and files of an agent's copy with what it had.
+fn has_all(case: &Case, agent: &Agent, commits: &str) {
+    let copy = case.worktree(agent);
+    assert_eq!(git(&copy, &["log", "--format=%H"]), commits);
+    assert_eq!(
+        git(&copy, &["branch", "--show-current"]),
+        agent.branch,
+        "on its own branch"
+    );
+    assert_eq!(read(copy.join("loose.txt")), "not committed\n");
+    assert_eq!(read(copy.join("kept.txt")), "changed\n");
+    let status = git(&copy, &["status", "--porcelain"]);
+    assert!(
+        status.contains("loose.txt") && !status.contains("added.txt"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_restored_copy_in_the_projects_git_has_its_commits_and_files() {
+    let mut case = Case::new();
+    let (agent, commits) = committed(&case);
+    discarded(&case, &agent.id);
+    git(&case.project, &["gc", "-q", "--prune=now"]);
+    let restore = || case.caps.restore(PLUGIN, agent.id.clone());
+    let (passed, _) = stopped_at(2, restore);
+    assert_eq!(passed, ["copy removed", "copy made"]);
+    case.caps = case.restarted();
+    has_all_again(&case, &agent, &commits);
+    discarded(&case, &agent.id);
+    has_all_again(&case, &agent, &commits);
+}
+
+#[test]
+fn a_restore_stopped_at_any_point_gives_packed_commits_back_when_tried_again() {
+    let mut case = Case::new();
+    let (agent, commits) = committed(&case);
+    git(&case.project, &["pack-refs", "--all"]);
+    discarded(&case, &agent.id);
+    let restore = |case: &Case| case.caps.restore(PLUGIN, agent.id.clone()).map(drop);
+    let (points, _) = stopped_at(usize::MAX, || restore(&case));
+    assert!(points.iter().any(|point| point == "restored"), "{points:?}");
+    for number in 1..=points.len() {
+        git(&case.project, &["pack-refs", "--all"]);
+        discarded(&case, &agent.id);
+        stopped_at(number, || restore(&case));
+        case.caps = case.restarted();
+        let again = restore(&case).is_ok();
+        assert_eq!(again, number <= 2, "{number}");
+        has_all(&case, &agent, &commits);
+    }
+}
+
+#[test]
+fn an_accept_taken_back_after_its_copy_went_gives_the_commits_back() {
+    for mode in [LandingMode::Squash, LandingMode::Merge] {
+        let case = Case::new();
+        let landing = Landing { branch: None, mode };
+        let saved = case.caps.save_landing(PLUGIN, "p1".into(), landing);
+        saved.expect("saved");
+        let once = CleanupSettings {
+            mode: CleanupMode::OnceLanded,
+            days: 1,
+        };
+        case.caps.save_cleanup(PLUGIN, once).expect("saved");
+        let (agent, commits) = committed(&case);
+        accept(&case, &agent).expect("accepted");
+        assert!(!case.worktree(&agent).exists());
+        case.caps.undo(PLUGIN, agent.id.clone()).expect("undone");
+        has_all_again(&case, &agent, &commits);
+    }
+}
+
+#[test]
+fn a_merge_of_another_branch_is_still_seen_after_a_discard_and_a_restore() {
+    let case = Case::new();
+    git(&case.project, &["checkout", "-q", "-b", "side"]);
+    fs::write(case.project.join("side.txt"), "side\n").expect("a file");
+    git(&case.project, &["add", "-A"]);
+    git(&case.project, &["commit", "-qm", "side"]);
+    git(&case.project, &["checkout", "-q", "main"]);
+    let (agent, _) = committed(&case);
+    let copy = case.worktree(&agent);
+    git(&copy, &["merge", "-q", "--no-ff", "--no-edit", "side"]);
+    git(&case.project, &["pack-refs", "--all"]);
+    let refused = Err("agents_merged_other_work".to_owned());
+    assert_eq!(accept(&case, &agent), refused);
+    discarded(&case, &agent.id);
+    case.caps
+        .restore(PLUGIN, agent.id.clone())
+        .expect("restored");
+    assert_eq!(accept(&case, &agent), refused);
 }

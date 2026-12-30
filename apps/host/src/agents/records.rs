@@ -82,6 +82,10 @@ pub(crate) struct Record {
     /// The commit holding the changes set aside, while they are.
     #[serde(default)]
     pub(crate) kept: Option<String>,
+    /// The agent's last commit when its changes were set aside, which `kept` holds and a restore
+    /// puts its branch on; none for a copy with a git folder of its own.
+    #[serde(default)]
+    pub(crate) kept_head: Option<String>,
     /// The branch's commit before and after an accept, while it can be undone.
     #[serde(default)]
     pub(crate) accepted: Option<(String, String)>,
@@ -97,6 +101,9 @@ pub(crate) struct Record {
     /// The commit the agent first started from, which an update leaves as it is.
     #[serde(default)]
     pub(crate) started_from: Option<String>,
+    /// The commits earlier updates brought in that a later one no longer held.
+    #[serde(default)]
+    pub(crate) brought: Vec<String>,
     /// Whether the run is the project's own session and no agent at a task; none in a record
     /// written before the role was kept.
     #[serde(default)]

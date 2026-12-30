@@ -17,7 +17,10 @@ use crate::agents::{AgentAccess, AgentCaps};
 
 /// Stops at the point numbered `number` as a killed host does, with nothing cleaned up.
 /// Output: the points passed, and the answer when the run came to its end before that.
-pub(super) fn stopped_at<T>(number: usize, run: impl FnOnce() -> T) -> (Vec<String>, Option<T>) {
+pub(in crate::agents) fn stopped_at<T>(
+    number: usize,
+    run: impl FnOnce() -> T,
+) -> (Vec<String>, Option<T>) {
     let passed = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&passed);
     let act = move |point: &str| {

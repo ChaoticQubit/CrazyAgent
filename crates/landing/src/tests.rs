@@ -916,6 +916,27 @@ fn the_whole_reads_write_to_a_named_file_and_take_no_option_as_a_value() {
     }
 }
 
+/// The best common commit is read in the leased repository when one is given, of full commits
+/// alone, and writes nothing.
+#[test]
+fn a_common_commit_is_asked_of_two_full_commits() {
+    let shared = |lease: Option<Lease>, ours: &str| Verb::MergeBase {
+        lease,
+        ours: ours.to_owned(),
+        theirs: OID.to_owned(),
+    };
+    let built = words(&prefix(), &shared(Some(lease()), OID)).unwrap();
+    let tail = ["merge-base", "--end-of-options", OID, OID].map(str::to_owned);
+    assert_eq!(built[built.len() - tail.len()..], tail);
+    assert!(
+        built.contains(&native("/w/repo/.git/worktrees/lease")),
+        "{built:?}"
+    );
+    assert!(!shared(None, OID).writes());
+    assert_eq!(words(&prefix(), &shared(None, "main")), Err(COMMIT_INVALID));
+    assert_eq!(words(&prefix(), &shared(None, "-x")), Err(OPTION_SHAPED));
+}
+
 /// Which commands write in a git folder: every one whose fixed words git writes for, and none
 /// that only prints or writes a file the caller names elsewhere.
 #[test]

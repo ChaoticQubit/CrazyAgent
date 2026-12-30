@@ -162,14 +162,14 @@ fn a_restore_stopped_at_any_point_ends_with_every_file_in_the_copy() {
     let (mut case, agent, copy, had) = with_ignored_files();
     discard(&case, &agent).expect("discarded");
     let (points, _) = stopped_at(usize::MAX, || restore(&case, &agent));
-    assert_eq!(points[..2], ["copy made", "restored"]);
-    assert_eq!(points[2..], ["ignored file back"; 3]);
+    assert_eq!(points[..3], ["copy removed", "copy made", "restored"]);
+    assert_eq!(points[3..], ["ignored file back"; 3]);
     for number in 1..=points.len() {
         discard(&case, &agent).expect("discarded");
         let (_, ended) = stopped_at(number, || restore(&case, &agent));
         assert!(ended.is_none(), "{number}");
         case.caps = case.restarted();
-        if number == 1 {
+        if number <= 2 {
             restore(&case, &agent);
         }
         assert_eq!(on_disk(&copy), had, "{number}");
@@ -291,8 +291,9 @@ fn a_discard_of_closed_folders_stopped_at_any_point_leaves_them_as_they_were() {
     let (mut case, agent, copy, had) = with_shut_folders();
     let (points, _) = stopped_at(usize::MAX, || discard(&case, &agent));
     restore(&case, &agent);
-    assert_eq!(points, ["ignored file out"; 5]);
-    for number in 1..=points.len() {
+    assert_eq!(points[..5], ["ignored file out"; 5]);
+    assert_eq!(points[5..], ["copy removed"]);
+    for number in 1..=5 {
         let (_, ended) = stopped_at(number, || discard(&case, &agent));
         assert!(ended.is_none(), "{number}");
         case.caps = case.restarted();
