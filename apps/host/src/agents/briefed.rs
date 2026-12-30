@@ -7,6 +7,7 @@ use sdk::generated::context_rows::Edits;
 use sdk::launch::Section;
 
 use super::brief;
+use super::codex::Heard;
 use super::desk::Desk;
 
 /// The folder under the host's state folder that keeps what each agent was given.
@@ -124,6 +125,7 @@ impl Given {
     pub(super) fn keep(&self, state_root: &Path, agent: &str) -> std::io::Result<()> {
         let file = kept_file(state_root, agent);
         std::fs::create_dir_all(state_root.join(GIVEN_FOLDER))?;
+        gone(&hooks_file(state_root, agent))?;
         std::fs::write(file, self.record(&self.owner))
     }
 
@@ -182,6 +184,60 @@ pub(super) fn kept_file(state_root: &Path, agent: &str) -> PathBuf {
         "an agent id is the host's own"
     );
     state_root.join(GIVEN_FOLDER).join(format!("{agent}.md"))
+}
+
+/// The file that keeps what the owner is told of an agent's hooks. It is not in the kept text,
+/// which a message of the owner may rewrite at the same moment.
+fn hooks_file(state_root: &Path, agent: &str) -> PathBuf {
+    kept_file(state_root, agent).with_extension("hooks.md")
+}
+
+/// Removes a file that may not be there.
+fn gone(file: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Keeps for the owner what Codex said of an agent's hooks; hooks it took need no word. Inputs:
+/// the state folder, the agent id and what was said. Output: nothing, or the write's error.
+pub(super) fn keep_heard(state_root: &Path, agent: &str, heard: Heard) -> std::io::Result<()> {
+    let file = hooks_file(state_root, agent);
+    let line = match heard {
+        Heard::Taken => return gone(&file),
+        Heard::Left(1) => {
+            "Codex did not take one of this agent's hooks, so it does not run.".to_owned()
+        }
+        Heard::Left(left) => {
+            format!("Codex did not take {left} of this agent's hooks, so they do not run.")
+        }
+        Heard::Unsaid => {
+            "Codex did not say whether it took this agent's hooks, so they may not run.".to_owned()
+        }
+    };
+    std::fs::write(file, line + "\n\n")
+}
+
+/// What an owner reads of an agent: what was said of its hooks, then what it was given. Inputs:
+/// the state folder and the agent id. Output: the text, empty when nothing was kept.
+pub(super) fn kept_text(state_root: &Path, agent: &str) -> std::io::Result<String> {
+    let mut text = String::new();
+    for file in [hooks_file(state_root, agent), kept_file(state_root, agent)] {
+        match std::fs::read_to_string(file) {
+            Ok(kept) => text += &kept,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(text)
+}
+
+/// Deletes what is kept of an agent. Inputs: the state folder and the agent id.
+pub(super) fn forget(state_root: &Path, agent: &str) {
+    for file in [hooks_file(state_root, agent), kept_file(state_root, agent)] {
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 /// A text as a TOML basic string. JSON's escapes are TOML's, and TOML also refuses a bare

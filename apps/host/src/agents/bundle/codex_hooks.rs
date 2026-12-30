@@ -103,6 +103,18 @@ fn trusted(hook: &CodexHook) -> String {
     format!("sha256:{hex}")
 }
 
+/// The keys Codex lists the hooks by: their event and place in its list, in order.
+pub(super) fn keys(hooks: &[CodexHook]) -> Vec<String> {
+    let mut placed: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut keys = Vec::with_capacity(hooks.len());
+    for hook in hooks {
+        let at = placed.entry(hook.label).or_default();
+        keys.push(format!("{SOURCE}:{}:{at}:0", hook.label));
+        *at += 1;
+    }
+    keys
+}
+
 /// The settings that add the hooks. Input: the hooks. Output: the `-c` values: hooks switched
 /// on, one list per event and the trust of each hook; empty for no hook.
 pub(super) fn settings(hooks: &[CodexHook]) -> Vec<String> {
@@ -111,9 +123,8 @@ pub(super) fn settings(hooks: &[CodexHook]) -> Vec<String> {
     }
     let mut events: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut state = Vec::with_capacity(hooks.len());
-    for hook in hooks {
+    for (hook, key) in hooks.iter().zip(keys(hooks)) {
         let groups = events.entry(hook.event).or_default();
-        let key = format!("{SOURCE}:{}:{}:0", hook.label, groups.len());
         state.push(format!(
             "{} = {{ trusted_hash = {} }}",
             toml_text(&key),

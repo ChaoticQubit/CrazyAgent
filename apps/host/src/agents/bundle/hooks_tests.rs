@@ -307,6 +307,84 @@ fn a_cancelled_approval_leaves_no_copy_and_one_in_use_stays() {
     assert_eq!(count(), 1);
 }
 
+/// A Codex that says of the two hooks of a start what ANSWER holds, then ends each turn.
+const ANSWERING: &str = r#"#!/bin/sh
+read -r initialize
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r thread
+printf '{"id":2,"result":{"thread":{"id":"t1"},"cwd":"%s","approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"}}}\n' "$(pwd -P)"
+n=3
+while read -r frame; do
+  case "$frame" in
+    *'"hooks/list"'*) echo '{"id":0,ANSWER}' ;;
+    *'"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"u%s"}}}\n' "$n" "$n"
+      printf '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u%s"}}}\n' "$n"
+      echo "turn-done-$n"
+      n=$((n+1)) ;;
+  esac
+done
+"#;
+
+/// What that Codex says of its hooks. Input: how it stands to each.
+fn listing(trust: [&str; 2]) -> String {
+    let hooks = [0, 1].map(|at| {
+        json!({
+            "key": format!("/<session-flags>/config.toml:session_start:{at}:0"),
+            "enabled": true, "trustStatus": trust[at], "source": "sessionFlags",
+        })
+    });
+    format!("\"result\":{}", json!({ "data": [{ "hooks": hooks }] }))
+}
+
+#[test]
+fn hooks_codex_did_not_take_are_told_to_the_owner_until_a_start_that_takes_them() {
+    let owner = owner();
+    let picked = Picked::new();
+    let input = shown(&owner, &picked.kept(&owner));
+    owner.call("packs-ui", "packs.add_hooks", &input, true);
+    let caps = &owner.case.caps;
+    let answers = |answer: &str| {
+        let script = ANSWERING.replace("ANSWER", answer);
+        owner.case.fake("codex", &script);
+    };
+    let read = |id: &str| {
+        let given = caps.given(PLUGIN, id.to_owned()).expect("read");
+        given.chunks.concat()
+    };
+    answers(&listing(["modified", "trusted"]));
+    let agent = caps
+        .start(PLUGIN, "p1".into(), "codex".into(), "do".into())
+        .expect("started");
+    let one = "Codex did not take one of this agent's hooks, so it does not run.\n\n";
+    let until = Instant::now() + Duration::from_secs(60);
+    assert!(
+        poll_until(until, || read(&agent.id).starts_with(one)),
+        "{}",
+        read(&agent.id)
+    );
+    let settled = |answer: &str| {
+        caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+        answers(answer);
+        caps.restart(PLUGIN, agent.id.clone()).expect("restarted");
+        owner.case.printed(&agent, "turn-done-3");
+        caps.send(PLUGIN, agent.id.clone(), "more".into())
+            .expect("sent");
+        owner.case.printed(&agent, "turn-done-4");
+        read(&agent.id)
+    };
+    let whole = settled(&listing(["trusted", "trusted"]));
+    assert!(
+        whole.starts_with("# Project context from CrazyAgent"),
+        "{whole}"
+    );
+    let refused = settled(r#""error":{"code":-32600,"message":"unknown"}"#);
+    let unsaid = "Codex did not say whether it took this agent's hooks, so they may not run.\n\n";
+    assert!(refused.starts_with(unsaid), "{refused}");
+    caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+}
+
 /// Adds groups of the longest commands, every one escaped at its longest, until no more fit.
 #[test]
 fn the_most_hooks_that_can_be_added_never_stop_a_start() {
