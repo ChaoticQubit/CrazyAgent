@@ -1743,8 +1743,13 @@ interface memory-types {
     everywhere: bool,
   }
 
+  record recalled-note {
+    text: string,
+    read-by-owner: bool,
+  }
+
   record recalled {
-    notes: list<string>,
+    notes: list<recalled-note>,
     left-out: u32,
   }
 
