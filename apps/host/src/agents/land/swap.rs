@@ -672,11 +672,12 @@ impl<'a> Swap<'a> {
         (Some(text.trim_end()) == self.list.new.as_deref()).then_some(made)
     }
 
-    /// Removes the lock on HEAD that the change's git left when it was ended with the host
-    /// while it moved the branch, since no git can commit while it is there. It is that one
-    /// when it is empty, as git makes it, and was made with the branch's own lock, which
-    /// holds the change's commit or has become the branch. Only for a change a stopped host
-    /// left: that git no longer runs.
+    /// Removes a lock on HEAD that looks like the one the change's git left when it was ended
+    /// with the host while it moved the branch, since no git can commit while it is there. It
+    /// is empty, as git makes it, and was made within [`ONE_MOVE`] of the branch's own lock,
+    /// which holds the change's commit or has become the branch. A lock another git made
+    /// within that time looks the same and is removed too, whether that git still runs or
+    /// not. Only for a change a stopped host left.
     pub(super) fn unlock_head(&self) {
         let branch = format!("refs/heads/{}", self.list.branch);
         let locked = self.branch_file(&format!("{branch}.lock"));
