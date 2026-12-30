@@ -138,6 +138,17 @@ fn status(reply: &str) -> &str {
     reply.split(' ').nth(1).unwrap_or("closed")
 }
 
+/// The policy of a reply that shows nothing.
+const CLOSED: &str = "default-src 'none'; sandbox";
+
+/// Every content policy a reply names.
+fn policies(reply: &str) -> Vec<&str> {
+    let lines = reply.lines().take_while(|line| !line.is_empty());
+    let named = lines.filter_map(|line| line.split_once(": "));
+    let own = named.filter(|(name, _)| name.eq_ignore_ascii_case("content-security-policy"));
+    own.map(|(_, value)| value).collect()
+}
+
 fn run(test: impl Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -245,6 +256,7 @@ fn an_unsound_or_foreign_request_is_refused_and_never_reaches_the_server() {
         for (expected, request) in rows {
             let reply = stand.ask(&request).await;
             assert_eq!(status(&reply), expected, "{request}");
+            assert_eq!(policies(&reply), [CLOSED], "{request}");
         }
         assert_eq!(stand.seen(), Vec::<String>::new());
     });
@@ -303,6 +315,7 @@ fn the_token_in_the_address_becomes_a_cookie_of_this_port() {
             ))
             .await;
         assert_eq!(status(&first), "302");
+        assert_eq!(policies(&first), [CLOSED]);
         let fields = first.to_ascii_lowercase();
         assert!(
             fields.contains(&format!("\r\nlocation: /?{OPENED}\r\n").to_ascii_lowercase()),
@@ -402,6 +415,9 @@ fn a_page_that_cannot_be_dressed_is_a_bad_gateway() {
             *stand.answer.lock().unwrap() = answer.clone();
             let reply = stand.page(&format!("GET /?{OPENED}"), "\r\n").await;
             assert_eq!(status(&reply), expected, "{answer}");
+            if expected == "502" {
+                assert_eq!(policies(&reply), [CLOSED], "{answer}");
+            }
         }
     });
 }
@@ -448,6 +464,11 @@ fn a_panel_reaches_what_its_project_reaches() {
     ] {
         run(async {
             let (stand, _tasks) = stand_in_on(network).await;
+            let view = format!("Host: {}.localhost:PORT\r\n\r\n", "a1".repeat(26));
+            for ask in ["GET /none.html", "HEAD /none.html", "POST /fake.html"] {
+                let refused = stand.ask(&format!("{ask} HTTP/1.1\r\n{view}")).await;
+                assert_eq!(policies(&refused), [CLOSED], "{ask}");
+            }
             for file in ["index.html", "fake.html", "service-worker.js"] {
                 let path = stand.folder.path().join(file);
                 let _ = std::fs::remove_file(&path);
@@ -477,7 +498,9 @@ fn nothing_is_sent_once_the_port_is_no_longer_the_servers() {
             (&format!("GET /?{OPENED}"), "\r\n"),
             ("GET /s", upgrade),
         ] {
-            assert_eq!(status(&stand.page(line, more).await), "502", "{line}");
+            let reply = stand.page(line, more).await;
+            assert_eq!(status(&reply), "502", "{line}");
+            assert_eq!(policies(&reply), [CLOSED], "{line}");
         }
         assert!(stand.seen().is_empty());
     });
