@@ -82,12 +82,12 @@ fn listed(
     index: &[u8],
 ) -> Result<(Entries, Vec<String>), &'static str> {
     let mut beside = Vec::new();
-    if let Some(name) = shared(index) {
-        if let Some(rest) = files::read(git, &name, INDEX_BYTES_MAX, TOO_LARGE)? {
-            let name = format!("{THEIRS}/{name}");
-            work.write(&name, &rest).map_err(|_| FAILED)?;
-            beside.push(name);
-        }
+    if let Some(name) = shared(index)
+        && let Some(rest) = files::read(git, &name, INDEX_BYTES_MAX, TOO_LARGE)?
+    {
+        let name = format!("{THEIRS}/{name}");
+        work.write(&name, &rest).map_err(|_| FAILED)?;
+        beside.push(name);
     }
     work.write(&format!("{THEIRS}/{INDEX}"), index)
         .map_err(|_| FAILED)?;
