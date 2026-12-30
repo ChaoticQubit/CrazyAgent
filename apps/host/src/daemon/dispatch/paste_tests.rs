@@ -321,6 +321,14 @@ fn paste_token(pasting: &Pasting) -> std::thread::JoinHandle<Value> {
 fn a_paste_asks_for_a_token_that_may_go_only_to_github() {
     let pasting = hung();
     let asked = github(&pasting.dispatch, "github.save_token");
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            asked["refusal"]["code"], "github_sign_in_unavailable",
+            "{asked}"
+        );
+        assert_eq!(state(&pasting.dispatch), "signed_out");
+        return;
+    }
     assert_eq!(
         asked["ask"],
         json!({"plugin": "github", "hosts": ["api.github.com", "github.com"]}),
@@ -333,6 +341,19 @@ fn a_paste_asks_for_a_token_that_may_go_only_to_github() {
 fn a_secret_store_that_hangs_on_a_paste_stops_no_other_write() {
     let pasting = hung();
     let pasted = paste_token(&pasting);
+    if cfg!(target_os = "linux") {
+        let reply = pasted.join().expect("the paste ends");
+        assert_eq!(
+            reply["refusal"]["code"], "github_sign_in_unavailable",
+            "{reply}"
+        );
+        assert!(
+            pasting.entered.try_recv().is_err(),
+            "no secret store is reached"
+        );
+        assert_eq!(state(&pasting.dispatch), "signed_out");
+        return;
+    }
     pasting
         .entered
         .recv_timeout(WAIT)

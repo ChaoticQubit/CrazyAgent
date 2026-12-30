@@ -394,6 +394,11 @@ fn ending_the_relay_ends_its_streams_and_its_tokens() {
 
 #[test]
 fn only_an_address_the_owner_can_mean_is_taken() {
+    let relayed = *kernel_sandbox::ports::RELAY_PORTS.start() + 2;
+    for host in ["127.0.0.1", "2130706433"] {
+        let kept = format!("http://{host}:{relayed}/mcp");
+        assert!(Place::of(&kept).is_none(), "{kept}");
+    }
     for good in [
         "https://docs.example/mcp",
         "https://docs.example:8443/mcp?team=7",
@@ -439,8 +444,6 @@ fn only_an_address_the_owner_can_mean_is_taken() {
         "https://１０.0.0.1/mcp",
         "http://127.0.0.1./mcp",
         "http://localhost./mcp",
-        "http://127.0.0.1:41430/mcp",
-        "http://2130706433:41430/mcp",
         "https://10.0.0.1:2375/mcp",
         "ftp://docs.example/mcp",
     ] {

@@ -128,7 +128,7 @@ fn another_users_folder_is_refused() {
     let theirs = if cfg!(target_os = "macos") {
         "/private/tmp"
     } else {
-        "/tmp"
+        "/var/tmp"
     };
     assert_eq!(case.refused(Path::new(theirs)), "home_source_owner");
 }

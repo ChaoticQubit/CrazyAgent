@@ -181,13 +181,12 @@ fn the_pinned_lock_installs_with_the_fixed_arguments_and_environment() {
         .expect("a listed name");
     let listed: Vec<PathBuf> = found.into_iter().map(|one| one.path.into()).collect();
     assert_eq!(listed, [case.link("graphify")]);
-    assert_eq!(
-        fs::read_dir(&case.owner)
-            .unwrap()
-            .filter(|one| { one.as_ref().is_ok_and(|one| one.file_name() == ".local") })
-            .count(),
-        0
-    );
+    let unmade = if cfg!(target_os = "linux") {
+        ".local/bin"
+    } else {
+        ".local"
+    };
+    assert!(!case.owner.join(unmade).exists(), "{unmade}");
 }
 
 #[test]

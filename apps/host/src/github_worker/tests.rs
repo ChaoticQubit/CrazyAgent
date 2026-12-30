@@ -296,9 +296,34 @@ impl Rig {
     }
 }
 
+/// Whether this system keeps GitHub sign-in off, as Linux does, once the rig's host has
+/// refused a sign-in and a pasted token with the reason, saved nothing and asked GitHub
+/// nothing. Input: the rig. Output: the answer; a row that needs a sign-in ends on true.
+fn sign_in_is_off(rig: &Rig) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    for reply in [rig.act("github.sign_in"), pasting(&rig.dispatch, PASTED)] {
+        assert_eq!(
+            reply["refusal"]["code"], "github_sign_in_unavailable",
+            "{reply}"
+        );
+    }
+    let status = rig.status();
+    assert_eq!(status["state"], "signed_out", "{status}");
+    assert_eq!(status["problem"], "github_sign_in_unavailable", "{status}");
+    rig.pass();
+    assert_eq!(rig.items.count(), 0, "no token is kept");
+    assert!(rig.times().is_empty(), "GitHub is never asked");
+    true
+}
+
 #[test]
 fn a_queued_sign_in_ends_signed_in() {
     let rig = rig(&[DEVICE_STARTED, PENDING, GRANTED, USER]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     assert!(rig.act("github.sign_in")["refusal"].is_null());
     rig.pass();
     assert_eq!(rig.status()["state"], "waiting");
@@ -313,6 +338,9 @@ fn a_queued_sign_in_ends_signed_in() {
 #[test]
 fn an_open_page_hears_the_sign_in_the_worker_finishes() {
     let rig = Arc::new(rig(&[DEVICE_STARTED, GRANTED, USER]));
+    if sign_in_is_off(&rig) {
+        return;
+    }
     assert!(rig.act("github.sign_in")["refusal"].is_null());
     rig.pass();
     let reader = store::reader(rig.root.path()).unwrap();
@@ -366,6 +394,9 @@ fn the_page_signs_in_and_out_and_calls_no_other_write() {
 #[test]
 fn a_secret_store_that_hangs_in_a_job_stops_no_other_write() {
     let rig = rig(&[DEVICE_STARTED]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.act("github.sign_in");
     rig.pass();
     rig.items.hung.store(true, Ordering::SeqCst);
@@ -394,6 +425,9 @@ fn a_secret_store_that_hangs_in_a_job_stops_no_other_write() {
 #[test]
 fn github_is_never_asked_faster_than_the_interval_it_named() {
     let rig = rig(&[DEVICE_STARTED, PENDING, SLOW_DOWN, PENDING]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.act("github.sign_in");
     rig.drive(100, 45_000);
     let times = rig.times();
@@ -419,6 +453,9 @@ fn a_look_at_a_queue_with_nothing_due_takes_no_write_lock() {
 #[test]
 fn a_pasted_token_is_sent_only_to_github() {
     let rig = rig(&[USER]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     let entry = OwnerEntry {
         plugin: "github",
         hosts: vec!["api.github.com".to_owned(), "github.com".to_owned()],
@@ -454,6 +491,9 @@ fn the_worker_stops_when_the_host_does() {
 #[test]
 fn github_s_page_opens_once_when_a_sign_in_has_its_code() {
     let mut rig = rig(&[DEVICE_STARTED, PENDING, GRANTED, USER]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     let opened = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&opened);
     rig.worker.browser = Arc::new(move |url| seen.lock().unwrap().push(url.to_owned()));
@@ -537,6 +577,9 @@ impl Rig {
 #[test]
 fn a_device_sign_in_waits_for_an_old_paste_that_fails() {
     let rig = rig(&[DEVICE_STARTED]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     let reply = rig.over_a_slow_paste(false, || {
         rig.cancel_under_the_paste();
         busy(&rig.act("github.sign_in"));
@@ -555,6 +598,9 @@ fn a_device_sign_in_waits_for_an_old_paste_that_fails() {
 #[test]
 fn an_old_paste_that_lands_approves_no_newer_sign_in() {
     let rig = rig(&[DEVICE_STARTED, USER]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     let reply = rig.over_a_slow_paste(true, || {
         rig.cancel_under_the_paste();
         busy(&rig.act("github.sign_in"));
@@ -568,6 +614,9 @@ fn an_old_paste_that_lands_approves_no_newer_sign_in() {
 #[test]
 fn a_second_paste_waits_for_the_first() {
     let rig = rig(&[USER]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.over_a_slow_paste(true, || {
         rig.cancel_under_the_paste();
         busy(&pasting(&rig.dispatch, NEWER));
@@ -589,6 +638,9 @@ fn a_second_paste_waits_for_the_first() {
 #[test]
 fn a_paste_slower_than_five_checks_still_signs_in() {
     let rig = rig(&[USER]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.over_a_slow_paste(true, || rig.drive(1_000, 120_000));
     rig.drive(1_000, 10_000);
     let status = rig.status();
@@ -598,6 +650,9 @@ fn a_paste_slower_than_five_checks_still_signs_in() {
 #[test]
 fn a_cancelled_paste_that_lands_during_the_deletion_leaves_no_token() {
     let rig = rig(&[]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     let (answer, answered) = channel();
     rig.items.writes.lock().unwrap().push_back(answered);
     std::thread::scope(|threads| {
@@ -630,6 +685,9 @@ fn a_cancelled_paste_that_lands_during_the_deletion_leaves_no_token() {
 #[test]
 fn the_app_says_it_is_finishing_until_the_deletion_has_ended() {
     let rig = rig(&[]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.over_a_slow_paste(true, || {
         rig.act("github.cancel_sign_in");
     });
@@ -653,6 +711,9 @@ fn the_app_says_it_is_finishing_until_the_deletion_has_ended() {
 #[test]
 fn a_host_that_restarts_during_a_paste_is_not_left_busy() {
     let rig = rig(&[]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.over_a_slow_paste(true, || {
         rig.act("github.cancel_sign_in");
         let stopping = Arc::new(Serving::new());
@@ -675,6 +736,9 @@ fn a_host_that_restarts_during_a_paste_is_not_left_busy() {
 #[test]
 fn a_clock_set_back_a_day_keeps_asking_no_faster_than_the_interval() {
     let rig = rig(&[DEVICE_STARTED]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.clock.store(100_000_000, Ordering::SeqCst);
     rig.act("github.sign_in");
     rig.drive(1_000, 7_000);
@@ -742,6 +806,9 @@ impl Rig {
 #[test]
 fn a_paste_that_ends_while_the_store_is_locked_still_settles() {
     let rig = rig(&[]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     let mut other = store::open(rig.root.path()).unwrap();
     let (answer, answered) = channel();
     rig.items.writes.lock().unwrap().push_back(answered);
@@ -768,6 +835,9 @@ fn a_paste_that_ends_while_the_store_is_locked_still_settles() {
 #[test]
 fn a_stop_ends_a_paste_that_cannot_settle() {
     let rig = rig(&[]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     let mut other = store::open(rig.root.path()).unwrap();
     let (answer, answered) = channel();
     rig.items.writes.lock().unwrap().push_back(answered);
@@ -791,6 +861,9 @@ fn a_stop_ends_a_paste_that_cannot_settle() {
 #[test]
 fn a_store_locked_as_the_worker_starts_is_settled_once_it_is_free() {
     let mut rig = rig(&[]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.die_before_settling_and_restart();
     let worker = rig.next_worker();
     let mut other = store::open(rig.root.path()).unwrap();
@@ -812,6 +885,9 @@ fn a_store_locked_as_the_worker_starts_is_settled_once_it_is_free() {
 #[test]
 fn a_store_locked_as_the_host_starts_is_settled_once_it_is_free() {
     let mut rig = rig(&[]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.die_before_settling_and_restart();
     let security = rig.next_security();
     let mut other = store::open(rig.root.path()).unwrap();
@@ -849,6 +925,9 @@ fn a_stop_ends_a_settle_at_start_that_cannot_commit() {
 #[test]
 fn a_running_job_holds_no_read_of_the_store() {
     let rig = rig(&[DEVICE_STARTED]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.act("github.sign_in");
     rig.items.hung.store(true, Ordering::SeqCst);
     std::thread::scope(|scope| {
@@ -871,6 +950,9 @@ fn a_running_job_holds_no_read_of_the_store() {
 #[test]
 fn how_a_job_ended_is_written_once_the_store_lets_it() {
     let rig = rig(&[DEVICE_STARTED]);
+    if sign_in_is_off(&rig) {
+        return;
+    }
     rig.act("github.sign_in");
     rig.items.hung.store(true, Ordering::SeqCst);
     std::thread::scope(|scope| {

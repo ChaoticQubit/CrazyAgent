@@ -1,5 +1,6 @@
-use super::{FOLDERS_MAX, HomeWatch, LOOK_AGAIN, scan};
-use notify::Watcher;
+use super::{FOLDERS_MAX, HomeWatch, LOOK_AGAIN, may_change, scan};
+use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind, RemoveKind};
+use notify::{Event, EventKind, Watcher};
 use std::path::PathBuf;
 
 /// A canonical, empty projects home in a fresh temp folder. Output: the guard and the home.
@@ -39,6 +40,31 @@ fn links_files_and_dot_folders_are_not_listed() {
     assert_eq!(scan(&home).unwrap(), vec!["real".to_owned()]);
     let watch = HomeWatch::start(&home).unwrap();
     assert_eq!(watch.folders().1, vec!["real".to_owned()]);
+}
+
+#[test]
+fn only_an_access_report_leaves_the_home_unread() {
+    for kind in [
+        AccessKind::Any,
+        AccessKind::Read,
+        AccessKind::Open(AccessMode::Any),
+        AccessKind::Close(AccessMode::Read),
+        AccessKind::Close(AccessMode::Write),
+        AccessKind::Other,
+    ] {
+        let report = Ok(Event::new(EventKind::Access(kind)));
+        assert!(!may_change(&report), "{kind:?}");
+    }
+    for kind in [
+        EventKind::Any,
+        EventKind::Create(CreateKind::Folder),
+        EventKind::Modify(ModifyKind::Any),
+        EventKind::Remove(RemoveKind::Folder),
+        EventKind::Other,
+    ] {
+        assert!(may_change(&Ok(Event::new(kind))), "{kind:?}");
+    }
+    assert!(may_change(&Err(notify::Error::generic("overflow"))));
 }
 
 #[test]
