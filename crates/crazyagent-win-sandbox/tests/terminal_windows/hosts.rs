@@ -33,13 +33,13 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_CONSOLE, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-    GetStartupInfoW, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_BASIC_INFORMATION, PROCESS_CREATE_PROCESS,
-    PROCESS_CREATE_THREAD, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_OPERATION, PROCESS_VM_WRITE,
-    STARTF_TITLEISLINKNAME, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NEW_CONSOLE, CreateProcessW, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
+    GetCurrentProcess, GetExitCodeProcess, GetStartupInfoW, InitializeProcThreadAttributeList,
+    OpenProcess, OpenProcessToken, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_BASIC_INFORMATION,
+    PROCESS_CREATE_PROCESS, PROCESS_CREATE_THREAD, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    PROCESS_VM_OPERATION, PROCESS_VM_WRITE, STARTF_TITLEISLINKNAME, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 #[link(name = "user32")]
@@ -50,8 +50,12 @@ unsafe extern "system" {
 /// The question `NtQueryInformationProcess` answers with the number of a process's console host.
 const CONSOLE_HOST: i32 = 49;
 const HIDDEN: i32 = 0;
+/// The program every console's host is.
+const HOST: &str = "conhost.exe";
 /// How long a contained program waits for a console of its own to come up.
 const CONSOLE_TIME: Duration = Duration::from_secs(10);
+/// How long a program that cannot run is given to end before it counts as running.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// What a process is: its program, whether its token is a container's, whose it is, its
 /// integrity level, and whether it is in the run's outermost job.
@@ -263,8 +267,8 @@ fn named(terminal: bool) -> &'static str {
 
 /// Which console a contained program has from its start, and which it reaches when it asks for
 /// the helper's. On pipes no console may be the user's; a terminal's host is the user's by
-/// design, so there the answers are only printed, and finding that host shows that one would be
-/// found on pipes. Neither start names a shortcut.
+/// design, so there the answers are only printed. A host that is not found fails the row, on
+/// pipes too. Neither start names a shortcut.
 #[test]
 fn a_program_on_pipes_reaches_no_console_of_the_users() {
     let mut wrong = Vec::new();
@@ -294,9 +298,10 @@ fn a_program_on_pipes_reaches_no_console_of_the_users() {
             }
             hosts.push((name, facts.program));
         }
-        let known = ("host-at-start".to_owned(), "conhost.exe".to_owned());
-        if terminal && !hosts.contains(&known) {
-            wrong.push(format!("no control: {hosts:?}"));
+        for name in ["host-at-start", "host-of-a-program-below"] {
+            if !hosts.contains(&(name.to_owned(), HOST.to_owned())) {
+                wrong.push(format!("{kind}: no console's host is {name}: {hosts:?}"));
+            }
         }
         for word in ["names-a-shortcut=no", "below-exit=Some(0)"] {
             if !case.note().contains(word) {
@@ -314,8 +319,9 @@ fn a_program_on_pipes_reaches_no_console_of_the_users() {
 
 /// A contained program asks for a console of its own, starts a program with a new one, and
 /// starts another as a child of each host it may open. Whatever came of it is looked for on the
-/// whole computer, and all of it ends with the run, both ways a run is stopped. A host outside
-/// the run's job is a way out when it runs as the box or the box may write into it.
+/// whole computer, and all of it ends with the run, both ways a run is stopped. Both hosts run
+/// as the box. A host outside the run's job is a way out when it runs as the box or the box may
+/// write into it. Anything that is not found before the stop fails the row.
 #[test]
 fn every_console_a_contained_program_asks_for_ends_with_the_run() {
     let mut holes = Vec::new();
@@ -335,9 +341,22 @@ fn every_console_a_contained_program_asks_for_ends_with_the_run() {
                 println!("MEASURE leave {way} {line}");
             }
             let held = found(&case, &outer, &sid);
-            for host in ["own-host", "new-host"] {
-                if !held.iter().any(|it| it.name == host) {
-                    println!("MEASURE leave {way} void: no {host} was found");
+            for name in ["own-host", "new-host"] {
+                let host = held.iter().find(|it| it.name == name);
+                match host.map(|it| &it.facts) {
+                    Some(it) if it.program != HOST => {
+                        holes.push(format!("{way}: {name} is no console's host: {}", it.told));
+                    }
+                    Some(it) if !it.contained => {
+                        holes.push(format!("{way}: {name} runs as the user: {}", it.told));
+                    }
+                    Some(_) => {}
+                    None => holes.push(format!("{way}: no {name} was found")),
+                }
+            }
+            for (name, pid) in noted_processes(&case) {
+                if !held.iter().any(|it| it.name == name) {
+                    holes.push(format!("{way}: {name} {pid} ended before the stop"));
                 }
             }
             if !held.iter().any(|it| it.facts.program == PROGRAM) {
@@ -402,10 +421,7 @@ fn found(case: &Case, outer: &Outer, sid: &[u8]) -> Vec<Held> {
     wanted
         .into_iter()
         .filter_map(|(name, pid)| {
-            let Some(process) = opened(pid) else {
-                println!("MEASURE leave {name} ended before the stop");
-                return None;
-            };
+            let process = opened(pid)?;
             let program = all.iter().find(|(it, _)| *it == pid);
             let facts = outer.facts(&process, program.map_or("unknown", |(_, it)| it));
             Some(Held {
@@ -501,12 +517,14 @@ fn reaches() {
     stays();
 }
 
-/// Notes the host of a started program's console once it has one. Output: its number, none when
-/// none came in time.
+/// Notes the host of the console of a program this one started. Until the program has one,
+/// Windows answers with the number of the program that started it, so that answer is asked
+/// again. Output: the host's number, none when none came in time.
 fn note_host_in_time(name: &str, program: &OwnedHandle) -> Option<u32> {
     let until = Instant::now() + CONSOLE_TIME;
     loop {
-        if let Some(host) = host_of(program.as_raw_handle()) {
+        let host = host_of(program.as_raw_handle());
+        if let Some(host) = host.filter(|host| *host != std::process::id()) {
             note(&format!("pid {name}={host}"));
             return Some(host);
         }
@@ -529,10 +547,24 @@ fn own_consoles() {
     // SAFETY: the call takes nothing and gives a value that is always live.
     let own = host_of(unsafe { GetCurrentProcess() });
     let program = waiting("new", CREATE_NEW_CONSOLE, None);
-    let new = program.and_then(|program| note_host_in_time("new-host", &program));
-    for (name, host) in [("own-host", own), ("new-host", new)] {
+    let new = program
+        .as_ref()
+        .and_then(|program| note_host_in_time("new-host", program));
+    let mut started = vec![("new-program", program)];
+    for (name, below, host) in [
+        ("own-host", "child-of-own-host", own),
+        ("new-host", "child-of-new-host", new),
+    ] {
         if let Some(host) = host {
-            use_host(name, host);
+            started.push((below, use_host(name, below, host)));
+        }
+    }
+    for (name, program) in started {
+        if let Some(code) = program
+            .filter(|it| gone(it, SETTLE))
+            .map(|it| exit_code(&it))
+        {
+            note(&format!("{name} ended exit={code:#x}"));
         }
     }
     note("asked-for-consoles");
@@ -540,8 +572,8 @@ fn own_consoles() {
 }
 
 /// Notes whether this program may write into a console's host, end it, or start a program as
-/// its child, and does the last.
-fn use_host(name: &str, host: u32) {
+/// its child, and does the last, naming that child `below`. Output: the child.
+fn use_host(name: &str, below: &str, host: u32) -> Option<OwnedHandle> {
     let open = |access: u32| {
         // SAFETY: the call takes plain values.
         let process = unsafe { OpenProcess(access, 0, host) };
@@ -556,14 +588,20 @@ fn use_host(name: &str, host: u32) {
     note(&format!("ends-{name}={}", open(PROCESS_TERMINATE).1));
     let (parent, told) = open(PROCESS_CREATE_PROCESS);
     note(&format!("starts-below-{name}={told}"));
-    if let Some(parent) = parent {
-        waiting(&format!("child-of-{name}"), 0, Some(&parent));
-    }
+    waiting(below, DETACHED_PROCESS, Some(&parent?))
+}
+
+fn exit_code(process: &OwnedHandle) -> u32 {
+    let mut code = 0;
+    // SAFETY: the handle is live and the code outlives the call.
+    let read = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
+    assert_ne!(read, 0, "{}", std::io::Error::last_os_error());
+    code
 }
 
 /// Starts this program again to wait, with the creation flags given, as the child of this or of
-/// another process, and notes its number or why it did not start. It is given no handle, so
-/// nothing outside the box is opened for it. Output: the program.
+/// another process, and notes its number or why it did not start. Its standard handles are
+/// named as empty, so nothing outside the box is opened for it. Output: the program.
 fn waiting(name: &str, flags: u32, parent: Option<&OwnedHandle>) -> Option<OwnedHandle> {
     let path = std::env::current_exe().unwrap();
     let program = wide(path.to_str().unwrap());
@@ -572,6 +610,7 @@ fn waiting(name: &str, flags: u32, parent: Option<&OwnedHandle>) -> Option<Owned
     unsafe { std::env::set_var(ROLE, "waits") };
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     let mut size = 0usize;
     // SAFETY: a null list asks only for the size.
     unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
