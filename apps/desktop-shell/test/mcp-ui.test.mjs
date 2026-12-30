@@ -90,7 +90,7 @@ test("adding an address sends it, after the type is switched", async () => {
 
 test("a refused save keeps the form open and says why in plain words", async () => {
   const sentences = {
-    mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names and save its value there.",
+    mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names or Key headers, then save its value there.",
     mcp_command_invalid: "Enter the full path to the command, starting with /.",
     mcp_name_taken: "An MCP server with this name already exists.",
   };
@@ -189,6 +189,23 @@ test("the card and the form say port 443 works under Port 443 only on macOS", as
   assert.ok(says((await plugin.render(settings)).page));
 });
 
+test("the form says who reaches a server for each access level, network choice and system", async () => {
+  const plugin = await served([], { "mcp.add": refused("mcp_url_unkeyed") });
+  await plugin.render(settings);
+  await plugin.act("add");
+  await plugin.act("kind", { kind: "url" });
+  const said = texts((await plugin.render(settings)).page).join("\n");
+  for (const words of [
+    "http://[::1]", "localhost means 127.0.0.1.",
+    "With Full access agents reach it whatever the project's network is. Without it, under None no agent gets it, under Port 443 only it needs port 443, and under Open any port works.",
+    "on Linux only at port 1024 or higher", "On Windows, only with Full access.",
+    "with a key, write its number, as a name that leads there gets no key. Without a key, agents reach it only with Full access.",
+    "at least 16 characters",
+  ]) assert.ok(said.includes(words), words);
+  await plugin.act("save", { name: "web", kind: "url", url: "https://docs.example./mcp", headers: "Authorization" });
+  assert.ok(texts((await plugin.render(settings)).page).join("\n").includes("No key is ever sent to that address."));
+});
+
 test("switching the type and back keeps everything typed, and so does a refused save", async () => {
   const plugin = await served([], { "mcp.add": refused("mcp_command_invalid") });
   await plugin.render(settings);
@@ -239,6 +256,53 @@ test("a key shows whether its value is saved, and is saved and forgotten from th
     ["mcp.save_secret", { id: "docs", name: "API_KEY", reaches: "/usr/local/bin/docs --root /srv/my docs" }],
     ["mcp.forget_secret", { id: "docs", name: "other-key" }],
   ]);
+});
+
+test("a server by URL takes keys by header, and says agents never see them", async () => {
+  const keys = [{ name: "Authorization", saved: false, cleared: true }, { name: "X-Api-Key", saved: true, cleared: false }];
+  const url = "https://docs.example/mcp";
+  const plugin = await served([command({ runs: null, url, keys })], { "mcp.save_secret": ok(null), "mcp.change": ok(null), "mcp.add": ok(null) });
+  const { desktop, tui } = await plugin.renderBoth(settings);
+  for (const reply of [desktop, tui]) {
+    const said = texts(reply.page).join("\n");
+    assert.match(said, /Agents never see these keys\./u);
+    assert.match(said, /If the server refuses a key, agents start without its tools or their calls to it fail\./u);
+    assert.match(said, /Type Authorization again\. The address changed/u);
+    assert.doesNotMatch(said, /can read|command changed/u);
+  }
+  const near = await served([command({ runs: null, url: "http://127.0.0.1:9000/mcp", keys })]);
+  const card = texts((await near.render(settings)).page).join("\n");
+  assert.match(card, /On Windows no agent gets a server with key headers yet\./u);
+  assert.doesNotMatch(card, /On Windows, only with Full access/u);
+  await plugin.act("save-key:docs:Authorization");
+  await plugin.act("edit:docs");
+  const form = await plugin.render(settings);
+  assert.equal(kinds(form).find((part) => part.id === "headers")?.value, "Authorization\nX-Api-Key");
+  assert.match(texts(form.page).join("\n"), /agents never see it/u);
+  await plugin.act("save", { kind: "url", url, headers: " X-Api-Key \n\n" });
+  await plugin.act("add");
+  await plugin.act("save", { name: "web", kind: "url", url, headers: "Authorization", keys: "API_KEY" });
+  assert.deepEqual(writes(plugin), [
+    ["mcp.save_secret", { id: "docs", name: "Authorization", reaches: url }],
+    ["mcp.change", { id: "docs", draft: { runs: null, url, keys: ["X-Api-Key"] }, version: "3" }],
+    ["mcp.add", { id: "web", project: null, draft: { runs: null, url, keys: ["Authorization"] } }],
+  ]);
+});
+
+test("a web server with a key too short to hide says so where its state is read", async () => {
+  const keys = [{ name: "Authorization", saved: true, cleared: false, short: true }];
+  const url = "https://docs.example/mcp";
+  const plugin = await served([command({ runs: null, url, keys, state: "approved" })], { "mcp.save_secret": refused("mcp_key_short") });
+  const { desktop, tui } = await plugin.renderBoth(settings);
+  for (const reply of [desktop, tui]) {
+    const said = texts(reply.page);
+    assert.ok(said.includes("Key too short") && !said.includes("Approved") && !said.includes("Key saved"));
+    assert.ok(said.includes("Agents don't get this server: Authorization is shorter than 16 characters, so it could be guessed. Replace it with a longer key."));
+  }
+  assert.ok(actions(desktop.page).includes("save-key:docs:Authorization"));
+  await plugin.act("save-key:docs:Authorization");
+  const after = texts((await plugin.render(settings)).page);
+  assert.ok(after.includes("A key for a server reached by URL needs at least 16 characters: a shorter one can be guessed from what the server repeats back. Nothing was saved."));
 });
 
 test("an approved command server can be checked, and the card shows what was found", async () => {

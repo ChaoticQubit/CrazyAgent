@@ -201,18 +201,24 @@ fn a_moves_copy_names_its_folder_before_that_takes_the_name() {
     assert_eq!(refusal.0, "told");
     assert!(!target.exists() && case.staging_left() == 0);
 
-    let told = std::cell::Cell::new(None);
+    let told = std::cell::RefCell::new(Vec::new());
     copy_for_move(&case.home, &checked, 7, &|mark| {
         assert!(!target.exists());
-        told.set(Some(mark));
+        let hidden = fs::read_dir(&case.home).unwrap().next().unwrap().unwrap();
+        let empty = fs::read_dir(hidden.path()).unwrap().next().is_none();
+        told.borrow_mut().push((mark, empty));
         Ok(())
     })
     .unwrap();
-    let mark = told.get().expect("told once");
+    let told = told.into_inner();
+    assert!(told[0].1, "on record before anything is in it");
+    let (mark, empty) = told.last().unwrap();
+    assert!(!empty);
     assert!(mark.same(&FolderMark::of(&target).unwrap()));
     assert!(!mark.same(&FolderMark::of(&source).unwrap()));
 }
 
+#[cfg(unix)]
 #[test]
 fn only_the_staging_of_the_named_move_is_removed() {
     let case = case();
@@ -228,9 +234,57 @@ fn only_the_staging_of_the_named_move_is_removed() {
         fs::create_dir(case.home.join(name)).unwrap();
         fs::write(case.home.join(name).join("file"), "x").unwrap();
     }
-    assert_eq!(super::sweep_move(&case.home, 7), 1);
+    let mark = |name| super::FolderMark::of(&case.home.join(name)).unwrap();
+    let other = mark("project");
+    assert_eq!(super::sweep_move(&case.home, 7, &other), 0);
+    assert!(case.home.join(mine).join("file").is_file());
+    assert_eq!(super::sweep_move(&case.home, 7, &mark(mine)), 1);
     assert!(!case.home.join(mine).exists());
     for name in kept {
         assert!(case.home.join(name).join("file").is_file(), "{name}");
+    }
+}
+
+#[test]
+fn a_found_project_passes_under_its_own_name_or_outside_the_projects_folder() {
+    let case = case();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    super::super::home::initialize(&db).unwrap();
+    let outside = case.folder("restored");
+    let own = case.home.join("project");
+    let other = case.home.join("other");
+    for folder in [&own, &other] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let at = |home: &Path, picked: &Path| {
+        super::check_found(&db, (home, &case.data), picked.to_str().unwrap(), "project")
+            .map_err(|refusal| refusal.0)
+    };
+    assert_eq!(at(&case.home, &outside), Ok(outside.clone()));
+    assert_eq!(at(&case.home, &own), Ok(own.clone()));
+    assert_eq!(
+        at(&case.home, &other),
+        Err("projects_folder_renamed".into())
+    );
+    let away = case.base.join("away");
+    assert_eq!(at(&away, &outside), Ok(outside.clone()), "its disk is gone");
+    assert_eq!(at(&case.home, &case.data), Err("home_source_unsafe".into()));
+}
+
+#[test]
+fn a_projects_place_is_replaced_or_dropped_by_name() {
+    let case = case();
+    let mut db = rusqlite::Connection::open_in_memory().unwrap();
+    super::super::home::initialize(&db).unwrap();
+    let (first, second) = (case.folder("first"), case.folder("second"));
+    for (path, kept) in [
+        (Some(&first), Some(&first)),
+        (Some(&second), Some(&second)),
+        (None, None),
+    ] {
+        let tx = db.transaction().unwrap();
+        super::set_place(&tx, "project", path.map(PathBuf::as_path)).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(place(&db, "project").unwrap().as_ref(), kept);
     }
 }

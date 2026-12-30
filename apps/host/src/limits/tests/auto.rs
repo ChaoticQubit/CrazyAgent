@@ -88,6 +88,27 @@ impl Pool {
         }
     }
 
+    /// The owner's own use of a reset, sent and answered.
+    fn by_hand(&mut self, account: i64) {
+        spend::request(&self.host.db(), account, "confirmed", now_ms()).unwrap();
+        self.send();
+    }
+
+    /// Makes every attempt `ms` older.
+    fn age(&self, ms: i64) {
+        self.run(&format!(
+            "UPDATE model_reset_spends SET requested_ms=requested_ms-{ms},
+                sent_ms=sent_ms-{ms}, settled_ms=settled_ms-{ms}"
+        ));
+    }
+
+    /// Whether the owner's rule queues a reset of its own now.
+    fn adds_one(&self) -> bool {
+        let before = self.attempts().len();
+        self.auto();
+        self.attempts().len() > before
+    }
+
     fn attempts(&self) -> Vec<(i64, String, String, Option<String>)> {
         let db = self.host.db();
         let mut statement = db
@@ -144,9 +165,7 @@ fn a_limited_pool_uses_one_reset_and_no_more_within_the_hour_or_the_window() {
     pool.auto();
     assert_eq!(pool.attempts().len(), 1, "once an hour for a pool");
 
-    pool.run(&format!(
-        "UPDATE model_reset_spends SET requested_ms=requested_ms-{HOUR_MS}"
-    ));
+    pool.age(HOUR_MS);
     pool.auto();
     let accounts: Vec<i64> = pool.attempts().iter().map(|row| row.0).collect();
     assert_eq!(
@@ -156,9 +175,7 @@ fn a_limited_pool_uses_one_reset_and_no_more_within_the_hour_or_the_window() {
     );
     pool.send();
     pool.read();
-    pool.run(&format!(
-        "UPDATE model_reset_spends SET requested_ms=requested_ms-{HOUR_MS}"
-    ));
+    pool.age(HOUR_MS);
     pool.auto();
     assert_eq!(pool.attempts().len(), 2);
 }
@@ -168,9 +185,7 @@ fn an_auto_attempt_that_never_left_does_not_use_up_the_window() {
     let pool = Pool::new("auto_spend");
     pool.auto();
     spend::recover(&pool.host.db(), now_ms()).unwrap();
-    pool.run(&format!(
-        "UPDATE model_reset_spends SET requested_ms=requested_ms-{HOUR_MS}"
-    ));
+    pool.age(HOUR_MS);
     pool.auto();
     let accounts: Vec<i64> = pool.attempts().iter().map(|row| row.0).collect();
     assert_eq!(accounts, [pool.first, pool.first]);
@@ -191,6 +206,91 @@ fn signing_out_and_in_while_a_manual_reset_is_out_starts_no_second_one() {
     pool.read();
     pool.auto();
     assert_eq!(pool.attempts().len(), 1);
+}
+
+#[test]
+fn a_reset_used_by_hand_counts_for_the_hour_and_for_the_window() {
+    let mut pool = Pool::new("auto_spend");
+    let first = pool.first;
+    pool.by_hand(first);
+    assert_eq!(pool.posts(), 1);
+    pool.read();
+    assert!(!pool.adds_one(), "the next read still says full");
+    pool.poller = pool.host.poller(&pool.server.url, &pool.server.url);
+    pool.read();
+    assert!(!pool.adds_one(), "the host started again in between");
+    pool.age(HOUR_MS);
+    assert!(
+        pool.adds_one(),
+        "the other account may follow an hour later"
+    );
+    assert_eq!(pool.attempts()[1].0, pool.second, "not the same window");
+}
+
+#[test]
+fn a_reset_used_by_hand_before_a_sign_out_counts_after_it() {
+    let mut pool = Pool::new("auto_spend");
+    let first = pool.first;
+    pool.by_hand(first);
+    spend::sign_in_over(&pool.host.db(), first).unwrap();
+    pool.read();
+    assert!(!pool.adds_one());
+}
+
+#[test]
+fn a_reset_by_hand_whose_answer_never_came_holds_the_rule_back() {
+    let mut pool = Pool::new("auto_spend");
+    let first = pool.first;
+    pool.by_hand(first);
+    pool.run("UPDATE model_reset_spends SET state='unknown', outcome=NULL, settled_ms=NULL");
+    pool.read();
+    pool.age(3 * HOUR_MS);
+    assert!(!pool.adds_one(), "while it is open");
+    pool.run("UPDATE model_reset_counts SET count=1");
+    pool.run("UPDATE model_reset_spends SET state='settled', outcome='usage_reset_likely_used'");
+    assert!(pool.adds_one(), "the other account");
+    assert_eq!(pool.attempts()[1].0, pool.second, "not the same window");
+}
+
+#[test]
+fn a_try_by_hand_that_used_nothing_does_not_hold_the_rule_back() {
+    for outcome in ["usage_rate_limited", "nothing_to_reset", "no_credit"] {
+        let mut pool = Pool::new("auto_spend");
+        let first = pool.first;
+        pool.by_hand(first);
+        pool.run(&format!(
+            "UPDATE model_reset_spends SET outcome='{outcome}'"
+        ));
+        pool.read();
+        assert!(pool.adds_one(), "{outcome}");
+        assert_eq!(pool.attempts()[1].0, pool.first, "{outcome}");
+    }
+}
+
+#[test]
+fn a_waiting_use_of_its_own_does_not_leave_after_one_by_hand() {
+    let mut pool = Pool::new("auto_spend");
+    let second = pool.second;
+    pool.auto();
+    pool.run("UPDATE model_reset_spends SET id=100");
+    spend::request(&pool.host.db(), second, "confirmed", now_ms()).unwrap();
+    pool.run("UPDATE model_reset_spends SET id=1 WHERE origin='confirmed'");
+    pool.send();
+    pool.read();
+    pool.send();
+    assert_eq!(pool.posts(), 1);
+    let own = pool.attempts().pop().unwrap();
+    assert_eq!(own.3.as_deref(), Some("usage_reset_just_used"));
+}
+
+#[test]
+fn a_press_while_a_use_of_its_own_waits_or_is_out_sends_no_second_one() {
+    let mut pool = Pool::new("auto_spend");
+    let first = pool.first;
+    pool.auto();
+    pool.by_hand(first);
+    pool.send();
+    assert_eq!((pool.posts(), pool.attempts().len()), (1, 1));
 }
 
 #[test]
@@ -257,8 +357,9 @@ fn a_member_not_read_since_its_last_use_does_not_count_as_full() {
     let mut pool = Pool::new("auto_spend");
     pool.auto();
     pool.send();
+    pool.age(HOUR_MS);
     pool.run(&format!(
-        "UPDATE model_reset_spends SET requested_ms=requested_ms-{HOUR_MS}"
+        "UPDATE model_reset_counts SET read_ms=read_ms-{HOUR_MS}"
     ));
     pool.auto();
     assert_eq!(

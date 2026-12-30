@@ -54,6 +54,14 @@ test("starts at tools and installs the missing one", async () => {
   assert.ok(texts(await draw()).includes("Waiting to install."));
 });
 
+test("the steps are chips, the done ones green, with how far the owner is", async () => {
+  const { draw } = await open({ tools: [tool("uv", "/bin/uv")] });
+  const chips = (await draw()).nodes.map(({ component }) => component).filter(({ kind }) => kind === "status_chip");
+  assert.deepEqual(chips.slice(0, 4).map(({ text, tone }) => [text, tone]),
+    [["Profile: done", "success"], ["Tools: done", "success"], ["Harnesses", "accent"], ["Accounts", "normal"]]);
+  assert.ok(texts(await draw()).includes("Step 3 of 4"));
+});
+
 test("goes on to harnesses, installs the picked ones, then accounts", async () => {
   const { plugin, draw } = await open();
   await plugin.act("skip:tools");

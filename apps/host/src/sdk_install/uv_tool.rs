@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,6 +11,7 @@ use installers::ToolPin;
 use kernel_processes::finding::permission_fix::tighten_setup;
 use kernel_processes::install::{self as kernel_install, InstallPaths};
 use kernel_processes::run::{private_folder, staging_folder};
+use kernel_sandbox::python_tool::PythonTool;
 
 use super::{Ran, Recipe};
 use crate::layout::SetupFolders;
@@ -30,6 +31,12 @@ const LOCK_FILE: &str = "requirements.txt";
 
 /// The leaf under the setup folder of the links to the installed tools' programs.
 pub(super) const PROGRAMS_FOLDER: &str = "bin";
+
+/// The app's own install of one Python tool. Inputs: the setup folders and the tool's id.
+/// Output: it, or none when the app has not installed it or its environment is broken.
+pub(crate) fn installed(setup: &SetupFolders, id: &str) -> Option<PythonTool> {
+    PythonTool::of(&setup.setup.join(PROGRAMS_FOLDER).join(id))
+}
 
 /// Installs a tool's pin with the uv in the setup folder, never one found on a search path:
 /// a fresh environment under `uv/tools/<package>` that holds only wheels the lock names by
@@ -108,6 +115,25 @@ pub(super) fn install(
         let _ = fs::remove_dir_all(&staged);
     }
     result
+}
+
+/// Removes a tool: the link to its program first, so it is found no more, then every
+/// environment of it. The caller holds the setup lock.
+///
+/// # Errors
+///
+/// `install_setup_unsafe`, or `install_store_unavailable` when something stayed.
+pub(super) fn remove(setup: &SetupFolders, pin: &ToolPin) -> Result<(), &'static str> {
+    let bin = setup.setup.join(PROGRAMS_FOLDER);
+    let home = setup.uv.join("tools").join(pin.package);
+    for folder in [&bin, &home] {
+        private_folder(folder).map_err(|_| "install_setup_unsafe")?;
+    }
+    match fs::remove_file(bin.join(pin.id)) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(STORE),
+        _ => {}
+    }
+    fs::remove_dir_all(home).map_err(|_| STORE)
 }
 
 /// Runs the recipe's uv steps into `staged`. Output: the exit code and output of the step

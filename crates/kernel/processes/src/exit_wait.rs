@@ -10,18 +10,34 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};
 use std::process::{Child, ExitStatus};
+#[cfg(unix)]
+use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(test)]
 pub(crate) mod tests;
 
+/// The wait between two looks at a child whose exit no event can tell.
+#[cfg(unix)]
+const LOOK_PAUSE: Duration = Duration::from_millis(20);
+
 /// A wait armed on one child that is not yet reaped, so the caller learns of the exit as it
 /// happens instead of on a timed poll. The caller keeps the [`Child`] and does the one reap
 /// through [`ExitWatch::reap`], only after an exit or after its own kill. A watch dropped
 /// without a reap reaps nothing and never blocks the dropper; its waiter thread, if any,
-/// ends when the child exits, its answer written to a closed pipe and dropped.
+/// ends when the child exits, its answer written to a closed pipe and dropped. A watch whose
+/// events fail says so on stderr and looks at the child every [`LOOK_PAUSE`] instead, so an
+/// alive child never reads as exited.
 pub struct ExitWatch {
     arm: Arm,
+    #[cfg(unix)]
+    gone: bool,
+    #[cfg(unix)]
+    looking: bool,
+    #[cfg(all(test, unix))]
+    poll_error: Option<Errno>,
+    #[cfg(all(test, unix))]
+    look_error: Option<Errno>,
 }
 
 /// How a watch learns of the exit: nothing to wait for, a Linux process descriptor, a
@@ -74,11 +90,11 @@ pub fn watch(child: &mut Child) -> io::Result<ExitWatch> {
         return Err(io::Error::other("a test forced the watch to fail"));
     }
     if child.try_wait()?.is_some() {
-        return Ok(ExitWatch { arm: Arm::Reaped });
+        return Ok(ExitWatch::of(Arm::Reaped));
     }
     #[cfg(test)]
     tests::hooks::armed();
-    Ok(ExitWatch { arm: arm(child)? })
+    Ok(ExitWatch::of(arm(child)?))
 }
 
 /// The process number of a child that is not yet reaped. Input: the child. Output: its
@@ -87,6 +103,21 @@ pub fn watch(child: &mut Child) -> io::Result<ExitWatch> {
 fn pid_of(child: &Child) -> Pid {
     let raw = i32::try_from(child.id()).expect("a process number fits an i32");
     Pid::from_raw(raw).expect("a child's process number is positive")
+}
+
+/// Whether a child has exited, asked without reaping it, so its number stays its own. Input:
+/// the child, not yet reaped by this process. Output: the answer, or the error, `ECHILD` when
+/// someone else reaped it.
+#[cfg(unix)]
+pub(crate) fn has_exited(child: &Child) -> Result<bool, Errno> {
+    let how = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    loop {
+        match rustix::process::waitid(WaitId::Pid(pid_of(child)), how) {
+            Ok(found) => return Ok(found.is_some()),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Arms a Linux process descriptor for the child, or a waiter thread when the system
@@ -161,6 +192,11 @@ fn waiter(pid: Pid) -> io::Result<Arm> {
         .spawn(move || {
             #[cfg(test)]
             hooks.before_waitid();
+            #[cfg(test)]
+            if let Some(answer) = hooks.answer {
+                let _ = writer.write_all(&[answer.byte()]);
+                return;
+            }
             let heard = loop {
                 match rustix::process::waitid(
                     WaitId::Pid(pid),
@@ -169,7 +205,10 @@ fn waiter(pid: Pid) -> io::Result<Arm> {
                     Ok(_) => break Heard::Exited,
                     Err(Errno::INTR) => {}
                     Err(Errno::CHILD) => break Heard::Gone,
-                    Err(_) => break Heard::Failed,
+                    Err(error) => {
+                        eprintln!("exit_wait_failed at=waitid errno={}", error.raw_os_error());
+                        break Heard::Failed;
+                    }
                 }
             };
             let _ = writer.write_all(&[heard.byte()]);
@@ -226,6 +265,21 @@ impl Waiter {
 }
 
 impl ExitWatch {
+    /// The watch over what was armed. Input: the arm. Output: the watch.
+    fn of(arm: Arm) -> Self {
+        Self {
+            arm,
+            #[cfg(unix)]
+            gone: false,
+            #[cfg(unix)]
+            looking: false,
+            #[cfg(all(test, unix))]
+            poll_error: tests::hooks::forced_poll_error(),
+            #[cfg(all(test, unix))]
+            look_error: tests::hooks::forced_look_error(),
+        }
+    }
+
     /// Waits until the child has exited or `deadline` passes, reaping nothing; it may be
     /// called again, and never arms a second waiter. Inputs: the watched child and the
     /// instant to stop at. Output: true once it exited, false at the deadline, or the wait
@@ -246,39 +300,119 @@ impl ExitWatch {
 
     /// Waits until the child has exited, `also` is readable, or `deadline` passes, reaping
     /// nothing. Inputs: the watched child, the descriptor to watch beside it, if any, and the
-    /// instant to stop at. Output: what woke the wait, or the poll error.
+    /// instant to stop at. Output: what woke the wait, or the error of a system that cannot
+    /// even be asked whether the child exited.
     #[cfg(unix)]
     pub fn woke_by(
         &mut self,
-        _child: &Child,
+        child: &Child,
         also: Option<BorrowedFd<'_>>,
         deadline: Instant,
     ) -> io::Result<Woke> {
+        if !self.looking {
+            match self.told_by(also, deadline) {
+                Ok(Some(woke)) => return Ok(woke),
+                Ok(None) => {}
+                Err(error) => eprintln!(
+                    "exit_wait_failed at=poll errno={}",
+                    error.raw_os_error().unwrap_or_default()
+                ),
+            }
+            self.looking = true;
+        }
+        self.looked_by(child, also, deadline)
+    }
+
+    /// Waits on the arm's own event. Inputs: the descriptor to watch beside it, if any, and
+    /// the instant to stop at. Output: what woke the wait, none when the waiter thread did not
+    /// see an exit, or the poll error.
+    #[cfg(unix)]
+    fn told_by(
+        &mut self,
+        also: Option<BorrowedFd<'_>>,
+        deadline: Instant,
+    ) -> io::Result<Option<Woke>> {
         let exit_fd = match &self.arm {
-            Arm::Reaped => return Ok(Woke::Exited),
+            Arm::Reaped => return Ok(Some(Woke::Exited)),
             #[cfg(target_os = "linux")]
             Arm::Pidfd(fd) => fd.as_fd(),
-            Arm::Waiter(waiter) if waiter.heard.is_some() => return Ok(Woke::Exited),
+            Arm::Waiter(waiter) if waiter.heard == Some(Heard::Exited) => {
+                return Ok(Some(Woke::Exited));
+            }
             Arm::Waiter(waiter) => waiter.answer.as_fd(),
         };
         let mut fds = vec![PollFd::from_borrowed_fd(exit_fd, PollFlags::IN)];
         if let Some(also) = also {
             fds.push(PollFd::from_borrowed_fd(also, PollFlags::IN));
         }
+        #[cfg(test)]
+        if let Some(error) = self.poll_error {
+            return Err(error.into());
+        }
         if crate::fd_wait::ready(&mut fds, Some(deadline))? == 0 {
-            return Ok(Woke::Deadline);
+            return Ok(Some(Woke::Deadline));
         }
         let exited = !fds[0].revents().is_empty();
         let readable = fds.get(1).is_some_and(|fd| !fd.revents().is_empty());
         drop(fds);
         if exited {
-            if let Arm::Waiter(waiter) = &mut self.arm {
-                waiter.hear(true);
-            }
-            return Ok(Woke::Exited);
+            let heard = match &mut self.arm {
+                Arm::Waiter(waiter) => waiter.hear(true),
+                _ => Some(Heard::Exited),
+            };
+            return Ok((heard == Some(Heard::Exited)).then_some(Woke::Exited));
         }
         assert!(readable);
-        Ok(Woke::Readable)
+        Ok(Some(Woke::Readable))
+    }
+
+    /// [`ExitWatch::woke_by`] without an event for the exit: asks the system about the child
+    /// every [`LOOK_PAUSE`]. A child reaped by someone else reads as exited and is kept as
+    /// gone. Inputs and output: as `woke_by`.
+    #[cfg(unix)]
+    fn looked_by(
+        &mut self,
+        child: &Child,
+        also: Option<BorrowedFd<'_>>,
+        deadline: Instant,
+    ) -> io::Result<Woke> {
+        #[cfg(test)]
+        if let Some(error) = self.look_error {
+            return Err(error.into());
+        }
+        loop {
+            match has_exited(child) {
+                Ok(true) => return Ok(Woke::Exited),
+                Ok(false) => {}
+                Err(Errno::CHILD) => {
+                    self.gone = true;
+                    return Ok(Woke::Exited);
+                }
+                Err(error) => return Err(error.into()),
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(Woke::Deadline);
+            }
+            let pause = left.min(LOOK_PAUSE);
+            let Some(also) = also else {
+                std::thread::sleep(pause);
+                continue;
+            };
+            let mut fds = [PollFd::from_borrowed_fd(also, PollFlags::IN)];
+            match crate::fd_wait::ready(&mut fds, Some(Instant::now() + pause)) {
+                Ok(0) => {}
+                Ok(_) => return Ok(Woke::Readable),
+                Err(_) => std::thread::sleep(pause),
+            }
+        }
+    }
+
+    /// Whether the last wait found that someone else reaped the child, so its number may name
+    /// another process by now. Output: true once found.
+    #[cfg(unix)]
+    pub(crate) fn gone(&self) -> bool {
+        self.gone
     }
 
     /// Reaps the child once: first waits for a waiter thread's answer, so its `waitid`

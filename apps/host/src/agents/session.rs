@@ -415,6 +415,12 @@ mod tests {
         let id = id_of(open(&case.caps, None));
         assert_eq!(case.caps.counts(PLUGIN).expect("counts").items, []);
         assert_eq!(case.caps.running().expect("running"), 0);
+        let turned = case.caps.terminal(Action::Input {
+            id: id.clone(),
+            data_hex: "1b5b3c36343b313b314d".into(),
+        });
+        assert_eq!(turned.expect("scrolled"), Answer::Done);
+        assert_eq!(case.caps.running().expect("running"), 0);
         typed(&case, &id);
         assert_eq!(case.caps.counts(PLUGIN).expect("counts").items, []);
         assert_eq!(case.caps.running().expect("running"), 1);

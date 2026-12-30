@@ -219,7 +219,7 @@ impl AgentCaps {
             let swap = Swap::open(&noted.list)?;
             let seen = swap.seen(&changes)?;
             at("seen");
-            in_the_way::clear(git, git.root, to.old, to.new, Tracked::OwnersIndex)?;
+            in_the_way::clear_of(git, git.root, &changes, Tracked::OwnersIndex(to.old))?;
             at("cleared");
             let may = git.run(&Verb::MaySwitch {
                 lease: lease.clone(),

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event};
 use crossterm::terminal::supports_keyboard_enhancement;
 use host_client::feed::Feed;
-use host_client::session::Session;
+use host_client::session::{Phase, Session};
 use ratatui::DefaultTerminal;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -38,6 +38,7 @@ enum Done {
         answer: Value,
     },
     Pulled(Option<Value>),
+    Switches(Value),
 }
 
 /// The client bound to one session: it starts the effects the client asks for and feeds
@@ -90,10 +91,14 @@ impl Driver {
                     self.app.reply(page, call, &answer["reply"], uncertain);
                 }
                 Done::Settled { page, call, answer } => {
+                    if self.asked(page, call, &answer, now) {
+                        continue;
+                    }
                     self.app.resume(page, now);
                     let uncertain = answer["uncertain"] == true;
                     self.app.reply(page, call, &answer["reply"], uncertain);
                 }
+                Done::Switches(plugins) => self.app.switched(&plugins, now),
                 Done::Pulled(pulled) => {
                     self.pulling = false;
                     if let Some(pulled) = pulled {
@@ -196,6 +201,17 @@ impl Driver {
                     let saved = prefs::save(file, chosen);
                     self.app.prefs_unsaved(saved.is_err());
                 }
+            }
+            Effect::ReadSwitches => {
+                let done = self.done.clone();
+                tokio::task::spawn_local(async move {
+                    let (capability, input) = ("settings.plugins", json!({ "after": null }));
+                    let answer = session
+                        .call("settings-ui", Phase::Render, capability, &input)
+                        .await;
+                    let plugins = answer["reply"]["ok"]["plugins"].clone();
+                    let _ = done.send(Done::Switches(plugins)).await;
+                });
             }
             Effect::Quit => return true,
         }

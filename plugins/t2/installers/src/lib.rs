@@ -117,10 +117,12 @@ impl Runs for Bus<'_> {
     fn ended_event(&mut self, verb: QueueVerb, ended: &Ended) -> Result<(), Refusal> {
         let ended = ended.clone();
         match verb {
-            QueueVerb::Install => sdk::generated::installer::emit_harness_install_ended(
-                self.0,
-                &HarnessInstallEnded { ended },
-            ),
+            QueueVerb::Install | QueueVerb::Remove => {
+                sdk::generated::installer::emit_harness_install_ended(
+                    self.0,
+                    &HarnessInstallEnded { ended },
+                )
+            }
             QueueVerb::Update => sdk::generated::installer::emit_harness_update_ended(
                 self.0,
                 &HarnessUpdateEnded { ended },

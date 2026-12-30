@@ -1102,6 +1102,28 @@ function decodeAgentList(value      )            {
   };
 }
 
+function encodeGraph(value       )       {
+  return {
+    state: value.state,
+    built_ms: value.built_ms === null ? null : encodeU64(value.built_ms),
+    commit: value.commit,
+    reason: value.reason,
+  };
+}
+
+function decodeGraph(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_graph");
+  }
+  const record = value                                    ;
+  return {
+    state: record.state              ,
+    built_ms: record.built_ms === null ? null : decodeU64(record.built_ms),
+    commit: record.commit                 ,
+    reason: record.reason                 ,
+  };
+}
+
 function encodeAgentOutput(value             )       {
   return {
     data: encodeBytes(value.data),
@@ -1454,6 +1476,26 @@ function saveLanding(host      , project        , landing         )             
   return call(host, SAVE_LANDING, { project, landing }, () => null);
 }
 
+const GRAPH             = {
+  name: "agent_desk.graph",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function graph(host      , project        )                         {
+  return call(host, GRAPH, { project }, decodeGraph);
+}
+
+const SAVE_GRAPH             = {
+  name: "agent_desk.save_graph",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function saveGraph(host      , project        , on         )                        {
+  return call(host, SAVE_GRAPH, { project, on }, () => null);
+}
+
 const CLEANUP             = {
   name: "agent_desk.cleanup",
   tier: "t2",
@@ -1522,7 +1564,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m6 = (() => {
@@ -2935,7 +2977,12 @@ async function poolSection(host      , project        )                {
   }
   const offered = listed.value.pools.filter((pool) => actionable(pool.id));
   if (offered.length === 0) {
-    return stack(heading("Account pool"), text("No pools yet. Make one under Settings, Pools. Agents can't start without one.", "muted"));
+    return stack(
+      heading("Account pool"),
+      el({ kind: "empty", text: "No pools yet" }),
+      text("Agents can't start without one.", "muted"),
+      button("Open pools", "go:settings:pools"),
+    );
   }
   const choices = [{ value: NONE, label: "No pool" }, ...offered.map((pool) => ({ value: pool.id, label: clean(pool.name) }))];
   const held = offered.find((pool) => pool.projects.includes(project));

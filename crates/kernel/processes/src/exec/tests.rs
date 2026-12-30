@@ -880,3 +880,110 @@ fn a_stop_of_a_run_not_confirmed_ended_is_refused() {
     assert_eq!(runs.stop(owner, ended), Err(CLEANUP_UNCONFIRMED));
     assert_eq!(runs.stop(owner, ended), Err(RUN_UNKNOWN));
 }
+
+/// Runs a shell that says `done` after a moment and exits 3. Input: the table. Output: what
+/// it printed and the last read.
+#[cfg(unix)]
+fn slow_run(runs: &Runs) -> (Vec<u8>, Output) {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "/bin/sleep 0.4; echo done; exit 3"]);
+    let owner = Owner(1);
+    let run = runs
+        .start(owner, &mut command, Path::new("/bin/sh"), true)
+        .expect("started");
+    drained(runs, owner, run)
+}
+
+/// A run whose watch fails while its leader is alive is not ended: it prints what it has to
+/// print and its exit code is read.
+#[cfg(unix)]
+#[test]
+fn a_run_outlives_a_failed_watch() {
+    use crate::exit_wait::{Heard, tests::hooks};
+    use rustix::io::Errno;
+    let runs = Runs::default();
+    let watched = |case: &str| {
+        let (all, last) = slow_run(&runs);
+        assert_eq!(all, b"done\n", "{case}");
+        assert_eq!(last.exit_code, Some(3), "{case}");
+    };
+    hooks::fail_poll(Some(Errno::INVAL));
+    watched("poll");
+    hooks::fail_poll(None);
+    #[cfg(target_os = "linux")]
+    hooks::refuse_pidfd(Some(Errno::PERM));
+    hooks::answer(Some(Heard::Failed));
+    watched("waiter");
+    hooks::answer(None);
+    #[cfg(target_os = "linux")]
+    hooks::refuse_pidfd(None);
+}
+
+/// Each way a run can end reads as its own value: a code, a signal by its number, and a
+/// leader whose status someone else took.
+#[cfg(unix)]
+#[test]
+fn every_way_a_run_ends_has_its_own_value() {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let folder = tempfile::tempdir().unwrap();
+    let release = folder.path().join("release");
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let shell = |script: &str| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script, "sh"]).arg(&release);
+        runs.start(owner, &mut command, Path::new("/bin/sh"), true)
+            .expect("started")
+    };
+    for (script, ending) in [
+        ("exit 3", Ending::Code(3)),
+        ("kill -TERM $$", Ending::Signal(15)),
+        ("kill -KILL $$", Ending::Signal(9)),
+    ] {
+        let (_, last) = drained(&runs, owner, shell(script));
+        assert_eq!(last.ending, Some(ending), "{script}");
+        assert_eq!(last.exit_code, ending.code(), "{script}");
+    }
+    let taken = shell("while [ ! -e \"$1\" ]; do :; done");
+    let run = runs.found(owner, taken).expect("the run");
+    let life = locked(&run.life);
+    std::fs::write(&release, b"").unwrap();
+    let leader = Pid::from_raw(i32::try_from(life.group).unwrap()).unwrap();
+    waitid(WaitId::Pid(leader), WaitIdOptions::EXITED).expect("its status is taken");
+    drop(life);
+    let (_, last) = drained(&runs, owner, taken);
+    let gone = rustix::io::Errno::CHILD.raw_os_error();
+    assert_eq!(last.ending, Some(Ending::ReapFailed(gone)));
+    assert_eq!(last.exit_code, None);
+}
+
+/// The words a log line uses for each ending.
+#[test]
+fn an_ending_is_named_in_plain_words() {
+    for (ending, words) in [
+        (Ending::Code(128), "code=128"),
+        (Ending::Signal(9), "signal=9"),
+        (Ending::ReapFailed(10), "reap_failed errno=10"),
+        (Ending::WatchFailed(22), "watch_failed errno=22"),
+    ] {
+        assert_eq!(ending.to_string(), words);
+    }
+}
+
+/// A run nothing can wait for is ended, and says that its watch failed.
+#[cfg(unix)]
+#[test]
+fn a_run_that_cannot_be_watched_says_so() {
+    use crate::exit_wait::tests::hooks;
+    use rustix::io::Errno;
+    hooks::fail_poll(Some(Errno::INVAL));
+    hooks::fail_look(Some(Errno::PERM));
+    let runs = Runs::default();
+    let (all, last) = slow_run(&runs);
+    hooks::fail_poll(None);
+    hooks::fail_look(None);
+    assert_eq!(all, b"");
+    let failed = Ending::WatchFailed(Errno::PERM.raw_os_error());
+    assert_eq!(last.ending, Some(failed));
+    assert_eq!(last.exit_code, None);
+}

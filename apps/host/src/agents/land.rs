@@ -8,7 +8,7 @@ use sdk::{LIST_ITEMS_MAX, Refusal};
 
 use super::activity::{self, Told};
 use super::diff::{Read, may_land};
-use super::git::{Git, OwnerIndex};
+use super::git::{Git, OwnerIndex, last_id};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, failed, now_ms, rejected};
 use ignored::Ignored;
@@ -180,15 +180,24 @@ impl AgentCaps {
     }
 
     /// The commit a branch is on. A chosen branch need not be checked out; the branch the
-    /// agent started from must be.
-    fn tip(git: &Git<'_>, branch: &str, chosen: bool) -> Result<String, &'static str> {
-        if !chosen {
-            return Self::checked_out(git, branch);
+    /// agent started from must be. Output: the commit, and its tree when that is known.
+    fn tip(
+        git: &Git<'_>,
+        branch: &str,
+        chosen: bool,
+    ) -> Result<(String, Option<String>), &'static str> {
+        if let Some(tip) = git.branch_tip(branch)
+            && (chosen || tip.checked_out)
+        {
+            return Ok((tip.commit, Some(tip.tree)));
         }
-        git.id(&Verb::BranchCommit {
+        if !chosen {
+            return Ok((Self::checked_out(git, branch)?, None));
+        }
+        let commit = git.id(&Verb::BranchCommit {
             branch: branch.to_owned(),
-        })
-        .map_err(|_| "agents_landing_branch_gone")
+        });
+        Ok((commit.map_err(|_| "agents_landing_branch_gone")?, None))
     }
 
     /// Merges `theirs` into `ours` over `base`. Output: the merged tree.
@@ -231,13 +240,22 @@ impl AgentCaps {
         let git = self.git(&root);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
         may_land(&git, &record.base, &snapshot, &tree, shown, read).map_err(failed)?;
-        if git.tree_of(&record.base).map_err(failed)? == tree {
+        let landing = Self::landing_of(held, &record.project);
+        let to = landing.map(|landing| {
+            let chosen = landing.branch.is_some();
+            let target = landing.branch.unwrap_or_else(|| record.target.clone());
+            let tip = Self::tip(&git, &target, chosen);
+            (landing.mode, chosen, target, tip)
+        });
+        let base = match &to {
+            Ok((.., Ok((old, Some(tree))))) if *old == record.base => tree.clone(),
+            _ => git.tree_of(&record.base).map_err(failed)?,
+        };
+        if base == tree {
             return Err(rejected("agents_nothing_to_accept"));
         }
-        let landing = Self::landing_of(held, &record.project)?;
-        let chosen = landing.branch.is_some();
-        let target = landing.branch.unwrap_or_else(|| record.target.clone());
-        let old = Self::tip(&git, &target, chosen).map_err(failed)?;
+        let (mode, chosen, target, tip) = to?;
+        let (old, _) = tip.map_err(failed)?;
         let (agent_tree, copied) = (tree.clone(), tree.clone());
         record.copy_changed = false;
         let tree = if old == record.base {
@@ -254,8 +272,8 @@ impl AgentCaps {
         };
         let mut parents = vec![old.clone()];
         let mut kept = snapshot.clone();
-        if landing.mode == LandingMode::Merge {
-            kept = Self::own_commits(&git, &record, &old, &snapshot, agent_tree).map_err(failed)?;
+        if mode == LandingMode::Merge {
+            kept = Self::own_commits(&git, &record, &old, agent_tree).map_err(failed)?;
             parents.push(kept.clone());
         }
         let new = git
@@ -297,7 +315,7 @@ impl AgentCaps {
         let git = self.git(&root);
         let chosen = record.landed_on.is_some();
         let target = record.landed_on.clone().unwrap_or(record.target.clone());
-        let now = Self::tip(&git, &target, chosen).map_err(failed)?;
+        let (now, _) = Self::tip(&git, &target, chosen).map_err(failed)?;
         if now != new {
             return Err(failed("agents_branch_moved"));
         }
@@ -361,9 +379,7 @@ impl AgentCaps {
             branch: record.branch.clone(),
         })?;
         if branch.code == 0 {
-            let old = git.id(&Verb::BranchCommit {
-                branch: record.branch.clone(),
-            })?;
+            let old = last_id(&branch.out)?;
             git.output(&Verb::DropBranch {
                 branch: record.branch.clone(),
                 old,
@@ -531,6 +547,14 @@ mod only_copy_tests;
 #[cfg(test)]
 #[path = "land/putback_tests.rs"]
 mod putback_tests;
+
+#[cfg(test)]
+#[path = "land/reads_tests.rs"]
+mod reads_tests;
+
+#[cfg(test)]
+#[path = "land/runs_tests.rs"]
+mod runs_tests;
 
 #[cfg(test)]
 #[path = "land/settle_tests.rs"]

@@ -5,8 +5,8 @@ use std::time::Instant;
 use ::ui::Component;
 use host_client::session::Phase;
 
-use super::go_to::GoTo;
 use super::route::{DEFAULT_AREA, Route};
+use super::switched::APP_PLUGINS;
 use super::terminal_area::{TERMINAL_AREA, TERMINAL_TITLE};
 use super::view::{Activation, Stop};
 use super::{App, Effect, Instance, Item};
@@ -32,6 +32,9 @@ impl App {
         let mut items = vec![Item::Home, Item::Settings];
         items.extend(self.sections().into_iter().map(|(item, ..)| item));
         items.extend(self.own_items());
+        if self.switched.away(&self.route).is_some() {
+            items.push(Item::AppPlugins);
+        }
         for slot in ["main", "nav"] {
             let placed = self.pages.iter().filter(|page| page.slot == slot);
             items.extend(placed.flat_map(stops));
@@ -89,9 +92,10 @@ impl App {
         let items = self.items();
         let held = self.focus.as_ref().filter(|&item| items.contains(item));
         held.cloned().or_else(|| {
-            let page = items
-                .iter()
-                .find(|item| matches!(item, Item::Page { .. } | Item::Choice(_)));
+            let own = |item: &&Item| {
+                matches!(item, Item::Page { .. } | Item::Choice(_) | Item::AppPlugins)
+            };
+            let page = items.iter().find(own);
             page.or(items.first()).cloned()
         })
     }
@@ -131,12 +135,15 @@ impl App {
             (Item::Area(area), _) => Route::Settings { area: area.clone() },
             (Item::Home, _) => Route::Home,
             (Item::Settings, _) => Route::Settings {
-                area: DEFAULT_AREA.into(),
+                area: self.settings_area(DEFAULT_AREA),
+            },
+            (Item::AppPlugins, _) => Route::Settings {
+                area: APP_PLUGINS.into(),
             },
             _ => return,
         };
         self.go(route, now);
-        self.focus = Some(item);
+        self.focus = (item != Item::AppPlugins).then_some(item);
     }
 
     fn page_of(&self, serial: u64) -> Option<usize> {
@@ -326,7 +333,7 @@ impl App {
 
     fn press_key(&mut self, key: &Key, now: Instant) {
         if crate::keys::global(key, false) == Some(Global::GoTo) {
-            self.go_to = Some(GoTo::default());
+            self.open_go_to(now);
             return;
         }
         match key {

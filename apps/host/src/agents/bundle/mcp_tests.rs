@@ -22,7 +22,7 @@ use crate::store;
 use crate::switches::HostSwitches;
 
 /// The harnesses tried: Claude Code's stand-in reads its servers with a tool only macOS has.
-const HARNESSES: &[&str] = match cfg!(target_os = "macos") {
+pub(super) const HARNESSES: &[&str] = match cfg!(target_os = "macos") {
     true => &["claude-code", "codex"],
     false => &["codex"],
 };

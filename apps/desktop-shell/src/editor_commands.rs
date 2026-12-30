@@ -1,7 +1,7 @@
 //! The page's commands for the project editor. The page names a project and where its box is;
 //! the address, the token and the host's file paths stay in the shell.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use host_client::session::{Lost, Phase, Session, State as Link};
 use serde_json::{Map, Value, json};
@@ -12,6 +12,9 @@ use zeroize::Zeroizing;
 const PLUGIN: &str = "ide-ui";
 /// The longest refusal or state word the page is given.
 const CODE_BYTES_MAX: usize = 64;
+/// The most open editors the page is told of, and the longest name of one.
+const SEATS_MAX: usize = 16;
+const NAME_CHARS_MAX: usize = 128;
 /// The longest project id.
 const PROJECT_BYTES_MAX: usize = 128;
 /// The fields of the host's state reply the page is given.
@@ -60,6 +63,26 @@ fn public(reply: Value) -> Result<Value, String> {
     Ok(Value::Object(shown))
 }
 
+/// The open editors as the page may have them.
+///
+/// # Errors
+///
+/// The host's refusal code, or `editor_reply_malformed` for a reply without a list.
+fn seats(reply: &Value) -> Result<Value, String> {
+    refusal(reply)?;
+    let open = reply["open"].as_array().ok_or("editor_reply_malformed")?;
+    let shown = |each: &Value| {
+        let project = named(each["project"].as_str()?).ok()?;
+        let name = each["name"].as_str()?.chars().filter(|one| {
+            !one.is_control() && !matches!(one, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        });
+        let name: String = name.take(NAME_CHARS_MAX).collect();
+        Some(json!({ "project": project, "name": name }))
+    };
+    let open: Vec<Value> = open.iter().filter_map(shown).take(SEATS_MAX).collect();
+    Ok(json!({ "open": open }))
+}
+
 /// Checks a project id the page names.
 fn named(project: &str) -> Result<&str, String> {
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
@@ -77,7 +100,9 @@ pub struct Editor {
     host: Session,
     #[cfg(target_os = "macos")]
     keeper: keeper::Keeper<view::Shell>,
-    ending: AtomicBool,
+    asking: Arc<asking::Asking>,
+    #[cfg(target_os = "macos")]
+    held: ends::Held,
 }
 
 impl Editor {
@@ -89,7 +114,9 @@ impl Editor {
             host,
             #[cfg(target_os = "macos")]
             keeper: keeper::Keeper::new(view::Shell(app.clone())),
-            ending: AtomicBool::new(false),
+            asking: Arc::default(),
+            #[cfg(target_os = "macos")]
+            held: ends::Held::default(),
         }
     }
 
@@ -118,10 +145,13 @@ pub enum Action {
     Fetch,
     /// Closes the project's editor, after asking when files may be unsaved.
     Close,
+    /// Names the editors that are open.
+    Seats,
 }
 
-/// Where the build stands, a fetch of it, or the end of the project's editor. Output: the
-/// host's reply without any address or path; `running` stays true when the owner keeps it.
+/// Where the build stands, a fetch of it, the open editors or the end of the project's editor.
+/// Output: the host's reply without any address or path; `running` stays true when the owner
+/// keeps it.
 ///
 /// # Errors
 ///
@@ -139,6 +169,10 @@ pub async fn editor_ask(
     let (phase, body) = match action {
         Action::State => (Phase::Render, json!({ "do": "state", "project": project })),
         Action::Fetch => (Phase::Act, json!({ "do": "fetch" })),
+        Action::Seats => {
+            let reply = editor.ask(Phase::Render, json!({ "do": "seats" })).await;
+            return seats(&reply.map_err(|lost| lost.code().to_owned())?);
+        }
         #[cfg(target_os = "macos")]
         Action::Close => return public(editor.close(project).await?),
         #[cfg(not(target_os = "macos"))]
@@ -202,6 +236,53 @@ pub async fn editor_leave(editor: State<'_, Editor>) -> Result<(), String> {
 }
 
 impl Editor {
+    /// Notes a plugin's call the owner is asked about, when carrying it out would end a
+    /// project's editor. Inputs: the capability, its input, the page's answer and the session
+    /// that holds the call. Output: the answer as it was.
+    pub fn asked(
+        &self,
+        capability: &str,
+        input: &Value,
+        answer: Value,
+        session: &Session,
+    ) -> Value {
+        #[cfg(target_os = "macos")]
+        self.held
+            .note(capability, input, &answer, |ticket| session.awaits(ticket));
+        #[cfg(not(target_os = "macos"))]
+        let _ = (capability, input, session);
+        answer
+    }
+
+    /// Carries the owner's answer to the call of a ticket on. An editor the call would end with
+    /// files that may be unsaved is asked about first, in the app's own dialog. Inputs: the
+    /// ticket, whether they approved and what gives the call its answer. Output: the page's
+    /// answer, `owner_ask_gone` for a second yes while the first is still carried out.
+    pub async fn settle<Settled>(
+        &self,
+        ticket: u64,
+        approve: bool,
+        settle: impl FnOnce(bool) -> Settled,
+    ) -> Value
+    where
+        Settled: Future<Output = Value>,
+    {
+        #[cfg(target_os = "macos")]
+        {
+            let may = |change, name| async move { self.may_change(&change, name).await };
+            let answer = self.held.settle(ticket, approve, may, settle).await;
+            answer.unwrap_or_else(|| {
+                let refused = json!({ "kind": "failed", "code": "owner_ask_gone" });
+                json!({ "reply": { "refused": refused }, "uncertain": false })
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = ticket;
+            settle(approve).await
+        }
+    }
+
     /// Hides the editor, kept loaded, and lets no late start show it.
     pub fn leave(&self) {
         #[cfg(target_os = "macos")]
@@ -216,21 +297,18 @@ impl Editor {
         true
     }
 
-    /// Whether every editor may close, asking the owner about unsaved files. While one such
-    /// question is open, a second one is answered with no.
+    /// Whether every editor may close, asking the owner about unsaved files.
     fn may_all_end(&self) -> bool {
         if self.none_loaded() {
             return true;
         }
-        if self.ending.swap(true, Ordering::AcqRel) {
-            return false;
-        }
-        #[cfg(target_os = "macos")]
-        let may = self.may_all_close();
-        #[cfg(not(target_os = "macos"))]
-        let may = true;
-        self.ending.store(false, Ordering::Release);
-        may
+        self.asking.all(|| {
+            #[cfg(target_os = "macos")]
+            let may = self.may_all_close();
+            #[cfg(not(target_os = "macos"))]
+            let may = true;
+            may
+        })
     }
 }
 
@@ -279,6 +357,9 @@ pub fn view_ended(app: &AppHandle, label: &str) {
     });
 }
 
+mod asking;
+#[cfg(target_os = "macos")]
+mod ends;
 #[cfg(target_os = "macos")]
 mod keeper;
 #[cfg(target_os = "macos")]

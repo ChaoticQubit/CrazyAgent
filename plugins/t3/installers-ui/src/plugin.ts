@@ -2,7 +2,7 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { harnessAct, harnessSection } from "./harnesses.ts";
-import { installTool, toolSection } from "./tools.ts";
+import { installTool, removeTool, toolSection } from "./tools.ts";
 import { save, updateSection } from "./updates.ts";
 
 const KINDS = [
@@ -23,7 +23,7 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
     row(heading("Harnesses"), button("Check again", "check", [], { icon: "refresh-cw" })),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     await harnessSection(host),
-    await toolSection(host),
+    await toolSection(host, "", true),
     await updateSection(host),
   ), KINDS);
 }
@@ -34,5 +34,6 @@ export async function act(host: Host, action: { readonly id: string; readonly in
   const inputs = action.inputs ?? {};
   if (action.id.startsWith("save:")) await save(host, inputs);
   else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
+  else if (action.id.startsWith("remove:")) note = await removeTool(host, action.id.slice("remove:".length));
   else note = await harnessAct(host, action.id, inputs);
 }

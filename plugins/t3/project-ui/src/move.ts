@@ -9,11 +9,12 @@ const DONE = "This project is in your projects folder now.";
 const WORDS: Readonly<Record<string, string>> = {
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
   projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
+  projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",
   projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it back in one of those places and the move finishes by itself.",
   projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   projects_move_finished: DONE,
   projects_move_inside: DONE,
-  [UNFINISHED]: "The folder is in your projects folder, but CrazyAgent couldn't finish switching the project to it. Try again.",
+  [UNFINISHED]: "The folder is in its new place, but CrazyAgent couldn't finish switching the project to it. Try again.",
   projects_move_stopped: "CrazyAgent closed before the folder was moved or copied, so the project stays where it was.",
   projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was moved.",
@@ -43,13 +44,38 @@ const WORDS: Readonly<Record<string, string>> = {
   home_permission_denied: "CrazyAgent may not read or write part of the folder, so it wasn't copied. The project stays where it was.",
   home_icloud_not_downloaded: "Part of the folder is only in iCloud. Download it first, then copy again.",
 };
+const COPIED: Readonly<Record<string, string>> = {
+  projects_move_exists: "Your projects folder already has a folder with this name. Nothing was copied.",
+  projects_move_changed: "The folders changed since you were asked. Nothing was copied.",
+  projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was copied.",
+};
+const NO_HOME = "No projects folder can be found, so nothing can be moved into it now. If yours is on a disk, connect the disk. If you have none yet, choose one first.";
+
+/** The states a move can stay in for good, where the owner may say which folder is the project. */
+const UNSEEN: readonly string[] = ["projects_move_lost", "projects_move_disk_away", "projects_copy_disk_away"];
+const CHOSEN: Readonly<Record<string, string>> = {
+  projects_move_settled: "The project's folder was found by itself, so your choice wasn't needed.",
+  projects_folder_renamed: "In your projects folder, the folder has to have the project's own folder name. Rename it, then choose it again.",
+  projects_move_changed: "The folders changed since you were asked. Choose again.",
+  projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working. Try again.",
+  home_source_missing: "That folder isn't there anymore. Choose another.",
+  home_source_not_folder: "Choose a folder, not a file or a link.",
+  home_source_invalid: "Choose a folder, not a file or a link.",
+  home_source_unsafe: "This is your home folder, a system folder or the app's data, or holds one, so it can't be a project.",
+  home_source_owner: "This folder belongs to another user, so it can't be a project here.",
+  home_source_hidden: "Hidden folders can't be projects. Rename the folder so it has a plain name first.",
+  home_source_added: "This folder holds, or sits inside, another project's folder.",
+};
 
 type Said = { readonly words: string; readonly tone: "success" | "warning" };
 let note: (Said & { readonly project: string }) | null = null;
 
-/** What a code of a move or copy says. Inputs: the code and what was asked for. */
-function said(code: string, asked: "moved" | "copied"): Said {
-  const words = Object.hasOwn(WORDS, code) ? WORDS[code]! : `The folder wasn't ${asked} (${clean(code)}).`;
+/** What a code of a move, a copy or a choice says. Inputs: the code and what was
+ * asked for, or that it tells how something ended. */
+function said(code: string, asked: "moved" | "copied" | "chosen" | "ended"): Said {
+  const table = asked === "chosen" ? CHOSEN : asked === "copied" ? COPIED : {};
+  const own = Object.hasOwn(table, code) ? table[code] : undefined;
+  const words = own ?? (Object.hasOwn(WORDS, code) ? WORDS[code]! : `The folder wasn't ${asked === "ended" ? "moved or copied" : asked} (${clean(code)}).`);
   return { words, tone: words === DONE ? "success" : "warning" };
 }
 
@@ -60,13 +86,22 @@ export async function moveSection(host: Host, project: string): Promise<Tree> {
   const [placed, state] = await Promise.all([placedOutside(host, project), moveState(host, project)]);
   const outside = placed.ok && placed.value;
   const code = state.ok ? state.value : null;
-  const line = note?.project === project ? note : code === null ? null : said(code, "copied");
+  const line = note?.project === project ? note : code === null ? null : said(code, "ended");
   const unfinished = code === UNFINISHED;
+  if (!placed.ok && line === null && codeOf(placed.refusal) === "fs_home_unset") {
+    return stack(heading("Move into your projects folder"), text(NO_HOME, "muted"));
+  }
   if (!outside && line === null) return stack();
   return stack(
     heading("Move into your projects folder"),
     ...(line === null ? [] : [el({ kind: "notice", text: line.words, tone: line.tone })]),
     ...(unfinished ? [row(button("Finish the move", "move-project"))] : []),
+    ...(code !== null && UNSEEN.includes(code)
+      ? [
+          text("If it won't come back, or the folder is somewhere else now, choose this project's folder. Nothing is moved or deleted.", "muted"),
+          row(button("Choose the folder", "find-folder")),
+        ]
+      : []),
     ...(outside
       ? [
           text("This project's folder is outside your projects folder. Copy leaves it where it is.", "muted"),
@@ -74,6 +109,19 @@ export async function moveSection(host: Host, project: string): Promise<Tree> {
         ]
       : []),
   );
+}
+
+/** Asks the owner which folder a project is whose move lost its own; the shell shows the folder
+ * dialog and then both places. Inputs: the host and the project id. Output: none. */
+export async function findAct(host: Host, project: string): Promise<void> {
+  const answer = await host.call("owner.choose_project_folder", { project });
+  note = null;
+  if ("ok" in answer) {
+    note = { project, tone: "success", words: "This project uses the folder you chose." };
+    return;
+  }
+  const code = codeOf(answer.refused);
+  if (code !== "owner_declined" && code !== UNFINISHED) note = { project, ...said(code, "chosen") };
 }
 
 /** Asks the host to move or copy the project; the shell shows both folders and asks the owner

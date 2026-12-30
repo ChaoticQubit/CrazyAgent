@@ -3,7 +3,7 @@ use super::{Phase, Session};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use kernel_plugin_host::shipped;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 /// How long all the lookups that name what a sheet is about may take together.
@@ -101,7 +101,7 @@ pub(super) const ACTIONS: &[Action] = actions![
     "folders.keep_found" "Copy skills from your other coding tools"
         "The app keeps its own copy of each skill named below." ["names" "Skill"];
     "mcp.approve" "Approve an MCP server"
-        "Agents you start from now on get this server. A command runs inside their sandbox, which can read the folder its program is in, or with your own permissions in a project with Full access. Agents that use this server can read its keys. Approving an address on this computer opens that port to everything the agent runs. With no project named, every project gets it."
+        "Agents you start from now on get this server. A command runs inside their sandbox, which can read the folder its program is in, or with your own permissions in a project with Full access. Agents can read the keys of a command, and never those of an address. Approving an address on this computer opens it to everything the agent runs. With no project named, every project gets it."
         ["id" "Server", "runs" "Command and arguments", "url" "Address", "keys" "Keys it is given",
          "project" "Project"];
     "github.clone" "Clone a GitHub repository"
@@ -173,8 +173,8 @@ pub(super) const ACTIONS: &[Action] = actions![
     "workflow.start" "Start a workflow on a project" "Agents start working on the project."
         ["project" "Project", "workflow" "Workflow", "input" "Workflow input"];
     "mcp.save_secret" "Save a key for an MCP server"
-        "Agents that use this server can read this key. It is kept in your system's key store."
-        ["id" "Server", "name" "Key name", "reaches" "Runs"];
+        "A key for a command can be read by the agents that use the server. A key for an address is sent to that address alone, and agents never see it. It is kept in your system's key store."
+        ["id" "Server", "name" "Key name", "reaches" "Command or address"];
     "secrets.put_from_owner" "Save a key you type"
         "The key is kept and sent only to the addresses listed below." [];
     "owner.set_projects_folder" "Choose your projects folder"
@@ -195,6 +195,8 @@ pub(super) const ACTIONS: &[Action] = actions![
         "The project's folder moves. Nothing in it is deleted." [];
     "owner.copy_project" "Copy this project into your projects folder"
         "The project's folder is copied, checked against the original." [];
+    "owner.choose_project_folder" "Use this folder as the project"
+        "The project is this folder from now on. No folder is moved or deleted." [];
 ];
 
 /// The sheet's words for a capability. Input: its name. Output: its row, none when the shell
@@ -261,6 +263,36 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
         (_, Value::Number(number)) => sheet.say(label, number.to_string()),
         _ => parts::list(sheet, label, value),
     }
+}
+
+/// The answers after which a free reset was used or may have been.
+const RESET_USED: [&str; 4] = [
+    "reset",
+    "already_redeemed",
+    "usage_reset_likely_used",
+    "usage_spend_signed_out_unknown",
+];
+
+/// What the sheet for a free reset says when the account's last one is under an hour old.
+/// Inputs: the account's row of `model.resets` and the time. Output: it, none for an older,
+/// open or unused one.
+pub(super) fn used_lately(item: &Value, now_ms: u64) -> Option<String> {
+    let ended: u64 = item["settled_ms"].as_str()?.parse().ok()?;
+    let minutes = now_ms.saturating_sub(ended) / 60_000;
+    let used = item["state"] == "settled" && RESET_USED.contains(&item["outcome"].as_str()?);
+    if !used || minutes >= 60 {
+        return None;
+    }
+    let who = match item["origin"] == "auto" {
+        true => "CrazyAgent used one on its own",
+        false => "You used one",
+    };
+    let when = match minutes {
+        0 => "less than a minute".to_owned(),
+        1 => "1 minute".to_owned(),
+        more => format!("{more} minutes"),
+    };
+    Some(format!("{who} {when} ago. This would be a second one"))
 }
 
 /// The item of a reply's list with this id, as a number or a text.
@@ -441,8 +473,8 @@ impl Session {
         parts::large(&read).unwrap_or_else(|| vec![(FILES, "They could not be read".to_owned())])
     }
 
-    /// The rows for a free reset: the account by the name the host holds and how many
-    /// resets it holds. Inputs: when naming ends and the account.
+    /// The rows for a free reset: the account by the name the host holds, how many resets it
+    /// holds and whether one was used within the hour. Inputs: when naming ends and the account.
     async fn reset_rows(&self, until: Instant, account: &Value) -> Vec<(&'static str, String)> {
         let named = json!({ "account": account });
         let profile = self.held(until, "usage-ui", "model.profile", named).await;
@@ -455,22 +487,22 @@ impl Session {
         let resets = self
             .held(until, "usage-ui", "model.resets", json!({}))
             .await;
-        let count = resets.as_ref().and_then(|list| {
+        let held = resets.as_ref().and_then(|list| {
             let items = list["items"].as_array()?;
-            let item = items.iter().find(|item| item["account"] == *account)?;
-            item["count"].as_u64()
+            items.iter().find(|item| item["account"] == *account)
         });
+        let count = held.and_then(|item| item["count"].as_u64());
         let used = match count {
             Some(count) => format!("1 free reset of the {count} this account holds"),
             None => "1 free reset. How many it holds is not known".to_owned(),
         };
-        vec![
-            (
-                "Account",
-                name.unwrap_or_else(|| format!("Account number {number}")),
-            ),
-            ("What is used", used),
-        ]
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now_ms = now.map_or(0, |since| since.as_millis() as u64);
+        let before = held.and_then(|item| used_lately(item, now_ms));
+        let name = name.unwrap_or_else(|| format!("Account number {number}"));
+        let mut rows = vec![("Account", name), ("What is used", used)];
+        rows.extend(before.map(|words| ("Just used", words)));
+        rows
     }
 
     /// The sheet's rows for one call. A project, agent, question or run is named as the host

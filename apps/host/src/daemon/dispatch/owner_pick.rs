@@ -32,7 +32,8 @@ const END_MOVE: &str = "projects.end_move";
 
 /// What the owner picked, by the request that carries it: the first projects folder, a new
 /// folder in it, a place to move it to, the end of a move that will not run, a folder to
-/// copy in or to keep where it is, or one the app keeps its own copy of.
+/// copy in or to keep where it is, one the app keeps its own copy of, or the one that is the
+/// project of a move whose folder cannot be seen.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Picking {
@@ -48,6 +49,8 @@ pub enum Picking {
     KeepFolder,
     PlanProjectMove,
     MoveProject,
+    PlanProjectFolder,
+    UseProjectFolder,
 }
 
 impl Picking {
@@ -60,7 +63,9 @@ impl Picking {
             | Self::CopyIn
             | Self::KeepPlace
             | Self::PlanProjectMove
-            | Self::MoveProject => "projects.write",
+            | Self::MoveProject
+            | Self::PlanProjectFolder
+            | Self::UseProjectFolder => "projects.write",
             Self::PlanTrash | Self::Trash => "projects.remove",
             Self::MoveHome | Self::DropMove => "projects.move",
             Self::KeepFolder => "folders.write",
@@ -348,6 +353,14 @@ impl Dispatch {
         if picking == Picking::MoveProject {
             return self.move_project(value);
         }
+        #[cfg(unix)]
+        if picking == Picking::PlanProjectFolder {
+            return self.plan_project_folder(value);
+        }
+        #[cfg(unix)]
+        if picking == Picking::UseProjectFolder {
+            return self.use_project_folder(value);
+        }
         if picking == Picking::MoveHome
             && let Err(code) = self.agents_closed()
         {
@@ -360,11 +373,13 @@ impl Dispatch {
             | Picking::KeepPlace
             | Picking::KeepFolder
             | Picking::PlanTrash
-            | Picking::Trash
-            | Picking::PlanProjectMove
-            | Picking::MoveProject => {
+            | Picking::Trash => {
                 unreachable!("answered above")
             }
+            Picking::PlanProjectMove
+            | Picking::MoveProject
+            | Picking::PlanProjectFolder
+            | Picking::UseProjectFolder => Err("projects_move_failed"),
             Picking::SetHome => set_home(&mut db, &self.state_root, value).map(|()| None),
             Picking::NewFolder => new_folder(&db, value).map(|folder| {
                 self.start_repository(&folder);

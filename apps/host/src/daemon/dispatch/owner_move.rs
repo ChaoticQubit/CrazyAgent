@@ -62,7 +62,7 @@ enum Settled {
 type Ends = Vec<(ProjectPending, Result<Settled, &'static str>)>;
 
 /// Puts a move on record, before the disk changes. A folder that will be renamed is on record
-/// with it; a copy's is once it is about to take its name.
+/// with it; for a copy it is the projects folder, and the copy's own folder once it is made.
 pub(super) fn record(
     db: &mut Connection,
     project: &str,
@@ -90,6 +90,10 @@ pub(super) fn record(
     if mode == MoveMode::Move {
         let mark = FolderMark::of(&pending.origin).ok_or("projects_move_missing")?;
         landing::record(&tx, exchange, &mark).map_err(store_failed)?;
+    } else {
+        let home = pending.target.parent().and_then(FolderMark::of);
+        let home = home.ok_or("projects_home_missing")?;
+        landing::record_home(&tx, exchange, &home).map_err(store_failed)?;
     }
     tx.commit().map_err(|_| crate::session::STORE_FAILED)?;
     Ok(pending)
@@ -175,8 +179,8 @@ fn clear(db: &mut Connection, pending: &ProjectPending) -> Result<(), &'static s
 }
 
 /// Ends one move on record by what the disk shows: finished when its own folder is at the
-/// target, kept when that folder is at neither place, else forgotten with what a stopped copy
-/// left, and the project still where it was. Its copy must not be running. A step that fails
+/// target, kept while its disk is away or that folder is at neither place, else forgotten with
+/// what a stopped copy left, and the project still where it was. Its copy must not be running. A step that fails
 /// leaves the move on record for another try.
 fn settle(
     db: &mut Connection,
@@ -188,8 +192,9 @@ fn settle(
         if landing::unseen(db, pending).map_err(store_failed)? {
             return Ok(Settled::Away(unseen_code(pending)));
         }
-        if let Some(home) = pending.target.parent() {
-            add::sweep_move(home, pending.exchange);
+        let made = landing::recorded(db, pending.exchange).map_err(store_failed)?;
+        if let (Some(home), Some(made)) = (pending.target.parent(), made) {
+            add::sweep_move(home, pending.exchange, &made);
         }
         clear(db, pending)?;
         return Ok(Settled::Stayed);
@@ -415,9 +420,9 @@ impl Dispatch {
         }
         let tx = db.transaction().map_err(|_| crate::session::STORE_FAILED)?;
         let log = HostLog::reading(&tx);
-        let origin =
-            crate::project_policy::project_folder(&StorageCaps::new(&log, 0), &tx, project)
-                .map_err(|_| "projects_move_missing")?;
+        let storage = StorageCaps::new(&log, 0);
+        let origin = crate::project_policy::project_folder(&storage, &tx, project)
+            .map_err(|_| "projects_move_missing")?;
         let home = home::home(&tx)
             .map_err(failed)?
             .ok_or("projects_home_unset")?;
@@ -428,9 +433,8 @@ impl Dispatch {
         if home.starts_with(&origin) {
             return Err("projects_move_holds_home");
         }
-        let name = origin
-            .file_name()
-            .and_then(|name| name.to_str())
+        let name = crate::project_policy::project_name(&storage, project)
+            .ok()
             .filter(|name| watch::plain_name(name))
             .ok_or("projects_move_missing")?;
         let target = home.join(name);
@@ -515,7 +519,7 @@ impl Dispatch {
         let agents = Arc::clone(self.agents.as_ref().ok_or("projects_move_agents_unknown")?);
         let installs = self.installs();
         let moving = installs.begin(Task::Moves).ok_or(HOST_STOPPING)?;
-        landing::forget_end(&db).map_err(store_failed)?;
+        landing::forget_end(&db, &project).map_err(store_failed)?;
         if mode == MoveMode::Move {
             let pending = record(&mut db, &project, plan.origin, plan.target, mode)?;
             let moved = carry_out(&mut db, &agents, &self.serving, &plan.home, &pending);
@@ -524,7 +528,7 @@ impl Dispatch {
         }
         let mut own = crate::store::open(&self.state_root).map_err(|refusal| refusal.0)?;
         let pending = record(&mut db, &project, plan.origin, plan.target, mode)?;
-        *running = Some(project);
+        *running = Some(project.clone());
         drop(running);
         let running = Running(Arc::clone(&self.copying));
         drop(db);
@@ -554,7 +558,7 @@ impl Dispatch {
         match waiting.recv_timeout(wait) {
             Ok(copied) => {
                 let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-                let _ = landing::forget_end(&db);
+                let _ = landing::forget_end(&db, &project);
                 copied.map(|()| false)
             }
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(true),
@@ -609,6 +613,9 @@ impl Dispatch {
         }
     }
 }
+
+#[path = "owner_found.rs"]
+mod found;
 
 #[cfg(test)]
 #[path = "owner_move_tests.rs"]

@@ -109,8 +109,8 @@ pub(super) struct Copied {
 /// A folder's device and inode.
 pub(super) type FolderId = (u64, u64);
 
-/// What is told of a checked copy right before it takes its name: its staging name and id. A
-/// refusal ends the copy.
+/// What is told of the folder a copy goes into, by its staging name and id: once it is made,
+/// once it is filled, and right before it takes its name. A refusal ends the copy.
 pub(super) type Placing<'a> = &'a dyn Fn(&OsStr, FolderId) -> Result<(), StorageError>;
 
 /// What a copy's check matched, by path below the copied folder: the stamp of each entry
@@ -236,8 +236,8 @@ impl Verified {
 /// token, on Windows with the source's access list, checks it, then names it `destination`
 /// only if that name then holds the same folder; a failed step removes only the folder it
 /// made. Inputs: both spots, the staging prefix, how, the bounds, the tally, the skip test,
-/// its record of left-out folders and what is told of the checked copy, by its staging name
-/// and id, right before it is named. Output: what was copied, or the code.
+/// its record of left-out folders and what is told of the staging folder. Output: what was
+/// copied, or the code.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn copy_into(
     source: Spot<'_>,
@@ -263,7 +263,14 @@ pub(super) fn copy_into(
     #[cfg(windows)]
     let made = make_copy_like(source, stage, tally)?;
     let ours = || made.2.folder().own().ok().and_then(|own| own.id());
-    let result = copy_made(&made, skip, bounds, tally)
+    let tell = || {
+        ours()
+            .ok_or_else(|| refused("home_copy_unverified"))
+            .and_then(|id| placing(&staging, id))
+    };
+    let result = tell()
+        .and_then(|()| copy_made(&made, skip, bounds, tally))
+        .and_then(|()| tell())
         .and_then(|()| match how {
             Copying::Exact => verify_within(source, stage, bounds, tally, &left.borrow()),
         })
@@ -271,10 +278,7 @@ pub(super) fn copy_into(
             if matches!(into.holds(destination.name), Ok(Held::Folder | Held::Other)) {
                 return Err(refused("home_destination_exists"));
             }
-            placing(
-                &staging,
-                ours().ok_or_else(|| refused("home_copy_unverified"))?,
-            )?;
+            tell()?;
             #[cfg(test)]
             run_step(&BEFORE_PLACE);
             into.rename(&staging, destination.name).map_err(|e| {

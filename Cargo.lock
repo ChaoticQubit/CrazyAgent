@@ -870,6 +870,7 @@ version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "crazyagent-bus-gateway",
+ "crazyagent-host",
  "crazyagent-installers",
  "crazyagent-kernel-common",
  "crazyagent-kernel-exec-cap",
@@ -888,7 +889,6 @@ dependencies = [
  "crazyagent-plugin-installers",
  "crazyagent-plugin-mcp",
  "crazyagent-plugin-model-access",
- "crazyagent-plugin-packs",
  "crazyagent-plugin-projects",
  "crazyagent-plugin-workflow",
  "crazyagent-sdk",

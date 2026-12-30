@@ -10,7 +10,7 @@ use crate::layout::HostLayout;
 #[cfg(unix)]
 use crate::sdk_folders::STORE;
 
-fn unsaved(_: &str, _: &str) -> Option<SecretString> {
+fn unsaved(_: &Server, _: &str) -> Option<SecretString> {
     None
 }
 
@@ -1306,7 +1306,7 @@ fn claude_code_is_not_given_a_key_whose_value_it_would_fill_in() {
         name: "TOKEN".to_owned(),
         kept: Some("key-1".to_owned()),
     }];
-    let value = |_: &str, _: &str| SecretString::new(b"ab${HOME}".to_vec()).ok();
+    let value = |_: &Server, _: &str| SecretString::new(b"ab${HOME}".to_vec()).ok();
     let why = "vault: left out, a key of it holds text Claude Code would fill in";
     for (codex, left_out) in [(false, true), (true, false)] {
         let listed = Servers::of(None, &[keyed.clone()], codex, value).listed(&Packs::default());

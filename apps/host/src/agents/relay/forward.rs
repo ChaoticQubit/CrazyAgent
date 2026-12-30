@@ -1,14 +1,12 @@
-use super::Shared;
 use super::address::Upstream;
 use super::connections::stop;
-use super::reply::relay_reply;
 use super::request::{Incoming, KeyHeader};
+use super::{Model, Refused, Shared};
 use kernel_security::secret::Piece::{self, Escaped, Plain};
 use kernel_security::secret::{SecretString, sized, wipe};
-use std::io::{BufReader, PipeReader, PipeWriter, Write};
-use std::net::TcpStream;
+use std::io::{PipeReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 /// The refusal of a request that does not fit a curl config.
 const REQUEST_REFUSED: &str = "agents_key_relay_request";
@@ -91,7 +89,13 @@ pub(super) fn upstream_config(
 /// redirects, only the upstream's scheme, streaming output with the reply headers first,
 /// and a cleared environment. Its arguments and environment hold no URL, header or key.
 pub(super) fn upstream_command(upstream: &Upstream) -> Command {
-    let only = format!("={}", upstream.scheme);
+    curl_command(upstream.scheme, UPSTREAM_TIME_SECS)
+}
+
+/// The curl command of [`upstream_command`]. Inputs: the one scheme it may use and the most
+/// seconds a request and its answer may take.
+pub(super) fn curl_command(scheme: &str, seconds: &str) -> Command {
+    let only = format!("={scheme}");
     let arguments = [
         "-q",
         "--silent",
@@ -105,7 +109,7 @@ pub(super) fn upstream_command(upstream: &Upstream) -> Command {
         "--connect-timeout",
         UPSTREAM_CONNECT_SECS,
         "--max-time",
-        UPSTREAM_TIME_SECS,
+        seconds,
         "--config",
         "-",
     ];
@@ -130,16 +134,28 @@ pub(super) struct Curl {
 impl Curl {
     /// Starts curl for one checked request. Output: it, or 500, 400 or 502.
     pub(super) fn start(
-        shared: &Shared,
+        model: &Model,
         incoming: &Incoming,
         scheme: KeyHeader,
     ) -> Result<Self, u16> {
-        let (reader, body) = body_pipe(&incoming.body)?.unzip();
+        Self::configured(
+            &mut upstream_command(&model.upstream),
+            &incoming.body,
+            |at| upstream_config(&model.upstream, incoming, scheme, &model.key, at).ok(),
+        )
+    }
+
+    /// Starts a curl. Inputs: its command, the request's body and what writes its config,
+    /// given the path the body is read from. Output: it, or 500, 400 or 502.
+    pub(super) fn configured(
+        command: &mut Command,
+        body: &[u8],
+        config: impl FnOnce(Option<&Path>) -> Option<Vec<u8>>,
+    ) -> Result<Self, u16> {
+        let (reader, body) = body_pipe(body)?.unzip();
         let path = reader.as_ref().map(handed_path);
-        let at = path.as_deref();
-        let mut config = upstream_config(&shared.upstream, incoming, scheme, &shared.key, at)
-            .map_err(|_| 400_u16)?;
-        let started = spawn(&mut upstream_command(&shared.upstream), reader);
+        let mut config = config(path.as_deref()).ok_or(400_u16)?;
+        let started = spawn(command, reader);
         let child = started.map_err(|_| {
             wipe(&mut config);
             502_u16
@@ -152,15 +168,15 @@ impl Curl {
     }
 
     /// Hands the running curl to the connection `id`, gives it its config and body and
-    /// streams its answer to the harness. The config is wiped as soon as it is written or
-    /// dropped. Output: Ok, or 502.
+    /// gives its answer to `answer`. The config is wiped as soon as it is written or
+    /// dropped. Output: what `answer` said, or 502.
     pub(super) fn relay(
         self,
         shared: &Shared,
         id: u64,
         request_body: &[u8],
-        stream: &mut TcpStream,
-    ) -> Result<(), u16> {
+        answer: impl FnOnce(ChildStdout) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
         let Self {
             mut child,
             mut config,
@@ -171,14 +187,14 @@ impl Curl {
         if let Err(child) = shared.connections.attach(id, child, || shared.stopping()) {
             wipe(&mut config);
             stop(child);
-            return Err(502);
+            return Err(502.into());
         }
         let configured = input.is_some_and(|mut input| input.write_all(&config).is_ok());
         wipe(&mut config);
         let fed = configured && body.is_none_or(|mut pipe| pipe.write_all(request_body).is_ok());
         let answered = match output {
-            Some(output) if fed => relay_reply(&mut BufReader::new(output), stream),
-            _ => Err(502),
+            Some(output) if fed => answer(output),
+            _ => Err(502.into()),
         };
         shared.connections.finish(id);
         answered

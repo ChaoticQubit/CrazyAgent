@@ -4,6 +4,7 @@
 
 pub mod confirm;
 pub mod go_to;
+mod go_to_live;
 mod keep;
 mod keyboard;
 pub mod owner_entry;
@@ -11,6 +12,7 @@ pub mod places;
 pub mod route;
 pub mod run;
 pub mod screen;
+mod switched;
 pub mod terminal_area;
 pub mod view;
 
@@ -65,6 +67,8 @@ pub enum Effect {
     },
     /// Keep the terminal app's choices.
     Keep(Prefs),
+    /// Read the plugins' states and hand [`App::switched`] the list.
+    ReadSwitches,
     /// Leave the app.
     Quit,
 }
@@ -93,7 +97,12 @@ pub enum Item {
     Tab(String),
     Area(String),
     Choice(terminal_area::Choice),
-    Page { page: u64, stop: Stop },
+    /// The link a switched-off page leaves to the plugins' switches.
+    AppPlugins,
+    Page {
+        page: u64,
+        stop: Stop,
+    },
 }
 
 pub(crate) struct Instance {
@@ -122,11 +131,17 @@ pub(crate) struct Instance {
 struct Asked {
     focus: Vec<Item>,
     go: Option<Route>,
+    switches: bool,
+    /// The focused control of a page before this draw, and what it stands for.
+    held: Option<(u64, Stop, String)>,
+    /// Where that control is now.
+    moved: Option<Item>,
 }
 
 /// The whole client.
 pub struct App {
     pub(crate) places: Places,
+    switched: switched::Switched,
     pub(crate) route: Route,
     pub(crate) pages: Vec<Instance>,
     leaving: Vec<Instance>,
@@ -135,6 +150,7 @@ pub struct App {
     pub(crate) overlay: bool,
     pub(crate) go_to: Option<go_to::GoTo>,
     wants_new_project: bool,
+    chosen: Option<go_to_live::Chosen>,
     pub(crate) focus: Option<Item>,
     pub(crate) link: Link,
     pub(crate) scroll: usize,
@@ -181,6 +197,7 @@ impl App {
     /// the module source of a plugin by name, the arrow glyphs and the time.
     pub fn with_bundles(places: Places, bundles: Bundles, arrows: Arrows, now: Instant) -> Self {
         let mut app = Self {
+            switched: switched::Switched::new(places.clone()),
             places,
             leaving: Vec::new(),
             bundles,
@@ -190,6 +207,7 @@ impl App {
             overlay: false,
             go_to: None,
             wants_new_project: false,
+            chosen: None,
             focus: None,
             link: Link::default(),
             scroll: 0,
@@ -227,7 +245,7 @@ impl App {
     pub fn go(&mut self, route: Route, now: Instant) {
         self.route = match route {
             Route::Settings { area } => Route::Settings {
-                area: self.places.open_area(&area),
+                area: self.switched.all().open_area(&area),
             },
             other => other,
         };
@@ -236,6 +254,7 @@ impl App {
         self.follow = true;
         self.focus = None;
         self.sync(now);
+        self.read_switches();
     }
 
     fn wanted(&self) -> Vec<(Place, Option<String>)> {
@@ -243,13 +262,15 @@ impl App {
             (Some(kind), Route::Project { id, .. }) if kind == "id" => Some(id.clone()),
             _ => None,
         };
-        let slots: &[&str] = if self.overlay {
-            &["nav", "head", "main", "overlay"]
-        } else {
-            &["nav", "head", "main"]
+        let slots = ["nav", "head", "main", "overlay", "goto"];
+        let placed = |slot: &&str| match *slot {
+            "overlay" => self.overlay,
+            "goto" => self.go_to.is_some(),
+            _ => true,
         };
         let rows = slots
             .iter()
+            .filter(|slot| placed(slot))
             .flat_map(|slot| self.places.rows.iter().filter(move |row| row.slot == *slot));
         let every_tab = matches!(self.route, Route::Project { .. });
         rows.filter(|row| row.slot != "overlay" || row.plugin == KEYS_HELP)
@@ -388,9 +409,12 @@ impl App {
     /// Runs every page's plugin as far as it can go. Input: the time.
     pub fn pump(&mut self, now: Instant) {
         self.expire_asks(now);
+        let mut asked = Asked {
+            held: self.held(),
+            ..Asked::default()
+        };
         let mut pages = std::mem::take(&mut self.pages);
         let mut stopped = Vec::new();
-        let mut asked = Asked::default();
         for page in &mut pages {
             self.pump_page(page, now, &mut stopped, &mut asked);
             self.render(page, now);
@@ -410,12 +434,28 @@ impl App {
         self.pump_leaving(now);
         self.obey(asked, now);
         self.start_new_project(now);
+        self.ask_go_to(now);
+        self.hand_over(now);
+    }
+
+    /// The focused control of a page and what it stands for.
+    fn held(&self) -> Option<(u64, Stop, String)> {
+        let Some(Item::Page { page: serial, stop }) = self.focused() else {
+            return None;
+        };
+        let page = self.pages.iter().find(|page| page.serial == serial)?;
+        let name = page.values.stands_for(page.shown.page(), stop)?;
+        Some((serial, stop, name))
     }
 
     /// Runs the acts of pages the owner has left, then releases them.
     fn pump_leaving(&mut self, now: Instant) {
         for mut page in std::mem::take(&mut self.leaving) {
-            self.pump_page(&mut page, now, &mut Vec::new(), &mut Asked::default());
+            let mut asked = Asked::default();
+            self.pump_page(&mut page, now, &mut Vec::new(), &mut asked);
+            if asked.switches {
+                self.read_switches();
+            }
             if page.running == Some(Phase::Act) {
                 self.leaving.push(page);
                 continue;
@@ -437,11 +477,17 @@ impl App {
             }),
             _ => false,
         };
+        if let Some(item) = asked.moved {
+            self.focus = Some(item);
+        }
         let items = self.items();
         let asking = asked.focus.into_iter().find(|item| items.contains(item));
         if let Some(item) = asking.filter(|_| !in_use) {
             self.focus = Some(item);
             self.follow = true;
+        }
+        if asked.switches {
+            self.read_switches();
         }
         if let Some(route) = asked.go {
             self.go(route, now);
@@ -490,6 +536,7 @@ impl App {
                 page.shown = reply.page;
                 page.kinds = reply.kinds;
                 page.running = None;
+                follow(page, asked, now);
                 if std::mem::take(&mut page.acted) {
                     let from = page.pressed.take();
                     if from.as_ref() == Some(&self.route) {
@@ -499,6 +546,7 @@ impl App {
                 }
             }
             Pump::Acted => {
+                asked.switches = true;
                 page.running = None;
                 page.acted = true;
                 page.dirty = true;
@@ -580,6 +628,31 @@ impl App {
     pub fn busy(&self) -> bool {
         let working = |page: &Instance| page.running.is_some() || (page.dirty && page.js.is_some());
         !self.leaving.is_empty() || self.pages.iter().any(working)
+    }
+}
+
+/// Keeps the focus on the control it was on when a draw moved it, and when the control is
+/// gone holds back presses for a dwell, so one typed for it never reaches what took its place.
+fn follow(page: &mut Instance, asked: &mut Asked, now: Instant) {
+    let Some((serial, stop, name)) = &asked.held else {
+        return;
+    };
+    if *serial != page.serial {
+        return;
+    }
+    let drawn = page.shown.page();
+    let same = |at: &Stop| page.values.stands_for(drawn, *at).as_ref() == Some(name);
+    if same(stop) {
+        return;
+    }
+    match page.values.stops(drawn).into_iter().find(same) {
+        Some(stop) => {
+            asked.moved = Some(Item::Page {
+                page: *serial,
+                stop,
+            });
+        }
+        None => page.quiet_until = Some(now + Duration::from_millis(ACT_DWELL_MS)),
     }
 }
 

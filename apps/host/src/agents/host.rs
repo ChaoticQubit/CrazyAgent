@@ -58,6 +58,12 @@ impl Projects for HostProjects {
             code: crate::session::STORE_FAILED.to_owned(),
         })?
     }
+
+    fn all(&self) -> Option<Vec<String>> {
+        reading(&self.0, |tx| {
+            crate::model_rows::first_pool::projects(tx).ok()
+        })?
+    }
 }
 
 /// The providers whose saved key a harness can run on.

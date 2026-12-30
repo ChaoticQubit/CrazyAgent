@@ -41,6 +41,8 @@ fn answer(capability: &str) -> Value {
         "projects.setup" => json!({ "ok": { "about": "", "tech_stack": [], "platforms": ["cli"],
             "research": [], "pool": null } }),
         "agent_desk.landing" => json!({ "ok": { "branch": null, "mode": "squash" } }),
+        "agent_desk.graph" => json!({ "ok": { "state": "waiting", "built_ms": null,
+            "commit": null, "reason": null } }),
         _ => json!({ "refused": { "kind": "failed", "code": "not_played" } }),
     }
 }
@@ -137,6 +139,31 @@ fn a_section_of_a_projects_settings_keeps_the_settings_tab_open() {
 }
 
 #[test]
+fn the_sections_other_plugins_draw_open_from_general_and_lead_back() {
+    let mut app = client();
+    let tab = |tab: &str| Route::Project {
+        id: "p1".into(),
+        tab: tab.into(),
+    };
+    for (label, section) in [
+        ("MCP servers", "settings-mcp"),
+        ("GitHub", "settings-github"),
+    ] {
+        app.go(tab("settings"), Instant::now());
+        settle(&mut app);
+        focus_on(&mut app, label);
+        app.key(&Key::Enter, Instant::now());
+        settle(&mut app);
+        assert_eq!(app.route(), &tab(section));
+        app.key(&Key::ShiftRight, Instant::now());
+        settle(&mut app);
+        app.key(&Key::ShiftLeft, Instant::now());
+        settle(&mut app);
+        assert_eq!(app.route(), &tab("settings"));
+    }
+}
+
+#[test]
 fn a_projects_settings_lead_from_one_section_to_the_next() {
     let mut app = client();
     let tab = |tab: &str| Route::Project {
@@ -145,12 +172,14 @@ fn a_projects_settings_lead_from_one_section_to_the_next() {
     };
     app.go(tab("settings"), Instant::now());
     settle(&mut app);
-    let shown = text(&mut app, 120);
+    let shown = text(&mut app, 80);
     for label in [
         "Overview",
         "Pool",
+        "MCP servers",
         "Agent access",
         "Sandbox",
+        "GitHub",
         "Remove project",
     ] {
         assert!(shown.contains(label), "{label}: {shown}");

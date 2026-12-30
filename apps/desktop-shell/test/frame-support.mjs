@@ -36,7 +36,10 @@ export class Node {
     for (const kid of this.childNodes) kid.parentNode = null;
     this.childNodes = [];
     this.own = value;
+    this.scrollTop = 0;
   }
+
+  scrollIntoView(how) { this.sought = how; }
 
   set innerHTML(value) { throw new Error(`innerHTML ${value}`); }
 

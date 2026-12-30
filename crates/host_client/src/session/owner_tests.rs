@@ -7,7 +7,7 @@ use kernel_plugin_host::generated::permissions::CONFIRMED;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 /// A length past anything the sheet once cut.
@@ -84,10 +84,13 @@ fn a_declined_ask_and_a_released_plugin_send_nothing() {
         let stub = Stub::start(confirming).await;
         let session = stub.session();
         let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
+        assert!(session.awaits(ticket));
         let declined = session.settle(ticket, false, None).await;
         assert_eq!(declined["reply"]["refused"]["code"], "owner_declined");
+        assert!(!session.awaits(ticket));
         let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
         session.close("projects-ui", true).await;
+        assert!(!session.awaits(ticket));
         let released = session.settle(ticket, true, None).await;
         assert_eq!(released["reply"]["refused"]["code"], "owner_ask_gone");
         assert_eq!(stub.count("confirm"), 0);
@@ -199,14 +202,18 @@ fn a_servers_key_is_asked_for_with_the_server_the_name_and_who_can_read_it() {
         let ask = &answer["ask"];
         assert_eq!(ask["kind"], "secret");
         assert_eq!(ask["action"], "Save a key for an MCP server");
-        assert!(ask["words"].as_str().unwrap().contains("can read"), "{ask}");
+        let words = ask["words"].as_str().unwrap();
+        assert!(
+            words.contains("can be read by the agents") && words.contains("agents never see it"),
+            "{ask}"
+        );
         assert_eq!(
             ask["rows"],
             json!([
                 ["Built-in plugin", "mcp"],
                 ["Server", "docs"],
                 ["Key name", "API_KEY"],
-                ["Runs", "/bin/docs serve"]
+                ["Command or address", "/bin/docs serve"]
             ])
         );
         assert_eq!(ask["open"], false);
@@ -449,6 +456,7 @@ fn askable() -> BTreeSet<&'static str> {
         Folder::KeepCopy,
         Folder::MoveProject,
         Folder::CopyProject,
+        Folder::FindProject,
     ]
     .map(|folder| {
         let name = match folder {
@@ -462,6 +470,8 @@ fn askable() -> BTreeSet<&'static str> {
             Folder::KeepCopy => "owner.keep_folder",
             Folder::MoveProject => "owner.move_project",
             Folder::CopyProject => "owner.copy_project",
+            Folder::FindProject => "owner.choose_project_folder",
+            Folder::UseProject => unreachable!("no page asks for it"),
         };
         assert_eq!(Folder::of(name), Some(folder));
         name
@@ -548,9 +558,15 @@ fn naming(request: &Value) -> Reply {
         (Some("call"), "model.profile") if request["input"].to_string().contains('3') => {
             Reply::Say(r#"{"output":{"account":"3","name":"Home","provider_name":"ChatGPT"}}"#)
         }
-        (Some("call"), "model.resets") => Reply::Say(
-            r#"{"output":{"items":[{"account":"3","count":2},{"account":"9","count":null}]}}"#,
-        ),
+        (Some("call"), "model.resets") => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let used = json!({
+                "account": "4", "count": 1, "state": "settled", "outcome": "reset",
+                "origin": "auto", "settled_ms": now.as_millis().to_string()
+            });
+            let items = json!([{"account":"3","count":2}, {"account":"9","count":null}, used]);
+            Reply::Text(json!({ "output": { "items": items } }).to_string())
+        }
         (Some("call"), "model.profile") => {
             Reply::Say(r#"{"refusal":{"kind":"rejected","code":"account_not_found"}}"#)
         }
@@ -670,6 +686,10 @@ fn the_sheet_for_a_free_reset_names_the_account_and_what_is_used() {
                 ["What is used", "1 free reset of the 2 this account holds"]
             ])
         );
+        let ask = asked("model.spend_reset", json!({ "account": "4" })).await;
+        let lately =
+            "CrazyAgent used one on its own less than a minute ago. This would be a second one";
+        assert_eq!(ask["rows"][2], json!(["Just used", lately]));
         let ask = asked("model.spend_reset", json!({ "account": "9" })).await;
         assert_eq!(
             ask["rows"],
@@ -703,6 +723,42 @@ fn the_sheet_for_a_free_reset_names_the_account_and_what_is_used() {
             );
         }
     });
+}
+
+#[test]
+fn the_sheet_for_a_free_reset_says_when_one_was_used_within_the_hour() {
+    let used = |changed: Value| {
+        let mut item = json!({
+            "account": "3", "count": 2, "state": "settled", "outcome": "reset",
+            "origin": "auto", "settled_ms": "1000000"
+        });
+        for (key, value) in changed.as_object().unwrap() {
+            item[key] = value.clone();
+        }
+        super::words::used_lately(&item, 1_000_000 + 5 * 60_000)
+    };
+    let own = "CrazyAgent used one on its own 5 minutes ago. This would be a second one";
+    assert_eq!(used(json!({})).as_deref(), Some(own));
+    assert_eq!(
+        used(json!({ "origin": "confirmed" })).as_deref(),
+        Some("You used one 5 minutes ago. This would be a second one")
+    );
+    assert_eq!(
+        used(json!({ "settled_ms": "1240000" })).as_deref(),
+        Some("CrazyAgent used one on its own 1 minute ago. This would be a second one")
+    );
+    for other in [
+        json!({ "outcome": "usage_rate_limited" }),
+        json!({ "state": "unknown", "outcome": null }),
+        json!({ "settled_ms": null }),
+    ] {
+        assert_eq!(used(other.clone()), None, "{other}");
+    }
+    let item = json!({ "state": "settled", "outcome": "reset", "settled_ms": "1000000" });
+    assert_eq!(
+        super::words::used_lately(&item, 1_000_000 + 61 * 60_000),
+        None
+    );
 }
 
 #[test]
@@ -1144,6 +1200,93 @@ fn a_plugin_switch_says_what_happens_to_running_work() {
             json!([["Built-in plugin", "github"], ["Change", "Turn on"]])
         );
         assert_eq!(ask["open"], false);
+    });
+}
+
+#[test]
+fn only_the_owners_dialog_names_the_folder_of_a_lost_move_and_a_sheet_shows_it_first() {
+    block_on(async {
+        let planned = r#"{"project":"p1","folder":"/picked","made":[1,2],"others":[
+            {"path":"/Users/a/code/shop","there":true},
+            {"path":"/Users/a/CrazyAgent/shop","there":false}]}"#;
+        let stub = Stub::start(move |request| match request["picking"].as_str() {
+            Some("plan_project_folder") => Reply::Text(planned.to_owned()),
+            Some("use_project_folder") => Reply::Say(r#"{"done":true}"#),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = picking(&stub);
+        let capability = "owner.choose_project_folder";
+        for named in [
+            json!({ "project": "p1", "folder": "/etc" }),
+            json!({ "folder": "/etc" }),
+        ] {
+            let reply = ask_of(&session, capability, named).await;
+            assert_eq!(reply["reply"]["refused"]["code"], "sdk_input_invalid");
+        }
+        let answer = ask_of(&session, capability, json!({ "project": "p1" })).await;
+        assert_eq!(answer["ask"]["kind"], "folder");
+        assert_eq!(stub.count("pick"), 0, "nothing is sent before the owner");
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        session.choose(ticket).await;
+        let shown = session.settle(ticket, true, None).await;
+        assert_eq!(shown["ask"]["kind"], "confirm");
+        assert_eq!(shown["ask"]["detail"], "/picked");
+        assert_eq!(
+            shown["ask"]["rows"],
+            json!([
+                ["This project", "/picked"],
+                [
+                    "Not used",
+                    "/Users/a/code/shop. The folder there stays as it is."
+                ],
+                [
+                    "Not used",
+                    "/Users/a/CrazyAgent/shop. No folder is there now."
+                ],
+            ])
+        );
+        let seen = stub.seen.lock().unwrap().clone();
+        assert!(
+            seen.iter()
+                .all(|request| request["picking"] != "use_project_folder")
+        );
+        let pick = seen.iter().find(|request| request["op"] == "pick").unwrap();
+        assert_eq!(pick["value"], r#"["p1","/picked"]"#);
+        let second = shown["ask"]["ticket"].as_u64().unwrap();
+        assert!(session.type_folder(second, "/etc")["path"].is_null());
+        assert_eq!(session.choose(second).await, json!({ "cancelled": true }));
+        let done = session.settle(second, true, None).await;
+        assert_eq!(done["reply"]["ok"], json!({}));
+        let seen = stub.seen.lock().unwrap().clone();
+        let used = seen
+            .iter()
+            .find(|request| request["picking"] == "use_project_folder")
+            .unwrap();
+        let sent: Value = serde_json::from_str(used["value"].as_str().unwrap()).unwrap();
+        assert_eq!(sent, serde_json::from_str::<Value>(planned).unwrap());
+    });
+}
+
+#[test]
+fn a_folder_the_host_refuses_for_a_lost_move_raises_no_sheet() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["op"].as_str() {
+            Some("pick") => Reply::Say(r#"{"refused":"projects_folder_renamed"}"#),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = picking(&stub);
+        let input = json!({ "project": "p1" });
+        let answer = ask_of(&session, "owner.choose_project_folder", input).await;
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        session.choose(ticket).await;
+        let refused = session.settle(ticket, true, None).await;
+        assert!(refused["ask"].is_null());
+        assert_eq!(
+            refused["reply"]["refused"]["code"],
+            "projects_folder_renamed"
+        );
     });
 }
 

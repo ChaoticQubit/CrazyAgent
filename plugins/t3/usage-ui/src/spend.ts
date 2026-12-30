@@ -15,7 +15,7 @@ const CONFIRM_HELP: Readonly<Record<string, string>> = {
 const ALL_LIMITED_HELP: Readonly<Record<string, string>> = {
   notice: "When every account in a pool is at its limit, Pools names the accounts that hold a free reset.",
   no_hint: "Nothing is shown when every account in a pool is at its limit.",
-  auto_spend: "When every account in a pool is at its limit, CrazyAgent uses one free reset on its own: at most once an hour per pool, once per limit window per account, and only on a fresh count.",
+  auto_spend: "When every account in a pool is at its limit, CrazyAgent uses one free reset on its own: at most once an hour per pool, once per limit window per account, and only on a fresh count. A reset you use yourself counts too.",
 };
 const TERMS = "Anthropic may treat this as against its terms, and the risk falls on your Claude accounts.";
 const SOURCE_HELP: Readonly<Record<string, string>> = {

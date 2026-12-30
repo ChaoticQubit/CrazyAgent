@@ -13,6 +13,8 @@ use kernel_processes::host_root::{
 };
 use kernel_sandbox::access::AccessHooks;
 use kernel_sandbox::engine_root::EngineRoot;
+#[cfg(unix)]
+use kernel_sandbox::engine_scratch::EngineScratch;
 use kernel_sandbox::error::{SandboxError, invalid};
 #[cfg(unix)]
 use kernel_sandbox::ide_shell;
@@ -21,6 +23,8 @@ use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
+#[cfg(unix)]
+use kernel_sandbox::python_tool::PythonTool;
 use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, SandboxSettings};
 use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
@@ -99,6 +103,9 @@ const PREFIX_LOCK: &str = "harnesses.lock";
 /// The leaf of the file in the state root whose exclusive lock one host holds for the whole
 /// life of its process, so a second host on that state root refuses to start.
 const INSTANCE_LOCK: &str = "host.lock";
+
+/// The refusal of the instance lock while another host holds it.
+const ALREADY_HELD: &str = "host_already_running";
 
 /// The `O_NOFOLLOW` flag in the form `OpenOptionsExt::custom_flags` takes, checked to fit
 /// when the host is built.
@@ -294,29 +301,15 @@ impl HostLayout {
             return Err("layout_folder_unsafe");
         }
         let path = self.state_root.join(INSTANCE_LOCK);
-        #[cfg(unix)]
-        {
-            hold(&path)
-        }
-        #[cfg(windows)]
-        {
-            use crazyagent_win_sandbox::private;
-            let file = match private::file(&path, true) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    private::file(&path, false)
-                }
-                opened => opened,
-            }
-            .map_err(|_| "host_lock_failed")?;
-            match private::lock(&file) {
-                Ok(()) => Ok(InstanceLock { file }),
-                Err(error) if error.raw_os_error() == Some(LOCK_VIOLATION) => {
-                    Err("host_already_running")
-                }
-                Err(_) => Err("host_lock_failed"),
-            }
-        }
+        hold(&path)
     }
+}
+
+/// Whether a host holds the instance lock of a state root. Nothing is made there, and the lock
+/// is left free when it was. Input: the state root. Output: the answer.
+pub(crate) fn instance_held(state_root: &Path) -> bool {
+    let path = state_root.join(INSTANCE_LOCK);
+    fs::symlink_metadata(&path).is_ok() && hold(&path).is_err_and(|refusal| refusal == ALREADY_HELD)
 }
 
 /// A builder of folders only this user can open.
@@ -336,7 +329,24 @@ fn hold(path: &Path) -> Result<InstanceLock, &'static str> {
     let file = lock_file(path).ok_or("host_lock_failed")?;
     match flock(&file, FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => Ok(InstanceLock { file }),
-        Err(rustix::io::Errno::WOULDBLOCK) => Err("host_already_running"),
+        Err(rustix::io::Errno::WOULDBLOCK) => Err(ALREADY_HELD),
+        Err(_) => Err("host_lock_failed"),
+    }
+}
+
+/// Holds the lock file at a path for this process. Output: the hold,
+/// `host_already_running` or `host_lock_failed`.
+#[cfg(windows)]
+fn hold(path: &Path) -> Result<InstanceLock, &'static str> {
+    use crazyagent_win_sandbox::private;
+    let file = match private::file(path, true) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => private::file(path, false),
+        opened => opened,
+    }
+    .map_err(|_| "host_lock_failed")?;
+    match private::lock(&file) {
+        Ok(()) => Ok(InstanceLock { file }),
+        Err(error) if error.raw_os_error() == Some(LOCK_VIOLATION) => Err(ALREADY_HELD),
         Err(_) => Err("host_lock_failed"),
     }
 }
@@ -827,11 +837,50 @@ pub(crate) fn repo_sandbox(
 #[cfg(unix)]
 pub(crate) fn looking_sandbox(
     layout: &HostLayout,
-    scratch: &kernel_sandbox::engine_scratch::EngineScratch,
+    scratch: &EngineScratch,
     project_root: &Path,
     agent_home: &Path,
     agent_tmp: &Path,
     profile: &Path,
+) -> Result<InstalledSandbox, SandboxError> {
+    let reads = Reads::Project(project_root);
+    scratch_sandbox(layout, scratch, reads, [agent_home, agent_tmp, profile])
+}
+
+/// Builds the installed sandbox a Python tool runs in over files the host put in a scratch
+/// folder: it writes that folder and its own home and temp folder, reads the tool and what
+/// every sandbox reads, and has no network. No project folder is read. Inputs: the layout,
+/// the scratch, the tool, the run's home and temp folders and the profile. Output: the
+/// installed sandbox, or the refusal, which a tool that cannot be granted gives.
+#[cfg(unix)]
+pub(crate) fn tool_sandbox(
+    layout: &HostLayout,
+    scratch: &EngineScratch,
+    tool: &PythonTool,
+    agent_home: &Path,
+    agent_tmp: &Path,
+    profile: &Path,
+) -> Result<InstalledSandbox, SandboxError> {
+    let reads = Reads::Tool(tool);
+    scratch_sandbox(layout, scratch, reads, [agent_home, agent_tmp, profile])
+}
+
+/// What a sandbox over a scratch folder reads beside it.
+#[cfg(unix)]
+enum Reads<'a> {
+    Project(&'a Path),
+    Tool(&'a PythonTool),
+}
+
+/// The sandbox [`looking_sandbox`] and [`tool_sandbox`] share: the scratch as the only folder
+/// written, the host's state guarded and no network. Inputs: the layout, the scratch, what
+/// else is read, and the run's home and temp folders and profile.
+#[cfg(unix)]
+fn scratch_sandbox(
+    layout: &HostLayout,
+    scratch: &EngineScratch,
+    reads: Reads<'_>,
+    [agent_home, agent_tmp, profile]: [&Path; 3],
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
     assert_eq!(
@@ -851,7 +900,16 @@ pub(crate) fn looking_sandbox(
     for root in layout.retained() {
         sandbox = sandbox.guard_retained(root)?;
     }
-    let sandbox = sandbox.allow_read(project_root)?;
+    match reads {
+        Reads::Project(root) => sandbox = sandbox.allow_read(root)?,
+        Reads::Tool(tool) => {
+            let granted;
+            (sandbox, granted) = sandbox.allow_python_tool(tool)?;
+            if !granted {
+                return Err(invalid("layout_tool_not_granted"));
+            }
+        }
+    }
     let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
         HOST_HOOKS.toolchain,
         agent_home,
@@ -1272,5 +1330,5 @@ pub(crate) static HOST_FINDING_HOOKS: FindingHooks = FindingHooks {
     in_agent_tmp,
     harness_prefix: |root| root.join(SETUP_FOLDER).join(HARNESSES_FOLDER),
     gate_root: || None,
-    folder_probes: cfg!(not(test)),
+    folder_probes: !crate::search_places::NARROWED,
 };

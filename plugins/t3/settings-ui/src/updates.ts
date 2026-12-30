@@ -122,11 +122,19 @@ function engine(progress: UpdateProgress): Tree[] {
     heading("Engine"),
     ...(kept === null ? [] : [el({ kind: "notice", tone: "danger",
       text: Object.hasOwn(SENTENCES, kept) ? SENTENCES[kept]! : clean(`The engine wasn't restarted. (${kept})`) })]),
-    list(listRow("terminal", row(
+    list(listRow("terminal",
       text("The engine runs your agents and terminals in the background."),
       button("Restart the engine", "updates:restart_engine"),
-    ))),
+    )),
   ];
+}
+
+/** The running version over what the updater says, one lone button beside it. */
+function versionCard(name: string, said: readonly Tree[]): Tree {
+  const [only] = said;
+  return said.length === 1 && only?.component.kind === "button"
+    ? el({ kind: "card" }, row(heading(name), only))
+    : el({ kind: "card" }, heading(name), ...said);
 }
 
 /** The Updates page: the version and channel, the check, the install and restart where the app
@@ -147,15 +155,15 @@ export async function draw(host: Host): Promise<Tree> {
     ];
   return stack(
     title,
-    el({ kind: "card" }, heading(clean(`CrazyAgent ${current_version}`)), ...status(progress)),
+    versionCard(clean(`CrazyAgent ${current_version}`), status(progress)),
     ...noted(note),
     list(listRow(null, ...switcher)),
     ...engine(progress),
     heading("Command line tool"),
-    list(listRow("terminal", row(
+    list(listRow("terminal",
       text("Use crazyagent in Terminal to open this app's terminal screens."),
       button("Install command line tool", "updates:cli"),
-    ))),
+    )),
     ...noted(terminal),
   );
 }

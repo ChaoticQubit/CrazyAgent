@@ -2,6 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
+use sdk::address::{Leads, leads};
 
 /// Names the app and Claude Code keep for their own servers.
 const RESERVED: [&str; 4] = [
@@ -94,8 +95,8 @@ pub(crate) fn name(name: &str) -> Result<(), Refusal> {
 /// The most keys one server is given.
 const KEYS_PER_SERVER: usize = 16;
 
-/// Checks one key's name, which is the variable a server is run with: 1 to 64 letters,
-/// digits, `_` or `-`, starting with a letter or `_`.
+/// Checks one key's name, which is the variable a command is run with or the header an
+/// address is sent: 1 to 64 letters, digits, `_` or `-`, starting with a letter or `_`.
 fn key_name(name: &str) -> bool {
     let word = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_';
     let mut bytes = name.bytes();
@@ -107,12 +108,38 @@ fn key_name(name: &str) -> bool {
     }
 }
 
+/// Headers of a request that are the protocol's or the connection's own, so no key is sent
+/// in them.
+const OWN_HEADERS: [&str; 19] = [
+    "accept",
+    "accept-encoding",
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "cookie",
+    "expect",
+    "host",
+    "keep-alive",
+    "last-event-id",
+    "mcp-method",
+    "mcp-name",
+    "mcp-protocol-version",
+    "mcp-session-id",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// A header's name as servers tell headers apart: in lowercase, `_` read as `-`.
+fn header(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
 /// Checks the keys a server is added with. Inputs: the names and whether the server is
-/// reached by URL, which takes none yet. Output: Ok, or the refusal.
+/// reached by URL, whose keys are sent in headers of these names. Output: Ok, or the refusal.
 pub(crate) fn keys(names: &[String], url: bool) -> Result<(), Refusal> {
-    if url && !names.is_empty() {
-        return Err(refused("mcp_url_keys"));
-    }
     if names.len() > KEYS_PER_SERVER {
         return Err(refused("mcp_key_limit"));
     }
@@ -120,7 +147,12 @@ pub(crate) fn keys(names: &[String], url: bool) -> Result<(), Refusal> {
         if !key_name(name) {
             return Err(refused("mcp_key_name_invalid"));
         }
-        if names[..at].contains(name) {
+        let sent = header(name);
+        if url && (OWN_HEADERS.contains(&sent.as_str()) || sent.starts_with("proxy-")) {
+            return Err(refused("mcp_key_header"));
+        }
+        let same = |other: &String| other == name || (url && header(other) == sent);
+        if names[..at].iter().any(same) {
             return Err(refused("mcp_key_duplicate"));
         }
     }
@@ -180,8 +212,11 @@ fn full_path(program: &str) -> bool {
             && bytes[2] == b'\\')
 }
 
-/// An https address, or a plain http one of this computer, with no user or password in it.
-fn address(url: &str) -> Result<(), Refusal> {
+/// The parts of an address as written: whether it is https, its host without brackets,
+/// whether it was in brackets and its port.
+type Parts<'a> = (bool, &'a str, bool, Option<&'a str>);
+
+fn parts(url: &str) -> Result<Parts<'_>, Refusal> {
     let invalid = || refused("mcp_url_invalid");
     if url.len() > URL_BYTES_MAX || url.contains(['\\', ' ']) {
         return Err(invalid());
@@ -214,6 +249,13 @@ fn address(url: &str) -> Result<(), Refusal> {
     if !named || port.is_some_and(|port| port.parse::<u16>().is_err()) {
         return Err(invalid());
     }
+    Ok((secure, host, bracketed, port))
+}
+
+/// An https address, or a plain http one of this computer, with no user or password in it.
+fn address(url: &str) -> Result<(), Refusal> {
+    let (secure, host, _, port) = parts(url)?;
+    let invalid = || refused("mcp_url_invalid");
     if !secure && !this_computer(host) {
         return Err(invalid());
     }
@@ -225,6 +267,94 @@ fn address(url: &str) -> Result<(), Refusal> {
         return Err(refused("mcp_port_reserved"));
     }
     Ok(())
+}
+
+/// Checks an address that keys are sent to, which [`form`] took. Every launch holds it to
+/// this rule, so one it would leave out is refused: a part after `#`, a dot after the name, a
+/// number not written as four decimal parts or standing for another, one no server is at, a
+/// number of this computer other than `127.0.0.1`, an `xn--` part that is not a coded name,
+/// or a port that is kept on this computer or a private network.
+pub(crate) fn keyed(url: &str) -> Result<(), Refusal> {
+    let unkeyed = || refused("mcp_url_unkeyed");
+    let (secure, host, bracketed, port) = parts(url)?;
+    let digits = port.is_none_or(|port| port.bytes().all(|byte| byte.is_ascii_digit()));
+    let elsewhere_here = host.starts_with("127.") && host != "127.0.0.1" && this_computer(host);
+    if url.contains('#') || !digits || elsewhere_here || !host.split('.').all(coded_well) {
+        return Err(unkeyed());
+    }
+    let port = port.and_then(|port| port.parse().ok());
+    let port: u16 = port.unwrap_or(if secure { 443 } else { 80 });
+    let near = match leads(host, bracketed) {
+        Leads::Nowhere => return Err(unkeyed()),
+        Leads::Near => true,
+        Leads::Name => host.eq_ignore_ascii_case("localhost"),
+        Leads::Public => false,
+    };
+    if near && port_kept(port) {
+        return Err(refused("mcp_port_reserved"));
+    }
+    Ok(())
+}
+
+/// Whether one part of a host name either does not begin with `xn--` or goes on with
+/// Punycode for characters outside ASCII, none of them a control or a space.
+fn coded_well(label: &str) -> bool {
+    let Some((mark, coded)) = label.split_at_checked(4) else {
+        return true;
+    };
+    if !mark.eq_ignore_ascii_case("xn--") {
+        return true;
+    }
+    let (plain, digits) = coded.rsplit_once('-').unwrap_or(("", coded));
+    !digits.is_empty() && punycode_reads(plain.len(), digits.bytes()).is_some()
+}
+
+/// Reads the Punycode digits of a name, as RFC 3492 gives them. Inputs: how many plain
+/// characters stand before them and the digits. Output: none when they name no character.
+fn punycode_reads(plain: usize, mut digits: impl ExactSizeIterator<Item = u8>) -> Option<()> {
+    const BASE: u32 = 36;
+    const MOST: u32 = 26;
+    let (mut code, mut at, mut bias) = (128_u32, 0_u32, 72_u32);
+    let mut length = u32::try_from(plain).ok()?;
+    while digits.len() > 0 {
+        let (before, mut weight, mut place) = (at, 1_u32, BASE);
+        loop {
+            let digit = char::from(digits.next()?).to_digit(BASE)?;
+            let digit = match digit {
+                0..10 => digit + MOST,
+                _ => digit - 10,
+            };
+            at = at.checked_add(digit.checked_mul(weight)?)?;
+            let least = place.saturating_sub(bias).clamp(1, MOST);
+            if digit < least {
+                break;
+            }
+            weight = weight.checked_mul(BASE - least)?;
+            place = place.checked_add(BASE)?;
+        }
+        length = length.checked_add(1)?;
+        bias = adapted(at - before, length, before == 0);
+        code = code.checked_add(at / length)?;
+        at %= length;
+        let named = char::from_u32(code)?;
+        if named.is_control() || named.is_whitespace() {
+            return None;
+        }
+        at += 1;
+    }
+    Some(())
+}
+
+/// The bias after one character, as RFC 3492 adapts it.
+fn adapted(step: u32, length: u32, first: bool) -> u32 {
+    let mut step = step / if first { 700 } else { 2 };
+    step += step / length;
+    let mut turns = 0;
+    while step > 455 {
+        step /= 35;
+        turns += 36;
+    }
+    turns + 36 * step / (step + 38)
 }
 
 fn this_computer(host: &str) -> bool {

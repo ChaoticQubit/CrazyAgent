@@ -290,6 +290,28 @@ function decodeAgentList(value      )            {
   };
 }
 
+function encodeGraph(value       )       {
+  return {
+    state: value.state,
+    built_ms: value.built_ms === null ? null : encodeU64(value.built_ms),
+    commit: value.commit,
+    reason: value.reason,
+  };
+}
+
+function decodeGraph(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_graph");
+  }
+  const record = value                                    ;
+  return {
+    state: record.state              ,
+    built_ms: record.built_ms === null ? null : decodeU64(record.built_ms),
+    commit: record.commit                 ,
+    reason: record.reason                 ,
+  };
+}
+
 function encodeAgentOutput(value             )       {
   return {
     data: encodeBytes(value.data),
@@ -642,6 +664,26 @@ function saveLanding(host      , project        , landing         )             
   return call(host, SAVE_LANDING, { project, landing }, () => null);
 }
 
+const GRAPH             = {
+  name: "agent_desk.graph",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function graph(host      , project        )                         {
+  return call(host, GRAPH, { project }, decodeGraph);
+}
+
+const SAVE_GRAPH             = {
+  name: "agent_desk.save_graph",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function saveGraph(host      , project        , on         )                        {
+  return call(host, SAVE_GRAPH, { project, on }, () => null);
+}
+
 const CLEANUP             = {
   name: "agent_desk.cleanup",
   tier: "t2",
@@ -710,7 +752,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m3 = (() => {
@@ -2645,7 +2687,10 @@ function fact(icon        , value        , section        , id        )       {
 
 async function accessFact(host      , id        )                {
   const read = await choices(host, id);
-  if (!read.ok) return fact("shield-check", "Access unavailable", "settings-access", id);
+  if (!read.ok) {
+    const words = codeOf(read.refusal) === "projects_moving" ? "Move or copy not finished" : "Access unavailable";
+    return fact("shield-check", words, "settings-access", id);
+  }
   const level = LEVELS[read.value.access] ?? clean(read.value.access);
   const tools = read.value.toolchains.filter((row) => row.allowed).map((row) => clean(row.label));
   return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`, "settings-access", id);
@@ -3810,6 +3855,7 @@ const WORDS                                      = {
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
   agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
   agent_policy_invalid: "The project's saved access can't be read. Save it again under Agent access in the project's Settings.",
+  agents_graph_write_failed: "Your choice couldn't be saved. Check that the disk has room, then try again.",
   agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
   agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
@@ -3910,6 +3956,84 @@ return { words, failed, leftOutWords };
 })();
 
 const __m21 = (() => {
+const { graph, saveGraph } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { words } = __m20;
+const { ago } = __m10;
+const { titled } = __m8;
+const NEXT_COMMIT = "It's tried again after the next commit.";
+const LATER = "It's tried again in a while.";
+
+const WHY_NOT                                      = {
+  graph_no_commit: "There is no commit to build it from yet.",
+  graph_files_unreadable: `The project's committed files couldn't be read. ${NEXT_COMMIT}`,
+  graph_project_too_large: `The project has more files than a graph is built from: over 50,000, or over 512 MB. ${NEXT_COMMIT}`,
+  graph_took_too_long: `It took longer than 10 minutes, so it was ended. ${NEXT_COMMIT}`,
+  graph_needed_too_much_memory: `It needed more than 2 GB of memory, so it was ended. ${NEXT_COMMIT}`,
+  graph_build_failed: `Graphify stopped without making a graph. ${NEXT_COMMIT}`,
+  graph_not_kept: `It couldn't be saved. Check that the disk has room. ${LATER}`,
+  graph_sandbox_refused: `The sandbox it's built in couldn't start. ${LATER}`,
+};
+
+let note = "";
+let saved = false;
+
+const built = (found       )                => found.built_ms === null ? null
+  : `${ago(Number(found.built_ms), Date.now()).toLowerCase()}${found.commit === null ? "" : ` from commit ${clean(found.commit.slice(0, 7))}`}`;
+
+function standing(found       )         {
+  const when = built(found);
+  const until = when === null ? [] : [text(`Until then new agents get the graph built ${when}.`, "muted")];
+  switch (found.state) {
+    case "off": return [text("Agents work without a graph.", "muted")];
+    case "unsupported": return [text("CrazyAgent builds graphs on macOS only for now.", "muted")];
+    case "not_installed": return [
+      text("Graphify isn't installed, so no graph is built."),
+      row(button("Install it in Settings", "go:settings:harnesses")),
+    ];
+    case "waiting": return [text("No graph yet. It's built in the background soon.")];
+    case "building": return [text("Building it now."), ...until];
+    case "ready": return [text(when === null ? "Built." : `Built ${when}.`)];
+    default: return [
+      el({ kind: "notice", text: `The graph couldn't be built. ${WHY_NOT[found.reason ?? ""] ?? NEXT_COMMIT}`, tone: "warning" }),
+      ...until,
+    ];
+  }
+}
+
+async function graphSection(host      , project        )                {
+  const read = await graph(host, project);
+  if (!read.ok) {
+    return stack(
+      heading("Code graph"),
+      el({ kind: "load_error", text: `Couldn't load the code graph. ${words(read.refusal)}` }),
+      button("Try again", "retry:graph"),
+    );
+  }
+  return stack(
+    titled("Code graph", saved),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    el({ kind: "card" }, el({
+      kind: "switch", id: "graph-on", label: "Build a code graph for agents", on: read.value.state !== "off",
+      change: { id: "graph", inputs: ["graph-on"] },
+    })),
+    text("A map of the code that agents can ask instead of reading every file. It's built on this computer from committed files, without hidden folders.", "muted"),
+    ...standing(read.value),
+  );
+}
+
+async function graphAct(host      , project        , id        , inputs                                    )                {
+  note = "";
+  saved = false;
+  if (id !== "graph") return;
+  const done = await saveGraph(host, project, inputs["graph-on"] === "true");
+  saved = done.ok;
+  note = done.ok ? "" : words(done.refusal);
+}
+return { graphSection, graphAct };
+})();
+
+const __m22 = (() => {
 const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { words } = __m20;
@@ -3961,11 +4085,12 @@ async function landingAct(host      , project        , id        , inputs       
 return { landingSection, landingAct };
 })();
 
-const __m22 = (() => {
+const __m23 = (() => {
 const { saveSetup, setup } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { PLATFORMS, codeOf, prose, titled, unread } = __m8;
-const { landingAct, landingSection } = __m21;
+const { graphAct, graphSection } = __m21;
+const { landingAct, landingSection } = __m22;
 const FAILURES                                      = {
   project_about_invalid: "The description is too long or has characters that can't be saved.",
   tech_stack_too_long: "Pick at most 32 tech stack items.",
@@ -3980,11 +4105,14 @@ const isSaved = (part      )          => last?.part === part && last.refused ===
 
 function details(fields             )         {
   return [
-    titled("General", isSaved("details")),
-    ...refusal("details"),
-    el({ kind: "field", id: "about", label: "What is it about?", value: prose(fields.about), multiline: true }),
-    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(fields.tech_stack.join("\n")), multiline: true }),
-    row(button("Save changes", "save-setup", ["about", "tech"])),
+    el(
+      { kind: "card" },
+      titled("About", isSaved("details")),
+      ...refusal("details"),
+      el({ kind: "field", id: "about", label: "What is it about?", value: prose(fields.about), multiline: true }),
+      el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(fields.tech_stack.join("\n")), multiline: true }),
+      row(button("Save changes", "save-setup", ["about", "tech"])),
+    ),
     titled("Platforms", isSaved("platforms")),
     ...refusal("platforms"),
     el({ kind: "card" }, ...PLATFORMS.map((each) => el({
@@ -3997,8 +4125,9 @@ function details(fields             )         {
 async function generalSection(host      , project        )                {
   const read = await setup(host, project);
   return stack(
-    ...(read.ok ? details(read.value) : [heading("General"), ...unread("project details", read.refusal)]),
+    ...(read.ok ? details(read.value) : [heading("About"), ...unread("project details", read.refusal)]),
     await landingSection(host, project),
+    await graphSection(host, project),
     text(`Project id for support: ${clean(project)}`, "muted"),
   );
 }
@@ -4026,11 +4155,12 @@ async function generalAct(host      , project        , id        , inputs       
     }));
   }
   await landingAct(host, project, id, inputs);
+  await graphAct(host, project, id, inputs);
 }
 return { generalSection, generalAct };
 })();
 
-const __m23 = (() => {
+const __m24 = (() => {
 const { moveState, placedOutside } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4039,11 +4169,12 @@ const DONE = "This project is in your projects folder now.";
 const WORDS                                   = {
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
   projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
+  projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",
   projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it back in one of those places and the move finishes by itself.",
   projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   projects_move_finished: DONE,
   projects_move_inside: DONE,
-  [UNFINISHED]: "The folder is in your projects folder, but CrazyAgent couldn't finish switching the project to it. Try again.",
+  [UNFINISHED]: "The folder is in its new place, but CrazyAgent couldn't finish switching the project to it. Try again.",
   projects_move_stopped: "CrazyAgent closed before the folder was moved or copied, so the project stays where it was.",
   projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was moved.",
@@ -4073,11 +4204,34 @@ const WORDS                                   = {
   home_permission_denied: "CrazyAgent may not read or write part of the folder, so it wasn't copied. The project stays where it was.",
   home_icloud_not_downloaded: "Part of the folder is only in iCloud. Download it first, then copy again.",
 };
+const COPIED                                   = {
+  projects_move_exists: "Your projects folder already has a folder with this name. Nothing was copied.",
+  projects_move_changed: "The folders changed since you were asked. Nothing was copied.",
+  projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was copied.",
+};
+const NO_HOME = "No projects folder can be found, so nothing can be moved into it now. If yours is on a disk, connect the disk. If you have none yet, choose one first.";
+
+const UNSEEN                    = ["projects_move_lost", "projects_move_disk_away", "projects_copy_disk_away"];
+const CHOSEN                                   = {
+  projects_move_settled: "The project's folder was found by itself, so your choice wasn't needed.",
+  projects_folder_renamed: "In your projects folder, the folder has to have the project's own folder name. Rename it, then choose it again.",
+  projects_move_changed: "The folders changed since you were asked. Choose again.",
+  projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working. Try again.",
+  home_source_missing: "That folder isn't there anymore. Choose another.",
+  home_source_not_folder: "Choose a folder, not a file or a link.",
+  home_source_invalid: "Choose a folder, not a file or a link.",
+  home_source_unsafe: "This is your home folder, a system folder or the app's data, or holds one, so it can't be a project.",
+  home_source_owner: "This folder belongs to another user, so it can't be a project here.",
+  home_source_hidden: "Hidden folders can't be projects. Rename the folder so it has a plain name first.",
+  home_source_added: "This folder holds, or sits inside, another project's folder.",
+};
 
 let note                                               = null;
 
-function said(code        , asked                    )       {
-  const words = Object.hasOwn(WORDS, code) ? WORDS[code]  : `The folder wasn't ${asked} (${clean(code)}).`;
+function said(code        , asked                                         )       {
+  const table = asked === "chosen" ? CHOSEN : asked === "copied" ? COPIED : {};
+  const own = Object.hasOwn(table, code) ? table[code] : undefined;
+  const words = own ?? (Object.hasOwn(WORDS, code) ? WORDS[code]  : `The folder wasn't ${asked === "ended" ? "moved or copied" : asked} (${clean(code)}).`);
   return { words, tone: words === DONE ? "success" : "warning" };
 }
 
@@ -4085,13 +4239,22 @@ async function moveSection(host      , project        )                {
   const [placed, state] = await Promise.all([placedOutside(host, project), moveState(host, project)]);
   const outside = placed.ok && placed.value;
   const code = state.ok ? state.value : null;
-  const line = note?.project === project ? note : code === null ? null : said(code, "copied");
+  const line = note?.project === project ? note : code === null ? null : said(code, "ended");
   const unfinished = code === UNFINISHED;
+  if (!placed.ok && line === null && codeOf(placed.refusal) === "fs_home_unset") {
+    return stack(heading("Move into your projects folder"), text(NO_HOME, "muted"));
+  }
   if (!outside && line === null) return stack();
   return stack(
     heading("Move into your projects folder"),
     ...(line === null ? [] : [el({ kind: "notice", text: line.words, tone: line.tone })]),
     ...(unfinished ? [row(button("Finish the move", "move-project"))] : []),
+    ...(code !== null && UNSEEN.includes(code)
+      ? [
+          text("If it won't come back, or the folder is somewhere else now, choose this project's folder. Nothing is moved or deleted.", "muted"),
+          row(button("Choose the folder", "find-folder")),
+        ]
+      : []),
     ...(outside
       ? [
           text("This project's folder is outside your projects folder. Copy leaves it where it is.", "muted"),
@@ -4099,6 +4262,17 @@ async function moveSection(host      , project        )                {
         ]
       : []),
   );
+}
+
+async function findAct(host      , project        )                {
+  const answer = await host.call("owner.choose_project_folder", { project });
+  note = null;
+  if ("ok" in answer) {
+    note = { project, tone: "success", words: "This project uses the folder you chose." };
+    return;
+  }
+  const code = codeOf(answer.refused);
+  if (code !== "owner_declined" && code !== UNFINISHED) note = { project, ...said(code, "chosen") };
 }
 
 async function moveAct(host      , project        , id        )                {
@@ -4114,10 +4288,10 @@ async function moveAct(host      , project        , id        )                {
   const code = codeOf(answer.refused);
   if (code !== "owner_declined" && code !== UNFINISHED) note = { project, ...said(code, copy ? "copied" : "moved") };
 }
-return { moveSection, moveAct };
+return { moveSection, findAct, moveAct };
 })();
 
-const __m24 = (() => {
+const __m25 = (() => {
 const { rename } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, projectName } = __m8;
@@ -4128,7 +4302,8 @@ let note = { project: "", words: "" };
 async function nameSection(host      , project        )                {
   const name = await projectName(host, project);
   if (name === null) return stack();
-  return stack(
+  return el(
+    { kind: "card" },
     heading("Name"),
     ...(note.project !== project || note.words === "" ? [] : [el({ kind: "notice", text: note.words, tone: "warning" })]),
     el({ kind: "field", id: FIELD, label: "Project name", value: clean(name), multiline: false }),
@@ -4148,7 +4323,7 @@ async function renameAct(host      , project        , inputs                    
 return { nameSection, renameAct };
 })();
 
-const __m25 = (() => {
+const __m26 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4161,7 +4336,12 @@ async function poolSection(host      , project        )                {
   }
   const offered = listed.value.pools.filter((pool) => actionable(pool.id));
   if (offered.length === 0) {
-    return stack(heading("Account pool"), text("No pools yet. Make one under Settings, Pools. Agents can't start without one.", "muted"));
+    return stack(
+      heading("Account pool"),
+      el({ kind: "empty", text: "No pools yet" }),
+      text("Agents can't start without one.", "muted"),
+      button("Open pools", "go:settings:pools"),
+    );
   }
   const choices = [{ value: NONE, label: "No pool" }, ...offered.map((pool) => ({ value: pool.id, label: clean(pool.name) }))];
   const held = offered.find((pool) => pool.projects.includes(project));
@@ -4199,7 +4379,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m26 = (() => {
+const __m27 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -4221,10 +4401,10 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m27 = (() => {
+const __m28 = (() => {
 const { commands, overview, saveCommandMode, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
-const { ELSEWHERE, UNWRITTEN, picks } = __m26;
+const { ELSEWHERE, UNWRITTEN, picks } = __m27;
 const { titled, unread } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -4333,7 +4513,7 @@ async function refreshAct(host      , project        , id        , inputs       
 return { refreshSection, refreshAct };
 })();
 
-const __m28 = (() => {
+const __m29 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4398,16 +4578,16 @@ async function removeAct(host      , project        , id        )               
 return { removeSection, removeAct };
 })();
 
-const __m29 = (() => {
+const __m30 = (() => {
 const { actionable, button, el, row, stack, text } = __m0;
 const { accessAct, accessSection } = __m18;
 const { foldersAct, foldersSection } = __m19;
-const { generalAct, generalSection } = __m22;
-const { moveAct, moveSection } = __m23;
-const { nameSection, renameAct } = __m24;
-const { poolSection, savePoolChoice } = __m25;
-const { refreshAct, refreshSection } = __m27;
-const { removeAct, removeSection } = __m28;
+const { generalAct, generalSection } = __m23;
+const { findAct, moveAct, moveSection } = __m24;
+const { nameSection, renameAct } = __m25;
+const { poolSection, savePoolChoice } = __m26;
+const { refreshAct, refreshSection } = __m28;
+const { removeAct, removeSection } = __m29;
 let poolNote = "";
 
 const SECTIONS                     = [
@@ -4418,6 +4598,7 @@ const SECTIONS                     = [
       stack(await nameSection(host, project), await generalSection(host, project), await moveSection(host, project)),
     act: (host, project, id, inputs) => id === "rename" ? renameAct(host, project, inputs)
       : id === "move-project" || id === "copy-project" ? moveAct(host, project, id)
+      : id === "find-folder" ? findAct(host, project)
       : generalAct(host, project, id, inputs),
   },
   { page: "settings-overview", label: "Overview", draw: refreshSection, act: refreshAct },
@@ -4441,8 +4622,18 @@ let open                                                                 = null;
 
 const isSettings = (page        )          => SECTIONS.some((section) => section.page === page);
 
-const links = (project        , page        )       => row(...SECTIONS.map((section) =>
-  section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`)));
+const OTHERS                                                                                        = [
+  { page: "settings-mcp", label: "MCP servers", before: "settings-access" },
+  { page: "settings-github", label: "GitHub", before: "settings-remove" },
+];
+
+const listed = SECTIONS.flatMap((section) => [...OTHERS.filter(({ before }) => before === section.page), section]);
+
+function links(project        , page        )       {
+  const all = listed.map((section) =>
+    section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`));
+  return stack(row(...all.slice(0, 4)), row(...all.slice(4)));
+}
 
 async function settingsPage(host      , page        , project        , client                                                       )                {
   const section = SECTIONS.find((each) => each.page === page) ?? SECTIONS[0] ;
@@ -4460,7 +4651,7 @@ return { isSettings, settingsPage, settingsAct };
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage, pickedTab } = __m17;
-const { isSettings, settingsAct, settingsPage } = __m29;
+const { isSettings, settingsAct, settingsPage } = __m30;
 
 const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
 

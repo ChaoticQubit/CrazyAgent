@@ -9,6 +9,7 @@ use kernel_sandbox::error::{SandboxError, invalid};
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use kernel_sandbox::profile::ProjectSandbox;
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
+use kernel_sandbox::python_tool::PythonTool;
 use kernel_sandbox::shared_folders::SharedScope;
 use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
 use kernel_sandbox::{extra_paths, hidden_paths, paths};
@@ -82,6 +83,7 @@ pub struct LaunchPaths {
     reads: Vec<String>,
     hidden: Vec<String>,
     asking: Option<PathBuf>,
+    tool: Option<PythonTool>,
 }
 
 impl LaunchPaths {
@@ -93,6 +95,7 @@ impl LaunchPaths {
             reads: Vec::new(),
             hidden: Vec::new(),
             asking: None,
+            tool: None,
         }
     }
 
@@ -125,6 +128,13 @@ impl LaunchPaths {
                 self.reads.push(text.to_owned());
             }
         }
+        self
+    }
+
+    /// Lets the launch run one Python tool of the app's own. Input: the tool, if there is one.
+    /// Output: the paths with it.
+    pub(crate) fn running(mut self, tool: Option<PythonTool>) -> Self {
+        self.tool = tool;
         self
     }
 
@@ -177,6 +187,7 @@ impl LaunchPaths {
             reads: listed(read),
             hidden: listed(hidden),
             asking: None,
+            tool: None,
         }
     }
 
@@ -198,6 +209,7 @@ impl LaunchPaths {
             reads: Vec::new(),
             hidden: vec![folder.to_owned()],
             asking: None,
+            tool: None,
         }
     }
 
@@ -222,6 +234,16 @@ impl LaunchPaths {
         let homes = ToolHomes::owner()?;
         let tools = Toolchains::grant(&homes, &self.policy.allowed(project_root));
         let (sandbox, _) = sandbox.allow_tools(&tools)?.allow_extra_reads(&reads)?;
+        let sandbox = match &self.tool {
+            None => sandbox,
+            Some(tool) => {
+                let (sandbox, granted) = sandbox.allow_python_tool(tool)?;
+                if !granted {
+                    eprintln!("project_tool_not_granted");
+                }
+                sandbox
+            }
+        };
         let mut sandbox = self.shared(hooks, sandbox, project_root, reader)?;
         let hidden = hidden_paths::checked_all(&self.hidden, project_root).map_err(invalid)?;
         hidden_paths::none_tracked(hooks, project_root, &hidden).map_err(invalid)?;
@@ -371,6 +393,7 @@ pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<Lau
         reads: held.read_paths,
         hidden: held.hidden_paths,
         asking: None,
+        tool: None,
     })
 }
 
@@ -468,7 +491,10 @@ fn checked_policy(text: &str) -> Result<String, Refusal> {
 /// The name of a project's folder in the projects home, from the record the projects plugin
 /// keeps. Inputs: the storage and the project. Output: the name, `PROJECT_UNKNOWN` for an id
 /// with no record, or the refusal.
-fn project_name(storage: &dyn storage::Provide, project: &str) -> Result<String, Refusal> {
+pub(crate) fn project_name(
+    storage: &dyn storage::Provide,
+    project: &str,
+) -> Result<String, Refusal> {
     let key =
         crazyagent_plugin_projects::head_key(project).ok_or_else(|| rejected(PROJECT_UNKNOWN))?;
     let bytes = storage
@@ -514,10 +540,13 @@ pub(crate) fn project_folder(
 /// How long a project's page says that its move is done.
 const MOVED_MS: u64 = 60 * 60 * 1000;
 
-/// Why a move whose folder is at neither of its places cannot be settled yet. Input: the
-/// move. Output: `projects_move_disk_away` when the folder around either place is gone too,
-/// else `projects_move_lost`.
+/// Why a move that cannot be seen to have ended cannot be settled yet. Input: the move.
+/// Output: `projects_copy_disk_away` for a copy, `projects_move_disk_away` when the folder
+/// around either place of a rename is gone too, else `projects_move_lost`.
 pub(crate) fn unseen_code(pending: &ProjectPending) -> &'static str {
+    if pending.mode == MoveMode::Copy {
+        return "projects_copy_disk_away";
+    }
     let there = |path: &Path| path.parent().is_some_and(Path::is_dir);
     if there(&pending.origin) && there(&pending.target) {
         "projects_move_lost"
@@ -529,6 +558,7 @@ pub(crate) fn unseen_code(pending: &ProjectPending) -> &'static str {
 /// How a move of a project into the projects folder stands, for its page. Inputs: the host's
 /// state, the project whose copy is running and the project. Output: `projects_move_copying`
 /// while its copy runs, `projects_move_interrupted` for a copy on record that is not running,
+/// `projects_copy_disk_away` for a copy whose projects folder is not there,
 /// `projects_move_disk_away` or `projects_move_lost` for a folder that cannot be seen,
 /// `projects_move_unfinished` for a folder that landed with steps left,
 /// `projects_move_finished` for an hour after a move that went on by itself, the code of why
@@ -542,13 +572,13 @@ fn move_state(
         let code = match (landing::landed(state, &pending)?, pending.mode) {
             (true, _) => "projects_move_unfinished",
             (false, MoveMode::Copy) if copying == Some(project) => "projects_move_copying",
+            (false, _) if landing::unseen(state, &pending)? => unseen_code(&pending),
             (false, MoveMode::Copy) => "projects_move_interrupted",
-            (false, MoveMode::Move) if landing::unseen(state, &pending)? => unseen_code(&pending),
             (false, MoveMode::Move) => return Ok(None),
         };
         return Ok(Some(code.to_owned()));
     }
-    let Some(end) = landing::end(state)?.filter(|end| end.project == project) else {
+    let Some(end) = landing::end(state, project)? else {
         return Ok(None);
     };
     let now_ms = SystemTime::now()

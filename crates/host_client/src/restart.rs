@@ -20,6 +20,8 @@ const UNCONFIRMED: &str = "agents_stop_unconfirmed";
 const UNREADABLE: &str = "engine_key_unreadable";
 /// The host still serves and does not answer a stop.
 const UNANSWERED: &str = "engine_not_answering";
+/// The host answered a stop too late to act on it, so it is asked again.
+const LAPSED: &str = "host_stop_lapsed";
 const UNNAMED: &str = "engine_stop_refused";
 /// The started host ended before it served.
 const DIED: &str = "host_ended_at_start";
@@ -184,8 +186,8 @@ fn seen(endpoint: &Path) -> Seen {
     }
 }
 
-/// The host's answer to a stop. Input: its reply. Output: that it stops, or a refusal whose
-/// code is one word of the host's.
+/// The host's answer to a stop. Input: its reply. Output: that it stops, that the stop came to
+/// nothing in time, or a refusal whose code is one word of the host's.
 fn answer(reply: &[u8]) -> Asked {
     let reply: Value = serde_json::from_slice(reply).unwrap_or_default();
     if reply["stopping"] == true {
@@ -198,6 +200,9 @@ fn answer(reply: &[u8]) -> Asked {
                 .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
     };
     let code = reply["refused"].as_str().filter(word).unwrap_or(UNNAMED);
+    if code == LAPSED {
+        return Asked::Unanswered;
+    }
     Asked::Refused(code.to_owned())
 }
 

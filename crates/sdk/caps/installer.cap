@@ -3,7 +3,7 @@ enum UpdateMode { check_and_update, check_only, off }
 enum CheckWhen { on_button, on_open }
 enum OnlineLookup { on, off }
 enum InstallFromApp { on, off }
-enum QueueVerb { install, update }
+enum QueueVerb { install, update, remove }
 type Pending { id: text, verb: QueueVerb }
 type Ended { id: text, ok: bool, code: option<text>, output: bytes, ended_ms: u64 }
 type UpdateSettings { mode: UpdateMode, when: CheckWhen, online: OnlineLookup, install: InstallFromApp }

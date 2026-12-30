@@ -12,7 +12,8 @@ import { addClaudeAccount, assertExpected, assertNoAccountOutside, assertSealed,
 
 /** Renames, moves and copies projects in the real app on a throwaway home, quits the host in
  * the middle of a copy and puts a foreign folder at its target, takes the projects folder away
- * under a move on record, and tries to move a project an agent works in. Every file is compared
+ * under a move on record, loses a moved folder for good and lets the owner choose a backup of it,
+ * and tries to move a project an agent works in. Every file is compared
  * by bytes, mode and link after a move and a copy, and every state is pictured dark and light.
  * macOS only, from a logged-in session, with Claude Code installed:
  * `node apps/desktop-shell/test/live/move.mjs [folder for pictures]`. */
@@ -186,6 +187,7 @@ try {
   commit(join(work, "gamma"));
   fixture(join(work, "delta"), MANY);
   fixture(join(work, "epsilon"));
+  fixture(join(work, "zeta"));
   writeFileSync(answer, projects);
   const answers = { CRAZYAGENT_TEST_FOLDER_ANSWER: answer };
   app = await start(shots, answers);
@@ -199,6 +201,7 @@ try {
   const gamma = await add(join(work, "gamma"));
   const delta = await add(join(work, "delta"));
   const epsilon = await add(join(work, "epsilon"));
+  const zeta = await add(join(work, "zeta"));
 
   await settings(alpha);
   await shown("This project's folder is outside your projects folder.");
@@ -262,7 +265,7 @@ try {
   same("delta's original after the stopped copy", manifest(join(work, "delta")), deltaBefore);
   await settled(app);
   await app.tap("Copy", ".frame-main");
-  await shown("Your projects folder already has a folder with this name. Nothing was moved.");
+  await shown("Your projects folder already has a folder with this name. Nothing was copied.");
   await shot("foreign-at-target");
   same("the foreign folder after Copy was tried", manifest(join(projects, "delta")), theirs);
 
@@ -284,6 +287,33 @@ try {
   console.log(`the move was settled ${Date.now() - back} ms after the folder came back, with no press`);
   await shot("disk-back");
   same("epsilon after its disk came back", manifest(join(projects, "epsilon")), epsilonBefore);
+
+  const zetaBefore = manifest(join(work, "zeta"));
+  const third = app.host;
+  await close(app);
+  app = null;
+  await quit(third);
+  halfMoved(zeta, join(work, "zeta"), join(projects, "zeta"));
+  renameSync(join(projects, "zeta"), join(home, "zeta.gone"));
+  const backup = join(work, "zeta from backup");
+  execFileSync("/bin/cp", ["-a", join(home, "zeta.gone"), backup]);
+  app = await start(shots, answers);
+  await settings(zeta);
+  await shown("This project's folder is neither where it was nor in your projects folder.");
+  await shot("lost");
+  writeFileSync(answer, join(projects, "alpha"));
+  await settled(app);
+  await app.tap("Choose the folder", ".frame-main");
+  await shown("In your projects folder, the folder has to have the project's own folder name.");
+  await shot("lost-wrong-folder");
+  writeFileSync(answer, backup);
+  await confirm("Choose the folder", "lost-choose");
+  await shown("This project uses the folder you chose.");
+  await shot("lost-chosen");
+  same("the backup after it was chosen", manifest(backup), zetaBefore);
+  await confirm("Move", "lost-then-move");
+  await shown("Moved into your projects folder.");
+  same("the backup after the move that was refused before", manifest(join(projects, "zeta")), zetaBefore);
 
   await closeNetwork({ app, go, settled, until }, gamma);
   await addClaudeAccount({ app, go, press, settled, until }, state, model.url);
@@ -311,7 +341,7 @@ try {
   assertNoAccountOutside(state);
   assertExpected(model.sent);
   await watched.assertNone();
-  console.log("live run passed: rename, move, a long copy, a stopped copy with a foreign folder, a disk that came back, and a refusal under an agent");
+  console.log("live run passed: rename, move, a long copy, a stopped copy with a foreign folder, a disk that came back, a lost folder chosen again, and a refusal under an agent");
 } catch (error) {
   console.log(app === null ? "no app" : await app.text().catch(() => ""));
   const log = join(state, "host.log");

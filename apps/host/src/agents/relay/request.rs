@@ -64,7 +64,7 @@ pub(super) fn header_name(name: &str) -> bool {
 
 /// The method and target of a request line. Output: them, or the status refusing the line:
 /// 400 unless it is three words, then 505, 405 and 400 for the version, method and target.
-fn request_line(line: &str) -> Result<(&str, &str), u16> {
+fn request_line<'a>(line: &'a str, methods: &[&str]) -> Result<(&'a str, &'a str), u16> {
     let words: Vec<&str> = line.splitn(4, ' ').collect();
     let &[method, target, version] = words.as_slice() else {
         return Err(400);
@@ -72,7 +72,7 @@ fn request_line(line: &str) -> Result<(&str, &str), u16> {
     if !["HTTP/1.1", "HTTP/1.0"].contains(&version) {
         return Err(505);
     }
-    if !["GET", "POST"].contains(&method) {
+    if !methods.contains(&method) {
         return Err(405);
     }
     let origin_form = target.starts_with('/') && target.bytes().all(target_byte);
@@ -84,7 +84,7 @@ fn request_line(line: &str) -> Result<(&str, &str), u16> {
 
 fn header_field(line: &str) -> Option<(String, String)> {
     let (name, rest) = line.split_once(':')?;
-    let value = rest.trim();
+    let value = rest.trim_matches([' ', '\t']);
     let clean = header_name(name) && !value.contains(char::is_control);
     clean.then(|| (name.to_ascii_lowercase(), value.into()))
 }
@@ -93,9 +93,14 @@ fn header_field(line: &str) -> Option<(String, String)> {
 /// reads any body: GET or POST, an origin-form target, at most 100 headers in 64 KiB.
 /// Output: the request with an empty body, or the HTTP status to refuse it with.
 pub(super) fn read_head(reader: &mut impl BufRead) -> Result<Incoming, u16> {
+    read_head_of(reader, &["GET", "POST"])
+}
+
+/// [`read_head`] for a relay that takes these methods.
+pub(super) fn read_head_of(reader: &mut impl BufRead, methods: &[&str]) -> Result<Incoming, u16> {
     let mut lines = Lines::of(reader);
     let first = lines.line()?;
-    let (method, target) = request_line(&first)?;
+    let (method, target) = request_line(&first, methods)?;
     let mut headers = Vec::new();
     loop {
         let line = lines.line()?;
@@ -114,42 +119,65 @@ pub(super) fn read_head(reader: &mut impl BufRead) -> Result<Incoming, u16> {
     }
 }
 
-/// Reads exactly `count` more bytes of the body, unless that would pass 64 MiB.
-fn append(reader: &mut impl BufRead, body: &mut Vec<u8>, count: usize) -> Result<(), u16> {
+/// Reads exactly `count` more bytes of the body, unless that would pass `most`.
+fn append(
+    reader: &mut impl BufRead,
+    body: &mut Vec<u8>,
+    count: usize,
+    most: usize,
+) -> Result<(), u16> {
     let held = body.len();
-    assert!(held <= BODY_BYTES_MAX);
-    if count > BODY_BYTES_MAX - held {
+    assert!(held <= most);
+    if count > most - held {
         return Err(413);
     }
     body.resize(held + count, 0);
     reader.read_exact(&mut body[held..]).map_err(|_| 400_u16)
 }
 
-/// Reads the body the headers announce: at most 64 MiB by Content-Length or chunks.
+/// Reads the body the headers announce: at most 64 MiB by Content-Length or chunks, written
+/// as HTTP writes them and announced once.
 /// Inputs: the reader positioned after the headers and the request's headers.
 /// Output: the body, or 400, 413, 431 or 501 to refuse it with.
 pub(super) fn read_body(
     reader: &mut impl BufRead,
     headers: &[(String, String)],
 ) -> Result<Vec<u8>, u16> {
-    let first = |wanted: &str| {
+    read_body_within(reader, headers, BODY_BYTES_MAX)
+}
+
+/// [`read_body`] with `most` as the byte limit.
+pub(super) fn read_body_within(
+    reader: &mut impl BufRead,
+    headers: &[(String, String)],
+    most: usize,
+) -> Result<Vec<u8>, u16> {
+    let only = |wanted: &str| {
         let mut named = headers.iter().filter(|(name, _)| name == wanted);
-        named.next().map(|(_, value)| value)
+        let first = named.next().map(|(_, value)| value.as_str());
+        match named.next() {
+            None => Ok(first),
+            Some(_) => Err(400_u16),
+        }
     };
     let mut body = Vec::new();
-    match (first("transfer-encoding"), first("content-length")) {
-        (Some(coding), _) if coding.eq_ignore_ascii_case("chunked") => {
+    match (only("transfer-encoding")?, only("content-length")?) {
+        (Some(_), Some(_)) => return Err(400),
+        (Some(coding), None) if coding.eq_ignore_ascii_case("chunked") => {
             while let Some(size) = chunk_size(reader)? {
-                append(reader, &mut body, size)?;
+                append(reader, &mut body, size, most)?;
                 if !Lines::of(reader).line()?.is_empty() {
                     return Err(400);
                 }
             }
         }
-        (Some(_), _) => return Err(501),
+        (Some(_), None) => return Err(501),
         (None, Some(length)) => {
+            if !length.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(400);
+            }
             let count = length.parse().map_err(|_| 400_u16)?;
-            append(reader, &mut body, count)?;
+            append(reader, &mut body, count, most)?;
         }
         (None, None) => {}
     }
@@ -160,8 +188,13 @@ pub(super) fn read_body(
 /// read past.
 fn chunk_size(reader: &mut impl BufRead) -> Result<Option<usize>, u16> {
     let line = Lines::of(reader).line()?;
-    let digits = line.split_once(';').map_or(line.as_str(), |(size, _)| size);
-    let size = usize::from_str_radix(digits.trim(), 16).map_err(|_| 400_u16)?;
+    let digits = line.split_once(';').map_or(line.as_str(), |(size, _)| {
+        size.trim_end_matches([' ', '\t'])
+    });
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(400);
+    }
+    let size = usize::from_str_radix(digits, 16).map_err(|_| 400_u16)?;
     if size > 0 {
         return Ok(Some(size));
     }

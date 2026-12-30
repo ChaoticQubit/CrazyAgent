@@ -56,7 +56,7 @@ test("the Overview of a project places the publish card", () => {
   const rows = PLACES.filter((row) => row.route === "project/overview" && row.slot === "main");
   const row = rows.find((one) => one.plugin === "github-ui");
   assert.deepEqual([row.page, row.target], ["publish", "id"]);
-  assert.equal(rows.indexOf(row), 1);
+  assert.equal(rows.at(-1), row);
 });
 
 test("a project that was looked at and is not on GitHub is offered, with both ways out", async () => {

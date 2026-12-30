@@ -1,8 +1,11 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use kernel_security::error::StoreError;
 use kernel_security::secret::SecretString;
 use kernel_security::secrets::OwnerEntry;
+use kernel_security::store::{SecretRef, Store};
 use serde_json::{Value, json};
 
 use super::tests::{MemoryStore, over};
@@ -22,10 +25,15 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        let store = Arc::new(MemoryStore::default());
+        Self::over(Arc::clone(&store) as _, store)
+    }
+
+    /// A rig whose dispatch keeps keys through `opened`, which holds them in `store`.
+    fn over(opened: Arc<dyn Store>, store: Arc<MemoryStore>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let dispatch = over(root.path(), bundled_grants(), &Arc::new(Serving::new()));
-        let store = Arc::new(MemoryStore::default());
-        dispatch.security.use_store(Arc::clone(&store) as _);
+        dispatch.security.use_store(opened);
         let rig = Self {
             root,
             dispatch,
@@ -53,11 +61,15 @@ impl Rig {
     }
 
     fn paste(&self, reaches: &str) -> Value {
+        self.pasted(reaches, KEY)
+    }
+
+    fn pasted(&self, reaches: &str, key: &str) -> Value {
         let input = json!({ "id": "docs", "name": "API_KEY", "reaches": reaches }).to_string();
         let entry = OwnerEntry {
             plugin: "mcp",
             hosts: super::paste::hosts_of("mcp.save_secret", input.as_bytes()),
-            value: SecretString::new(KEY.as_bytes().to_vec()).unwrap(),
+            value: SecretString::new(key.as_bytes().to_vec()).unwrap(),
         };
         let reply = self
             .dispatch
@@ -105,6 +117,104 @@ fn a_key_is_asked_for_and_stored_for_its_server_alone_and_in_no_file_of_the_stat
             "{path:?}"
         );
     }
+}
+
+#[test]
+fn a_key_of_an_address_is_stored_for_that_host_and_port_and_given_out_for_no_other() {
+    const URL: &str = "https://docs.example:8443/mcp?team=7";
+    let rig = Rig::new();
+    rig.done("mcp.remove", &json!({ "id": "docs" }));
+    let draft = json!({ "runs": null, "url": URL, "keys": ["API_KEY"] });
+    rig.done(
+        "mcp.add",
+        &json!({ "id": "docs", "project": null, "draft": draft }),
+    );
+    let input = json!({ "id": "docs", "name": "API_KEY", "reaches": URL });
+    let asked = rig.call("mcp.save_secret", &input);
+    assert_eq!(asked["ask"]["hosts"], json!(["docs.example:8443"]));
+    let saved = rig.paste(URL);
+    assert!(saved.get("output").is_some(), "{saved}");
+    let read = |url: Option<&str>| {
+        let given = super::security::server_key(&rig.dispatch.security, "docs", url, "key-1");
+        given.map(|value| value.expose().to_owned())
+    };
+    assert_eq!(read(Some(URL)).as_deref(), Some(KEY));
+    for other in [
+        None,
+        Some("https://docs.example/mcp"),
+        Some("https://other.example:8443/mcp"),
+    ] {
+        assert_eq!(read(other), None, "{other:?}");
+    }
+}
+
+#[test]
+fn a_key_under_16_characters_is_saved_for_a_command_and_refused_for_an_address() {
+    const URL: &str = "https://docs.example/mcp";
+    let rig = Rig::new();
+    let saved = rig.pasted("/bin/docs serve", "short-key");
+    assert!(saved.get("output").is_some(), "{saved}");
+    rig.done("mcp.remove", &json!({ "id": "docs" }));
+    let draft = json!({ "runs": null, "url": URL, "keys": ["API_KEY"] });
+    rig.done(
+        "mcp.add",
+        &json!({ "id": "docs", "project": null, "draft": draft }),
+    );
+    let refused = rig.pasted(URL, "123456789012345");
+    assert_eq!(refused["refusal"]["code"], "mcp_key_short", "{refused}");
+    assert!(rig.items().is_empty());
+    assert_eq!(rig.saved(), false);
+    let saved = rig.pasted(URL, "1234567890123456");
+    assert!(saved.get("output").is_some(), "{saved}");
+    assert_eq!(rig.saved(), true);
+}
+
+#[derive(Default)]
+struct Read {
+    kept: Arc<MemoryStore>,
+    times: AtomicUsize,
+}
+
+impl Store for Read {
+    fn put(
+        &self,
+        service: &str,
+        account: &str,
+        secret: &SecretString,
+    ) -> Result<SecretRef, StoreError> {
+        self.kept.put(service, account, secret)
+    }
+
+    fn get(&self, found: &SecretRef) -> Result<SecretString, StoreError> {
+        self.times.fetch_add(1, Ordering::SeqCst);
+        self.kept.get(found)
+    }
+
+    fn delete(&self, found: &SecretRef) -> Result<(), StoreError> {
+        self.kept.delete(found)
+    }
+
+    fn git_credential_helper(&self, found: &SecretRef, host: &str) -> Result<String, StoreError> {
+        self.kept.git_credential_helper(found, host)
+    }
+}
+
+#[test]
+fn a_start_reads_no_stored_key() {
+    const URL: &str = "https://docs.example/mcp";
+    let read = Arc::new(Read::default());
+    let rig = Rig::over(Arc::clone(&read) as _, Arc::clone(&read.kept));
+    rig.done("mcp.remove", &json!({ "id": "docs" }));
+    let draft = json!({ "runs": null, "url": URL, "keys": ["API_KEY"] });
+    rig.done(
+        "mcp.add",
+        &json!({ "id": "docs", "project": null, "draft": draft }),
+    );
+    rig.pasted(URL, "1234567890123456");
+    assert_eq!(rig.saved(), true);
+    let before = read.times.load(Ordering::SeqCst);
+    rig.dispatch.mcp_at_start();
+    assert_eq!(read.times.load(Ordering::SeqCst), before);
 }
 
 #[test]

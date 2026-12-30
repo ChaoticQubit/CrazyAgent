@@ -4,6 +4,7 @@ use std::fs::File;
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use host_client::session::{Lost, Phase};
@@ -14,7 +15,7 @@ use tauri::{AppHandle, Runtime, Url, Wry};
 use zeroize::Zeroizing;
 
 use super::keeper::{Pane, Window, all_saved};
-use super::{Editor, refusal};
+use super::{Editor, ends, refusal};
 use crate::editor_view::{self, EditorView};
 use crate::updates::dialog;
 
@@ -267,7 +268,11 @@ impl Editor {
     pub(super) async fn close(&self, project: &str) -> Result<Value, String> {
         let ask = |phase, action| self.ask(phase, action);
         let saved = all_saved(ask, &[project.to_owned()]).await;
-        let question = || dialog::lose_unsaved(false);
+        let asking = Arc::clone(&self.asking);
+        let question = move || {
+            let _one = asking.alone();
+            dialog::lose_unsaved(false)
+        };
         if !saved && !tokio::task::spawn_blocking(question).await.unwrap_or(false) {
             return Ok(json!({ "running": true }));
         }
@@ -275,6 +280,27 @@ impl Editor {
         let stopped = self.ask(Phase::Act, stop).await;
         self.keeper.drop_view(project);
         stopped.map_err(|lost| lost.code().to_owned())
+    }
+
+    /// Whether a change that would end editors may go to the host. Inputs: the change and the
+    /// name of its project when it is known.
+    pub(super) async fn may_change(&self, change: &ends::Change, name: Option<String>) -> bool {
+        let loaded = loop {
+            match self.keeper.loaded() {
+                Some(loaded) => break loaded,
+                None => tokio::time::sleep(LOADED_PAUSE).await,
+            }
+        };
+        let ask = |phase, action| self.ask(phase, action);
+        ends::may(change, &loaded, ask, |every| async move {
+            let asking = Arc::clone(&self.asking);
+            let question = move || {
+                let _one = asking.alone();
+                dialog::ends_unsaved(every, name.as_deref())
+            };
+            tokio::task::spawn_blocking(question).await.unwrap_or(false)
+        })
+        .await
     }
 
     /// Keeps the servers of the loaded views from idling for as long as the app runs.

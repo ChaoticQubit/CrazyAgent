@@ -44,13 +44,19 @@ pub(crate) struct Ran {
 /// the call. Input: the recipe. Output: what ran, or the run's code.
 pub(crate) type Executor = fn(&Recipe) -> Result<Ran, &'static str>;
 
+/// Removes one tool the app installed, by its package. Output: what ran, or a code.
+pub(crate) type Remover = fn(&str) -> Result<Ran, &'static str>;
+
 /// The `process.install` provider: it maps a plugin's recipe onto the kernel recipe,
 /// validates it, hands it to the engine's executor, and redacts and bounds the output
 /// against the engine values its source gives. An npm install always runs with
 /// `--ignore-scripts`, and a call that sends any flag of its own is refused. With no
 /// executor registered every call is refused.
+///
+/// A recipe whose verb is remove names a package and nothing else, and goes to the remover.
 pub struct InstallCaps {
     executor: Option<Executor>,
+    remover: Option<Remover>,
     engine: fn() -> Vec<OsString>,
 }
 
@@ -58,6 +64,7 @@ impl InstallCaps {
     /// The provider the engine registers: no executor, so every call fails closed.
     pub const UNREGISTERED: InstallCaps = InstallCaps {
         executor: None,
+        remover: None,
         engine: engine_values,
     };
 
@@ -65,6 +72,7 @@ impl InstallCaps {
     /// recipes, through the pinned executor, with npm scripts off and a fixed environment.
     pub const HOST: InstallCaps = InstallCaps {
         executor: Some(pinned::pinned),
+        remover: Some(pinned::removed),
         engine: engine_values,
     };
 
@@ -83,6 +91,7 @@ impl InstallCaps {
     pub(crate) const fn with_engine(executor: Executor, engine: fn() -> Vec<OsString>) -> Self {
         Self {
             executor: Some(executor),
+            remover: None,
             engine,
         }
     }
@@ -96,6 +105,14 @@ impl process::Provide for InstallCaps {
         let failed = |code: &str| Refusal::Failed {
             code: code.to_owned(),
         };
+        if recipe.verb == Some(InstallVerb::Remove) {
+            if given(&recipe) != NAME | VERB {
+                return Err(rejected(TEMPLATE_MISMATCH));
+            }
+            let remover = self.remover.ok_or_else(|| failed(INSTALLER_MISSING))?;
+            let ran = remover(&recipe.name).map_err(failed)?;
+            return Ok(bounded(ran, &(self.engine)()));
+        }
         let mapped = kernel_recipe(&recipe).map_err(rejected)?;
         scripts_off(&mapped);
         kernel_install::validate(&mapped).map_err(rejected)?;
@@ -134,6 +151,7 @@ pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static s
     }
     let text = |field: &Option<String>| field.clone().unwrap_or_default();
     let verb = match recipe.verb {
+        Some(InstallVerb::Remove) => return Err(TEMPLATE_MISMATCH),
         Some(InstallVerb::Update) => kernel_install::Verb::Update,
         _ => kernel_install::Verb::Install,
     };
@@ -258,6 +276,8 @@ pub(crate) fn bounded(ran: Ran, engine: &[OsString]) -> InstallResult {
 
 #[cfg(unix)]
 mod archive;
+#[cfg(unix)]
+mod context_mode;
 pub mod drain;
 #[cfg(unix)]
 mod native;
@@ -265,10 +285,10 @@ mod pinned;
 pub mod programs;
 mod running;
 #[cfg(unix)]
-mod uv_tool;
+pub(crate) mod uv_tool;
 
 pub use running::{Counted, Installs};
-pub(crate) use running::{HOST_STOPPING, Task, lock_within};
+pub(crate) use running::{HOST_STOPPING, STOP_LAPSED, Task, lock_within};
 
 #[cfg(test)]
 mod tests;

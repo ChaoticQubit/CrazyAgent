@@ -53,7 +53,9 @@ test("agents show with their name, state and the buttons their state allows, the
     }
     for (const never of ["stop:ag-2", "remove:ag-1", "restart:ag-3", "refresh", "show:ag-1"]) assert.ok(!offered.includes(never), never);
     const folds = drawn.page.nodes.map((node) => node.component).filter((component) => component.kind === "fold");
-    assert.deepEqual(folds.map((fold) => [fold.title, fold.open]), [["Tag a file", false], ["Finished", false], ["Left over copies", false]]);
+    const own = [["Finished", false], ["Left over copies", false]];
+    const tag = [["Tag a file", false]];
+    assert.deepEqual(folds.map((fold) => [fold.title, fold.open]), drawn === desktop ? [...own, ...tag] : [...tag, ...own]);
   }
   assert.ok(!texts(desktop.page).some((each) => /\bag-[123]\b/u.test(each.replace(/Task of ag-\d/gu, ""))), "no agent is called by its id");
 });

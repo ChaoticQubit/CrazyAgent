@@ -27,6 +27,7 @@ const ENDED: Readonly<Record<string, string>> = {
   usage_reading_old: "The limits were not read lately enough, so nothing was sent.",
   usage_spend_signed_out: "The account signed out before the request left, so no reset was used.",
   usage_spend_signed_out_unknown: "The account signed out before the provider answered, so it is not known whether a reset was used.",
+  usage_reset_just_used: "A free reset had just been used for this pool, so no second one was.",
   usage_pool_open: "The pool was no longer at its limit, so no reset was used.",
 };
 const REFUSED: Readonly<Record<string, string>> = {
@@ -36,6 +37,9 @@ const REFUSED: Readonly<Record<string, string>> = {
   usage_no_reset: "This account holds no free reset.",
   usage_reset_likely_used: LIKELY_USED,
 };
+const USED = ["reset", "already_redeemed", "usage_reset_likely_used", "usage_spend_signed_out_unknown"];
+const SECOND = "One was used within the last hour, so this would be a second.";
+const HOUR_MS = 3_600_000;
 const DECLINED = ["owner_declined", "confirm_refused", "capability_needs_owner"];
 
 let notice = "";
@@ -78,13 +82,18 @@ function attemptLines(held: AccountResets, now: number): Tree[] {
   ];
 }
 
-function use(account: string, held: AccountResets, confirm: string): Tree[] {
+function second(held: AccountResets, now: number): Tree[] {
+  const lately = held.settled_ms !== null && now - Number(held.settled_ms) < HOUR_MS;
+  return held.state === "settled" && lately && USED.includes(held.outcome ?? "") ? [text(SECOND, "muted")] : [];
+}
+
+function use(account: string, held: AccountResets, confirm: string, now: number): Tree[] {
   if (confirm === "off") return held.count === 0 ? [] : [text("Using free resets is off.", "muted")];
   const out = held.state === "queued" || held.state === "sent";
   if (!held.ready || out || !actionable(account)) return [];
   const label = held.state === "unknown" ? "Try the same request again" : "Use a free reset";
   const how = confirm === "one_click" ? "now" : "ask";
-  return [row(button(label, `reset:${how}:${account}`, [], { icon: "zap" }))];
+  return [...second(held, now), row(button(label, `reset:${how}:${account}`, [], { icon: "zap" }))];
 }
 
 const atLimit = (account: Account): boolean =>
@@ -118,7 +127,7 @@ export function resetLines(account: Account, all: Resets, now: number): Tree[] {
     const count = unread ? "Free resets: not read. Settings, Pools turns reading on." : countLine(held, now);
     return [text(count, "muted"), text("CrazyAgent can't use a Claude free reset. Use it in Claude's own app.", "muted")];
   }
-  return [text(countLine(held, now)), ...attemptLines(held, now), ...use(String(account.id), held, all.confirm)];
+  return [text(countLine(held, now)), ...attemptLines(held, now), ...use(String(account.id), held, all.confirm, now)];
 }
 
 /** One press on a reset button. A sheet the owner declines says nothing. Inputs: the host and

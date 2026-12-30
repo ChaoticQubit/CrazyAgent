@@ -718,7 +718,7 @@ impl ProjectSandbox {
 
     /// The variables every command this sandbox builds starts with: HOME, TMPDIR (the short
     /// temp folder when granted, else the temp dir), PATH with the owner's rust proxies after
-    /// any [`Self::allow_node_for`] folder, the C locale and [`crate::toolchains::agent_env`]. Only a
+    /// any [`Self::allow_node_for`] folder and any [`Self::allow_python_tool`] folder last, the C locale and [`crate::toolchains::agent_env`]. Only a
     /// harness's PATH starts with the agent's own `getconf` and `git`
     /// ([`crate::toolchains::with_agent_git`]). Takes whether it is a harness. Returns the variables.
     pub(crate) fn base_env(&self, harness: bool) -> Vec<(&'static str, OsString)> {
@@ -731,6 +731,10 @@ impl ProjectSandbox {
         let path = crate::toolchains::agent_path(&homes, AGENT_PATH);
         let path = match self.node_bin.as_deref().and_then(Path::to_str) {
             Some(bin) => format!("{bin}:{path}"),
+            None => path,
+        };
+        let path = match self.tool_bin.as_deref().and_then(Path::to_str) {
+            Some(bin) => format!("{path}:{bin}"),
             None => path,
         };
         let path = if harness {

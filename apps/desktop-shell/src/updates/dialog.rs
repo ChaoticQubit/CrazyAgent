@@ -5,6 +5,8 @@ const STOP: &str = "Stop and restart";
 const LATER: &str = "Not now";
 const INSTALL: &str = "Install and restart";
 const VERSION_CHARS_MAX: usize = 64;
+#[cfg(target_os = "macos")]
+const NAME_CHARS_MAX: usize = 64;
 const TITLE: &str = "CrazyAgent";
 #[cfg(target_os = "macos")]
 const WORK_ON: &str = "Keep working";
@@ -127,6 +129,39 @@ pub fn lose_unsaved(every: bool) -> bool {
     asks(text, WORK_ON, LOSE)
 }
 
+/// What the owner is asked before a change closes one project's editor. Input: the project's
+/// name, of which only the characters that cannot write into the dialog or its script are kept.
+#[cfg(target_os = "macos")]
+fn ending(name: Option<&str>) -> String {
+    let name: String = name
+        .unwrap_or_default()
+        .chars()
+        .filter(|each| each.is_alphanumeric() || " .,-_+'()&#@!".contains(*each))
+        .take(NAME_CHARS_MAX)
+        .collect();
+    let whose = match name.trim() {
+        "" => "the project's editor".to_owned(),
+        name => format!("the editor of \u{201c}{name}\u{201d}"),
+    };
+    format!(
+        "This change closes {whose}, which has files that are not saved, or could not say \
+         whether it has. Close it and make the change?"
+    )
+}
+
+/// Asks the owner whether a change they just confirmed may close editors with files that are
+/// not saved. Inputs: whether it closes every editor or one project's, and that project's name
+/// when it is known. Output: true only for an explicit yes.
+#[cfg(target_os = "macos")]
+pub fn ends_unsaved(every: bool, name: Option<&str>) -> bool {
+    if !every {
+        return asks(&ending(name), WORK_ON, LOSE);
+    }
+    let text = "This change closes every open editor, and one has files that are not saved, or \
+                could not say whether it has. Close them and make the change?";
+    asks(text, WORK_ON, LOSE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +174,28 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("9.0.0"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_question_names_the_project_and_no_name_writes_into_it_or_its_script() {
+        assert!(
+            ending(Some("Bob's shop, 2nd"))
+                .contains("the editor of \u{201c}Bob's shop, 2nd\u{201d}, which has")
+        );
+        let hostile = ending(Some(
+            "a\" & (do shell script \"x\") & \"\\\u{202e}\nClose\u{0}",
+        ));
+        assert!(
+            !hostile.contains(['"', '\\', '\n', '\0', '\u{202e}']),
+            "{hostile}"
+        );
+        assert!(ending(Some(&"n".repeat(500))).chars().count() < 300);
+        for unnamed in [None, Some(""), Some("\"\n")] {
+            assert!(ending(unnamed).contains("the project's editor, which has"));
+        }
+        for name in [None, Some("Shop")] {
+            assert!(ending(name).contains("files that are not saved"));
+        }
     }
 }

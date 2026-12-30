@@ -172,6 +172,19 @@ pub trait Host {
         landing: agent_desk::Landing,
     ) -> Result<(), Refusal>;
 
+    /// Calls agent_desk.graph (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_graph(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agent_desk::Graph, Refusal>;
+
+    /// Calls agent_desk.save_graph (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_save_graph(
+        &self,
+        project: alloc::string::String,
+        on: bool,
+    ) -> Result<(), Refusal>;
+
     /// Calls agent_desk.cleanup (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_cleanup(&self) -> Result<agent_desk::CleanupSettings, Refusal>;
 
@@ -341,6 +354,12 @@ pub trait Host {
         project: alloc::string::String,
         landing: agents::Landing,
     ) -> Result<(), Refusal>;
+
+    /// Calls agents.graph (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_graph(&self, project: alloc::string::String) -> Result<agents::Graph, Refusal>;
+
+    /// Calls agents.save_graph (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_graph(&self, project: alloc::string::String, on: bool) -> Result<(), Refusal>;
 
     /// Calls agents.cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_cleanup(&self) -> Result<agents::CleanupSettings, Refusal>;
@@ -1806,6 +1825,9 @@ pub trait Host {
     /// Emits SetupQueued (setup.cap) as the serving plugin. Inputs: the event body. Output:
     /// nothing, or the refusal.
     fn setup_emit_setup_queued(&self, body: &setup::SetupQueued) -> Result<(), Refusal>;
+
+    /// Calls setup.remove (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
 
     /// Calls setup.skipped (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn setup_skipped(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;

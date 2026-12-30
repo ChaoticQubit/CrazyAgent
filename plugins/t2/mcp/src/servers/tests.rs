@@ -436,3 +436,47 @@ fn a_setting_that_only_ends_like_pass_is_no_key() {
     let run = command(&["/bin/x", "--bypass", "everything", "--compass=northward"]);
     add(&mut store, "x", None, run).expect("added");
 }
+
+#[test]
+fn an_address_no_launch_would_send_a_key_to_is_refused_on_saving() {
+    let keyed = |url: &str, keys: &[&str]| Draft {
+        runs: None,
+        url: Some(url.to_string()),
+        keys: keys.iter().map(|key| key.to_string()).collect(),
+    };
+    for url in [
+        "https://docs.example/mcp#part",
+        "https://docs.example./mcp",
+        "https://169.254.169.254/mcp",
+        "https://100.100.100.200/mcp",
+        "https://0.0.0.0/mcp",
+        "https://224.0.0.1/mcp",
+        "https://2130706433/mcp",
+        "https://010.0.0.1/mcp",
+        "https://127.1:8443/mcp",
+        "https://[::ffff:0:127.0.0.1]:8443/mcp",
+        "https://[64:ff9b::1.1.1.1]/mcp",
+        "https://[fd00:ec2::254]/mcp",
+        "https://10.0.0.1:2375/mcp",
+    ] {
+        let mut store = Kept::default();
+        let refused = add(&mut store, "docs", None, keyed(url, &["Authorization"]));
+        assert!(refused.is_err(), "{url}");
+        add(
+            &mut store,
+            "docs",
+            None,
+            keyed("https://docs.example/mcp", &[]),
+        )
+        .expect("added");
+        let version = list(&store, None).expect("listed")[0].version;
+        let changed = change(&mut store, "docs", keyed(url, &["Authorization"]), version);
+        let why = match url.ends_with(":2375/mcp") {
+            true => "mcp_port_reserved",
+            false => "mcp_url_unkeyed",
+        };
+        assert_eq!(code(changed), why, "{url}");
+        let mut plain = Kept::default();
+        add(&mut plain, "docs", None, keyed(url, &[])).expect("taken without a key");
+    }
+}

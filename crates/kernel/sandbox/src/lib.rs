@@ -65,6 +65,9 @@ pub mod ports;
 /// The project sandbox profile: the limits, lists, notices and fixed agent variables every
 /// Seatbelt, Linux and Windows boundary is built from.
 pub mod profile;
+/// One Python program in an environment of its own, such as uv makes: where it is and what an
+/// agent has to read to run it.
+pub mod python_tool;
 /// Boundary qualification: the signed report a release build carries for each sandbox
 /// capability, read and checked against the artifacts it names before the engine admits a
 /// boundary as qualified.

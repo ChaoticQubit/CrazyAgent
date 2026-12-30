@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
 use bus_gateway::listener::{self, ClientLimits};
-use kernel_processes::finding::Places;
 use kernel_storage::StorageError;
 use kernel_storage::fs_home::move_home;
 use tokio::sync::oneshot;
@@ -18,6 +17,8 @@ use tokio::sync::oneshot;
 use crate::agents::AgentCaps;
 #[cfg(unix)]
 use crate::agents::desk::HostDesk;
+#[cfg(unix)]
+use crate::agents::graph;
 use crate::agents::host::{HostAccounts, HostProjects};
 #[cfg(unix)]
 use crate::agents::watch;
@@ -34,6 +35,7 @@ use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root
 use crate::sdk_exec::{self, ExecCaps};
 use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_install::{Installs, drain};
+use crate::search_places;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
@@ -243,7 +245,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
         #[cfg(unix)]
-        dispatch.abandon_checks();
+        dispatch.mcp_at_start();
         #[cfg(unix)]
         let mover = tick::Job::new("project-move", dispatch.project_mover());
         let installs = dispatch.installs();
@@ -306,6 +308,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             watch::spawn(layout.state_root(), Arc::clone(agents), &running, &switches)
         });
         #[cfg(unix)]
+        let graphing = agents
+            .as_ref()
+            .and_then(|agents| graph::spawn(Arc::clone(agents), &running));
+        #[cfg(unix)]
         let closing = agents.clone();
         #[cfg(unix)]
         let working = agents.and_then(|agents| {
@@ -360,6 +366,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         #[cfg(unix)]
         if let Some(polling) = polling {
             let _ = polling.join();
+        }
+        #[cfg(unix)]
+        if let Some(graphing) = graphing {
+            let _ = graphing.join();
         }
         #[cfg(unix)]
         if let Some(watching) = watching {
@@ -422,9 +432,7 @@ async fn until<T>(
 /// The process's `exec` provider over the recorded layout, finding programs from this
 /// process's environment with the host's own folders set aside.
 fn exec_provider(layout: &HostLayout) -> ExecCaps {
-    let places =
-        Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
-    ExecCaps::new(layout.clone(), places)
+    ExecCaps::new(layout.clone(), search_places::places(layout))
 }
 
 /// The process's `agents` provider over the recorded layout: projects and accounts from the
@@ -432,8 +440,7 @@ fn exec_provider(layout: &HostLayout) -> ExecCaps {
 /// its records.
 #[cfg(unix)]
 fn agent_provider(layout: &HostLayout, serving: &Arc<Serving>) -> std::io::Result<AgentCaps> {
-    let places =
-        Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
+    let places = search_places::places(layout);
     let state_root = layout.state_root().to_path_buf();
     let desk = HostDesk::new(state_root.clone(), Arc::clone(serving))
         .with_keys(dispatch::SavedKeys::new(&state_root));

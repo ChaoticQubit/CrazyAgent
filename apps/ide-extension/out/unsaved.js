@@ -65,7 +65,10 @@ function reportUnsaved(call) {
             sending = false;
         }
     };
-    const again = setInterval(report, AGAIN_MS);
+    const again = setInterval(() => {
+        taken = undefined;
+        void report();
+    }, AGAIN_MS);
     void report();
     const { tabGroups } = vscode.window;
     const { onDidChangeTextDocument, onDidSaveTextDocument, onDidCloseTextDocument } = vscode.workspace;

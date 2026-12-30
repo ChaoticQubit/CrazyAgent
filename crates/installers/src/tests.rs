@@ -111,6 +111,37 @@ fn every_python_tool_lock_pins_its_package_by_hash() {
     assert_eq!(tool_pin("graphify"), None);
 }
 
+/// context-mode is the reviewed release, named by the hash of its tarball and of its program,
+/// and npm is asked for exactly that version with no script run.
+#[test]
+fn context_mode_is_pinned_by_version_tarball_and_program() {
+    assert_eq!(installer("context-mode"), Ok(Installer::ContextMode));
+    assert_eq!(
+        (CONTEXT_MODE.version, CONTEXT_MODE.program),
+        ("1.0.169", "cli.bundle.mjs")
+    );
+    assert_eq!(
+        CONTEXT_MODE.integrity,
+        "sha512-94JIaFuLjF9SO2BsGTrbGtyT44K95+9OC8BdbaL/UT76xOkanJLfUR5CzmNw+GELXZQqH4nBrKg9wjBnSFkVnQ=="
+    );
+    assert_eq!(
+        CONTEXT_MODE.program_integrity,
+        "sha512-JtyjW26+UfYxCH3Dvw55p7ZQCVoFaM/p6yt8fw4crItrGS6OTnJOmw3vP5r1OEup9SR5cbJtJI262EHdMm5HUA=="
+    );
+    for target in UNIX_TARGETS {
+        let wanted = InstallRecipe::NpmGlobal {
+            package: "context-mode".to_owned(),
+            version: "1.0.169".to_owned(),
+            verb: Verb::Install,
+            flags: vec!["--ignore-scripts".to_owned()],
+        };
+        assert_eq!(
+            recipe(Installer::ContextMode, Verb::Install, target),
+            Ok(wanted)
+        );
+    }
+}
+
 /// The pinned versions and hashes are the reviewed values, and the two CLIs install their
 /// exact npm package at npm's latest, so a pin change shows in review.
 #[test]

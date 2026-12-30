@@ -200,10 +200,12 @@ pub(super) fn hosts_of(capability: &str, input: &[u8]) -> Vec<String> {
             .collect();
     }
     if capability == "mcp.save_secret" {
-        let id = serde_json::from_slice::<serde_json::Value>(input)
-            .ok()
-            .and_then(|input| input["id"].as_str().map(str::to_owned));
-        return id.map(|id| vec![server_host(&id)]).unwrap_or_default();
+        let input = serde_json::from_slice::<serde_json::Value>(input).unwrap_or_default();
+        let id = input["id"].as_str();
+        let reaches = input["reaches"].as_str();
+        return id
+            .map(|id| vec![server_host(id, reaches)])
+            .unwrap_or_default();
     }
     if capability != "model.add" {
         return Vec::new();
@@ -235,8 +237,14 @@ pub(super) fn hosts_of(capability: &str, input: &[u8]) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The host key a command server's keys are stored for: it has no address, so the server
-/// stands for one, and no request is ever sent to it. Input: the server.
-pub(crate) fn server_host(id: &str) -> String {
-    format!("mcp-server:{id}")
+/// The host key an MCP server's keys are stored for: its address's, or for a command, which
+/// has none, the server itself, to which no request is ever sent. Inputs: the server and
+/// what it reaches or runs.
+pub(crate) fn server_host(id: &str, reaches: Option<&str>) -> String {
+    let web = ["https://", "http://"];
+    let address = reaches.filter(|text| web.iter().any(|start| text.starts_with(start)));
+    match address.and_then(|text| url::Url::parse(text).ok()) {
+        Some(url) if url.has_host() => host_key(&url),
+        _ => format!("mcp-server:{id}"),
+    }
 }

@@ -13,7 +13,14 @@ const RESPONSE_DROPPED: [&str; 6] = [
 
 /// Answers a harness with a refusal of the relay's own. Inputs: its connection and status.
 pub(super) fn refuse(stream: &mut impl Write, status: u16) -> std::io::Result<()> {
-    let body = format!("{{\"error\":\"agents_key_relay_{status}\"}}");
+    say(stream, status, &format!("agents_key_relay_{status}"))
+}
+
+/// Answers a harness with a status and words of the relay's own, which hold no character
+/// JSON escapes.
+pub(super) fn say(stream: &mut impl Write, status: u16, words: &str) -> std::io::Result<()> {
+    assert!(!words.contains(['"', '\\']) && !words.contains(char::is_control));
+    let body = format!("{{\"error\":\"{words}\"}}");
     let length = body.len();
     let reply = [
         &format!("HTTP/1.1 {status} Relay"),
@@ -33,35 +40,53 @@ fn status_of(line: &str) -> Option<u16> {
     (100..600).contains(&status).then_some(status)
 }
 
-/// The head the harness is sent for curl's: interim answers skipped, headers of one
-/// connection dropped, at most 100 kept. All lines read share one 64 KiB budget.
-/// Output: the head, or 502 for anything that is not an HTTP answer.
-fn head(output: &mut impl BufRead) -> Result<String, u16> {
+/// The head curl was answered with, interim answers skipped. All lines read share one
+/// 64 KiB budget. Output: the status and the header lines, or 502 for anything that is not
+/// an HTTP answer.
+pub(super) fn answered(output: &mut impl BufRead) -> Result<(u16, Vec<String>), u16> {
     let mut lines = Lines::of(output);
     let mut next = move || lines.line().map_err(|_| 502_u16);
     loop {
         let status = status_of(&next()?).ok_or(502_u16)?;
-        let mut kept = format!("HTTP/1.1 {status} Relay\r\n");
-        let mut count = 0;
+        let mut headers = Vec::new();
         loop {
             let line = next()?;
             if line.is_empty() {
                 break;
             }
             let (name, _) = line.split_once(':').ok_or(502_u16)?;
-            let hop = RESPONSE_DROPPED
-                .iter()
-                .any(|dropped| name.eq_ignore_ascii_case(dropped));
-            if count < HEADERS_MAX && header_name(name) && !hop {
-                kept += &line;
-                kept += "\r\n";
-                count += 1;
+            if header_name(name) {
+                headers.push(line);
             }
         }
         if status >= 200 {
-            return Ok(kept + "Connection: close\r\n\r\n");
+            return Ok((status, headers));
         }
     }
+}
+
+/// Writes the head a harness is sent. Inputs: the status and the header lines, of which the
+/// first 100 are kept.
+pub(super) fn written_head(status: u16, headers: impl Iterator<Item = String>) -> String {
+    let mut head = format!("HTTP/1.1 {status} Relay\r\n");
+    for line in headers.take(HEADERS_MAX) {
+        head += &line;
+        head += "\r\n";
+    }
+    head + "Connection: close\r\n\r\n"
+}
+
+/// The head the harness is sent for curl's, without the headers of one connection.
+/// Output: the head, or 502 for anything that is not an HTTP answer.
+fn head(output: &mut impl BufRead) -> Result<String, u16> {
+    let (status, headers) = answered(output)?;
+    let kept = headers.into_iter().filter(|line| {
+        let name = line.split(':').next().unwrap_or_default();
+        !RESPONSE_DROPPED
+            .iter()
+            .any(|dropped| name.eq_ignore_ascii_case(dropped))
+    });
+    Ok(written_head(status, kept))
 }
 
 /// Streams curl's answer to the harness as it arrives, at most 512 MiB of body. A harness

@@ -34,7 +34,6 @@ crazyagent-plugin-context = { path = "../../plugins/t1/context" }
 crazyagent-plugin-app-settings = { path = "../../plugins/t2/app-settings" }
 crazyagent-plugin-github = { path = "../../plugins/t2/github" }
 crazyagent-plugin-installers = { path = "../../plugins/t2/installers" }
-crazyagent-plugin-packs = { path = "../../plugins/t2/packs" }
 crazyagent-plugin-mcp = { path = "../../plugins/t2/mcp" }
 crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
 crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
@@ -54,7 +53,7 @@ tokio = { version = "=1.53.2", features = ["rt", "net", "time", "sync", "signal"
 toml = { version = "=1.1.6", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.5", features = ["fs", "process", "stdio"] }
+rustix = { version = "=1.1.5", features = ["event", "fs", "process", "stdio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 crazyagent-macos-fs = { path = "../../crates/crazyagent-macos-fs" }
@@ -64,6 +63,7 @@ sha2 = "=0.10.9"
 crazyagent-win-sandbox = { path = "../../crates/crazyagent-win-sandbox" }
 
 [dev-dependencies]
+crazyagent-host = { path = ".", features = ["test-support"] }
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
 crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox", features = ["test-support"] }
 tempfile = "=3.27.0"

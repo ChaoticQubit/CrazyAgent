@@ -360,7 +360,7 @@ type Waiting = (
 );
 
 /// Takes a waiting attempt to send it: in one write it checks the owner's choices as they are
-/// now and marks it sent. Inputs: a writing connection, the attempt, the time and the accounts
+/// now and marks it sent, with the end of the limit it is used on. Inputs: a writing connection, the attempt, the time and the accounts
 /// read lately. Output: it, none when another has it or it may no longer leave.
 pub(super) fn claim(
     db: &mut Connection,
@@ -395,7 +395,7 @@ pub(super) fn claim(
     };
     let ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
     let held_back = match pool.filter(|_| origin == "auto") {
-        Some(pool) => auto::held_back(&tx, &pool, account, auto::Now { ms, fresh })?,
+        Some(pool) => auto::held_back(&tx, id, &pool, account, auto::Now { ms, fresh })?,
         None => None,
     };
     let refused = match barred(&tx, &origin)? {
@@ -414,9 +414,10 @@ pub(super) fn claim(
         return Ok(None);
     }
     let marked = tx.execute(
-        "UPDATE model_reset_spends SET state='sent', sent_ms=?2, held=COALESCE(held, ?3)
+        "UPDATE model_reset_spends SET state='sent', sent_ms=?2, held=COALESCE(held, ?3),
+            window_ms=COALESCE(window_ms, ?4)
          WHERE id=?1 AND state='queued'",
-        params![id, now_ms as i64, count],
+        params![id, ms, count, auto::window_end(&tx, account, ms)?],
     )?;
     tx.commit()?;
     Ok((marked == 1).then_some(Claimed { key, resend }))

@@ -9,7 +9,7 @@ use sdk_host::{Bound, Providers};
 
 use super::{Dispatch, STORE_FAILED, Security};
 use crate::gateway::host_refusals;
-use crate::sdk_install::{Installs, Task};
+use crate::sdk_install::{Installs, STOP_LAPSED, Task};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
 use crate::workflow_graphs::{Graphs, WORKFLOW_PLUGIN};
@@ -91,22 +91,28 @@ impl Dispatch {
     }
 
     /// Readies the host to stop: no agent, shell, sign-in or counted work starts afterwards.
-    /// Input: whether the owner agreed to stop running work.
+    /// Inputs: whether the owner agreed to stop running work, and whether the stop is still
+    /// wanted, asked once nothing holds it back any more.
     ///
     /// # Errors
     ///
-    /// `agents_running`, with nothing changed, when work runs and the owner did not agree;
-    /// else the refusal of counting or stopping the work.
-    pub(crate) fn close_work(&self, stop_running: bool) -> Result<(), Refusal> {
+    /// `agents_running` when work runs and the owner did not agree and `host_stop_lapsed` for
+    /// a stop no longer wanted, both with nothing changed; else the refusal of counting or
+    /// stopping the work.
+    pub(crate) fn close_work(
+        &self,
+        stop_running: bool,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<(), Refusal> {
         self.installs.close(|installs| {
             if !stop_running && installs + self.running_workflows()? > 0 {
                 return Err(failed(WORK_RUNNING));
             }
             #[cfg(unix)]
             if let Some(agents) = &self.agents {
-                return agents.close(stop_running);
+                return agents.close_if(stop_running, wanted);
             }
-            Ok(())
+            wanted().then_some(()).ok_or_else(|| failed(STOP_LAPSED))
         })
     }
 

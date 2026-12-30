@@ -10,6 +10,8 @@ pub(crate) fn start_in(program: &Path, base: &Path) -> (Option<Sidecar>, Link) {
     let mut command = Command::new(program);
     command.arg("--background").envs(fixture_env(base));
     let sidecar = Sidecar::launch(command).unwrap();
+    #[cfg(unix)]
+    crate::sidecar::tests::ends_with_the_test(&sidecar);
     let link = Link::Serving(sidecar.endpoint().to_path_buf());
     (Some(sidecar), link)
 }
@@ -47,6 +49,90 @@ fn a_real_idle_host_of_another_build_is_replaced_by_this_builds() {
     assert_eq!(block_on(look(&now)), Found::Same);
     let new = new.expect("this build's host was started");
     block_on(stop(new.endpoint(), DESKTOP_SLOT, false));
+}
+
+/// The version and build a host names.
+type Named = (&'static str, &'static str);
+
+/// What a stand-in host with an owner's keys saw of [`settle`]. Inputs: the version and build it
+/// names before the first stop and after that many stops. Output: how many stops it was asked
+/// for and the link.
+fn settled_with(before: Named, after: Named, at: usize) -> (usize, Link) {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let home = tempfile::tempdir().unwrap();
+    let run = home.path().canonicalize().unwrap().join("run");
+    std::fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
+    for name in bus_gateway::owner_client::KEYS {
+        let mut options = std::fs::OpenOptions::new();
+        let options = options.write(true).create_new(true).mode(0o600);
+        let mut file = options.open(run.join(name)).unwrap();
+        file.write_all(&[0xc3; 32]).unwrap();
+    }
+    let endpoint = listener::host_endpoint(&run);
+    let stops = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&stops);
+    let answer = move |frame: Vec<u8>| {
+        let request: Value = serde_json::from_slice(&frame[4..]).unwrap();
+        let asked = match request["op"] == "stop" {
+            true => count.fetch_add(1, Ordering::SeqCst) + 1,
+            false => count.load(Ordering::SeqCst),
+        };
+        let (version, build) = if asked < at { &before } else { &after };
+        let reply = match (request["op"] == "stop", asked < at) {
+            (true, true) => serde_json::json!({ "refused": "host_stop_lapsed" }),
+            (true, false) => serde_json::json!({ "stopping": true }),
+            (false, _) => serde_json::json!({ "version": version, "build": build, "agents": 0 }),
+        };
+        async move { reply.to_string().into_bytes() }
+    };
+    let served = endpoint.clone();
+    let (bound, serving) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        block_on(async {
+            let limits = listener::ClientLimits::default();
+            let host = listener::bind(&served, &limits).await.unwrap();
+            bound.send(()).unwrap();
+            listener::serve(host, limits, answer).await
+        })
+    });
+    serving.recv().unwrap();
+    let link = || (None, Link::Serving(endpoint.clone()));
+    let (_, link) = settle(link(), DESKTOP_SLOT, |_| false, link);
+    (stops.load(Ordering::SeqCst), link)
+}
+
+#[test]
+fn an_older_host_that_let_a_stop_lapse_is_asked_again() {
+    let (stops, link) = settled_with(("0.0.1", "x"), (VERSION, commit()), 2);
+    assert!(matches!(link, Link::Serving(_)));
+    assert_eq!(stops, 2);
+}
+
+/// The stop was meant for the older host, so one that came in its place is left alone.
+#[test]
+fn a_newer_host_in_the_older_ones_place_is_never_asked_to_stop() {
+    let (stops, link) = settled_with(("0.0.1", "x"), ("999.0.0", "y"), 1);
+    assert!(matches!(link, Link::Failed(_)));
+    assert_eq!(stops, 1);
+}
+
+/// A host that runs and says nothing may be of any build, so it is not called an older one.
+#[test]
+fn a_host_that_never_answers_is_not_called_older() {
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = home.path().canonicalize().unwrap().join("s");
+    let _held = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
+    let link = || (None, Link::Serving(endpoint.clone()));
+    let (_, link) = settle(link(), DESKTOP_SLOT, |_| panic!("nothing to ask"), link);
+    let Link::Failed(said) = link else {
+        panic!("a silent host is not used");
+    };
+    assert!(said.starts_with("host_not_answering: "), "{said}");
+    assert!(!said.contains("older"), "{said}");
 }
 
 #[test]

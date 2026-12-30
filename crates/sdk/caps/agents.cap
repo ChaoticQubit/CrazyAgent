@@ -12,6 +12,8 @@ enum CleanupMode { after_days, once_landed, manual }
 type CleanupSettings { mode: CleanupMode, days: u16 }
 enum LandingMode { squash, merge }
 type Landing { branch: option<text>, mode: LandingMode }
+enum GraphState { off, unsupported, not_installed, waiting, building, ready, failed }
+type Graph { state: GraphState, built_ms: option<u64>, commit: option<text>, reason: option<text> }
 type LeftoverList { items: list<text>, more: bool }
 type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
 enum DiffStatus { added, deleted, modified, renamed, copied }
@@ -153,6 +155,16 @@ capability agents.save_landing(project: text, landing: Landing) -> unit
   needs: agents.manage
   access: write
   words: "Choose where accepted work lands"
+capability agents.graph(project: text) -> Graph
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read whether a project has a code graph"
+capability agents.save_graph(project: text, on: bool) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Turn a project's code graph on or off"
 capability agents.cleanup() -> CleanupSettings
   tier: kernel
   needs: agents.read

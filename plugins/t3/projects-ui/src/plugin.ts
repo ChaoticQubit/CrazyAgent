@@ -10,7 +10,6 @@ import { adding, existingAct, existingPage } from "./existing.ts";
 import { gotoPage, search } from "./goto.ts";
 import { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } from "./nav.ts";
 import type { Card, Counts } from "./nav.ts";
-import { sentence } from "./reasons.ts";
 import { runAct, runsSection, title } from "./runs.ts";
 
 const KINDS = ["projects.ProjectsChanged"];
@@ -53,12 +52,12 @@ async function folderless(host: Host, cards: readonly Card[]): Promise<ReadonlyS
   return new Set(saved.ok && saved.value.set && !saved.value.unfinished ? absent : []);
 }
 
-/** Each failed run of a project, named with why. Inputs: the host and the project id. Output:
- * the lines, none when the read is refused. */
+/** Each failed run of a project, named; its Overview says why. Inputs: the host and the project
+ * id. Output: the chips, none when the read is refused. */
 async function failures(host: Host, project: string): Promise<Tree[]> {
   const read = await recovery(host, project);
   if (!read.ok) return [];
-  return read.value.runs.map((run) => text(`${title(run.workflow)} failed. ${sentence(run.reason)}`, "warning"));
+  return read.value.runs.map((run) => el({ kind: "status_chip", tone: "warning", text: `${title(run.workflow)} failed` }));
 }
 
 function card(project: Card, agents: Counts | null, asked: number, gone: boolean, stuck: readonly Tree[]): Tree {
@@ -72,7 +71,7 @@ function card(project: Card, agents: Counts | null, asked: number, gone: boolean
     { kind: "card", action },
     row(icon("folder"), heading(clean(project.name))),
     ...lost,
-    ...stuck,
+    ...(stuck.length === 0 ? [] : [row(...stuck)]),
     ...(agents !== null && working === 0 ? [text("No agents working", "muted")] : []),
     ...live.map((parts) => row(...parts)),
     row(text("Open project", "muted"), icon("chevron-right")),

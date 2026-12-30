@@ -46,6 +46,13 @@ pub(crate) fn start(keep: &mut dyn Runs, id: &str) -> Result<(), Refusal> {
     install::enqueue(keep, &[String::from(id)], QueueVerb::Install, Kind::Tool)
 }
 
+/// Queues the removal of a tool the app installed in a folder of its own. Inputs: the host and
+/// the tool id. Output: nothing, or `installer_not_removable`, `installer_unknown` or
+/// `installer_queued`.
+pub(crate) fn remove(keep: &mut dyn Runs, id: &str) -> Result<(), Refusal> {
+    install::enqueue(keep, &[String::from(id)], QueueVerb::Remove, Kind::Tool)
+}
+
 /// The stored skipped steps, one id a line.
 pub const SKIPPED_KEY: &str = "skipped_steps";
 
@@ -103,6 +110,17 @@ impl Serve for Setup {
     /// nothing, or the refusal.
     fn run(&self, host: &dyn sdk::Host, _caller: &'static str, id: String) -> Result<(), Refusal> {
         start(&mut Bus(host), &id)
+    }
+
+    /// Queues a tool's removal. Inputs: the bound host, the caller and the id. Output:
+    /// nothing, or the refusal.
+    fn remove(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+    ) -> Result<(), Refusal> {
+        remove(&mut Bus(host), &id)
     }
 
     /// Reads the skipped first-run steps. Inputs: the bound host and the caller. Output: the

@@ -7,8 +7,8 @@ use std::time::Duration;
 use host_client::session::{Lost, Phase};
 use serde_json::{Value, json};
 
-use super::public;
 use super::view::{started, workbench};
+use super::{public, seats};
 
 const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
@@ -285,4 +285,26 @@ fn a_refused_open_keeps_the_hosts_code_and_an_unreachable_host_is_not_waited_for
     let host = Host::new(vec![Err(Lost::NotSent("host_connect_failed"))]);
     assert_eq!(host.open(LONG), Err("host_connect_failed".to_owned()));
     assert_eq!(host.asked(), ["open"]);
+}
+
+#[test]
+fn the_open_editors_reach_the_page_as_ids_and_names_only() {
+    let reply = json!({"open": [
+        {"project": "a-1", "name": "Alpha\u{202e}\n", "token_file": "/x"},
+        {"project": "../up", "name": "Up"},
+        {"name": "No id"},
+    ], "address": "http://127.0.0.1:1"});
+    assert_eq!(
+        seats(&reply),
+        Ok(json!({"open": [{"project": "a-1", "name": "Alpha"}]}))
+    );
+    let long = json!({"open": vec![json!({"project": "p", "name": "n".repeat(500)}); 50]});
+    let shown = seats(&long).unwrap();
+    assert_eq!(shown["open"].as_array().unwrap().len(), 16);
+    assert_eq!(shown["open"][0]["name"].as_str().unwrap().len(), 128);
+    assert_eq!(
+        seats(&json!({"refused": "editor_closed"})),
+        Err("editor_closed".to_owned())
+    );
+    assert_eq!(seats(&json!({})), Err("editor_reply_malformed".to_owned()));
 }

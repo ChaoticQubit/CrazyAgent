@@ -86,6 +86,10 @@ impl Projects for OneProject {
     fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
         Ok(LaunchPaths::default())
     }
+
+    fn all(&self) -> Option<Vec<String>> {
+        Some(vec!["p1".to_owned()])
+    }
 }
 
 #[derive(Clone, Default)]
@@ -469,6 +473,13 @@ fn closing_for_a_host_stop_takes_the_owners_word_to_end_a_running_agent() {
         })
     );
     assert_eq!(case.caps.running().expect("still running"), 1);
+    assert_eq!(
+        case.caps.close_if(true, &|| false),
+        Err(Refusal::Failed {
+            code: "host_stop_lapsed".into()
+        })
+    );
+    assert_eq!(case.caps.running().expect("a late stop ends nothing"), 1);
     case.caps.close(true).expect("closed");
     assert_eq!(case.caps.running().expect("none"), 0);
     assert_eq!(

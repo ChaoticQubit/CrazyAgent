@@ -14,7 +14,8 @@ let note = { project: "", words: "" };
 export async function nameSection(host: Host, project: string): Promise<Tree> {
   const name = await projectName(host, project);
   if (name === null) return stack();
-  return stack(
+  return el(
+    { kind: "card" },
     heading("Name"),
     ...(note.project !== project || note.words === "" ? [] : [el({ kind: "notice", text: note.words, tone: "warning" })]),
     el({ kind: "field", id: FIELD, label: "Project name", value: clean(name), multiline: false }),

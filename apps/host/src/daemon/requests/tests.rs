@@ -1,4 +1,4 @@
-use super::{HELLO_REFUSED, HostOwner, Requests, WIRE_REFUSED, bundled};
+use super::{HELLO_REFUSED, HostOwner, Requests, STOP_WAIT, WIRE_REFUSED, bundled};
 use crate::daemon::dispatch::Dispatch;
 use crate::gateway::bundled_grants;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerKeys};
@@ -16,8 +16,9 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 const PLUGIN: &str = "workflow";
 const ENDED: &str = "WorkflowRunEnded";
@@ -96,6 +97,18 @@ fn rig() -> Rig {
     }
 }
 
+/// As [`Rig::ask`], for a thread that holds the answerer alone.
+fn ask_of(requests: &Requests, request: &Value) -> Value {
+    let text = serde_json::to_vec(request).unwrap();
+    let mut frame = u32::try_from(text.len()).unwrap().to_be_bytes().to_vec();
+    frame.extend_from_slice(&text);
+    let reply = requests.answer(frame);
+    if reply.is_empty() {
+        return Value::Null;
+    }
+    serde_json::from_slice(&reply).unwrap()
+}
+
 impl Rig {
     /// The hex text of a packet with the desktop kind and the given token bytes. Input: the
     /// token. Output: the text.
@@ -123,14 +136,7 @@ impl Rig {
     /// Sends one JSON request and parses the reply. Input: the request. Output: the reply
     /// JSON, or null for a reply with no bytes.
     fn ask(&self, request: &Value) -> Value {
-        let text = serde_json::to_vec(request).unwrap();
-        let mut frame = u32::try_from(text.len()).unwrap().to_be_bytes().to_vec();
-        frame.extend_from_slice(&text);
-        let reply = self.requests.answer(frame);
-        if reply.is_empty() {
-            return Value::Null;
-        }
-        serde_json::from_slice(&reply).unwrap()
+        ask_of(&self.requests, request)
     }
 
     /// Appends one workflow event in its own committed request. Inputs: the bare kind and the
@@ -433,6 +439,48 @@ fn stop_takes_the_owner_packet_before_it_ends_the_host() {
     assert!(!ends.load(Ordering::SeqCst));
     assert_eq!(rig.ask(&stop(&rig.capability())), json!({"stopping":true}));
     assert!(ends.load(Ordering::SeqCst));
+}
+
+/// A stop held back for longer than its client waits ends nothing, and the next one does.
+#[test]
+fn a_stop_nobody_waits_for_any_more_does_not_end_the_host() {
+    let ends = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&ends);
+    let mut rig = rig().ending(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    rig.requests.stop_wait = Duration::from_millis(50);
+    let stop = json!({"op":"stop","packet":rig.capability(),"agents":true});
+    let installs = rig.requests.dispatch.installs();
+    let (held, holding) = mpsc::channel();
+    let (free, freed) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            installs.close(|_| {
+                held.send(()).unwrap();
+                let _ = freed.recv();
+                Err(sdk::Refusal::Failed {
+                    code: "agents_running".into(),
+                })
+            })
+        });
+        holding.recv().unwrap();
+        let (said, saying) = mpsc::channel();
+        let (requests, asked) = (&rig.requests, &stop);
+        scope.spawn(move || said.send(ask_of(requests, asked)).unwrap());
+        let early = saying.recv_timeout(Duration::from_millis(200));
+        assert!(early.is_err(), "it waits for its turn");
+        drop(free);
+        assert_eq!(saying.recv().unwrap()["refused"], "host_stop_lapsed");
+    });
+    assert_eq!(ends.load(Ordering::SeqCst), 0);
+    let installs = rig.requests.dispatch.installs();
+    assert!(!installs.closing(), "the host goes on taking work");
+    rig.requests.stop_wait = STOP_WAIT;
+    for _ in 0..2 {
+        assert_eq!(rig.ask(&stop), json!({"stopping":true}));
+    }
+    assert_eq!(ends.load(Ordering::SeqCst), 1);
 }
 
 /// Only a tier-3 bundled plugin may open a client session.

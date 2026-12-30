@@ -5,6 +5,7 @@ import { refusal } from "./words.js";
 
 const POLL_MS = 5_000;
 const TEXT_BYTES_MAX = 16 * 1024;
+const LINES_MAX = 256;
 const UNREACHABLE = "CrazyAgent is not reachable.";
 const UNCONFIRMED =
   "CrazyAgent could not confirm the agent got this message. Check its terminal before you send it again.";
@@ -58,11 +59,15 @@ async function list(call: Call | undefined): Promise<Shown<Agent>> {
   }
 }
 
-function problem(text: string): string | undefined {
-  if (text.trim().length === 0) return "Type a message.";
-  if (Buffer.byteLength(text) > TEXT_BYTES_MAX) return "The message is too long.";
-  return undefined;
-}
+/** What a message may hold, each with what is said of a text that breaks it, as the host judges it. */
+const LIMITS: readonly (readonly [(text: string) => boolean, string])[] = [
+  [(text) => text.trim() !== "", "Type a message."],
+  [(text) => Buffer.byteLength(text) <= TEXT_BYTES_MAX, "The message is too long."],
+  [(text) => text.replace(/\r?\n$/, "").split("\n").length <= LINES_MAX, "The message has too many lines."],
+];
+
+/** The first limit a typed text breaks, shown under the input box. Input: the text. Output: the sentence, none for a text that can be sent. */
+const problem = (text: string): string | undefined => LIMITS.find(([holds]) => !holds(text))?.[1];
 
 /** Sends a text to an agent. Output: whether it went, and the line that says so. */
 async function delivered(call: Call, agent: Agent, text: string): Promise<[boolean, string]> {

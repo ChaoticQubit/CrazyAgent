@@ -392,35 +392,69 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "ask.js"
             || name == "terminals.js"
             || name == "tag.js"
+            || name == "dom.js"
+            || name == "held-picks.js"
+            || name == "freshness.js"
+            || name == "pull.js"
         {
             &[]
         } else if name == "switched.js" {
             &["./route.js", "./settings.js"]
         } else if name == "answers.js" {
             &["./ask.js"]
-        } else if name == "frame.js" {
+        } else if name == "notices.js" {
+            &["./answers.js", "./dom.js"]
+        } else if name == "pool.js" {
             &[
                 "./answers.js",
+                "./held-picks.js",
+                "./plugin.js",
+                "./press.js",
+            ]
+        } else if name == "pages.js" {
+            &[
+                "./dom.js",
+                "./go.js",
+                "./mount.js",
+                "./route.js",
+                "./view.js",
+            ]
+        } else if name == "page-acts.js" {
+            &["./copy.js", "./go.js", "./tag.js", "./terminals.js"]
+        } else if name == "overlays.js" {
+            &["./dom.js", "./route.js"]
+        } else if name == "address.js" {
+            &["./places.js", "./route.js", "./settings.js"]
+        } else if name == "new-project.js" {
+            &["./route.js"]
+        } else if name == "shortcuts.js" {
+            &["./keys.js", "./places.js", "./route.js"]
+        } else if name == "frame.js" {
+            &[
+                "./address.js",
                 "./ask.js",
-                "./copy.js",
+                "./dom.js",
+                "./freshness.js",
                 "./go.js",
                 "./goto.js",
                 "./goto-live.js",
                 "./keep.js",
                 "./keys.js",
-                "./mount.js",
-                "./plugin.js",
+                "./new-project.js",
+                "./notices.js",
+                "./overlays.js",
+                "./page-acts.js",
+                "./pages.js",
                 "./places.js",
-                "./press.js",
+                "./pool.js",
+                "./pull.js",
                 "./route.js",
                 "./sections.js",
                 "./settings.js",
+                "./shortcuts.js",
                 "./switched.js",
-                "./tag.js",
                 "./terminal-settings.js",
                 "./theme.js",
-                "./terminals.js",
-                "./view.js",
             ]
         } else if name == "terminal-box.js" {
             &["./terminals.js"]
@@ -459,10 +493,13 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert!(shell.contains("new Worker(\"plugin.worker.js\", { type: \"module\", name })"));
     assert!(shell.contains("createFrame("));
     let frame = source("frontend/frame.js");
-    assert!(frame.contains("openPlugin("));
-    assert!(frame.contains("entry.mount.update(view(shown, entry.scope))"));
-    assert!(frame.contains("event.isTrusted === true"));
-    assert!(frame.contains("textContent"));
+    assert!(source("frontend/pool.js").contains("openPlugin("));
+    assert!(frame.contains("createPool("));
+    assert!(source("frontend/pages.js").contains("entry.mount.update(view(shown, entry.scope))"));
+    assert!(source("frontend/overlays.js").contains("event.isTrusted === true"));
+    assert!(source("frontend/keys.js").contains("event.isTrusted !== true"));
+    assert!(source("frontend/dom.js").contains("node.textContent = text"));
+    assert!(source("frontend/notices.js").contains("event.isTrusted === true"));
     assert!(
         !shell.contains("createElement(\"h1\")"),
         "shell.js draws no page node itself"

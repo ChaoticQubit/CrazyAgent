@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,12 +19,22 @@ const CHANGES_SHOWN = 6;
 const CHANGE_CHARS = 160;
 const LIST_BYTES_MAX = 64 * 1024 * 1024;
 export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8", maxBuffer: LIST_BYTES_MAX });
-run("cargo", ["build", "--locked", "-p", "crazyagent-host", "-p", "crazyagent-desktop-shell"]);
+run("cargo", ["build", "--locked", "-p", "crazyagent-host", "-p", "crazyagent-desktop-shell", "--features", "crazyagent-host/test-support"]);
 export const built = join(JSON.parse(run("cargo", ["metadata", "--format-version=1", "--no-deps"])).target_directory, "debug");
 
 export const home = mkdtempSync("/private/tmp/ca-live-");
 const library = join(home, "drive.dylib");
 run("clang", ["-dynamiclib", "-fobjc-arc", join(HERE, "drive.m"), "-framework", "AppKit", "-framework", "WebKit", "-o", library]);
+
+/** The programs a run's host finds in its own folder, linked there by name. */
+const TOOLS = join(home, "tools");
+mkdirSync(TOOLS);
+
+/** Lets the run's host find one program of this computer. Inputs: its name and its file. */
+export const offer = (name, file) => symlinkSync(file, join(TOOLS, name));
+
+const tmux = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"].find((path) => existsSync(path));
+if (tmux !== undefined) offer("tmux", tmux);
 
 /** Reads until the answer is truthy. Inputs: what is awaited and the read. Output: the answer. */
 export const until = (what, read) => waitUntil(what, read, Boolean, STEP_MS);
@@ -165,7 +175,8 @@ export async function start(shots = null, extra = {}) {
   const env = {
     HOME: home, CFFIXED_USER_HOME: home, TMPDIR: join(home, "tmp"), XDG_DATA_HOME: home,
     CRAZYAGENT_HOME: join(home, "legacy"), CLAUDE_CONFIG_DIR: join(home, ".claude"), CODEX_HOME: join(home, ".codex"),
-    PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHELL: "/bin/sh", CA_DRIVE: drive, DYLD_INSERT_LIBRARIES: library,
+    PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHELL: "/bin/sh",
+    CRAZYAGENT_TEST_SEARCH: `${TOOLS}:/usr/bin:/bin:/usr/sbin:/sbin`, CA_DRIVE: drive, DYLD_INSERT_LIBRARIES: library,
     ...extra,
   };
   const log = openSync(join(home, "shell.log"), "a");
@@ -239,6 +250,8 @@ async function ready(shell, drive, shots) {
   };
   app.assertThrowaway();
   assert.notEqual(frontPid(), shell.pid, "the app took the front");
+  app.opened = await page(`return innerWidth`);
+  await app.size(900, 640);
   return app;
 }
 

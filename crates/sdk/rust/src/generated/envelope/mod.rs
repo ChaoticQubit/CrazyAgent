@@ -264,6 +264,18 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::SaveLandingOutput::from),
             )
         }
+        "agent_desk.graph" => {
+            let (p0,) = crate::wire::call_input::<agent_desk::GraphInput>(input)?.into_parts();
+            crate::wire::call_output(host.agent_desk_graph(p0).map(agent_desk::GraphOutput::from))
+        }
+        "agent_desk.save_graph" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agent_desk::SaveGraphInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_save_graph(p0, p1)
+                    .map(agent_desk::SaveGraphOutput::from),
+            )
+        }
         "agent_desk.cleanup" => {
             crate::wire::call_input::<agent_desk::CleanupInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -429,6 +441,17 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.agents_save_landing(p0, p1)
                     .map(agents::SaveLandingOutput::from),
+            )
+        }
+        "agents.graph" => {
+            let (p0,) = crate::wire::call_input::<agents::GraphInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_graph(p0).map(agents::GraphOutput::from))
+        }
+        "agents.save_graph" => {
+            let (p0, p1) = crate::wire::call_input::<agents::SaveGraphInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_save_graph(p0, p1)
+                    .map(agents::SaveGraphOutput::from),
             )
         }
         "agents.cleanup" => {
@@ -2086,6 +2109,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<setup::RunInput>(input)?.into_parts();
             crate::wire::call_output(host.setup_run(p0).map(setup::RunOutput::from))
         }
+        "setup.remove" => {
+            let (p0,) = crate::wire::call_input::<setup::RemoveInput>(input)?.into_parts();
+            crate::wire::call_output(host.setup_remove(p0).map(setup::RemoveOutput::from))
+        }
         "setup.skipped" => {
             crate::wire::call_input::<setup::SkippedInput>(input)?.into_parts();
             crate::wire::call_output(host.setup_skipped().map(setup::SkippedOutput::from))
@@ -2235,6 +2262,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.remove" => Some(&super::agent_desk::REMOVE),
         "agent_desk.landing" => Some(&super::agent_desk::LANDING),
         "agent_desk.save_landing" => Some(&super::agent_desk::SAVE_LANDING),
+        "agent_desk.graph" => Some(&super::agent_desk::GRAPH),
+        "agent_desk.save_graph" => Some(&super::agent_desk::SAVE_GRAPH),
         "agent_desk.cleanup" => Some(&super::agent_desk::CLEANUP),
         "agent_desk.save_cleanup" => Some(&super::agent_desk::SAVE_CLEANUP),
         "agent_desk.leftovers" => Some(&super::agent_desk::LEFTOVERS),
@@ -2266,6 +2295,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.remove" => Some(&super::agents::REMOVE),
         "agents.landing" => Some(&super::agents::LANDING),
         "agents.save_landing" => Some(&super::agents::SAVE_LANDING),
+        "agents.graph" => Some(&super::agents::GRAPH),
+        "agents.save_graph" => Some(&super::agents::SAVE_GRAPH),
         "agents.cleanup" => Some(&super::agents::CLEANUP),
         "agents.save_cleanup" => Some(&super::agents::SAVE_CLEANUP),
         "agents.leftovers" => Some(&super::agents::LEFTOVERS),
@@ -2533,6 +2564,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "settings.unlock_essential" => Some(&super::settings::UNLOCK_ESSENTIAL),
         "setup.status" => Some(&super::setup::STATUS),
         "setup.run" => Some(&super::setup::RUN),
+        "setup.remove" => Some(&super::setup::REMOVE),
         "setup.skipped" => Some(&super::setup::SKIPPED),
         "setup.skip" => Some(&super::setup::SKIP),
         "storage.get" => Some(&super::storage::GET),

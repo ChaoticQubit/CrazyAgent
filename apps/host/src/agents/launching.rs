@@ -15,7 +15,7 @@ use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::shared_folders::SharedAccess;
 use sdk::Refusal;
-use sdk::launch::{Asked, Role};
+use sdk::launch::{Asked, Role, Server};
 
 use super::account_home::{self, Credential, Handoff, sign_in_home};
 use super::began::Began;
@@ -41,6 +41,7 @@ const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.c
 struct Spawned {
     began: Began,
     relay: Option<relay::Relay>,
+    server_relay: Option<relay::ServerRelay>,
     run: RunId,
     driver: Driver,
     credential: Option<Credential>,
@@ -109,6 +110,7 @@ impl AgentCaps {
                 proxy,
                 began,
                 relay,
+                server_relay,
                 given,
                 channel,
                 memory,
@@ -180,6 +182,7 @@ impl AgentCaps {
                         read_at: Instant::now(),
                         _proxy: proxy,
                         _relay: relay,
+                        server_relay,
                         memory: memory.map(|(kind, _)| kind),
                     },
                 );
@@ -221,6 +224,7 @@ impl AgentCaps {
         };
         let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
         let paths = self.projects.launch_paths(&record.project)?;
+        let paths = paths.running(self.graph_tool_for(&record.project));
         let access = paths.policy().access;
         let holds = cfg!(target_os = "macos") && access != AgentAccess::Full;
         let trust = match screen {
@@ -285,11 +289,12 @@ impl AgentCaps {
             .map_err(|_| failed("agents_channel_unavailable"))?;
         let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
         let bounded = (access != AgentAccess::Full).then_some(choice);
-        let saved = |id: &str, kept: &str| self.desk.as_deref()?.server_key(id, kept);
+        let saved = |server: &Server, kept: &str| self.desk.as_deref()?.server_key(server, kept);
         let ask = channel.as_ref().map(Channel::server);
         let servers = bundle::Servers::of(ask, &added.servers, codex, saved)
             .reached(bounded)
             .switched(&added.off);
+        let (servers, server_relay) = servers.guarded(bounded.map(|_| &mut reach));
         let servers = match bounded {
             Some(_) => servers.opening(&mut reach),
             None => servers,
@@ -443,6 +448,7 @@ impl AgentCaps {
             return Ok(Spawned {
                 began: Began::under(&paths, &record.root).granted(writable),
                 relay,
+                server_relay,
                 given,
                 channel,
                 run,
@@ -460,6 +466,7 @@ impl AgentCaps {
             Ok(driver) => Ok(Spawned {
                 began: Began::under(&paths, &record.root).granted(writable),
                 relay,
+                server_relay,
                 given,
                 channel,
                 run,

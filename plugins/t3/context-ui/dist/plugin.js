@@ -432,6 +432,10 @@ function bytes(value        )         {
   return count;
 }
 
+function size(count        )         {
+  return count < 1_024 ? `${count} bytes` : `${Math.round(count / 1_024)} KB`;
+}
+
 function parts(value        )           {
   const found           = [];
   let open = "";
@@ -484,13 +488,13 @@ function failure(tried        , refusal         )         {
 function words(code        )         {
   return WORDS[code] ?? `The app answered ${code}.`;
 }
-return { PART_BYTES_MAX, TEXT_BYTES_MAX, shown, bytes, parts, failure, words };
+return { PART_BYTES_MAX, TEXT_BYTES_MAX, shown, bytes, size, parts, failure, words };
 })();
 
 const __m4 = (() => {
 const { addItem, bundle, deleteItem, item: readItem, items } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { bytes, failure, parts, PART_BYTES_MAX, shown, TEXT_BYTES_MAX } = __m3;
+const { bytes, failure, parts, PART_BYTES_MAX, shown, size, TEXT_BYTES_MAX } = __m3;
 const OWN = "context-ui";
 const PAGES_MAX = 4;
 
@@ -506,10 +510,6 @@ async function given(host      , project        )                {
   const value = read.value.items.join("");
   if (value.trim() === "") return text("Agents get no instructions from you now.", "muted");
   return stack(...parts(shown(value)).map((part) => text(part)));
-}
-
-function size(count        )         {
-  return count < 1_024 ? `${count} bytes` : `${Math.round(count / 1_024)} KB`;
 }
 
 async function shownItem(host      , project        , item      )                {
@@ -538,7 +538,7 @@ async function listed(host      , project        , add      )                {
   const rows = page.value.items.map((item, at) => el(
     { kind: "list_row", action: { id: `pick:${at}` }, current: item.from === open?.from && item.id === open.id },
     text(clean(item.id)),
-    text(`${item.from === OWN ? "Added by you" : `From ${clean(item.from)}`}, ${size(item.bytes)}`, "muted"),
+    text(`${item.from === OWN ? "Added by you" : `Added by the plugin ${clean(item.from)}`}, ${size(item.bytes)}`, "muted"),
   ));
   const pager         = [];
   if (held.after !== null) pager.push(button("First items", "first"));
@@ -637,7 +637,7 @@ return { context, act };
 const __m5 = (() => {
 const { defaultProcess, processText, saveProcessText } = __m2;
 const { button, el, row, stack, text } = __m0;
-const { bytes, failure, parts, shown, TEXT_BYTES_MAX } = __m3;
+const { bytes, failure, parts, shown, size, TEXT_BYTES_MAX } = __m3;
 const fresh = (project               )         => ({
   project, draft: null, drawn: "", version: 0n, turn: 0, stale: false, note: "", failed: "", preview: null,
 });
@@ -694,11 +694,12 @@ async function editor(host      , project               , extra                 
     label: drawn.length === 1 ? "Instructions for agents" : `Instructions for agents, part ${at + 1} of ${drawn.length}`,
   }));
   tree.push(held.stale ? stack(...fields) : el({ kind: "form", id: "instructions", label: "Save", submit: { id: "save", inputs: ids } }, ...fields));
-  tree.push(text(`${bytes(value)} of ${TEXT_BYTES_MAX} bytes${held.draft === null ? "" : ". Not saved yet."}`, "muted"));
+  if (held.draft !== null) tree.push(text("Not saved yet.", "warning"));
+  if (value !== "") tree.push(text(`${size(bytes(value))} of ${size(TEXT_BYTES_MAX)} used`, "muted"));
   const app = project === null
     ? button("Use the CrazyAgent default process", "default", ids)
     : button("Use app default", "clear");
-  tree.push(row(app, ...(held.stale ? [] : [button("Discard edits", "discard")]), ...extra(ids)));
+  tree.push(row(app, ...extra(ids), ...(held.stale ? [] : [button("Discard edits", "discard", [], { look: "quiet" })])));
   if (held.preview !== null) {
     tree.push(el(
       { kind: "dialog", title: held.preview.title, close: "cancel" },

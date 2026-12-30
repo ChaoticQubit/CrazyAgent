@@ -36,6 +36,10 @@ const QUIET: Duration = Duration::from_secs(1);
 /// The rest between the paste and Enter, so Enter is not read as part of the paste.
 pub(super) const SETTLE: Duration = Duration::from_millis(500);
 
+/// The rows at the end of a screen that hold Codex's lines under its input box, a long model
+/// and folder line wrapped.
+const CODEX_FOOT_ROWS: usize = 4;
+
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 pub(super) const ENTER: &[u8] = b"\r";
@@ -88,8 +92,24 @@ pub(super) fn drawn(output: &[u8]) -> vt100::Parser {
     screen
 }
 
-/// Whether a screen takes a task: its program turned bracketed paste on and its input box is
-/// shown. A question shown in the box's place has no such line. Codex draws a box before it
+/// Whether a row of a screen shows anything.
+pub(super) fn shown(row: &&str) -> bool {
+    !row.trim().is_empty()
+}
+
+/// Where Claude Code's line under its input box stands: the last row that shows anything, when
+/// it says permissions are bypassed. The same words higher up are only words. Input: the rows
+/// of a screen.
+pub(super) fn footer(rows: &[&str]) -> Option<usize> {
+    let last = rows.iter().rposition(shown)?;
+    rows[last]
+        .trim_start_matches(|each: char| !each.is_alphanumeric())
+        .starts_with("bypass permissions on")
+        .then_some(last)
+}
+
+/// Whether a screen takes a task: its program turned bracketed paste on and the lines under its
+/// input box end the screen. A question shown in the box's place ends it otherwise. Codex draws a box before it
 /// asks about the folder, so its box counts only with the model and folder line it gets once
 /// it has started, and a narrow screen leaves the shortcuts out of the line under it. Inputs:
 /// whether the harness is Codex and the screen.
@@ -98,12 +118,20 @@ pub(super) fn ready(codex: bool, screen: &vt100::Screen) -> bool {
         return false;
     }
     let text = screen.contents();
-    if codex {
-        let started = text.contains(" \u{b7} /") || text.contains(" \u{b7} ~");
-        let boxed = text.contains("? for shortcuts") || text.contains("\u{2190} for agents");
-        return started && boxed;
+    let rows: Vec<&str> = text.lines().collect();
+    if !codex {
+        return footer(&rows).is_some();
     }
-    text.contains("bypass permissions on")
+    let foot = || {
+        rows.iter()
+            .rev()
+            .filter(|row| shown(row))
+            .take(CODEX_FOOT_ROWS)
+    };
+    let boxed = foot().next().is_some_and(|last| {
+        last.contains("? for shortcuts") || last.contains("\u{2190} for agents")
+    });
+    boxed && foot().any(|row| row.contains(" \u{b7} /") || row.contains(" \u{b7} ~"))
 }
 
 /// One task waiting for the run it is for. It names no agent, only that run.
@@ -170,8 +198,13 @@ impl Typing {
     }
 }
 
+/// Leaves the note that a task stayed untyped, whole or not at all. Input: the note's path.
 fn unsent(note: &Path) {
-    if fs::write(note, UNSENT).is_err() {
+    let next = note.with_extension("unsent.new");
+    if fs::write(&next, UNSENT)
+        .and_then(|()| fs::rename(&next, note))
+        .is_err()
+    {
         eprintln!("agent_record_unwritten file={}", note.display());
     }
 }
@@ -208,6 +241,32 @@ mod tests {
         );
         assert!(inner.starts_with("a[201~b201~c"));
         assert_eq!(paste("\x07\x1b"), None);
+    }
+
+    #[test]
+    fn the_note_of_an_untyped_task_is_put_in_place_whole() {
+        let folder = tempfile::tempdir().unwrap();
+        let note = folder.path().join("a.unsent");
+        let before = folder.path().join("before");
+        fs::write(&note, "old").unwrap();
+        fs::hard_link(&note, &before).unwrap();
+        unsent(&note);
+        assert_eq!(fs::read_to_string(&note).unwrap(), UNSENT);
+        assert_eq!(fs::read_to_string(&before).unwrap(), "old");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn printed_words_of_a_live_screen_never_take_a_task() {
+        let dialog = " Do you trust this folder?\r\n \u{276f} 1. Yes\r\n\r\n Enter to confirm";
+        let claude = "  bypass permissions on (shift+tab to cycle)";
+        let codex = "  model default \u{b7} /copy\r\n  ? for shortcuts";
+        for (is_codex, printed) in [(false, claude), (true, codex)] {
+            let mut parser = vt100::Parser::new(ROWS, COLS, 0);
+            let screen = format!("\x1b[?2004h{printed}\r\n\r\n{dialog}");
+            parser.process(screen.as_bytes());
+            assert!(!ready(is_codex, parser.screen()), "{is_codex}");
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 9] = [
             "agent_desk.restart",
             "agent_desk.restore",
             "agent_desk.save_cleanup",
+            "agent_desk.save_graph",
             "agent_desk.send",
             "agent_desk.start",
             "agent_desk.stop",

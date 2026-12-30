@@ -129,17 +129,24 @@ impl AgentCaps {
     }
 
     /// The agent's last commit, brought into the project's repository first when the agent
-    /// keeps its commits in a git folder of its own.
-    fn agent_head(git: &Git<'_>, record: &Record, started: &str) -> Result<String, &'static str> {
+    /// keeps its commits in a git folder of its own. Output: the commit, and its tree when
+    /// that is known.
+    fn agent_head(
+        git: &Git<'_>,
+        record: &Record,
+        started: &str,
+    ) -> Result<(String, Option<String>), &'static str> {
         if !record.own_branch {
-            return git.id(&Verb::BranchCommit {
-                branch: record.branch.clone(),
-            });
+            if let Some(tip) = git.branch_tip(&record.branch) {
+                return Ok((tip.commit, Some(tip.tree)));
+            }
+            let branch = record.branch.clone();
+            return Ok((git.id(&Verb::BranchCommit { branch })?, None));
         }
         let worktree = Self::worktree(record);
         let head = own_branch::head(&worktree, &record.branch)?;
         if head == started {
-            return Ok(head);
+            return Ok((head, None));
         }
         let admin = Self::lease(record).gitdir;
         let (folder, file) = (admin.join("import.git"), admin.join("import.bundle"));
@@ -172,7 +179,7 @@ impl AgentCaps {
         if cleared.0.0.is_err() || cleared.0.1.is_err() || !cleared.1 {
             return Err("agents_own_branch_failed");
         }
-        Ok(head)
+        Ok((head, None))
     }
 
     /// The commit a merge commit takes as its second parent: the agent's own last commit,
@@ -183,12 +190,14 @@ impl AgentCaps {
         git: &Git<'_>,
         record: &Record,
         old: &str,
-        snapshot: &str,
         tree: String,
     ) -> Result<String, &'static str> {
         let started = record.started_from.as_ref().unwrap_or(&record.base);
-        let head = Self::agent_head(git, record, started)?;
+        let (head, known) = Self::agent_head(git, record, started)?;
         for newer in [head.as_str(), old] {
+            if newer == started {
+                continue;
+            }
             let ran = git.run(&Verb::IsAncestor {
                 older: started.clone(),
                 newer: newer.to_owned(),
@@ -197,7 +206,8 @@ impl AgentCaps {
                 return Err("agents_merge_needs_shared_history");
             }
         }
-        if git.tree_of(&head)? == git.tree_of(snapshot)? {
+        let committed = known.map_or_else(|| git.tree_of(&head), Ok)?;
+        if committed == tree {
             return Ok(head);
         }
         git.id(&Verb::Commit {

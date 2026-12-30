@@ -95,20 +95,26 @@ fn bounded(lines: impl Iterator<Item = String>) -> Vec<String> {
 /// Whether a file looks like it holds a secret: by its name, a folder it sits in, or a
 /// private key at its start. Inputs: the project root and the file's path under it.
 fn looks_secret(root: &Path, path: &str) -> bool {
+    named_secret(path) || holds_private_key(&root.join(path))
+}
+
+/// Whether a file's name, or a folder it sits in, is one secrets are kept under. Input: the
+/// file's path under its project.
+pub(super) fn named_secret(path: &str) -> bool {
     let lower = path.to_lowercase();
     let mut parts: Vec<&str> = lower.split('/').collect();
     let name = parts.pop().unwrap_or_default();
-    if parts.iter().any(|part| SECRET_FOLDERS.contains(part))
+    parts.iter().any(|part| SECRET_FOLDERS.contains(part))
         || SECRET_NAMES.contains(&name)
         || name.starts_with(".env.")
         || SECRET_ENDINGS.iter().any(|end| name.ends_with(end))
         || SECRET_STARTS.iter().any(|start| name.starts_with(start))
         || SECRET_WORDS.iter().any(|word| name.contains(word))
-    {
-        return true;
-    }
-    let file = root.join(path);
-    if !fs::symlink_metadata(&file).is_ok_and(|found| found.is_file()) {
+}
+
+/// Whether a plain file starts with a private key. Input: the file.
+pub(super) fn holds_private_key(file: &Path) -> bool {
+    if !fs::symlink_metadata(file).is_ok_and(|found| found.is_file()) {
         return false;
     }
     let mut head = Vec::new();

@@ -224,7 +224,17 @@ fn body(app: &App, width: u16, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'stat
         main.extend(names.map(|name| Line::raw(plain(name))));
     } else if matches!(&app.route, Route::Settings { area } if area == TERMINAL_AREA) {
         main.extend(app.terminal_lines(main_cells, theme, glyphs));
-    } else if main.is_empty() {
+    } else if let Some(name) = app.switched.away(&app.route) {
+        let words = format!("The plugin \"{}\" is switched off.", plain(name));
+        main.extend(paragraphs(&words, Role::Warning, main_cells, theme));
+        let mark = if app.focused() == Some(Item::AppPlugins) {
+            FOCUS_MARK.to_string()
+        } else {
+            String::new()
+        };
+        let link = format!("{mark}Open App plugins");
+        main.push(styled(link, Role::Accent, theme));
+    } else if main.is_empty() && !app.placed_anywhere() {
         main.push(styled(
             "This page comes in a later build.",
             Role::Muted,
@@ -279,7 +289,23 @@ fn confirmation(app: &mut App, prompt: &Prompt, buffer: &mut Buffer, area: Rect,
     app.prompt_drawn(Instant::now());
 }
 
-/// Go to, alone on the screen: the typed query over the places it matches.
+/// A label cut to a width from its start, so a long path keeps its file name.
+fn tail(label: String, cells: usize, ellipsis: &str) -> String {
+    if crate::text::width(&label) <= cells {
+        return label;
+    }
+    let room = cells.saturating_sub(crate::text::width(ellipsis));
+    let mut used = 0;
+    let kept = label.char_indices().rev().take_while(|(_, c)| {
+        used += crate::text::char_width(*c);
+        used <= room
+    });
+    let from = kept.last().map_or(label.len(), |(at, _)| at);
+    format!("{ellipsis}{}", &label[from..])
+}
+
+/// Go to, alone on the screen: the typed query over the rows it matches, those around the
+/// cursor when they do not all fit.
 fn go_to(app: &App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) {
     let Some(open) = &app.go_to else {
         return;
@@ -290,20 +316,43 @@ fn go_to(app: &App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Gly
         Line::default(),
     ];
     let matches = app.go_to_matches();
-    for (at, target) in matches.iter().enumerate() {
-        let label = plain(&target.label);
-        if at == open.selected {
+    let notes = app.go_to_notes();
+    let mut end = Vec::new();
+    for note in &notes {
+        end.extend(paragraphs(&plain(note), Role::Muted, area.width, theme));
+    }
+    end.push(Line::default());
+    end.push(styled("Enter opens. Esc closes.", Role::Muted, theme));
+    let room = usize::from(area.height)
+        .saturating_sub(lines.len() + end.len())
+        .max(1);
+    let selected = open.at(&matches);
+    let first = (selected + 1).saturating_sub(room);
+    for (at, target) in matches.iter().enumerate().skip(first).take(room) {
+        let kind = match target.kind.as_str() {
+            "" => String::new(),
+            kind => format!("  {}", plain(kind)),
+        };
+        let taken = 2 + crate::text::width(&kind);
+        let cells = usize::from(area.width).saturating_sub(taken);
+        let label = tail(plain(&target.label), cells, glyphs.ellipsis);
+        if at == selected {
             let cursor = if glyphs.ascii { ">" } else { "\u{25b8}" };
-            lines.push(styled(format!("{cursor} {label}"), Role::Accent, theme));
+            lines.push(styled(
+                format!("{cursor} {label}{kind}"),
+                Role::Accent,
+                theme,
+            ));
         } else {
-            lines.push(Line::raw(format!("  {label}")));
+            let mut line = vec![Line::raw(format!("  {label}"))];
+            line.push(styled(kind, Role::Muted, theme));
+            lines.push(join(line));
         }
     }
     if matches.is_empty() {
         lines.push(styled("No match", Role::Muted, theme));
     }
-    lines.push(Line::default());
-    lines.push(styled("Enter opens. Esc closes.", Role::Muted, theme));
+    lines.extend(end);
     draw_lines(buffer, area, &lines);
 }
 

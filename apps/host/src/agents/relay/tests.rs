@@ -524,6 +524,40 @@ fn chunked_request_bodies_reach_the_provider_whole() {
 }
 
 #[test]
+fn a_length_or_chunk_size_the_standard_does_not_allow_is_refused() {
+    let read = |headers: &[(&str, &str)], body: &str| {
+        let held = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        let headers: Vec<_> = headers.iter().map(held).collect();
+        read_body(&mut Cursor::new(body.as_bytes()), &headers)
+    };
+    const LENGTH: &str = "content-length";
+    const CODING: (&str, &str) = ("transfer-encoding", "chunked");
+    for length in ["+2", "-0", "0x2", "2 2", "2,2", ""] {
+        assert_eq!(read(&[(LENGTH, length)], "{}"), Err(400), "{length:?}");
+    }
+    for size in [
+        "+2", " 2", "2 ", "2\\t", "0x2", "-0", "\u{a0}2", "2\u{a0}", "",
+    ] {
+        let body = format!("{size}\r\n{{}}\r\n0\r\n\r\n");
+        assert_eq!(read(&[CODING], &body), Err(400), "{size:?}");
+    }
+    let chunked = "2\r\n{}\r\n0\r\n\r\n";
+    for headers in [
+        [(LENGTH, "2"), (LENGTH, "3")],
+        [(LENGTH, "2"), (LENGTH, "2")],
+        [CODING, (LENGTH, "2")],
+        [CODING, CODING],
+    ] {
+        assert_eq!(read(&headers, chunked), Err(400), "{headers:?}");
+    }
+    assert_eq!(read(&[(LENGTH, "2")], "{}"), Ok(b"{}".to_vec()));
+    for size in ["2", "02", "2;ext=1", "2 \t;ext"] {
+        let body = format!("{size}\r\n{{}}\r\n0\r\n\r\n");
+        assert_eq!(read(&[CODING], &body), Ok(b"{}".to_vec()), "{size:?}");
+    }
+}
+
+#[test]
 fn streamed_replies_reach_the_harness_before_the_provider_finishes() {
     let (release, released) = mpsc::channel::<()>();
     let waited = Arc::new(AtomicBool::new(false));
@@ -712,7 +746,7 @@ fn dropping_the_relay_aborts_a_provider_request_still_in_flight() {
         ended.send((closed, Instant::now())).unwrap();
     });
     let relay = Relay::start(&provider.origin(), Arc::new(key())).unwrap();
-    let shared = Arc::clone(&relay.shared);
+    let shared = Arc::clone(&relay.door.shared);
     let mut harness =
         kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", relay.port())).unwrap();
     harness.set_read_timeout(Some(WAIT)).unwrap();
@@ -1058,6 +1092,7 @@ fn a_head_is_refused_by_the_first_rule_it_breaks() {
         (b"GET /v1 HTTP/1.1\r\nno-colon\r\n", 400),
         (b"GET /v1 HTTP/1.1\r\n: x\r\n", 400),
         (b"GET /v1 HTTP/1.1\r\nx: a\x01b\r\n", 400),
+        (b"GET /v1 HTTP/1.1\r\nContent-Length: 2\r\r\n", 400),
         (b"GET /v1 HTTP/1.1\r\nx: a\xc2\x85b\r\n", 400),
     ] {
         assert_eq!(
@@ -1074,32 +1109,27 @@ fn a_head_is_refused_by_the_first_rule_it_breaks() {
     assert_eq!(refused(&many(HEADERS_MAX)), None);
     assert_eq!(refused(&many(HEADERS_MAX + 1)), Some(400));
     let kept = read_head(&mut Cursor::new(
-        b"GET /v1 HTTP/1.1\nX-Up:  a:b \r\r\n\n".to_vec(),
+        b"GET /v1 HTTP/1.1\nX-Up: \t a:b \t\r\n\n".to_vec(),
     ))
     .unwrap();
     assert_eq!(kept.headers, [("x-up".to_owned(), "a:b".to_owned())]);
 }
 
 #[test]
-fn a_body_is_read_as_the_first_framing_header_says() {
+fn a_body_is_read_as_its_one_framing_header_says() {
     let body = |raw: &str| {
         read_request(&mut Cursor::new(
             format!("POST /v1 HTTP/1.1\r\n{raw}").into_bytes(),
         ))
         .map(|incoming| incoming.body)
     };
-    assert_eq!(body("Content-Length: +2\r\n\r\nabc"), Ok(b"ab".to_vec()));
-    assert_eq!(
-        body("Content-Length: 2\r\nContent-Length: 3\r\n\r\nabc"),
-        Ok(b"ab".to_vec())
-    );
     assert_eq!(body("Content-Length: x\r\n\r\n"), Err(400));
     assert_eq!(body("Content-Length: -1\r\n\r\n"), Err(400));
     assert_eq!(body("Content-Length: 3\r\n\r\nab"), Err(400));
     assert_eq!(body("\r\nignored"), Ok(Vec::new()));
     let chunked = |raw: &str| body(&format!("Transfer-Encoding: CHUNKED\r\n\r\n{raw}"));
     assert_eq!(
-        chunked("+2 ;x\r\nab\r\n0\r\nx-t: 1\r\n\r\n"),
+        chunked("2 ;x\r\nab\r\n0\r\nx-t: 1\r\n\r\n"),
         Ok(b"ab".to_vec())
     );
     assert_eq!(chunked("2\r\nab\r\n"), Err(431));
@@ -1109,10 +1139,7 @@ fn a_body_is_read_as_the_first_framing_header_says() {
     assert_eq!(chunked("\r\n"), Err(400));
     assert_eq!(chunked("0\r\n"), Err(431));
     assert_eq!(chunked("1\r\na\r\n4000000\r\n"), Err(413));
-    assert_eq!(
-        body("Transfer-Encoding: identity\r\nContent-Length: 2\r\n\r\nab"),
-        Err(501)
-    );
+    assert_eq!(body("Transfer-Encoding: identity\r\n\r\nab"), Err(501));
 }
 
 #[test]
@@ -1269,6 +1296,7 @@ fn a_caller_is_turned_away_when_every_slot_holds_the_token() {
         .collect();
     let deadline = Instant::now() + WAIT;
     while relay
+        .door
         .shared
         .open()
         .iter()

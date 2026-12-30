@@ -1,6 +1,7 @@
 use std::sync::{Arc, PoisonError};
 
 use bus_gateway::{Confirmed, Emits, Gateway, Grants};
+use kernel_security::secrets::OwnerEntry;
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::secrets;
@@ -9,6 +10,7 @@ use sdk_host::{Bound, Providers};
 use super::model_keys::forgotten;
 use super::paste::Turn;
 use super::{Dispatch, now_ms, reply, secrets_of};
+use crate::agents::KEY_CHARS_MIN;
 use crate::gateway::host_refusals;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_storage::StorageCaps;
@@ -31,6 +33,22 @@ const CHANGED: (&str, &[u8]) = ("McpChanged", br#"{"changed":true}"#);
 #[derive(serde::Deserialize, Default)]
 struct Target {
     id: String,
+    /// The command line or address the owner's dialog showed, none for a call without one.
+    #[serde(default)]
+    reaches: String,
+}
+
+/// The refusal of a key too short for a server reached by address.
+const KEY_SHORT: &str = "mcp_key_short";
+
+/// Whether the owner's paste is a key that may not be held for the address the call names:
+/// an agent is shown that server's replies with the key covered, which confirms guesses of a
+/// short one. A command server's key is the agent's to read, so it may be any length.
+fn too_short(input: &[u8], entry: &OwnerEntry) -> bool {
+    let shown = serde_json::from_slice::<Target>(input).unwrap_or_default();
+    let web = ["https://", "http://"];
+    web.iter().any(|start| shown.reaches.starts_with(start))
+        && entry.value.expose().len() < KEY_CHARS_MIN
 }
 
 /// The server a call is about. Input: the call's input. Output: its `id`, else empty.
@@ -100,6 +118,11 @@ impl Dispatch {
             .unwrap_or_default()
     }
 
+    /// What the host does with the saved MCP servers before it answers.
+    pub(crate) fn mcp_at_start(&self) {
+        self.abandon_checks();
+    }
+
     /// Stores the owner's paste for one server's key: the write that readies it, the store of
     /// the value with no lock held, then the write that records it as saved. A value whose
     /// server changed meanwhile is deleted again. Inputs: as [`Self::call`]. Output: the
@@ -113,6 +136,12 @@ impl Dispatch {
         turn: &Turn,
     ) -> Vec<u8> {
         let entry = turn.take_paste();
+        if entry.as_ref().is_some_and(|entry| too_short(input, entry)) {
+            let short = Refusal::Rejected {
+                code: KEY_SHORT.to_owned(),
+            };
+            return reply(Err(short), true);
+        }
         turn.store_later(entry.is_some());
         let store = secrets_of(&self.security, entry);
         let (answer, committed) = self.write(plugin, capability, input, confirmed, turn);

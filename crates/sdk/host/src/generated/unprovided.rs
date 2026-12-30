@@ -219,6 +219,23 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn graph(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Graph, Refusal> {
+        Err(unprovided())
+    }
+
+    fn save_graph(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _on: bool,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
     fn cleanup(
         &self,
         _caller: &'static str,
