@@ -15,12 +15,20 @@ pub(super) const ADDRESS: &str = "ssh://git@far.invalid/repo.git";
 /// The owner's ssh: it notes how it was started and serves a folder of this case.
 const SSH: &str = r#"#!/bin/sh
 env > "$(dirname "$0")/ssh.env"
+ls -l "$GIT_CONFIG_GLOBAL" > "$(dirname "$0")/ssh.config"
 echo "$@" >> "$(dirname "$0")/ssh.log"
 for last do :; done
 eval "set -- $last"
 if [ -p "$(dirname "$0")/waits" ]; then
   : > "$(dirname "$0")/began"
   cat "$(dirname "$0")/waits"
+fi
+if [ -p "$(dirname "$0")/stalls" ]; then
+  /usr/bin/git "${1#git-}" "$(dirname "$0")/far$2" | {
+    /usr/bin/perl -e 'while ($sent < 9e6 and $read = sysread(STDIN, $part, 65536)) { syswrite(STDOUT, $part); $sent += $read }'
+    cat "$(dirname "$0")/stalls"
+  }
+  exit
 fi
 exec /usr/bin/git "${1#git-}" "$(dirname "$0")/far$2"
 "#;
@@ -95,7 +103,7 @@ impl Case {
         self.reaches_until(line, &|| false)
     }
 
-    fn reaches_until(&self, line: &str, stop: &dyn Fn() -> bool) -> Left {
+    pub(super) fn reaches_until(&self, line: &str, stop: &dyn Fn() -> bool) -> Left {
         self.asks(line, stop, &|_| panic!("asked"))
     }
 
@@ -323,26 +331,72 @@ fn a_remote_that_says_no_is_heard_in_its_own_words() {
 fn a_fetch_that_is_stopped_ends_its_programs_and_the_next_one_is_whole() {
     let case = Case::following();
     let side = case.elsewhere("side", "x.txt");
-    let pipe = case.home().join("waits");
-    assert!(
-        Command::new("/usr/bin/mkfifo")
-            .arg(&pipe)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let pipe = pipe(&case, "waits");
     let began = case.home().join("began");
     let (left, _) = case.reaches_until("fetch", &|| began.exists());
     assert_eq!(left.unwrap_err(), "This was stopped before it was done.");
-    let writing = rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NONBLOCK;
-    let heard = rustix::fs::open(&pipe, writing, rustix::fs::Mode::empty());
-    assert!(heard.is_err(), "a program of the fetch still reads");
+    assert!(!read_by_one(&pipe), "a program of the fetch still reads");
 
     fs::remove_file(&pipe).unwrap();
     let (left, place) = case.reaches("fetch");
     assert_eq!(left.unwrap().code, 0);
     case.takes(&place);
     assert_eq!(case.git(&["rev-parse", "origin/side"]), side);
+}
+
+/// Makes a pipe nobody writes to in the owner's home.
+fn pipe(case: &Case, name: &str) -> PathBuf {
+    let pipe = case.home().join(name);
+    let made = Command::new("/usr/bin/mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    pipe
+}
+
+/// Whether some program still reads a pipe.
+fn read_by_one(pipe: &Path) -> bool {
+    let writing = rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NONBLOCK;
+    rustix::fs::open(pipe, writing, rustix::fs::Mode::empty()).is_ok()
+}
+
+#[test]
+fn a_remote_that_sends_too_much_is_ended_while_it_sends() {
+    let case = Case::following();
+    let mut much = vec![0_u8; 12 << 20];
+    getrandom::fill(&mut much).unwrap();
+    case.elsewhere("small", "x.txt");
+    fs::write(case.home().join("other/much.bin"), much).unwrap();
+    case.elsewhere("much", "y.txt");
+    let stalls = pipe(&case, "stalls");
+    let since = std::time::Instant::now();
+    let late = || since.elapsed() > std::time::Duration::from_secs(60);
+    let (left, place) = case.reaches_until("fetch", &late);
+    let refused = left.unwrap_err();
+    assert!(refused.contains("sent more than"), "{refused}");
+    assert!(!read_by_one(&stalls), "a program of the fetch still reads");
+    assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+    let copies = fs::read_dir(case.layout.state_root().join(COPIES)).unwrap();
+    assert_eq!(copies.count(), 0, "nothing of it is kept");
+
+    fs::remove_file(&stalls).unwrap();
+    let refused = case.reaches("fetch").0.unwrap_err();
+    assert!(refused.contains("sent more than"), "{refused}");
+    case.git(&["-C", case.far().to_str().unwrap(), "branch", "-D", "much"]);
+    case.git(&[
+        "-C",
+        case.far().to_str().unwrap(),
+        "gc",
+        "-q",
+        "--prune=now",
+    ]);
+    assert_eq!(case.reaches("fetch").0.unwrap().code, 0);
+}
+
+#[test]
+fn the_sign_in_settings_are_written_for_the_owner_alone() {
+    let case = Case::following();
+    assert_eq!(case.reaches("fetch").0.unwrap().code, 0);
+    let listed = fs::read_to_string(case.home().join("ssh.config")).unwrap();
+    assert!(listed.starts_with("-rw-------"), "{listed}");
 }
 
 #[test]

@@ -13,6 +13,8 @@ const TAKEN: [&str; 5] = [
     "ssh.variant",
     "url.",
 ];
+/// The end of the settings that send git from the server the owner was shown to another.
+const ELSEWHERE: &str = ".followredirects";
 
 /// The owner's settings for reaching a remote.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -87,7 +89,7 @@ pub(crate) fn added_for(found: &[Found], git: &Path, home: &Path) -> Vec<PathBuf
 pub(crate) fn kept(found: Vec<Found>, theirs: &[&Path], home: &Path) -> Result<SignIn, String> {
     let mut kept = Vec::new();
     for Found { file, key, value } in found {
-        if !TAKEN.iter().any(|start| key.starts_with(start)) {
+        if !TAKEN.iter().any(|start| key.starts_with(start)) || key.ends_with(ELSEWHERE) {
             continue;
         }
         let real = std::fs::canonicalize(&file).unwrap_or(file);

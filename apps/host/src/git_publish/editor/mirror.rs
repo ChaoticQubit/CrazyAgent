@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -28,12 +29,23 @@ const CHANGING: &str = "changing";
 const WORK_TIME: Duration = Duration::from_secs(600);
 const SAID_BYTES_MAX: u64 = 64 << 10;
 const OUT_BYTES_MAX: u64 = 32 << 20;
+/// The most a copy of a remote and what is made from it may hold, and the pause between two
+/// looks at that while a command runs.
+const COPY_BYTES_MAX: u64 = if cfg!(test) { 8 << 20 } else { 4 << 30 };
+const LOOK: Duration = Duration::from_millis(100);
 const LINES_MAX: usize = 200;
 
 pub(crate) const FAILED: &str = "CrazyAgent could not reach the remote. Run the command again.";
 const NO_OWNER: &str = "CrazyAgent cannot find your own git settings. Use your own terminal.";
 const STOPPED: &str = "This was stopped before it was done.";
 const TOO_LONG: &str = "The remote took longer than ten minutes. Use your own terminal.";
+
+/// What git says of a server that sends it on, and the sentence that follows it.
+const REDIRECTED: &str = "The requested URL returned error: 30";
+const MOVED: &str = "The remote sends git to another address, which the editor does not follow. \
+     Set the remote's address to the one it has now.";
+const TOO_BIG: &str = "The remote sent more than the 4 GB the editor takes, so CrazyAgent ended \
+     this. Use your own terminal.";
 
 /// What the host's environment gives a git that signs in.
 const PASSED: [&str; 5] = ["USER", "LOGNAME", "SSH_AUTH_SOCK", "LANG", "LC_ALL"];
@@ -45,7 +57,7 @@ const TOLD: [(&str, &str); 6] = [
     ("GIT_ASKPASS", ""),
     ("SSH_ASKPASS_REQUIRE", "never"),
 ];
-const SETTINGS: [&str; 10] = [
+const SETTINGS: [&str; 12] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.attributesFile=/dev/null",
@@ -53,6 +65,8 @@ const SETTINGS: [&str; 10] = [
     "submodule.recurse=false",
     "fetch.recurseSubmodules=false",
     "protocol.allow=never",
+    "http.followRedirects=false",
+    "fetch.unpackLimit=1",
     "push.gpgSign=false",
     "gc.auto=0",
     "maintenance.auto=false",
@@ -110,7 +124,11 @@ impl<'a> Signed<'a> {
         }
         signed.sign_in = sign_in::kept(found, &[project, state], &owner.home)?;
         let config = signed.folder.folder.join("gitconfig");
-        fs::write(config, signed.sign_in.config()).map_err(|_| FAILED)?;
+        let mut file = File::options();
+        file.write(true).create_new(true).mode(0o600);
+        file.open(config)
+            .and_then(|mut file| file.write_all(signed.sign_in.config().as_bytes()))
+            .map_err(|_| FAILED)?;
         Ok(signed)
     }
 
@@ -125,7 +143,7 @@ impl<'a> Signed<'a> {
         if !self.owner.system {
             command.env("GIT_CONFIG_NOSYSTEM", "1");
         }
-        let ran = self.ran(&mut command, "", None)?;
+        let ran = self.ran(&mut command, "", None, None)?;
         Ok(sign_in::found(&ran.out))
     }
 
@@ -162,9 +180,16 @@ impl<'a> Signed<'a> {
         command
     }
 
-    /// Runs one git to its end. Inputs: the command, the text it reads and where its output
-    /// goes, when it is not kept. Output: what it left, or the sentence for one that was stopped.
-    fn ran(&self, command: &mut Command, input: &str, into: Option<File>) -> Result<Ran, String> {
+    /// Runs one git to its end. Inputs: the command, the text it reads, where its output goes,
+    /// when it is not kept, and the folder it writes packs in. Output: what it left, or the
+    /// sentence for one that was stopped, which one that writes too much is.
+    fn ran(
+        &self,
+        command: &mut Command,
+        input: &str,
+        into: Option<File>,
+        packs: Option<&Path>,
+    ) -> Result<Ran, String> {
         use std::os::unix::process::CommandExt as _;
         let new = |name: &str| {
             let place = self.folder.folder.join(name);
@@ -182,6 +207,14 @@ impl<'a> Signed<'a> {
             .and_then(|()| given.rewind())
             .map_err(|_| FAILED)?;
         let kept = |file: &File| file.try_clone().map(Stdio::from);
+        let sent = into.as_ref().map(File::try_clone).transpose();
+        let sent = sent.map_err(|_| FAILED)?;
+        let too_big = || {
+            let sent = sent.as_ref().and_then(|file| file.metadata().ok());
+            let folders = packs.into_iter().chain([self.folder.folder.as_path()]);
+            let all = sent.map_or(0, |about| about.len()) + folders.map(size).sum::<u64>();
+            (all > COPY_BYTES_MAX).then_some(TOO_BIG)
+        };
         command
             .process_group(0)
             .stdin(Stdio::from(given))
@@ -191,7 +224,15 @@ impl<'a> Signed<'a> {
             })
             .stderr(kept(&said).map_err(|_| FAILED)?);
         let child = spawn_gate::spawn(command).map_err(|_| FAILED)?;
-        let status = command::wait(child, FAILED, || self.give_up())?;
+        let mut looked = Instant::now();
+        let status = command::wait(child, FAILED, || {
+            self.give_up().or_else(|| {
+                let due = looked.elapsed() >= LOOK;
+                due.then(|| looked = Instant::now())
+                    .and_then(|()| too_big())
+            })
+        })?;
+        too_big().map_or(Ok(()), Err)?;
         let mut text = Vec::new();
         said.rewind()
             .and_then(|()| said.take(SAID_BYTES_MAX).read_to_end(&mut text))
@@ -229,6 +270,13 @@ impl<'a> Signed<'a> {
     pub(crate) fn asked(&self) {
         self.since.set(Instant::now());
     }
+}
+
+/// The bytes of the files in a folder, none of those further below.
+fn size(folder: &Path) -> u64 {
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    let about = files.filter_map(|file| file.metadata().ok());
+    about.map(|about| about.len()).sum()
 }
 
 /// What git said, for the editor: no control character but line ends, and no address with a
@@ -318,7 +366,8 @@ impl<'s, 'a> Mirror<'s, 'a> {
         })
     }
 
-    /// Runs git in the copy, which is marked as changing until git ended by itself. Inputs: its
+    /// Runs git in the copy, which goes when git does not end by itself, and which is marked as
+    /// changing until then, so that a stopped host leaves none that is not whole. Inputs: its
     /// words, the text it reads and where its output goes, when it is not kept. Output: what it
     /// left, or the sentence for one that was stopped.
     pub(crate) fn git(
@@ -330,7 +379,13 @@ impl<'s, 'a> Mirror<'s, 'a> {
         let mark = self.place.join(CHANGING);
         fs::write(&mark, "").map_err(|_| FAILED)?;
         let mut command = self.signed.over(&self.place, self.scheme);
-        let ran = self.signed.ran(command.args(args), input, into)?;
+        let packs = self.place.join("objects/pack");
+        let ran = self
+            .signed
+            .ran(command.args(args), input, into, Some(&packs))
+            .inspect_err(|_| {
+                let _next_time = fs::remove_dir_all(&self.place);
+            })?;
         fs::remove_file(&mark).map_err(|_| FAILED)?;
         Ok(ran)
     }
@@ -360,7 +415,11 @@ impl<'s, 'a> Mirror<'s, 'a> {
         args.extend(tags.then_some("--tags"));
         args.extend(["--", &self.address]);
         args.extend(rules.iter().map(String::as_str));
-        self.git(&args, "", None)
+        let mut ran = self.git(&args, "", None)?;
+        if ran.code != 0 && ran.said.contains(REDIRECTED) {
+            ran.said = format!("{}\n{MOVED}", ran.said);
+        }
+        Ok(ran)
     }
 
     /// The copy's refs below a start, each as its id and the rest of its name.
