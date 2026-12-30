@@ -27,8 +27,8 @@ env:
     | test(a_windows_git_launch_is_refused_before_any_spawn)
     | test(a_windows_pipe_of_git_is_refused_before_any_spawn)))
     | (package(crazyagent-win-sandbox) & binary(program_windows))
-  EXPECTED_ROWS: "20"
-  EXPECTED_ALL: "846"
+  EXPECTED_ROWS: "21"
+  EXPECTED_ALL: "847"
   RED_BEFORE: >-
     daemon::dispatch::mcp_keys_tests::a_check_answers_at_once_and_records_why_the_server_could_not_start
     daemon::dispatch::tests::the_render_rule_follows_each_capabilitys_access
@@ -50,22 +50,13 @@ defaults:
 
 jobs:
   windows:
-    name: the start checks on windows (${{ matrix.tree }})
+    name: the start checks on windows
     runs-on: windows-2022
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - tree: tip
-            ref: ""
-          - tree: base
-            ref: 1ec6b65c30124a3420378735408b92a592a4b7bb
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: ${{ matrix.ref || github.sha }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -90,14 +81,14 @@ jobs:
 
       - name: Lint for Windows
         id: lint
-        if: ${{ matrix.tree == 'tip' && !cancelled() }}
+        if: ${{ !cancelled() }}
         run: >-
           cargo clippy --locked --keep-going --all-targets --message-format short
           -p crazyagent-host -p crazyagent-win-sandbox -- -D warnings
 
       - name: Count the rows
         id: count
-        if: ${{ matrix.tree == 'tip' && !cancelled() }}
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           cargo nextest list --profile farm --locked -p crazyagent-host -p crazyagent-win-sandbox -E "$ROWS" --message-format oneline > "$RUNNER_TEMP/rows.txt"
@@ -106,13 +97,13 @@ jobs:
           echo "rows found $found, expected $EXPECTED_ROWS"
           [ "$found" = "$EXPECTED_ROWS" ] || { echo "::error::$found rows, expected $EXPECTED_ROWS"; exit 1; }
       - name: Run the rows
-        if: ${{ matrix.tree == 'tip' && !cancelled() }}
+        if: ${{ !cancelled() }}
         run: >-
           cargo nextest run --profile farm --locked --no-fail-fast
           -p crazyagent-host -p crazyagent-win-sandbox -E "$ROWS"
 
       - name: The shipped host refuses this administrator
-        if: ${{ matrix.tree == 'tip' && !cancelled() }}
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           MSYS_NO_PATHCONV=1 "$SYSTEMROOT/System32/whoami.exe" /groups | grep -E 'S-1-16-|S-1-5-32-544' || true
@@ -129,7 +120,7 @@ jobs:
           [ -z "$(find "$data" -mindepth 1)" ]
       - name: Ready the host and its rows for an ordinary user
         id: ready
-        if: ${{ matrix.tree == 'tip' && !cancelled() }}
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           mkdir -p /c/plain
@@ -137,8 +128,7 @@ jobs:
           rows=$(cargo nextest list --profile farm --locked -p crazyagent-host -p crazyagent-win-sandbox --message-format json | jq -r '."rust-suites"["crazyagent-host"]."binary-path"' | tr -d '\r')
           cp "$(cygpath -u "$rows")" /c/plain/rows.exe
       - name: Start the shipped host as an ordinary user of the computer
-        if: ${{ matrix.tree == 'tip' && !cancelled() && steps.ready.outcome == 'success' }}
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -178,9 +168,11 @@ jobs:
           Write-Output '--- the start check rows as this user'
           Get-Content C:\plain\rows.txt
           if (-not ($level -match 'S-1-16-8192')) { Write-Output '::error::the user was not an ordinary one, so this step answers nothing'; exit 1 }
+          if (-not (Select-String -Path C:\plain\said.txt -Pattern '^host_serving ')) { Write-Output '::error::the host did not start for an ordinary user'; exit 1 }
+          if (-not (Select-String -Path C:\plain\rows.txt -Pattern '^test result: ok\. 9 passed')) { Write-Output '::error::a start check row failed for an ordinary user'; exit 1 }
 
       - name: Count every row of the touched crates
-        if: ${{ matrix.tree == 'tip' && !cancelled() }}
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           cargo nextest list --profile farm --locked -p crazyagent-host -p crazyagent-win-sandbox -E 'not test(the_installed_harnesses)' --message-format oneline > "$RUNNER_TEMP/all.txt"
@@ -189,7 +181,7 @@ jobs:
           echo "rows found $found, expected $EXPECTED_ALL"
           [ "$found" = "$EXPECTED_ALL" ] || { echo "::error::$found rows, expected $EXPECTED_ALL"; exit 1; }
       - name: Run every row of the touched crates
-        if: ${{ matrix.tree == 'tip' && !cancelled() }}
+        if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
           cargo nextest run --profile farm --locked --no-fail-fast -p crazyagent-host -p crazyagent-win-sandbox -E 'not test(the_installed_harnesses)' --status-level fail --final-status-level fail 2>&1 | tee "$RUNNER_TEMP/whole.txt" || true
@@ -201,20 +193,8 @@ jobs:
           echo "--- in that list and green here"
           LC_ALL=C comm -13 "$RUNNER_TEMP/red.txt" "$RUNNER_TEMP/before.txt"
           [ ! -s "$RUNNER_TEMP/new.txt" ]
-      - name: Show the rows that were red before this branch
-        if: ${{ matrix.tree == 'base' && !cancelled() }}
-        run: |
-          set -uo pipefail
-          want=""
-          for row in $RED_BEFORE sdk_exec::tests::a_windows_git_launch_is_refused_before_any_spawn sdk_exec::tests::a_windows_pipe_of_git_is_refused_before_any_spawn; do want="${want:+$want | }test(=$row)"; done
-          cargo nextest run --profile farm --locked --no-fail-fast -p crazyagent-host -E "$want" --status-level all --final-status-level all 2>&1 | tee "$RUNNER_TEMP/base.txt" || true
-          grep -qE 'Summary .* 15 tests run' "$RUNNER_TEMP/base.txt" || { echo "::error::not all 15 rows ran"; exit 1; }
-          { grep -E '^ *(FAIL|TIMEOUT|ABORT|LEAK-FAIL) ' "$RUNNER_TEMP/base.txt" || true; } | awk '{print $NF}' | LC_ALL=C sort -u > "$RUNNER_TEMP/red.txt"
-          tr ' ' '\n' <<< "$RED_BEFORE" | grep . | LC_ALL=C sort -u > "$RUNNER_TEMP/before.txt"
-          diff "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/red.txt" && echo "the 13 rows were red before this branch and the 2 git rows were green"
-
       - name: Tell which real programs pass the check and why
-        if: ${{ matrix.tree == 'tip' && !cancelled() }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: |
           set -uo pipefail
@@ -263,15 +243,3 @@ jobs:
           echo "--- how this git was installed, and the git its first program starts"
           MSYS_NO_PATHCONV=1 reg.exe query 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Git_is1' | grep -E 'Inno Setup: Setup Version|DisplayVersion|InstallLocation' || true
           "$PROGRAMFILES/Git/cmd/git.exe" --exec-path || true
-          echo "--- files of this git with more than one name"
-          find "$PROGRAMFILES/Git" -type f -links +1 -printf '%n %p\n' | head -40 || true
-          for file in "$PROGRAMFILES/Git/cmd/git.exe" "$(command -v node).exe"; do
-            at="$file"
-            while [ "$at" != / ] && [ "$at" != . ]; do
-              echo "--- $(cygpath -w "$at")"
-              MSYS_NO_PATHCONV=1 icacls.exe "$(cygpath -w "$at")" | head -12 || true
-              up=$(dirname "$at")
-              [ "$up" = "$at" ] && break
-              at="$up"
-            done
-          done
