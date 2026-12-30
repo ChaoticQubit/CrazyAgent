@@ -193,7 +193,7 @@ fn plan(git: &Git<'_>, root: &Path) -> Result<Plan, Refusal> {
     Ok(plan)
 }
 
-/// The folders of an empty repository, each after the one it is in.
+/// The folders of an empty repository, its own, which has no name here, last.
 const FOLDERS: [&str; 8] = [
     "objects",
     "objects/info",
