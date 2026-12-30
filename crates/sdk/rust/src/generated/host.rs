@@ -1166,6 +1166,13 @@ pub trait Host {
         text: alloc::string::String,
     ) -> Result<memory::Proposed, Refusal>;
 
+    /// Calls memory.save_unchecked (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_save_unchecked(
+        &self,
+        id: alloc::string::String,
+        shown: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls memory.recall (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn memory_recall(
         &self,

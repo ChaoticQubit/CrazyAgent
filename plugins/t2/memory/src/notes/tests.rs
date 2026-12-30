@@ -35,17 +35,20 @@ impl Store for Kept {
 }
 
 pub(crate) fn told(store: &Kept, project: &str) -> Option<String> {
+    section(store, project, "Notes from the owner")
+}
+
+/// The words of one titled section a launch of a project is given.
+pub(crate) fn section(store: &Kept, project: &str, title: &str) -> Option<String> {
     let asked = Asked {
         project,
         harness: "claude",
         role: Role::Agent,
     };
     let bundle = given(store, &asked).expect("given");
-    assert!(bundle.servers.is_empty() && bundle.sections.len() <= 1);
-    bundle.sections.into_iter().next().map(|section| {
-        assert_eq!(section.title, "Notes from the owner");
-        section.text
-    })
+    assert!(bundle.servers.is_empty() && bundle.sections.len() <= 2);
+    let found = bundle.sections.into_iter().find(|one| one.title == title);
+    found.map(|one| one.text)
 }
 
 pub(crate) fn shown(store: &Kept, project: Option<&str>) -> NotePage {

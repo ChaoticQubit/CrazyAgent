@@ -45,13 +45,17 @@ pub(crate) struct Record {
     pub(crate) state: NoteState,
     /// The agent that suggested it, none for a note the owner wrote.
     from: Option<String>,
+    /// Saved by an agent, its words never read and saved by the owner.
+    unchecked: bool,
 }
 
 /// What one launch of a project is given of the notes.
 #[derive(Debug, Default)]
 pub(crate) struct Given {
-    /// Each given note as the agent reads it, one list item a note.
+    /// The owner's given notes as the agent reads them, one list item a note.
     pub(crate) text: String,
+    /// The given notes agents saved and the owner never checked, drawn the same way.
+    pub(crate) unchecked: String,
     /// The approved notes that did not fit.
     left: Vec<u64>,
 }
@@ -182,6 +186,7 @@ fn written(record: &Record) -> Vec<u8> {
             "from",
             record.from.as_deref().map_or_else(Json::null, Json::text),
         ),
+        ("unchecked", Json::bool(record.unchecked)),
     ])
     .write()
 }
@@ -205,6 +210,10 @@ fn read(number: u64, bytes: &[u8]) -> Option<Record> {
             Some(from) if !from.is_null() => Some(from.as_text()?.into()),
             _ => None,
         },
+        unchecked: value
+            .field("unchecked")
+            .and_then(|flag| flag.as_bool())
+            .unwrap_or(false),
     })
 }
 
@@ -239,7 +248,8 @@ fn item(text: &str) -> String {
 
 /// Fills one launch. Inputs: the notes, newest first, and the project, none for the notes
 /// of every project alone. Output: the project's approved notes and then those of every
-/// project, each that still fits in the bounds, and the numbers of the others.
+/// project, those the owner wrote or read ahead of the unchecked ones, each that still fits
+/// in the bounds, and the numbers of the others.
 pub(crate) fn filled(records: &[Record], project: Option<&str>) -> Given {
     let own = records
         .iter()
@@ -247,20 +257,30 @@ pub(crate) fn filled(records: &[Record], project: Option<&str>) -> Given {
     let all = records.iter().filter(|record| record.project.is_none());
     let mut given = Given::default();
     let mut taken = 0;
-    for record in own.chain(all).filter(|r| r.state == NoteState::Approved) {
+    let mut approved: Vec<&Record> = own
+        .chain(all)
+        .filter(|record| record.state == NoteState::Approved)
+        .collect();
+    approved.sort_by_key(|record| record.unchecked);
+    for record in approved {
         let item = item(&record.text);
-        let joint = usize::from(!given.text.is_empty());
-        if taken == GIVEN_MAX || given.text.len() + joint + item.len() > GIVEN_BYTES_MAX {
+        let bytes = given.text.len() + given.unchecked.len();
+        let section = match record.unchecked {
+            true => &mut given.unchecked,
+            false => &mut given.text,
+        };
+        let joint = usize::from(!section.is_empty());
+        if taken == GIVEN_MAX || bytes + joint + item.len() > GIVEN_BYTES_MAX {
             given.left.push(record.number);
             continue;
         }
         if joint == 1 {
-            given.text.push('\n');
+            section.push('\n');
         }
-        given.text.push_str(&item);
+        section.push_str(&item);
         taken += 1;
     }
-    assert!(taken <= GIVEN_MAX && given.text.len() <= GIVEN_BYTES_MAX);
+    assert!(taken <= GIVEN_MAX && given.text.len() + given.unchecked.len() <= GIVEN_BYTES_MAX);
     given
 }
 
@@ -355,6 +375,7 @@ pub(crate) fn add_all(
             text,
             state: NoteState::Approved,
             from: None,
+            unchecked: false,
         };
         put(store, &note)?;
     }
@@ -378,6 +399,7 @@ pub(crate) fn keep(
         text: words(typed)?,
         state,
         from,
+        unchecked: false,
     };
     let records = records(store)?;
     if records.len() >= NOTES_MAX {
@@ -415,6 +437,23 @@ pub(crate) fn approve(
         room(&records(store)?, &note)?;
     }
     note.state = NoteState::Approved;
+    note.unchecked = false;
+    store.put(&key(note.number), written(&note))
+}
+
+/// Saves a suggestion without the owner reading it, as the owner chose. A note already
+/// approved stays as it is. Inputs: the store, the note and the words it was kept with.
+/// Output: nothing, or the refusal of a missing or changed note.
+pub(crate) fn keep_unchecked(store: &mut dyn Store, id: &str, shown: &str) -> Result<(), Refusal> {
+    let mut note = record(store, id)?;
+    if note.text != shown {
+        return Err(refused("memory_note_changed"));
+    }
+    if note.state == NoteState::Approved {
+        return Ok(());
+    }
+    note.state = NoteState::Approved;
+    note.unchecked = true;
     store.put(&key(note.number), written(&note))
 }
 
