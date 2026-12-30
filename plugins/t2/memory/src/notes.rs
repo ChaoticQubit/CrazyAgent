@@ -47,6 +47,8 @@ pub(crate) struct Record {
     from: Option<String>,
     /// Saved by an agent, its words never read and saved by the owner.
     unchecked: bool,
+    /// The project of the agent that suggested it, none for a note the owner wrote.
+    pub(crate) by: Option<String>,
 }
 
 /// What one launch of a project is given of the notes.
@@ -187,6 +189,10 @@ fn written(record: &Record) -> Vec<u8> {
             record.from.as_deref().map_or_else(Json::null, Json::text),
         ),
         ("unchecked", Json::bool(record.unchecked)),
+        (
+            "by",
+            record.by.as_deref().map_or_else(Json::null, Json::text),
+        ),
     ])
     .write()
 }
@@ -214,6 +220,10 @@ fn read(number: u64, bytes: &[u8]) -> Option<Record> {
             .field("unchecked")
             .and_then(|flag| flag.as_bool())
             .unwrap_or(false),
+        by: match value.field("by") {
+            Some(by) if !by.is_null() => Some(by.as_text()?.into()),
+            _ => None,
+        },
     })
 }
 
@@ -376,10 +386,23 @@ pub(crate) fn add_all(
             state: NoteState::Approved,
             from: None,
             unchecked: false,
+            by: None,
         };
         put(store, &note)?;
     }
     Ok(())
+}
+
+/// Records which project's agent suggested a note. Inputs: the store, the note's number and
+/// the project. Output: nothing, or the refusal of a missing note.
+pub(crate) fn suggested_by(
+    store: &mut dyn Store,
+    number: u64,
+    project: &str,
+) -> Result<(), Refusal> {
+    let mut note = record(store, &number.to_string())?;
+    note.by = Some(project.into());
+    store.put(&key(note.number), written(&note))
 }
 
 /// Stores a new note. Inputs: the store, the project, the words, whether it waits for the
@@ -400,6 +423,7 @@ pub(crate) fn keep(
         state,
         from,
         unchecked: false,
+        by: None,
     };
     let records = records(store)?;
     if records.len() >= NOTES_MAX {

@@ -223,3 +223,19 @@ fn the_owners_notes_fill_a_launch_first_and_unchecked_ones_stand_apart() {
     let owners = told(&store, "p1").expect("the owner's notes");
     assert!(owners.starts_with("- One more, read.\n"), "{owners}");
 }
+
+#[test]
+fn one_project_cannot_fill_the_waiting_notes_for_every_project() {
+    let mut store = Kept::default();
+    settle(&mut store, true, false);
+    for n in 0..16 {
+        suggested(&mut store, true, &format!("p1 {n}")).expect("kept");
+    }
+    assert_eq!(
+        code(suggested(&mut store, true, "p1 17")),
+        "memory_waiting_full"
+    );
+    let other = propose(&mut store, "p2", "Codex", true, "Still heard.");
+    assert!(other.expect("kept").everywhere);
+    suggested(&mut store, false, "Its own project still has room.").expect("kept");
+}
