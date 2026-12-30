@@ -1056,7 +1056,7 @@ const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
   label        , id        , inputs                    = [],
-  drawn                                                   = {},
+  drawn                                                                           = {},
 )       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {

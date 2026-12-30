@@ -37,6 +37,13 @@ function drawn(first, options = {}) {
       timer.run();
     }
   };
+  /** Runs the timer armed first with this wait, if nobody cleared it. */
+  const fireFirst = (ms) => {
+    const timer = armed.find((each) => each.ms === ms);
+    if (!timer.live) return;
+    timer.live = false;
+    timer.run();
+  };
   const env = setup({ places: place({}), hash: "#/home", timers, ...options });
   const [worker] = env.workers;
   worker.reply(first);
@@ -47,7 +54,7 @@ function drawn(first, options = {}) {
   };
   const point = (type, node, extra = {}) => env.doc.emit(type, { target: node, button: 0, ctrlKey: false, ...extra });
   return {
-    ...env, worker, fire, button, click, point,
+    ...env, worker, fire, fireFirst, button, click, point,
     redraw: () => assert.equal(env.frame.feed(FEED), 1, "a redraw started"),
     settle: () => worker.onmessage({ data: { type: "acted", call: actsOf(worker).at(-1).call } }),
     sent: () => actsOf(worker).map(({ id, inputs }) => [id, inputs]),
@@ -126,6 +133,25 @@ test("a second press after the owner's own act is dropped until its page has bee
   fire(ACT_DWELL_MS);
   click("Go");
   assert.equal(sent().length, 2);
+});
+
+test("the moment after an earlier act never ends the one after a later act", () => {
+  const mode = {
+    kind: "segmented", id: "mode", label: "Mode", selected: 0,
+    choices: ["a", "b", "c"].map((value) => ({ value, label: value })), change: { id: "save", inputs: ["mode"] },
+  };
+  const { worker, click, sent, settle, fire, fireFirst } = drawn(reply(go(), mode));
+  for (const pick of ["b", "c"]) {
+    click(pick);
+    settle();
+    worker.reply(reply(go(), mode));
+  }
+  fireFirst(ACT_DWELL_MS);
+  click("Go");
+  assert.deepEqual(sent().map(([id]) => id), ["save", "save"]);
+  fire(ACT_DWELL_MS);
+  click("Go");
+  assert.equal(sent().at(-1)[0], "act:go");
 });
 
 test("a menu item pressed while the page draws is sent once and the menu closes", () => {

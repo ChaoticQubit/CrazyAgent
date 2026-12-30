@@ -4,6 +4,7 @@ import type { RuleReport, RuleState } from "../../../../crates/sdk/ts/src/genera
 import { button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { underSections } from "../../project-ui/src/sections.ts";
 import { codeOf, notice, prose, ruleLabel, sentence } from "./common.ts";
 
 const KINDS = ["github.GithubChanged"];
@@ -58,7 +59,8 @@ export async function rulesPage(host: Host, input: RenderInput): Promise<RenderR
   const read = await rules(host, project);
   const note = notes.get(project);
   const kids = read.ok ? body(project, read.value) : [el({ kind: "load_error", text: "Couldn't load this project's branch rules." })];
-  return reply(el({ kind: "card", action: null }, heading("GitHub branch rules"), ...(note === undefined ? [] : [notice(sentence(note))]), ...kids), KINDS);
+  const drawn = el({ kind: "card", action: null }, heading("GitHub branch rules"), ...(note === undefined ? [] : [notice(sentence(note))]), ...kids);
+  return reply(underSections(input, "settings-github", drawn), KINDS);
 }
 
 /** Reads the rules from GitHub or changes one. Inputs: the bound host, the action id and the

@@ -139,7 +139,7 @@ fn a_section_of_a_projects_settings_keeps_the_settings_tab_open() {
 }
 
 #[test]
-fn the_sections_other_plugins_draw_open_from_general_and_lead_back() {
+fn the_sections_other_plugins_draw_lead_to_every_other_section() {
     let mut app = client();
     let tab = |tab: &str| Route::Project {
         id: "p1".into(),
@@ -155,6 +155,18 @@ fn the_sections_other_plugins_draw_open_from_general_and_lead_back() {
         app.key(&Key::Enter, Instant::now());
         settle(&mut app);
         assert_eq!(app.route(), &tab(section));
+        for (label, section) in [
+            ("Remove project", "settings-remove"),
+            ("General", "settings"),
+        ] {
+            let from = app.route().clone();
+            focus_on(&mut app, label);
+            app.key(&Key::Enter, Instant::now());
+            settle(&mut app);
+            assert_eq!(app.route(), &tab(section));
+            app.go(from, Instant::now());
+            settle(&mut app);
+        }
         app.key(&Key::ShiftRight, Instant::now());
         settle(&mut app);
         app.key(&Key::ShiftLeft, Instant::now());

@@ -5,7 +5,8 @@ export function invariant(condition, message) {
 
 /** One view node: plain data the mount turns into an element. Inputs: the tag, the key
  * among its siblings, the class list and the optional attrs, style, text, on, kids, arg (the
- * data its handler reads), input (the live value it holds), value (a property to set), ns
+ * data its handler reads), input (the live value it holds), needs (the inputs of which one must
+ * hold something before its button is on), value (a property to set), ns
  * (the namespace its element is made in, null for HTML) and loose (null when its key is an
  * identity, else the kind of node that may follow it under another key). */
 export function h(tag, key, cls, parts = {}) {
@@ -20,6 +21,7 @@ export function h(tag, key, cls, parts = {}) {
     kids: parts.kids ?? [],
     arg: parts.arg ?? null,
     input: parts.input ?? null,
+    needs: parts.needs ?? null,
     value: parts.value ?? null,
     ns: parts.ns ?? null,
     loose: parts.loose ?? null,
@@ -28,18 +30,21 @@ export function h(tag, key, cls, parts = {}) {
   return node;
 }
 
-/** The value an input starts with, as text. Input: the component. Output: the value. */
+const CHOICE_KINDS = new Set(["select", "segmented", "radio_group"]);
+
+/** The value an input starts with, as text: empty for a radio group with none picked. Input: the component. Output: the value. */
 export function firstValue(component) {
   if (component.kind === "field") return component.value;
   if (component.kind === "switch") return String(component.on);
   if (component.kind === "tabs") return String(component.selected);
-  invariant(component.kind === "select" || component.kind === "segmented", "an input holds a value");
+  if (component.kind === "radio_group" && (component.selected ?? null) === null) return "";
+  invariant(CHOICE_KINDS.has(component.kind), "an input holds a value");
   return component.choices[component.selected].value;
 }
 
-/** The value a select or segmented input shows and sends: the owner's pick while the
- * current choices still offer it, else the selected choice. Inputs: the component and the
- * held value. Output: the value of one current choice. */
+/** The value a choice input shows and sends: the owner's pick while the current choices still
+ * offer it, else the selected choice. Inputs: the component and the held value. Output: the
+ * value of one current choice, or empty text when a radio group has none picked. */
 export function offeredValue(component, value) {
   invariant(component.choices.length > 0, "a choice input offers a choice");
   const offered = component.choices.some((choice) => choice.value === value);
@@ -68,6 +73,16 @@ export function button(key, component) {
     on: "act",
     arg: actionArg(component.action),
   });
+}
+
+/** A button that waits for its inputs, with the reason it is off beside it; one with no needs is
+ * left as it is. Inputs: the drawn button, the component and the DOM id scope. */
+export function waiting(drawn, component, scope) {
+  if (!component.needs) return drawn;
+  const id = domId(scope, "why", component.action.id);
+  const off = { ...drawn, key: "button", attrs: { ...drawn.attrs, "aria-disabled": "true", "aria-describedby": id } };
+  const why = h("span", "why", "ui-why", { attrs: { id }, text: component.needs.why });
+  return h("span", drawn.key, "ui-needs", { needs: component.needs.any, kids: [off, why] });
 }
 
 /** A list row or card, a pressable button when it has an action. The open row of a list says so.
@@ -140,30 +155,33 @@ function choiceInput(component, first) {
   return { id, kind, first, choices, selected, saves: Boolean(component.change) };
 }
 
-function markChoices(node, value) {
+/** The choices with the picked one checked and one Tab stop: the choice the focus was moved to,
+ * else the picked one, else the first. Inputs: the group, the picked value and that choice. */
+function markChoices(node, value, near) {
+  const { values } = node.arg;
+  const stop = [near, value].find((each) => values.includes(each)) ?? values[0];
   return {
     ...node,
-    kids: node.kids.map((radio) => {
-      const checked = radio.arg.value === value;
-      return {
-        ...radio,
-        attrs: { ...radio.attrs, "aria-checked": String(checked), tabindex: checked ? "0" : "-1" },
-      };
-    }),
+    kids: node.kids.map((radio) => ({
+      ...radio,
+      attrs: {
+        ...radio.attrs, "aria-checked": String(radio.arg.value === value), tabindex: radio.arg.value === stop ? "0" : "-1",
+      },
+    })),
   };
 }
 
-/** A segmented control: its name above a radio group of buttons. A name the page printed
- * just before is not drawn again, and the group then carries it unseen. Inputs: key,
- * component, the DOM id scope and the last heading or text drawn. */
-export function segmented(key, component, scope, said) {
+/** A choice of one: its name above a radio group of buttons. A name the page printed just
+ * before is not drawn again, and the group then carries it unseen. Inputs: key, component, the
+ * DOM id scope, the last heading or text drawn, the class and the handler of its keys. */
+function choiceOfOne(key, component, scope, said, cls, on) {
   const first = firstValue(component);
   const values = component.choices.map((choice) => choice.value);
   const nameId = domId(scope, "segmentedname", component.id);
   const shown = said !== component.label;
-  const group = h("div", "control", "segmented", {
+  const group = h("div", "control", cls, {
     attrs: { role: "radiogroup", ...(shown ? { "aria-labelledby": nameId } : { "aria-label": component.label }) },
-    on: "arrows",
+    on,
     arg: saving({ id: component.id, values }, component),
     input: choiceInput(component, first),
     kids: component.choices.map((choice, at) => h("button", `b${at}`, "", {
@@ -174,8 +192,16 @@ export function segmented(key, component, scope, said) {
     })),
   });
   const name = shown ? [h("span", "name", "label", { attrs: { id: nameId }, text: component.label })] : [];
-  return h("div", key, "segmented-field", { kids: [...name, markChoices(group, first)] });
+  return h("div", key, `${cls}-field`, { kids: [...name, markChoices(group, first)] });
 }
+
+/** A segmented control, whose arrows pick. Inputs: key, component, the DOM id scope and the
+ * last heading or text drawn. */
+export const segmented = (key, component, scope, said) => choiceOfOne(key, component, scope, said, "segmented", "arrows");
+
+/** A radio group, one choice on each line, that may start with none picked. Its arrows move the
+ * focus and pick nothing. Inputs: as segmented. */
+export const radioGroup = (key, component, scope, said) => choiceOfOne(key, component, scope, said, "radio-group", "rove");
 
 /** A switch: a button with the on or off word and its label. Inputs: key, component, scope. */
 export function toggle(key, component, scope) {
@@ -256,8 +282,7 @@ function settled(input, old, typing) {
   const drafted = input.kind === "field" && input.id === typing && old?.value !== old?.first;
   const same = old !== undefined && old.first === input.first && input.saves !== true;
   const kept = same || drafted ? old.value : input.first;
-  const choice = input.kind === "select" || input.kind === "segmented";
-  return choice ? offeredValue(input, kept) : kept;
+  return CHOICE_KINDS.has(input.kind) ? offeredValue(input, kept) : kept;
 }
 
 /** The held entries of folds and menus that only changed their name, by the new name: when as
@@ -277,7 +302,7 @@ function renamed(inputs, held) {
 }
 
 const COUNTER = /\.turn\d+$/u;
-const TYPED_KINDS = new Set(["field", "select", "segmented", "switch"]);
+const TYPED_KINDS = new Set(["field", "switch", ...CHOICE_KINDS]);
 export const KEPT_TYPED_MAX = 64;
 
 /** Which actions read each input, and which inputs save on a pick. Inputs: the node and the
@@ -331,11 +356,11 @@ export function settle(tree, held, typing, kept = []) {
     const at = own < 0 ? kept.findIndex((entry) => samePlace(entry, input, readers)) : own;
     const [was] = at < 0 ? [] : kept.splice(at, 1);
     const back = was !== undefined && (was.first === input.first || (input.first === "" && was.first === was.value));
-    const choice = input.kind === "select" || input.kind === "segmented";
     let value = settled(input, old, typing);
-    if (back) value = choice ? offeredValue(input, was.value) : was.value;
+    if (back) value = CHOICE_KINDS.has(input.kind) ? offeredValue(input, was.value) : was.value;
     const typed = !saving.has(input.id) && TYPED_KINDS.has(input.kind) && (back || (old?.typed === true && old.value === value));
-    next.set(input.id, { first: input.first, value, title: input.title, kind: input.kind, takers: readers, typed });
+    const near = old?.near === undefined ? {} : { near: old.near };
+    next.set(input.id, { first: input.first, value, title: input.title, kind: input.kind, takers: readers, typed, ...near });
   }
   held.clear();
   for (const [id, entry] of next) held.set(id, entry);
@@ -359,10 +384,20 @@ function liveNode(node, held) {
   switch (input.kind) {
     case "field": case "select": return { ...node, value: entry.value };
     case "switch": return { ...node, attrs: { ...node.attrs, "aria-checked": entry.value } };
-    case "segmented": return markChoices(node, entry.value);
+    case "segmented": case "radio_group": return markChoices(node, entry.value, entry.near);
     case "fold": case "menu": return opened(node, entry.value === "true");
     default: return markTabs(node, Number(entry.value));
   }
+}
+
+const given = (entry) => (entry?.kind === "switch" ? entry.value === "true" : (entry?.value ?? "").trim() !== "");
+
+/** A waiting button as the held values leave it: on and alone once one of its inputs holds
+ * something, else off beside its reason. */
+function awaited(node, held) {
+  if (!node.needs.some((id) => given(held.get(id)))) return node;
+  const { "aria-disabled": _off, "aria-describedby": _why, ...attrs } = node.kids[0].attrs;
+  return { ...node, kids: [{ ...node.kids[0], attrs }] };
 }
 
 /** The view tree with every input's held value in it. A node with no input below it stays
@@ -371,6 +406,7 @@ export function resolve(node, held) {
   const kids = node.kids.map((kid) => resolve(kid, held));
   const moved = kids.some((kid, at) => kid !== node.kids[at]);
   const next = moved ? { ...node, kids } : node;
+  if (node.needs) return awaited(next, held);
   return node.input ? liveNode(next, held) : next;
 }
 

@@ -4,7 +4,10 @@ export type KeyHint = { readonly keys: string; readonly meaning: string };
 export type Look = "primary" | "quiet" | "danger";
 /** What an owner key or click asks `act` to do: a page-unique id and the input ids it takes. */
 export type Action = { readonly id: string; readonly inputs?: readonly string[] };
-/** One option of a select or segmented control: the value sent and the label shown. */
+/** What a button waits for: it stays off, with `why` beside it, until one of the `any` inputs
+ * holds something: a field more than blanks, a switch on, a radio group a pick. */
+export type Needs = { readonly any: readonly string[]; readonly why: string };
+/** One option of a select, segmented control or radio group: the value sent and the label shown. */
 export type Choice = { readonly value: string; readonly label: string };
 /** The colour role of a text, chip or notice, mapped by each client to its own theme. */
 export type Tone = "normal" | "muted" | "accent" | "success" | "warning" | "danger";
@@ -32,13 +35,15 @@ export type ChartBar = {
  * is reserved for the clients and refused in any page. A split holds exactly two children; a
  * grid sets its children in rows of 1 to GRID_COLUMNS_MAX cells; a form submits every input
  * under it, in drawing order. A message is one author, tone, plain text and optional time. A
- * meter is one share of a whole: `percent` from 0 to 100 as a bar, and the words that say it. */
+ * meter is one share of a whole: `percent` from 0 to 100 as a bar, and the words that say it. A
+ * radio group takes one of its choices and may start with none picked. */
 export type Component =
   | { readonly kind: "stack"; readonly direction: "row" | "column"; readonly gap: number }
   | { readonly kind: "heading"; readonly text: string }
   | { readonly kind: "text"; readonly text: string; readonly tone: Tone }
   | { readonly kind: "button"; readonly label: string; readonly action: Action;
-      readonly key?: string | null; readonly look?: Look | null; readonly icon?: string | null }
+      readonly key?: string | null; readonly look?: Look | null; readonly icon?: string | null;
+      readonly needs?: Needs | null }
   | { readonly kind: "list"; readonly selectable: boolean }
   | { readonly kind: "list_row"; readonly action?: Action | null; readonly icon?: string | null;
       readonly current?: boolean | null }
@@ -50,6 +55,8 @@ export type Component =
   | { readonly kind: "select" | "segmented"; readonly id: string; readonly label: string;
       readonly choices: readonly Choice[]; readonly selected: number;
       readonly change?: Action | null }
+  | { readonly kind: "radio_group"; readonly id: string; readonly label: string;
+      readonly choices: readonly Choice[]; readonly selected?: number | null }
   | { readonly kind: "switch"; readonly id: string; readonly label: string;
       readonly on: boolean; readonly change?: Action | null }
   | { readonly kind: "dialog" | "drawer"; readonly title: string; readonly close?: string | null }

@@ -28,7 +28,7 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
     if (state.kind === "stopped") {
       picks.clear(plugin);
       presses.drop(plugin);
-      ask.drop(plugin);
+      answers.drop(plugin);
       session?.close(plugin.name, false);
     }
     if (state.kind === "drawn") freshness.drawn(plugin, state.reply.kinds);
@@ -43,12 +43,18 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
     drawn(plugin, state.reply, from);
   }
 
+  /** Starts or ends the moment a plugin's page hears no press, and forgets an earlier one.
+   * Inputs: the plugin and whether it starts. */
+  function hush(plugin, starts) {
+    if (plugin.quiet !== null) timers.clear(plugin.quiet);
+    plugin.quiet = starts ? timers.set(() => { plugin.quiet = null; }, ACT_DWELL_MS) : null;
+  }
+
   /** Drops acts for a moment after the draw that follows a plugin's own act, so a second
    * press never lands on a page the owner has not seen. Input: the plugin. */
   function dwell(plugin) {
     plugin.acted = false;
-    plugin.quiet = true;
-    timers.set(() => { plugin.quiet = false; }, ACT_DWELL_MS);
+    hush(plugin, true);
   }
 
   function actSettled(plugin) {
@@ -68,7 +74,8 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
   }
 
   function start(plugin) {
-    Object.assign(plugin, { last: null, acted: false, quiet: false });
+    Object.assign(plugin, { last: null, acted: false });
+    hush(plugin, false);
     freshness.reset(plugin);
     picks.clear(plugin);
     presses.reset(plugin);
@@ -109,7 +116,7 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
     if (plugins.get(plugin.key) !== plugin) return;
     plugin.handle?.close();
     plugins.delete(plugin.key);
-    ask.drop(plugin);
+    answers.drop(plugin);
     if (!sibling(plugin)) session?.close(plugin.name, true);
   }
 
@@ -126,7 +133,7 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
       let plugin = plugins.get(key);
       const first = plugin === undefined;
       if (first) {
-        plugin = { key, name, page, target: entry.target, title, handle: null, users: new Set(), last: null };
+        plugin = { key, name, page, target: entry.target, title, handle: null, users: new Set(), last: null, quiet: null };
         plugins.set(key, plugin);
       }
       plugin.users.add(entry);
@@ -136,17 +143,19 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
       notices.show(entry);
     },
 
-    /** Takes a page off its plugin. A plugin no page uses is retired, after its held picks
-     * are sent. Input: the page entry. */
+    /** Takes a page off its plugin. A plugin no page uses has what it asks the owner declined
+     * and is retired, after its held picks are sent. Input: the page entry. */
     release(entry) {
       const { plugin } = entry;
       plugin.users.delete(entry);
       presses.drop(plugin);
-      if (plugin.users.size === 0 && !picks.waiting(plugin)) retire(plugin);
+      if (plugin.users.size > 0) return;
+      answers.drop(plugin);
+      if (!picks.waiting(plugin)) retire(plugin);
     },
 
     reopen(plugin) {
-      ask.drop(plugin);
+      answers.drop(plugin);
       plugin.handle?.close();
       plugin.handle = null;
       start(plugin);
@@ -154,7 +163,7 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
 
     /** Whether a press on this plugin's page is dropped unheard. Inputs: the plugin and
      * whether the press is a pick, which is always heard. */
-    deaf: (plugin, pick) => (plugin.quiet || presses.late()) && !pick,
+    deaf: (plugin, pick) => (plugin.quiet !== null || presses.late()) && !pick,
 
     /** Sends a press to its plugin, or keeps it until the plugin can take it. Inputs: the
      * plugin and the press, with id, inputs, whether it is a pick and offered. Output: whether

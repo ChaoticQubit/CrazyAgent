@@ -84,11 +84,7 @@ function waiting(read: Status, client: Client): readonly Tree[] {
   ];
 }
 
-function body(read: Status, client: Client): readonly Tree[] {
-  if (read.problem === "github_sign_in_unavailable") {
-    return notice("Signing in to GitHub is off on Linux in this version.", "warning");
-  }
-  const problem = notice(read.problem === null ? "" : sentence(read.problem));
+function step(read: Status, client: Client): readonly Tree[] {
   if (read.state === "signed_in") {
     return [
       text(`Signed in as ${clean(read.login ?? "")}`),
@@ -96,10 +92,21 @@ function body(read: Status, client: Client): readonly Tree[] {
       row(button("Clone a repository", "clone-open", [], { look: "primary" }), button("Sign out of GitHub", "sign-out", [], { look: "danger" })),
     ];
   }
-  if (read.state === "starting") return [...problem, text("Asking GitHub for a code..."), cancel()];
-  if (read.state === "checking") return [...problem, text("Checking the sign-in with GitHub..."), cancel()];
-  if (read.state === "waiting") return [...problem, ...waiting(read, client)];
-  return [...problem, ...signedOut()];
+  if (read.state === "starting") return [text("Asking GitHub for a code..."), cancel()];
+  if (read.state === "checking") return [text("Checking the sign-in with GitHub..."), cancel()];
+  return read.state === "waiting" ? waiting(read, client) : signedOut();
+}
+
+/** What went wrong with the sign-in, over a card of the account or of the step the owner is at.
+ * Inputs: the sign-in and the client. Output: the trees. */
+function body(read: Status, client: Client): readonly Tree[] {
+  if (read.problem === "github_sign_in_unavailable") {
+    return notice("Signing in to GitHub is off on Linux in this version.", "warning");
+  }
+  return [
+    ...notice(read.problem === null ? "" : sentence(read.problem)),
+    el({ kind: "card", action: null }, heading("Your account"), ...step(read, client)),
+  ];
 }
 
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {

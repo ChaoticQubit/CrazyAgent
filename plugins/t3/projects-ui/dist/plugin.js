@@ -1402,7 +1402,7 @@ const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
   label        , id        , inputs                    = [],
-  drawn                                                   = {},
+  drawn                                                                           = {},
 )       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
@@ -4681,10 +4681,16 @@ return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, e
 })();
 
 const __m24 = (() => {
+const TICK = "clock.Tick";
+return { TICK };
+})();
+
+const __m25 = (() => {
 const { counts: running } = __m5;
 const { list } = __m3;
 const { counts: waiting } = __m23;
-const { actionable, clean, el, stack, text } = __m4;
+const { actionable, clean, el, reply, stack, text } = __m4;
+const { TICK } = __m24;
 const NAV_KINDS = [
   "projects.ProjectsChanged",
   "agent_desk.AgentsChanged",
@@ -4759,9 +4765,9 @@ function counted(count        , tone                       , words        )     
   return count > 0 ? [el({ kind: "status_chip", tone, text: `${count}` }), text(words, "muted")] : [];
 }
 
-async function navPage(host      )                {
+async function navPage(host      )                       {
   const page = await listed(host);
-  if (page === null) return text("Projects unavailable", "muted");
+  if (page === null) return reply(text("Projects unavailable", "muted"), [...NAV_KINDS, TICK]);
   const agents = await agentsRunning(host);
   const questions = await questionsWaiting(host);
   const rows = page.cards.map((project) => {
@@ -4771,11 +4777,11 @@ async function navPage(host      )                {
       ...liveParts(agents?.get(project.id) ?? 0, questions.get(project.id) ?? 0),
     );
   });
-  return stack(
+  return reply(stack(
     text("Projects", "muted"),
     el({ kind: "list", selectable: false }, ...rows),
     ...(page.more ? [text("More projects are on Home", "muted")] : []),
-  );
+  ), NAV_KINDS);
 }
 return { NAV_KINDS, CARDS_PER_PAGE, read, opens, agentsRunning, questionsWaiting, liveParts, navPage };
 })();
@@ -4787,7 +4793,7 @@ const { actionable, button, clean, el, heading, icon, reply, row, stack, text } 
 const { createAct, createPage, creating } = __m19;
 const { adding, existingAct, existingPage } = __m20;
 const { gotoPage, search } = __m22;
-const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m24;
+const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m25;
 const { runAct, runsSection, title } = __m15;
 
 const KINDS = ["projects.ProjectsChanged"];
@@ -4886,7 +4892,7 @@ async function grid(host      )                {
 }
 
 async function render(host      , input             )                       {
-  if (input.page === "nav") return reply(await navPage(host), NAV_KINDS);
+  if (input.page === "nav") return navPage(host);
   if (input.page === "goto") {
     const project = input.target.kind === "project" ? input.target.id : null;
     return reply(await gotoPage(host, project), ["agent_desk.AgentsChanged"]);

@@ -89,6 +89,20 @@ test("a project with running agents and waiting questions says both after its na
   ]);
 });
 
+test("a sidebar that could not read the projects reads them again by itself, and then only on news", async () => {
+  let down = true;
+  const { "projects.cards": cards, "projects.list": list, ...rest } = served(projects(1));
+  const answer = (served) => (input) => (down ? refused("offline") : typeof served === "function" ? served(input) : served);
+  const plugin = await loadPlugin("projects-ui", { ...rest, "projects.cards": answer(cards), "projects.list": answer(list) });
+  const lost = await plugin.render({ page: "nav" });
+  assert.deepEqual(texts(lost.page), ["Projects unavailable"]);
+  assert.ok(lost.kinds.includes("clock.Tick") && lost.kinds.includes("projects.ProjectsChanged"));
+  down = false;
+  const back = await plugin.render({ page: "nav" });
+  assert.deepEqual(actions(back.page), ["go:project:overview:p1"]);
+  assert.ok(!back.kinds.includes("clock.Tick"));
+});
+
 test("refused counts still list the projects, with names kept as text", async () => {
   const plugin = await loadPlugin("projects-ui", {
     ...served([{ id: "p1", name: "<b>x</b>", folder: "<b>x</b>" }]),

@@ -365,6 +365,8 @@ test("Settings draws its sections as links and the later list when nothing is pl
   assert.equal(sections.attrs.get("aria-label"), "Settings sections");
   assert.deepEqual(texts(sections), ["You", "Theme", "Coming in later builds"]);
   assert.ok(texts(root).includes("Master"));
+  const [later] = withClass(root, "settings-later");
+  assert.deepEqual(where(later, (node) => node.tag === "h3").map((node) => node.textContent), ["New pages", "More on the pages you have"]);
   location.hash = "#/home";
   target.emit("hashchange", {});
   assert.deepEqual(texts(sections), []);

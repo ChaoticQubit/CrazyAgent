@@ -13,6 +13,7 @@ const HANDLERS = Object.freeze({
   flip: { events: ["click"], needs: null },
   tab: { events: ["click"], needs: null },
   arrows: { events: ["keydown"], needs: null },
+  rove: { events: ["keydown"], needs: null },
   popup: { events: ["click", "keydown", "focusout"], needs: null },
   overlay: { events: ["keydown", "mousedown", "click"], needs: "act" },
 });
@@ -22,6 +23,12 @@ const TYPING_TAGS = new Set(["INPUT", "TEXTAREA"]);
 const CONTROL_ROLES = new Set(["switch", "tab", "radio", "button", "link", "checkbox"]);
 const STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 });
 const ENDS = Object.freeze({ Home: 0, End: -1 });
+
+/** The place an arrow, Home or End moves to among some choices, going round at both ends. Inputs:
+ * how many there are, the place now and the key. */
+const stepped = (count, at, key) => (Object.hasOwn(ENDS, key) ? ENDS[key] + count : at + STEPS[key] + count) % count;
+
+const off = (attrs) => attrs.disabled !== undefined || attrs["aria-disabled"] === "true";
 
 /** Throws when a mount belief is broken. Inputs: the belief and what it says. */
 function invariant(condition, message) {
@@ -151,6 +158,7 @@ export function createMount(document, container, host) {
     const entry = held.get(id);
     invariant(entry !== undefined, `${id} is a held input`);
     entry.value = value;
+    delete entry.near;
     entry.typed = !["fold", "menu", "tabs"].includes(entry.kind);
     draw();
   }
@@ -167,7 +175,7 @@ export function createMount(document, container, host) {
    * the control's node as it was pressed. Output: a boolean. */
   function offers(rec, node) {
     const { on, arg, attrs } = rec.node;
-    if (attrs.disabled !== undefined || attrs.hidden !== undefined) return false;
+    if (off(attrs) || attrs.hidden !== undefined) return false;
     if (on === node.on && arg.id === node.arg.id && words(rec.node) === words(node)
       && JSON.stringify(arg.inputs) === JSON.stringify(node.arg.inputs)) {
       return arg.inputs.every((id) => !before.has(id) || before.get(id) === held.get(id)?.value);
@@ -263,7 +271,7 @@ export function createMount(document, container, host) {
 
   function closer(rec, id) {
     const { on, arg, attrs } = rec.node;
-    if (on === "act" && arg.id === id && attrs.disabled === undefined) return rec.node;
+    if (on === "act" && arg.id === id && !off(attrs)) return rec.node;
     for (const kid of rec.kids) {
       const found = closer(kid, id);
       if (found !== null) return found;
@@ -345,14 +353,22 @@ export function createMount(document, container, host) {
 
   function step(rec, event) {
     const { id, values, change } = rec.node.arg;
-    const at = values.indexOf(held.get(id).value);
-    const next = Object.hasOwn(ENDS, event.key)
-      ? (ENDS[event.key] + values.length) % values.length
-      : (at + STEPS[event.key] + values.length) % values.length;
+    const next = stepped(values.length, values.indexOf(held.get(id).value), event.key);
     event.preventDefault();
     choose(id, values[next], change);
     const shown = values.indexOf(held.get(id)?.value);
     rec.kids[shown]?.element.focus();
+  }
+
+  /** Moves the focus and the Tab stop between the choices of a radio group, picking none. */
+  function rove(rec, event) {
+    const { id, values } = rec.node.arg;
+    const at = rec.kids.findIndex((kid) => kid.element === document.activeElement);
+    const next = stepped(values.length, Math.max(at, 0), event.key);
+    event.preventDefault();
+    held.get(id).near = values[next];
+    draw();
+    rec.kids[next].element.focus();
   }
 
   function dispatch(rec, type, event) {
@@ -361,7 +377,7 @@ export function createMount(document, container, host) {
     if (event.isTrusted !== true) return;
     const { on, arg } = rec.node;
     const pressed = event.key === "Enter" || event.key === " ";
-    if ((on === "act" || on === "row") && fromControl(rec, event)) return;
+    if ((on === "act" || on === "row") && (off(rec.node.attrs) || fromControl(rec, event))) return;
     if (type === "keydown" && on === "row") {
       if (!pressed || event.metaKey || event.ctrlKey || event.altKey) return;
       event.preventDefault();
@@ -369,9 +385,9 @@ export function createMount(document, container, host) {
     }
     if (on === "popup") return popup(rec, type, event);
     if (on === "overlay") return modal(rec, type, event);
-    if (type === "keydown" && on === "arrows") {
+    if (type === "keydown" && (on === "arrows" || on === "rove")) {
       const handled = Object.hasOwn(STEPS, event.key) || Object.hasOwn(ENDS, event.key);
-      if (handled && !event.metaKey && !event.ctrlKey && !event.altKey) step(rec, event);
+      if (handled && !event.metaKey && !event.ctrlKey && !event.altKey) (on === "rove" ? rove : step)(rec, event);
       return;
     }
     switch (on) {

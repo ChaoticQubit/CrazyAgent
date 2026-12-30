@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use crate::{
     ARROW_CHARS_MAX, Action, CHART_SERIES_MAX, ChartBar, CheckedPage, CheckedReply, Choice, Column,
     Component, DEPTH_MAX, DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, GRID_COLUMNS_MAX, ICON_NAMES,
-    ID_BYTES_MAX, ITEMS_MAX, KEEP_BYTES_MAX, KeyHint, KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node,
-    Page, PageId, REPLY_BYTES_MAX, RenderInput, RenderReply, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN,
-    TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow, UiRefusal, WIDTH_CELLS_MAX,
+    ID_BYTES_MAX, ITEMS_MAX, KEEP_BYTES_MAX, KeyHint, KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Needs,
+    Node, Page, PageId, REPLY_BYTES_MAX, RenderInput, RenderReply, SPLIT_RATIO_MAX,
+    SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow, UiRefusal, WIDTH_CELLS_MAX,
 };
 
 /// Checks what a host is about to hand a plugin's `render`, with the same text rules as a
@@ -160,11 +160,15 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
             action,
             key,
             icon,
+            needs,
             ..
         } => {
             check_text(label, at)?;
             key.as_deref().map_or(Ok(()), |key| check_text(key, at))?;
             check_icon(icon.as_deref(), at)?;
+            needs
+                .as_ref()
+                .map_or(Ok(()), |needs| check_needs(needs, at))?;
             check_action(action, at)
         }
         Component::ListRow { action, icon, .. } => {
@@ -209,6 +213,16 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
             check_text(label, at)?;
             check_choices(choices, *selected, at)?;
             check_change(change.as_ref(), at)
+        }
+        Component::RadioGroup {
+            id,
+            label,
+            choices,
+            selected,
+        } => {
+            check_id(id, at)?;
+            check_text(label, at)?;
+            check_choices(choices, selected.unwrap_or(0), at)
         }
         Component::Tabs {
             id,
@@ -264,6 +278,14 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
 /// Output: as [`check_action`].
 fn check_change(action: Option<&Action>, at: u16) -> Result<(), UiRefusal> {
     action.map_or(Ok(()), |action| check_action(action, at))
+}
+
+/// Checks what a button waits for. Inputs: the needs and the node index. Output: nothing, or
+/// `ui_no_choices` when they name no input, `ui_too_many_items`, or an id or text refusal.
+fn check_needs(needs: &Needs, at: u16) -> Result<(), UiRefusal> {
+    check_items(needs.any.len(), 0, at)?;
+    needs.any.iter().try_for_each(|input| check_id(input, at))?;
+    check_text(&needs.why, at)
 }
 
 /// Checks an icon name. Inputs: the name, if any, and its node index. Output: nothing, or
@@ -398,7 +420,7 @@ fn check_key_list(
     Ok(())
 }
 
-/// Checks the options of a select or segmented control. Inputs: the choices, the selected
+/// Checks the options of a select, segmented control or radio group. Inputs: the choices, the selected
 /// index and the node index. Output: nothing, or an item, id or text refusal.
 fn check_choices(choices: &[Choice], selected: u16, at: u16) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
@@ -511,7 +533,7 @@ fn check_id(id: &str, at: u16) -> Result<(), UiRefusal> {
 }
 
 /// Checks one node's children against the page: a leaf has none, each index is in range, a
-/// list holds only rows, a row sits only in a list, a menu holds at most [`ITEMS_MAX`] buttons, tabs have one child per label, and a
+/// list holds only rows, a row sits only in a list, a menu holds at most [`ITEMS_MAX`] buttons and none with needs, tabs have one child per label, and a
 /// split has exactly two. Inputs: the page, the node and its index. Output: nothing, or the
 /// refusal.
 fn check_children(page: &Page, node: &Node, at: u16) -> Result<(), UiRefusal> {
@@ -536,7 +558,7 @@ fn check_children(page: &Page, node: &Node, at: u16) -> Result<(), UiRefusal> {
         let Some(below) = page.nodes.get(usize::from(child)) else {
             return Err(refuse("ui_child_out_of_range", Some(at)));
         };
-        if is_menu && !matches!(below.component, Component::Button { .. }) {
+        if is_menu && !matches!(below.component, Component::Button { needs: None, .. }) {
             return Err(refuse("ui_menu_child_not_button", Some(child)));
         }
         let is_row = matches!(below.component, Component::ListRow { .. });
@@ -595,9 +617,9 @@ pub(crate) fn check_tree(page: &Page) -> Result<(), UiRefusal> {
     Ok(())
 }
 
-/// Checks the ids of a page: input ids (field, select, segmented, switch, tabs) and form ids
-/// are unique together, action ids are unique, and every action input names an input of the
-/// page (a form id is not one). Input: the page. Output: nothing, or `ui_duplicate_id`,
+/// Checks the ids of a page: input ids (field, select, segmented, radio group, switch, tabs)
+/// and form ids are unique together, action ids are unique, and every action input and every
+/// input a button needs names an input of the page (a form id is not one). Input: the page. Output: nothing, or `ui_duplicate_id`,
 /// `ui_duplicate_action` or `ui_unknown_input`.
 fn check_ids(page: &Page) -> Result<(), UiRefusal> {
     let mut inputs: BTreeSet<&str> = BTreeSet::new();
@@ -624,7 +646,15 @@ fn check_ids(page: &Page) -> Result<(), UiRefusal> {
     }
     for (index, node) in page.nodes.iter().enumerate() {
         let at = u16::try_from(index).expect("a page holds at most NODES_MAX nodes");
-        let mut wanted = actions_of(&node.component).flat_map(|action| &action.inputs);
+        let needed = match &node.component {
+            Component::Button {
+                needs: Some(needs), ..
+            } => &needs.any[..],
+            _ => &[],
+        };
+        let mut wanted = actions_of(&node.component)
+            .flat_map(|action| &action.inputs)
+            .chain(needed);
         if wanted.any(|input| !inputs.contains(input.as_str())) {
             return Err(refuse("ui_unknown_input", Some(at)));
         }
@@ -635,7 +665,7 @@ fn check_ids(page: &Page) -> Result<(), UiRefusal> {
 }
 
 /// Checks each form of a page: no form lies under it, and its submit names exactly the
-/// field, select, segmented and switch ids under it, in drawing order (a tabs id is
+/// field, select, segmented, radio group and switch ids under it, in drawing order (a tabs id is
 /// navigation, not form data). Each node is walked by at most one form, since a nested form
 /// is refused when it is reached. Input: a page that passed [`check_tree`]. Output: nothing,
 /// or `ui_form_in_form` at the nested form, or `ui_form_inputs` at the form.
@@ -675,6 +705,7 @@ fn input_id(component: &Component) -> Option<&str> {
         Component::Field { id, .. }
         | Component::Select { id, .. }
         | Component::Segmented { id, .. }
+        | Component::RadioGroup { id, .. }
         | Component::Switch { id, .. }
         | Component::Tabs { id, .. } => Some(id),
         _ => None,

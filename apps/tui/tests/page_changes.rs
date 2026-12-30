@@ -76,6 +76,22 @@ fn field(id: &str, focus: bool) -> Value {
         "focus": focus })
 }
 
+const WHY: &str = "Pick one, or write a comment.";
+
+fn radios(values: &[&str]) -> Value {
+    let choices: Vec<Value> = values
+        .iter()
+        .map(|value| json!({ "value": value, "label": format!("Take {value}") }))
+        .collect();
+    json!({ "kind": "radio_group", "id": "pick", "label": "Pick one", "choices": choices,
+        "selected": null })
+}
+
+fn answer(any: &[&str]) -> Value {
+    json!({ "kind": "button", "label": "Answer", "action": action("answer", any),
+        "needs": { "any": any, "why": WHY } })
+}
+
 impl Probe {
     fn new(reply: Value) -> Self {
         let places = Places {
@@ -365,6 +381,88 @@ fn the_buttons_and_the_menu_inside_a_list_row_are_drawn_and_pressed() {
     probe.press(&[Key::Tab, ENTER]);
     probe.press(&[Key::Tab, ENTER]);
     assert_eq!(probe.sent(), ["Dismiss ", "Schedule "]);
+}
+
+#[test]
+fn a_radio_group_starts_empty_and_arrows_move_without_picking() {
+    let mut probe = Probe::new(page(&[
+        radios(&["a", "b", "c"]),
+        answer(&["pick"]),
+        button("Other"),
+    ]));
+    let drawn = probe.text();
+    assert!(drawn.contains("Pick one"), "{drawn}");
+    assert!(drawn.contains("( ) \u{25b8}Take a"), "{drawn}");
+    assert!(!drawn.contains("(*)"), "{drawn}");
+    probe.press(&[Key::Down, RIGHT]);
+    let drawn = probe.text();
+    assert!(drawn.contains("( ) \u{25b8}Take c"), "{drawn}");
+    assert!(!drawn.contains("(*)"), "{drawn}");
+    probe.press(&[RIGHT, Key::Left]);
+    assert!(
+        probe.text().contains("\u{25b8}Take c"),
+        "sideways goes round"
+    );
+    probe.press(&[Key::Tab, Key::Tab, ENTER]);
+    assert_eq!(
+        probe.sent(),
+        ["Other "],
+        "one stop, then Answer, then Other"
+    );
+}
+
+#[test]
+fn space_picks_the_choice_at_the_cursor_and_the_last_pick_is_sent() {
+    let mut probe = Probe::new(page(&[radios(&["a", "b", "c"]), answer(&["pick"])]));
+    probe.press(&[Key::Char(' '), Key::Down, Key::Char(' ')]);
+    let drawn = probe.text();
+    assert!(drawn.contains("(*) \u{25b8}Take b"), "{drawn}");
+    assert_eq!(drawn.matches("(*)").count(), 1, "{drawn}");
+    probe.redraw();
+    assert!(probe.text().contains("(*) \u{25b8}Take b"));
+    probe.press(&[Key::Tab, ENTER]);
+    assert_eq!(probe.sent(), ["answer b"]);
+}
+
+#[test]
+fn up_and_down_leave_a_radio_group_at_its_ends() {
+    let mut probe = Probe::new(page(&[
+        button("First"),
+        radios(&["a", "b"]),
+        button("Last"),
+    ]));
+    probe.press(&[Key::Down, Key::Down, Key::Down, ENTER]);
+    probe.press(&[Key::Up, Key::Up, Key::Up, ENTER]);
+    assert_eq!(probe.sent(), ["Last ", "First "]);
+}
+
+#[test]
+fn a_button_that_needs_a_pick_says_why_and_sends_nothing_until_there_is_one() {
+    let reply = |values: &[&str]| {
+        page(&[
+            radios(values),
+            field("note", false),
+            answer(&["pick", "note"]),
+        ])
+    };
+    let mut probe = Probe::new(reply(&["a", "b"]));
+    assert!(
+        probe.text().contains(&format!("[ Answer ] {WHY}")),
+        "{}",
+        probe.text()
+    );
+    probe.press(&[Key::Tab, Key::Tab, ENTER]);
+    assert!(probe.sent().is_empty());
+    probe.press(&[Key::BackTab, Key::Char(' '), Key::Tab, ENTER]);
+    assert!(probe.sent().is_empty(), "a blank is no comment");
+    probe.press(&[Key::BackTab, Key::BackTab, ENTER]);
+    assert!(!probe.text().contains(WHY), "{}", probe.text());
+    *probe.reply.borrow_mut() = reply(&["x", "y"]);
+    probe.redraw();
+    assert!(probe.text().contains(WHY), "the pick is no longer offered");
+    assert!(!probe.text().contains("(*)"));
+    probe.press(&[Key::Tab, Key::Char('n'), Key::Tab, ENTER]);
+    assert_eq!(probe.sent().len(), 1, "a comment is enough");
 }
 
 #[test]
