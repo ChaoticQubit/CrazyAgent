@@ -1096,6 +1096,21 @@ pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
     fs::remove_dir_all(folder)
 }
 
+/// Moves a folder something else than the host could write to, whole and in one step. Inputs:
+/// its path and the new one on the same disk, neither with a link in it. Output: done, or the
+/// error with everything where it was, `ResourceBusy` for a folder a disk is mounted in.
+#[cfg(unix)]
+pub(crate) fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::fd::AsFd as _;
+    let ((parent, name), (into, new)) = (parent_of(from)?, parent_of(to)?);
+    Ok(removal::move_tree(
+        parent.as_fd(),
+        &name,
+        into.as_fd(),
+        &new,
+    )?)
+}
+
 /// Removes a run's agent folder tree, refusing when no layout is set. Input: the folder.
 /// Output: done, or the error.
 fn remove_agent_tree(folder: &Path) -> io::Result<()> {

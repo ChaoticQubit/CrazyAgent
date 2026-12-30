@@ -99,6 +99,30 @@ fn remove_names(parent: BorrowedFd<'_>, name: &CStr, names_left: u64) -> Result<
     Err(Errno::BUSY)
 }
 
+/// Moves one name of an open folder to another folder of the same disk in one step, once a folder
+/// this user shut or locked is opened up. Inputs: the folder and the name, and the folder it goes
+/// to and its name there, which nothing has.
+///
+/// # Errors
+///
+/// Why everything is where it was: `BUSY` for a folder with a disk mounted in it.
+pub(super) fn move_tree(
+    parent: BorrowedFd<'_>,
+    name: &CStr,
+    into: BorrowedFd<'_>,
+    to: &CStr,
+) -> Result<()> {
+    let found = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if is_folder(&found) {
+        let folder = opened(parent, name, &found)?;
+        let at = handle_path(folder.as_fd()).map_err(|_| Errno::IO)?;
+        if !disks_in(&at)?.is_empty() {
+            return Err(Errno::BUSY);
+        }
+    }
+    insisted(parent, name, &found, || renameat(parent, name, into, to))
+}
+
 /// One removal: its open top folder, the disk it stays on, the folders that lead to another
 /// disk and the folders moved up to the top, each named by [`Walk::numbered`] and its place in
 /// the count.
