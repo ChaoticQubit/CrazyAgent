@@ -3,8 +3,8 @@ import test from "node:test";
 import { loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const ACCESS = { page: "settings-access", target: { kind: "project", id: "p1" } };
-const FILES = "Editor changes in agent folders";
-const HOOKS = "Git in the editor runs the project's hooks";
+const FILES = "IDE changes in agent folders";
+const HOOKS = "IDE git runs the project's hooks";
 
 /** The project page over a stored policy that a save replaces. Inputs: the policy as text or
  * null and what the host answers instead. Output: the plugin and the stored state. */
@@ -58,7 +58,7 @@ test("a pick saves at once and keeps everything else that is stored", async () =
   ]);
   const page = (await plugin.render(ACCESS)).page;
   const lines = texts(page);
-  assert.equal(lines[lines.indexOf("Editor") + 1], "Saved");
+  assert.equal(lines[lines.indexOf("IDE") + 1], "Saved");
   assert.equal(controls(page).get("editor-files").selected, 2);
 });
 

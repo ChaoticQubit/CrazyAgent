@@ -3570,21 +3570,21 @@ const filesOf = (policy        )        => FILES.find((each) => each.value === p
 const hooksOf = (policy        )         => String(policy.ide_git_hooks === true);
 
 function editorChoices(held              , waiting         )         {
-  if (waiting) return [titled("Editor", false), text(WAITS, "muted")];
+  if (waiting) return [titled("IDE", false), text(WAITS, "muted")];
   const policy = policyOf(held);
   const [files, hooks] = [filesOf(policy), hooksOf(policy)];
   made.drawn("files", files);
   made.drawn("hooks", hooks);
   const selected = FILES.findIndex((each) => each.value === files);
   return [
-    titled("Editor", saved),
+    titled("IDE", saved),
     el({
-      kind: "segmented", id: "editor-files", label: "Editor changes in agent folders", choices: FILES.map(({ value, label }) => ({ value, label })),
+      kind: "segmented", id: "editor-files", label: "IDE changes in agent folders", choices: FILES.map(({ value, label }) => ({ value, label })),
       selected, change: { id: `editor:files:${files}`, inputs: ["editor-files"] },
     }),
     text(policy.access === "full" ? FULL : FILES[selected].means, "muted"),
     el({
-      kind: "switch", id: "editor-hooks", label: "Git in the editor runs the project's hooks", on: hooks === "true",
+      kind: "switch", id: "editor-hooks", label: "IDE git runs the project's hooks", on: hooks === "true",
       change: { id: `editor:hooks:${hooks}`, inputs: ["editor-hooks"] },
     }),
     text(HOOKS_HELP, "muted"),

@@ -31,21 +31,21 @@ const hooksOf = (policy: Stored): string => String(policy.ide_git_hooks === true
 /** The two choices about the project's editor. Inputs: the stored policy and whether a pick
  * above waits to be saved, which one saved here would drop. Output: the trees. */
 export function editorChoices(held: StoredPolicy, waiting: boolean): Tree[] {
-  if (waiting) return [titled("Editor", false), text(WAITS, "muted")];
+  if (waiting) return [titled("IDE", false), text(WAITS, "muted")];
   const policy = policyOf(held);
   const [files, hooks] = [filesOf(policy), hooksOf(policy)];
   made.drawn("files", files);
   made.drawn("hooks", hooks);
   const selected = FILES.findIndex((each) => each.value === files);
   return [
-    titled("Editor", saved),
+    titled("IDE", saved),
     el({
-      kind: "segmented", id: "editor-files", label: "Editor changes in agent folders", choices: FILES.map(({ value, label }) => ({ value, label })),
+      kind: "segmented", id: "editor-files", label: "IDE changes in agent folders", choices: FILES.map(({ value, label }) => ({ value, label })),
       selected, change: { id: `editor:files:${files}`, inputs: ["editor-files"] },
     }),
     text(policy.access === "full" ? FULL : FILES[selected].means, "muted"),
     el({
-      kind: "switch", id: "editor-hooks", label: "Git in the editor runs the project's hooks", on: hooks === "true",
+      kind: "switch", id: "editor-hooks", label: "IDE git runs the project's hooks", on: hooks === "true",
       change: { id: `editor:hooks:${hooks}`, inputs: ["editor-hooks"] },
     }),
     text(HOOKS_HELP, "muted"),
