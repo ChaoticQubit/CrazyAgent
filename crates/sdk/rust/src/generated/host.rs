@@ -1449,6 +1449,12 @@ pub trait Host {
         program: alloc::string::String,
     ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
 
+    /// Calls programs.refused (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_refused(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
+
     /// Calls programs.pin (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn programs_pin(
         &self,

@@ -2477,6 +2477,8 @@ interface programs {
 
   elsewhere: func(program: string) -> result<option<string>, refusal>;
 
+  refused: func(program: string) -> result<option<string>, refusal>;
+
   pin: func(program: string) -> result<option<programs-pin>, refusal>;
 }
 

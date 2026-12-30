@@ -8053,6 +8053,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls programs.refused (programs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_refused(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        self.caller.call(
+            &programs::REFUSED,
+            program,
+            |program| programs::check_refused_input(program),
+            |program| {
+                self.providers
+                    .programs
+                    .refused(self.caller.plugin(), program)
+            },
+            programs::check_refused_output,
+        )
+    }
+
     /// Calls programs.pin (programs.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn programs_pin(
