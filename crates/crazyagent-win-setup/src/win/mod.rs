@@ -1,10 +1,11 @@
+mod accounts;
 mod elevate;
 mod program;
 mod registry;
 mod sys;
 
 use crate::request::{Access, Ended, Setup};
-use crate::steps::{self, Computer, Left, Record, Spot, Trouble};
+use crate::steps::{self, Computer, Drive, Left, Record, Spot, Trouble};
 use crate::{task, text};
 use crazyagent_win_sandbox::places::Kind;
 use crazyagent_win_sandbox::{
@@ -82,10 +83,19 @@ impl Computer for Windows {
         registry::remove().map_err(|error| trouble("the record cannot be removed", error))
     }
 
-    fn drives(&self) -> Vec<String> {
+    fn deleted(&self, account: &str) -> bool {
+        accounts::deleted(account)
+    }
+
+    fn drives(&self) -> Vec<Drive> {
         fixed_drives()
             .iter()
-            .map(|drive| drive.path().to_owned())
+            .filter_map(|drive| {
+                Some(Drive {
+                    volume: drive.path().to_owned(),
+                    letter: drive.letter()?,
+                })
+            })
             .collect()
     }
 
@@ -275,7 +285,8 @@ pub fn access(request: &Access) -> Told {
             Access::Devices => listed(&steps::devices(&computer)),
             Access::Withdraw(account) => match steps::withdraw(&computer, account) {
                 Ok(Left::Nothing) => return Ok((Ended::Done, String::new())),
-                Ok(Left::ForOthers) => (Ended::Done, String::new()),
+                Ok(Left::Away(letters)) => return Ok((Ended::Away, steps::away(&letters))),
+                Ok(Left::ForOthers) => (Ended::Others, String::new()),
                 Ok(Left::Some(troubles)) => listed(&troubles),
                 Err(trouble) => failed(trouble.words),
             },
@@ -292,14 +303,28 @@ pub fn access(request: &Access) -> Told {
 
 /// Takes back what the step did for this account, when it did anything, with an administrator's
 /// approval. The program asks only when nobody but an administrator could have changed it, and
-/// does not hold it, since the approved run removes it. Input: its folder. Output: how it ended.
+/// does not hold it, since the approved run removes it. The drives that are not connected are
+/// read before that run, which removes the record. Input: its folder. Output: how it ended.
 fn leave(home: &Home) -> Result<Told, String> {
     let program = home.trusted()?;
     let record = registry::read().map_err(|error| error.to_string())?;
-    if !steps::leaves_something(&record, &account()?) {
-        return Ok((Ended::Done, String::new()));
+    if !steps::leaves_something(&record, &account()?, accounts::deleted) {
+        return Ok((Ended::Others, String::new()));
     }
-    Ok(approved(home, &program, "withdraw"))
+    let away: Vec<char> = record
+        .drives
+        .iter()
+        .filter(|drive| {
+            Place::volume(&drive.volume)
+                .is_some_and(|place| place.is_open().is_err_and(|error| error.gone()))
+        })
+        .map(|drive| drive.letter)
+        .collect();
+    let (ended, lines) = approved(home, &program, "withdraw");
+    if ended == Ended::Away && !away.is_empty() {
+        return Ok((ended, steps::away(&away)));
+    }
+    Ok((ended, lines))
 }
 
 /// The kinds of place [`Spot`] stands for, so that neither list gains one the other lacks.
