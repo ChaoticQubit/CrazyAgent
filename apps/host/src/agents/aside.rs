@@ -169,14 +169,12 @@ fn places(root: &Path) -> [PathBuf; 2] {
     [copies.join("worktrees"), root.join(discarded_git::FOLDER)]
 }
 
-/// Sets the folder that a project's git has for a worktree aside, out of the sight of git. Inputs:
-/// the project and the folder. Output: as [`set_aside`], a mounted disk told as any other reason.
+/// Sets the folder that a project's git has for a worktree aside beside the copies, out of the
+/// sight of git, and removes it at once where it cannot be moved. Inputs: the project and the
+/// folder. Output: where it is now, none when it is gone, or why some of it is at its place.
 pub(super) fn set_admin_aside(root: &Path, admin: &Path) -> Result<Option<PathBuf>, &'static str> {
-    let [_, git] = places(root);
-    if is_real(admin)? {
-        fs::create_dir_all(&git).map_err(|_| UNREMOVED)?;
-    }
-    set_aside(admin, &git).map_err(|code| if code == HOLDS_DISK { UNREMOVED } else { code })
+    let [copies, _] = places(root);
+    set_aside(admin, &copies).or_else(|_| remove_real_folder(admin).map(|()| None))
 }
 
 impl AgentCaps {
