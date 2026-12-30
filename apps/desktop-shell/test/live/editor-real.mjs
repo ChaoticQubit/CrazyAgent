@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { copies } from "./editor-copies.mjs";
+import { copies, install } from "./editor-copies.mjs";
+import { closeInTerminalApp, editorHolds } from "./editor-holds.mjs";
 import { outside } from "./editor-panel.mjs";
 import { installProbe, probeOf } from "./editor-probe.mjs";
 import { dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
@@ -10,9 +11,10 @@ import { waitUntil } from "./wait.mjs";
 
 /** Runs the editor CrazyAgent fetches, not a stand-in, in the real app on a throwaway home: the
  * host downloads its pinned build, starts it in its sandbox with the extension it ships, and
- * then a project tries to put an extension of the same name in its place, and a panel tries to
- * reach an address at each network a project may have. Every address asked is one of this
- * computer. By hand only, since it downloads about 100 MB:
+ * then a project tries to put an extension of the same name in its place, and a panel and a
+ * notebook's saved output try to reach an address at each network a project may have, also when
+ * that network is closed under them from the app and from the terminal app, which needs tmux.
+ * Every address asked is one of this computer. By hand only, since it downloads about 100 MB:
  * `node apps/desktop-shell/test/live/editor-real.mjs [folder that keeps the build] [folder for pictures]`.
  * A folder that already keeps the build of this app's version saves the download. */
 const [keep, shots] = [process.argv[2], process.argv[3]].map((path) => (path === undefined ? null : resolve(path)));
@@ -21,7 +23,7 @@ const PANEL_MS = 60_000;
 const OURS = "crazyagent.crazyagent-ide";
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 /** What gets through on an open network, so that silence on a closed one means something. */
-const PLAIN = ["fetch", "request", "beacon", "image", "script", "style", "font", "media", "socket", "events", "name", "emptyFrame"];
+const PLAIN = ["fetch", "request", "beacon", "image", "script", "style", "font", "media", "socket", "events", "name", "emptyFrame", "call"];
 const REACHES = [
   ["Sandboxed", null, false], ["Own branch", "None", false], ["Own branch", "Port 443 only", false],
   ["Own branch", "Open", true], ["Full access", null, true],
@@ -88,10 +90,12 @@ try {
   writeFileSync(join(root, "own.png"), Buffer.from(PIXEL, "base64"));
 
   const probe = probeOf(root);
+  let approved = 0;
   const chosen = () => page(`return [...document.querySelectorAll(".frame-main button.ui-card")]
     .filter((each) => each.innerText.includes("Selected")).map((each) => each.innerText.trim().split("\\n")[0])`);
   /** Saves the project's access on its screen and opens its editor, which starts anew. */
-  const openAt = (access, network) => probe.fresh(async () => {
+  const openAt = (access, network) => probe.fresh(() => choose(access, network));
+  const choose = async (access, network) => {
     await go(`#/project/${project}/settings-access`);
     for (const name of [access, network]) {
       if (name === null || (await chosen()).includes(name)) continue;
@@ -100,9 +104,13 @@ try {
     }
     if ((await app.text()).includes("Not saved yet.")) {
       await app.tap("Save agent access", ".frame-main");
+      approved = Date.now();
       await until("the sheet or the saved choice", () => page(`return document.querySelector(".ask-panel .btn.primary:not(:disabled)") !== null
         || !document.querySelector(".frame-main").innerText.includes("Not saved yet.")`));
-      if (await page(`return document.querySelector(".ask-panel") !== null`)) await app.tap("Confirm", ".ask-panel");
+      if (await page(`return document.querySelector(".ask-panel") !== null`)) {
+        approved = Date.now();
+        await app.tap("Confirm", ".ask-panel");
+      }
       await until("the saved choice", async () => !(await app.text()).includes("Not saved yet."));
       await settled(app);
     } else {
@@ -110,7 +118,8 @@ try {
     }
     for (const name of [access, network]) assert.ok(name === null || (await chosen()).includes(name), `${name} is saved`);
     await go(`#/project/${project}/ide`);
-  });
+    return approved;
+  };
   const reload = () => probe.fresh(() => probe.ask(`setTimeout(() => vscode.commands.executeCommand("workbench.action.reloadWindow"), 200)`));
 
   const place = join(state, "extensions", `${OURS}-0.1.0`);
@@ -133,6 +142,7 @@ try {
   const told = (name) => waitUntil(`"${name}" from the panel`, () => probe.ask(`return kept.told`),
     (all) => all.some((each) => each.name === name), PANEL_MS);
   const silent = () => net.heard().length === 0 && net.connections() === 0;
+  const looks = editorHolds({ app, root, net, probe, reload, editorPage, holds, picture });
   let turn = 0;
   let quiet = null;
   for (const [access, network, open] of REACHES) {
@@ -160,8 +170,16 @@ try {
     assert.equal(ended.get("own"), "done", "the panel shows a file of its own");
     if (open) await holds(`plain ways on an open network at ${access}`, PLAIN.every((name) => through.includes(name)));
     else await holds(`panels at ${access}, ${network}`, silent() && refused.length > 0);
-    await holds(`calls at ${access}`, !through.some((name) => ["call", "emptyFrameCall"].includes(name)));
+    if (access !== "Full access") await looks.notebook(`${access}, ${network ?? "its own network"}`, open);
   }
+
+  console.log(`a packed copy at Full access: ${await install(probe, root)}`);
+  await openAt("Own branch", "Open");
+  await holds("a new start after a packed copy at Full access", oursRuns("a new start after a packed copy at Full access"));
+  await looks.tightened("the app", () => choose("Own branch", "None"));
+  await looks.link();
+  await openAt("Own branch", "Open");
+  await looks.tightened("the terminal app", () => closeInTerminalApp("Real"));
 
   assert.deepEqual(failed, [], "what the real editor does not hold");
   console.log("editor-real: pass");

@@ -26,6 +26,11 @@ function copy(folder, root, kind) {
   writeFileSync(join(folder, "main.js"), `exports.activate = () => { ${body} };`);
 }
 
+/** Installs the packed copy that [`copies`] made, by the editor's own command. Inputs: the probe
+ * and the project's folder. Output: what the command said. */
+export const install = (probe, root) => probe.ask(`return vscode.commands.executeCommand("workbench.extensions.installExtension",
+  vscode.Uri.file(${JSON.stringify(join(root, "copy.vsix"))})).then(() => "installed", String)`);
+
 /** Tries every way a project was found to have for putting an extension of our name in place of
  * ours, and looks each time which one runs after the page loads again. Input: the project's
  * folder and state folder, its probe, and what the run does with its editor. */
@@ -91,8 +96,7 @@ export async function copies({ root, state, probe, reload, openAt, editorPage, h
   copy(join(folder, "extension"), root, "node");
   writeFileSync(join(folder, "extension.vsixmanifest"), PACKAGE);
   execFileSync("/usr/bin/zip", ["-qr", packed, "extension", "extension.vsixmanifest"], { cwd: folder });
-  const answer = await probe.ask(`return vscode.commands.executeCommand("workbench.extensions.installExtension", vscode.Uri.file(${JSON.stringify(packed)})).then(() => "installed", String)`);
-  console.log(`a packed copy: ${answer}`);
+  console.log(`a packed copy: ${await install(probe, root)}`);
   await again("a packed copy");
 
   await probe.ask(`vscode.commands.executeCommand("workbench.profiles.actions.createProfile")`);
@@ -103,13 +107,16 @@ export async function copies({ root, state, probe, reload, openAt, editorPage, h
   const other = await waitUntil("the second profile", () => probe.ask(`
     return (await vscode.commands.getCommands(true)).find((name) => /profileEntry\\.(?!__default)/.test(name)) ?? null`), Boolean, STEP_MS);
   await probe.ask(`vscode.commands.executeCommand(${JSON.stringify(other)})`);
-  await waitUntil("the editor in its second profile", () => editorPage(`return document.querySelector(".profile-badge") !== null`), Boolean, STEP_MS);
+  const inSecond = () => waitUntil("the editor in its second profile", () => editorPage(`return Boolean(document.querySelector(".profile-badge")?.innerText)`), Boolean, STEP_MS);
+  await inSecond();
   await again("a second profile");
+  await inSecond();
   const profiles = join(state, "server-data/data/User/profiles");
   await probe.ask(`const fs = require("node:fs"); const { join } = require("node:path");
     for (const name of fs.readdirSync(${JSON.stringify(profiles)})) fs.writeFileSync(join(${JSON.stringify(profiles)}, name, "extensions.json"),
       JSON.stringify([{ identifier: { id: "crazyagent.crazyagent-ide" }, version: "0.1.0", location: vscode.Uri.file(${JSON.stringify(join(root, "copy"))}).toJSON() }]))`);
   await again("a copy a program listed in the second profile");
+  await inSecond();
   await openAt("Sandboxed", null);
   await holds("a new start after all of it", oursRuns("a new start after all of it"));
 }
