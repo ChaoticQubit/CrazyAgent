@@ -116,7 +116,6 @@ fn an_essential_plugin_an_unknown_one_and_stopping_runs_are_refused() {
         "app-settings",
         "settings-ui",
         "keys-help",
-        "packs",
         "terminals-ui",
     ];
     for id in stay_on {

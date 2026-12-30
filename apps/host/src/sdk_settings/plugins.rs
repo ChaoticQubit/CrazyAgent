@@ -15,8 +15,8 @@ use sdk::generated::settings::{
 use std::path::Path;
 
 /// Plugins whose switch stays on: off, nothing could switch `settings-ui` back, and nothing
-/// the host runs would change for the other three.
-const STAY_ON: [&str; 4] = ["settings-ui", "keys-help", "packs", "terminals-ui"];
+/// the host runs would change for the other two.
+const STAY_ON: [&str; 3] = ["settings-ui", "keys-help", "terminals-ui"];
 
 /// A key store for a switch, which saves no key: every use of it fails.
 const NO_KEYS: Keys = Keys {
@@ -57,6 +57,7 @@ fn name(plugin: &str) -> &str {
         "model-access" => "Accounts and models",
         "models-ui" => "Accounts and Pools pages",
         "packs" => "Skills and hooks",
+        "packs-ui" => "Skills page",
         "project-ui" => "Project pages",
         "projects" => "Projects",
         "projects-ui" => "Project list",
@@ -111,6 +112,9 @@ pub(super) fn words(permission: &str) -> Option<&'static str> {
         "mcp.events" => "Hear when MCP servers change",
         "mcp.read" => "See your MCP servers",
         "mcp.write" => "Add and change MCP servers",
+        "packs.events" => "Hear when skills change",
+        "packs.read" => "See your skills",
+        "packs.write" => "Add, switch and remove skills",
         "model.events" => "Hear when accounts and pools change",
         "model.pick" => "Choose a model for a run",
         "model.read" => "See accounts, pools and usage",
