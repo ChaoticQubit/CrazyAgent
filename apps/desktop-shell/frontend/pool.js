@@ -43,12 +43,18 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
     drawn(plugin, state.reply, from);
   }
 
+  /** Starts or ends the moment a plugin's page hears no press, and forgets an earlier one.
+   * Inputs: the plugin and whether it starts. */
+  function hush(plugin, starts) {
+    if (plugin.quiet !== null) timers.clear(plugin.quiet);
+    plugin.quiet = starts ? timers.set(() => { plugin.quiet = null; }, ACT_DWELL_MS) : null;
+  }
+
   /** Drops acts for a moment after the draw that follows a plugin's own act, so a second
    * press never lands on a page the owner has not seen. Input: the plugin. */
   function dwell(plugin) {
     plugin.acted = false;
-    plugin.quiet = true;
-    timers.set(() => { plugin.quiet = false; }, ACT_DWELL_MS);
+    hush(plugin, true);
   }
 
   function actSettled(plugin) {
@@ -68,7 +74,8 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
   }
 
   function start(plugin) {
-    Object.assign(plugin, { last: null, acted: false, quiet: false });
+    Object.assign(plugin, { last: null, acted: false });
+    hush(plugin, false);
     freshness.reset(plugin);
     picks.clear(plugin);
     presses.reset(plugin);
@@ -126,7 +133,7 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
       let plugin = plugins.get(key);
       const first = plugin === undefined;
       if (first) {
-        plugin = { key, name, page, target: entry.target, title, handle: null, users: new Set(), last: null };
+        plugin = { key, name, page, target: entry.target, title, handle: null, users: new Set(), last: null, quiet: null };
         plugins.set(key, plugin);
       }
       plugin.users.add(entry);
@@ -156,7 +163,7 @@ export function createPool({ document, timers, start: hire, modifier, keys, sess
 
     /** Whether a press on this plugin's page is dropped unheard. Inputs: the plugin and
      * whether the press is a pick, which is always heard. */
-    deaf: (plugin, pick) => (plugin.quiet || presses.late()) && !pick,
+    deaf: (plugin, pick) => (plugin.quiet !== null || presses.late()) && !pick,
 
     /** Sends a press to its plugin, or keeps it until the plugin can take it. Inputs: the
      * plugin and the press, with id, inputs, whether it is a pick and offered. Output: whether
