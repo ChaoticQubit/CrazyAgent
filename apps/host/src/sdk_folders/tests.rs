@@ -89,6 +89,57 @@ fn a_kept_folder_is_copied_whole_read_only_under_its_digest() {
 }
 
 #[test]
+fn hidden_and_key_like_files_of_a_picked_folder_are_not_kept() {
+    let case = Case::new();
+    for left_out in [
+        ".env",
+        ".git/config",
+        "notes/.DS_Store",
+        "scripts/.claude-plugin/plugin.json",
+        "id_rsa",
+        "id_ed25519.pub",
+        "server.pem",
+        "tls.KEY",
+        "prod.env",
+        "token",
+        "api_key.txt",
+        "secrets/values.yaml",
+        "notes/Credentials.json",
+    ] {
+        case.put(left_out, "private");
+    }
+    for kept in [
+        "keyboard.md",
+        "tokenizer.py",
+        "notes/monkey.md",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+    ] {
+        case.put(kept, "shared");
+    }
+    let id = case.keep().expect("kept");
+    let tree = stored(&case.state(), &id).expect("sound");
+    let files: Vec<&str> = tree
+        .entries()
+        .iter()
+        .filter(|entry| entry.file.is_some())
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ".claude-plugin/plugin.json",
+            ".codex-plugin/plugin.json",
+            "SKILL.md",
+            "keyboard.md",
+            "notes/monkey.md",
+            "scripts/run.sh",
+            "tokenizer.py",
+        ]
+    );
+}
+
+#[test]
 fn the_id_changes_with_any_byte_name_folder_or_run_permission() {
     let case = Case::new();
     let mut seen = vec![case.keep().expect("kept")];
@@ -133,7 +184,7 @@ fn a_link_a_second_name_and_a_pipe_are_refused() {
     assert_eq!(case.keep(), Err("folders_link"));
 
     let case = Case::new();
-    fs::hard_link(outside(&case), case.picked().join("key")).expect("linked");
+    fs::hard_link(outside(&case), case.picked().join("again")).expect("linked");
     assert_eq!(case.keep(), Err("folders_link"));
 
     let case = Case::new();
