@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use kernel_processes::finding::links::{self, Part, Step};
 
 use super::remote::{Scheme, Settings};
+use super::ssh_settings;
 
 /// The start of every setting that is taken from the owner.
 const TAKEN: [&str; 5] = [
@@ -25,6 +26,8 @@ const MORE: [&str; 2] = ["include.", "includeif."];
 const ELSEWHERE: &str = ".followredirects";
 /// Stands for the owner's home while a shell's words are taken apart.
 const HOME_MARK: &str = "\u{1}";
+/// The options of ssh that something follows, all but the `F` that a file of settings follows.
+const SSH_FOLLOWED: &str = "bceilmopBDEIJLOPQRSWw";
 
 /// What decides whether an agent can change something the owner's git uses.
 pub(crate) struct Trust<'t> {
@@ -45,7 +48,7 @@ impl Trust<'_> {
     /// write none of them can turn the path nowhere else, so a path that is not changeable
     /// leads to the same file whenever git opens it, before this look and after it. Input: the
     /// path. Output: the answer, true for a path that cannot be followed.
-    fn changeable(&self, path: &Path) -> bool {
+    pub(super) fn changeable(&self, path: &Path) -> bool {
         let written = Step {
             at: path.to_owned(),
             part: Part::Reached,
@@ -84,14 +87,14 @@ impl Trust<'_> {
     /// every agent's reach. Input: how the remote is reached. Output: nothing, or the sentence
     /// that says what is not.
     pub(crate) fn unasked(&self, scheme: Scheme) -> Result<(), String> {
-        let (file, programs) = match scheme {
-            Scheme::Ssh => (".ssh/config", self.started("ssh")),
-            Scheme::Https => (".netrc", Vec::new()),
-        };
-        if self.changeable(&self.home.join(file)) {
-            return Err(theirs(&format!("Your file `~/{file}`")));
+        if scheme == Scheme::Https {
+            return match self.changeable(&self.home.join(".netrc")) {
+                true => Err(theirs("Your file `~/.netrc`")),
+                false => Ok(()),
+            };
         }
-        match programs.iter().any(|file| self.changeable(file)) {
+        ssh_settings::judged(self.home.join(".ssh/config"), self)?;
+        match self.started("ssh").iter().any(|file| self.changeable(file)) {
             true => Err(theirs("Your program `ssh`")),
             false => Ok(()),
         }
@@ -99,7 +102,7 @@ impl Trust<'_> {
 }
 
 /// The sentence for something of the owner's that an agent may change.
-fn theirs(what: &str) -> String {
+pub(super) fn theirs(what: &str) -> String {
     format!(
         "{what} is in a project's folder or a temp folder, or uses something there, where an \
          agent may change it. Use your own terminal."
@@ -258,6 +261,22 @@ fn named_in(text: &str, home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The files of settings a command gives ssh with `-F`. Inputs: the command and the owner's home.
+fn ssh_settings_in(command: &str, home: &Path) -> Vec<PathBuf> {
+    let words = home.to_str().and_then(|home| words_of(command, home));
+    let words = words.unwrap_or_default();
+    let mut files = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        let options = word.strip_prefix('-').unwrap_or_default();
+        let end = options.find(|option| option == 'F' || SSH_FOLLOWED.contains(option));
+        let named = end.and_then(|end| options[end..].strip_prefix('F'));
+        let next = || words.get(at + 1).map(String::as_str);
+        let named = named.and_then(|rest| Some(rest).filter(|rest| !rest.is_empty()).or_else(next));
+        files.extend(named.into_iter().flat_map(|name| named_in(name, home)));
+    }
+    files
+}
+
 /// The paths a setting may have git or a shell open, those of the programs it names among them.
 /// Inputs: the setting and what is known of the owner. Output: the paths, or none when only the
 /// shell or the system's list of users can say them.
@@ -320,6 +339,11 @@ pub(crate) fn kept(found: Vec<Found>, trust: &Trust<'_>) -> Result<SignIn, Strin
         };
         if trust.theirs.iter().any(named) || paths.iter().any(|path| trust.changeable(path)) {
             return Err(theirs(&format!("Your git setting `{key}`")));
+        }
+        if key == "core.sshcommand" {
+            for file in ssh_settings_in(text, &trust.home) {
+                ssh_settings::judged(file, trust)?;
+            }
         }
         kept.push((key, value));
     }

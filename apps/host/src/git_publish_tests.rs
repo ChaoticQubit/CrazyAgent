@@ -16,6 +16,8 @@ use crate::sdk_install::Installs;
 
 #[path = "git_publish_tests/editor_asked.rs"]
 mod editor_asked;
+#[path = "git_publish_tests/editor_includes.rs"]
+mod editor_includes;
 #[path = "git_publish_tests/editor_index.rs"]
 mod editor_index;
 #[path = "git_publish_tests/editor_links.rs"]
