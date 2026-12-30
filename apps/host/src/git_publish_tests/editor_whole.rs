@@ -1,5 +1,6 @@
 //! The editor's git as a whole: the program the editor starts and the built-in extension in the
-//! editor's own sandbox, the bridge, and the host's half with a made-up owner and remote.
+//! editor's own sandbox, the bridge, and the host's half with a made-up owner and remote. On macOS
+//! alone, since no editor starts confined elsewhere.
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
