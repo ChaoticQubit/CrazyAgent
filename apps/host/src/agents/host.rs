@@ -5,6 +5,7 @@ use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_model_access::catalog::NATIVE_MODEL;
 use crazyagent_plugin_model_access::order;
 use crazyagent_plugin_model_access::serve::{first, strategy};
+use kernel_storage::fs_home::home;
 use rusqlite::{Connection, Transaction};
 use sdk::Refusal;
 use sdk::generated::model_rows::Provide as _;
@@ -119,6 +120,21 @@ impl HostAccounts {
             value: Arc::new(self.1.key(account, &host)?),
         })
     }
+}
+
+/// Whether an agent of a project could be given an account now. Inputs: the host store, the
+/// harness, the project and the time. Output: false while the project or the projects folder
+/// is being moved, and while its pool has no account that is under its limits.
+pub(crate) fn could_pick(db: &Connection, harness: &str, project: &str, now_ms: u64) -> bool {
+    let still = matches!(home::pending(db), Ok(None))
+        && matches!(home::project_pending_of(db, project), Ok(None));
+    still
+        && ModelRows::new(db, now_ms)
+            .choice(MODELS, harness.to_owned(), Some(project.to_owned()))
+            .is_ok_and(|choice| {
+                let now_ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
+                first(strategy(choice.strategy), now_ms, &choice.candidates).is_some()
+            })
 }
 
 impl Accounts for HostAccounts {

@@ -25,6 +25,7 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 use crate::workflow_host;
 
 mod bindings;
+mod landed;
 mod reading;
 #[cfg(test)]
 mod role_tests;
@@ -34,6 +35,7 @@ mod tests;
 mod texts;
 
 use bindings::{Binding, Bindings, End, Key};
+use landed::Landed;
 use reading::{Reading, failed};
 
 /// The folder of the bindings under the host's state folder.
@@ -159,6 +161,7 @@ pub(crate) struct Runner {
     bindings: Bindings,
     state_root: PathBuf,
     readings: HashMap<Key, Reading>,
+    landed: Landed,
 }
 
 impl Runner {
@@ -173,6 +176,7 @@ impl Runner {
             bindings: Bindings::open(&state_root.join(BINDINGS_FOLDER))?,
             state_root: state_root.to_path_buf(),
             readings: HashMap::new(),
+            landed: Landed::default(),
         })
     }
 
@@ -183,6 +187,11 @@ impl Runner {
     ///
     /// The store's or the workflow plugin's refusal, or `workflow_binding_write_failed`.
     pub(crate) fn pass(&mut self, store: &Store<'_>) -> Result<(), Refusal> {
+        self.pass_at(store, clock_ms())
+    }
+
+    /// [`Self::pass`] at a given time.
+    pub(crate) fn pass_at(&mut self, store: &Store<'_>, now_ms: u64) -> Result<(), Refusal> {
         if !store.switches.is_on(WORKFLOW_PLUGIN) {
             return Ok(());
         }
@@ -202,7 +211,7 @@ impl Runner {
             self.unwish(store, &binding)?;
             self.release(&binding)?;
         }
-        self.refresh(store)?;
+        self.refresh(store, now_ms)?;
         for step in &steps {
             match self.bindings.get((step.run, step.step, step.item)).cloned() {
                 None => self.launch(store, step)?,
@@ -214,10 +223,11 @@ impl Runner {
 
     /// Starts the overview run of each project that wants one and has neither research
     /// nor an overview being written.
-    fn refresh(&mut self, store: &Store<'_>) -> Result<(), Refusal> {
+    fn refresh(&mut self, store: &Store<'_>, now_ms: u64) -> Result<(), Refusal> {
         if !store.switches.is_on(texts::PROJECTS_PLUGIN) {
             return Ok(());
         }
+        self.landed.settle(store, &self.state_root, now_ms)?;
         let wanted = store.projects(&projects::OVERVIEW_SAVE, |host| {
             crazyagent_plugin_projects::refreshes_wanted(host)
         })?;
@@ -232,6 +242,12 @@ impl Runner {
             if waits {
                 continue;
             }
+            let landing = store.projects(&projects::OVERVIEW_SAVE, |host| {
+                crazyagent_plugin_projects::landing_wished(host, &project)
+            })?;
+            if landing && !self.landed.ready(store, &project, now_ms) {
+                continue;
+            }
             let started = store.write(&workflow::START, |host| {
                 let input = encode_delta(&Delta { sets: Vec::new() });
                 serve::start(host, project.clone(), OVERVIEW.to_owned(), input)
@@ -240,7 +256,10 @@ impl Runner {
                 Ok(_) => store.projects(&projects::OVERVIEW_SAVE, |host| {
                     crazyagent_plugin_projects::refresh_started(host, &project)
                 })?,
-                Err(refusal) => eprintln!("workflow_overview_not_started {refusal:?}"),
+                Err(refusal) => {
+                    self.landed.wait(&project, now_ms);
+                    eprintln!("workflow_overview_not_started {refusal:?}");
+                }
             }
         }
         Ok(())
@@ -370,11 +389,7 @@ impl Runner {
 
     /// Tells a project's activity how far one of its runs is.
     fn note(&self, project: &str, run: u64, workflow: &str, stage: RunStage) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let at_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
-        activity::note_run(&self.state_root, project, run, workflow, stage, at_ms);
+        activity::note_run(&self.state_root, project, run, workflow, stage, clock_ms());
     }
 
     /// Stops a binding's agent, drops its copy of the project and forgets the binding.
@@ -395,6 +410,13 @@ impl Runner {
         self.readings.remove(&key);
         self.bindings.remove(key).map_err(unwritten)
     }
+}
+
+fn clock_ms() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(now.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn unwritten(error: io::Error) -> Refusal {
