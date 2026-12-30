@@ -24,27 +24,46 @@ pub(crate) enum RunBy {
     Owner,
     /// An administrator who gave the host an administrator's rights.
     Administrator,
+    /// An account whose every program has an administrator's rights: the built-in
+    /// Administrator, or any administrator while User Account Control is off.
+    AlwaysAdministrator,
     /// Windows did not say.
     Unknown,
 }
 
-/// Why the host does not start: the code it ends with and the words its owner reads.
+/// Why the host does not start: the code it ends with, the words its owner reads, and the
+/// words for an owner who ran a `crazyagent service` command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NotStarted {
     pub code: &'static str,
     pub words: &'static str,
+    pub command: &'static str,
 }
 
 const AS_ADMINISTRATOR: NotStarted = NotStarted {
     code: "host_run_as_administrator",
     words: "CrazyAgent runs as administrator, so it didn't start. Nothing was changed. Start \
             CrazyAgent as your own user, without \"Run as administrator\", then try again.",
+    command: "This command runs as administrator, so it changed nothing. Open a terminal as \
+              your own user, without \"Run as administrator\", then run it again.",
+};
+
+const ALWAYS_ADMINISTRATOR: NotStarted = NotStarted {
+    code: "host_always_administrator",
+    words: "This Windows account always runs programs as administrator, so CrazyAgent didn't \
+            start. Nothing was changed. Use a standard Windows account. Or, if User Account \
+            Control is off, turn it on, restart the computer, then try again.",
+    command: "This Windows account always runs programs as administrator, so this command \
+              changed nothing. Use a standard Windows account. Or, if User Account Control is \
+              off, turn it on, restart the computer, then run it again.",
 };
 
 const ACCOUNT_UNREAD: NotStarted = NotStarted {
     code: "host_account_unread",
     words: "CrazyAgent can't tell whether it runs as administrator, so it didn't start. Nothing \
             was changed. Start CrazyAgent as your own user, then try again.",
+    command: "CrazyAgent can't tell whether this command runs as administrator, so it changed \
+              nothing. Open a terminal as your own user, then run it again.",
 };
 
 /// Whether the host may start for the account that runs it. Input: the account. Output:
@@ -53,6 +72,7 @@ pub(crate) const fn may_start(by: RunBy) -> Result<(), NotStarted> {
     match by {
         RunBy::Owner => Ok(()),
         RunBy::Administrator => Err(AS_ADMINISTRATOR),
+        RunBy::AlwaysAdministrator => Err(ALWAYS_ADMINISTRATOR),
         RunBy::Unknown => Err(ACCOUNT_UNREAD),
     }
 }
@@ -60,7 +80,7 @@ pub(crate) const fn may_start(by: RunBy) -> Result<(), NotStarted> {
 /// Whether the host ended with one of this file's codes. Input: why it ended. Output: the
 /// answer.
 pub(crate) fn refused(ended: &str) -> bool {
-    [AS_ADMINISTRATOR, ACCOUNT_UNREAD]
+    [AS_ADMINISTRATOR, ALWAYS_ADMINISTRATOR, ACCOUNT_UNREAD]
         .iter()
         .any(|refusal| refusal.code == ended)
 }
@@ -73,6 +93,7 @@ pub(crate) fn run_by() -> RunBy {
     }
     match std::env::var(TEST_RUN_BY).as_deref() {
         Ok("administrator") => RunBy::Administrator,
+        Ok("always_administrator") => RunBy::AlwaysAdministrator,
         Ok("unknown") => RunBy::Unknown,
         _ => RunBy::Owner,
     }
@@ -82,7 +103,10 @@ pub(crate) fn run_by() -> RunBy {
 #[cfg(windows)]
 fn reported() -> RunBy {
     match crazyagent_win_sandbox::elevated() {
-        Ok(true) => RunBy::Administrator,
+        Ok(true) => match crazyagent_win_sandbox::elevated_on_request() {
+            Ok(false) => RunBy::AlwaysAdministrator,
+            Ok(true) | Err(_) => RunBy::Administrator,
+        },
         Ok(false) => RunBy::Owner,
         Err(error) => {
             eprintln!("host_account_unread {error}");
