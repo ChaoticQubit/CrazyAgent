@@ -11,8 +11,11 @@
  * windows and their native views, `.editortype` keys on the editor view when it has them, `.compose` a path for the page with
  * the editor view drawn on it,
  * `.stroke` one key with a key code, `.menus` the app menu's titles, `.capture` what the editor
- * view says to a page that asks for the camera, `.quit`, `.close`. Each answers in `.out`. The
- * owner's clipboard is never touched: the app gets a pasteboard of its own. */
+ * view says to a page that asks for the camera, `.quit`, `.close`. For the editor's own window,
+ * named by its title: `.ownjs` a script in its page, `.owntype` keys, `.ownframe` a new place,
+ * `.ownpicture` a path for it, title bar and all. `.back` times how long the editor takes to
+ * show in the main window. Each answers in `.out`. The owner's clipboard is never touched: the
+ * app gets a pasteboard of its own. */
 
 static void replace(Class type, SEL name, IMP with) {
     Method method = class_getInstanceMethod(type, name);
@@ -109,7 +112,8 @@ static NSArray *windows(void) {
         NSMutableArray *views = [NSMutableArray array];
         if (window.contentView) describe(window.contentView, views, window.contentView);
         [found addObject:@{@"class": NSStringFromClass(window.class), @"visible": @(window.isVisible),
-            @"alpha": @(window.alphaValue), @"views": views}];
+            @"alpha": @(window.alphaValue), @"title": window.title ?: @"", @"frame": NSStringFromRect(window.frame),
+            @"bar": @(window.contentView.frame.size.height - window.contentLayoutRect.size.height), @"views": views}];
     }
     return found;
 }
@@ -143,8 +147,8 @@ static NSNumber *typeKeys(WKWebView *web, NSString *text) {
 
 /** Types keys on the view that has them, when that view is a web view on an http address: the
  * editor's. Answers NO otherwise, so a test cannot give the editor keys it did not have. */
-static NSNumber *typeInEditor(WKWebView *web, NSString *text) {
-    NSView *keys = [web.window.firstResponder isKindOfClass:NSView.class] ? (NSView *)web.window.firstResponder : nil;
+static NSNumber *typeInEditor(NSWindow *window, NSString *text) {
+    NSView *keys = [window.firstResponder isKindOfClass:NSView.class] ? (NSView *)window.firstResponder : nil;
     NSView *view = keys;
     while (view && ![view isKindOfClass:WKWebView.class]) view = view.superview;
     if (![((WKWebView *)view).URL.scheme isEqualToString:@"http"]) return @NO;
@@ -152,7 +156,7 @@ static NSNumber *typeInEditor(WKWebView *web, NSString *text) {
         NSString *one = [text substringWithRange:NSMakeRange(at, 1)];
         for (NSNumber *type in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)]) {
             NSEvent *event = [NSEvent keyEventWithType:type.unsignedIntegerValue location:NSZeroPoint modifierFlags:0
-                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:web.window.windowNumber
+                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
                 context:nil characters:one charactersIgnoringModifiers:one isARepeat:NO keyCode:0];
             if (event.type == NSEventTypeKeyDown) [keys keyDown:event];
             else [keys keyUp:event];
@@ -228,6 +232,71 @@ static NSString *windowPicture(WKWebView *web, NSString *path) {
 static void save(NSImage *image, NSString *path) {
     NSBitmapImageRep *bits = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
     [[bits representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
+}
+
+/** The editor view a window shows, or nothing. */
+static WKWebView *editorIn(NSWindow *window) {
+    for (NSView *each in window.contentView.subviews) {
+        if ([each isKindOfClass:WKWebView.class] && !each.isHidden && [((WKWebView *)each).URL.scheme isEqualToString:@"http"]) return (WKWebView *)each;
+    }
+    return nil;
+}
+
+/** The editor's own window of a title, or nothing. */
+static NSWindow *ownWindow(NSString *title) {
+    for (NSWindow *window in NSApp.windows) {
+        if ([window.title isEqualToString:title] && window.isVisible && editorIn(window) && !webviewIn(window.contentView)) return window;
+    }
+    return nil;
+}
+
+/** Writes a picture of the editor's own window: its bar as the window draws it and the editor
+ * as it draws itself, so it needs no unlocked screen. */
+static void ownPicture(NSWindow *window, NSString *path, void (^told)(NSError *)) {
+    WKWebView *editor = editorIn(window);
+    NSView *whole = window.contentView.superview;
+    NSBitmapImageRep *bits = [whole bitmapImageRepForCachingDisplayInRect:whole.bounds];
+    [whole cacheDisplayInRect:whole.bounds toBitmapImageRep:bits];
+    NSImage *picture = [[NSImage alloc] initWithSize:whole.bounds.size];
+    [picture addRepresentation:bits];
+    [editor takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *inner, NSError *failed) {
+        if (inner) {
+            NSImage *all = [[NSImage alloc] initWithSize:picture.size];
+            [all lockFocus];
+            [picture drawInRect:NSMakeRect(0, 0, picture.size.width, picture.size.height)];
+            [inner drawInRect:[editor convertRect:editor.bounds toView:nil]];
+            [all unlockFocus];
+            save(all, path);
+        }
+        told(failed);
+    }];
+}
+
+/** Presses the close button of the own window of a title, or runs a script in the page when it
+ * starts with "js ", and answers after how many ms the main window shows an editor: nothing when
+ * it does not within 5 s. It looks every ms on the main thread. */
+static void back(WKWebView *web, NSString *text, void (^told)(NSNumber *)) {
+    NSWindow *main = web.window, *own = ownWindow(text);
+    NSTimeInterval began = NSProcessInfo.processInfo.systemUptime;
+    if ([text hasPrefix:@"js "]) [web evaluateJavaScript:[text substringFromIndex:3] completionHandler:nil];
+    else if (own) [own.delegate windowShouldClose:own];
+    else { told(nil); return; }
+    dispatch_source_t look = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(look, DISPATCH_TIME_NOW, NSEC_PER_MSEC, 0);
+    dispatch_source_set_event_handler(look, ^{
+        double ms = (NSProcessInfo.processInfo.systemUptime - began) * 1000;
+        BOOL shown = editorIn(main) != nil;
+        if (!shown && ms < 5000) return;
+        dispatch_source_cancel(look);
+        told(shown ? @(ms) : nil);
+    });
+    dispatch_resume(look);
+}
+
+/** Splits "title | rest" of a verb for the editor's own window. */
+static NSString *part(NSString *text, NSUInteger at) {
+    NSArray<NSString *> *parts = [text componentsSeparatedByString:@" | "];
+    return at < parts.count ? parts[at] : @"";
 }
 
 /** Writes the page with the editor view, when one is shown, drawn where it lies. This asks
@@ -322,7 +391,19 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
     } else if ([file.pathExtension isEqualToString:@"compose"]) {
         compose(web, text, ^(NSError *error) { answer(folder, stem, text, error); });
     } else if ([file.pathExtension isEqualToString:@"editortype"]) {
-        answer(folder, stem, typeInEditor(web, text), nil);
+        answer(folder, stem, typeInEditor(web.window, text), nil);
+    } else if ([file.pathExtension isEqualToString:@"owntype"]) {
+        answer(folder, stem, typeInEditor(ownWindow(part(text, 0)), part(text, 1)), nil);
+    } else if ([file.pathExtension isEqualToString:@"ownjs"]) {
+        [editorIn(ownWindow(part(text, 0))) callAsyncJavaScript:part(text, 1) arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld
+            completionHandler:^(id value, NSError *error) { answer(folder, stem, value, error); }];
+    } else if ([file.pathExtension isEqualToString:@"ownframe"]) {
+        [ownWindow(part(text, 0)) setFrame:NSRectFromString(part(text, 1)) display:YES];
+        answer(folder, stem, nil, nil);
+    } else if ([file.pathExtension isEqualToString:@"ownpicture"]) {
+        ownPicture(ownWindow(part(text, 0)), part(text, 1), ^(NSError *error) { answer(folder, stem, part(text, 1), error); });
+    } else if ([file.pathExtension isEqualToString:@"back"]) {
+        back(web, text, ^(NSNumber *ms) { answer(folder, stem, ms, nil); });
     } else if ([file.pathExtension isEqualToString:@"stroke"]) {
         stroke(web.window, text);
         answer(folder, stem, nil, nil);
@@ -369,7 +450,7 @@ static void poll(NSString *folder) {
     for (NSWindow *window in NSApp.windows) web = web ?: webviewIn(window.contentView);
     if (web.window && !web.loading && web.URL) {
         see(web);
-        for (NSView *each in web.window.contentView.subviews) if ([each isKindOfClass:WKWebView.class]) see((WKWebView *)each);
+        for (NSWindow *window in NSApp.windows) for (NSView *each in window.contentView.subviews) if ([each isKindOfClass:WKWebView.class]) see((WKWebView *)each);
         NSString *ready = [folder stringByAppendingPathComponent:@"ready"];
         NSNumber *content = [web valueForKey:@"_webProcessIdentifier"];
         NSNumber *network = [web.configuration.websiteDataStore valueForKey:@"_networkProcessIdentifier"];
@@ -378,7 +459,7 @@ static void poll(NSString *folder) {
             [pids writeToFile:ready atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
-            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close", @"responder", @"editortype", @"stroke", @"menus", @"compose", @"capture", @"quit"] containsObject:file.pathExtension]) run(folder, file, web);
+            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close", @"responder", @"editortype", @"stroke", @"menus", @"compose", @"capture", @"quit", @"owntype", @"ownjs", @"ownframe", @"ownpicture", @"back"] containsObject:file.pathExtension]) run(folder, file, web);
         }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ poll(folder); });
