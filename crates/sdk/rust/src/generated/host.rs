@@ -650,6 +650,13 @@ pub trait Host {
         from: u32,
     ) -> Result<folders::FoundFolders, Refusal>;
 
+    /// Calls folders.look_found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_look_found(
+        &self,
+        tool: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<folders::LookedFolder, Refusal>;
+
     /// Calls folders.drop (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_drop(&self, id: alloc::string::String) -> Result<bool, Refusal>;
 

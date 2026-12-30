@@ -802,6 +802,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0, p1) = crate::wire::call_input::<folders::FoundInput>(input)?.into_parts();
             crate::wire::call_output(host.folders_found(p0, p1).map(folders::FoundOutput::from))
         }
+        "folders.look_found" => {
+            let (p0, p1) = crate::wire::call_input::<folders::LookFoundInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.folders_look_found(p0, p1)
+                    .map(folders::LookFoundOutput::from),
+            )
+        }
         "folders.drop" => {
             let (p0,) = crate::wire::call_input::<folders::DropInput>(input)?.into_parts();
             crate::wire::call_output(host.folders_drop(p0).map(folders::DropOutput::from))
@@ -2453,6 +2460,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "folders.files" => Some(&super::folders::FILES),
         "folders.read" => Some(&super::folders::READ),
         "folders.found" => Some(&super::folders::FOUND),
+        "folders.look_found" => Some(&super::folders::LOOK_FOUND),
         "folders.drop" => Some(&super::folders::DROP),
         "folders.shipped" => Some(&super::folders::SHIPPED),
         "folders.keep_found" => Some(&super::folders::KEEP_FOUND),

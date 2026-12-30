@@ -10,7 +10,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use sdk::Refusal;
-use sdk::generated::folders::{FilePart, FolderFile, FoundFolders, KeptFolder, Provide};
+use sdk::generated::folders::{
+    FilePart, FolderFile, FoundFolders, KeptFolder, LookedFolder, Provide,
+};
 use sha2::{Digest as _, Sha256};
 
 use crate::key_files::marks_a_key;
@@ -280,6 +282,17 @@ pub(crate) struct Kept {
     pub(crate) left_out: Vec<String>,
 }
 
+/// What a copy of a folder holds, without what stays out of it. Input: the folder's real path.
+/// Output: the content and the paths left out.
+fn wanted(picked: &Path, watch: Watch<'_>) -> Result<(Tree, Vec<String>), &'static str> {
+    let (tree, left_out) = Tree::read_without(picked, left_out, watch)?;
+    let tree = tree.without_empty();
+    match tree.0.is_empty() {
+        true => Err("folders_empty"),
+        false => Ok((tree, left_out)),
+    }
+}
+
 /// Keeps the app's own copy of a folder, but for hidden files, those named like a key and
 /// folders with nothing left in them. Inputs: the state folder and the picked folder by its
 /// real path. Output: the copy.
@@ -297,11 +310,7 @@ fn keep_watched(state_root: &Path, picked: &Path, watch: Watch<'_>) -> Result<Ke
     if !cfg!(unix) {
         return Err("folders_unsupported");
     }
-    let (tree, left_out) = Tree::read_without(picked, left_out, watch)?;
-    let tree = tree.without_empty();
-    if tree.0.is_empty() {
-        return Err("folders_empty");
-    }
+    let (tree, left_out) = wanted(picked, watch)?;
     let id = tree.id();
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let store = state_root.join(STORE);
@@ -432,6 +441,26 @@ impl Provide for FolderCaps<'_> {
         #[cfg(not(unix))]
         {
             let _ = (self.owner_home, tool, from);
+            Err(refused("folders_unsupported"))
+        }
+    }
+
+    fn look_found(
+        &self,
+        _: &'static str,
+        tool: String,
+        folder: String,
+    ) -> Result<LookedFolder, Refusal> {
+        if Instant::now() >= self.until {
+            return Err(refused("folders_later"));
+        }
+        #[cfg(unix)]
+        return found::Tool::of(self.owner_home, self.state_root, &tool)
+            .and_then(|tool| tool.look(&folder))
+            .map_err(refused);
+        #[cfg(not(unix))]
+        {
+            let _ = (tool, folder);
             Err(refused("folders_unsupported"))
         }
     }

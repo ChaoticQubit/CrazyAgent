@@ -372,6 +372,15 @@ impl folders::Provide for Absent {
         Err(absent())
     }
 
+    fn look_found(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+    ) -> Result<folders::LookedFolder, Refusal> {
+        Err(absent())
+    }
+
     fn keep_found(
         &self,
         _: &'static str,

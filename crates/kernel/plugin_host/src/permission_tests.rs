@@ -282,7 +282,7 @@ fn only_the_skills_page_may_look_for_or_import_the_owners_skills() {
         assert_eq!(holders(page), ["packs-ui"], "{page}");
     }
     assert!(CONFIRMED.contains(&"packs.import_skills"));
-    for host in ["folders.found", "folders.keep_found"] {
+    for host in ["folders.found", "folders.keep_found", "folders.look_found"] {
         assert_eq!(holders(host), ["packs"], "{host}");
     }
     assert!(!UI_PERMISSIONS.contains(&"folders.write"));

@@ -482,6 +482,15 @@ impl folders::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn look_found(
+        &self,
+        _caller: &'static str,
+        _tool: alloc::string::String,
+        _folder: alloc::string::String,
+    ) -> Result<sdk::generated::folders::LookedFolder, Refusal> {
+        Err(unprovided())
+    }
+
     fn drop(&self, _caller: &'static str, _id: alloc::string::String) -> Result<bool, Refusal> {
         Err(unprovided())
     }
