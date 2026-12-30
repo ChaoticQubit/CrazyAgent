@@ -106,7 +106,34 @@ function about(file: DiffFile): Tree[] {
   ];
 }
 
-function body(read: Diff, after: number): Tree[] {
+/** The line a diff's first change starts at in the file as it is now, 0 when none is named. */
+function firstLine(data: Uint8Array): number {
+  const found = /^@.[^\n]*?\+([0-9]{1,9})/mu.exec(new TextDecoder().decode(data));
+  return found === null ? 0 : Number(found[1]);
+}
+
+/** Whether the editor can show a file of a diff at the path written on screen: one that is
+ * still there, a plain file, and named by exactly the characters drawn. */
+function showable(file: DiffFile): boolean {
+  const name = file.new_path ?? "";
+  const mode = file.new_mode ?? file.old_mode;
+  return file.status !== "deleted" && name !== "" && path(name) === name && kind(mode) === "";
+}
+
+/** What a file is, with its name beside the press that opens it in the editor, for the set
+ * of the agent named. */
+function opened(file: DiffFile, agent: string, line: number): Tree[] {
+  const [first, ...notes] = about(file);
+  const moved = file.status === "renamed" || file.status === "copied";
+  const status = STATUS[file.status] ?? visible(file.status);
+  const said = moved ? `${status}: ${path(file.old_path)} →` : `${status}:`;
+  return first === undefined ? [] : [
+    row(text(said), text(file.new_path ?? ""), button("Open in editor", `editor:show:${agent}:${line}`, [], { look: "quiet" })),
+    ...notes,
+  ];
+}
+
+function body(read: Diff, after: number, lines: number, agent: string | null): Tree[] {
   const file = read.files[0];
   const count = `${read.total} changed ${read.total === 1 ? "file" : "files"}`;
   const pager = [
@@ -125,7 +152,7 @@ function body(read: Diff, after: number): Tree[] {
   if (file === undefined) return [text("No changes to show.", "muted")];
   return [
     text(`Part ${after + 1} of ${read.pages}, ${count}`, "muted"),
-    ...about(file),
+    ...(agent !== null && showable(file) ? opened(file, agent, lines) : about(file)),
     ...blocks(path(file.new_path ?? file.old_path), read.lines),
     ...(read.continued ? [text("This file continues in the next part.", "muted")] : []),
     ...turns,
@@ -156,9 +183,10 @@ export async function turn(host: Host, shown: Shown, part: number): Promise<Refu
 }
 
 /** The diff the owner is reading. It is read once and held: a later draw only finds out
- * whether newer changes exist. Inputs: the host and what is shown, which is updated.
+ * whether newer changes exist. Inputs: the host, what is shown, which is updated, and the
+ * agent whose copy the file can be opened from, or null to offer no such press.
  * Output: the section. */
-export async function review(host: Host, shown: Shown): Promise<Section> {
+export async function review(host: Host, shown: Shown, agent: string | null): Promise<Section> {
   if (shown.read === null) {
     const first = await diff(host, shown.id, shown.part);
     if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false, unshown: false };
@@ -166,7 +194,7 @@ export async function review(host: Host, shown: Shown): Promise<Section> {
     shown.newer = false;
   } else await unchanged(host, shown);
   return {
-    tree: stack(heading("Diff"), ...body(shown.read, shown.part)),
+    tree: stack(heading("Diff"), ...body(shown.read, shown.part, firstLine(shown.read.lines), agent)),
     acceptable: !shown.newer && shown.read.tree !== "",
     unshown: shown.read.cut,
   };

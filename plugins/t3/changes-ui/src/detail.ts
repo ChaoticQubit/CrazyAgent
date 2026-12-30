@@ -61,12 +61,13 @@ function choices(agent: Agent, shown: Shown, acceptable: boolean, unshown: boole
 }
 
 /** One change set: whose it is, its files and what the owner may do with it. Inputs: the
- * host, the agent, the page of files, what is shown of the diff and the form that commits the
- * owner's files, when it is needed. Output: the tree. */
+ * host, the agent, the page of files, what is shown of the diff, the form that commits the
+ * owner's files, when it is needed, and whether the desktop app draws it. Output: the tree. */
 export async function detail(
-  host: Host, agent: Agent, paging: Paging, shown: Shown, commit: readonly Tree[],
+  host: Host, agent: Agent, paging: Paging, shown: Shown, commit: readonly Tree[], desktop: boolean,
 ): Promise<Tree> {
-  const diff = await review(host, shown);
+  const kept = agent.state !== "accepted" && agent.state !== "discarded";
+  const diff = await review(host, shown, desktop && kept && actionable(agent.id) ? agent.id : null);
   const table = diff.unshown ? [] : [(await files(host, agent.id, paging)).tree];
   return el(
     { kind: "card", action: null },

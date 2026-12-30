@@ -53,7 +53,7 @@ function commitForm(id: string): Tree[] {
   ];
 }
 
-async function changesPage(host: Host, project: string): Promise<{ tree: Tree; waiting: boolean }> {
+async function changesPage(host: Host, project: string, desktop: boolean): Promise<{ tree: Tree; waiting: boolean }> {
   const all = await list(host, project, page.older);
   if (!all.ok && page.agent === null) return { tree: failed("changes", all.refusal), waiting: false };
   const agents = all.ok ? all.value.items : [];
@@ -81,7 +81,7 @@ async function changesPage(host: Host, project: string): Promise<{ tree: Tree; w
     : [el(
       { kind: "split", direction: "row", ratio: 28, fill: true },
       stack(...aside),
-      await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []),
+      await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : [], desktop),
     )];
   const accepting = shown !== null && page.draft.open && page.draft.id === shown.id
     && shown.state !== "accepted" && shown.state !== "discarded";
@@ -107,7 +107,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     page.draft = none(page.draft.turn);
     pick("");
   }
-  const { tree, waiting } = await changesPage(host, page.project);
+  const { tree, waiting } = await changesPage(host, page.project, input.client === "desktop");
   return reply(tree, waiting ? [...KINDS, TICK] : KINDS);
 }
 

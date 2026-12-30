@@ -163,7 +163,10 @@ test("a file with a secret can be left out, and one already committed cannot", a
   const fresh = await open({
     "github.publish": held({ step: "blocked", ready: false, findings, more: true, sends: files, stopped: "github_publish_secret_found" }),
   });
-  assert.match(words(fresh.desktop), /config\/key\.pem, line 3: looks like a private key/u);
+  assert.match(words(fresh.desktop), /config\/key\.pem[\s\S]*Line 3: looks like a private key/u);
+  assert.match(words(fresh.tui), /config\/key\.pem, line 3: looks like a private key/u);
+  assert.ok(ids(fresh.desktop).includes("editor:show:-:3"), ids(fresh.desktop).join(" "));
+  assert.ok(!ids(fresh.tui).some((id) => id.startsWith("editor:")));
   assert.match(words(fresh.desktop), /There are more/u);
   await fresh.plugin.act(`publish-exclude:${PROJECT}:0`);
   assert.deepEqual(sent(fresh.plugin, "github.publish_exclude"), [{ project: PROJECT, path: "config/key.pem" }]);
