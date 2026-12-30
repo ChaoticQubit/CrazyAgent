@@ -1,9 +1,8 @@
-use std::collections::BTreeSet;
 use std::sync::PoisonError;
 use std::time::Instant;
 
 use bus_gateway::{Confirmed, Gateway, Switches as _};
-use crazyagent_plugin_packs::{Copied, copied, held, recorded};
+use crazyagent_plugin_packs::{Copied, copied, recorded};
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::envelope::packs::{ImportSkillsInput, ImportSkillsOutput};
@@ -17,7 +16,7 @@ use crate::gateway::host_refusals;
 use crate::model_rows::first_pool;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_folders::{COPYING, FolderCaps};
-use crate::sdk_storage::{HostLog, StorageCaps};
+use crate::sdk_storage::StorageCaps;
 use crate::serving;
 use crate::session::STORE_FAILED;
 use crate::store;
@@ -85,6 +84,7 @@ impl Dispatch {
                 |_| Ok(()),
             )
         });
+        self.sweep_folders();
         reply(done, true)
     }
 
@@ -159,20 +159,5 @@ impl Dispatch {
         };
         tx.commit().map_err(unstored)?;
         Ok(output)
-    }
-
-    /// The ids of the copies the owner's skills and hooks name. Input: the held write
-    /// connection, so that no record is added meanwhile. Output: them, or the refusal when any
-    /// record cannot be read.
-    fn held_folders(&self, db: &mut Connection) -> Result<BTreeSet<String>, Refusal> {
-        let tx = db.transaction().map_err(unstored)?;
-        let log = HostLog::reading(&tx);
-        let storage = StorageCaps::new(&log, 0);
-        let providers = Providers {
-            storage: &storage,
-            ..Providers::NONE
-        };
-        let gateway = Gateway::new(self.grants, host_refusals(), &self.switches);
-        held(&Bound::new(gateway.bind(PACKS), &providers))
     }
 }

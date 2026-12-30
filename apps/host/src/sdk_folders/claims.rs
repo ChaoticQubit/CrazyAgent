@@ -111,7 +111,20 @@ impl Drop for Claim {
 /// claims of it are the caller's own. Output: the part it is now, for the caller to delete, or
 /// none when another claim keeps it.
 pub(super) fn take_out(copy: &Path, own: usize) -> io::Result<Option<Part>> {
-    let mut now = now();
+    renamed(now(), copy, own)
+}
+
+/// Takes a copy out of the store as [`take_out`] does, but for one the owner picked while this
+/// host ran, whose record may still come.
+pub(super) fn take_out_unpicked(copy: &Path) -> io::Result<Option<Part>> {
+    let now = now();
+    match now.picked.contains(copy) {
+        true => Ok(None),
+        false => renamed(now, copy, 0),
+    }
+}
+
+fn renamed(mut now: MutexGuard<'static, Now>, copy: &Path, own: usize) -> io::Result<Option<Part>> {
     let needed = now.needed.get(copy).copied().unwrap_or(0);
     assert!(needed >= own, "the caller's own claims are counted");
     if needed > own {

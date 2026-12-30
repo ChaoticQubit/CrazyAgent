@@ -316,7 +316,7 @@ impl Dispatch {
         }
     }
 
-    /// Keeps the app's own copy of a picked folder. Input: what it is for and the picked
+    /// Keeps the app's own copy of a picked folder, then clears copies nothing names. Input: what it is for and the picked
     /// path. Output: `{"done":true,"folder":"<id>","left_out":[..],"left_out_count":n}`, the
     /// first paths that are not in the copy and how many there are, or the refusal.
     fn keep_folder(&self, value: &str) -> Vec<u8> {
@@ -329,6 +329,7 @@ impl Dispatch {
                 _ => "folders_not_folder",
             })
             .and_then(|folder| sdk_folders::keep(&self.state_root, &folder));
+        self.sweep_folders();
         match kept {
             Ok(kept) => serde_json::json!({
                 "done": true,
