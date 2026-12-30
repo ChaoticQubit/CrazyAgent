@@ -1,31 +1,22 @@
 #![cfg(windows)]
 
-use crazyagent_win_sandbox::dacl::{DRIVE_ROOT_RIGHTS, with_allow};
+mod agent_windows;
+
+use agent_windows::{Agent, list};
+use crazyagent_win_sandbox::dacl::DRIVE_ROOT_RIGHTS;
 use crazyagent_win_sandbox::places::{CAPABILITY, CAPABILITY_NAME, Kind, same_entries};
-use crazyagent_win_sandbox::profile::{BoundaryProfile, Capability, check_path};
-use crazyagent_win_sandbox::{Place, closed_to_agents, container_sid, elevated, fixed_drives};
-use std::fs::{self, File, OpenOptions};
-use std::os::windows::fs::OpenOptionsExt;
+use crazyagent_win_sandbox::profile::Capability;
+use crazyagent_win_sandbox::{Place, closed_to_agents, elevated, fixed_drives};
+use std::fs::File;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, DACL_SECURITY_INFORMATION, DeriveCapabilitySidsFromName,
-    GetKernelObjectSecurity, GetLengthSid, ImpersonateLoggedOnUser, LUA_TOKEN, PSID, RevertToSelf,
-    SetKernelObjectSecurity, TOKEN_ALL_ACCESS,
+    CreateRestrictedToken, DeriveCapabilitySidsFromName, GetLengthSid, ImpersonateLoggedOnUser,
+    LUA_TOKEN, PSID, RevertToSelf, TOKEN_ALL_ACCESS,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_crazyagent-win-boundary");
-const GIT: &str = r"C:\Program Files\Git\cmd\git.exe";
-const ASK: &str = "CRAZYAGENT_TEST_ASK_PLACES";
-const BACKUP: u32 = 0x0200_0000;
-const READ_CONTROL: u32 = 0x0002_0000;
-const WRITE_DAC: u32 = 0x0004_0000;
 const LIST_FOLDER: u32 = 1;
-/// The part of a descriptor before its lists: revision, control bits and four offsets.
-const HEAD: usize = 20;
 
 /// Lets one row at a time change this computer, whichever process it runs in. Output: the held
 /// lock.
@@ -70,229 +61,9 @@ impl Drop for Opened {
     }
 }
 
-fn flags(path: &str) -> u32 {
-    if path.starts_with(r"\\.\") { 0 } else { BACKUP }
-}
-
-/// An object's control bits and access list, read by this test's own code. Relies on the buffer
-/// being writable for the size passed. Input: the object's path. Output: both.
-fn list(path: &str) -> (u16, Vec<u8>) {
-    let object = OpenOptions::new()
-        .access_mode(READ_CONTROL)
-        .custom_flags(flags(path))
-        .open(path)
-        .unwrap();
-    let mut words = vec![0_u32; 16 * 1024];
-    let mut size = 0;
-    // SAFETY: the object is open and the buffer is writable for the size passed.
-    let read = unsafe {
-        GetKernelObjectSecurity(
-            object.as_raw_handle(),
-            DACL_SECURITY_INFORMATION,
-            words.as_mut_ptr().cast(),
-            (words.len() * 4) as u32,
-            &mut size,
-        )
-    };
-    assert_ne!(read, 0, "{path}: {}", std::io::Error::last_os_error());
-    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let start = u32::from_le_bytes(bytes[16..HEAD].try_into().unwrap()) as usize;
-    assert!(start >= HEAD, "{path} has a list");
-    let length = usize::from(u16::from_le_bytes([bytes[start + 2], bytes[start + 3]]));
-    (
-        u16::from_le_bytes([bytes[2], bytes[3]]),
-        bytes[start..start + length].to_vec(),
-    )
-}
-
-/// Puts one entry on a folder itself for one container, as the app does for the user's own
-/// folders above a project. Relies on the descriptor being whole and aligned. Inputs: the folder
-/// and the container's SID.
-fn seen_by(folder: &Path, sid: &[u8]) {
-    let path = folder.to_str().unwrap();
-    let (control, before) = list(path);
-    let Some(after) = with_allow(&before, sid, DRIVE_ROOT_RIGHTS).unwrap() else {
-        return;
-    };
-    let kept = control & 0x1400;
-    let asked = if control & 0x0400 == 0 { 0 } else { 0x0100 };
-    let mut bytes = vec![1, 0];
-    bytes.extend((0x8004 | kept | asked).to_le_bytes());
-    bytes.extend([0; 12]);
-    bytes.extend((HEAD as u32).to_le_bytes());
-    bytes.extend(&after);
-    bytes.resize(bytes.len().next_multiple_of(4), 0);
-    let words: Vec<u32> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|word| u32::from_le_bytes(*word))
-        .collect();
-    let object = OpenOptions::new()
-        .access_mode(READ_CONTROL | WRITE_DAC)
-        .custom_flags(BACKUP)
-        .open(path)
-        .unwrap();
-    // SAFETY: the object is open to change its list, and the aligned descriptor outlives the call.
-    let written = unsafe {
-        SetKernelObjectSecurity(
-            object.as_raw_handle(),
-            DACL_SECURITY_INFORMATION,
-            words.as_ptr().cast_mut().cast(),
-        )
-    };
-    assert_ne!(written, 0, "{path}: {}", std::io::Error::last_os_error());
-}
-
-/// One agent's folders below this user's own folder, and its box.
-struct Agent {
-    root: tempfile::TempDir,
-    project: PathBuf,
-    home: PathBuf,
-    profile: PathBuf,
-}
-
-impl Agent {
-    fn new(container: &str, capabilities: Vec<Capability>) -> Self {
-        let user = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
-        let root = tempfile::tempdir_in(&user).unwrap();
-        let [project, home, tmp, grants] =
-            ["project", "home", "tmp", "grants"].map(|name| root.path().join(name));
-        for folder in [&project, &home, &tmp, &grants] {
-            fs::create_dir(folder).unwrap();
-        }
-        let text = |path: &Path| {
-            let text = path.to_str().unwrap().to_owned();
-            assert_eq!(check_path(&text), Ok(()), "{text}");
-            text
-        };
-        let profile = root.path().join("agent.profile");
-        let words = BoundaryProfile {
-            container: container.into(),
-            capabilities,
-            read_roots: Vec::new(),
-            write_roots: vec![text(&project), text(&home), text(&tmp)],
-            guarded: Vec::new(),
-            active_processes: 32,
-            grants: text(&grants),
-        };
-        fs::write(&profile, words.encode().unwrap()).unwrap();
-        let agent = Self {
-            root,
-            project,
-            home,
-            profile,
-        };
-        let first = agent.runs(&system("cmd.exe"), &["/d", "/c", "exit 0"]);
-        assert!(first.status.success(), "{first:?}");
-        let sid = container_sid(container).unwrap();
-        seen_by(&user, &sid);
-        seen_by(agent.root.path(), &sid);
-        agent
-    }
-
-    fn command(&self, program: &str, args: &[&str]) -> Command {
-        let tmp = self.root.path().join("tmp");
-        let mut command = Command::new(HELPER);
-        command
-            .arg("--profile")
-            .arg(&self.profile)
-            .arg("--")
-            .arg(program)
-            .args(args)
-            .current_dir(&self.project)
-            .envs([("HOME", &self.home), ("USERPROFILE", &self.home)])
-            .envs([("TEMP", &tmp), ("TMP", &tmp)])
-            .envs([
-                ("GIT_CONFIG_NOSYSTEM", "1"),
-                ("GIT_CONFIG_COUNT", "1"),
-                ("GIT_CONFIG_KEY_0", "safe.directory"),
-                ("GIT_CONFIG_VALUE_0", "*"),
-                ("GIT_AUTHOR_NAME", "Row"),
-                ("GIT_AUTHOR_EMAIL", "row@example.invalid"),
-                ("GIT_COMMITTER_NAME", "Row"),
-                ("GIT_COMMITTER_EMAIL", "row@example.invalid"),
-            ])
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn runs(&self, program: &str, args: &[&str]) -> Output {
-        self.command(program, args).output().unwrap()
-    }
-
-    /// Whether git makes a repository and a commit in the project, asked of a git outside the
-    /// box. Output: the answer and what git said.
-    fn commits(&self) -> (bool, String) {
-        let made = self.runs(GIT, &["init", "-q", "."]);
-        let kept = self.runs(GIT, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        let said = format!("{made:?} {kept:?}");
-        let count = Command::new(GIT)
-            .args(["-c", "safe.directory=*", "rev-list", "--count", "HEAD"])
-            .current_dir(&self.project)
-            .env("GIT_CEILING_DIRECTORIES", self.root.path())
-            .output()
-            .unwrap();
-        let one = String::from_utf8_lossy(&count.stdout).trim() == "1";
-        (made.status.success() && kept.status.success() && one, said)
-    }
-
-    /// Asks each object for rights from inside the box, with this test's own program. Input: the
-    /// rights and paths. Output: for each whether Windows gave them.
-    fn asks(&self, wanted: &[(u32, String)]) -> Vec<bool> {
-        let program = self.home.join("ask.exe");
-        if !program.is_file() {
-            fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-        }
-        let line: Vec<String> = wanted
-            .iter()
-            .map(|(rights, path)| format!("{rights}|{path}"))
-            .collect();
-        let args = ["asked_from_inside", "--exact", "--nocapture"];
-        let done = self
-            .command(program.to_str().unwrap(), &args)
-            .env(ASK, line.join(";"))
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&done.stdout).into_owned();
-        println!("{said}");
-        let answers: Vec<bool> = said
-            .lines()
-            .filter_map(|line| line.split_once("ASKED "))
-            .map(|(_, answer)| answer.starts_with("given"))
-            .collect();
-        assert_eq!(answers.len(), wanted.len(), "{done:?}");
-        answers
-    }
-}
-
-fn system(program: &str) -> String {
-    format!(
-        r"{}\System32\{program}",
-        std::env::var("SystemRoot").unwrap()
-    )
-}
-
-/// The program [`Agent::asks`] starts in the box; without its variable it does nothing. A
-/// refusal counts only as access denied, so an object that is missing is never one.
 #[test]
 fn asked_from_inside() {
-    let Ok(line) = std::env::var(ASK) else {
-        return;
-    };
-    println!();
-    for wanted in line.split(';') {
-        let (rights, path) = wanted.split_once('|').unwrap();
-        let opened = OpenOptions::new()
-            .access_mode(rights.parse().unwrap())
-            .custom_flags(flags(path))
-            .open(path);
-        match opened {
-            Ok(_) => println!("ASKED given {path}"),
-            Err(error) if error.raw_os_error() == Some(5) => println!("ASKED refused {path}"),
-            Err(error) => println!("{path}: {error}"),
-        }
-    }
+    agent_windows::answer();
 }
 
 /// Windows derives the identifier of our capability from its name; the constant is that one.
