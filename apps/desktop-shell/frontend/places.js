@@ -151,6 +151,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({ route: "project/settings-overview", slot: "main", plugin: "project-ui", page: "settings-overview", label: "Overview", target: "id" }),
   Object.freeze({ route: "project/settings-pool", slot: "main", plugin: "project-ui", page: "settings-pool", label: "Pool", target: "id" }),
   Object.freeze({ route: "project/settings-mcp", slot: "main", plugin: "mcp-ui", page: "servers", label: "MCP servers", target: "id" }),
+  Object.freeze({ route: "project/settings-memory", slot: "main", plugin: "memory-ui", page: "notes", label: "Memory", target: "id" }),
   Object.freeze({ route: "project/settings-access", slot: "main", plugin: "project-ui", page: "settings-access", label: "Agent access", target: "id" }),
   Object.freeze({ route: "project/settings-sandbox", slot: "main", plugin: "project-ui", page: "settings-sandbox", label: "Sandbox", target: "id" }),
   Object.freeze({ route: "project/settings-github", slot: "main", plugin: "github-ui", page: "rules", label: "GitHub", target: "id" }),

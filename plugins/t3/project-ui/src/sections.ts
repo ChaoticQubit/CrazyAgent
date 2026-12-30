@@ -5,6 +5,7 @@ import type { RenderInput } from "../../../../crates/sdk/ts/src/ui.ts";
 /** Every section of a project's Settings in list order, by the tab it is placed on. */
 const SECTIONS: readonly (readonly [string, string])[] = [
   ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings-memory", "Memory"],
   ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
 ];
 
@@ -15,5 +16,5 @@ export function underSections(input: Pick<RenderInput, "client" | "target">, tab
   const { client, target } = input;
   if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
   const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
-  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+  return stack(stack(row(...ways.slice(0, 5)), row(...ways.slice(5))), drawn);
 }
