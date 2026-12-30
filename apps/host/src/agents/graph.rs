@@ -428,8 +428,8 @@ impl AgentCaps {
 
     /// Leaves an agent about to run with a graph copy that lists none of the folders now
     /// hidden from it: a copy made for other folders is removed, and an agent owed one gets
-    /// the kept graph when that was built without these. A folder the host did not make is
-    /// never touched. Inputs: the records, the agent's record and the hidden folders its
+    /// the kept graph when that was built without these, beside whatever else is in its folder.
+    /// Inputs: the records, the agent's record and the hidden folders its
     /// run is kept out of. Output: done, or why the agent must not start.
     pub(super) fn place_graph(
         &self,
@@ -453,7 +453,6 @@ impl AgentCaps {
                 .map_err(|_| "agents_record_write_failed")
         };
         let worktree = Self::worktree(record);
-        let copy = worktree.join(FOLDER);
         if !made_for.is_empty() {
             self.cleared(record)
                 .inspect_err(|error| eprintln!("graph_not_removed {error}"))
@@ -466,7 +465,8 @@ impl AgentCaps {
         let ready = store
             .built()
             .is_some_and(|ended| ended.basis.hidden == current);
-        if self.graph_tool().is_none() || !ready || fs::symlink_metadata(&copy).is_ok() {
+        let room = || Below::open(&worktree).and_then(|copy| store::has_room(&copy));
+        if self.graph_tool().is_none() || !ready || !room().unwrap_or(false) {
             return Ok(());
         }
         noted(PLACING)?;
@@ -483,10 +483,10 @@ impl AgentCaps {
         }
     }
 
-    /// Removes the files the host's graph copy is made of from an agent's worktree, and their
-    /// folder once it is empty. Only those two names go, on whichever branch the agent is, and
-    /// whatever else is in the folder stays. One of them that the project's git tracks in the
-    /// worktree stays too. That git knows nothing of commits an agent made in a git folder of its
+    /// Removes the files the host's graph copy is made of, and what the tool made beside them,
+    /// from an agent's worktree, and their folder once it is empty. Only the names of these go,
+    /// on whichever branch the agent is, and whatever else is in the folder stays. A file that
+    /// the project's git tracks in the worktree stays too. That git knows nothing of commits an agent made in a git folder of its
     /// own, so there a file by one of the names goes although the agent committed it. Input: the
     /// record. Output: neither is there but as a tracked file, or an error: something else than a
     /// folder has the folder's name, a folder has a file's, git gave no answer within
@@ -511,11 +511,11 @@ impl AgentCaps {
                 any_case,
             })
             .map_err(std::io::Error::other)?;
-        let tracked = |name: &str| {
-            let path = format!("{FOLDER}/{name}");
+        let tracked = |name: &[u8]| {
+            let path = [FOLDER.as_bytes(), b"/", name].concat();
             listed.split(|byte| *byte == 0).any(|entry| match any_case {
-                true => entry.eq_ignore_ascii_case(path.as_bytes()),
-                false => entry == path.as_bytes(),
+                true => entry.eq_ignore_ascii_case(&path),
+                false => entry == path,
             })
         };
         at(LOOKED);

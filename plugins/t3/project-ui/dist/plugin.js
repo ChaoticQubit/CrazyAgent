@@ -4041,7 +4041,7 @@ const WORDS                                      = {
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
   agents_graph_copy_stays:
-    "The agent's copy of the code graph lists a folder that's now hidden and couldn't be removed, so the agent didn't start.",
+    "The agent's copy of the code graph lists a folder that's now hidden and couldn't be removed, so the agent didn't start. Remove or rename the graphify-out folder in the agent's copy, or start a new agent.",
   agents_copy_end_unknown:
     "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
   agents_copy_nested_repository:
