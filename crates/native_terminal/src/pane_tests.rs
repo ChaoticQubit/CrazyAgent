@@ -385,6 +385,17 @@ fn dropped_output_is_named_and_the_next_output_reads_cleanly() {
 }
 
 #[test]
+fn a_title_that_never_ends_is_dropped_and_the_next_output_is_drawn() {
+    let mut pane = Pane::new(true);
+    assert!(pane.on_attached(60, 6));
+    pane.on_output(b"\x1b]0;");
+    pane.on_output(&vec![b'x'; super::bound::STRING_BYTES_MAX]);
+    pane.on_output(b"\r\nafter");
+    let shown = pane.copy(true).expect("output");
+    assert!(shown.contains("after"), "{shown}");
+}
+
+#[test]
 fn with_typing_off_the_owners_input_stays_and_the_box_still_sends() {
     let mut pane = attached(b"");
     pane.set_typing(false);
