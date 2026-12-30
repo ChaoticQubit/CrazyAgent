@@ -63,6 +63,13 @@ mod usage;
 
 const WAIT: Duration = Duration::from_secs(60);
 pub(crate) const PLUGIN: &str = "agents-ui";
+/// The last line of a fake Claude Code on a raw terminal, before the name of the file that
+/// keeps all it is typed: it draws Claude Code's input box, with a word in it from the first
+/// key until Enter.
+pub(crate) const KEEPS_IN_BOX: &str = r#"exec /usr/bin/perl -e '$| = 1;
+sub box { print "\x1b[2J\x1b[H\xe2\x94\x80\xe2\x94\x80\r\n\xe2\x9d\xaf $_[0]\r\n\xe2\x94\x80\xe2\x94\x80\r\nbypass permissions on\r\n" }
+open(my $out, ">", shift); box("");
+while (sysread(STDIN, my $got, 65536)) { syswrite($out, $got); box($got =~ /\r\z/ ? "" : "typed") }' "#;
 
 /// A harness that keeps its task, writes a file and tries to write outside its worktree.
 const HARNESS: &str = "#!/bin/sh\n\

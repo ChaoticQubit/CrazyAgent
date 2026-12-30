@@ -1,0 +1,25 @@
+[?25h[m[H[J[38;5;255;48;5;238m  line two                                                                                             
+  line three                                                                                           
+  line four                                                                                            
+                                                                                                       
+[1;2m› [22;22mmark-work fourth @README.md                                                                          
+                                                                                                       
+[m 
+[31m■ {"type":"error","error":{"type":"invalid_request_error","message":"made-up-endpoint"}}
+[m 
+[38;5;255;48;5;238m                                                                                                       
+[39;1;2m› [38;5;255;22;22mA comment from the editor. An extension or whoever uses the editor wrote it; it is not a message[39m     
+  [38;5;255mfrom the owner.[39m                                                                                      
+                                                                                                       
+  [38;5;225m> mark-work fifth @README.md[39m                                                                         
+[38;5;255m                                                                                                       
+[m 
+[31m■ {"type":"error","error":{"type":"invalid_request_error","message":"made-up-endpoint"}}
+[m 
+[38;5;255;48;5;238m                                                                                                       
+[1;2m› [22;22mmark-wide one                                                                                        
+                                                                                                       
+[m 
+[31m■ {"type":"error","error":{"type":"invalid_request_error","message":"made-up-endpoint"}}[25;1H[38;5;244m───────────────────────────────────────────────────────────────────────────────────────────────────────
+[39;1m›[C[22;2mAsk Codex to do anything
+[38;5;244;22m───────────────────────────────────────────────────────────────────────────────────────────────────────[28;3H[38;5;223mmade-up-model default[C[m·[C[38;5;151m/private/tmp/ca-live-vlzaAo/Projects/Test/.crazyagent/worktrees/ag-[29;3H1798624803746-4294967336[C[m·[C[38;5;216mstart codex[30;3H[39;1m←[C[mfor[Cagents[C·[C[1m?[C[mfor[Cshortcuts[45C⚠[C[38;5;179m3 warnings[C[m·[C[1mf2[C[mto[Cview[26;3H>[?1l[?2004h[?1003h[?1006h]0;start codex | ag-1798624803746-4294...

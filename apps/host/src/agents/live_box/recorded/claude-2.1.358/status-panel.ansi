@@ -1,0 +1,10 @@
+[?25l[m[H[J
+[38;5;211m∷[C[3mAPI Error: 400 made-up-endpoint
+[m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔[4;3H[1mSettings[C[38;5;16;48;5;153m Status [2C[mConfig[3CUsage[3CStats[6;3H[38;5;248mVersion:[m                    2.1.358
+  [38;5;248mSession name:[m    [11C[38;5;248m/rename to add a name[8;3HSession ID:[17C[m8ec1adf5-c6ea-47a7-bc1
+ [C                            c-069beaf5c414[10;3H[38;5;248mSession kind:[m               interactive
+  [38;5;248mcwd:[m             [11C/private/tmp/ca-live-v[12;31HlzaAo/Projects/Test/.c
+ [C                            razyagent/worktrees/ag[14;31H-1798624500825-4294967
+                              323
+  [38;5;248mAuth token:[17C[mapiKeyHelper
+  [38;5;248mAPI key:[m                    apiKeyHelper[18;3H[38;5;248mAnthropic base URL:[m         http://127.0.0.1:41515[C[38;5;248m↓[4;13H[m>[?1l[?2004h[?1003h[?1006h]0;✳ Claude Code

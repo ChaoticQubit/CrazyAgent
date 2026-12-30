@@ -10,7 +10,7 @@ use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
 
 use super::usage::{account, counted, counts};
-use super::{Case, PLUGIN, git, signed_in_as};
+use super::{Case, KEEPS_IN_BOX, PLUGIN, git, signed_in_as};
 #[cfg(target_os = "macos")]
 use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer, interactive, only_wheel, serve};
@@ -1040,11 +1040,11 @@ case "$*" in *--continue*) run=again ;; *) run=new ;; esac
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/-work"
 echo '{"type":"assistant"}' > "$CLAUDE_CONFIG_DIR/projects/-work/s1.jsonl"
 stty raw -echo min 0 time 20
-printf 'bypass permissions on\r\n'
+printf '\342\224\200\342\224\200\r\n\342\235\257 \r\n\342\224\200\342\224\200\r\nbypass permissions on\r\n'
 cat > "early-$run"
 stty min 1 time 0
 printf '\033[?2004h'
-exec cat > "typed-$run"
+KEEPS "typed-$run"
 "#;
 
 /// A fake Claude Code that asks a question where its input box would be.
@@ -1059,8 +1059,7 @@ const HELD: &str = r#"#!/bin/sh
 stty raw -echo
 printf '\033[?2004h'
 n=0; while [ ! -f release ] && [ $n -lt 2400 ]; do sleep 0.05; n=$((n+1)); done
-printf 'bypass permissions on\r\n'
-exec cat > typed
+KEEPS typed
 "#;
 
 fn on_screen(case: &Case, task: &str) -> Agent {
@@ -1102,7 +1101,7 @@ fn unsent(case: &Case, agent: &Agent) -> Option<String> {
 #[test]
 fn a_started_agent_gets_its_task_once_whole_when_it_takes_a_paste() {
     let case = Case::new();
-    case.fake("claude", LATE);
+    case.fake("claude", &LATE.replace("KEEPS ", KEEPS_IN_BOX));
     let long = "x".repeat(31_000);
     let task =
         format!("first\nwide \u{6f22}\u{1f600}\ttab\r\nout\x1b[201~\x03 of\u{9b}201~\n{long}");
@@ -1110,7 +1109,7 @@ fn a_started_agent_gets_its_task_once_whole_when_it_takes_a_paste() {
     assert!(agent.terminal && agent.state == "running");
     assert_eq!(agent.task, task);
     let typed =
-        format!("\x1b[200~first\rwide \u{6f22}\u{1f600}\ttab\rout[201~ of201~\r{long}\x1b[201~\r");
+        format!("\x1b[200~first\rwide \u{6f22}\u{1f600}\ttab\rout[201~ of201~\r{long}\x1b[201~ \r");
     arrived(&case, &agent, "typed-new", &typed);
     assert_eq!(settled(&case, &agent, "typed-new"), typed);
     assert_eq!(read_in(&case, &agent, "early-new"), "");
@@ -1140,9 +1139,9 @@ fn a_program_that_asks_first_gets_nothing_and_the_record_says_the_task_is_unsent
 #[test]
 fn a_continued_conversation_is_not_given_the_task_again_and_a_lost_one_is() {
     let case = Case::new();
-    case.fake("claude", LATE);
+    case.fake("claude", &LATE.replace("KEEPS ", KEEPS_IN_BOX));
     let agent = on_screen(&case, "fix it");
-    let typed = "\x1b[200~fix it\x1b[201~\r";
+    let typed = "\x1b[200~fix it\x1b[201~ \r";
     arrived(&case, &agent, "typed-new", typed);
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
     let open = || {
@@ -1168,14 +1167,14 @@ fn a_continued_conversation_is_not_given_the_task_again_and_a_lost_one_is() {
 #[test]
 fn a_run_stopped_before_typing_gets_nothing_and_the_next_agent_only_its_own_task() {
     let case = Case::new();
-    case.fake("claude", HELD);
+    case.fake("claude", &HELD.replace("KEEPS ", KEEPS_IN_BOX));
     let first = on_screen(&case, "first task");
     case.caps.stop(PLUGIN, first.id.clone()).expect("stopped");
     let second = on_screen(&case, "second task");
     for agent in [&first, &second] {
         fs::write(case.worktree(agent).join("release"), "").expect("released");
     }
-    let typed = "\x1b[200~second task\x1b[201~\r";
+    let typed = "\x1b[200~second task\x1b[201~ \r";
     arrived(&case, &second, "typed", typed);
     assert_eq!(settled(&case, &second, "typed"), typed);
     assert!(["", "absent"].contains(&read_in(&case, &first, "typed").as_str()));
@@ -1185,7 +1184,7 @@ fn a_run_stopped_before_typing_gets_nothing_and_the_next_agent_only_its_own_task
 #[test]
 fn a_headless_run_opened_on_a_terminal_later_is_not_given_its_task() {
     let case = Case::new();
-    case.fake("claude", LATE);
+    case.fake("claude", &LATE.replace("KEEPS ", KEEPS_IN_BOX));
     let id = case.start().expect("started").id;
     case.caps.stop(PLUGIN, id.clone()).expect("stopped");
     let agent = case
@@ -1212,9 +1211,9 @@ mod project_command;
 #[test]
 fn a_task_worded_like_the_session_is_still_an_agents_task() {
     let case = Case::new();
-    case.fake("claude", LATE);
+    case.fake("claude", &LATE.replace("KEEPS ", KEEPS_IN_BOX));
     let agent = on_screen(&case, "Interactive session");
-    let typed = "\x1b[200~Interactive session\x1b[201~\r";
+    let typed = "\x1b[200~Interactive session\x1b[201~ \r";
     arrived(&case, &agent, "typed-new", typed);
     let counts = case.caps.counts(PLUGIN).expect("counts").items;
     assert_eq!(
