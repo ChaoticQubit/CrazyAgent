@@ -15,5 +15,5 @@ export function underSections(input: Pick<RenderInput, "client" | "target">, tab
   const { client, target } = input;
   if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
   const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
-  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+  return stack(stack(row(...ways.slice(0, 5)), row(...ways.slice(5))), drawn);
 }
