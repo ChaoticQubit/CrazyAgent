@@ -503,7 +503,9 @@ impl AgentCaps {
             return Err(failed(why));
         }
         at("moved");
-        owner.install().map_err(failed)?;
+        let installed = owner.install();
+        noted.keep = installed == Err(UNSETTLED);
+        installed.map_err(failed)?;
         Ok(Accepted { commit })
     }
 }
@@ -559,6 +561,10 @@ mod runs_tests;
 #[cfg(test)]
 #[path = "land/settle_tests.rs"]
 mod settle_tests;
+
+#[cfg(test)]
+#[path = "land/unread_tests.rs"]
+mod unread_tests;
 
 #[cfg(test)]
 #[path = "land/window_tests.rs"]

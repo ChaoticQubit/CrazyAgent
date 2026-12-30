@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::git::{Git, OwnerIndex};
 use super::land::list::{List, Noted};
+use super::land::settle::UNSETTLED;
 use super::{AgentCaps, failed, rejected};
 
 /// The branch a repository the host makes starts on.
@@ -290,7 +291,9 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
         .and_then(|parent| fs::create_dir_all(parent).map_err(drop))
         .and_then(|()| fs::write(&head, format!("{commit}\n")).map_err(drop));
     written.map_err(|()| failed("agents_repository_failed"))?;
-    index.install().map_err(failed)?;
+    let installed = index.install();
+    noted.keep = installed == Err(UNSETTLED);
+    installed.map_err(failed)?;
     Ok(commit)
 }
 

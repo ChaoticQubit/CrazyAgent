@@ -1,0 +1,197 @@
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use sdk::generated::agents::Provide;
+
+use super::moved_tests::stopped;
+use super::putback_tests::{on_disk, put, undo};
+use super::settle_tests::{head, leftovers, stopped_at};
+use super::steps::acting;
+use crate::agents::tests::{Case, PLUGIN, git};
+
+const UNSETTLED: &str = "agents_landing_unsettled";
+
+/// Takes every right to a file or folder away, and gives back what puts them in place again.
+fn shut(path: &Path) -> impl FnOnce() + use<> {
+    let had = fs::symlink_metadata(path).expect("there").permissions();
+    fs::set_permissions(path, Permissions::from_mode(0o0)).expect("shut");
+    let path = path.to_path_buf();
+    move || fs::set_permissions(path, had).expect("open again")
+}
+
+/// The one entry of a folder whose name starts with `start`.
+fn named(folder: &Path, start: &str) -> PathBuf {
+    let entries = fs::read_dir(folder).expect("a folder");
+    let mut paths = entries.map(|entry| entry.expect("an entry").path());
+    let named = paths.find(|path| {
+        let name = path.file_name().expect("a name").to_string_lossy();
+        name.starts_with(start)
+    });
+    named.unwrap_or_else(|| panic!("{start} is not in {}", folder.display()))
+}
+
+/// What a change that moved its branch leaves, by its place from the project's git folder.
+fn left_by_a_change(git: &Path, what: &str) -> PathBuf {
+    match what {
+        "next index" => named(&git.join("worktrees"), "crazyagent-owner-").join("index"),
+        "older files" => named(git, "crazyagent-kept-").join("older"),
+        name => git.join(name),
+    }
+}
+
+#[test]
+fn a_change_on_its_branch_waits_while_what_it_left_cannot_be_read() {
+    let cases = [
+        ("index.lock", Some("Ready")),
+        ("index.lock", Some("Moved")),
+        ("index.lock", None),
+        ("next index", Some("Ready")),
+        ("next index", None),
+        ("older files", None),
+    ];
+    for undoing in [false, true] {
+        for (what, stage) in cases {
+            let mut stopped = stopped(undoing, "moved");
+            stopped.says(stage);
+            let project = stopped.case.project.clone();
+            let (done, on) = (on_disk(&project), head(&stopped.case));
+            let open = shut(&left_by_a_change(&project.join(".git"), what));
+            stopped.case.caps = stopped.case.restarted();
+            let told = format!("{what} {stage:?} undoing {undoing}");
+            assert_eq!(on_disk(&project), done, "{told}");
+            assert_eq!(head(&stopped.case), on, "{told}");
+            assert!(stopped.list.exists(), "{told}");
+            let refused = undo(&stopped.case, &stopped.agent);
+            assert_eq!(refused, Err(UNSETTLED.into()), "{told}");
+            open();
+            let ran = undo(&stopped.case, &stopped.agent);
+            if undoing {
+                assert_eq!(ran, Err("agents_nothing_to_undo".into()), "{told}");
+                assert_eq!(on_disk(&project), done, "{told}");
+            } else {
+                assert_eq!(ran, Ok(()), "{told}");
+                assert_eq!(on_disk(&project), stopped.before, "{told}");
+            }
+            assert_eq!(leftovers(&stopped.case), Vec::<PathBuf>::new(), "{told}");
+            stopped.staged_text_is_there(&told);
+        }
+    }
+}
+
+#[test]
+fn a_change_before_its_branch_moved_waits_while_what_it_left_cannot_be_read() {
+    for what in ["index.lock", "next index", "older files"] {
+        let mut stopped = stopped(false, "indexed");
+        let project = stopped.case.project.clone();
+        let half = on_disk(&project);
+        let open = shut(&left_by_a_change(&project.join(".git"), what));
+        stopped.case.caps = stopped.case.restarted();
+        assert_eq!(on_disk(&project), half, "{what}");
+        assert!(stopped.list.exists(), "{what}");
+        open();
+        stopped.taken_back(what);
+    }
+}
+
+fn commits(case: &Case) -> Result<(), String> {
+    let caps = &case.caps;
+    let done = caps.commit_owner_files(PLUGIN, "p1".into(), "mine".into());
+    done.map(drop).map_err(|refusal| format!("{refusal:?}"))
+}
+
+/// Checks that the owner's commit is on the branch and waits, and that it is finished once
+/// its lock can be read.
+fn the_owners_commit_waits(case: &Case, old: &str, open: impl FnOnce()) {
+    assert_ne!(head(case), old);
+    assert_eq!(leftovers(case).len(), 3, "{:?}", leftovers(case));
+    open();
+    let again = commits(case).expect_err("it is committed already");
+    assert!(again.contains("agents_nothing_to_commit"), "{again}");
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+    assert_eq!(leftovers(case), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn the_owners_stopped_commit_waits_while_its_lock_cannot_be_read() {
+    let mut case = Case::new();
+    put(&case.project, "mine.txt", "mine\n");
+    let old = head(&case);
+    let (passed, _) = stopped_at(4, || commits(&case));
+    assert_eq!(passed.last().expect("points"), "moved");
+    let open = shut(&case.project.join(".git/index.lock"));
+    case.caps = case.restarted();
+    the_owners_commit_waits(&case, &old, open);
+}
+
+#[test]
+fn the_owners_commit_waits_when_its_lock_cannot_be_read_at_its_end() {
+    let case = Case::new();
+    put(&case.project, "mine.txt", "mine\n");
+    let (old, lock) = (head(&case), case.project.join(".git/index.lock"));
+    let shuts = {
+        let lock = lock.clone();
+        move |point: &str| {
+            if point == "moved" {
+                drop(shut(&lock));
+            }
+        }
+    };
+    let refused = acting(shuts, || commits(&case)).expect_err("the lock is shut");
+    assert!(refused.contains(UNSETTLED), "{refused}");
+    the_owners_commit_waits(&case, &old, || {
+        fs::set_permissions(lock, Permissions::from_mode(0o644)).expect("open");
+    });
+}
+
+#[test]
+fn a_list_that_cannot_be_read_holds_back_the_next_change() {
+    for whole_folder in [true, false] {
+        let mut stopped = stopped(false, "indexed");
+        let folder = stopped.list.parent().expect("a folder").to_path_buf();
+        let id = stopped.agent.id.clone();
+        let shown = stopped.case.caps.diff(PLUGIN, id.clone(), 0);
+        let tree = shown.expect("a diff").tree;
+        let open = shut(if whole_folder { &folder } else { &stopped.list });
+        fs::remove_file(stopped.case.project.join(".git/index.lock")).expect("taken away");
+        stopped.case.caps = stopped.case.restarted();
+        let half = on_disk(&stopped.case.project);
+        assert!(stopped.case.caps.all_closed().is_none());
+        let caps = &stopped.case.caps;
+        let refused = caps.accept(PLUGIN, id, tree, "agent: work".into());
+        let refused = format!("{refused:?}");
+        assert!(refused.contains(UNSETTLED), "{whole_folder} {refused}");
+        assert_eq!(on_disk(&stopped.case.project), half, "{whole_folder}");
+        open();
+    }
+}
+
+#[test]
+fn a_lock_on_the_branch_that_cannot_be_read_is_removed_once_it_can() {
+    let mut stopped = stopped(false, "ready");
+    let new = stopped.named()["new"]
+        .as_str()
+        .expect("a commit")
+        .to_owned();
+    let lock = stopped.case.project.join(".git/refs/heads/main.lock");
+    fs::write(&lock, format!("{new}\n")).expect("the lock git left");
+    let open = shut(&lock);
+    stopped.case.caps = stopped.case.restarted();
+    assert!(stopped.list.exists());
+    open();
+    stopped.taken_back("the branch's lock");
+    assert!(!lock.exists());
+}
+
+#[test]
+fn a_branch_git_cannot_read_is_not_taken_for_none() {
+    let case = Case::new();
+    let at = case.project.join(".git/HEAD");
+    let on = head(&case);
+    fs::write(&at, format!("{on}\n")).expect("on no branch");
+    let none = case.caps.git(&case.project).current_branch();
+    assert_eq!(none, Err("agents_head_detached"));
+    fs::write(&at, "nothing git knows\n").expect("broken");
+    let broken = case.caps.git(&case.project).current_branch();
+    assert_eq!(broken, Err("agents_git_failed"));
+}

@@ -1,6 +1,6 @@
 use began::Began;
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -229,6 +229,8 @@ struct Held {
     sign_ins: sign_in::SignIns,
     shells: terminal::Shells,
     closing: bool,
+    /// The changes a stopped host left whose lock on HEAD could not be looked at yet.
+    heads: BTreeSet<String>,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -276,6 +278,7 @@ impl AgentCaps {
                 sign_ins: sign_in::SignIns::default(),
                 shells: terminal::Shells::new(),
                 closing: false,
+                heads: BTreeSet::new(),
             }),
         };
         caps.settle_cut_off();

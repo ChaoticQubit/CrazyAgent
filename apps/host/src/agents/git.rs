@@ -13,8 +13,8 @@ use landing::reads::{self, Tip};
 use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use super::land::below::Below;
-use super::land::list::{Noted, Same};
-use super::land::settle::INDEX_LEFT;
+use super::land::list::{INDEX_LOCK, Noted, Same};
+use super::land::settle::{INDEX_LEFT, UNSETTLED};
 use super::land::steps::{at, git_began, git_ended};
 use super::land::swap::lease_name;
 use crate::layout::{HostLayout, repo_sandbox};
@@ -35,8 +35,8 @@ const WAIT_MAX: Duration = Duration::from_secs(120);
 /// The wait between two reads of a quiet run.
 const POLL: Duration = Duration::from_millis(2);
 
-/// The lock git holds the owner's index with, below the git folder.
-const INDEX_LOCK: &[u8] = b"index.lock";
+/// The refusal while the project is on no branch.
+pub(crate) const DETACHED: &str = "agents_head_detached";
 
 /// The settings the host refuses a repository for, because git would start a program they
 /// name while it reads or writes files.
@@ -318,13 +318,18 @@ impl Git<'_> {
         reads::branch_tip(branch, &ran.out)
     }
 
-    /// The branch the project is on. Output: its short name, or `agents_head_detached`.
+    /// The branch the project is on. Output: its short name, `agents_head_detached` when it is
+    /// on none, or the failure when git cannot tell.
     pub(crate) fn current_branch(&self) -> Result<String, &'static str> {
+        const ON_NONE: i32 = 1;
         let ran = self.run(&Verb::CurrentBranch)?;
-        let text = String::from_utf8(ran.out).map_err(|_| FAILED)?;
+        if ran.code == ON_NONE {
+            return Err(DETACHED);
+        }
+        let text = String::from_utf8(ran.ok()?).map_err(|_| FAILED)?;
         let name = text.lines().next_back().unwrap_or_default();
-        if ran.code != 0 || name.is_empty() {
-            return Err("agents_head_detached");
+        if name.is_empty() {
+            return Err(FAILED);
         }
         Ok(name.to_owned())
     }
@@ -522,15 +527,20 @@ impl OwnerIndex {
     }
 
     /// Whether the project's index lock is still the one made here.
-    fn lock_ours(&self) -> bool {
-        let made = self.lock.metadata().ok();
-        made.is_some_and(|made| Same::of(&made).is(&self.git, INDEX_LOCK))
+    fn lock_ours(&self) -> std::io::Result<bool> {
+        Same::of(&self.lock.metadata()?).is(&self.git, INDEX_LOCK)
     }
 
     /// Puts the staged index in place of the owner's, once the branch has moved. Output:
-    /// done, or `agents_index_left_old`, which leaves a lock of another git where it is.
+    /// done, `agents_index_left_old`, which leaves a lock of another git where it is, or
+    /// `agents_landing_unsettled`, which leaves a lock that cannot be looked at for the
+    /// change's list.
     pub(crate) fn install(mut self) -> Result<(), &'static str> {
-        if !self.lock_ours() {
+        let Ok(ours) = self.lock_ours() else {
+            self.leave();
+            return Err(UNSETTLED);
+        };
+        if !ours {
             return Err(INDEX_LEFT);
         }
         let placed = self.git.replace(INDEX_LOCK, b"index");
@@ -550,7 +560,7 @@ impl Drop for OwnerIndex {
         if self.left || std::thread::panicking() {
             return;
         }
-        if self.held && self.lock_ours() {
+        if self.held && matches!(self.lock_ours(), Ok(true)) {
             let _ = self.git.remove_own(INDEX_LOCK);
         }
         let _ = self.git.remove_all_own(self.folder.as_bytes());

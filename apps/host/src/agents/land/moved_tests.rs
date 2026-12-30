@@ -31,16 +31,16 @@ enum Goes {
 }
 
 /// A change that was stopped as a killed host does, and what the project held before it.
-struct Stopped {
-    case: Case,
-    agent: Agent,
-    before: BTreeMap<PathBuf, Thing>,
-    list: PathBuf,
+pub(super) struct Stopped {
+    pub(super) case: Case,
+    pub(super) agent: Agent,
+    pub(super) before: BTreeMap<PathBuf, Thing>,
+    pub(super) list: PathBuf,
 }
 
 /// Stops an accept or an undo the first time it passes a point. The owner has a file that is
 /// staged and was written to after that.
-fn stopped(undoing: bool, point: &str) -> Stopped {
+pub(super) fn stopped(undoing: bool, point: &str) -> Stopped {
     let (case, agent, _copy) = every_kind();
     let run = |case: &Case, undoing: bool| match undoing {
         true => undo(case, &agent),
@@ -73,12 +73,12 @@ fn stopped(undoing: bool, point: &str) -> Stopped {
 }
 
 impl Stopped {
-    fn named(&self) -> Value {
+    pub(super) fn named(&self) -> Value {
         serde_json::from_slice(&fs::read(&self.list).expect("the list")).expect("a list")
     }
 
     /// Has the list say a stage as an older host wrote it, or none at all.
-    fn says(&self, stage: Option<&str>) {
+    pub(super) fn says(&self, stage: Option<&str>) {
         let mut list = self.named();
         let fields = list.as_object_mut().expect("an object");
         fields.remove("stage");
@@ -107,7 +107,7 @@ impl Stopped {
 
     /// Starts the host again and checks that the change was taken back: every file, the
     /// owner's index and the branch are as the owner left them, and Activity says so.
-    fn taken_back(mut self, what: &str) {
+    pub(super) fn taken_back(mut self, what: &str) {
         let index = self.case.project.join(".git/index");
         let (staged, on) = (fs::read(&index).expect("the index"), head(&self.case));
         self.case.caps = self.case.restarted();
@@ -126,7 +126,7 @@ impl Stopped {
         assert!(!told("landing_finished"), "{what} {rows:?}");
     }
 
-    fn staged_text_is_there(&self, what: &str) {
+    pub(super) fn staged_text_is_there(&self, what: &str) {
         let git = |words: &[&str]| {
             let mut run = Command::new("git");
             let ran = run.current_dir(&self.case.project).args(words).output();
