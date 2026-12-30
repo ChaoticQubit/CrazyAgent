@@ -385,6 +385,16 @@ pub(crate) fn remove(store: &mut dyn Store, id: &str) -> Result<(), Refusal> {
     store.remove(&key(note.number))
 }
 
+/// Deletes every note of one project.
+pub(crate) fn forget(store: &mut dyn Store, project: &str) -> Result<(), Refusal> {
+    for note in records(store)? {
+        if note.project.as_deref() == Some(project) {
+            store.remove(&key(note.number))?;
+        }
+    }
+    Ok(())
+}
+
 /// Moves a note to one project, or to every project for none.
 pub(crate) fn place(
     store: &mut dyn Store,
