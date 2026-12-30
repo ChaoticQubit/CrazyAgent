@@ -13,6 +13,18 @@ mod tests;
 pub(crate) trait OwnGit: Send + Sync {
     /// The git the editor's own program starts, none where the host has none to give.
     fn program(&self) -> Option<PathBuf>;
+    /// Holds a project's own index for one command of its editor, as git's own lock does, until
+    /// what is returned is dropped. Input: the project. Output: the hold, or the sentence that
+    /// says why not.
+    fn hold(&self, project: &str) -> Result<Box<dyn Hold>, String>;
+}
+
+/// One command's hold on a project's own index.
+pub(crate) trait Hold: Send {
+    /// Puts what a private index says differently into the project's own, and lets go. Input:
+    /// the private index as the command left it. Output: nothing, or the sentence that says why
+    /// the project's own index is as it was.
+    fn carry(self: Box<Self>, index: Vec<u8>) -> Result<(), String>;
 }
 
 /// The file in the machine settings folder that the editor starts as its git.

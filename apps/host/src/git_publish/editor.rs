@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::Sandbox;
-use crate::editor::git_shim::OwnGit;
+use crate::editor::git_shim::{Hold, OwnGit};
 
 /// What the host does for the git of the projects' editors.
 pub(crate) struct EditorGit {
@@ -23,5 +23,9 @@ impl OwnGit for EditorGit {
     fn program(&self) -> Option<PathBuf> {
         let (_, exec) = (self.sandbox)()?;
         exec.agent_git_ready().then(|| exec.git.clone()).flatten()
+    }
+
+    fn hold(&self, _: &str) -> Result<Box<dyn Hold>, String> {
+        Err("The editor cannot stage in this project yet. Use your own terminal.".to_owned())
     }
 }

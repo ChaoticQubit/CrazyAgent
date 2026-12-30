@@ -978,8 +978,14 @@ impl Servers {
             .as_ref()
             .map(|agents| {
                 let agents = Arc::clone(agents);
-                Bridge::open(folder, tmp, &launch.project, &launch.root, agents)
-                    .map_err(|_| "editor_bridge_unavailable")
+                let bridge = Bridge::open(folder, tmp, &launch.project, &launch.root, agents)
+                    .map_err(|_| "editor_bridge_unavailable")?;
+                if let Some(git) = &self.git
+                    && launch.policy.access != AgentAccess::Full
+                {
+                    bridge.serves_git(Arc::clone(git));
+                }
+                Ok(bridge)
             })
             .transpose()
     }
