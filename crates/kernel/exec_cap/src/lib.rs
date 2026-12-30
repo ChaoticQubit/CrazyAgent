@@ -168,7 +168,7 @@ pub struct Proxy {
 pub struct ConfinedLaunch {
     command: Command,
     launcher: PathBuf,
-    /// Keeps the working folder in its place until the launch started.
+    /// Keeps the working folder in its place until the run ended.
     #[cfg(windows)]
     held: Option<kernel_cwd_hold::Held>,
 }
@@ -190,12 +190,24 @@ impl ConfinedLaunch {
         }
     }
 
-    /// Hands the command and its launcher to a start, and lets the working folder go after it.
-    fn begun<T>(mut self, start: impl FnOnce(&mut Command, &Path) -> T) -> T {
-        let started = start(&mut self.command, &self.launcher);
+    /// Hands the command and its launcher to a start, and on Windows the held working folder to
+    /// the run it began, since a program there opens its folder only once it runs. Inputs: the
+    /// table, the owner, how a run is named and the start. Output: what the start gave.
+    fn begun<T>(
+        mut self,
+        runs: &Runs,
+        owner: Owner,
+        id: fn(&T) -> RunId,
+        start: impl FnOnce(&mut Command, &Path) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let started = start(&mut self.command, &self.launcher)?;
         #[cfg(windows)]
-        drop(self.held);
-        started
+        if let Some(held) = self.held {
+            runs.keep_while_running(owner, id(&started), held)?;
+        }
+        #[cfg(not(windows))]
+        let _ = (runs, owner, id);
+        Ok(started)
     }
 }
 
@@ -599,7 +611,7 @@ fn inside(
 /// handle, which is its folder on macOS and Linux Landlock. Nested Linux bubblewrap enters the
 /// folder again by path, so the handle refuses only a swap before launch and Landlock bounds the
 /// run; plain bubblewrap refuses confined runs. On Windows the handle keeps the folder and those
-/// above it in place until the start helper was started. Inputs: the boundary, command and folder. Output:
+/// above it in place until the run ended. Inputs: the boundary, command and folder. Output:
 /// the launch, `OUTSIDE_GRANT` when the folder no longer opens as itself, or `WRAP_REFUSED`.
 fn wrapped(
     installed: &InstalledSandbox,
@@ -643,7 +655,8 @@ pub fn start_terminal(
     launch: ConfinedLaunch,
     size: Size,
 ) -> Result<RunId, &'static str> {
-    launch.begun(|command, launcher| {
+    let id = |run: &RunId| *run;
+    launch.begun(runs, owner, id, |command, launcher| {
         command.env("TERM", TERMINAL_TYPE);
         runs.start_terminal(owner, command, launcher, true, size)
     })
@@ -653,7 +666,10 @@ pub fn start_terminal(
 /// launch's launcher: confinement is always required. Inputs: the table, the owner and
 /// the launch. Output: the run's id, or the table's refusal code.
 pub fn start(runs: &Runs, owner: Owner, launch: ConfinedLaunch) -> Result<RunId, &'static str> {
-    launch.begun(|command, launcher| runs.start(owner, command, launcher, true))
+    let id = |run: &RunId| *run;
+    launch.begun(runs, owner, id, |command, launcher| {
+        runs.start(owner, command, launcher, true)
+    })
 }
 
 /// Starts a confined launch as [`start`] does, with its stderr kept apart from its output.
@@ -663,7 +679,10 @@ pub fn start_apart(
     owner: Owner,
     launch: ConfinedLaunch,
 ) -> Result<Apart, &'static str> {
-    launch.begun(|command, launcher| runs.start_apart(owner, command, launcher, true))
+    let id = |run: &Apart| run.id();
+    launch.begun(runs, owner, id, |command, launcher| {
+        runs.start_apart(owner, command, launcher, true)
+    })
 }
 
 #[cfg(all(test, any(target_os = "macos", windows)))]

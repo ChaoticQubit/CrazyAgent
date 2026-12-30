@@ -448,6 +448,9 @@ struct Life {
     tree: Option<crazyagent_win_sandbox::ProcessTree>,
     #[cfg(windows)]
     framed: bool,
+    /// What [`Runs::keep_while_running`] was given.
+    #[cfg(any(windows, test))]
+    kept: Option<Box<dyn Send>>,
     containment: Option<Box<dyn Containment>>,
     end: End,
     #[cfg(target_os = "macos")]
@@ -590,6 +593,24 @@ impl Runs {
         self.started(owner, |threads| {
             launch(command, &streams, self.contain, threads)
         })
+    }
+
+    /// Keeps something alive until a run's processes ended, such as an open folder; it goes at
+    /// once when they already have. Inputs: the owner, the run and what to keep. Output: none,
+    /// or `RUN_UNKNOWN`.
+    #[cfg(any(windows, test))]
+    pub fn keep_while_running(
+        &self,
+        owner: Owner,
+        id: RunId,
+        kept: impl Send + 'static,
+    ) -> Result<(), &'static str> {
+        let run = self.found(owner, id)?;
+        let mut life = locked(&run.life);
+        if !life.reaped {
+            life.kept = Some(Box::new(kept));
+        }
+        Ok(())
     }
 
     /// Why the start helper of a terminal run refused the start or ended the program. Inputs:
@@ -1023,6 +1044,8 @@ fn launch(
         },
         #[cfg(windows)]
         framed: streams.framed(),
+        #[cfg(any(windows, test))]
+        kept: None,
         containment,
         end: End::Open,
         #[cfg(target_os = "macos")]
@@ -1369,6 +1392,8 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         end_group(&mut life);
         let reaped = Ending::of(watch.reap(&mut child));
         life.reaped = true;
+        #[cfg(any(windows, test))]
+        drop(life.kept.take());
         let ending = unseen.map_or(reaped, Ending::WatchFailed);
         if matches!(ending, Ending::ReapFailed(_) | Ending::WatchFailed(_)) {
             life.unseen();
