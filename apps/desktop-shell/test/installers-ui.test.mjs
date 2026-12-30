@@ -23,6 +23,7 @@ function world(change = {}) {
       "harness.versions": ({ id }) => ok({ id, installed: state.rows.find((row) => row.id === id).version, latest: null }),
       "harness.find": ({ id }) => ok({ id, candidates: state.candidates?.[id] ?? [], path: state.candidates?.[id]?.[0] ?? null, chosen: false }),
       "harness.choose_path": ({ id }) => ok({ id, candidates: [], path: null, chosen: true }),
+      "harness.refused": ({ id }) => ok(state.open?.[id] ?? null),
       "installer.settings": ok(state.rules ?? RULES),
       "installer.save_settings": ok(null),
       "installer.queued": () => ok(state.queue),
@@ -56,6 +57,14 @@ test("lists each harness and tool without inventing a latest version", async () 
   const ids = actions(page);
   for (const id of ["update:claude-code", "install:codex", "tool:all", "check"]) assert.ok(ids.includes(id), id);
   assert.ok(!ids.includes("tool:git") && !ids.includes("install:claude-code") && !ids.includes("install-many"));
+});
+
+test("a harness in a folder others can change names the folder and what to do", async () => {
+  const part = "C:\\nvm4w";
+  const { draw, plugin } = await open({ open: { codex: part, "claude-code": part } });
+  const lines = texts(await draw()).filter((line) => line.includes(part));
+  assert.deepEqual(lines, [`Codex was found, but someone else who uses this computer could change ${part}, so CrazyAgent doesn't start it. Let only you and administrators change ${part}, or install Codex again with its own installer, then select Check again.`]);
+  assert.ok(plugin.calls.every(([name, input]) => name !== "harness.refused" || input.id === "codex"));
 });
 
 test("a missing tool says the owner's own copy was found and why it is not used", async () => {

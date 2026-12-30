@@ -31,7 +31,7 @@ const TOLD: [(&str, &str); 5] = [
 /// Starts a git command with a cleared environment, an empty private home and no system or
 /// global configuration. Inputs: the words that start git, the empty home and the one
 /// protocol it may use. Output: the command, without arguments of its own.
-pub(super) fn git(git: &[OsString], home: &Path, scheme: &str) -> Command {
+pub(crate) fn git(git: &[OsString], home: &Path, scheme: &str) -> Command {
     let [program, leading @ ..] = git else {
         unreachable!("git is started by a program");
     };
@@ -44,21 +44,37 @@ pub(super) fn git(git: &[OsString], home: &Path, scheme: &str) -> Command {
         .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
         .env("GIT_ALLOW_PROTOCOL", scheme)
         .current_dir(home);
+    command.env("PATH", search(Path::new(program)));
     if cfg!(windows) {
-        inherit(&mut command, ["PATH", "SystemRoot"]);
-    } else {
-        command.env("PATH", "/usr/bin:/bin");
+        inherit(&mut command, &["SystemRoot"]);
     }
     if cfg!(target_os = "linux") {
-        inherit(&mut command, SESSION_BUS);
+        inherit(&mut command, &SESSION_BUS);
     }
     command
 }
 
+/// The folders a git finds programs in, never the owner's own list, which can name one that
+/// someone else fills: the git's own folder, which was checked with it, and the system's.
+/// Input: the git's file. Output: the search path.
+#[cfg(windows)]
+fn search(program: &Path) -> OsString {
+    assert!(program.is_absolute(), "git is started by its whole path");
+    let own = program.parent().map(Path::to_path_buf);
+    let system = crazyagent_win_sandbox::system_folder().ok();
+    std::env::join_paths(own.into_iter().chain(system)).unwrap_or_default()
+}
+
+/// The folders a git finds programs in: the system's. Output: the search path.
+#[cfg(not(windows))]
+fn search(_: &Path) -> OsString {
+    "/usr/bin:/bin".into()
+}
+
 /// Passes on those of the named variables the host has.
-fn inherit(command: &mut Command, names: [&str; 2]) {
+fn inherit(command: &mut Command, names: &[&str]) {
     let held = names
-        .into_iter()
+        .iter()
         .filter_map(|name| Some(name).zip(std::env::var_os(name)));
     command.envs(held);
 }
@@ -67,7 +83,7 @@ fn inherit(command: &mut Command, names: [&str; 2]) {
 /// helper, the hooks folder is the empty `none`, no fsmonitor, submodule, prompt or
 /// redirect and only `scheme`. Inputs: the command, the helper, the empty folder and the
 /// protocol. Output: nothing.
-pub(super) fn reach(command: &mut Command, helper: &str, none: &Path, scheme: &str) {
+pub(crate) fn reach(command: &mut Command, helper: &str, none: &Path, scheme: &str) {
     let mut hooks = std::ffi::OsString::from("core.hooksPath=");
     hooks.push(none);
     command.arg("-c").arg(hooks);

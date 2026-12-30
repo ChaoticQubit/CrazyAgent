@@ -28,7 +28,6 @@ const NAME_INVALID: &str = "github_repo_name_invalid";
 const COMMIT_INVALID: &str = "github_push_commit_invalid";
 const UNSUPPORTED: &str = "github_push_unsupported";
 const NOT_KEPT: &str = "github_push_commit_not_kept";
-const NO_GIT: &str = "github_git_missing";
 const NOT_SIGNED_IN: &str = "github_not_signed_in";
 const FAILED: &str = "github_push_failed";
 const STOPPED: &str = "github_push_stopped";
@@ -121,7 +120,7 @@ pub(super) fn push(
         return Err(NOT_KEPT);
     }
     let (address, host) = remote.address(owner, name).ok_or(NAME_INVALID)?;
-    let git = (setup.git)().ok_or(NO_GIT)?;
+    let git = (setup.git)()?;
     let _running = remote.installs.begin(Task::Pushes).ok_or(STOPPED)?;
     if (remote.stopping)() {
         return Err(STOPPED);

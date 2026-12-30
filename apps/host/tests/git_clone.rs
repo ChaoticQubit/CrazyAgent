@@ -320,7 +320,7 @@ impl Rig {
         let git = vec![self.git.clone().into_os_string()];
         let setup = Setup {
             web,
-            git: Box::new(move || Some(git.clone())),
+            git: Box::new(move || Ok(git.clone())),
             home: Some(self.home.clone()),
             records: self.root.join("records"),
             pushes: self.root.join("pushes"),
