@@ -39,7 +39,9 @@ fn a_call_is_answered_while_a_project_shells_profile_installs() {
         let (reached, waits) = mpsc::channel();
         let shut = door.clone();
         scope.spawn(move || reached.send(fs::File::options().write(true).open(shut)));
-        let writer = waits.recv_timeout(NEVER).expect("the install reads the door");
+        let writer = waits
+            .recv_timeout(NEVER)
+            .expect("the install reads the door");
         let mut writer = writer.expect("the door opens for writing");
         let (answered, listed) = mpsc::channel();
         scope.spawn(move || answered.send(caps.list(PLUGIN, "p1".into(), 0)));
@@ -49,8 +51,13 @@ fn a_call_is_answered_while_a_project_shells_profile_installs() {
         fs::write(&plain, "").expect("an empty file");
         fs::rename(plain, &door).expect("the door stands open");
         drop(writer);
-        listed.expect("answered while the install waits").expect("a list");
-        assert!(waiting, "the install had ended before the list was answered");
+        listed
+            .expect("answered while the install waits")
+            .expect("a list");
+        assert!(
+            waiting,
+            "the install had ended before the list was answered"
+        );
         let shell = shell.recv_timeout(NEVER).expect("the shell is answered");
         assert!(matches!(shell, Ok(Answer::Opened(_))), "{shell:?}");
     });
