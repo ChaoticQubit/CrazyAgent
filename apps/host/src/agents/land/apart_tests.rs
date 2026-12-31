@@ -182,6 +182,8 @@ fn a_restore_whose_time_is_over_leaves_the_rest_aside_for_the_next_start() {
     let rows = activity(&case);
     let told = |(kind, text): &(String, String)| kind == "files_left" && text.contains(&aside);
     assert!(rows.iter().any(told), "{rows:?}");
+    let next = |(_, text): &(String, String)| text.contains("tries again when it next starts");
+    assert!(rows.iter().any(next), "{rows:?}");
     case.caps = case.restarted();
     assert_eq!(on_disk(&copy), had);
     assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
