@@ -141,12 +141,13 @@ impl Tmux {
                     .collect()
             })
             .unwrap_or_default();
+        let ending = self.listener();
         let _ = self.close_panes(&control, &panes, "kill-server");
         control.close();
         if let Ok(mut slot) = self.control.lock() {
-            *slot = None;
+            slot.take_if(|held| Arc::ptr_eq(held, &control));
         }
-        self.forget_server()
+        self.forget_server(ending.as_ref())
     }
 }
 
