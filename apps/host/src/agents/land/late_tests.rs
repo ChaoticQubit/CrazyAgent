@@ -8,8 +8,8 @@ use super::super::putback_tests::put;
 use super::super::settle_tests::activity;
 use super::super::steps::acting;
 #[cfg(target_os = "macos")]
-use super::tests::{Stuck, own_git, stuck};
-use super::tests::{WAYS, Way, gone, killed_at, ready};
+use super::tests::{Stuck, stuck};
+use super::tests::{WAYS, Way, gone, killed_at, own_git, ready};
 use crate::agents::tests::{Case, PLUGIN, git, shown};
 
 /// The copies that stay beside the others once every deletion is over.
@@ -232,6 +232,22 @@ fn the_rest_of_a_discarded_copy_can_be_removed_and_all_restored() {
     assert_eq!(rows.iter().filter(button).count(), 1, "{rows:?}");
     case.caps.remove(PLUGIN, agent.id.clone()).expect("removed");
     assert!(!left(&case) && gone(&case, &agent, &copy));
+    case.caps.restore(PLUGIN, agent.id.clone()).expect("back");
+    assert_eq!(read(&copy.join(".git/own")), "mine\n");
+    assert_eq!(shown(&case, &agent), tree);
+}
+
+/// However often the rest of a discarded agent's copy is removed, a restore still gives it all back.
+#[test]
+fn a_second_press_of_remove_copy_takes_nothing_a_restore_needs() {
+    let (case, agent, tree, copy) = changed();
+    let press = ready(&case, &agent, Way::Discard);
+    own_git(&case, &agent, &copy);
+    press().expect("discarded");
+    case.caps.leaving.wait();
+    for _ in 0..2 {
+        case.caps.remove(PLUGIN, agent.id.clone()).expect("done");
+    }
     case.caps.restore(PLUGIN, agent.id.clone()).expect("back");
     assert_eq!(read(&copy.join(".git/own")), "mine\n");
     assert_eq!(shown(&case, &agent), tree);

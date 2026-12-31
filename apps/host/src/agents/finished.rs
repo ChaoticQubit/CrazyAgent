@@ -161,8 +161,9 @@ impl AgentCaps {
     }
 
     /// Removes the copy of a closed agent and what is kept beside it, as the owner asked, while
-    /// every agent can be looked at. Of a discarded agent whose copy did not go, what is left of the
-    /// copy goes alone, so that a restore still gives everything back. Input: the agent's id.
+    /// every agent can be looked at. Of a discarded agent what is left of the copy goes alone,
+    /// however often it is asked, so that a restore still gives everything back. Input: the agent's
+    /// id.
     pub(super) fn removed(&self, id: &str) -> Result<(), Refusal> {
         let (mut held, still) = self.change_of(id)?;
         let record = Self::record(&held, id)?;
@@ -172,7 +173,7 @@ impl AgentCaps {
         drop(still);
         let removed = self.remove_landed(&mut held, &record, None);
         self.disk_told(&record, removed).map_err(failed)?;
-        if record.state == State::Discarded && record.removal != Removal::None {
+        if record.state == State::Discarded {
             return Ok(());
         }
         held.apart(|| {

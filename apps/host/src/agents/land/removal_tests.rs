@@ -358,7 +358,6 @@ pub(super) fn stuck<T>(
 }
 
 /// Gives an agent's copy a git folder of its own, as an own branch has.
-#[cfg(target_os = "macos")]
 pub(super) fn own_git(case: &Case, agent: &Agent, copy: &Path) {
     let mut held = case.caps.held();
     let mut record = AgentCaps::record(&held, &agent.id).expect("a record");
