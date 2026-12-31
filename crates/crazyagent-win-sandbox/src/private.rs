@@ -1,14 +1,16 @@
 use crate::dacl::{
-    ACL_HEADER_BYTES, ADMINISTRATORS, FILE_CHANGES, INHERITED, SYSTEM, allowing, held_only_by,
-    inherited_grantee, inherited_label, label, labelled, list_from, other_writer, spans,
-    trusted_owner,
+    ACL_HEADER_BYTES, ADMINISTRATORS, FILE_CHANGES, INHERITED, SYSTEM, allowing, explicit,
+    held_only_by, inherited_grantee, inherited_label, label, labelled, list_from, other_writer,
+    spans, trusted_owner,
 };
-use crate::ways::split;
+use crate::plan::MODIFY;
+use crate::ways::{one_container, split};
 
 #[cfg(windows)]
 pub use crate::win::below::{
-    Listed, again, create_private_file_at, delete_read_only, has_own_list, has_private_list,
-    link_of, list_again, listed, local_ntfs, open_up_at,
+    Listed, again, check_handed_down, check_home, create_in_home_at, create_private_file_at,
+    delete_read_only, hand_down, has_own_list, has_private_list, link_of, list_again, listed,
+    local_ntfs, make_home_at, open_up_at,
 };
 #[cfg(windows)]
 pub use crate::win::bounded::bounded;
@@ -28,6 +30,7 @@ const FULL_ACCESS: u32 = 0x001f_01ff;
 const FOLDER_INHERIT: u8 = 0x03;
 const FILES_IN_FOLDER: u8 = 0x01 | 0x04 | 0x08;
 const ANY_RIGHT: u32 = u32::MAX;
+const NO_LIST: &str = "a private path has no access list, so everyone may open it";
 const MEDIUM_LEVEL: u32 = 0x2000;
 const NO_WRITE_UP: u32 = 0x1;
 const NO_READ_UP: u32 = 0x2;
@@ -122,10 +125,7 @@ fn judged(facts: &Facts, user: &[u8], wanted: u32) -> Result<(), &'static str> {
     if !trusted_owner(&facts.owner, user) {
         return Err("another account owns a private path");
     }
-    let list = facts
-        .list
-        .as_deref()
-        .ok_or("a private path has no access list, so everyone may open it")?;
+    let list = facts.list.as_deref().ok_or(NO_LIST)?;
     if other_writer(list, user, ANY_RIGHT)?.is_some() {
         return Err("another account may open a private path");
     }
@@ -167,6 +167,63 @@ fn folder_judged(facts: &Facts, user: &[u8], wanted: u32) -> Result<(), &'static
         return Err("a private folder hands a lower integrity label to what is made in it");
     }
     Ok(())
+}
+
+/// Judges an agent's home, whose list everything in it takes: [`list`]'s entries for a folder and,
+/// while the agent runs, those of one container, with no right beyond [`MODIFY`]. It must also be
+/// private as [`judge_folder`] asks. Which container it is stays unsaid here. Inputs: the facts and
+/// the user's SID. Output: Ok, or the reason nothing may be put in it.
+pub fn judge_home(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
+    let own = without_agent(facts.list.as_deref().ok_or(NO_LIST)?)?;
+    if own != list(user, true) {
+        return Err("an agent's home gives rights to others than its owner and the agent");
+    }
+    let own = Facts {
+        list: Some(own),
+        ..facts.clone()
+    };
+    folder_judged(&own, user, FULL_POLICY)
+}
+
+/// Judges a file or folder in an agent's home: its list is what the home passes on, every entry
+/// marked as inherited, so that an entry taken off the home leaves it too, and without the agent's
+/// entries it is private as [`judge`] asks. Inputs: the facts, the list the home passes on and the
+/// user's SID. Output: Ok, or the reason it is refused.
+pub fn judge_handed_down(facts: &Facts, passed: &[u8], user: &[u8]) -> Result<(), &'static str> {
+    let held = facts.list.as_deref().ok_or(NO_LIST)?;
+    if !spans(&explicit(held)?)?.is_empty() {
+        return Err("a path in an agent's home has rights of its own");
+    }
+    let held = uninherited(held)?;
+    if held != uninherited(passed)? {
+        return Err("a path in an agent's home has other rights than the home passes on");
+    }
+    let own = Facts {
+        list: Some(without_agent(&held)?),
+        ..facts.clone()
+    };
+    judged(&own, user, FULL_POLICY)
+}
+
+/// A list without the entries of the one container it names. Input: the list. Output: the other
+/// entries in order, or the refusal of a second container, of an entry that denies one something
+/// and of a right beyond [`MODIFY`].
+fn without_agent(acl: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let mut agent = None;
+    let mut kept = Vec::new();
+    for span in spans(acl)? {
+        let Some(entry) = span.entry.filter(|entry| one_container(entry.sid)) else {
+            kept.push(acl[span.range].to_vec());
+            continue;
+        };
+        if !entry.allows || entry.mask & !MODIFY != 0 {
+            return Err("an agent's home gives the agent other rights than a run does");
+        }
+        if *agent.get_or_insert(entry.sid) != entry.sid {
+            return Err("an agent's home gives rights to more than one agent");
+        }
+    }
+    list_from(&acl[..ACL_HEADER_BYTES], &kept)
 }
 
 /// The access list a new private folder or file is created with (DESIGN-0140 D1): full

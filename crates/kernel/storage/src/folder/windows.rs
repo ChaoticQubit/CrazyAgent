@@ -466,6 +466,63 @@ impl Below {
         private::check(&self.folder)
     }
 
+    /// Makes a folder at a path an agent's home, which only its owner has rights to and whose
+    /// list what is made in it takes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create_private`].
+    pub(crate) fn make_home(&self, path: &[u8]) -> io::Result<()> {
+        let (parent, leaf) = entry_parts(path)?;
+        self.may_change()?;
+        let parent = self.folder(&parent)?.ok_or(ErrorKind::NotFound)?;
+        private::make_home_at(&parent, leaf).map(drop)
+    }
+
+    /// Refuses this folder when it is no agent's home: when anybody but its owner and one agent's
+    /// container has rights to it.
+    pub(crate) fn check_home(&self) -> io::Result<()> {
+        private::check_home(&self.folder)
+    }
+
+    /// Makes a new empty file at a path below this folder, an agent's home. Only its owner has
+    /// rights to it until it has exactly the list the home passes on. A start or an end of the
+    /// agent may change the home's list meanwhile, so this is tried again for a while.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::PermissionDenied`] with no file left there when the home, a folder on the way
+    /// or the file has other rights than the home's, or as [`Self::create_private`].
+    pub(crate) fn create_in_home(&self, path: &[u8]) -> io::Result<File> {
+        let file = self.create_by(path, private::create_in_home_at)?;
+        let began = Instant::now();
+        loop {
+            let listed = private::hand_down(&self.folder, &file);
+            match listed.and_then(|()| self.check_in_home(path, &file)) {
+                Ok(()) => return Ok(file),
+                Err(error) if began.elapsed() >= STEP_WAIT => {
+                    let _ = private::delete(&file);
+                    return Err(error);
+                }
+                Err(_) => std::thread::sleep(BETWEEN),
+            }
+        }
+    }
+
+    /// Refuses an open file when this folder is no agent's home, or when a folder on the way to the
+    /// file or the file itself has another list than the home passes on now. Inputs: the file's
+    /// path and the file.
+    pub(crate) fn check_in_home(&self, path: &[u8], file: &File) -> io::Result<()> {
+        self.check_home()?;
+        let (folders, _) = entry_parts(path)?;
+        for depth in 1..=folders.len() {
+            let folder = self.walk(&folders[..depth])?;
+            let folder = folder.ok_or(ErrorKind::NotADirectory)?;
+            private::check_handed_down(&self.folder, &folder)?;
+        }
+        private::check_handed_down(&self.folder, file)
+    }
+
     /// Makes a new empty file at a path of the host's own, with the rights its folder gives.
     ///
     /// # Errors

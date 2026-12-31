@@ -83,6 +83,37 @@ fn a_file_that_is_not_there_is_told_apart_from_one_that_is_refused() {
     check(&open).expect_err("a second name");
 }
 
+#[test]
+fn a_file_in_an_agents_home_is_written_anew_each_time() {
+    let top = tempfile::tempdir().expect("a folder");
+    let home = top.path().join("home");
+    let nowhere = make_home(&home.join("below"));
+    assert_eq!(nowhere.expect_err("absent").kind(), io::ErrorKind::NotFound);
+    make_home(&home).expect("made");
+    let again = make_home(&home).expect_err("it is there");
+    assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    fs::create_dir_all(home.join("skills/one")).expect("made");
+    for file in [home.join("sign-in"), home.join("skills/one/SKILL.md")] {
+        for words in ["the first words", "second"] {
+            fresh_in_home(&home, &file, words.as_bytes()).expect("written");
+            assert_eq!(fs::read_to_string(&file).expect("read"), words);
+        }
+    }
+    let absent = fresh_in_home(&home, &home.join("no/file"), b"x");
+    assert_eq!(absent.expect_err("absent").kind(), io::ErrorKind::NotFound);
+    fresh_in_home(&home, &home.join("skills"), b"x").expect_err("a folder is there");
+    assert!(home.join("skills/one/SKILL.md").is_file());
+}
+
+#[test]
+#[should_panic(expected = "the file is below the home")]
+fn a_file_beside_an_agents_home_is_not_one_of_it() {
+    let top = tempfile::tempdir().expect("a folder");
+    let home = top.path().join("home");
+    make_home(&home).expect("made");
+    let _ = fresh_in_home(&home, &top.path().join("home-two"), b"x");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_private_file_and_folder_have_no_rights_for_others() {
@@ -104,6 +135,10 @@ fn a_private_file_and_folder_have_no_rights_for_others() {
     }
     assert_eq!(mode(&folder), 0o700);
     assert_eq!(mode(&top.path().join("above")), 0o700);
+    let home = top.path().join("home");
+    make_home(&home).expect("made");
+    fresh_in_home(&home, &home.join("token"), b"a").expect("made");
+    assert_eq!((mode(&home), mode(&home.join("token"))), (0o700, 0o600));
 
     fs::write(top.path().join("the owner's"), "theirs").expect("written");
     symlink(top.path().join("the owner's"), at("link")).expect("a link");

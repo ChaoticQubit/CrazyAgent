@@ -46,6 +46,16 @@ pub fn make_folder(folder: &Path) -> io::Result<()> {
     made.check_private()
 }
 
+/// Makes the new private folder that is an agent's home. Input: its path, whose folder is there.
+///
+/// # Errors
+///
+/// [`ErrorKind::AlreadyExists`] for a taken path, [`ErrorKind::Unsupported`] on a disk that is no
+/// local NTFS one, or the disk's own.
+pub fn make_home(home: &Path) -> io::Result<()> {
+    folder_of(home)?.make_home(name_of(home)?)
+}
+
 /// Opens a file to write to it, made private when there is none and judged before it is given.
 fn writable(file: &Path, access: u32) -> io::Result<File> {
     let (name, folder) = (name_of(file)?, folder_of(file)?);
@@ -123,6 +133,39 @@ fn made_anew(folder: &Below, name: &[u8]) -> io::Result<File> {
 /// [`ErrorKind::Unsupported`] on a disk that is no local NTFS one, or the disk's own.
 pub fn fresh(file: &Path, bytes: &[u8]) -> io::Result<()> {
     made_anew(&folder_of(file)?, name_of(file)?)?.write_all(bytes)
+}
+
+/// The path of a file below a home as [`Below`] takes one.
+fn below_home(home: &Path, file: &Path) -> io::Result<String> {
+    let below = file.strip_prefix(home).expect("the file is below the home");
+    let parts: Option<Vec<&str>> = below.iter().map(|part| part.to_str()).collect();
+    Ok(parts.ok_or(ErrorKind::InvalidInput)?.join("/"))
+}
+
+/// Writes a new file below an agent's home in place of any file or link of that name, which is
+/// removed first and never followed. The file has exactly the list the home passes on before a byte
+/// is in it, so while the agent runs its container reads the file too, and nobody else ever does.
+/// Inputs: the home, the file's path, whose folders are there, and the bytes.
+///
+/// # Errors
+///
+/// [`ErrorKind::PermissionDenied`] with nothing written when the home gives rights to anybody but
+/// its owner and one agent's container, or when a folder on the way has other rights than the
+/// home's, [`ErrorKind::Unsupported`] on a disk that is no local NTFS one, or the disk's own.
+///
+/// # Panics
+///
+/// For a path that is not below the home.
+pub fn fresh_in_home(home: &Path, file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let below = below_home(home, file)?;
+    let home = Below::open(home)?;
+    home.may_change()?;
+    home.check_home()?;
+    match home.remove_own(below.as_bytes()) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    home.create_in_home(below.as_bytes())?.write_all(bytes)
 }
 
 /// Opens a file of a private folder to read it. Input: its path.
