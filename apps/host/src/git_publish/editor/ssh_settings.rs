@@ -254,19 +254,25 @@ fn text_of(file: &Path) -> Option<Vec<u8>> {
     (text.len() as u64 <= FILE_BYTES_MAX).then_some(text)
 }
 
-/// The folder in which ssh looks for what a file of settings includes by a short name, when it is
-/// not itself included: its own for the settings of the whole computer, else the owner's.
-fn beside(file: &Path, trust: &Trust<'_>) -> PathBuf {
-    let all = trust.all_ssh.as_deref().filter(|all| *all == file);
-    let own = all.and_then(Path::parent).map(Path::to_owned);
-    own.unwrap_or_else(|| trust.home.join(".ssh"))
+/// The files of settings something leads ssh to, each with the folder in which ssh looks for what
+/// it includes by a short name: its own for the settings of the whole computer, else the owner's.
+/// Every ssh that is started reads the owner's file and those of the whole computer.
+fn read_for(more: &More, trust: &Trust<'_>) -> Vec<(PathBuf, PathBuf)> {
+    let folder = trust.home.join(".ssh");
+    let starts = !more.programs.is_empty();
+    let owners = starts.then(|| folder.join("config"));
+    let owners = owners.into_iter().chain(more.settings.iter().cloned());
+    let owners = owners.map(|file| (file, folder.clone()));
+    let all = more.programs.iter().flat_map(|ssh| trust.all_ssh_of(ssh));
+    let all = all.filter_map(|file| Some((file.clone(), file.parent()?.to_owned())));
+    owners.chain(all).collect()
 }
 
-/// Judges files of ssh settings and every file they include: the files themselves and what is
-/// named in them by the blocks that may apply to a server. Inputs: the files, the servers and
-/// what decides whether an agent can change something. Output: nothing, or the sentence for the
-/// first that an agent can change or that is not certain.
-pub(super) fn judged(first: &[PathBuf], mut hosts: Hosts, trust: &Trust<'_>) -> Result<(), String> {
+/// Judges the files of ssh settings something leads to and every file they include: the files
+/// themselves and what is named in them by the blocks that may apply to a server. Inputs: what
+/// leads there, the servers and what decides whether an agent can change something. Output:
+/// nothing, or the sentence for the first that an agent can change or that is not certain.
+pub(super) fn judged(first: &More, mut hosts: Hosts, trust: &Trust<'_>) -> Result<(), String> {
     loop {
         let before = hosts.clone();
         judged_once(first, &mut hosts, trust)?;
@@ -278,16 +284,17 @@ pub(super) fn judged(first: &[PathBuf], mut hosts: Hosts, trust: &Trust<'_>) -> 
 
 /// As [`judged`], once through the files. The servers they lead to are counted among the given
 /// ones, for whom a block that was passed over may apply after all.
-fn judged_once(first: &[PathBuf], hosts: &mut Hosts, trust: &Trust<'_>) -> Result<(), String> {
+fn judged_once(first: &More, hosts: &mut Hosts, trust: &Trust<'_>) -> Result<(), String> {
     let mut seen = HashSet::new();
+    let mut programs: HashSet<_> = first.programs.iter().cloned().collect();
     let mut waiting = VecDeque::new();
-    for file in first {
+    for (file, beside) in read_for(first, trust) {
         if seen.insert((file.clone(), true)) {
             waiting.push_back(Named {
-                file: file.clone(),
+                file,
                 by: None,
                 deep: 0,
-                beside: beside(file, trust),
+                beside,
                 applies: true,
             });
         }
@@ -317,14 +324,14 @@ fn judged_once(first: &[PathBuf], hosts: &mut Hosts, trust: &Trust<'_>) -> Resul
                 number: at + 1,
             };
             let read = read_of(text);
-            let more = named_on(&read, &mut applies, included_for, hosts, trust)
+            let mut more = named_on(&read, &mut applies, included_for, hosts, trust)
                 .map_err(|why| line.refused(why))?;
             hosts.add(&more);
-            let settings = more.settings.into_iter().map(|file| {
-                let folder = beside(&file, trust);
-                (file, 0, folder, true)
-            });
-            let mut next: Vec<_> = settings.collect();
+            more.programs.retain(|ssh| programs.insert(ssh.clone()));
+            let settings = read_for(&more, trust).into_iter();
+            let mut next: Vec<_> = settings
+                .map(|(file, folder)| (file, 0, folder, true))
+                .collect();
             let whole = !text.contains(&0);
             for include in included(&read, whole).map_err(|()| line.unclear())? {
                 let files = files_of(&include, &folder, &line, trust)?;
@@ -377,7 +384,7 @@ fn named_on(
         *applies = any_may && may;
         let mut more = More::default();
         for command in commands {
-            more.add(ssh_names::run(command, trust)?);
+            more.add(ssh_names::asked(command, trust)?);
         }
         return Ok(more);
     }
