@@ -2,6 +2,7 @@ use super::agent_windows::user_folder;
 use super::{Error, container, inside, null, null_mut, printed, show};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{ErrorKind, Write as _};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -244,9 +245,6 @@ struct Made(Vec<PathBuf>);
 impl Made {
     /// Makes a file with every folder it needs, when nothing is there. Output: whether it did.
     fn file(&mut self, path: &Path) -> bool {
-        if path.exists() {
-            return false;
-        }
         let missing: Vec<&Path> = path
             .ancestors()
             .skip(1)
@@ -256,8 +254,13 @@ impl Made {
             fs::create_dir(folder).unwrap();
             self.0.push((*folder).to_owned());
         }
-        fs::write(path, "made up").unwrap();
+        let mut made = match fs::File::create_new(path) {
+            Ok(made) => made,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => return false,
+            Err(error) => panic!("{path:?}: {error}"),
+        };
         self.0.push(path.to_owned());
+        made.write_all(b"made up").unwrap();
         true
     }
 }
