@@ -88,6 +88,8 @@ fn every_part_ssh_puts_in_a_files_name_is_known() {
         assert!(refused.contains(UNCLEAR), "{refused}");
     }
     for keyword in ["HostKeyAlias", "HostName", "User"] {
+        let line = format!("ControlPath ~/none/%k/x\n{keyword} ..\n");
+        assert!(case.with_ssh_settings(&line).is_some(), "{keyword}");
         let line = format!("ControlPath ~/none/%k\n{keyword} ../../away\n");
         let refused = case.with_ssh_settings(&line).expect(&line);
         assert!(refused.starts_with("Line 2 of"), "{refused}");
@@ -227,6 +229,28 @@ fn an_ssh_that_reads_from_a_file_is_seen_as_ssh() {
             case.with_ssh_settings(&format!("{far} {command}\n"))
                 .is_some()
         );
+    }
+}
+
+#[test]
+fn an_option_of_ssh_with_a_redirect_on_it_is_not_used() {
+    for options in [
+        "-F ~/conf</dev/null",
+        "-F/etc/conf>/dev/null",
+        "-J jump.invalid</dev/null",
+        "-oProxyJump=jump.invalid</dev/null",
+        "-o HostName=near.invalid</dev/null",
+        "-p 22</dev/null",
+    ] {
+        let refused = taken("core.sshcommand", &format!("ssh {options}")).expect_err(options);
+        assert!(refused.contains(UNCLEAR), "{options}: {refused}");
+    }
+    for options in [
+        "-o 'ProxyCommand ssh -W %h:%p jump.invalid 2>/dev/null'",
+        "-4</dev/null",
+        "-J jump.invalid </dev/null",
+    ] {
+        taken("core.sshcommand", &format!("ssh {options}")).expect(options);
     }
 }
 
