@@ -1294,6 +1294,9 @@ fn a_headless_run_opened_on_a_terminal_later_is_not_given_its_task() {
 #[cfg(target_os = "macos")]
 mod project_command;
 
+#[cfg(target_os = "macos")]
+mod shell_apart;
+
 #[test]
 fn a_task_worded_like_the_session_is_still_an_agents_task() {
     let case = Case::new();
