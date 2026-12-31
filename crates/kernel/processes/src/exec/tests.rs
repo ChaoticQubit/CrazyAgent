@@ -1394,12 +1394,20 @@ fn a_run_that_ends_as_it_starts_does_not_hold_too_much() {
 fn a_run_whose_memory_limit_is_refused_says_so() {
     let runs = Runs::default();
     let owner = Owner(8);
-    let id = scripted(&runs, owner, "ulimit -H -d 1048576; echo y; sleep 60");
+    let script = "ulimit -d 1048576 && echo lowered-$(ulimit -S -d)-$(ulimit -H -d); sleep 60";
+    let id = scripted(&runs, owner, script);
+    let told =
+        || String::from_utf8_lossy(&runs.read(owner, id, 0).expect("read").data).into_owned();
     let lowered = poll_until(Instant::now() + WAIT, || {
-        !runs.read(owner, id, 0).expect("read").data.is_empty()
+        told().contains("lowered-1048576-1048576")
     });
-    assert!(lowered, "the limit was not lowered");
+    assert!(lowered, "the limit was not lowered: {:?}", told());
     let set = runs.limit_memory(owner, id, 2 << 30);
     assert_eq!(runs.stop(owner, id), Ok(()));
-    assert_eq!(set, Err(memory::MEMORY_UNLIMITED));
+    assert_eq!(
+        set,
+        Err(memory::MEMORY_UNLIMITED),
+        "raising a hard limit needs rights over it: {:?}",
+        rustix::process::geteuid()
+    );
 }
