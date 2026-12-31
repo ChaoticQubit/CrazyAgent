@@ -7,13 +7,17 @@ use kernel_storage::questions::{ClosedBy, NewQuestion};
 use sdk::generated::agents::{Agent, AgentList, Provide};
 use sdk::generated::context_rows::Edits;
 use sdk::launch::{Asked, Bundle};
+use serde_json::{Value, json};
 
 use super::*;
 use crate::agents::desk::{Briefing, Desk, Outcome};
 use crate::agents::tests::{Case, Counted, PLUGIN};
 use crate::agents::watch::Watcher;
 use crate::agents::{Accounts, Picked};
+use crate::daemon::dispatch::tests::over;
+use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::editor::bridge::Agents;
+use crate::gateway::bundled_grants;
 use crate::poll_support::poll_until;
 use crate::sdk_emit::tests::logged;
 use crate::serving::Serving;
@@ -385,4 +389,68 @@ fn a_refused_start_whose_copy_stays_shows_the_refusal_and_keeps_the_copy_in_sigh
     assert_eq!(shown.len(), 1, "the copy is still an agent's: {shown:?}");
     assert_eq!(shown[0].id, asked.id);
     assert_ne!(shown[0].state, "running", "nothing runs it");
+}
+
+/// What a screen's call of the agents answers through the dispatcher.
+fn called(dispatch: &Dispatch, cap: &str, input: &Value) -> Value {
+    let phase = match cap {
+        "agent_desk.list" => Phase::Render,
+        _ => Phase::Act,
+    };
+    let reply = dispatch.call("agents-ui", phase, cap, input.to_string().as_bytes(), None);
+    serde_json::from_slice(&reply).expect("a reply")
+}
+
+#[test]
+fn a_slow_start_through_the_dispatcher_is_answered_as_starting_and_then_runs() {
+    for (cap, terminal) in [("agent_desk.start", false), ("agent_desk.open", true)] {
+        let case = Case::new();
+        let (caps, slow) = provided(&case);
+        let root = tempfile::tempdir().expect("a folder");
+        let dispatch =
+            over(root.path(), bundled_grants(), &Arc::new(Serving::new())).with_agents(caps);
+        slow.bundle.shut(true);
+        let input = json!({"project": "p1", "harness": "codex", "task": "fix it"});
+        let asked = called(&dispatch, cap, &input)["output"].clone();
+        assert_eq!(asked["state"], "starting", "{cap}: {asked}");
+        assert_eq!(asked["terminal"], terminal, "{cap}");
+        let again = called(&dispatch, cap, &input)["output"].clone();
+        assert_eq!(again["id"], asked["id"], "{cap}: {again}");
+        let listed = || {
+            let input = json!({"project": "p1", "after": 0});
+            called(&dispatch, "agent_desk.list", &input)["output"]["items"].clone()
+        };
+        let shown = listed();
+        assert_eq!(shown[0]["state"], "starting", "{cap}: {shown}");
+        slow.bundle.shut(false);
+        until(|| listed()[0]["state"] == "running");
+        assert_eq!(listed()[0]["id"], asked["id"], "{cap}");
+    }
+}
+
+#[test]
+fn a_slow_refusal_through_the_dispatcher_is_on_the_list() {
+    for cap in ["agent_desk.start", "agent_desk.open"] {
+        let case = Case::new();
+        let (caps, slow) = provided(&case);
+        let root = tempfile::tempdir().expect("a folder");
+        let dispatch =
+            over(root.path(), bundled_grants(), &Arc::new(Serving::new())).with_agents(caps);
+        *slow.refuses.lock().expect("flag") = true;
+        slow.pick.shut(true);
+        let input = json!({"project": "p1", "harness": "codex", "task": "fix it"});
+        let asked = called(&dispatch, cap, &input)["output"].clone();
+        assert_eq!(asked["state"], "starting", "{cap}: {asked}");
+        slow.pick.shut(false);
+        let listed = || {
+            let input = json!({"project": "p1", "after": 0});
+            called(&dispatch, "agent_desk.list", &input)["output"]["items"].clone()
+        };
+        until(|| listed()[0]["state"] == "refused");
+        assert_eq!(
+            listed()[0]["refused"],
+            "agents_account_choice_refused",
+            "{cap}"
+        );
+    }
 }
