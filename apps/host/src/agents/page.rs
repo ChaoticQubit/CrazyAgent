@@ -4,7 +4,9 @@ use sdk::generated::agents::{AgentCount, AgentCounts, AgentList};
 
 use super::records::{Record, State};
 use super::{AgentCaps, Held};
+use sdk::Refusal;
 use std::collections::BTreeMap;
+use std::sync::MutexGuard;
 
 /// Whether an agent is running or waiting to be started again.
 pub(super) fn at_work(record: &Record) -> bool {
@@ -26,7 +28,7 @@ pub(super) fn paged<T>(items: Vec<T>, after: u32) -> (Vec<T>, bool) {
 impl AgentCaps {
     /// Whether the owner's agents show any at all, and any whose work was accepted.
     pub(crate) fn made(&self) -> (bool, bool) {
-        let held = self.held();
+        let held = self.held.look();
         let mut all = held.records.all().peekable();
         let any = all.peek().is_some();
         (any, all.any(|record| record.state == State::Accepted))
@@ -35,11 +37,22 @@ impl AgentCaps {
     /// The task one of a project's agents was started with. Inputs: the project's id and
     /// the agent's. Output: it, none when the project has no record of that agent.
     pub(crate) fn task_of(&self, project: &str, agent: &str) -> Option<String> {
-        self.held()
+        self.held
+            .look()
             .records
             .get(agent)
             .filter(|record| record.project == project)
             .map(|record| record.task.clone())
+    }
+
+    /// What is held for a list of agents: those that ended are settled and what is past its
+    /// time is removed, unless a change is under way.
+    pub(super) fn shown(&self) -> Result<MutexGuard<'_, Held>, Refusal> {
+        self.held.look_settled(|held| {
+            self.reap(held)?;
+            self.expire(held);
+            Ok(())
+        })
     }
 
     /// One page of a project's agents, those at work first and the newest first within each.
@@ -54,6 +67,7 @@ impl AgentCaps {
             .records
             .all()
             .filter(|record| record.project == project && keep(record))
+            .filter(|record| !held.making.contains(&record.id))
             .collect();
         all.sort_by(|a, b| at_work(b).cmp(&at_work(a)).then_with(|| b.id.cmp(&a.id)));
         let (page, more) = paged(all, after);

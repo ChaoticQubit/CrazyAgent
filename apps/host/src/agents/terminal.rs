@@ -430,7 +430,7 @@ impl AgentCaps {
             Action::Shells {} => Ok(Answer::Shells(self.running_shells())),
             Action::Read { id, from } => {
                 let (owner, run) = {
-                    let mut held = self.held();
+                    let mut held = self.held.look();
                     if let Some(live) = held.live.get_mut(&id) {
                         live.read_at = Instant::now();
                     }
@@ -452,7 +452,7 @@ impl AgentCaps {
             }
             Action::Reply { id, data_hex } => self.type_in(&id, &data_hex, false),
             Action::Resize { id, rows, cols } => {
-                let (owner, run) = self.opened(&self.held(), &id)?;
+                let (owner, run) = self.opened(&self.held.look(), &id)?;
                 self.runs.resize(owner, run, rows, cols).map_err(rejected)?;
                 Ok(Answer::Done)
             }
@@ -480,7 +480,7 @@ impl AgentCaps {
         let types = by_owner && !only_wheel(&data);
         let gate = by_owner.then(|| self.inputs.of(id));
         let mut typed = gate.as_deref().map(super::input_gate::hold);
-        let mut held = self.held();
+        let mut held = self.held.look();
         if types {
             Self::typed_in(&mut held, id)?;
         }
@@ -498,7 +498,7 @@ impl AgentCaps {
     /// The project shells whose process has not ended, each with its project, save those an
     /// editor shows, which end with it.
     fn running_shells(&self) -> Vec<(String, String)> {
-        let held = self.held();
+        let held = self.held.look();
         let running = held
             .shells
             .iter()
@@ -524,7 +524,7 @@ impl AgentCaps {
     }
 
     fn agent_terminal(&self, id: String, size: Size) -> Result<Answer, Refusal> {
-        let project = Self::record(&self.held(), &id)?.project;
+        let project = Self::record(&self.held.look(), &id)?.project;
         let waiting = self.warmed(&project, Some(&id));
         let mut held = self.held();
         if waiting.given_up() {
@@ -672,7 +672,7 @@ impl AgentCaps {
     ///
     /// The run's refusal of the bytes.
     pub(crate) fn type_first(&self, id: &str, keys: &[u8]) -> Result<(), Refusal> {
-        let (owner, run) = self.opened(&self.held(), id)?;
+        let (owner, run) = self.opened(&self.held.look(), id)?;
         let deadline = Instant::now() + FIRST_OUTPUT;
         while self
             .runs

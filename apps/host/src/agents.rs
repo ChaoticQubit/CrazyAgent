@@ -2,8 +2,8 @@ use began::Began;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::Account;
@@ -27,7 +27,7 @@ use sdk::launch::Role;
 use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves};
-use crate::sdk_install::{STOP_LAPSED, lock_within};
+use crate::sdk_install::STOP_LAPSED;
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 mod account_home;
@@ -82,6 +82,7 @@ pub(crate) use kernel_storage::folder::Below;
 pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;
+mod turn;
 mod typing;
 mod unended;
 mod usage;
@@ -245,6 +246,8 @@ struct Held {
     closing: bool,
     /// The changes a stopped host left whose lock on HEAD could not be looked at yet.
     heads: BTreeSet<String>,
+    /// The new agents whose copy is still being made, which no list shows yet.
+    making: BTreeSet<String>,
     /// What the last refused discard of an agent could not set aside, by the agent's id.
     unkept: HashMap<String, Vec<String>>,
 }
@@ -260,7 +263,7 @@ pub struct AgentCaps {
     accounts: Arc<dyn Accounts>,
     search: harness_file::Search,
     desk: Option<Arc<dyn Desk>>,
-    held: Mutex<Held>,
+    held: turn::Table,
     /// The starts preparing a tool cache, none of which holds `held`.
     warming: caches::Warming,
     inputs: input_gate::Gates,
@@ -304,7 +307,7 @@ impl AgentCaps {
             check_within: land::CHECK_WITHIN,
             copy_within: git::COPY_WITHIN,
             reads: Arc::default(),
-            held: Mutex::new(Held {
+            held: turn::Table::new(Held {
                 records,
                 live: HashMap::new(),
                 owners: 0,
@@ -313,6 +316,7 @@ impl AgentCaps {
                 unended,
                 closing: false,
                 heads: BTreeSet::new(),
+                making: BTreeSet::new(),
                 unkept: HashMap::new(),
             }),
         };
@@ -360,8 +364,8 @@ impl AgentCaps {
         waiting
     }
 
-    fn held(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    fn held(&self) -> turn::Turn<'_> {
+        self.held.turn()
     }
 
     fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {
@@ -584,7 +588,7 @@ impl AgentCaps {
     /// How much work runs now, by kind: agents, project shells and open sign-ins. Output:
     /// none when it cannot be told, as while a landing or a folder move holds the agents.
     pub(crate) fn working(&self) -> Option<[(&'static str, usize); 3]> {
-        let mut held = lock_within(&self.held, COUNT_WAIT)?;
+        let mut held = self.held.turn_within(COUNT_WAIT)?;
         let unended = self.unended(&mut held).ok()?;
         let agents = unended.iter().filter(|id| !held.records.untouched(id));
         Some([
@@ -855,20 +859,17 @@ impl agents::Provide for AgentCaps {
     }
 
     fn counts(&self, _: &'static str) -> Result<AgentCounts, Refusal> {
-        let mut held = self.held();
-        self.reap(&mut held)?;
+        let held = self.held.look_settled(|held| self.reap(held))?;
         Ok(Self::counted(&held))
     }
 
     fn list(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
-        let mut held = self.held();
-        self.reap(&mut held)?;
-        self.expire(&mut held);
+        let held = self.shown()?;
         Ok(Self::listed(&held, &project, after, |_| true))
     }
 
     fn given(&self, _: &'static str, id: String) -> Result<GivenText, Refusal> {
-        let held = self.held();
+        let held = self.held.look();
         Self::record(&held, &id)?;
         let kept = briefed::kept_text(self.layout.state_root(), &id)
             .map_err(|_| failed("agents_given_unreadable"))?;
@@ -883,7 +884,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {
-        let held = self.held();
+        let held = self.held.look();
         let live = held
             .live
             .get(&id)
@@ -1014,7 +1015,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn unkept(&self, _: &'static str, id: String) -> Result<agents::Unkept, Refusal> {
-        let held = self.held();
+        let held = self.held.look();
         Self::record(&held, &id)?;
         let lines = held.unkept.get(&id).into_iter().flatten().cloned();
         let files = repository::bounded(lines);
@@ -1049,7 +1050,7 @@ impl agents::Provide for AgentCaps {
 
     fn branches(&self, _: &'static str, project: String) -> Result<BranchList, Refusal> {
         let root = self.project_root(&project)?;
-        let _held = self.held();
+        let _turn = self.held.alone();
         let out = self.git(&root).output(&Verb::Branches).map_err(failed)?;
         let items = String::from_utf8_lossy(&out)
             .lines()
@@ -1062,7 +1063,7 @@ impl agents::Provide for AgentCaps {
 
     fn landing(&self, _: &'static str, project: String) -> Result<Landing, Refusal> {
         self.project_root(&project)?;
-        Self::landing_of(&self.held(), &project)
+        Self::landing_of(&self.held.look(), &project)
     }
 
     fn save_landing(
@@ -1088,9 +1089,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn finished(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
-        let mut held = self.held();
-        self.reap(&mut held)?;
-        self.expire(&mut held);
+        let held = self.shown()?;
         Ok(Self::listed(&held, &project, after, |record| {
             !at_work(record)
         }))
@@ -1102,8 +1101,7 @@ impl agents::Provide for AgentCaps {
         project: String,
         after: u32,
     ) -> Result<ActivityList, Refusal> {
-        let mut held = self.held();
-        self.reap(&mut held)?;
+        let _held = self.held.look_settled(|held| self.reap(held))?;
         activity::page(self.layout.state_root(), &project, after).map_err(failed)
     }
 
@@ -1173,7 +1171,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn cleanup(&self, _: &'static str) -> Result<CleanupSettings, Refusal> {
-        Ok(Self::cleanup_settings(&self.held()))
+        Ok(Self::cleanup_settings(&self.held.look()))
     }
 
     fn save_cleanup(&self, _: &'static str, settings: CleanupSettings) -> Result<(), Refusal> {
@@ -1187,7 +1185,7 @@ impl agents::Provide for AgentCaps {
         after: u32,
     ) -> Result<LeftoverList, Refusal> {
         let root = self.project_root(&project)?;
-        let (items, more) = paged(Self::orphans(&self.held(), &root), after);
+        let (items, more) = paged(Self::orphans(&self.held.look(), &root), after);
         Ok(LeftoverList { items, more })
     }
 

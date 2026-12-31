@@ -377,7 +377,7 @@ impl AgentCaps {
         if root.ancestors().skip(1).any(above) {
             return Ok(());
         }
-        let _held = self.held();
+        let _turn = self.held.alone();
         let git = self.git(root);
         if !matches!(found(&git, root)?, Found::None) {
             return Ok(());
@@ -415,7 +415,7 @@ impl AgentCaps {
         digest: &str,
     ) -> Result<Accepted, Refusal> {
         let root = self.project_root(project)?;
-        let _held = self.held();
+        let _turn = self.held.alone();
         let git = self.git(&root);
         let found = found(&git, &root)?;
         if matches!(found, Found::Ready) {
