@@ -5,13 +5,13 @@ use super::{Owner, RunId, Runs};
 use std::time::{Duration, Instant};
 
 /// The code of a run whose memory limit the system refused to set.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 pub(super) const MEMORY_UNLIMITED: &str = "exec_memory_unlimited";
 
 /// What setting a run's limit means for the run: a process that ended needs none, and any
 /// other refusal leaves it without a limit. Input: what the system said. Output: go on, or
 /// [`MEMORY_UNLIMITED`].
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 pub(super) fn limited(set: Result<(), rustix::io::Errno>) -> Result<(), &'static str> {
     match set {
         Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
