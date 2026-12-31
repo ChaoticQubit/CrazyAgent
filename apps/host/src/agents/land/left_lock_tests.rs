@@ -1,51 +1,54 @@
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sdk::generated::agents::{Agent, Provide as _};
 
-use super::super::large::tests::{SOON, changed, code, read};
+use super::super::large::tests::{changed, code, read};
 use super::LOCKED;
-use crate::agents::tests::{Case, PLUGIN, finished};
+use crate::agents::tests::{Case, PLUGIN, shown};
 
-/// The index lock of an agent's own git folder.
-fn lock_of(case: &Case, agent: &Agent) -> PathBuf {
+/// Puts a lock where the git of an agent's copy leaves one. Output: its path.
+fn lock_left(case: &Case, agent: &Agent) -> PathBuf {
     let folder = case.project.join(".git/worktrees").join(&agent.id);
-    folder.join("index.lock")
+    let lock = folder.join("index.lock");
+    fs::write(&lock, "").expect("a lock");
+    lock
 }
 
 #[test]
 fn a_lock_a_stopped_agents_git_left_goes_and_the_owners_own_stays() {
-    let (case, agent, tree, copy) = changed();
-    let (left, owners) = (lock_of(&case, &agent), case.project.join(".git/index.lock"));
-    fs::write(&left, "").expect("a lock");
+    let (mut case, agent, tree, copy) = changed();
+    let left = lock_left(&case, &agent);
+    let owners = case.project.join(".git/index.lock");
     fs::write(&owners, "").expect("a lock");
-    let until = Instant::now() + SOON;
-    let now = loop {
-        match case.caps.diff(PLUGIN, agent.id.clone(), 0) {
-            Ok(diff) => break diff.tree,
-            Err(refused) => {
-                assert_eq!(code::<()>(Err(refused)), LOCKED);
-                assert!(Instant::now() < until, "the lock stays");
-            }
-        }
-    };
-    assert_eq!(now, tree);
-    assert!(!left.exists());
-    assert!(owners.exists());
+    let discarded = || case.caps.discard(PLUGIN, agent.id.clone(), tree.clone());
+    assert_eq!(code(discarded()), LOCKED, "it was taken just now");
+    assert!(left.exists());
+    case.caps.git_limits.lock_left = Duration::ZERO;
+    assert_eq!(shown(&case, &agent), tree);
+    assert!(!left.exists() && owners.exists());
+    let left = lock_left(&case, &agent);
+    let discarded = case.caps.discard(PLUGIN, agent.id.clone(), tree);
+    discarded.expect("discarded");
+    assert!(!left.exists() && !copy.exists() && owners.exists());
+    case.caps
+        .restore(PLUGIN, agent.id.clone())
+        .expect("restored");
     assert_eq!(read(&copy.join(".env")), "KEY=mine\n");
 }
 
 #[test]
 fn a_lock_beside_a_running_agent_stays_and_is_told_of() {
-    let case = Case::new();
-    let agent = finished(&case);
-    let lock = lock_of(&case, &agent);
-    fs::write(&lock, "").expect("a lock");
-    let past = std::time::SystemTime::now() - Duration::from_secs(60);
-    let file = fs::File::options().write(true).open(&lock).expect("open");
-    file.set_modified(past).expect("older");
+    let mut case = Case::new();
+    case.caps.git_limits.lock_left = Duration::ZERO;
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    let lock = lock_left(&case, &agent);
     let read = case.caps.diff(PLUGIN, agent.id.clone(), 0);
     assert_eq!(code(read), LOCKED);
     assert!(lock.exists());
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    case.caps.unlocked_for(&agent.id).expect("looked at");
+    assert!(!lock.exists());
 }

@@ -159,7 +159,10 @@ fn named(folder: &Path, at: usize) -> PathBuf {
 #[test]
 fn many_large_files_take_no_more_git_runs_than_one() {
     for count in [1, 100, 5_000] {
-        let (case, agent, copy) = many(count);
+        let (mut case, agent, copy) = many(count);
+        if count > 100 {
+            case.caps.git_limits.copy_within = Duration::from_secs(10);
+        }
         let began = Instant::now();
         let (pressed, runs) = listing_runs(|| press(&case, &agent, None));
         let took = began.elapsed();
@@ -170,26 +173,14 @@ fn many_large_files_take_no_more_git_runs_than_one() {
         assert_eq!(fs::read_dir(&data).expect("a folder").count(), count);
         let last = fs::metadata(named(&data, count - 1)).expect("the file");
         assert_eq!(last.len(), 1 << 40);
-        let whole = gone_on(&case, &agent);
+        let files = unkept(&case, &agent);
+        assert_ne!(files[0], ALL, "{count} files took too long to move");
+        press(&case, &agent, Some(&files)).expect("discarded");
         let restored = case.caps.restore(PLUGIN, agent.id.clone());
         restored.expect("restored");
-        assert!(whole || count > 100, "{count} files took too long to move");
         let small = format!("small {}\n", count - 1);
         assert_eq!(read(&named(&data, count - 1)), small);
     }
-}
-
-/// Goes on without what is listed, read anew each time it is another list, as it is when a busy
-/// machine moves fewer files in time. Output: whether the changes beside the files were kept.
-fn gone_on(case: &Case, agent: &Agent) -> bool {
-    for _ in 0..3 {
-        let files = unkept(case, agent);
-        match press(case, agent, Some(&files)) {
-            Ok(()) => return files[0] != ALL,
-            refused => assert_eq!(code(refused), NOT_KEPT),
-        }
-    }
-    panic!("the list never stays the same");
 }
 
 #[test]

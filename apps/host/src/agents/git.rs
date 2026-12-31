@@ -74,6 +74,10 @@ pub(crate) const COPY_WITHIN: Duration = Duration::from_secs(20);
 /// lines holds about ten times its size, so files of up to about 200 MB merge.
 const MEMORY_MAX: u64 = 2 << 30;
 
+/// The least age of an index lock that counts as left. A git of the owner's in the copy may hold a
+/// newer one.
+const LOCK_LEFT: Duration = Duration::from_secs(5);
+
 /// What the host's git may take of the computer.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
@@ -81,6 +85,8 @@ pub(crate) struct Limits {
     pub(crate) copy_within: Duration,
     /// The most bytes of memory one run holds.
     pub(crate) memory: u64,
+    /// How long ago a git that is gone must have taken the index of a copy for it to be freed.
+    pub(crate) lock_left: Duration,
 }
 
 impl Default for Limits {
@@ -88,6 +94,7 @@ impl Default for Limits {
         Self {
             copy_within: COPY_WITHIN,
             memory: MEMORY_MAX,
+            lock_left: LOCK_LEFT,
         }
     }
 }

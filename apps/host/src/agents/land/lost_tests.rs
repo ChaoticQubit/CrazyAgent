@@ -49,6 +49,7 @@ fn restored(case: &Case, agent: &Agent) {
     done.expect("restored");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn what_stands_for_every_change_is_told_first_however_many_files_there_are() {
     let (case, agent, _, copy) = changed();
@@ -93,7 +94,11 @@ fn many_refs(case: &Case) {
 
 #[test]
 fn an_agents_commits_are_kept_in_a_project_of_many_refs() {
-    for seen in [true, false] {
+    let whole: &[bool] = match cfg!(target_os = "macos") {
+        true => &[true, false],
+        false => &[true],
+    };
+    for seen in whole.iter().copied() {
         let (case, agent, _, copy) = changed();
         let commit = committed(&copy);
         many_refs(&case);

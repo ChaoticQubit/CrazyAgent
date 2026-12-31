@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use sdk::Refusal;
 
 use super::super::records::{Record, State};
@@ -7,10 +9,6 @@ use super::below::{Below, Stood};
 
 /// The refusal while another git holds the index the host reads an agent's copy with.
 pub(in super::super) const LOCKED: &str = "agents_copy_locked";
-
-/// How long ago a git that is gone must have taken an index. A git of the owner's in the copy may
-/// hold a newer one.
-const LEFT_FOR_MS: u64 = 5_000;
 
 impl AgentCaps {
     /// Frees the index of an open agent's copy from a git that stopped with it, once nothing of
@@ -31,9 +29,10 @@ impl AgentCaps {
         };
         let lock = format!(".git/worktrees/{id}/index.lock").into_bytes();
         let left = matches!(root.stood(&lock), Ok(Stood::Thing(_)))
-            && root
-                .changed_ms(&lock)
-                .is_ok_and(|at| at.saturating_add(LEFT_FOR_MS) <= now_ms());
+            && root.changed_ms(&lock).is_ok_and(|at| {
+                let age = Duration::from_millis(now_ms().saturating_sub(at));
+                age >= self.git_limits.lock_left
+            });
         if left {
             match root.remove_own(&lock) {
                 Ok(()) => eprintln!("agents_left_lock_removed id={id}"),
