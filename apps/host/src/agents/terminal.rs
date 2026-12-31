@@ -604,7 +604,8 @@ impl AgentCaps {
             return Err(refusal);
         }
         record.state = State::Running;
-        Self::put(held, record)?;
+        self.keep_run(held, record)
+            .inspect_err(|_| self.accounts.release(picked.id))?;
         held.starts.launched(id);
         Ok(())
     }

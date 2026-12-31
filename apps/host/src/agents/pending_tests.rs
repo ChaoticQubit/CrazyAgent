@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -413,6 +413,7 @@ fn a_wait_that_ends_between_the_launch_and_the_answer_is_told_the_agent_runs() {
     let watched = move |moment| match moment {
         Moment::Ended => door.pass(),
         Moment::Waited => door.reached(),
+        Moment::Launched => {}
     };
     assert!(caps.moments.set(Box::new(watched)).is_ok());
     let answer = start(&caps, "fix it");
@@ -458,6 +459,41 @@ fn a_refused_start_that_is_started_again_is_listed_as_the_agent_that_runs() {
         assert!(caps.held.look().live.is_empty(), "one stop ends the run");
         assert_eq!(listed(&caps)[0].state, "stopped");
     }
+}
+
+#[test]
+fn a_run_whose_record_cannot_be_saved_is_ended() {
+    let case = Case::new();
+    let (caps, slow) = provided(&case);
+    let records = caps.held.look().records.folder().to_path_buf();
+    let folder = records.clone();
+    let watched = move |moment| {
+        if moment == Moment::Launched {
+            let closed = fs::Permissions::from_mode(0o500);
+            fs::set_permissions(&folder, closed).expect("closed");
+        }
+    };
+    assert!(caps.moments.set(Box::new(watched)).is_ok());
+    let unsaved = Err(failed("agents_record_write_failed"));
+    let ended = |runs: usize| {
+        let open = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(&records, open).expect("opened again");
+        assert!(caps.held.look().live.is_empty(), "nothing runs unseen");
+        let log = slow.picks.0.lock().expect("log");
+        let released = log.iter().filter(|line| line.starts_with("release"));
+        assert_eq!(released.count(), runs, "each account is given back once");
+    };
+    let task = "fix it".to_owned();
+    let started = caps.start(WORKFLOW_PLUGIN, "p1".into(), "codex".into(), task);
+    assert_eq!(started.map(drop), unsaved);
+    ended(1);
+    let id = listed(&caps)[0].id.clone();
+    assert_eq!(caps.restart(PLUGIN, id.clone()), unsaved, "started again");
+    ended(2);
+    let (rows, cols) = (24, 80);
+    let opened = caps.terminal(Action::Agent { id, rows, cols });
+    assert_eq!(opened.map(drop), unsaved, "opened on a terminal");
+    ended(3);
 }
 
 /// What a screen's call of the agents answers through the dispatcher.

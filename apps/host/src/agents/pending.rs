@@ -155,6 +155,8 @@ impl Starts {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Moment {
+    /// The harness runs and its record does not say so yet.
+    Launched,
     /// The start has ended and its answer is not sent yet.
     Ended,
     /// The caller has waited its time out and not looked again.
