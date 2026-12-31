@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::os::fd::AsFd as _;
+#[cfg(target_os = "macos")]
 use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -11,13 +12,33 @@ use kernel_processes::spawn_gate;
 use rustix::fs::{Mode, fchmod};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
-use crate::layout::{HostLayout, LayoutScope, hook_layout, move_folder, remove_cache_entry};
+use crate::layout::{HostLayout, LayoutScope, hook_layout};
+#[cfg(target_os = "macos")]
+use crate::layout::{move_folder, remove_cache_entry};
 
 /// Set in the child that runs a row with few open files allowed.
 const CHILD: &str = "CRAZYAGENT_REMOVAL_ROW";
 const OPEN_FILES: u64 = 256;
 /// The files the rest of the host holds at once while a tree is removed.
 const HELD: usize = 200;
+/// The name of the tool cache folder in the state root.
+#[cfg(target_os = "macos")]
+const CACHES: &str = kernel_sandbox::tool_cache::FOLDER;
+/// A folder of the state root to remove entries of, where the host keeps no tool caches.
+#[cfg(not(target_os = "macos"))]
+const CACHES: &str = "removal-rows";
+
+/// The host's tree removal, which only macOS also serves as a tool cache removal. Inputs: the
+/// open folder, the entry and the code for a refusal. Output: done, or the code.
+#[cfg(not(target_os = "macos"))]
+fn remove_cache_entry(
+    folder: std::os::fd::BorrowedFd<'_>,
+    entry: &str,
+    code: &'static str,
+) -> Result<(), &'static str> {
+    let name = std::ffi::CString::new(entry).expect("a name");
+    super::remove_tree(folder, &name).map_err(|_| code)
+}
 
 /// What a row does at a moment of a removal.
 type Act = Box<dyn FnMut(&str)>;
@@ -50,7 +71,7 @@ fn caches() -> Caches {
     layout.prepare().expect("the host folders");
     let folder = kernel_sandbox::paths::canonical(layout.state_root())
         .expect("the state root")
-        .join(kernel_sandbox::tool_cache::FOLDER);
+        .join(CACHES);
     fs::create_dir_all(&folder).expect("the caches");
     Caches {
         open: fs::File::open(&folder).expect("the caches"),
@@ -275,6 +296,7 @@ fn what_a_link_or_a_mount_point_in_a_cache_holds_stays() {
 
 /// A disk mounted deep in a cache keeps the folders that lead to it where they are, so it can
 /// still be ejected, and the rest of the cache goes.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_disk_mounted_deep_in_a_cache_keeps_its_place_and_can_be_ejected() {
     let caches = caches();
@@ -371,6 +393,7 @@ fn a_name_swapped_for_a_file_outside_changes_nothing_of_that_file() {
 }
 
 /// Runs one of the system's programs on a path.
+#[cfg(target_os = "macos")]
 fn ran(program: &str, words: &[&str], path: &Path) {
     let done = spawn_gate::status(Command::new(program).args(words).arg(path));
     assert!(
@@ -381,6 +404,7 @@ fn ran(program: &str, words: &[&str], path: &Path) {
 
 /// What an agent locked or listed as not to be removed goes, whatever it is, and a locked file
 /// with a second name outside keeps its lock and its name.
+#[cfg(target_os = "macos")]
 #[test]
 fn what_an_agent_locked_goes_but_a_file_with_another_name_keeps_its_lock() {
     const LOCKED: u32 = 0x2;
@@ -429,11 +453,14 @@ fn what_an_agent_locked_goes_but_a_file_with_another_name_keeps_its_lock() {
 }
 
 /// What an access list can deny an agent's own user of a folder, and of a file.
+#[cfg(target_os = "macos")]
 const FOLDER_DENIED: &str = "everyone deny list,search,add_file,add_subdirectory,delete_child,delete,readattr,writeattr,readextattr,writeextattr,readsecurity,writesecurity,chown";
+#[cfg(target_os = "macos")]
 const FILE_DENIED: &str = "everyone deny read,write,append,execute,delete,readattr,writeattr,readextattr,writeextattr,readsecurity,writesecurity,chown";
 
 /// Gives an entry an access list, no mode and a lock, each where asked for, through a handle
 /// opened before, since each may refuse what comes after it.
+#[cfg(target_os = "macos")]
 fn shut(path: &Path, list: Option<&str>, no_mode: bool, lock: bool) {
     let open = fs::File::open(path).expect("a handle");
     if let Some(list) = list {
@@ -449,6 +476,7 @@ fn shut(path: &Path, list: Option<&str>, no_mode: bool, lock: bool) {
 
 /// Files and folders with no mode, a list that denies some or all of it, a lock, or all of them
 /// go, as the folder that is removed and deep in it.
+#[cfg(target_os = "macos")]
 #[test]
 fn what_an_agent_shut_goes_whatever_it_shut_it_with() {
     let lists = [
@@ -487,6 +515,7 @@ fn what_an_agent_shut_goes_whatever_it_shut_it_with() {
 
 /// A file with a second name outside keeps its list, its mode and its lock, whichever of them
 /// keep it from being removed, and what is beside it goes.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_shut_file_with_another_name_is_left_as_it_is() {
     for list in ["everyone deny delete", FILE_DENIED] {
@@ -521,6 +550,7 @@ fn a_shut_file_with_another_name_is_left_as_it_is() {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn names(folder: &Path) -> Vec<String> {
     let found = fs::read_dir(folder).expect("a folder");
     let names = found.map(|entry| entry.expect("an entry").file_name());
