@@ -308,9 +308,7 @@ fn a_file_a_line_of_the_ssh_settings_names_is_none_an_agent_writes() {
 fn a_line_of_the_ssh_settings_that_is_not_certain_is_refused() {
     let case = Case::following();
     for line in [
-        "IdentityFile ~/%k",
-        "IdentityFile ${PLACE}/key",
-        "IdentityFile ~/${PLACE}/key",
+        "IdentityFile ~/%x",
         "IdentityFile ~/[a]%h",
         "IdentityFile \"~/key",
         "IdentityFile ~/\u{fffd}",

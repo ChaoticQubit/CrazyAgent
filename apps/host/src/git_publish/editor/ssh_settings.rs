@@ -377,7 +377,7 @@ fn named_on(
         *applies = any_may && may;
         let mut more = More::default();
         for command in commands {
-            more.add(ssh_names::run(command, trust)?);
+            more.add(ssh_names::asked(command, trust)?);
         }
         return Ok(more);
     }

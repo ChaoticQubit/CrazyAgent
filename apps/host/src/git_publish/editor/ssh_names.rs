@@ -36,23 +36,14 @@ const FILES: [Files; 13] = [
     files(
         "identityagent",
         true,
-        &[
-            "none",
-            "SSH_AUTH_SOCK",
-            "$SSH_AUTH_SOCK",
-            "${SSH_AUTH_SOCK}",
-        ],
+        &["none", "SSH_AUTH_SOCK", AGENT, "${SSH_AUTH_SOCK}"],
     ),
     files("userknownhostsfile", true, &["none"]),
     files("revokedhostkeys", true, &["none"]),
     files("globalknownhostsfile", false, &[]),
     files("securitykeyprovider", false, &["internal"]),
     files("xauthlocation", false, &[]),
-    files(
-        "forwardagent",
-        true,
-        &["$SSH_AUTH_SOCK", "${SSH_AUTH_SOCK}"],
-    ),
+    files("forwardagent", true, &[AGENT, "${SSH_AUTH_SOCK}"]),
 ];
 /// What `ForwardAgent` says in any case when it names no file.
 const SWITCHES: [&str; 5] = ["yes", "no", "true", "false", "ask"];
@@ -63,8 +54,13 @@ const FORWARDS: [(&str, usize); 2] = [("localforward", 0), ("remoteforward", 1)]
 const SOCKET: Files = files("", true, &[]);
 /// The keywords of ssh whose text is a command on this computer.
 const COMMANDS: [&str; 3] = ["proxycommand", "localcommand", "knownhostscommand"];
-/// What ssh puts something of the remote or of this computer for.
-const TOKENS: &str = "CLhilnpru";
+/// What ssh puts something of the remote or of this computer for, beside the owner's home.
+const TOKENS: &str = "CLhijklnpru";
+/// The keywords of ssh whose word a token stands for in the names of files, which holds no slash
+/// in any usual one.
+const TOLD: [&str; 3] = ["hostkeyalias", "hostname", "user"];
+/// How ssh is told of the agent the owner's variables name, where any `$` starts a variable.
+const AGENT: &str = "$SSH_AUTH_SOCK";
 
 /// Judges one file a keyword of ssh names, or every file that fits when a part of its name is only
 /// known once ssh runs. Inputs: the keyword, the name and what decides whether an agent can change
@@ -92,26 +88,29 @@ pub(super) fn file(files: &Files, name: &str, trust: &Trust<'_>) -> Result<(), W
         Some(rest) => (home, rest),
         None => ("", name),
     };
-    whole(&format!("{start}{rest}"))?;
-    if rest.contains("${") {
-        return Err(Why::Unclear);
+    let starts_variable = rest.starts_with('$') && files.none.contains(&AGENT);
+    if rest.contains("${") || starts_variable {
+        return Err(Why::Variable);
     }
+    whole(&format!("{start}{rest}"))?;
     if !rest.contains('%') {
         return judged(Path::new(&format!("{start}{rest}")));
     }
-    if is_pattern(start) || is_pattern(rest) {
+    if is_pattern(home) || is_pattern(rest) {
         return Err(Why::Unclear);
     }
     let (mut pattern, mut marks) = (start.to_owned(), rest.chars());
     while let Some(mark) = marks.next() {
-        pattern.push(match mark {
-            '%' => match marks.next() {
-                Some('%') => '%',
-                Some(token) if TOKENS.contains(token) => '*',
-                _ => return Err(Why::Unclear),
-            },
-            mark => mark,
-        });
+        if mark != '%' {
+            pattern.push(mark);
+            continue;
+        }
+        match marks.next() {
+            Some('%') => pattern.push('%'),
+            Some('d') => pattern.push_str(home),
+            Some(token) if TOKENS.contains(token) => pattern.push('*'),
+            _ => return Err(Why::Unclear),
+        }
     }
     let fitting = matching(&pattern, trust).map_err(|(why, _)| why.unwrap_or(Why::Unclear))?;
     fitting.iter().try_for_each(|path| judged(path))
@@ -125,6 +124,12 @@ pub(super) fn run(text: Option<&str>, trust: &Trust<'_>) -> Result<More, Why> {
     command::judged(certain.ok_or(Why::Unclear)?, By::Another, trust)
 }
 
+/// As [`run`], for the command of a `Match` line, which may also ask what a variable holds.
+pub(super) fn asked(text: Option<&str>, trust: &Trust<'_>) -> Result<More, Why> {
+    let test = text.and_then(command::test_of);
+    run(test.as_deref().or(text), trust)
+}
+
 /// Judges the files and commands one line of settings names, all but those of `Include` and
 /// `Match`. Inputs: the line and what decides whether an agent can change something. Output: what
 /// it leads ssh to, which is still to be judged, or why the line is not used.
@@ -136,6 +141,12 @@ pub(super) fn line(text: &str, trust: &Trust<'_>) -> Result<More, Why> {
     let keyword = keyword.to_ascii_lowercase();
     if COMMANDS.contains(&keyword.as_str()) {
         return run(Some(rest.trim_start_matches([' ', '\t', '='])), trust);
+    }
+    if TOLD.contains(&keyword.as_str()) {
+        let words = further_words(rest).ok_or(Why::Unclear)?;
+        if words.iter().any(|word| word.contains('/')) {
+            return Err(Why::Unclear);
+        }
     }
     if ["hostname", "proxyjump", "canonicalizehostname"].contains(&keyword.as_str()) {
         more.hear(&keyword, &further_words(rest).ok_or(Why::Unclear)?);

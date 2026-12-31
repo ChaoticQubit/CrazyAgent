@@ -12,6 +12,11 @@ const SSH_FOLLOWED: &str = "bceilmopBDEFIJLOPQRSWw";
 const FILE_OPTION: &str = "--file";
 /// The folder a command runs in, where a name without a slash is looked for.
 pub(super) const RUNS_IN: &str = "/";
+/// The server and port that `ssh -W` is told, as ssh's manual writes them, and the same without
+/// the marks of a pattern, which leads to no file in the top folder.
+const BRACKETED: [&str; 2] = ["[%h]:%p", "%h:%p"];
+/// The marks by which a shell reads from or writes to a file.
+const REDIRECTS: [char; 2] = ['<', '>'];
 
 /// Why something a setting names is not used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +27,8 @@ pub(super) enum Why {
     Unclear,
     /// It is looked for from the folder the program runs in.
     Short,
+    /// A part of it is what a variable holds.
+    Variable,
 }
 
 impl Why {
@@ -41,6 +48,10 @@ impl Why {
                  sure which one is used. Write the path from the first `/` on, or use your own \
                  terminal."
             ),
+            Self::Variable => format!(
+                "{what} names a file by a variable whose value the editor does not know. Write the \
+                 file's whole path there, or use your own terminal."
+            ),
         }
     }
 }
@@ -59,6 +70,57 @@ pub(super) enum By {
 /// Whether a mark in a setting may stand between a path and what is before or after it.
 fn apart(mark: char) -> bool {
     mark.is_whitespace() || "\"'!=:;,<>()".contains(mark)
+}
+
+/// A command with the server that `ssh -W` is told written without brackets.
+fn without_brackets(text: &str) -> String {
+    let mut told = false;
+    let words = text.split(' ').map(|word| {
+        if word.is_empty() {
+            return word.to_owned();
+        }
+        let is_server = told && word.trim_matches(['"', '\'']) == BRACKETED[0];
+        told = word.starts_with('-') && word.ends_with('W');
+        match is_server {
+            true => word.replace(BRACKETED[0], BRACKETED[1]),
+            false => word.to_owned(),
+        }
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a word is what one variable holds and nothing else. The owner's home is told apart.
+fn is_variable(word: &str) -> bool {
+    let quoted = word
+        .strip_prefix('"')
+        .and_then(|word| word.strip_suffix('"'));
+    let name = quoted.unwrap_or(word).strip_prefix('$').map(|name| {
+        let braced = name
+            .strip_prefix('{')
+            .and_then(|name| name.strip_suffix('}'));
+        braced.unwrap_or(name)
+    });
+    name.is_some_and(|name| {
+        let in_name = |mark: char| mark == '_' || mark.is_ascii_alphanumeric();
+        name != "HOME"
+            && name.starts_with(|mark: char| !mark.is_ascii_digit())
+            && name.chars().all(in_name)
+    })
+}
+
+/// The words of a `test …` or `[ … ]`, which a shell answers without another program, but for
+/// those that are a variable. Input: the command. Output: the test, or none for another command
+/// and for one that reads from or writes to a file.
+pub(super) fn test_of(text: &str) -> Option<String> {
+    let mut words: Vec<_> = text.trim_matches(' ').split(' ').collect();
+    match (words.first(), words.last()) {
+        (Some(&"["), Some(&"]")) => _ = words.pop(),
+        (Some(&"test"), _) => {}
+        _ => return None,
+    }
+    words[0] = "test";
+    words.retain(|word| !is_variable(word));
+    (!text.contains(REDIRECTS)).then(|| words.join(" "))
 }
 
 /// The words a shell makes of one plain command, with the owner's home where the shell puts it for
@@ -183,7 +245,7 @@ pub(super) fn whole(name: &str) -> Result<&Path, Why> {
 /// Judges a word that is no option of ssh: the files its parts name and those a shell writes to or
 /// reads from for it. Inputs: the word, the one after it and who runs the command.
 fn plain(word: &str, next: Option<&str>, by: By) -> Result<(), Why> {
-    let mut parts = word.split(['<', '>']);
+    let mut parts = word.split(REDIRECTS);
     let first = parts.next().unwrap_or_default();
     let mut redirected = parts.peekable();
     while let Some(part) = redirected.next() {
@@ -225,7 +287,8 @@ pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<More, Why>
     let program = text.strip_prefix('!').filter(|_| by == By::Helper);
     let by_name = by == By::Helper && program.is_none() && !text.starts_with('/');
     let home = trust.home.to_str().ok_or(Why::Unclear)?;
-    let words = words_of(program.unwrap_or(text), home).ok_or(Why::Unclear)?;
+    let text = without_brackets(program.unwrap_or(text));
+    let words = words_of(&text, home).ok_or(Why::Unclear)?;
     if paths_of(&words, trust)
         .iter()
         .any(|path| trust.changeable(path))
