@@ -261,3 +261,39 @@ test("a shell asked for again while its start goes on is that one shell, not a s
   assert.equal(answers.length, 1, "one shell was started");
   assert.deepEqual(page.targets().map((target) => target.kind), ["shell", "open"]);
 });
+
+test("an agent attached and its tab pressed at once show that terminal, whichever answers first", async () => {
+  for (const order of [[0, 1], [1, 0]]) {
+    const live = new Map();
+    const answers = [];
+    let holding = false;
+    const show = (made) => {
+      live.set(made.terminal, made.view);
+      return made;
+    };
+    const answer = (made) => (holding ? new Promise((done) => answers.push(() => done(show(made)))) : show(made));
+    const page = rig({ answer });
+    page.show("ag-1");
+    await page.pass(3);
+    page.go("#/settings/pools");
+    page.drop();
+    await page.pass(2);
+    holding = true;
+    page.go("#/project/p1/agents");
+    page.show("ag-1");
+    await page.pass(3);
+    page.button("Agent ag-1").press();
+    await page.pass(3);
+    assert.deepEqual(page.targets().map((target) => target.kind), ["attach", "attach", "open"]);
+    for (const next of order) {
+      answers[next]();
+      await page.pass(2);
+    }
+    const shown = live.get("ag-1");
+    const left = page.asked("leave").map((ask) => ask.view);
+    assert.ok(!left.includes(shown), `${order}: the view the shell shows was left`);
+    assert.equal(page.sent("terminal_place").findLast((place) => place.view === shown)?.covered, false, `${order}`);
+    assert.equal(page.asked("focus").at(-1).view, shown, `${order}`);
+    assert.deepEqual(page.tabs(), ["Agent ag-1"], `${order}`);
+  }
+});
