@@ -145,6 +145,24 @@ impl Openings {
     }
 }
 
+/// Holds a test host's start of a program for the milliseconds written in the file that
+/// `CRAZYAGENT_TEST_START_HOLD` names, at most two minutes. Without the variable or the file it
+/// does nothing.
+#[cfg(all(feature = "test-support", debug_assertions))]
+pub(super) fn hold_a_start() {
+    let written = std::env::var_os("CRAZYAGENT_TEST_START_HOLD")
+        .and_then(|file| std::fs::read_to_string(file).ok());
+    let Some(millis) = written.and_then(|text| text.trim().parse::<u64>().ok()) else {
+        return;
+    };
+    eprintln!("test_start_held millis={millis}");
+    std::thread::sleep(Duration::from_millis(millis.min(120_000)));
+}
+
+/// A shipped host holds no start.
+#[cfg(not(all(feature = "test-support", debug_assertions)))]
+pub(super) fn hold_a_start() {}
+
 /// What two askers of the same terminal have in common, none for an action that opens another
 /// terminal each time.
 fn target_of(action: &Action) -> Option<String> {

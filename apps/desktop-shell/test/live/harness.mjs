@@ -20,7 +20,8 @@ const CHANGE_CHARS = 160;
 const PAGE_DOWN = "121 \uF72D bare";
 const LIST_BYTES_MAX = 64 * 1024 * 1024;
 export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8", maxBuffer: LIST_BYTES_MAX });
-run("cargo", ["build", "--locked", "-p", "crazyagent-host", "-p", "crazyagent-desktop-shell", "--features", "crazyagent-host/test-support"]);
+run("cargo", ["build", "--locked", "-p", "crazyagent-desktop-shell"]);
+run("cargo", ["build", "--locked", "-p", "crazyagent-host", "--features", "test-support"]);
 export const built = join(JSON.parse(run("cargo", ["metadata", "--format-version=1", "--no-deps"])).target_directory, "debug");
 
 export const home = mkdtempSync("/private/tmp/ca-live-");
