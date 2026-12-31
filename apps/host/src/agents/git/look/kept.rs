@@ -68,10 +68,21 @@ impl Looks {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The number of an index and of how it and the files of its copy are read. Inputs: the files of
-    /// the index and what says how git takes the others.
+    /// The number of what an index says and of how it and the files of its copy are read. When git last
+    /// looked at a file is not in it. Inputs: the files of the index and what says how git takes the
+    /// others.
     fn number(&self, own: &[Part], taken_as: &[u8]) -> u64 {
-        let files: Vec<_> = own.iter().map(|part| (&part.name, &part.bytes)).collect();
+        let id = if has_long_ids(taken_as) { 32 } else { 20 };
+        let said = |part: &Part| {
+            let bare = part
+                .is_index()
+                .then(|| names::without_times(&part.bytes, id));
+            let bare = bare.flatten();
+            let is_bare = bare.is_some();
+            let bytes = bare.unwrap_or_else(|| part.bytes.to_vec());
+            (part.name.clone(), is_bare, bytes)
+        };
+        let files: Vec<_> = own.iter().map(said).collect();
         self.by.hash_one((files, taken_as))
     }
 
@@ -108,6 +119,12 @@ impl Looks {
         let kept = self.kept();
         (kept.iter().map(|kept| kept.bytes()).sum(), kept.len())
     }
+}
+
+/// Whether a repository names its objects by the longer ids. Input: its settings, as they are listed.
+fn has_long_ids(settings: &[u8]) -> bool {
+    let mut listed = settings.split(|byte| *byte == 0);
+    listed.any(|entry| entry.eq_ignore_ascii_case(b"extensions.objectformat\nsha256"))
 }
 
 /// The names of a sorted list that another one does not have.
@@ -255,12 +272,14 @@ impl Git<'_> {
         if !self.look_begun(&lease.gitdir)? {
             return Ok(None);
         }
+        let on = !self.anew.take();
         let taken_as = self.taken_as(lease);
         let mut look = self.look.borrow_mut();
         let look = look.as_mut().expect("a look has begun");
         look.number = taken_as.map(|taken_as| looks.number(&look.own, &taken_as));
         let id = agent(&lease.gitdir);
-        let last = id.zip(look.number).and_then(|(id, own)| looks.of(id, own));
+        let last = id.zip(look.number).filter(|_| on);
+        let last = last.and_then(|(id, own)| looks.of(id, own));
         let last = last.filter(|last| !is_back(last, lease) && takes_alike(last, lease));
         let Some(last) = last else {
             return Ok(None);
@@ -284,20 +303,19 @@ impl Git<'_> {
         Ok((!last.more.is_empty()).then_some((last, anew)))
     }
 
-    /// Drops the last look at a copy when the look that goes on began with it and failed, as it does
-    /// once git has dropped an object of it. Output: whether the copy can be staged again from its own
-    /// index, no where the time was over or another git held that index.
-    pub(crate) fn look_forgotten(&self) -> bool {
+    /// Ends a look that went on from the last one and failed, as it does once git has dropped an object
+    /// of that, and has the next one of this git begin with the copy's own index. The last look is kept
+    /// until another one takes its place, since a file that was there for a moment may be why. Output:
+    /// whether the copy can be staged again so, no where the time was over, another git held that index
+    /// or a file could not be staged.
+    pub(crate) fn look_failed(&self) -> bool {
         let began = |look: &mut Look| look.from.is_some();
-        if self.cut() || self.locked() {
+        if self.cut() || self.locked() || self.partly.take() {
             return false;
         }
         let look = self.look.borrow_mut().take_if(began);
-        let last = look.and_then(|look| look.from);
-        if let (Some(looks), Some(last)) = (self.looks, &last) {
-            looks.forget(&last.id);
-        }
-        last.is_some()
+        self.anew.set(look.is_some());
+        look.is_some()
     }
 
     /// Keeps the index of a look for the next one, once it holds the whole copy. Inputs: the lease of

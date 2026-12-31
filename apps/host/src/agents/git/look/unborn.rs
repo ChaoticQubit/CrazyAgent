@@ -54,8 +54,9 @@ pub(super) fn now(copy: &Below, folder: &[u8]) -> io::Result<Now> {
 impl Git<'_> {
     /// Runs a verb that stages all of a copy. The files of a repository in an agent's copy that has no
     /// commit yet, which git neither takes nor holds a link for, are staged as any others: git names
-    /// such repositories once all else is staged, and is run again to look into them. Inputs: the lease
-    /// of the copy and the verb. Output: how the last run ended.
+    /// such repositories once all else is staged, and is run again to look into them. It is run once
+    /// more where it could not stage something else, which may have been there for a moment. Inputs: the
+    /// lease of the copy and the verb. Output: how the last run ended.
     pub(in super::super) fn staged_whole(
         &self,
         lease: &Lease,
@@ -63,6 +64,7 @@ impl Git<'_> {
     ) -> Result<Ran, &'static str> {
         let mut folders = BTreeSet::new();
         let mut ran = self.run(verb)?;
+        let mut again = true;
         while ran.code == STAGED_PARTLY && self.is_of_agent(&lease.gitdir) {
             let left = self.output(&Verb::Untracked {
                 lease: lease.clone(),
@@ -70,12 +72,13 @@ impl Git<'_> {
             let left = left.split(|byte| *byte == 0);
             let known = folders.len();
             folders.extend(left.filter_map(|path| Some(path.strip_suffix(b"/")?.to_vec())));
-            if folders.len() == known {
+            if folders.len() == known && !std::mem::take(&mut again) {
                 break;
             }
             self.looks_into(lease, &folders)?;
             ran = self.run(verb)?;
         }
+        self.partly.set(ran.code == STAGED_PARTLY);
         if let Some(look) = self.look.borrow_mut().as_mut() {
             look.unborn.append(&mut folders);
         }

@@ -162,7 +162,7 @@ pub(super) fn staged_again(
         })
     };
     let tree = staged()
-        .or_else(|code| match git.look_forgotten() {
+        .or_else(|code| match git.look_failed() {
             true => staged(),
             false => Err(code),
         })

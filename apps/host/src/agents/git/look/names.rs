@@ -47,10 +47,31 @@ fn left_out(index: &[u8], mut at: usize) -> Option<(usize, usize)> {
     Some((number, at + 1))
 }
 
+/// What the file of an index says of its entries, without the times and the numbers of their files on
+/// the disk, which git writes anew whenever it looks at a file. Inputs: its bytes and the bytes an
+/// object id takes. Output: that, none for an index that shares entries or cannot be read.
+pub(super) fn without_times(index: &[u8], id: usize) -> Option<Vec<u8>> {
+    let mut said = Vec::with_capacity(index.len());
+    let (_, rest) = entries_with(index, id, |entry| {
+        said.extend_from_slice(&entry[MODE..MODE + 4]);
+        said.extend_from_slice(&entry[STAT..]);
+    })?;
+    shared(rest, id).is_none().then_some(said)
+}
+
 /// The entries of the file of an index in their order. Inputs: its bytes and the bytes an object id
 /// takes. Output: the names, empty for an entry that takes the place of a shared one, and what comes
 /// after the entries.
 fn entries(index: &[u8], id: usize) -> Option<(Vec<Name>, &[u8])> {
+    entries_with(index, id, |_| {})
+}
+
+/// [`entries`], with what is given the bytes of each entry.
+fn entries_with(
+    index: &[u8],
+    id: usize,
+    mut each: impl FnMut(&[u8]),
+) -> Option<(Vec<Name>, &[u8])> {
     let version = word(index, 4)?;
     if !index.starts_with(b"DIRC") || !(2..=4).contains(&version) {
         return None;
@@ -73,6 +94,7 @@ fn entries(index: &[u8], id: usize) -> Option<(Vec<Name>, &[u8])> {
         let length = rest.iter().position(|byte| *byte == 0)?;
         path.extend_from_slice(&rest[..length]);
         let end = start + length;
+        each(&index[at..end + 1]);
         at = match version {
             4 => end + 1,
             _ => at + ((end - at) / 8 + 1) * 8,

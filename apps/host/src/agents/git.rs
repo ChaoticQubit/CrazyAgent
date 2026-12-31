@@ -191,6 +191,10 @@ pub(crate) struct Git<'a> {
     /// Whether the last run writes the index of a copy and another git held it as it began.
     locked: Cell<bool>,
     look: RefCell<Option<Look>>,
+    /// Whether the next look begins with the copy's own index, since one that went on failed.
+    anew: Cell<bool>,
+    /// Whether git could not stage some file of a copy when it was last to stage all of it.
+    partly: Cell<bool>,
     /// The looks that ended before, none where each begins with the copy's own index.
     pub(crate) looks: Option<&'a Looks>,
     owner: OnceCell<Identity>,
@@ -378,6 +382,8 @@ impl<'a> Git<'a> {
             locked: Cell::new(false),
             sift: Cell::new(None),
             look: RefCell::default(),
+            anew: Cell::default(),
+            partly: Cell::default(),
             looks: None,
             owner: OnceCell::new(),
             hooks: RefCell::default(),

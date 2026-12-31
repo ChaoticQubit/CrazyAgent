@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -10,9 +11,10 @@ use sdk::generated::agents::{Agent, Provide as _};
 
 use super::super::super::Git;
 use super::super::taken_as::{Attributes, OLDER};
-use super::super::{INDEX, Part};
+use super::super::{INDEX, Part, UNREAD};
 use super::{BYTES_MAX, COPIES_MAX, Kept, Looks};
 use crate::agents::AgentCaps;
+use crate::agents::land::steps::listing_runs;
 use crate::agents::records::Record;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 
@@ -54,6 +56,7 @@ fn aged(folder: &Path) {
 fn many() -> (Case, Agent, PathBuf, SystemTime) {
     let case = Case::new();
     fs::write(case.project.join(".gitattributes"), "*.bin -text\n").expect("a file");
+    fs::write(case.project.join("same.txt"), "same\n").expect("a file");
     git(&case.project, &["add", "-A"]);
     git(&case.project, &["commit", "-qm", "test: attributes"]);
     git(&case.project, &["config", "core.trustctime", "false"]);
@@ -124,6 +127,46 @@ fn a_look_reads_no_file_again_that_did_not_change_since_the_last_one() {
             "{split} {inside}"
         );
     }
+}
+
+/// Git writes the index of a copy again with other times once it looked at a file that was written over
+/// with what it held.
+#[test]
+fn a_look_goes_on_after_the_agents_git_looked_at_the_copy() {
+    let (case, agent, copy, at) = many();
+    let own = AgentCaps::lease(&record(&case, &agent))
+        .gitdir
+        .join("index");
+    aged(&copy);
+    let first = shown(&case, &agent);
+    let had = fs::read(&own).expect("an index");
+    written(&copy, "same.txt", "same\n", at);
+    git(&copy, &["status", "--porcelain"]);
+    assert_ne!(fs::read(&own).expect("an index"), had);
+    swapped(&copy, at);
+    let second = shown(&case, &agent);
+    assert_eq!(apart(&case, &first, &second), 0, "files read");
+}
+
+/// A file that cannot be read for a while fails the looks of that while alone.
+#[test]
+fn a_look_goes_on_from_the_last_one_that_did_not_fail() {
+    let (case, agent, copy, at) = many();
+    aged(&copy);
+    let first = shown(&case, &agent);
+    let closed = copy.join("many/closed.txt");
+    fs::write(&closed, "closed\n").expect("a file");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("closed");
+    let record = record(&case, &agent);
+    let look = || AgentCaps::staged_copy(&case.caps.git(&case.project), &record);
+    let (failed, runs) = listing_runs(look);
+    assert_eq!(failed, Err(UNREAD));
+    let staged = runs.iter().filter(|run| run.kind == "StageAll");
+    assert_eq!(staged.count(), 2, "once more, and not from the beginning");
+    fs::remove_file(&closed).expect("removed");
+    swapped(&copy, at);
+    let second = shown(&case, &agent);
+    assert_eq!(apart(&case, &first, &second), 0, "files read");
 }
 
 /// Git reads a file again that was written in the second its index is from, but not for ever.
