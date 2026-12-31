@@ -8,7 +8,7 @@ use windows_sys::Wdk::System::Threading::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
-    STILL_ACTIVE, UNICODE_STRING,
+    NTSTATUS, STATUS_PROCESS_IS_TERMINATING, STILL_ACTIVE, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
@@ -157,9 +157,16 @@ fn seen(
             let read = counted(directory.as_deref(), paths.as_deref(), spellings, a_file);
             read.then_some((Seen::Hosted, 0))
         }
-        Err(status) => Some((Seen::Unread, status)),
+        Err(status) => unread(status),
     };
     hit.filter(|_| !exited(&process))
+}
+
+/// Judges a script host whose command line could not be read: it counts as unread, except
+/// where the read says it is terminating and so runs no more. Input: the read's NTSTATUS.
+/// Output: the reason with that status, or none.
+fn unread(status: NTSTATUS) -> Option<(Seen, i32)> {
+    (status != STATUS_PROCESS_IS_TERMINATING).then_some((Seen::Unread, status))
 }
 
 /// Tells whether a script host counts as running one of the spellings from where it works:
@@ -543,14 +550,15 @@ fn names(text: &str, spellings: &[Spelling]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CURRENT_DIRECTORY, HOSTS, Spelling, arguments, counted, host, lowered, part, resolved,
-        runs_under, scan, script,
+        CURRENT_DIRECTORY, HOSTS, Seen, Spelling, arguments, counted, host, lowered, part,
+        resolved, runs_under, scan, script, unread,
     };
     use std::ffi::{OsStr, OsString};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
+    use windows_sys::Win32::Foundation::{STATUS_ACCESS_DENIED, STATUS_PROCESS_IS_TERMINATING};
 
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -794,6 +802,13 @@ mod tests {
         let _sibling = naming(&sibling)?;
         assert_eq!(runs_under(&here), Ok(false));
         Ok(())
+    }
+
+    #[test]
+    fn a_host_whose_command_line_cannot_be_read_counts_unless_it_is_ending() {
+        assert_eq!(unread(STATUS_PROCESS_IS_TERMINATING), None);
+        let denied = Some((Seen::Unread, STATUS_ACCESS_DENIED));
+        assert_eq!(unread(STATUS_ACCESS_DENIED), denied);
     }
 
     /// A program that named a folder and has ended counts as running it no more while its

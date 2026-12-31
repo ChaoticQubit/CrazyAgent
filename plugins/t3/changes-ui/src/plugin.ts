@@ -59,7 +59,7 @@ function commitForm(id: string): Tree[] {
 async function changesPage(host: Host, project: string, desktop: boolean): Promise<{ tree: Tree; waiting: boolean }> {
   const all = await list(host, project, page.older);
   if (!all.ok && page.agent === null) return { tree: failed("changes", all.refusal), waiting: false };
-  const agents = all.ok ? all.value.items : [];
+  const agents = all.ok ? all.value.items.filter(({ state }) => state !== "starting" && state !== "refused") : [];
   const { listed, read, reading } = await changed(host, agents, page.shown.id);
   if (page.shown.id === "" && listed[0] !== undefined) {
     pick(listed[0].id);

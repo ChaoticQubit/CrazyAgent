@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
-use super::below::{Below, folders_of};
+use kernel_storage::folder::{Below, folders_of};
 
 /// The most lines the owner reads of what a discard does not keep, what one answer holds.
 const LINES_MAX: usize = sdk::LIST_ITEMS_MAX;

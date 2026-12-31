@@ -404,3 +404,56 @@ fn a_warden_whose_line_failed_is_told_apart_and_still_confirmed() {
     drop(line);
     assert_eq!(warden.fire(FIRE_TIME), Ok(()));
 }
+
+/// A program that reads the record of a run's line while a process closes its copy makes every
+/// blocking read of the line fail. The run goes on, and its warden still ends it at the line's end.
+#[test]
+fn a_line_another_program_looked_at_while_it_was_closed_ends_no_run() {
+    let run = DetachingRun::new(&STAND_IN);
+    let (engine, line) = kernel_processes::spawn_gate::unix_pair_std().unwrap();
+    let kept = line.try_clone().unwrap();
+    let handed = std::os::fd::OwnedFd::from(line);
+    let mut command = run.command(&run.profile);
+    command.env(
+        WARDEN_FD,
+        std::os::fd::AsRawFd::as_raw_fd(&handed).to_string(),
+    );
+    let mut child = kernel_processes::spawn_gate::spawn_handing(&mut command, handed).unwrap();
+    let mut warden = Warden::reported(engine, Duration::from_secs(10));
+    let processes = run.processes();
+    assert_eq!(
+        crate::marked::mark_closing(&kept),
+        Some(rustix::io::Errno::BADF.raw_os_error())
+    );
+    standing("looked at", &mut child, processes);
+    assert!(warden.told().ends_with(" waiting"));
+    drop(kept);
+    assert_eq!(warden.fire(Duration::from_secs(10)), Ok(()));
+    assert!(reaped_within(&mut child, Duration::from_secs(10)));
+    assert_eq!(survivors(processes, Duration::from_secs(10)), []);
+}
+
+#[test]
+fn a_warden_arms_and_fires_whatever_the_launch_asks_of_perl() {
+    for value in ["SDA", "D", ""] {
+        let run = DetachingRun::new(&STAND_IN);
+        let mut command = run.command(&run.profile);
+        command
+            .env("LC_ALL", "en_US.UTF-8")
+            .env("PERL_UNICODE", value);
+        let (mut child, warden) = spawn(&mut command).unwrap();
+        let processes = run.processes();
+        let fired = warden.map(|warden| warden.fire(FIRE_TIME));
+        let reaped = reaped_within(&mut child, Duration::from_secs(2));
+        if !reaped {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        let left = survivors(processes, Duration::from_secs(1));
+        for process in &left {
+            let _ = rustix::process::kill_process(*process, rustix::process::Signal::KILL);
+        }
+        assert_eq!(fired, Some(Ok(())), "[{value}]");
+        assert!(reaped && left.is_empty(), "[{value}] {reaped} {left:?}");
+    }
+}

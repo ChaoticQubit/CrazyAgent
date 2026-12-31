@@ -166,6 +166,7 @@ function encodeAgent(value       )       {
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
     session: value.session,
+    refused: value.refused,
   };
 }
 
@@ -186,6 +187,7 @@ function decodeAgent(value      )        {
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
+    refused: record.refused                 ,
   };
 }
 
@@ -840,6 +842,7 @@ const WORDS                                      = {
   hidden_path_not_absolute: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_not_plain: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_outside_project: "A hidden folder is outside this project. Fix the list in the project's settings.",
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for this project's hidden folders, so the agent didn't start. Hide fewer folders, or shorter paths, in the project's settings.",
   hidden_path_tracked: "A hidden folder holds files git tracks. Fix the list in the project's settings.",
   project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
@@ -854,7 +857,7 @@ const WORDS                                      = {
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
   agents_graph_copy_stays:
-    "The agent's copy of the code graph lists a folder that's now hidden and couldn't be removed, so the agent didn't start. Remove or rename the graphify-out folder in the agent's copy, or start a new agent.",
+    "The agent's copy of the code graph couldn't be removed and may list a folder that's now hidden, so the agent didn't start. Delete the graphify-out folder in the agent's copy, then start the agent again.",
   agents_copy_end_unknown:
     "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
   agents_copy_nested_repository:
@@ -870,6 +873,8 @@ const WORDS                                      = {
   agents_copy_unsafe:
     "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
+  agents_places_closed:
+    "Agents can't start: the administrator step wasn't done on this computer, or part of it is missing. Run the CrazyAgent installer again and choose Yes when it asks. The rest of CrazyAgent works without it.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
   agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
   agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",
@@ -895,6 +900,11 @@ const WORDS                                      = {
   agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
   agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
   sandbox_full_unavailable_windows: "Full access isn't available on Windows in this version.",
+  exec_program_missing: "Install Claude Code or Codex to start agents.",
+  exec_program_replaceable:
+    "Someone else who uses this computer could replace the program that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
+  exec_program_second_name:
+    "The program that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. If you installed it with pnpm, install it again with npm or its own installer. If it is Git, uninstall it, then right-click Git's installer and choose \"Run as administrator\". Then try again.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
   agents_git_supervisor_off: "The Linux call supervisor is off, so CrazyAgent can't keep this project's Git hooks and settings safe while it works there. Nothing was changed. Turn it on in Settings, Sandbox, then try again.",
   agents_git_as_root: "CrazyAgent runs as root, where its Linux call supervisor doesn't start, so it can't change this project's Git safely. Nothing was changed. Start CrazyAgent as your own user, then try again.",
@@ -909,6 +919,10 @@ const WORDS                                      = {
   agents_project_missing: "The project folder is missing.",
   agents_project_unknown: "This project is no longer listed.",
   agents_head_detached: "Your project is not on a branch. Check one out and try again.",
+  agents_project_skills_unread: "This project's Codex skill folders can't be read to their end, so CrazyAgent can't keep its skills out. Nothing was started. Check .agents/skills and .codex/skills in the project, then start again.",
+  agents_bundle_hook_unplaced: "An approved hook can't run as you approved it, because the app's copy is missing or changed. Nothing was started. Remove that plugin's hooks under Skills and hooks and add them again.",
+  agents_hooks_home_unusable: "Your home folder's path has a space or a special character, so hooks can't run from it. Nothing was started. Turn your hooks off under Skills and hooks, then start again.",
+  agents_hooks_folder_unsafe: "The folder the app puts hooks in can't be made, or isn't yours alone. Nothing was started. Turn your hooks off under Skills and hooks to start without them.",
   agents_bundle_too_large: "This project gives agents more MCP servers, skills or hooks than one agent can take. Turn some off, then start again.",
   agents_unknown: "That agent is no longer listed.",
   agents_not_running: "That agent is not running.",
@@ -933,6 +947,7 @@ const WORDS                                      = {
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
   agents_ignored_files_not_kept: "Nothing was discarded: some files in the agent's copy can't be kept. The Changes page lists them.",
   agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
+  agents_copy_holds_disk: "A disk is mounted inside the agent's copy, so it was not deleted. Eject the disk, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
   agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",
   agents_landing_write_failed: "The files couldn't be written, so your project is as it was. Check that the disk has room and that the project's folders can be changed, then try again.",
@@ -944,6 +959,9 @@ const WORDS                                      = {
   agents_index_left_old: "Your branch was moved, but Git's list of the project's files could not be updated, so git status shows the move backwards. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
+  agents_starting: "This agent is still starting. Stop it, or wait until it runs.",
+  agents_start_stopped: "You stopped this agent before it ran.",
+  agents_start_lost: "The start ended without an answer. Start the agent again.",
   agents_record_unreadable:
     "The app couldn't read its record of this agent, so it didn't start. Try again.",
   agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
@@ -954,7 +972,6 @@ const WORDS                                      = {
   agents_copy_unreadable: "The agent's copy can't be read right now, so nothing was changed. Check that the project's folder can be opened, then try again.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_reading: "The changes are still being read. Try again in a moment.",
-  agents_copy_removing: "The agent's copy is still being deleted. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
   agents_changes_moved_after_stop:
@@ -971,6 +988,10 @@ const WORDS                                      = {
   capability_needs_owner: "Nothing was done. This needs your confirmation.",
 };
 
+const STARTING_WORDS = "The agent is starting. This page changes by itself when it runs.";
+
+const refusedWords = (code        )         => words({ kind: "failed", code });
+
 function words(refusal         )         {
   if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
   if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
@@ -985,7 +1006,7 @@ function failed(what        , refusal         )       {
 const leftOutWords = (count        )         => count === 1
   ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
   : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
-return { words, failed, leftOutWords };
+return { STARTING_WORDS, refusedWords, words, failed, leftOutWords };
 })();
 
 const __m6 = (() => {
@@ -1228,7 +1249,21 @@ const FILES             = {
 function files(host      , project        , query        )                            {
   return call(host, FILES, { project, query }, (value) => value            );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files };
+
+const FOLDER_HISTORY             = {
+  name: "project_policy.folder_history",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function folderHistory(
+  host      ,
+  project        ,
+  folder        ,
+)                                  {
+  return call(host, FOLDER_HISTORY, { project, folder }, (value) => value                  );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files, FOLDER_HISTORY, folderHistory };
 })();
 
 const __m8 = (() => {
@@ -1312,13 +1347,16 @@ return { forgetFiles, find, pathOf, isPath, tagged, finder };
 
 const __m9 = (() => {
 const { actionable, button, clean, el, row, text } = __m3;
+const { refusedWords } = __m5;
 const SESSION_TASK = "Interactive session";
 const HARNESSES = [
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
 ]         ;
 const STATES                                                                                                                     = {
+  starting: { word: "Starting", tone: "accent" },
   running: { word: "Running", tone: "accent" },
+  refused: { word: "Did not start", tone: "warning" },
   stopped: { word: "Stopped", tone: "warning" },
   finished: { word: "Finished", tone: "muted" },
   accepted: { word: "Accepted", tone: "success" },
@@ -1359,6 +1397,8 @@ function choices(agent       , drawn       )         {
   const { id, state } = agent;
   const shown = drawn.shown === id;
   const instructions = button("Instructions", `given:${id}`);
+  if (state === "starting") return shown ? [] : [button("Stop", `stop:${id}`)];
+  if (state === "refused") return shown ? [] : [button("Dismiss", `stop:${id}`)];
   if (state === "running") {
     const interrupt = agent.terminal ? [] : [button("Interrupt", `interrupt:${id}`)];
     return [...(shown || drawn.full ? [] : [button("Stop", `stop:${id}`)]), ...interrupt, instructions];
@@ -1377,16 +1417,24 @@ function agentRow(agent       , drawn       , now        )       {
   const usable = actionable(agent.id);
   const name = named(agent.task);
   const shows = face(usable ? `pick:${agent.id}` : null, drawn.shown === agent.id,
-    text(name), row(chip(agent), text(ranWith(agent, now), "muted")));
+    text(name), row(chip(agent), text(ranWith(agent, now), "muted")),
+    ...(agent.state === "refused" ? [text(refusedWords(agent.refused ?? ""), "warning")] : []));
   if (!usable) return shows;
   const stop = drawn.full && agent.state === "running" ? [button("Stop", `stop:${agent.id}`)] : [];
-  return row(shows, ...stop, el({ kind: "menu", label: `Actions for ${name}` }, ...choices(agent, drawn)));
+  const menu = choices(agent, drawn);
+  if (menu.length === 0) return row(shows, ...stop);
+  return row(shows, ...stop, el({ kind: "menu", label: `Actions for ${name}` }, ...menu));
 }
 
 const otherRow = (agent       , now        )       => row(
   face(null, false, text(named(agent.task)), row(chip(agent), text(ranWith(agent, now), "muted"))),
   ...(actionable(agent.id) ? [button("Stop", `stop:${agent.id}`)] : []),
 );
+
+const NO_POOL = "agents_project_no_pool";
+
+const poolHelp = (project        )       => row(button("Open pools", "go:settings:pools"),
+  ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []));
 
 const sessionRow = (shown         )       => row(face("pick:", shown, text(SESSION_TASK)));
 
@@ -1400,13 +1448,13 @@ function sessionOf(agents                  )                    {
 }
 
 function sorted(agents                  )          {
-  const running = (agent       )         => Number(agent.state === "running");
+  const running = (agent       )         => Number(agent.state === "running" || agent.state === "starting");
   return [...agents].sort((a, b) => running(b) - running(a) || Number(b.started_ms - a.started_ms));
 }
 
 const copyRow = (name        )       =>
   row(text(clean(name)), ...(actionable(name) ? [button("Remove", `leftover:${name}`)] : []));
-return { SESSION_TASK, HARNESSES, harnessName, named, ranWith, chip, agentRow, otherRow, sessionRow, listOf, sessionOf, sorted, copyRow };
+return { SESSION_TASK, HARNESSES, harnessName, named, ranWith, chip, agentRow, otherRow, NO_POOL, poolHelp, sessionRow, listOf, sessionOf, sorted, copyRow };
 })();
 
 const __m10 = (() => {
@@ -1572,10 +1620,16 @@ const { given } = __m1;
 const { actionable, button, el, heading, row, stack, text } = __m3;
 const { SESSION_TASK, chip, named, ranWith } = __m9;
 const { follow, shown, transcript } = __m11;
+const { STARTING_WORDS, refusedWords } = __m5;
 const CLOSED                                       = {
   accepted: "Its changes were accepted.",
   discarded: "Its changes were discarded.",
+  starting: STARTING_WORDS,
 };
+
+function closedWords(agent       )                     {
+  return agent.state === "refused" ? refusedWords(agent.refused ?? "") : CLOSED[agent.state];
+}
 const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}]/gu;
 
 const box = (handle        , title        )       =>
@@ -1586,7 +1640,9 @@ const blank = ()       => text("");
 function head(agent                   , full         , now        )       {
   if (agent === undefined) return row(heading(SESSION_TASK), blank(), blank(), blank());
   const over = agent.state === "stopped" || agent.state === "finished";
-  const offered = agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
+  const unrun = agent.state === "starting" ? "Stop" : agent.state === "refused" ? "Dismiss" : null;
+  const offered = unrun !== null && actionable(agent.id) ? button(unrun, `stop:${agent.id}`)
+    : agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
     : over && !agent.session && actionable(agent.project)
       ? button("Review changes", `go:project:changes:${agent.project}`) : blank();
   return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
@@ -1596,7 +1652,7 @@ const messageField = (id        , turn        )         => `message.${id}.turn${
 
 function messageTo(place       )                 {
   const { agent } = place;
-  if (agent !== undefined && CLOSED[agent.state] !== undefined) return null;
+  if (agent !== undefined && closedWords(agent) !== undefined) return null;
   if (agent !== undefined && !agent.terminal) {
     return agent.state === "running" && actionable(agent.id)
       ? { terminal: false, agent: agent.id, field: messageField(agent.id, place.turn) } : null;
@@ -1623,7 +1679,7 @@ async function printed(host      , agent       , place       , read             
 async function placeOf(host      , place       , read                         , now        )                {
   const { agent, session, block, desktop } = place;
   const top = head(agent, place.full, now);
-  const closed = agent === undefined ? undefined : CLOSED[agent.state];
+  const closed = agent === undefined ? undefined : closedWords(agent);
   if (closed !== undefined) return stack(top, text(closed, "muted"));
   if (agent !== undefined && !agent.terminal) return stack(top, ...await printed(host, agent, place, read));
   if (!desktop) return stack(top, text("This agent works in a terminal. Open the desktop app to see it.", "muted"));
@@ -1632,18 +1688,24 @@ async function placeOf(host      , place       , read                         , 
   return stack(top, box(handle, agent === undefined ? SESSION_TASK : named(agent.task)));
 }
 
-async function untyped(host      , agent                   )                         {
-  if (agent?.state !== "running" || !agent.terminal || agent.session || !actionable(agent.id)) return [];
+const GIVEN = "# Project context from CrazyAgent";
+
+async function told(host      , agent                   , typed         )                         {
+  if (agent === undefined || agent.session || closedWords(agent) !== undefined || !actionable(agent.id)) return [];
+  if (agent.terminal && agent.state !== "running") return [];
   const read = await given(host, agent.id);
   if (!read.ok) return null;
-  if (!read.value.unsent) return [];
-  return [stack(
+  const first = read.value.chunks[0] ?? "";
+  const lines = first.slice(0, Math.max(0, first.indexOf(GIVEN))).split("\n").filter((line) => line.trim() !== "");
+  const notes = lines.map((line) => el({ kind: "notice", text: line.replace(UNDRAWABLE, " "), tone: "warning" }));
+  if (!agent.terminal || typed || !read.value.unsent) return notes;
+  return [...notes, stack(
     el({ kind: "notice", text: "The task may not have been sent. If it is in the terminal's input box, press Enter there, else copy it in.", tone: "warning" }),
     el({ kind: "field", id: `untyped.${agent.id}`, label: "Task to copy", value: agent.task.replace(UNDRAWABLE, " "), multiline: true }),
     row(button("Done", `typed:${agent.id}`)),
   )];
 }
-return { messageTo, placeOf, untyped };
+return { messageTo, placeOf, told };
 })();
 
 const __m13 = (() => {
@@ -1676,6 +1738,16 @@ const FIND             = {
 
 function find(host      , id        )                                {
   return call(host, FIND, { id }, (value) => value                );
+}
+
+const REFUSED             = {
+  name: "harness.refused",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function refused(host      , id        )                                 {
+  return call(host, REFUSED, { id }, (value) => value                 );
 }
 
 const CHOOSE_PATH             = {
@@ -1783,7 +1855,7 @@ function decodeHarnessEvent(kind        , body      )                      {
       return null;
   }
 }
-return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
+return { LIST, list, VERSIONS, versions, FIND, find, REFUSED, refused, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
 const __m14 = (() => {
@@ -3682,12 +3754,12 @@ return { usageCard };
 const { finished, interrupt, leftovers, list, open, remove, removeLeftover, restart, send, start, stop } = __m1;
 const { TICK } = __m2;
 const { gitStep, makeCommit } = __m4;
-const { actionable, button, el, heading, reply, row, stack, text } = __m3;
+const { button, el, heading, reply, row, stack, text } = __m3;
 const { save, settingsPage } = __m6;
 const { find, finder, forgetFiles, isPath, pathOf, tagged } = __m8;
-const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m9;
+const { NO_POOL, agentRow, copyRow, listOf, poolHelp, sessionOf, sessionRow, sorted } = __m9;
 const { instructions } = __m11;
-const { messageTo, placeOf, untyped } = __m12;
+const { messageTo, placeOf, told } = __m12;
 const { blocker, forget, installedNow, lostNow } = __m15;
 const { pressQuestion, QUESTION_KINDS, waitingQuestion } = __m21;
 const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m22;
@@ -3697,6 +3769,7 @@ const { failed, words } = __m5;
 const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged", ...QUESTION_KINDS];
 const LIST_PAGE = 64;
 const ROWS_ABOVE_QUESTION = 4;
+const AT_WORK                    = ["starting", "running", "stopped", "refused"];
 const TYPED_KEPT = 8;
 const TERMINAL_SHARE = 66;
 
@@ -3745,7 +3818,8 @@ function recall(kept                           )       {
 function follow(agents                  , session                   , partial         )       {
   const found = agents.find((agent) => agent.id === page.picked);
   const seen = found ?? (page.agent?.id === page.picked && (partial || page.started === page.picked) ? page.agent : undefined);
-  const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && seen.state !== "running");
+  const atWork = seen?.state === "running" || seen?.state === "starting";
+  const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && !atWork);
   page.fresh = false;
   if (found !== undefined) page.started = "";
   page.agent = kept ? seen : undefined;
@@ -3804,19 +3878,20 @@ async function agentsPage(host      , project        )                       {
   const place = seen === null ? [] : [await placeOf(host, seen, page.read, now)];
   const form = block === null ? startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn, page.task) : null;
 
-  const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
+  const work = sorted(all.items.filter((agent) => agent.id !== session?.id && AT_WORK.includes(agent.state)));
+  const inTime = page.problem !== "" && page.poolless;
+  const late = inTime || block !== null ? -1 : work.findIndex((agent) => agent.refused === NO_POOL);
   const rows = [
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
-    ...work.map((agent) => agentRow(agent, drawn, now)),
+    ...work.flatMap((agent, at) => [agentRow(agent, drawn, now), ...(at === late ? [poolHelp(project)] : [])]),
   ];
   const ready = form?.component.kind === "form";
   const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
-  const note = shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown);
+  const note = await told(host, shown, shown !== undefined && page.typed.includes(shown.id));
   const question = await waitingQuestion(host, project);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
-      ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
+    ...(inTime ? [poolHelp(project)] : []),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(note ?? []),
     ...(full ? [limitNote()] : []),
@@ -3835,11 +3910,12 @@ async function agentsPage(host      , project        )                       {
   );
   const growing = shown?.state === "running" && !shown.terminal;
   const waits = git.length === 0 && block !== null;
+  const starting = all.items.some((agent) => agent.state === "starting");
   const over = await drawer(host, [...all.items, ...ended]);
   const body = page.desktop
     ? el({ kind: "split", direction: "row", ratio: TERMINAL_SHARE, fill: true }, ...place, beside)
     : stack(...place, beside);
-  return reply(stack(body, ...over), growing || waits || note === null ? [...KINDS, TICK] : KINDS,
+  return reply(stack(body, ...over), growing || starting || waits || note === null ? [...KINDS, TICK] : KINDS,
     { keep: JSON.stringify([page.picked, ...page.typed]) });
 }
 
@@ -3868,7 +3944,7 @@ async function render(host      , input             )                       {
 function settled(result                 , harness = "")          {
   const code = !result.ok && "code" in result.refusal ? result.refusal.code : "";
   page.problem = result.ok || code === "owner_declined" ? "" : words(result.refusal);
-  page.poolless = code === "agents_project_no_pool";
+  page.poolless = code === NO_POOL;
   if (code === "agents_harness_unserved") page.unserved.add(harness);
   return result.ok;
 }
@@ -3947,7 +4023,9 @@ async function act(
       page.drafts.delete(id);
       page.sent.set(id, turn + 1);
     }
-  } else if (verb === "stop") settled(await stop(host, id));
+  } else if (verb === "stop") {
+    if (settled(await stop(host, id)) && page.started === id) page.started = page.picked = "";
+  }
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {
     const harness = page.last?.items.find((agent) => agent.id === id)?.harness ?? "";

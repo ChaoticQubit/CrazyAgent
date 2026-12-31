@@ -14,6 +14,7 @@ use kernel_sandbox::error::{SandboxError, invalid};
 use kernel_sandbox::paths;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::profile::readable::UNREAD;
 use kernel_sandbox::shared_folders::{
     NEEDS_MACOS, REFUSED, SharedFolders, SharedScope, TOO_MANY, UNLISTED, plan,
 };
@@ -50,15 +51,23 @@ pub(crate) enum Reader {
     ProjectShell,
 }
 
-/// The shared folders refusal code a sandbox error carries. Input: the error. Output: the
+/// The shared or hidden folders refusal code a sandbox error carries. Input: the error. Output: the
 /// code, or none for another error.
 pub(crate) fn refusal(error: &SandboxError) -> Option<&'static str> {
     let SandboxError::Invalid(reason) = error else {
         return None;
     };
-    [MISSING, LINKED, UNLISTED, TOO_MANY, REFUSED, NEEDS_MACOS]
-        .into_iter()
-        .find(|code| reason == code)
+    [
+        MISSING,
+        LINKED,
+        UNLISTED,
+        TOO_MANY,
+        REFUSED,
+        NEEDS_MACOS,
+        UNREAD,
+    ]
+    .into_iter()
+    .find(|code| reason == code)
 }
 
 /// Every path below `root` git does not track, ignored or not, a wholly untracked folder
@@ -352,5 +361,5 @@ impl LaunchPaths {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod listing_tests;

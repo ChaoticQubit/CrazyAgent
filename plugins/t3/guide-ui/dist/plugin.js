@@ -1022,6 +1022,7 @@ function encodeAgent(value       )       {
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
     session: value.session,
+    refused: value.refused,
   };
 }
 
@@ -1042,6 +1043,7 @@ function decodeAgent(value      )        {
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
+    refused: record.refused                 ,
   };
 }
 
@@ -1627,6 +1629,16 @@ function find(host      , id        )                                {
   return call(host, FIND, { id }, (value) => value                );
 }
 
+const REFUSED             = {
+  name: "harness.refused",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function refused(host      , id        )                                 {
+  return call(host, REFUSED, { id }, (value) => value                 );
+}
+
 const CHOOSE_PATH             = {
   name: "harness.choose_path",
   tier: "t3",
@@ -1732,7 +1744,7 @@ function decodeHarnessEvent(kind        , body      )                      {
       return null;
   }
 }
-return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
+return { LIST, list, VERSIONS, versions, FIND, find, REFUSED, refused, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
 const __m7 = (() => {
@@ -2952,6 +2964,11 @@ function prose(value        )         {
   return value.replace(/\r\n?/gu, "\n").replace(HIDDEN, " ");
 }
 
+const HIDDEN_SAVE_REFUSALS                                      = {
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for these hidden folders, so nothing was saved. Hide fewer folders, or ones with shorter paths.",
+  hidden_path_profile_unchecked: "CrazyAgent couldn't try these hidden folders in the sandbox, so nothing was saved. Try again.",
+};
+
 function codeOf(refusal         )         {
   return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
 }
@@ -2967,10 +2984,10 @@ const option = (label        , means        , on         , id        )       =>
   el(
     { kind: "card", action: { id, inputs: [] } },
     row(text(label), ...(on ? [el({ kind: "status_chip", text: "Selected", tone: "normal" })] : [])),
-    text(means, "muted"),
+    ...(means === "" ? [] : [text(means, "muted")]),
   );
 
-const declined = (code        )          => code === "owner_declined" || code === "confirm_refused";
+const declined = (code        )          => code === "owner_declined";
 
 function utf8(value        )             {
   const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
@@ -2989,7 +3006,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m12 = (() => {

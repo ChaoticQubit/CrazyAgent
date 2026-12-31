@@ -66,7 +66,7 @@ const UI_TIERS: [&str; 1] = ["t3"];
 /// confirmation. A kernel write that needs no confirmation is never listed, and neither is any
 /// `exec`, `fs`, `net`, `secrets` or `storage` permission, `workflow.start` or
 /// `workflow.cancel`; a permission not listed is refused.
-pub const UI_PERMISSIONS: [&str; 45] = [
+pub const UI_PERMISSIONS: [&str; 50] = [
     "agent_desk.confirm",
     "agent_desk.read",
     "agent_desk.write",
@@ -88,9 +88,14 @@ pub const UI_PERMISSIONS: [&str; 45] = [
     "mcp.confirm",
     "mcp.read",
     "mcp.write",
+    "memory.read",
+    "memory.write",
     "model.pick",
     "model.read",
     "model.write",
+    "packs.confirm",
+    "packs.read",
+    "packs.write",
     "project_policy.read",
     "project_policy.write",
     "projects.move",

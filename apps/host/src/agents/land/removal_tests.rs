@@ -13,15 +13,19 @@ use super::super::putback_tests::{on_disk, put};
 use super::super::settle_tests::leftovers;
 use super::super::steps::acting;
 use crate::agents::AgentCaps;
+use crate::agents::records::Removal;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 use crate::layout::LayoutScope;
 #[cfg(target_os = "macos")]
 use {super::super::large::tests::read, super::super::settle_tests::activity};
 
-const REMOVING: &str = "agents_copy_removing";
-
 /// Longer than a call that waits for nothing takes on a busy machine.
 const MIDDLE: Duration = Duration::from_secs(40);
+
+/// Longer than a change that waits for nothing takes to begin.
+const A_WHILE: Duration = Duration::from_millis(300);
+
+const CLOSED: &str = "agents_already_closed";
 
 /// How a copy comes to be deleted.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,8 +108,8 @@ pub(super) fn ready<'a>(
     }
 }
 
-/// Has another thread do `work` at the point where the copy is about to be deleted. Output:
-/// whether that ended before the copy went on being deleted, and what the press gave.
+/// Has another thread do `work` at a point of a press. Output: whether that ended before the press
+/// went on, and what the press gave.
 pub(super) fn while_deleted<T>(
     case: &Case,
     at: &'static str,
@@ -139,6 +143,38 @@ pub(super) fn while_deleted<T>(
     (meanwhile, pressed)
 }
 
+/// Has one thread look and then another one change at a point of a press. The look must end before
+/// the press goes on, and the change must wait for the press. Output: what the press gave, and what
+/// the change did.
+pub(in super::super) fn in_the_midst<T, R: Send>(
+    case: &Case,
+    at: &'static str,
+    press: impl FnOnce() -> T,
+    look: impl FnOnce() + Send,
+    change: impl FnOnce() -> R + Send,
+) -> (T, R) {
+    let (asks, asked) = mpsc::channel();
+    let (done, ended) = mpsc::channel();
+    let work = move || {
+        look();
+        asks.send(()).expect("the change waits");
+        let early = ended.recv_timeout(A_WHILE).is_ok();
+        assert!(!early, "a change had the turn beside the press");
+    };
+    std::thread::scope(|scope| {
+        let changed = scope.spawn(move || {
+            let _scope = LayoutScope::enter(&case.caps.layout);
+            asked.recv().expect("the look went on");
+            let changed = change();
+            let _ = done.send(());
+            changed
+        });
+        let (meanwhile, pressed) = while_deleted(case, at, press, work);
+        assert!(meanwhile, "a look waited for the press");
+        (pressed, changed.join().expect("the change went on"))
+    })
+}
+
 /// Whether nothing of an agent's copy is left: its folder, its admin folder and its branch.
 pub(super) fn gone(case: &Case, agent: &Agent, copy: &Path) -> bool {
     let admin = case.project.join(".git/worktrees").join(&agent.id);
@@ -147,57 +183,51 @@ pub(super) fn gone(case: &Case, agent: &Agent, copy: &Path) -> bool {
 }
 
 #[test]
-fn others_go_on_while_a_copy_is_deleted_and_its_own_agent_waits() {
+fn looks_go_on_while_a_copy_is_deleted_and_changes_wait_and_find_it_gone() {
     for way in WAYS {
         let (case, agent, tree, copy) = changed();
         let others = [finished(&case), finished(&case)];
         let other_tree = shown(&case, &others[1]);
         let press = ready(&case, &agent, way);
         let id = || agent.id.clone();
-        let work = || {
-            let [stopped, discarded] = others.each_ref().map(|agent| agent.id.clone());
-            case.caps.stop(PLUGIN, stopped).expect("stopped");
-            case.start().expect("started");
-            let done = case.caps.discard(PLUGIN, discarded, other_tree);
-            done.expect("discarded");
+        let look = || {
             let list = case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
-            assert_eq!(list.items.len(), 4, "{way:?}");
+            assert_eq!(list.items.len(), 3, "{way:?}");
+            assert_eq!(case.caps.counts(PLUGIN).expect("counts").items.len(), 1);
+            assert_eq!(shown(&case, &others[1]), other_tree, "{way:?}");
             case.caps
                 .changes(PLUGIN, id(), 0)
                 .expect("its changes are kept");
-            let twice = [
-                case.caps.discard(PLUGIN, id(), tree.clone()),
-                case.caps.restore(PLUGIN, id()),
-                case.caps.undo(PLUGIN, id()),
-                case.caps.remove(PLUGIN, id()),
-            ];
-            for (at, pressed) in twice.into_iter().enumerate() {
-                assert_eq!(code(pressed), REMOVING, "{way:?} {at}");
-            }
-            assert_eq!(
-                code(case.caps.restart(PLUGIN, id())),
-                "agents_already_closed"
-            );
-            assert!(case.caps.holds("p1"), "{way:?}");
             assert!(copy.exists(), "{way:?}");
         };
-        let (meanwhile, pressed) = while_deleted(&case, "copy goes", press, work);
-        assert!(meanwhile, "{way:?}: another agent waited for the copy");
+        let change = || {
+            let started = case.caps.restart(PLUGIN, id());
+            assert_eq!(code(started), CLOSED, "{way:?}");
+            assert!(gone(&case, &agent, &copy), "{way:?}");
+            let twice = case.caps.discard(PLUGIN, id(), tree.clone());
+            assert_eq!(code(twice), CLOSED, "{way:?}");
+            let [stopped, discarded] = others.each_ref().map(|agent| agent.id.clone());
+            case.caps.stop(PLUGIN, stopped).expect("stopped");
+            let done = case.caps.discard(PLUGIN, discarded, other_tree.clone());
+            done.expect("discarded");
+        };
+        let (pressed, ()) = in_the_midst(&case, "copy goes", press, look, change);
         pressed.expect("done");
         assert!(gone(&case, &agent, &copy), "{way:?}");
-        assert!(case.caps.held().apart.is_empty(), "{way:?}");
     }
 }
 
 #[test]
-fn no_project_moves_while_a_copy_is_deleted() {
-    let (case, agent, _, _) = changed();
+fn a_project_moves_only_once_a_copy_is_deleted() {
+    let (case, agent, _, copy) = changed();
     let press = ready(&case, &agent, Way::Discard);
-    let work = || assert!(case.caps.all_closed().is_none());
-    let (meanwhile, pressed) = while_deleted(&case, "copy goes", press, work);
-    assert!(meanwhile, "the look waited for the copy");
+    let change = || {
+        let still = case.caps.all_closed();
+        still.is_some() && !copy.exists()
+    };
+    let (pressed, may) = in_the_midst(&case, "copy goes", press, || {}, change);
     pressed.expect("discarded");
-    assert!(case.caps.all_closed().is_some());
+    assert!(may, "nothing is open and nothing is being deleted");
 }
 
 /// The points of a deletion: before the copy goes, and before its admin folder does.
@@ -265,34 +295,66 @@ fn a_restore_after_a_removal_cut_short_needs_no_look_first() {
 }
 
 #[test]
-fn a_leftover_is_deleted_while_others_go_on() {
-    let (case, agent, _, _) = changed();
+fn a_leftover_goes_once_while_looks_go_on() {
+    let (case, _, _, _) = changed();
     let name = "ag-left".to_owned();
     let left = case.project.join(".crazyagent/worktrees").join(&name);
     put(&left, "deep/file.txt", "left\n");
     let press = || case.caps.remove_leftover(PLUGIN, "p1".into(), name.clone());
-    let work = || {
-        let twice = case.caps.remove_leftover(PLUGIN, "p1".into(), name.clone());
-        assert_eq!(code(twice), REMOVING);
-        case.caps
-            .restart(PLUGIN, agent.id.clone())
-            .expect("started");
+    let look = || {
+        let listed = case.caps.leftovers(PLUGIN, "p1".into(), 0);
+        assert_eq!(
+            listed.expect("the leftovers").items,
+            std::slice::from_ref(&name)
+        );
     };
-    let (meanwhile, pressed) = while_deleted(&case, "copy goes", press, work);
-    assert!(meanwhile, "another agent waited for the leftover");
+    let (pressed, twice) = in_the_midst(&case, "copy goes", press, look, press);
     pressed.expect("removed");
+    assert_eq!(code(twice), "agents_leftover_unknown");
     assert!(!left.exists());
 }
 
-/// Sets or clears the flag that lets nobody delete a file.
+/// What keeps a copy from going: the folder of the copies lets none out, or the project's git
+/// folder keeps the copy's admin folder.
 #[cfg(target_os = "macos")]
-pub(super) fn locked(path: &Path, on: bool) {
-    let flag = if on { "uchg" } else { "nouchg" };
-    let done = std::process::Command::new("chflags")
-        .arg(flag)
-        .arg(path)
-        .status();
-    assert!(done.expect("chflags").success());
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Stuck {
+    Copy,
+    Admin,
+}
+
+/// Shuts or opens the folder that keeps a copy from going.
+#[cfg(target_os = "macos")]
+fn shut(project: &Path, by: Stuck, on: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = project.join(match by {
+        Stuck::Copy => ".crazyagent/worktrees",
+        Stuck::Admin => ".git/worktrees",
+    });
+    let mode = if on { 0o500 } else { 0o755 };
+    fs::set_permissions(folder, fs::Permissions::from_mode(mode)).expect("a mode");
+}
+
+/// Presses while something keeps a copy from going from a point of the press on, or from its begin.
+#[cfg(target_os = "macos")]
+pub(super) fn stuck<T>(
+    case: &Case,
+    by: Stuck,
+    from: Option<&'static str>,
+    press: impl FnOnce() -> T,
+) -> T {
+    let project = case.project.clone();
+    if from.is_none() {
+        shut(&project, by, true);
+    }
+    let act = move |point: &str| {
+        if from == Some(point) {
+            shut(&project, by, true);
+        }
+    };
+    let pressed = acting(act, press);
+    shut(&case.project, by, false);
+    pressed
 }
 
 /// Gives an agent's copy a git folder of its own, as an own branch has.
@@ -308,31 +370,24 @@ pub(super) fn own_git(case: &Case, agent: &Agent, copy: &Path) {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_removal_that_failed_half_way_loses_nothing_and_says_nothing_untrue() {
-    let ways = [
-        (Way::Accept, false),
-        (Way::Remove, false),
-        (Way::Days, false),
-    ];
-    for (way, own) in ways
+fn a_removal_that_failed_loses_nothing_and_says_nothing_untrue() {
+    let ways = [Way::Accept, Way::Remove, Way::Days].map(|way| (way, false));
+    let ways = ways
         .into_iter()
-        .chain([(Way::Remove, true), (Way::Days, true)])
-    {
-        let label = format!("{way:?} {own}");
+        .chain([(Way::Remove, true), (Way::Days, true)]);
+    for ((way, own), by) in ways.flat_map(|way| [(way, Stuck::Copy), (way, Stuck::Admin)]) {
+        let label = format!("{way:?} {own} {by:?}");
         let (mut case, agent, _, copy) = changed();
-        let files: Vec<String> = (0..24).map(|at| format!("more/{at}/file.txt")).collect();
-        files.iter().for_each(|file| put(&copy, file, "x\n"));
+        put(&copy, "more/file.txt", "x\n");
         let tree = shown(&case, &agent);
         let press = ready(&case, &agent, way);
         if own {
             own_git(&case, &agent, &copy);
         }
-        let held = copy.join("more/12/file.txt");
-        locked(&held, true);
-        let pressed = press();
+        let pressed = stuck(&case, by, Some("copy goes"), press);
         assert_eq!(pressed.is_err(), way == Way::Remove, "{label}");
-        let left = files.iter().filter(|file| copy.join(file).exists()).count();
-        assert!(left > 0 && left < files.len(), "{label} {left} left");
+        let stays = copy.join("more/file.txt").exists();
+        assert_eq!(stays, by == Stuck::Copy, "{label} {:?}", activity(&case));
         let tries = Arc::new(Mutex::new(0));
         let counted = Arc::clone(&tries);
         let act = move |point: &str| {
@@ -344,39 +399,39 @@ fn a_removal_that_failed_half_way_loses_nothing_and_says_nothing_untrue() {
             case.caps.list(PLUGIN, "p1".into(), 0).expect("a list")
         });
         assert_eq!(*tries.lock().expect("whole"), 0, "{label} tried again");
-        locked(&held, false);
-        if own {
-            case.caps = case.restarted();
-            case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
-            assert!(copy.exists(), "{label}");
-        }
+        case.caps = case.restarted();
+        case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+        assert_eq!(copy.exists(), by == Stuck::Copy, "{label}");
         case.caps.undo(PLUGIN, agent.id.clone()).expect("undone");
-        case.caps
-            .restore(PLUGIN, agent.id.clone())
-            .expect("restored");
-        assert_eq!(shown(&case, &agent), tree, "{label}");
-        for file in &files {
-            assert_eq!(read(&copy.join(file)), "x\n", "{label}");
+        if by == Stuck::Admin {
+            let restored = case.caps.restore(PLUGIN, agent.id.clone());
+            restored.expect(&label);
         }
+        assert_eq!(shown(&case, &agent), tree, "{label}");
+        assert_eq!(read(&copy.join("more/file.txt")), "x\n", "{label}");
         if own {
             assert_eq!(read(&copy.join(".git/own")), "mine\n", "{label}");
         }
         let said = activity(&case);
         let untrue = |(_, text): &(String, String)| text.contains("changed after you accepted");
         assert!(!said.iter().any(untrue), "{label} {said:?}");
+        let stays = |(_, text): &&(String, String)| text.contains("so all of it is still there");
+        let told = usize::from(by == Stuck::Copy && way != Way::Remove);
+        assert_eq!(said.iter().filter(stays).count(), told, "{label} {said:?}");
     }
 }
 
 #[test]
-fn a_copy_that_is_only_looked_at_is_not_said_to_be_deleted() {
+fn a_copy_that_is_only_looked_at_is_not_noted_as_deleted() {
     let (case, agent, _, _) = changed();
     cleaned(&case, CleanupMode::OnceLanded);
     let press = ready(&case, &agent, Way::Accept);
-    let work = || {
-        let refused = case.caps.remove(PLUGIN, agent.id.clone());
-        assert_eq!(code(refused), "agents_changes_reading");
+    let look = || {
+        let record = AgentCaps::record(&case.caps.held.look(), &agent.id).expect("a record");
+        assert_eq!(record.removal, Removal::None);
     };
-    let (meanwhile, pressed) = while_deleted(&case, "copy looked", press, work);
-    assert!(meanwhile, "another call waited for the look");
+    let change = || case.caps.remove(PLUGIN, agent.id.clone());
+    let (pressed, removed) = in_the_midst(&case, "copy looked", press, look, change);
     pressed.expect("accepted");
+    removed.expect("nothing of it is left");
 }

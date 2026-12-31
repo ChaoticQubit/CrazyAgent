@@ -11,10 +11,10 @@ use super::super::discarded_git;
 use super::super::git::Git;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, now_ms};
-use super::below::{Below, Stood, folders_of};
 use super::list::Bytes;
 use super::lost::{self, Loss, Lost};
 use super::steps::at;
+use kernel_storage::folder::{Below, Stood, folders_of};
 
 /// The refusal when a copy's ignored files could not all be set aside.
 pub(super) const NOT_KEPT: &str = "agents_ignored_files_not_kept";

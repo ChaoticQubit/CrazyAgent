@@ -379,7 +379,10 @@ mod launched {
             }
         };
         let (expected, asking): (&[&str], &str) = match cfg!(target_os = "macos") {
-            true => (&["crazyagent-team", "notes"], "- crazyagent-team: ask\n"),
+            true => (
+                &["crazyagent-team", "notes"],
+                "- crazyagent-team: ask, remember, recall\n",
+            ),
             false => (&["notes"], ""),
         };
         assert_eq!(names, expected, "{route}");
@@ -584,7 +587,9 @@ fn kept(state_root: &std::path::Path, files: &[(&str, &str, bool)]) -> String {
         }
     }
     std::fs::create_dir_all(state_root).expect("made");
-    crate::sdk_folders::keep(state_root, &picked).expect("kept")
+    crate::sdk_folders::keep(state_root, &picked, crate::key_files::CopyFor::Packs)
+        .expect("kept")
+        .id
 }
 
 /// A state folder with one stored skill, whose header names a hook and a tool, one stored
@@ -796,11 +801,13 @@ fn codex_gets_its_skills_in_its_home_and_its_hooks_as_trusted_words() {
     let root = format!("export CLAUDE_PLUGIN_ROOT={};", copy.display());
     assert!(command.starts_with(&root), "{command}");
     assert!(read["hooks"]["Stop"][0].get("matcher").is_none());
-    let state: Vec<&String> = read["hooks"]["state"]
-        .as_table()
-        .expect("state")
-        .keys()
-        .collect();
+    let state = read["hooks"]["state"].as_table().expect("state");
+    assert!(
+        state
+            .values()
+            .all(|one| one["enabled"].as_bool() == Some(true))
+    );
+    let state: Vec<&String> = state.keys().collect();
     assert_eq!(
         state,
         [
@@ -809,6 +816,28 @@ fn codex_gets_its_skills_in_its_home_and_its_hooks_as_trusted_words() {
             "/<session-flags>/config.toml:stop:0:0",
         ]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_matcher_the_agent_ignores_is_not_named_to_the_owner() {
+    let state = stored();
+    let hooks = [
+        hook("Interrupt", Some("Bash")),
+        hook("Stop", Some("Bash")),
+        hook("PreToolUse", Some("Bash")),
+    ];
+    for (codex, interrupt) in [
+        (false, "- hook on Interrupt (Bash)"),
+        (true, "- hook on Interrupt"),
+    ] {
+        let home = state.home(if codex { "a" } else { "b" });
+        let packs = Packs::place(&[], &hooks, codex, false, &home, &state.layout).expect("placed");
+        assert_eq!(
+            packs.lines,
+            [interrupt, "- hook on Stop", "- hook on PreToolUse (Bash)"]
+        );
+    }
 }
 
 #[test]
@@ -831,6 +860,59 @@ fn a_hook_is_trusted_by_the_hash_codex_0_180_computes() {
 
 #[cfg(unix)]
 #[test]
+fn a_hook_that_could_not_be_approved_is_left_out_with_why_and_the_others_run() {
+    let state = stored();
+    let good = hook("Stop", None);
+    let command = |command: String| Hook {
+        command,
+        ..good.clone()
+    };
+    let cases = [
+        (
+            hook("Interrupted", None),
+            "- hook: left out, no agent has its event",
+        ),
+        (
+            hook("Stop", Some("a\u{200b}")),
+            "- hook on Stop: left out, it holds characters you could not see as they are",
+        ),
+        (
+            command(format!("true {}", "\u{320}".repeat(500))),
+            "- hook on Stop: left out, it holds characters you could not see as they are",
+        ),
+        (
+            command(" ".to_owned()),
+            "- hook on Stop: left out, it has no command",
+        ),
+        (
+            command("x".repeat(4097)),
+            "- hook on Stop: left out, its command or matcher is too long",
+        ),
+        (
+            command("$CLAUDE_PLUGIN_DATA/x".to_owned()),
+            "- hook on Stop: left out, Claude Code would change its command before it runs",
+        ),
+        (
+            Hook {
+                timeout: Some(601),
+                ..good.clone()
+            },
+            "- hook on Stop: left out, its time is not 1 to 600 seconds",
+        ),
+    ];
+    for (run, (bad, line)) in cases.into_iter().enumerate() {
+        for codex in [false, true] {
+            let home = state.home(&format!("{run}{codex}"));
+            let hooks = [bad.clone(), good.clone()];
+            let packs = Packs::place(&[], &hooks, codex, false, &home, &state.layout);
+            let packs = packs.expect("placed");
+            assert_eq!(packs.lines, [line, "- hook on Stop"], "{codex}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_hook_that_cannot_be_placed_refuses_the_launch() {
     let state = stored();
     let gone = Hook {
@@ -845,7 +927,6 @@ fn a_hook_that_cannot_be_placed_refuses_the_launch() {
         (gone, false),
         (linked, true),
         (hook("Notification", None), true),
-        (hook("Interrupted", None), false),
     ];
     for (run, (hook, codex)) in unplaced.into_iter().enumerate() {
         let home = state.home(&run.to_string());
@@ -910,6 +991,77 @@ fn a_folder_that_is_not_the_stores_own_plain_files_is_left_out() {
     packs.apply(false, &home, &mut argv).expect("applied");
     assert_eq!(argv, claude_launch());
     assert!(!home.join("crazyagent-plugin/skills/linked").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_skill_is_given_by_its_exact_file_name_and_with_no_server_of_its_own() {
+    let state = stored();
+    let home = state.home("a");
+    let text = "---\nname: tidy\ndescription: Tidies.\n---\nDo it.\n";
+    let folder = |files: &[(&str, &str, bool)]| kept(state.layout.state_root(), files);
+    let other = folder(&[("skill.md", text, false), ("notes.md", "n", false)]);
+    let folded = folder(&[
+        ("SKILL.md", text, false),
+        ("agent\u{17f}/openai.yaml", "dependencies:", false),
+    ]);
+    for codex in [false, true] {
+        let skills = [skill("other", &other), skill("tidy", &folded)];
+        let home = home.join(codex.to_string());
+        let packs = Packs::place(&skills, &[], codex, false, &home, &state.layout).expect("placed");
+        assert_eq!(
+            packs.lines,
+            [
+                "- skill other: left out, its stored files cannot be copied",
+                "- skill tidy"
+            ]
+        );
+        let into = match codex {
+            true => home.join("skills"),
+            false => home.join("crazyagent-plugin/skills"),
+        };
+        assert!(into.join("tidy/SKILL.md").is_file());
+        assert!(!into.join("tidy/agents/openai.yaml").exists(), "{codex}");
+    }
+}
+
+/// A skill its header marks as started by hand only is never offered to the model.
+#[cfg(unix)]
+#[test]
+fn a_skill_marked_as_started_by_hand_stays_so_on_both_harnesses() {
+    let state = stored();
+    let home = state.home("a");
+    let cases = [
+        ("disable-model-invocation: true", true),
+        ("\"disable-model-invocation\" : yes # by hand", true),
+        ("disable-model-invocation: false", false),
+        ("license: disable-model-invocation: true", false),
+    ];
+    for (at, (line, by_hand)) in cases.into_iter().enumerate() {
+        let text = format!("---\nname: tidy\ndescription: Tidies.\n{line}\n---\nDo it.\n");
+        let files = [
+            ("SKILL.md", text.as_str(), false),
+            ("agents/openai.yaml", "dependencies:", false),
+        ];
+        let skills = [skill("tidy", &kept(state.layout.state_root(), &files))];
+        for codex in [false, true] {
+            let home = home.join(format!("{at}{codex}"));
+            Packs::place(&skills, &[], codex, false, &home, &state.layout).expect("placed");
+            let into = match codex {
+                true => home.join("skills/tidy"),
+                false => home.join("crazyagent-plugin/skills/tidy"),
+            };
+            let header = std::fs::read_to_string(into.join("SKILL.md")).expect("written");
+            assert_eq!(
+                header.contains("\ndisable-model-invocation: true\n---\n"),
+                by_hand,
+                "{line}"
+            );
+            let policy = std::fs::read_to_string(into.join("agents/openai.yaml")).ok();
+            let expected = "policy:\n  allow_implicit_invocation: false\n";
+            assert_eq!(policy.as_deref(), by_hand.then_some(expected), "{line}");
+        }
+    }
 }
 
 #[test]
@@ -1086,26 +1238,20 @@ fn a_bundle_with_hidden_text_a_bad_name_or_too_much_text_is_refused() {
         skills: vec![skill],
         ..Bundle::default()
     };
-    let hooks = |hook| Bundle {
-        hooks: vec![hook],
-        ..Bundle::default()
-    };
     let hidden = "a\u{202e}b";
     let mut lined = skill("tidy", SKILL_ID);
     lined.line = hidden.to_owned();
-    let mut commanded = hook("Stop", None);
-    commanded.command = hidden.to_owned();
     for bundle in [
         section("T", hidden.to_owned()),
         section(hidden, "t".to_owned()),
         skills(lined),
-        hooks(commanded),
     ] {
         assert_eq!(code(joined([bundle])), "agents_bundle_text_refused");
     }
-    for bundle in [skills(skill("../up", SKILL_ID)), hooks(hook("a b", None))] {
-        assert_eq!(code(joined([bundle])), "agents_bundle_name_refused");
-    }
+    assert_eq!(
+        code(joined([skills(skill("../up", SKILL_ID))])),
+        "agents_bundle_name_refused"
+    );
     assert!(joined([section("T", "x".repeat(32 * 1024 - 1))]).is_ok());
     assert_eq!(
         code(joined([section("T", "x".repeat(32 * 1024))])),
@@ -1188,6 +1334,24 @@ fn a_hook_runs_however_it_names_its_folder_when_the_agent_home_has_a_space() {
             })
             .collect();
         assert_eq!(ran, ["ran bare", "ran quoted", "ran inner", "ran variable"]);
+        if codex {
+            let told = std::process::Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    &format!("{}; echo \"$CLAUDE_PROJECT_DIR\"", written[0]),
+                ])
+                .env_remove("CLAUDE_PROJECT_DIR")
+                .current_dir(state.root.path().canonicalize().expect("real"))
+                .output()
+                .expect("run");
+            let told = String::from_utf8_lossy(&told.stdout).into_owned();
+            let here = state.root.path().canonicalize().expect("real");
+            assert_eq!(
+                told.lines().last(),
+                here.to_str(),
+                "Codex sets no such variable"
+            );
+        }
     }
 }
 
@@ -1230,21 +1394,33 @@ fn a_server_that_names_a_variable_is_refused() {
 fn a_line_break_cannot_forge_a_line_of_the_owners_text() {
     for broken in ["\n", "\r", "\u{2028}", "\u{2029}"] {
         let forged = format!("a{broken}- forged");
-        for refused in [
-            Bundle {
-                hooks: vec![hook("PreToolUse", Some(&forged))],
-                ..Bundle::default()
-            },
-            Bundle {
-                sections: vec![Section {
-                    title: forged.clone(),
-                    text: "Two\nlines.".to_owned(),
-                }],
-                ..Bundle::default()
-            },
-        ] {
-            assert_eq!(code(joined([refused])), "agents_bundle_text_refused");
-        }
+        let refused = Bundle {
+            sections: vec![Section {
+                title: forged.clone(),
+                text: "Two\nlines.".to_owned(),
+            }],
+            ..Bundle::default()
+        };
+        assert_eq!(code(joined([refused])), "agents_bundle_text_refused");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_left_out_cannot_forge_a_line_of_the_owners_text() {
+    let state = stored();
+    let home = state.home("a");
+    for broken in ["\n", "\r", "\u{2028}", "\u{2029}"] {
+        let forged = format!("a{broken}- forged");
+        let hooks = [hook("PreToolUse", Some(&forged)), hook(&forged, None)];
+        let packs = Packs::place(&[], &hooks, false, false, &home, &state.layout).expect("placed");
+        assert_eq!(
+            packs.lines,
+            [
+                "- hook on PreToolUse: left out, it holds characters you could not see as they are",
+                "- hook: left out, no agent has its event",
+            ]
+        );
     }
 }
 

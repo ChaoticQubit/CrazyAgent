@@ -3,11 +3,12 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use kernel_processes::fd_wait::Unwaited;
 use kernel_storage::questions::{ClosedBy, NewQuestion};
 use sdk::Refusal;
 use serde_json::Value;
@@ -17,6 +18,7 @@ use super::bundle::Entry;
 use super::desk::{Desk, Outcome};
 use tool::Step;
 
+mod memory;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 pub(super) mod tool;
@@ -29,11 +31,12 @@ pub(super) use kernel_exec_cap::ASK_TOKEN_ENV as TOKEN_ENV;
 const SOCKET_PARENT: &str = "/private/tmp";
 const SOCKET_NAME: &str = "ask";
 
-/// The words the harness runs as the tool's server: the token from its environment as the
-/// first line, then its own input, all to the socket named by the first argument. The token
-/// is never an argument.
-const BRIDGE: &str =
-    "{ printf '%s\\n' \"$CRAZYAGENT_ASK_KEY\"; exec /bin/cat; } | exec /usr/bin/nc -U \"$1\"";
+/// The words the harness runs as the tool's server: the token from its environment as the first
+/// line, then its own input, to the socket the first argument names; the token is never an
+/// argument. The input may be a socket, read only once select(2) finds it ready: macOS fails a
+/// waiting read of a socket another program looked at while it was closed. `-T` keeps a variable
+/// of the launch from giving perl code to run, `-C0` one from making its handles text.
+const BRIDGE: &str = r#"{ printf '%s\n' "$CRAZYAGENT_ASK_KEY"; exec /usr/bin/perl -C0 -T -e 'vec(my $in = "", 0, 1) = 1; while (select(my $ready = $in, undef, undef, undef) > 0 and sysread(STDIN, my $bytes, 65536)) { for (my $at = 0; $at < length $bytes;) { $at += syswrite(STDOUT, $bytes, length($bytes) - $at, $at) || exit 1 } }'; } | exec /usr/bin/nc -U "$1""#;
 
 /// The harness's own limit on one tool call: far past any wait for a person.
 const CLAUDE_CALL_MS: u64 = 2_147_483_647;
@@ -63,6 +66,11 @@ struct Run {
     asked: AtomicU32,
     /// Held while the run has a question waiting.
     waiting: AtomicBool,
+    /// The agent as the owner knows it, the host's own words.
+    from: String,
+    /// Whether the run has the `ask` tool.
+    asks: bool,
+    memory: Mutex<memory::Budget>,
 }
 
 /// The tool channel of one run: a Unix socket of its own, served until this is dropped, which
@@ -74,9 +82,16 @@ pub(super) struct Channel {
 }
 
 impl Channel {
-    /// Opens the channel of one run. Inputs: the desk, the agent and its project, all the
-    /// host's own. Output: the channel, listening, or the error making it.
-    pub(super) fn open(desk: Arc<dyn Desk>, agent: &str, project: &str) -> io::Result<Self> {
+    /// Opens the channel of one run. Inputs: the desk, the agent, its project and its name,
+    /// all the host's own, and whether it may ask. Output: the channel, listening, or the
+    /// error making it.
+    pub(super) fn open(
+        desk: Arc<dyn Desk>,
+        agent: &str,
+        project: &str,
+        from: &str,
+        asks: bool,
+    ) -> io::Result<Self> {
         let token = minted()?;
         let mut name = [0_u8; 8];
         getrandom::fill(&mut name).map_err(|_| io::ErrorKind::Other)?;
@@ -92,6 +107,9 @@ impl Channel {
             open: AtomicUsize::new(0),
             asked: AtomicU32::new(0),
             waiting: AtomicBool::new(false),
+            from: from.to_owned(),
+            asks,
+            memory: Mutex::new(memory::Budget::new(Instant::now())),
         });
         let mut channel = Self {
             run,
@@ -120,13 +138,21 @@ impl Channel {
         &self.run.token
     }
 
-    /// The tool's server as a launch's first entry. Output: it, the run's token named and
+    /// The server as a launch's first entry. Output: it, the run's token named and
     /// never written.
     pub(super) fn server(&self) -> Entry {
         let socket = self.socket().display().to_string();
         Entry {
             name: tool::SERVER_NAME.to_owned(),
-            tools: vec![tool::ASK_TOOL.to_owned()],
+            tools: [
+                self.run.asks.then_some(tool::ASK_TOOL),
+                Some(memory::REMEMBER_TOOL),
+                Some(memory::RECALL_TOOL),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::to_owned)
+            .collect(),
             claude: claude_server(&socket),
             codex: codex_server(&socket),
         }
@@ -231,20 +257,25 @@ impl<'r> Connection<'r> {
 
     /// Serves one connection until it closes, breaks a bound or the run ends. A call still
     /// held is then answered as closed when the run ends, and its question closed.
-    fn serve(mut self, mut stream: UnixStream) {
-        if stream.set_nonblocking(false).is_err()
-            || stream.set_read_timeout(Some(TICK)).is_err()
+    fn serve(mut self, stream: UnixStream) {
+        if stream.set_read_timeout(Some(TICK)).is_err()
             || stream.set_write_timeout(Some(WRITE_TIME)).is_err()
         {
             return;
         }
+        let Ok(mut reading) = Unwaited::new(&stream, TICK) else {
+            return;
+        };
+        let Ok(mut stream) = Unwaited::new(&stream, WRITE_TIME) else {
+            return;
+        };
         let opened = Instant::now();
         let (mut window, mut lines) = (Instant::now(), 0_u32);
         let mut polled = Instant::now();
         let mut pending: Vec<u8> = Vec::new();
         let mut chunk = [0_u8; 4096];
         'served: while !self.run.stop.load(Ordering::SeqCst) {
-            match stream.read(&mut chunk) {
+            match reading.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(read) => pending.extend_from_slice(&chunk[..read]),
                 Err(error)
@@ -288,7 +319,7 @@ impl<'r> Connection<'r> {
     }
 
     /// Takes one line. Output: whether the connection goes on.
-    fn line(&mut self, line: &[u8], stream: &mut UnixStream) -> bool {
+    fn line(&mut self, line: &[u8], stream: &mut impl Write) -> bool {
         if !self.proven {
             self.proven = bool::from(self.run.token.as_bytes().ct_eq(line));
             return self.proven;
@@ -297,7 +328,8 @@ impl<'r> Connection<'r> {
             return false;
         };
         let number = self.run.asked.load(Ordering::SeqCst);
-        match tool::step(&request, &self.run.project, format!("call-{number}")) {
+        let key = format!("call-{number}");
+        match tool::step(&request, &self.run.project, key, self.run.asks) {
             Step::Reply(reply) => send(stream, &reply),
             Step::Ask(call, question) => match self.ask(&question) {
                 Ok(number) => {
@@ -312,7 +344,26 @@ impl<'r> Connection<'r> {
                 }
                 true
             }
+            Step::Memory(call, asked) => send(stream, &self.remembered(&call, &asked)),
             Step::Nothing => true,
+        }
+    }
+
+    /// Carries out a memory call within the run's bounds. Inputs: the call's id and the
+    /// call. Output: the reply.
+    fn remembered(&self, id: &Value, call: &memory::Call) -> Value {
+        let budget = &self.run.memory;
+        let taken = budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(call, Instant::now());
+        let done = taken.and_then(|()| {
+            let desk = self.run.desk.as_ref();
+            memory::run(desk, &self.run.project, &self.run.from, call)
+        });
+        match done {
+            Ok(data) => tool::said(id, &data),
+            Err(words) => tool::refused(id, words),
         }
     }
 
@@ -345,7 +396,7 @@ impl<'r> Connection<'r> {
 
     /// Answers the held call once its question is settled. Output: whether the connection
     /// goes on.
-    fn settle(&mut self, stream: &mut UnixStream) -> bool {
+    fn settle(&mut self, stream: &mut impl Write) -> bool {
         let Some((call, question)) = &self.held else {
             return true;
         };
@@ -368,7 +419,7 @@ impl<'r> Connection<'r> {
     }
 }
 
-fn send(stream: &mut UnixStream, reply: &Value) -> bool {
+fn send(stream: &mut impl Write, reply: &Value) -> bool {
     let mut line = reply.to_string().into_bytes();
     line.push(b'\n');
     stream.write_all(&line).is_ok()

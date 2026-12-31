@@ -84,7 +84,10 @@ impl Case {
             fs::create_dir_all(folder).expect("a fixture folder");
         }
         let worktree = linked_worktree(&project);
-        let legacy = legacy.map(|name| base.join(name));
+        let legacy = legacy.map(|name| {
+            name.split('/')
+                .fold(base.clone(), |path, part| path.join(part))
+        });
         if let Some(legacy) = &legacy {
             fs::create_dir_all(legacy).expect("the legacy folder");
             fs::write(legacy.join("engine.db"), b"legacy-secret").expect("the legacy store");
@@ -647,7 +650,8 @@ fn another_plugins_run_answers_unknown() {
 /// point: a root inside the bound project or a worktree inside the root refuses the start
 /// `exec_sandbox_refused`; with the root outside every grant, the child reads a worktree
 /// control file and is refused the root and each 2.4.4 secret file and folder. On Linux,
-/// whose kernel refuses a worktree-confined launch, the control read is refused the same.
+/// whose kernel refuses a worktree-confined launch, and on Windows, where the host builds no
+/// agent sandbox, the control read is refused the same.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
@@ -669,9 +673,8 @@ fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
     case.bind(A);
     let control = case.worktree.join("control.txt");
     fs::write(&control, b"control-bytes").unwrap();
-    if cfg!(target_os = "linux") {
-        let path = control.to_str().expect("a UTF-8 fixture path");
-        let started = case.start(A, pipe("cat", &[path], &case.worktree));
+    if cfg!(any(target_os = "linux", windows)) {
+        let started = case.start(A, reading(&case, &control, false));
         assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
         assert_eq!(case.leaves(), (0, 0));
         return;
@@ -717,17 +720,24 @@ const SECRET_FOLDERS_2_4_4: &[&str] = &[
     "backups",
 ];
 
-/// Starts a confined child that prints a file or lists a folder. Inputs: the case, the path
-/// and whether it is a folder. Output: the run.
+/// A launch that prints a file or lists a folder. Inputs: the case, the path and whether it
+/// is a folder. Output: the launch.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn reader(case: &Case, path: &Path, folder: bool) -> Run {
+fn reading(case: &Case, path: &Path, folder: bool) -> Launch {
     let path = path.to_str().expect("a UTF-8 fixture path");
-    let launch = match (cfg!(windows), folder) {
+    match (cfg!(windows), folder) {
         (true, false) => pipe("cmd.exe", &["/c", "type", path], &case.worktree),
         (true, true) => pipe("cmd.exe", &["/c", "dir", "/b", path], &case.worktree),
         (false, false) => pipe("cat", &[path], &case.worktree),
         (false, true) => pipe("ls", &["-a", path], &case.worktree),
-    };
+    }
+}
+
+/// Starts a confined child that prints a file or lists a folder. Inputs: as [`reading`].
+/// Output: the run.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn reader(case: &Case, path: &Path, folder: bool) -> Run {
+    let launch = reading(case, path, folder);
     case.start(A, launch).expect("the reader starts")
 }
 
@@ -922,6 +932,8 @@ fn each_exec_code_has_one_class() {
         super::AGENT_GIT_NEEDS_TOOLS,
         super::LAUNCH_TAKEN,
         super::PROGRAM_MISSING,
+        super::PROGRAM_REPLACEABLE,
+        super::PROGRAM_SECOND_NAME,
         super::PROGRAM_REFUSED,
         super::RUN_UNBOUND,
         super::SANDBOX_REFUSED,
@@ -1002,18 +1014,32 @@ fn a_found_program_takes_the_plain_spelling_the_boundary_starts() {
     assert_eq!(plain_program(unnamed, true), None);
 }
 
+/// A case whose places hold one git, a program of this user's own that is no real git, so a
+/// row about git needs none installed. Output: the case.
+#[cfg(windows)]
+fn case_with_git() -> Case {
+    let mut case = Case::new();
+    let tools = case.project.with_file_name("tools");
+    fs::create_dir(&tools).expect("the tools folder");
+    let system = crazyagent_win_sandbox::system_folder().expect("the system folder");
+    fs::copy(system.join("where.exe"), tools.join("git.exe")).expect("a stand-in git");
+    let layout = case.caps.layout.clone();
+    let places = Places::new(vec![tools], None, host_finding_seed(&layout));
+    case.caps = ExecCaps::new(layout, places);
+    case
+}
+
 /// On Windows a git launch is refused `exec_git_unavailable_windows` before any run key,
 /// leaf or build, since git cannot start inside the Windows boundary; the row fails when the
-/// case's places hold no git, naming the folders and the finder's miss.
+/// case's places hold no git, naming the finder's miss.
 #[cfg(windows)]
 #[test]
 fn a_windows_git_launch_is_refused_before_any_spawn() {
-    let case = Case::new();
+    let case = case_with_git();
     case.bind(A);
     assert!(
         case.caps.git.is_some(),
-        "the case's places hold no git, so this row cannot reach the gate: folders {:?}, miss {:?}",
-        system_folders(),
+        "the case's places hold no git, so this row cannot reach the gate: miss {:?}",
         super::resolve_program("git", &case.caps.places).err()
     );
     let mut launch = pipe("", &["--version"], &case.worktree);
@@ -1031,13 +1057,9 @@ fn a_windows_git_launch_is_refused_before_any_spawn() {
 #[cfg(windows)]
 #[test]
 fn a_windows_pipe_of_git_is_refused_before_any_spawn() {
-    let case = Case::new();
+    let case = case_with_git();
     case.bind(A);
-    assert!(
-        case.caps.git.is_some(),
-        "the case's places hold no git: folders {:?}",
-        system_folders()
-    );
+    assert!(case.caps.git.is_some(), "the case's places hold no git");
     for name in ["git", "git.exe", "GIT.EXE", "Git"] {
         let launch = pipe(name, &["--version"], &case.worktree);
         assert_eq!(

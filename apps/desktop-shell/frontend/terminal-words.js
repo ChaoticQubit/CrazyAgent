@@ -1,0 +1,67 @@
+const HIDDEN_UNREAD = "The sandbox couldn't load the rules for this project's hidden folders, so nothing started. Hide fewer folders, or shorter paths, in the project's settings.";
+
+/** What the terminal says for each refusal and end code of an opening and of a run. */
+export const REFUSED = Object.freeze({
+  hidden_path_profile_refused: HIDDEN_UNREAD,
+  agents_already_running: "This agent is running. Stop it to open a terminal.",
+  agents_already_closed: "This agent is closed, so it has no terminal.",
+  agents_project_no_pool: "This project has no account pool. Make one under Settings, Pools, then pick it in the project's Settings.",
+  agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",
+  agents_sign_in_missing: "The account is signed out. Sign it in again under Settings, Accounts.",
+  agents_sign_in_expired: "The account's sign-in has expired. Sign it in again under Settings, Accounts.",
+  agents_project_no_commit: "This project has no commit yet. Make the first commit, then try again.",
+  agents_project_missing: "The project's folder is missing. Put it back, then try again.",
+  agents_running_full: "Too many agents are running. Stop one and try again.",
+  agents_not_running: "This agent isn't running.",
+  agents_copy_missing: "This agent's copy of the project is gone, so its terminal cannot open. Start a new agent.",
+  agents_copy_end_unknown:
+    "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
+  agents_copy_nested_repository:
+    "This agent's copy has another Git repository inside it, whose settings could run programs at Full access, so the agent didn't start. Remove that repository from the copy, or start a new agent.",
+  agents_copy_runs_programs:
+    "This agent's copy is in the middle of a rebase or cherry-pick that could run programs at Full access, so the agent didn't start. Finish it at the project's earlier access level, or start a new agent.",
+  agents_copy_still_written:
+    "The app can't tell whether everything this agent started before has ended, so the agent didn't start at Full access. Restart this computer, or start a new agent.",
+  agents_graph_copy_stays:
+    "The agent's copy of the code graph couldn't be removed and may list a folder that's now hidden, so the agent didn't start. Delete the graphify-out folder in the agent's copy, then start the agent again.",
+  agents_copy_terminal_open:
+    "A terminal of this project, in the app or in the project's editor, runs below Full access, so the agent didn't start at Full access. Close the project's terminals and the editor's, then try again.",
+  agents_copy_terminal_unended:
+    "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.",
+  agents_copy_unsafe:
+    "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
+  exec_program_missing: "Install Claude Code or Codex to start agents.",
+  exec_program_replaceable:
+    "Someone else who uses this computer could replace the program that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
+  exec_program_second_name:
+    "The program that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. If you installed it with pnpm, install it again with npm or its own installer. If it is Git, uninstall it, then right-click Git's installer and choose \"Run as administrator\". Then try again.",
+  terminal_limit: "Too many terminals are open. Close one first.",
+  terminal_unserved: "Terminals are not available on this system yet.",
+  native_terminal_unsupported: "Terminals are not drawn on this system yet.",
+  native_terminal_views_full: "Too many terminal views are open. Close one first.",
+  terminal_connection_lost: "The connection to the app's service was lost.",
+  terminal_ended: "The program ended. Close the terminal when you have read it.",
+});
+
+const CHANGED = "This command or the project's settings changed. Nothing ran. Open Install & use and press Run again.";
+const NO_SHELL = "A shell could not be opened for this project, so nothing ran.";
+const NO_NETWORK = "The project's network limit could not be set up, so nothing ran.";
+export const RUN_REFUSED = Object.freeze({
+  terminal_command_changed: CHANGED,
+  terminal_command_unknown: "That command is no longer in the list. Nothing ran.",
+  terminal_command_refused: "The app does not run this line. Nothing ran.",
+  terminal_command_off: "Running commands is turned off for this project.",
+  terminal_shell_unserved: "Project shells run only on macOS in this version, so nothing ran.",
+  terminal_unserved: NO_SHELL,
+  terminal_shell_refused: NO_SHELL,
+  hidden_path_profile_refused: HIDDEN_UNREAD,
+  terminal_shells_full: "Too many terminals are open. Close one first.",
+  terminal_limit: "Too many terminals are open. Close one first.",
+  agents_project_unknown: "The project's folder could not be found, so nothing ran.",
+  agents_project_missing: "The project's folder is missing. Put it back, then try again.",
+  agents_places_closed: "The administrator step wasn't done on this computer, or part of it is missing, so nothing ran. Run the CrazyAgent installer again and choose Yes when it asks. The rest of CrazyAgent works without it.",
+  agents_network_unavailable: NO_NETWORK,
+  agents_proxy_unavailable: NO_NETWORK,
+  agents_endpoint_refused: NO_NETWORK,
+  agents_host_stopping: "The app's service is stopping. Try again after it restarts.",
+});

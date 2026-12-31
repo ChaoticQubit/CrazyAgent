@@ -114,6 +114,28 @@ mod profile_rows {
     }
 
     #[test]
+    fn only_a_container_marked_as_an_agents_gets_the_agents_capability() {
+        let folders = folders();
+        for network in [
+            SandboxNetwork::Open,
+            SandboxNetwork::Only(Vec::new()),
+            SandboxNetwork::Only(vec![SandboxRemote::AnyHost(443)]),
+        ] {
+            let reach = capabilities(&network).unwrap();
+            assert!(!reach.contains(&Capability::AgentPlaces));
+            let unmarked = policy(&folders, network);
+            for sandbox in [unmarked.clone(), unmarked.clone().as_job_folder()] {
+                let profile = boundary_profile(&sandbox, &folders.grants).unwrap();
+                assert_eq!(profile.capabilities, reach);
+            }
+            let agents = boundary_profile(&unmarked.for_agent(), &folders.grants).unwrap();
+            let mut expected = reach;
+            expected.push(Capability::AgentPlaces);
+            assert_eq!(agents.capabilities, expected);
+        }
+    }
+
+    #[test]
     fn the_profile_keeps_the_policy_and_each_agent_gets_its_own_container() {
         let folders = folders();
         let sandbox = policy(&folders, SandboxNetwork::Open);

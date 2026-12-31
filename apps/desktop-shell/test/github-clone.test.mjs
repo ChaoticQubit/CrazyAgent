@@ -160,7 +160,7 @@ const connector = [
 ].map((path) => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n");
 const CODES = [...new Set([
   ...[...connector.matchAll(/"((?:github|projects_home|clone)_[a-z_]+)"/gu)].map((match) => match[1]),
-  "cap_provider_absent", "github_git_missing", "github_job_invalid", "github_not_ready", "github_input_too_large",
+  "cap_provider_absent", "github_git_missing", "github_git_replaceable", "github_git_second_name", "github_job_invalid", "github_not_ready", "github_input_too_large",
 ])].filter((code) => !["clone_status", "github_repo_name"].includes(code));
 
 test("every code the connector can answer has its own words with a next step, on each surface", async () => {
@@ -197,4 +197,13 @@ test("the settings page offers the clone page to a signed-in owner and loads the
   await plugin.act("clone-open");
   assert.deepEqual(loads(plugin), [1]);
   assert.equal((await account()).go, "go:clone");
+});
+
+test("a git with a second name is to be installed for all users, on each surface", async () => {
+  const code = "github_git_second_name";
+  const stopped = await open({ "github.clone_status": clone("stopped", { full_name: "octo/site", code }) });
+  const listed = await open({ "github.repos": pages(page([], { problem: code })) });
+  for (const shown of [words(stopped.desktop), words(listed.desktop)]) {
+    assert.match(shown, /Uninstall this Git\. Then install Git for all users: [^.]*"Run as administrator"/u);
+  }
 });

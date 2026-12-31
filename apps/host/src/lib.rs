@@ -25,9 +25,13 @@ pub mod generated_served {
 }
 #[cfg(test)]
 mod agent_desk_tests;
+/// Whether the administrator step of the Windows installer was done, and the code an agent's
+/// start is refused with where it was not.
+#[cfg_attr(not(test), expect(dead_code))]
+mod agent_places;
 /// The `agents.*` provider: one agent per git worktree of a project, its harness run inside
 /// the host's agent sandbox, and its changes accepted or discarded by the owner.
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 pub mod agents;
 /// Opening an address in the owner's browser.
 mod browser;
@@ -37,20 +41,22 @@ pub mod context_rows;
 mod context_rows_tests;
 #[cfg(test)]
 mod context_sources_tests;
+mod key_files;
 /// The `landing.diff` provider: a landing diff read through the host's `exec` provider and
 /// parsed into files by the landing crate.
 pub mod landing_diff;
 /// The 2.5 host layout and the one entry point that builds an agent's sandbox.
 mod layout;
 /// The host's model access rows and their tables.
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 mod limits;
 pub mod model_rows;
-#[cfg(unix)]
+#[cfg(any(unix, windows_agents))]
 mod own_lock;
 /// The owner capability files the host keeps for its owner clients, and the check that
 /// admits an owner client by them.
 pub mod owner_auth;
+#[cfg(any(unix, windows_agents))]
 mod plain_file;
 #[cfg(test)]
 #[path = "../../../crates/test_support/poll_support/mod.rs"]
@@ -103,6 +109,8 @@ pub mod serving;
 /// The host's client sessions: single-use tokens, open sessions and the `after` poll over the
 /// store's plugin events.
 pub mod session;
+/// What the host checks before it starts.
+mod start_checks;
 /// The host's own store in its state root: made on first start, read by the client sessions.
 pub mod store;
 /// The owner's plugin switches, read from the host's store: which bundled plugins the

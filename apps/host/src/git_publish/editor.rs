@@ -12,10 +12,16 @@ use crate::sdk_install::{Installs, Task};
 pub(super) mod address;
 /// Which remotes the owner lets a project reach.
 pub(super) mod allowed;
+/// The commands the owner's settings name, and why one is not used.
+mod command;
+/// The servers a sign-in goes to, for which some blocks of ssh's settings apply.
+mod hosts;
 /// The project's own index, held and changed for one command.
 pub(super) mod index;
 /// The host's own copy of a remote, where its git signs in.
 pub(crate) mod mirror;
+/// Patterns for the names of files.
+mod pattern;
 /// What a command that reaches a remote asks for, with none of its words left for git.
 pub(super) mod plan;
 /// Pushing for the editor, once the owner has seen what goes where.
@@ -26,6 +32,10 @@ pub(super) mod reach;
 pub(super) mod remote;
 /// How the owner signs in.
 pub(super) mod sign_in;
+/// The files and commands a line of ssh's settings names.
+mod ssh_names;
+/// The files ssh takes the owner's settings from.
+mod ssh_settings;
 
 const STOPPING: &str = "CrazyAgent is closing. Run the command again once it is open.";
 

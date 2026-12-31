@@ -57,6 +57,7 @@ interface agent-desk-types {
     terminal: bool,
     started-ms: u64,
     session: bool,
+    refused: option<string>,
   }
 
   record activity {
@@ -345,6 +346,7 @@ interface agents-types {
     terminal: bool,
     started-ms: u64,
     session: bool,
+    refused: option<string>,
   }
 
   record activity {
@@ -808,8 +810,6 @@ interface context {
     version: u64,
   ) -> result<u64, refusal>;
 
-  default-process: func() -> result<list<string>, refusal>;
-
   items: func(project: string, after: option<string>) -> result<item-page, refusal>;
 
   add-item: func(project: string, id: string, text: string) -> result<_, refusal>;
@@ -991,31 +991,46 @@ interface folders-types {
   }
 
   record found-folder {
-    name: string,
-    source: string,
+    folder: string,
+    same: string,
+    head: string,
+    problem: option<string>,
+  }
+
+  record found-folders {
+    folders: list<found-folder>,
+    next: option<u32>,
+  }
+
+  record looked-folder {
+    digest: string,
+    place: option<string>,
   }
 
   record kept-folder {
-    name: string,
     id: string,
+    left-out: list<string>,
+    left-out-count: u32,
   }
 }
 
 interface folders {
   use sdk-types.{refusal};
-  use folders-types.{file-part, folder-file, found-folder, kept-folder};
+  use folders-types.{file-part, folder-file, found-folders, kept-folder, looked-folder};
 
   files: func(id: string) -> result<list<folder-file>, refusal>;
 
   read: func(id: string, path: string, %from: u64) -> result<file-part, refusal>;
 
-  found: func() -> result<list<found-folder>, refusal>;
+  found: func(tool: string, %from: u32) -> result<found-folders, refusal>;
+
+  look-found: func(tool: string, folder: string) -> result<looked-folder, refusal>;
 
   drop: func(id: string) -> result<bool, refusal>;
 
   shipped: func(name: string) -> result<string, refusal>;
 
-  keep-found: func(names: list<string>) -> result<list<kept-folder>, refusal>;
+  keep-found: func(tool: string, folder: string) -> result<kept-folder, refusal>;
 }
 
 interface fs-types {
@@ -1469,6 +1484,8 @@ interface harness {
 
   find: func(id: string) -> result<harness-found, refusal>;
 
+  refused: func(id: string) -> result<option<string>, refusal>;
+
   choose-path: func(id: string, path: option<string>) -> result<harness-found, refusal>;
 
   sign-in: func(
@@ -1711,6 +1728,108 @@ interface mcp {
   ) -> result<_, refusal>;
 
   restore-tools: func(server: string, project: option<string>) -> result<_, refusal>;
+}
+
+interface memory-types {
+  enum note-state {
+    waiting,
+    approved,
+  }
+
+  record note {
+    id: string,
+    project: option<string>,
+    text: string,
+    state: note-state,
+    left-out: bool,
+    %from: option<string>,
+  }
+
+  record note-page {
+    notes: list<note>,
+    next: option<string>,
+    left-out: u32,
+  }
+
+  record memory-settings {
+    ask-first: bool,
+    this-project-only: bool,
+  }
+
+  record proposed {
+    id: string,
+    text: string,
+    everywhere: bool,
+  }
+
+  record recalled-note {
+    text: string,
+    read-by-owner: bool,
+  }
+
+  record recalled {
+    notes: list<recalled-note>,
+    left-out: u32,
+  }
+
+  record left-out {
+    name: string,
+    why: string,
+  }
+
+  record found {
+    name: string,
+    words: string,
+  }
+
+  record imported {
+    notes: list<found>,
+    left-out: list<left-out>,
+  }
+
+  record memory-changed {
+    changed: bool,
+  }
+}
+
+interface memory {
+  use sdk-types.{refusal};
+  use memory-types.{imported, memory-settings, note-page, proposed, recalled};
+
+  notes: func(
+    project: option<string>,
+    search: option<string>,
+    after: option<string>,
+  ) -> result<note-page, refusal>;
+
+  add: func(project: option<string>, text: string) -> result<_, refusal>;
+
+  approve: func(id: string, shown: string, text: option<string>) -> result<_, refusal>;
+
+  remove: func(id: string) -> result<_, refusal>;
+
+  place: func(id: string, project: option<string>) -> result<_, refusal>;
+
+  settings: func() -> result<memory-settings, refusal>;
+
+  save-settings: func(settings: memory-settings) -> result<_, refusal>;
+
+  propose: func(
+    project: string,
+    agent: string,
+    everywhere: bool,
+    text: string,
+  ) -> result<proposed, refusal>;
+
+  save-unchecked: func(id: string, shown: string) -> result<_, refusal>;
+
+  recall: func(project: string, query: string) -> result<recalled, refusal>;
+
+  preview-folder: func(project: string, folder: string) -> result<imported, refusal>;
+
+  drop-folder: func(folder: string) -> result<_, refusal>;
+
+  import-folder: func(project: string, folder: string) -> result<imported, refusal>;
 }
 
 interface message-rows-types {
@@ -2405,6 +2524,171 @@ interface net {
   request: func(request: net-request) -> result<reply, refusal>;
 }
 
+interface packs-types {
+  record skill {
+    name: string,
+    description: string,
+    project: option<string>,
+    on: bool,
+    on-here: bool,
+  }
+
+  record skill-file {
+    path: string,
+    bytes: u64,
+  }
+
+  record skill-detail {
+    name: string,
+    description: string,
+    header: list<string>,
+    text: string,
+    next: option<u64>,
+    files: list<skill-file>,
+  }
+
+  record found-skill {
+    tools: list<string>,
+    folder: string,
+    name: string,
+    description: string,
+  }
+
+  record left-skill {
+    tool: string,
+    folder: string,
+    why: string,
+  }
+
+  record found-skills {
+    skills: list<found-skill>,
+    more: u32,
+    left: list<left-skill>,
+    left-more: u32,
+  }
+
+  record wanted-skill {
+    tool: string,
+    folder: string,
+    name: string,
+    description: string,
+    digest: option<string>,
+    problem: option<string>,
+  }
+
+  record looked-skill {
+    digest: option<string>,
+    place: option<string>,
+    problem: option<string>,
+  }
+
+  record imported-skill {
+    name: string,
+    problem: option<string>,
+    left-out: list<string>,
+    left-out-count: u32,
+  }
+
+  record hook {
+    event: string,
+    matcher: option<string>,
+    command: string,
+    timeout: option<u32>,
+  }
+
+  record hook-problem {
+    what: string,
+    name: string,
+  }
+
+  record hook-folder {
+    name: string,
+    description: string,
+    hooks: list<hook>,
+    claude-only: list<string>,
+    refused: list<hook-problem>,
+  }
+
+  record listed-hook {
+    event: string,
+    matcher: option<string>,
+    command: string,
+    timeout: option<u32>,
+    on: bool,
+    on-here: bool,
+    problem: option<hook-problem>,
+  }
+
+  record hook-group {
+    name: string,
+    project: option<string>,
+    on: bool,
+    on-here: bool,
+    claude-only: list<string>,
+    hooks: list<listed-hook>,
+  }
+
+  record packs-changed {
+    changed: bool,
+  }
+}
+
+interface packs {
+  use sdk-types.{refusal};
+  use packs-types.{
+    found-skills,
+    hook,
+    hook-folder,
+    hook-group,
+    imported-skill,
+    looked-skill,
+    skill as packs-skill,
+    skill-detail,
+    wanted-skill,
+  };
+
+  skills: func(project: option<string>) -> result<list<packs-skill>, refusal>;
+
+  skill: func(name: string, %from: u64) -> result<skill-detail, refusal>;
+
+  add-skill: func(project: option<string>, folder: string) -> result<string, refusal>;
+
+  find-skills: func() -> result<found-skills, refusal>;
+
+  look-skills: func(skills: list<wanted-skill>) -> result<list<looked-skill>, refusal>;
+
+  import-skills: func(
+    project: option<string>,
+    skills: list<wanted-skill>,
+  ) -> result<list<imported-skill>, refusal>;
+
+  switch-skill: func(name: string, project: option<string>, on: bool) -> result<_, refusal>;
+
+  remove-skill: func(name: string) -> result<_, refusal>;
+
+  hooks: func(project: option<string>) -> result<list<hook-group>, refusal>;
+
+  hooks-in: func(folder: string) -> result<hook-folder, refusal>;
+
+  add-hooks: func(
+    project: option<string>,
+    folder: string,
+    name: string,
+    hooks: list<hook>,
+  ) -> result<_, refusal>;
+
+  switch-hook: func(
+    name: string,
+    at: option<u32>,
+    project: option<string>,
+    on: bool,
+  ) -> result<_, refusal>;
+
+  remove-hooks: func(name: string) -> result<_, refusal>;
+
+  leave-folder: func(folder: string) -> result<_, refusal>;
+}
+
 interface process-types {
   enum installer {
     uv-release,
@@ -2477,6 +2761,8 @@ interface programs {
 
   elsewhere: func(program: string) -> result<option<string>, refusal>;
 
+  refused: func(program: string) -> result<option<string>, refusal>;
+
   pin: func(program: string) -> result<option<programs-pin>, refusal>;
 }
 
@@ -2508,6 +2794,8 @@ interface project-policy-types {
     toolchains: list<toolchain-row>,
     tool-cache: string,
     tool-cache-unavailable: string,
+    home-caches: string,
+    home-caches-unavailable: string,
   }
 
   record instruction-file {
@@ -2574,6 +2862,8 @@ interface project-policy {
   readme: func(project: string) -> result<option<project-policy-readme>, refusal>;
 
   files: func(project: string, query: string) -> result<file-list, refusal>;
+
+  folder-history: func(project: string, folder: string) -> result<option<bool>, refusal>;
 }
 
 interface project-rows-types {
@@ -3493,11 +3783,13 @@ world plugin {
   import installer;
   import landing;
   import mcp;
+  import memory;
   import message-rows;
   import model;
   import model-rows;
   import model-store;
   import net;
+  import packs;
   import process;
   import programs;
   import project-policy;

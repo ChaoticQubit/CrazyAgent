@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { words as agentWords } from "../../../plugins/t3/agents-ui/src/words.ts";
 import { planLine } from "../../../plugins/t3/models-ui/src/choice.ts";
 import { ago, settledNote } from "../../../plugins/t3/questions-ui/src/words.ts";
 import { loadPlugin, ok } from "./fake-host.mjs";
@@ -11,6 +12,14 @@ test("how long ago reads in minutes, hours, yesterday and days", () => {
     [60, "1 h ago"], [1439, "23 h ago"], [1440, "Yesterday"], [2879, "Yesterday"], [2880, "2 days ago"],
   ];
   for (const [minutes, words] of cases) assert.equal(ago(0, minutes * minute), words, String(minutes));
+});
+
+test("a graph copy that stays is only ever deleted from the agent's copy", () => {
+  const advice = "Delete the graphify-out folder in the agent's copy, then start the agent again.";
+  const said = agentWords({ kind: "rejected", code: "agents_graph_copy_stays" });
+  assert.ok(said.endsWith(advice), said);
+  assert.match(said, /may list a folder that's now hidden/u);
+  assert.doesNotMatch(said, /\brename|\bmove\b|new agent/iu);
 });
 
 test("what the owner is told after settling depends on who asked", () => {

@@ -1,4 +1,4 @@
-//! The hold on all agents, which every call that starts, stops or decides on one takes.
+//! The hold on what the provider keeps of every agent.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::MutexGuard;
@@ -6,8 +6,8 @@ use std::sync::MutexGuard;
 use super::Held;
 use super::land::steps::Mark;
 
-/// What the provider holds between calls, while no other call has it. A row counts the file work
-/// that is done meanwhile.
+/// What the provider holds between calls, while no other call has it, one that only looks included.
+/// A row counts the file work that is done meanwhile.
 pub(super) struct Hold<'a> {
     held: MutexGuard<'a, Held>,
     _mark: Mark,

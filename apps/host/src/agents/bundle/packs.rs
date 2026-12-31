@@ -1,12 +1,13 @@
 //! The skills and hooks of one launch: fresh copies of the app's stored folders, skills in
 //! the agent's home and hooks in a folder the agent only reads, and the words that name
-//! them. Nothing else becomes a hook, and a hook that cannot be placed refuses the launch.
+//! them. Nothing else becomes a hook, a hook that could not be approved as it is does not run
+//! and the owner reads why, and one that cannot be placed refuses the launch.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sdk::launch::{FolderId, Hook, Skill};
+use sdk::launch::{FolderId, Hook, Skill, hook_fault, takes_matcher};
 use serde_json::{Map, Value, json};
 
 use super::{Unapplied, codex_hooks, private};
@@ -17,50 +18,15 @@ use crate::sdk_folders::{self, Tree};
 /// The plugin folder a Claude Code agent's skills and hooks are in, inside its home.
 const CLAUDE_PLUGIN: &str = "crazyagent-plugin";
 
-/// Each event Claude Code 2.1.358 has; it ignores a hook on any other.
-const CLAUDE_EVENTS: [&str; 35] = [
-    "ConfigChange",
-    "CwdChanged",
-    "DirectoryAdded",
-    "Elicitation",
-    "ElicitationResult",
-    "FileChanged",
-    "InstructionsLoaded",
-    "Interrupt",
-    "MessageDisplay",
-    "Notification",
-    "PermissionDenied",
-    "PermissionRequest",
-    "PostCompact",
-    "PostModelSwitch",
-    "PostToolBatch",
-    "PostToolUse",
-    "PostToolUseFailure",
-    "PreCompact",
-    "PreModelSwitch",
-    "PreSkillShellCommand",
-    "PreToolUse",
-    "SessionEnd",
-    "SessionStart",
-    "Setup",
-    "Stop",
-    "StopFailure",
-    "SubagentStart",
-    "SubagentStop",
-    "TaskCompleted",
-    "TaskCreated",
-    "TeammateIdle",
-    "UserPromptExpansion",
-    "UserPromptSubmit",
-    "WorktreeCreate",
-    "WorktreeRemove",
-];
-
 /// The manifests that make Codex name a skill's folder a plugin's.
 const MANIFEST_FOLDERS: [&str; 2] = [".codex-plugin", ".claude-plugin"];
 
 /// The variable a hook's script finds its own folder by, and the word plugins write for it.
 const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
+
+/// Gives a hook under Codex the project's folder by the name Claude Code gives it, from the
+/// folder Codex starts a hook in.
+const CODEX_PROJECT: &str = "export CLAUDE_PROJECT_DIR=\"$PWD\"; ";
 
 /// The bounds of the copies one launch makes.
 const FILES_MAX: usize = 2000;
@@ -90,6 +56,21 @@ fn left_out(codex: bool, bare: bool) -> Option<&'static str> {
     (bare && !codex).then_some("not run, Claude Code with an account key runs no hooks")
 }
 
+/// The owner's words for a hook that may not run. Input: it. Output: none when it may.
+fn faulty(hook: &Hook) -> Option<String> {
+    let matcher = hook.matcher.as_deref();
+    let (what, _) = hook_fault(&hook.event, matcher, &hook.command, hook.timeout)?;
+    let why = match what {
+        "event" => return Some("- hook: left out, no agent has its event".to_owned()),
+        "timeout" => "its time is not 1 to 600 seconds",
+        "no_command" => "it has no command",
+        "long" => "its command or matcher is too long",
+        "variable" => "Claude Code would change its command before it runs",
+        _ => "it holds characters you could not see as they are",
+    };
+    Some(format!("- hook on {}: left out, {why}", hook.event))
+}
+
 /// What is left of the bounds.
 struct Budget {
     files: usize,
@@ -101,7 +82,8 @@ impl Packs {
     /// [`HostLayout::hook_folder`]. Inputs: the bundle's skills and hooks, whether it is
     /// Codex, whether Claude Code starts `--bare`, the agent's home and the layout. Output:
     /// what was given and what was left out by rule, or why the launch is refused. A skill's
-    /// header is written anew from its name and line, so it can name no hook or tool.
+    /// header is written anew from its name and line, so it can name no hook or tool. A matcher
+    /// the harness ignores on its event is dropped.
     pub(crate) fn place(
         skills: &[Skill],
         hooks: &[Hook],
@@ -142,6 +124,18 @@ impl Packs {
             });
         }
         for hook in hooks {
+            if let Some(line) = faulty(hook) {
+                packs.lines.push(line);
+                continue;
+            }
+            let matched = match codex {
+                true => codex_hooks::takes_matcher(&hook.event),
+                false => takes_matcher(&hook.event),
+            };
+            let hook = &Hook {
+                matcher: hook.matcher.clone().filter(|_| matched),
+                ..hook.clone()
+            };
             let named = match &hook.matcher {
                 Some(matcher) => format!("- hook on {} ({matcher})", hook.event),
                 None => format!("- hook on {}", hook.event),
@@ -170,6 +164,11 @@ impl Packs {
         self.hook_files.as_deref()
     }
 
+    /// The keys Codex lists this launch's hooks by. Output: none for a launch with no hook.
+    pub(crate) fn hook_keys(&self) -> Vec<String> {
+        codex_hooks::keys(&self.codex_hooks)
+    }
+
     /// Copies one hook's folder, once, and records how the harness runs it.
     fn hook(
         &mut self,
@@ -179,9 +178,6 @@ impl Packs {
         layout: &HostLayout,
         budget: &mut Budget,
     ) -> Result<(), Unapplied> {
-        if !codex && !CLAUDE_EVENTS.contains(&hook.event.as_str()) {
-            return Err(Unapplied::HookUnplaced);
-        }
         let from =
             stored(layout.state_root(), &hook.folder).map_err(|_| Unapplied::HookUnplaced)?;
         let files = match &self.hook_files {
@@ -199,8 +195,9 @@ impl Packs {
         if !target.is_dir() {
             copy(&from, &target, budget, &|_| false).map_err(|_| Unapplied::HookUnplaced)?;
         }
+        let project = if codex { CODEX_PROJECT } else { "" };
         let command = format!(
-            "export CLAUDE_PLUGIN_ROOT={root}; {}",
+            "export CLAUDE_PLUGIN_ROOT={root}; {project}{}",
             hook.command.replace(PLUGIN_ROOT, root)
         );
         if codex {
@@ -292,7 +289,8 @@ fn stored(state_root: &Path, folder: &FolderId) -> io::Result<Tree> {
 /// Writes a skill's folder and its `SKILL.md` anew: the header from the bundle, the stored
 /// file's text after its own header. Any other `SKILL.md`, a plugin manifest, which renames
 /// the skill, and Codex's `agents/openai.yaml`, which can ask for a server of its own, are
-/// not copied.
+/// not copied, by any name the disk takes for theirs. A skill marked as started by hand only
+/// is marked so for both harnesses.
 fn copy_skill(skill: &Skill, from: &Tree, to: &Path, budget: &mut Budget) -> io::Result<()> {
     copy(from, to, budget, &|path| {
         path.split('/').any(|name| {
@@ -305,35 +303,66 @@ fn copy_skill(skill: &Skill, from: &Tree, to: &Path, budget: &mut Budget) -> io:
     let file = from
         .entries()
         .iter()
-        .find(|entry| entry.path.eq_ignore_ascii_case("SKILL.md"))
+        .find(|entry| entry.path == "SKILL.md")
         .and_then(|entry| entry.file.as_ref())
         .ok_or(io::ErrorKind::NotFound)?;
     spend(budget, file.data.len())?;
     let text = std::str::from_utf8(&file.data).map_err(|_| io::ErrorKind::InvalidData)?;
+    let (header, body) = parts(text);
+    let by_hand = header.lines().any(by_hand_only);
+    let policy = to.join("agents/openai.yaml");
+    match fs::remove_file(&policy) {
+        Err(why)
+            if !matches!(
+                why.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Err(why);
+        }
+        _ => {}
+    }
+    if by_hand {
+        fs::create_dir_all(to.join("agents"))?;
+        private(&policy, "policy:\n  allow_implicit_invocation: false\n")?;
+    }
     let text = format!(
-        "---\nname: {}\ndescription: {}\n---\n{}",
+        "---\nname: {}\ndescription: {}\n{}---\n{body}",
         toml_text(&skill.name),
         toml_text(&skill.line),
-        body(text)
+        if by_hand {
+            "disable-model-invocation: true\n"
+        } else {
+            ""
+        },
     );
     private(&to.join("SKILL.md"), &text)
 }
 
-/// A skill file's text after its header, all of it when it has none.
-fn body(text: &str) -> &str {
+/// Whether a header line says the model may not start the skill: the field with any value but
+/// a plain `false`.
+fn by_hand_only(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(name, value)| {
+        name.trim().trim_matches(['"', '\'']) == "disable-model-invocation"
+            && value.trim() != "false"
+    })
+}
+
+/// A skill file's header and the text after it, no header and all of the text when it has none.
+fn parts(text: &str) -> (&str, &str) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
     let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else {
-        return text;
+        return ("", text);
     };
     let mut at = first.len();
     for line in lines {
         at += line.len();
         if line.starts_with("---") {
-            return &text[at..];
+            return text.split_at(at);
         }
     }
-    text
+    ("", text)
 }
 
 /// Takes bytes from what is left of the bounds.

@@ -26,7 +26,7 @@ const LENGTH_BYTES: usize = 4;
 /// wrong capability, a replaced socket and a capability file that changed.
 pub const HELLO_REFUSED: &str = "hello_refused";
 
-/// The refusal of a pick from a session whose plugin may not change projects.
+/// The refusal of a pick from a session whose plugin may not change what it is for.
 pub const PICK_REFUSED: &str = "pick_refused";
 
 /// The refusal of a paste whose plugin or key cannot be taken.
@@ -233,6 +233,11 @@ impl Requests {
         self.answer_from(frame, None)
     }
 
+    /// Deletes the copies of folders left without a record.
+    pub(super) fn sweep_folders(&self) {
+        self.dispatch.sweep_folders();
+    }
+
     /// Answers one request frame and wipes it, since it may carry a capability or a token.
     /// Inputs: the frame, its big-endian length first, which the reader already bounded, and
     /// the client's process id as the transport gives it, or none.
@@ -333,7 +338,9 @@ impl Requests {
                 let Some(id) = secret_from_hex(session.as_bytes()) else {
                     return refused(session::SESSION_UNKNOWN);
                 };
-                format!(r#"{{"closed":{}}}"#, self.sessions.close(&id)).into_bytes()
+                let closed = self.sessions.close(&id);
+                self.dispatch.drop_copies(&self.sessions.left());
+                format!(r#"{{"closed":{closed}}}"#).into_bytes()
             }
             Request::Call {
                 session,
@@ -398,14 +405,21 @@ impl Requests {
                 let Some(plugin) = self.sessions.touch(&id, now) else {
                     return refused(session::SESSION_UNKNOWN);
                 };
+                let needs = picking.needs(&value);
                 let may = BUNDLED_GRANTS.iter().any(|grant| {
-                    grant.plugin == plugin && grant.permissions.contains(&picking.needs())
+                    grant.plugin == plugin
+                        && needs.is_some_and(|needs| grant.permissions.contains(&needs))
                 });
                 if !may {
                     return refused(PICK_REFUSED);
                 }
                 eprintln!("host_owner_pick plugin={plugin} picking={picking:?}");
-                self.dispatch.pick(picking, &value)
+                let answer = self.dispatch.pick(picking, &value);
+                if let Some(copy) = picking.notes_copy(&value, &answer) {
+                    self.sessions.pick(&id, copy);
+                }
+                self.dispatch.drop_copies(&self.sessions.left());
+                answer
             }
             Request::Terminal { session, action } => {
                 let Some(id) = secret_from_hex(session.as_bytes()) else {

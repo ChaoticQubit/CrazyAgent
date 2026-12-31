@@ -11,7 +11,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::editor::{self, Grants};
-use kernel_sandbox::policy::{AgentAccess, AgentFilesRule, AgentNetwork, IdeAgentFiles};
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::policy::{
+    AgentAccess, AgentFilesRule, AgentNetwork, IdeAgentFiles, ide_network,
+};
 use kernel_sandbox::profile::ProfileHooks;
 use kernel_sandbox::profile::command::{SANDBOX_EXEC, SESSION_SHIM};
 use kernel_sandbox::profile::env::{LINEAGE_VARIABLE, LineageToken};
@@ -21,13 +24,15 @@ use rustix::process::{Pid, Signal};
 use super::bridge::{self, Bridge};
 use super::git_shim::OwnGit;
 use super::workspace::Section;
-use super::{builtin, env, lock, private, proxy, replace, token, workspace};
+use super::{builtin, env, hide, lock, private, proxy, replace, token, workspace};
 
+mod seat;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 
+use seat::{Found, Holder, Seat};
+
 const LAUNCHER: &str = "bin/codium-server";
-const SERVER_MAIN: &str = "out/server-main.js";
 /// The most editors one host runs at once.
 const SERVERS_MAX: usize = 8;
 const POLL: Duration = Duration::from_millis(20);
@@ -65,6 +70,14 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// What an editor under it reaches, which its pages are held to as well.
+    fn reaches(self) -> SandboxNetwork {
+        match self.access {
+            AgentAccess::Full => SandboxNetwork::Open,
+            access => ide_network(access, self.network),
+        }
+    }
+
     /// The parts of a policy a running server was built on: its network matters only on an
     /// Own branch, and the two switches only while a sandbox holds it.
     fn binding(
@@ -114,6 +127,8 @@ pub struct Info {
     pub token_file: PathBuf,
     /// The workspace file the page opens.
     pub workspace: PathBuf,
+    /// Whether the project's network is open, so that nothing holds its pages.
+    pub network_open: bool,
 }
 
 /// How long an editor may idle, take to listen and take to leave.
@@ -633,6 +648,14 @@ impl Servers {
         }
     }
 
+    /// Where a project's running editor is reached, none while none runs.
+    pub fn address(&self, project: &str) -> Option<String> {
+        match &*locked(&self.known(project)?.stage) {
+            Stage::Running(running) => Some(running.info.address.clone()),
+            _ => None,
+        }
+    }
+
     /// Whether a project's running editor says it holds unsaved files. Output: none when no
     /// editor runs or it has said nothing.
     pub fn unsaved(&self, project: &str) -> Option<bool> {
@@ -854,7 +877,7 @@ impl Servers {
                 readable: &readable,
                 locked: &[machine.as_path()],
             };
-            let network = kernel_sandbox::policy::ide_network(access, launch.policy.network);
+            let network = ide_network(access, launch.policy.network);
             let rule = AgentFilesRule {
                 choice: launch.policy.agent_files,
                 older_agents: false,
@@ -929,6 +952,7 @@ impl Servers {
             port,
             token_file,
             workspace,
+            network_open: launch.policy.reaches() == SandboxNetwork::Open,
         };
         let mut running = Box::new(Running {
             child,
@@ -951,8 +975,8 @@ impl Servers {
             running
                 .record()
                 .and_then(|()| running.ready(upstream, self.timing.start, against))
-                .and_then(|()| {
-                    let site = running.site(&build, upstream, token)?;
+                .and_then(|seat| {
+                    let site = running.site(&build, seat, upstream, token)?;
                     running.proxy = Some(serve(listener, site)?);
                     Ok(())
                 })
@@ -1024,26 +1048,26 @@ impl Running {
         replace(&self.folder, &self.folder.join(PID_FILE), text.as_bytes()).map_err(|_| STATE)
     }
 
-    /// Waits until the server's own group, and no other process, listens on its port. Inputs:
-    /// the port, the longest wait and what says why the start must not go on.
+    /// Waits until the server's own group listens on its port. Inputs: the port, the longest
+    /// wait and what says why the start must not go on. Output: the listener's seat.
     fn ready(
         &mut self,
         port: u16,
         limit: Duration,
         against: &dyn Fn() -> Option<&'static str>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Seat, &'static str> {
         let began = Instant::now();
         loop {
             if let Some(code) = against() {
                 return Err(code);
             }
+            match seat::find(port, self.group()) {
+                Found::Ours(seat) => return Ok(seat),
+                Found::Another => return Err("editor_server_port_taken"),
+                Found::Nobody | Found::Unread => {}
+            }
             if !self.alive() {
                 return Err("editor_server_exited");
-            }
-            match holder(port, self.group()) {
-                Holder::Ours => return Ok(()),
-                Holder::Another => return Err("editor_server_port_taken"),
-                Holder::Nobody | Holder::Unread => {}
             }
             if began.elapsed() >= limit {
                 return Err("editor_server_start_timeout");
@@ -1055,21 +1079,25 @@ impl Running {
     fn site(
         &self,
         build: &Path,
+        seat: Seat,
         upstream: u16,
         token: String,
     ) -> Result<proxy::Site, &'static str> {
-        let group = self.group();
         let taken = Arc::clone(&self.taken);
+        let mut sealing = [0_u8; proxy::KEY_BYTES];
+        getrandom::fill(&mut sealing).map_err(|_| STATE)?;
         Ok(proxy::Site {
+            sealing,
             port: self.info.port,
             upstream,
             pre: build.join(proxy::PRE),
             token,
             workspace: self.info.workspace.to_str().ok_or(STATE)?.to_owned(),
             defaults: serde_json::Value::Object(lock::page_defaults()),
+            network: self.policy.reaches(),
             served: Box::new(move || {
-                let holds = holder(upstream, group);
-                if holds.lost() {
+                let holds = seat.holds();
+                if holds == Holder::Lost {
                     taken.store(true, Ordering::SeqCst);
                 }
                 holds == Holder::Ours
@@ -1125,55 +1153,6 @@ impl Running {
         let _ = fs::remove_dir_all(&self.tmp);
         Ok(())
     }
-}
-
-/// Who listens on a loopback port.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-enum Holder {
-    Ours,
-    Another,
-    Nobody,
-    /// The processes could not be listed, which says nothing about the port.
-    Unread,
-}
-
-impl Holder {
-    /// Whether the server is known to have lost the port.
-    fn lost(self) -> bool {
-        matches!(self, Self::Another | Self::Nobody)
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn holder(port: u16, group: Pid) -> Holder {
-    judged(crazyagent_macos_fs::tcp_listeners(port), group)
-}
-
-/// Judges a port by its listeners: the server's group must have it on loopback, and nobody
-/// else there. Inputs: each listener's process and address, and the server's group.
-#[cfg(target_os = "macos")]
-fn judged(listed: std::io::Result<Vec<(i32, std::net::IpAddr)>>, group: Pid) -> Holder {
-    let Ok(listeners) = listed else {
-        return Holder::Unread;
-    };
-    let ours = |pid: i32| {
-        Pid::from_raw(pid).is_some_and(|pid| rustix::process::getpgid(Some(pid)) == Ok(group))
-    };
-    let (mine, others): (Vec<_>, Vec<_>) = listeners.into_iter().partition(|(pid, _)| ours(*pid));
-    let on_loopback = |at: &(i32, std::net::IpAddr)| at.1 == Ipv4Addr::LOCALHOST;
-    if others.iter().any(on_loopback) || !mine.iter().all(on_loopback) {
-        Holder::Another
-    } else if mine.is_empty() {
-        Holder::Nobody
-    } else {
-        Holder::Ours
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn holder(_port: u16, _group: Pid) -> Holder {
-    Holder::Another
 }
 
 /// What a short system command wrote. Inputs: the program and its arguments. Output: its
@@ -1266,7 +1245,7 @@ fn checked(build: &Path) -> Result<PathBuf, &'static str> {
     let real = fs::canonicalize(build).map_err(|_| "editor_build_missing")?;
     let file =
         |name: &str| fs::symlink_metadata(real.join(name)).is_ok_and(|found| found.is_file());
-    if !file(LAUNCHER) || !file("node") || !file(SERVER_MAIN) || !real.join(proxy::PRE).is_dir() {
+    if !file(LAUNCHER) || !file("node") || !file(hide::SERVER) || !real.join(proxy::PRE).is_dir() {
         return Err("editor_build_invalid");
     }
     Ok(real)

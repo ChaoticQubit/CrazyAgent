@@ -116,7 +116,6 @@ fn an_essential_plugin_an_unknown_one_and_stopping_runs_are_refused() {
         "app-settings",
         "settings-ui",
         "keys-help",
-        "packs",
         "terminals-ui",
     ];
     for id in stay_on {
@@ -215,4 +214,12 @@ fn a_read_of_the_list_writes_nothing() {
         })
         .unwrap();
     assert_eq!(written, 0);
+}
+
+#[test]
+fn the_permission_to_add_what_the_owner_confirmed_names_hooks_and_skills() {
+    assert_eq!(
+        words("packs.confirm"),
+        Some("Approve hooks and import skills")
+    );
 }

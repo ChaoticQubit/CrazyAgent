@@ -16,11 +16,18 @@ export type Shown = {
   readonly draft: string;
 };
 import type { Message } from "./files.ts";
+import { STARTING_WORDS, refusedWords } from "./words.ts";
 
 const CLOSED: { readonly [state: string]: string } = {
   accepted: "Its changes were accepted.",
   discarded: "Its changes were discarded.",
+  starting: STARTING_WORDS,
 };
+
+/** The line shown in place of an agent that has no run to show, or none for one that has. */
+function closedWords(agent: Agent): string | undefined {
+  return agent.state === "refused" ? refusedWords(agent.refused ?? "") : CLOSED[agent.state];
+}
 const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}]/gu;
 
 const box = (handle: string, title: string): Tree =>
@@ -35,7 +42,9 @@ const blank = (): Tree => text("");
 function head(agent: Agent | undefined, full: boolean, now: number): Tree {
   if (agent === undefined) return row(heading(SESSION_TASK), blank(), blank(), blank());
   const over = agent.state === "stopped" || agent.state === "finished";
-  const offered = agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
+  const unrun = agent.state === "starting" ? "Stop" : agent.state === "refused" ? "Dismiss" : null;
+  const offered = unrun !== null && actionable(agent.id) ? button(unrun, `stop:${agent.id}`)
+    : agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
     : over && !agent.session && actionable(agent.project)
       ? button("Review changes", `go:project:changes:${agent.project}`) : blank();
   return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
@@ -47,7 +56,7 @@ const messageField = (id: string, turn: number): string => `message.${id}.turn${
  * the field of an agent with no screen, or nowhere. */
 export function messageTo(place: Shown): Message | null {
   const { agent } = place;
-  if (agent !== undefined && CLOSED[agent.state] !== undefined) return null;
+  if (agent !== undefined && closedWords(agent) !== undefined) return null;
   if (agent !== undefined && !agent.terminal) {
     return agent.state === "running" && actionable(agent.id)
       ? { terminal: false, agent: agent.id, field: messageField(agent.id, place.turn) } : null;
@@ -79,7 +88,7 @@ async function printed(host: Host, agent: Agent, place: Shown, read: Map<string,
 export async function placeOf(host: Host, place: Shown, read: Map<string, Transcript>, now: number): Promise<Tree> {
   const { agent, session, block, desktop } = place;
   const top = head(agent, place.full, now);
-  const closed = agent === undefined ? undefined : CLOSED[agent.state];
+  const closed = agent === undefined ? undefined : closedWords(agent);
   if (closed !== undefined) return stack(top, text(closed, "muted"));
   if (agent !== undefined && !agent.terminal) return stack(top, ...await printed(host, agent, place, read));
   if (!desktop) return stack(top, text("This agent works in a terminal. Open the desktop app to see it.", "muted"));
@@ -88,15 +97,23 @@ export async function placeOf(host: Host, place: Shown, read: Map<string, Transc
   return stack(top, box(handle, agent === undefined ? SESSION_TASK : named(agent.task)));
 }
 
-/** The task of an agent whose program did not get it whole and sent, to copy into its
- * terminal. Inputs: the bound host and the shown agent. Output: the note or nothing, and null
- * when the host would not say whether there is one. */
-export async function untyped(host: Host, agent: Agent | undefined): Promise<Tree[] | null> {
-  if (agent?.state !== "running" || !agent.terminal || agent.session || !actionable(agent.id)) return [];
+/** How the text an agent was given starts. The host puts its own lines for the owner before it. */
+const GIVEN = "# Project context from CrazyAgent";
+
+/** What the owner is told of the shown agent: the host's lines, such as that Codex did not take
+ * its hooks, and the task its program did not get whole and sent, to copy into its terminal.
+ * Inputs: the bound host, the shown agent and whether that task was dealt with. Output: the
+ * notes or nothing, and null when the host would not say whether there are any. */
+export async function told(host: Host, agent: Agent | undefined, typed: boolean): Promise<Tree[] | null> {
+  if (agent === undefined || agent.session || closedWords(agent) !== undefined || !actionable(agent.id)) return [];
+  if (agent.terminal && agent.state !== "running") return [];
   const read = await given(host, agent.id);
   if (!read.ok) return null;
-  if (!read.value.unsent) return [];
-  return [stack(
+  const first = read.value.chunks[0] ?? "";
+  const lines = first.slice(0, Math.max(0, first.indexOf(GIVEN))).split("\n").filter((line) => line.trim() !== "");
+  const notes = lines.map((line) => el({ kind: "notice", text: line.replace(UNDRAWABLE, " "), tone: "warning" }));
+  if (!agent.terminal || typed || !read.value.unsent) return notes;
+  return [...notes, stack(
     el({ kind: "notice", text: "The task may not have been sent. If it is in the terminal's input box, press Enter there, else copy it in.", tone: "warning" }),
     el({ kind: "field", id: `untyped.${agent.id}`, label: "Task to copy", value: agent.task.replace(UNDRAWABLE, " "), multiline: true }),
     row(button("Done", `typed:${agent.id}`)),

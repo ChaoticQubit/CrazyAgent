@@ -10,11 +10,12 @@ name = "kernel_exec_cap"
 path = "src/lib.rs"
 
 [dependencies]
+crazyagent-kernel-cwd-hold = { path = "../cwd_hold" }
 crazyagent-kernel-processes = { path = "../processes" }
 crazyagent-kernel-sandbox = { path = "../sandbox" }
 
-[target.'cfg(unix)'.dependencies]
-crazyagent-kernel-cwd-hold = { path = "../cwd_hold" }
-
 [dev-dependencies]
 tempfile = "=3.27.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+crazyagent-kernel-sandbox = { path = "../sandbox", features = ["test-support"] }

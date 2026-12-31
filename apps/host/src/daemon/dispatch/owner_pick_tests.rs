@@ -506,27 +506,83 @@ fn a_picked_folder_is_kept_where_it_is_and_its_name_is_then_taken() {
 }
 
 #[test]
+fn a_note_left_out_by_its_name_is_named_before_the_hidden_files() {
+    let rig = rig();
+    let picked = rig.base.join("next");
+    std::fs::write(picked.join("style.md"), "Use tabs.").unwrap();
+    for at in 0..33 {
+        let folder = picked.join(format!("a{at:02}"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(".DS_Store"), "").unwrap();
+    }
+    std::fs::write(picked.join("key-decisions.md"), "Ship weekly.").unwrap();
+    let value = json!(["notes", rig.folder("next")]).to_string();
+    let kept = rig.pick(Picking::KeepFolder, &value);
+    let named = kept["left_out"].as_array().expect("names");
+    assert_eq!((named.len(), &kept["left_out_count"]), (32, &json!(34)));
+    assert_eq!(named[0], "key-decisions.md");
+    assert_eq!(named[1], "a00/.DS_Store");
+}
+
+#[test]
+fn a_file_that_writes_about_keys_stays_with_a_skill_or_hooks_and_out_of_the_notes() {
+    let rig = rig();
+    let picked = rig.base.join("next");
+    let about = ["api-keys.md", "key-rotation.md", "token.md"];
+    for name in about.into_iter().chain(["style.md", "secrets.md"]) {
+        std::fs::write(picked.join(name), "Ship weekly.").unwrap();
+    }
+    let left_out = |purpose: &str| {
+        let value = json!([purpose, rig.folder("next")]).to_string();
+        let kept = rig.pick(Picking::KeepFolder, &value);
+        let mut named: Vec<String> = serde_json::from_value(kept["left_out"].clone()).unwrap();
+        named.sort();
+        named
+    };
+    assert_eq!(left_out("skill"), ["secrets.md"]);
+    assert_eq!(left_out("hooks"), ["secrets.md"]);
+    assert_eq!(
+        left_out("notes"),
+        ["api-keys.md", "key-rotation.md", "secrets.md", "token.md"]
+    );
+}
+
+#[test]
 fn a_picked_folder_is_kept_as_the_apps_own_copy_and_no_path_is_answered() {
     let rig = rig();
+    let skill = |path: &str| json!(["skill", path]).to_string();
     for path in [rig.folder("state"), "/".to_owned(), rig.folder("")] {
         assert_eq!(
-            rig.pick(Picking::KeepFolder, &path),
+            rig.pick(Picking::KeepFolder, &skill(&path)),
             json!({"refused": "folders_unsafe"}),
             "{path}"
         );
     }
     for path in ["relative".to_owned(), rig.folder("nothing")] {
         assert_eq!(
-            rig.pick(Picking::KeepFolder, &path),
+            rig.pick(Picking::KeepFolder, &skill(&path)),
             json!({"refused": "folders_not_folder"}),
             "{path}"
         );
     }
     std::fs::write(rig.base.join("next/SKILL.md"), "body\n").unwrap();
-    let kept = rig.pick(Picking::KeepFolder, &rig.folder("next"));
+    std::fs::write(rig.base.join("next/.env"), "private\n").unwrap();
+    let kept = rig.pick(Picking::KeepFolder, &skill(&rig.folder("next")));
     let id = kept["folder"].as_str().expect("an id").to_owned();
-    assert_eq!(kept, json!({"done": true, "folder": id}));
+    assert_eq!(
+        kept,
+        json!({"done": true, "folder": id, "left_out": [".env"], "left_out_count": 1})
+    );
     let copy = rig.state.join("plugin-folders").join(&id);
     assert_eq!(std::fs::read(copy.join("SKILL.md")).unwrap(), b"body\n");
-    assert_eq!(Picking::KeepFolder.needs(), "folders.write");
+    let kept_for = [
+        ("skill", Some("packs.write")),
+        ("hooks", Some("packs.write")),
+        ("notes", Some("memory.write")),
+        ("folders", None),
+    ];
+    for (purpose, needs) in kept_for {
+        let value = json!([purpose, "/picked"]).to_string();
+        assert_eq!(Picking::KeepFolder.needs(&value), needs, "{purpose}");
+    }
 }

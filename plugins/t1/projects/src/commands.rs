@@ -168,27 +168,7 @@ fn runs_history(line: &str) -> bool {
 
 /// Whether a character draws as nothing or reorders what is drawn around it.
 pub(crate) fn hidden(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{ad}'
-                | '\u{34f}'
-                | '\u{61c}'
-                | '\u{115f}'..='\u{1160}'
-                | '\u{17b4}'..='\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fffb}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
+    matches!(character, '\n' | '\t') || sdk::hidden_char(character)
 }
 
 /// What one line of a script means for the lines after it.
@@ -388,6 +368,34 @@ mod tests {
     use sdk::generated::projects::CommandProblem as P;
 
     #[test]
+    fn every_character_that_is_drawn_as_nothing_is_hidden() {
+        let mut out = Vec::new();
+        for range in [
+            '\u{ad}'..='\u{ad}',
+            '\u{34f}'..='\u{34f}',
+            '\u{61c}'..='\u{61c}',
+            '\u{115f}'..='\u{1160}',
+            '\u{17b4}'..='\u{17b5}',
+            '\u{180b}'..='\u{180f}',
+            '\u{200b}'..='\u{200f}',
+            '\u{202a}'..='\u{202e}',
+            '\u{2060}'..='\u{206f}',
+            '\u{2800}'..='\u{2800}',
+            '\u{3164}'..='\u{3164}',
+            '\u{fe00}'..='\u{fe0f}',
+            '\u{feff}'..='\u{feff}',
+            '\u{ffa0}'..='\u{ffa0}',
+            '\u{fff0}'..='\u{fffb}',
+            '\u{1bca0}'..='\u{1bca3}',
+            '\u{1d173}'..='\u{1d17a}',
+            '\u{e0000}'..='\u{e0fff}',
+        ] {
+            out.extend(range.filter(|c| !super::hidden(*c)));
+        }
+        assert_eq!(out, []);
+    }
+
+    #[test]
     fn a_line_is_offered_only_as_one_simple_command() {
         let longest = format!("echo {}", "a".repeat(507));
         let over = format!("echo {}", "a".repeat(508));
@@ -481,6 +489,11 @@ mod tests {
             ("ls\u{200b}", Some(P::HiddenCharacter)),
             ("echo '\u{2066}'", Some(P::HiddenCharacter)),
             ("ls\u{e0041}", Some(P::HiddenCharacter)),
+            ("ls\u{2800}x", Some(P::HiddenCharacter)),
+            ("ls\u{1d159}", Some(P::HiddenCharacter)),
+            ("ls\u{feff}", Some(P::HiddenCharacter)),
+            ("ls\u{fe0f}", Some(P::HiddenCharacter)),
+            ("ls\u{200d}", Some(P::HiddenCharacter)),
             ("c\u{430}t x", Some(P::LookAlikeCharacter)),
             ("echo \"caf\u{e9}\"", Some(P::LookAlikeCharacter)),
             ("ls\u{a0}x", Some(P::LookAlikeCharacter)),

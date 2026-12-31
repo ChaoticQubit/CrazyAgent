@@ -5,10 +5,15 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
-use super::super::editor::remote::Scheme;
-use super::super::editor::sign_in::{Found, Trust, kept};
+use super::super::editor::address::address;
+use super::super::editor::sign_in::{Found, SignIn, Trust, kept};
 use super::Case;
 use super::editor_reach::Left;
+
+/// Judges what is used without being named on the way to an address.
+fn unasked(trust: &Trust<'_>, to: &str) -> Result<(), String> {
+    trust.unasked(&address(to)?, &SignIn::default())
+}
 
 /// Points a link somewhere else, or makes it.
 fn led(link: &Path, to: &Path) {
@@ -196,6 +201,7 @@ fn a_program_found_by_name_through_a_link_into_the_project_is_not_used() {
         home: case.home(),
         looked_in: vec![looked.clone(), further],
         known: RefCell::default(),
+        all_ssh: None,
     };
     let one = |key: &str, value: &str| Found {
         file: case.home().join(".gitconfig"),
@@ -206,21 +212,104 @@ fn a_program_found_by_name_through_a_link_into_the_project_is_not_used() {
         ("core.sshcommand", "ssh -o IdentitiesOnly=yes", "ssh"),
         ("credential.helper", "own --all", "git-credential-own"),
         ("credential.helper", "!own --all", "own"),
+        ("core.sshcommand", "ssh -o ProxyCommand=own", "own"),
+        ("core.sshcommand", "ssh -oProxyCommand=own", "own"),
+        ("core.sshcommand", "ssh -o 'ProxyCommand own -a'", "own"),
+        ("core.sshcommand", "ssh -o 'ProxyCommand=\"own\" -a'", "own"),
+        ("core.sshcommand", "ssh -o KnownHostsCommand=own", "own"),
+        (
+            "core.sshcommand",
+            "ssh -o 'ProxyCommand own</dev/null'",
+            "own",
+        ),
+        ("core.sshcommand", "ssh -o LocalCommand='exec own'", "own"),
+        ("credential.helper", "!sh -c 'KEY=1 own'", "own"),
     ];
+    let taken = |key: &str, value: &str| {
+        let sign_in = kept(vec![one(key, value)], &trust)?;
+        sign_in.fits(&address("https://a.invalid/x.git")?)
+    };
     for (key, value, name) in settings {
-        kept(vec![one(key, value)], &trust).expect(name);
-        trust.unasked(Scheme::Ssh).unwrap();
+        taken(key, value).expect(name);
+        unasked(&trust, "ssh://a.invalid/x").unwrap();
         led(&looked.join(name), &case.project.join("theirs"));
-        let refused = kept(vec![one(key, value)], &trust).expect_err(name);
+        let refused = taken(key, value).expect_err(name);
         assert!(refused.contains("an agent may change it"), "{refused}");
-        assert_eq!(trust.unasked(Scheme::Ssh).is_err(), name == "ssh");
-        trust.unasked(Scheme::Https).unwrap();
+        assert_eq!(unasked(&trust, "ssh://a.invalid/x").is_err(), name == "ssh");
+        unasked(&trust, "https://a.invalid/x").unwrap();
         fs::remove_file(looked.join(name)).unwrap();
     }
     led(&case.home().join(".netrc"), &case.project.join("netrc"));
-    let refused = trust.unasked(Scheme::Https).unwrap_err();
+    let refused = unasked(&trust, "https://a.invalid/x").unwrap_err();
     assert!(
         refused.starts_with("Your file `~/.netrc` is in"),
         "{refused}"
     );
+}
+
+/// Gives a file a second name in the project, then makes it one of its own again.
+fn doubled(case: &Case, file: &Path, refused: &dyn Fn() -> String) {
+    let second = case.project.join("second");
+    fs::hard_link(file, &second).unwrap();
+    let said = refused();
+    let name = file.strip_prefix(case.home()).unwrap().display();
+    assert!(said.contains(&format!("`~/{name}`")), "{said}");
+    assert!(said.contains("a second name"), "{said}");
+    assert!(!case.went_out());
+    fs::copy(file, case.home().join("copy")).unwrap();
+    fs::rename(case.home().join("copy"), file).unwrap();
+    fs::remove_file(second).unwrap();
+}
+
+#[test]
+fn a_settings_file_with_a_second_name_is_not_used() {
+    let case = Case::following();
+    let ssh = case.home().join(".ssh");
+    fs::create_dir(&ssh).unwrap();
+    case.settings("[include]\n\tpath = ~/more\n");
+    fs::write(case.home().join("more"), "[http]\n\tversion = HTTP/1.1\n").unwrap();
+    fs::write(ssh.join("config"), "Include own\n").unwrap();
+    fs::write(ssh.join("own"), "User o\n").unwrap();
+    for name in [".gitconfig", "more", ".ssh/config", ".ssh/own"] {
+        let refused = || case.reaches("fetch").0.expect_err(name);
+        doubled(&case, &case.home().join(name), &refused);
+    }
+    assert_eq!(case.reaches("fetch").0.unwrap().code, 0);
+
+    fs::remove_file(case.home().join("ssh.log")).unwrap();
+    fs::write(case.home().join(".netrc"), "").unwrap();
+    let trust = Trust {
+        theirs: vec![case.project.clone()],
+        open: Box::new(|_| false),
+        home: case.home(),
+        looked_in: Vec::new(),
+        known: RefCell::default(),
+        all_ssh: None,
+    };
+    let refused = || unasked(&trust, "https://a.invalid/x").unwrap_err();
+    doubled(&case, &case.home().join(".netrc"), &refused);
+    unasked(&trust, "https://a.invalid/x").unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_settings_file_that_only_the_system_can_change_may_have_more_names() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let shared = Path::new("/usr/bin/git");
+    assert!(fs::metadata(shared).unwrap().nlink() > 1);
+    let trust = Trust {
+        theirs: Vec::new(),
+        open: Box::new(|_| false),
+        home: "/home/o".into(),
+        looked_in: Vec::new(),
+        known: RefCell::default(),
+        all_ssh: None,
+    };
+    let found = Found {
+        file: shared.into(),
+        key: "http.version".into(),
+        value: Some("HTTP/1.1".into()),
+    };
+    kept(vec![found], &trust).unwrap();
 }

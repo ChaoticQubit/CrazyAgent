@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
+import { agree, dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
 import { addClaudeAccount, assertNoAccountOutside, assertSealed, closeNetwork, hands, standIn, watch } from "./stand-in.mjs";
 
 /** Adds an MCP server at a web address that wants a key on the pages of the real app, on a
@@ -59,7 +59,7 @@ try {
   await press("Confirm", ".ask-panel", "Quick info");
   const project = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");
-  await closeNetwork({ app, go, settled, until }, project);
+  await closeNetwork({ agree, app, go, settled, until }, project);
 
   await go("#/settings/plugins");
   await press("Add MCP server", ".frame-main", "Command on this computer");

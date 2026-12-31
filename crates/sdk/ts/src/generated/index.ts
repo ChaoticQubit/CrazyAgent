@@ -17,11 +17,13 @@ import * as harness from "./harness.ts";
 import * as installer from "./installer.ts";
 import * as landing from "./landing.ts";
 import * as mcp from "./mcp.ts";
+import * as memory from "./memory.ts";
 import * as message_rows from "./message_rows.ts";
 import * as model from "./model.ts";
 import * as model_rows from "./model_rows.ts";
 import * as model_store from "./model_store.ts";
 import * as net from "./net.ts";
+import * as packs from "./packs.ts";
 import * as process from "./process.ts";
 import * as programs from "./programs.ts";
 import * as project_policy from "./project_policy.ts";
@@ -56,11 +58,13 @@ export {
   installer,
   landing,
   mcp,
+  memory,
   message_rows,
   model,
   model_rows,
   model_store,
   net,
+  packs,
   process,
   programs,
   project_policy,
@@ -173,7 +177,6 @@ export const CAPABILITIES: readonly Capability[] = [
   context.SEARCH,
   context.PROCESS_TEXT,
   context.SAVE_PROCESS_TEXT,
-  context.DEFAULT_PROCESS,
   context.ITEMS,
   context.ADD_ITEM,
   context.DELETE_ITEM,
@@ -193,6 +196,7 @@ export const CAPABILITIES: readonly Capability[] = [
   folders.FILES,
   folders.READ,
   folders.FOUND,
+  folders.LOOK_FOUND,
   folders.DROP,
   folders.SHIPPED,
   folders.KEEP_FOUND,
@@ -242,6 +246,7 @@ export const CAPABILITIES: readonly Capability[] = [
   harness.LIST,
   harness.VERSIONS,
   harness.FIND,
+  harness.REFUSED,
   harness.CHOOSE_PATH,
   harness.SIGN_IN,
   harness.SIGN_IN_STATUS,
@@ -271,6 +276,19 @@ export const CAPABILITIES: readonly Capability[] = [
   mcp.TOOLS,
   mcp.SWITCH_TOOL,
   mcp.RESTORE_TOOLS,
+  memory.NOTES,
+  memory.ADD,
+  memory.APPROVE,
+  memory.REMOVE,
+  memory.PLACE,
+  memory.SETTINGS,
+  memory.SAVE_SETTINGS,
+  memory.PROPOSE,
+  memory.SAVE_UNCHECKED,
+  memory.RECALL,
+  memory.PREVIEW_FOLDER,
+  memory.DROP_FOLDER,
+  memory.IMPORT_FOLDER,
   message_rows.SEND,
   message_rows.REPLY,
   message_rows.WITHDRAW,
@@ -337,9 +355,24 @@ export const CAPABILITIES: readonly Capability[] = [
   model_store.RESETS,
   model_store.REQUEST_RESET,
   net.REQUEST,
+  packs.SKILLS,
+  packs.SKILL,
+  packs.ADD_SKILL,
+  packs.FIND_SKILLS,
+  packs.LOOK_SKILLS,
+  packs.IMPORT_SKILLS,
+  packs.SWITCH_SKILL,
+  packs.REMOVE_SKILL,
+  packs.HOOKS,
+  packs.HOOKS_IN,
+  packs.ADD_HOOKS,
+  packs.SWITCH_HOOK,
+  packs.REMOVE_HOOKS,
+  packs.LEAVE_FOLDER,
   process.INSTALL,
   programs.FIND,
   programs.ELSEWHERE,
+  programs.REFUSED,
   programs.PIN,
   project_policy.CHOICES,
   project_policy.GET,
@@ -351,6 +384,7 @@ export const CAPABILITIES: readonly Capability[] = [
   project_policy.MOVE_STATE,
   project_policy.README,
   project_policy.FILES,
+  project_policy.FOLDER_HISTORY,
   project_rows.PAGE,
   projects.LIST,
   projects.CARDS,

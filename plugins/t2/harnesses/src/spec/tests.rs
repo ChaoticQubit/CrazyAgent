@@ -23,10 +23,10 @@ fn the_catalog_lists_claude_code_then_codex_with_their_programs() {
     assert_eq!(ids, ["claude-code", "codex"]);
     let claude = &catalog()[0];
     assert_eq!(claude.name, "Claude Code");
-    assert_eq!(claude.programs, ["claude", "claude.exe"]);
+    assert_eq!(claude.programs, ["claude", "claude.exe", "claude.cmd"]);
     let codex = &catalog()[1];
     assert_eq!(codex.name, "Codex");
-    assert_eq!(codex.programs, ["codex", "codex.exe"]);
+    assert_eq!(codex.programs, ["codex", "codex.exe", "codex.cmd"]);
     assert_eq!(harness("codex").unwrap().id, "codex");
     assert_eq!(harness("claude-code").unwrap().name, "Claude Code");
 }
@@ -111,6 +111,7 @@ fn the_found_path_filter_keeps_only_absolute_program_paths_outside_refused_folde
         "C:\\Users\\o\\AppData\\Local\\crazyagent\\ENGINE\\setup\\harnesses\\claude.exe",
         "C:\\Users\\o\\AppData\\Roaming\\npm\\CLAUDE.EXE",
         "C:\\Users\\o\\AppData\\Roaming\\npm\\claude.cmd",
+        "C:\\Users\\o\\AppData\\Roaming\\npm\\claude.bat",
         "/Users/o/.local/bin/../bin/claude",
         "/Users/o/.claude/local/Claude",
     ];
@@ -120,6 +121,7 @@ fn the_found_path_filter_keeps_only_absolute_program_paths_outside_refused_folde
             "/opt/homebrew/bin/claude",
             "/Users/o/Library/Application Support/CrazyAgent/engine/setup/harnesses-old/bin/claude",
             "C:\\Users\\o\\AppData\\Roaming\\npm\\CLAUDE.EXE",
+            "C:\\Users\\o\\AppData\\Roaming\\npm\\claude.cmd",
         ]
     );
     let long = "/".to_owned() + &"a".repeat(PATH_BYTES_MAX) + "/claude";

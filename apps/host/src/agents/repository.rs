@@ -13,6 +13,7 @@ use super::land::list::{List, Noted};
 use super::land::settle::UNSETTLED;
 use super::land::steps::at;
 use super::{AgentCaps, failed, rejected};
+use crate::key_files::is_key_file;
 
 /// The most files a first commit may hold.
 const FILES_MAX: usize = 20_000;
@@ -26,8 +27,6 @@ const HEAD_BYTES: u64 = 4096;
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-const SECRET_ENDINGS: [&str; 6] = [".pem", ".p12", ".pfx", ".keystore", ".jks", ".key"];
-const SECRET_STARTS: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
 const SECRET_NAMES: [&str; 5] = [".env", ".envrc", ".netrc", ".npmrc", ".pypirc"];
 const SECRET_WORDS: [&str; 3] = ["secret", "credential", "password"];
 const SECRET_FOLDERS: [&str; 3] = [".aws", ".ssh", ".gnupg"];
@@ -109,8 +108,7 @@ pub(super) fn named_secret(path: &str) -> bool {
     parts.iter().any(|part| SECRET_FOLDERS.contains(part))
         || SECRET_NAMES.contains(&name)
         || name.starts_with(".env.")
-        || SECRET_ENDINGS.iter().any(|end| name.ends_with(end))
-        || SECRET_STARTS.iter().any(|start| name.starts_with(start))
+        || is_key_file(name)
         || SECRET_WORDS.iter().any(|word| name.contains(word))
 }
 
@@ -380,7 +378,7 @@ impl AgentCaps {
         if root.ancestors().skip(1).any(above) {
             return Ok(());
         }
-        let _held = self.held();
+        let _turn = self.held.alone();
         let git = self.git(root);
         if !matches!(found(&git, root)?, Found::None) {
             return Ok(());
@@ -418,7 +416,7 @@ impl AgentCaps {
         digest: &str,
     ) -> Result<Accepted, Refusal> {
         let root = self.project_root(project)?;
-        let _held = self.held();
+        let _turn = self.held.alone();
         let git = self.git(&root);
         let found = found(&git, &root)?;
         if matches!(found, Found::Ready) {

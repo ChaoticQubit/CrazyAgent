@@ -5,16 +5,15 @@ use landing::diff::{self, RawChange};
 use sdk::Refusal;
 
 use super::super::git::{FAILED, Git};
-use super::super::reads::READING;
+use super::super::reads::{Changing, READING};
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, failed};
-use super::below::{Below, Stood};
 use super::ignored::Ignored;
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
-use super::removal::Apart;
 use super::steps::at;
 use super::{links, subject};
+use kernel_storage::folder::{Below, Stood};
 
 /// The refusal of a copy git did not read whole.
 pub(in super::super) const UNREAD: &str = "agents_copy_unread";
@@ -204,58 +203,72 @@ impl AgentCaps {
         shown: &str,
         without: Option<&[String]>,
     ) -> Result<(), Refusal> {
-        let deciding = self.reads.deciding(id, shown)?;
-        let mut held = self.held();
+        let (mut held, still) = self.decision_on(id, shown)?;
         let moved = self.may_discard(&mut held, id, shown)?;
         let record = Self::record(&held, id)?;
         let ignored = Ignored::open(&record).map_err(failed)?;
-        let apart = Apart::new(self, &mut held, id, READING);
-        drop(held);
-        drop(deciding);
-        at("copy apart");
+        held.decides_on(id);
+        drop(still);
         let git = self.git(&record.root);
-        let rest = match shown.is_empty() {
-            true => {
-                let _turn = self.reads.turn();
-                self.rest(&git, &record, &ignored).map_err(failed)
+        let rest = held.apart(|| {
+            at("copy apart");
+            if !shown.is_empty() {
+                return self.shown_rest(&git, &record, shown, moved).map(Ok);
             }
-            false => Ok(self.shown_rest(&git, &record, shown, moved)?),
-        };
-        at("copy read");
+            let _turn = self.reads.turn();
+            Ok(self.rest(&git, &record, &ignored).map_err(failed))
+        })?;
         let done = rest.and_then(|rest| {
-            if shown.is_empty() && rest.lost.is_empty() {
-                return Err(failed(READING));
-            }
-            let mut lost = git.within(git.limits.copy_within, || {
-                let mut lost = links::unlooked(&git, &record, &rest.snapshot);
-                lost.extend(ignored.repositories(&git, &record));
-                lost
-            });
-            at("copy looked through");
-            let _still = self.reads.changing(Some(id))?;
-            let mut held = self.held();
-            super::open(&Self::record(&held, id)?)?;
-            let left_out = git.within(git.limits.copy_within, || {
-                Self::unmoved(&git, &record, &rest, moved)?;
-                at("copy checked");
-                Ok(ignored.set_aside(&git, &record))
-            });
-            lost.extend(left_out.map_err(failed)?);
-            lost.extend(rest.lost.iter().cloned());
+            let (lost, _still) = held.apart(|| {
+                at("copy read");
+                if shown.is_empty() && rest.lost.is_empty() {
+                    return Err(failed(READING));
+                }
+                self.taken_out(&git, &record, &ignored, &rest, moved)
+            })?;
             let record = self.discard_rest(&mut held, id, &rest, lost, without)?;
-            apart.removing(&mut held);
             Ok((rest.part, record))
         });
         match done {
             Ok((part, record)) => {
-                ignored.dropped(part);
-                self.deleted(apart, &record).1.map_err(failed)
+                held.apart(|| ignored.dropped(part));
+                let removed = self.deleted(&mut held, &record);
+                self.disk_told(&record, removed).map_err(failed)
             }
             Err(refused) => {
-                self.back(&ignored, &record);
+                held.apart(|| self.back(&ignored, &record));
                 Err(refused)
             }
         }
+    }
+
+    /// Looks through a copy that was read for a discard, then moves the files git ignores out of it
+    /// once no read looks at it and it is still as it was read. Inputs: the git, the record, its
+    /// files outside the copy, what was read and what another tree is refused with. Output: what a
+    /// discard would lose and the hold on the copies, or the refusal.
+    fn taken_out(
+        &self,
+        git: &Git<'_>,
+        record: &Record,
+        ignored: &Ignored,
+        rest: &Rest,
+        moved: &'static str,
+    ) -> Result<(Lost, Changing<'_>), Refusal> {
+        let mut lost = git.within(git.limits.copy_within, || {
+            let mut lost = links::unlooked(git, record, &rest.snapshot);
+            lost.extend(ignored.repositories(git, record));
+            lost
+        });
+        at("copy looked through");
+        let still = self.reads.changing(Some(&record.id))?;
+        let left_out = git.within(git.limits.copy_within, || {
+            Self::unmoved(git, record, rest, moved)?;
+            at("copy checked");
+            Ok(ignored.set_aside(git, record))
+        });
+        lost.extend(left_out.map_err(failed)?);
+        lost.extend(rest.lost.iter().cloned());
+        Ok((lost, still))
     }
 
     /// Commits the changes of a copy that must be the tree `shown`. Inputs: the git, the record, that
@@ -340,13 +353,13 @@ impl AgentCaps {
     }
 
     /// The refusal of a read, which for a copy git did not read whole has the large files in it held
-    /// as what a discard cannot keep. They are looked for within `copy_within` before the agents are
-    /// held. Inputs: the record and the code.
+    /// as what a discard cannot keep. They are looked for within `copy_within` before anything is
+    /// held, and the caller holds nothing. Inputs: the record and the code.
     pub(in super::super) fn unread_by_read(&self, record: &Record, code: &'static str) -> Refusal {
         if code == UNREAD {
             let git = self.git(&record.root);
             let losses = git.within(git.limits.copy_within, || losses(&git, record));
-            named(&mut self.held(), record, losses);
+            named(&mut self.held.look(), record, losses);
         }
         failed(code)
     }

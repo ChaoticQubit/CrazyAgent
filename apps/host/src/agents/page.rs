@@ -1,9 +1,11 @@
 //! What one answer of a list holds, and taking back a start that never ran.
 
-use sdk::generated::agents::{AgentCount, AgentCounts, AgentList};
+use sdk::generated::agents::{Agent, AgentCount, AgentCounts, AgentList};
 
+use super::hold::Hold;
 use super::records::{Record, State};
 use super::{AgentCaps, Held};
+use sdk::Refusal;
 use std::collections::BTreeMap;
 
 /// Whether an agent is running or waiting to be started again.
@@ -26,7 +28,7 @@ pub(super) fn paged<T>(items: Vec<T>, after: u32) -> (Vec<T>, bool) {
 impl AgentCaps {
     /// Whether the owner's agents show any at all, and any whose work was accepted.
     pub(crate) fn made(&self) -> (bool, bool) {
-        let held = self.held();
+        let held = self.held.look();
         let mut all = held.records.all().peekable();
         let any = all.peek().is_some();
         (any, all.any(|record| record.state == State::Accepted))
@@ -35,11 +37,22 @@ impl AgentCaps {
     /// The task one of a project's agents was started with. Inputs: the project's id and
     /// the agent's. Output: it, none when the project has no record of that agent.
     pub(crate) fn task_of(&self, project: &str, agent: &str) -> Option<String> {
-        self.held()
+        self.held
+            .look()
             .records
             .get(agent)
             .filter(|record| record.project == project)
             .map(|record| record.task.clone())
+    }
+
+    /// What is held for a list of agents: those that ended are settled and what is past its
+    /// time is removed, unless a change is under way.
+    pub(super) fn shown(&self) -> Result<Hold<'_>, Refusal> {
+        self.held.look_settled(|held| {
+            self.reap(held)?;
+            self.expire(held);
+            Ok(())
+        })
     }
 
     /// One page of a project's agents, those at work first and the newest first within each.
@@ -49,14 +62,16 @@ impl AgentCaps {
         project: &str,
         after: u32,
         keep: fn(&Record) -> bool,
+        first: Vec<Agent>,
     ) -> AgentList {
         let mut all: Vec<&Record> = held
             .records
             .all()
             .filter(|record| record.project == project && keep(record))
+            .filter(|record| !held.making.contains(&record.id))
+            .filter(|record| !held.starts.holds(&record.id))
             .collect();
         all.sort_by(|a, b| at_work(b).cmp(&at_work(a)).then_with(|| b.id.cmp(&a.id)));
-        let (page, more) = paged(all, after);
         let chosen = Self::landing_of(held, project)
             .ok()
             .and_then(|landing| landing.branch);
@@ -68,10 +83,9 @@ impl AgentCaps {
             }
             agent
         };
-        AgentList {
-            items: page.into_iter().map(goes).collect(),
-            more,
-        }
+        let all = first.into_iter().chain(all.into_iter().map(goes)).collect();
+        let (items, more) = paged(all, after);
+        AgentList { items, more }
     }
 
     /// The running agents of each project that has any. Input: what is held. Output: at
@@ -92,9 +106,11 @@ impl AgentCaps {
             .live
             .iter()
             .filter(|(id, live)| live.account.is_some() && !held.records.untouched(id))
-            .filter_map(|(id, _)| held.records.get(id));
-        for record in places {
-            *taken.entry(record.project.clone()).or_insert(0) += 1;
+            .filter_map(|(id, _)| held.records.get(id))
+            .map(|record| &record.project);
+        let starting = held.starts.unlaunched(&held.live);
+        for project in places.chain(starting.map(|agent| &agent.project)) {
+            *taken.entry(project.clone()).or_insert(0) += 1;
         }
         let places = taken
             .into_iter()

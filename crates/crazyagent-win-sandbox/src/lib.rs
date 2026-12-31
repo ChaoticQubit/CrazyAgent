@@ -1,10 +1,15 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![cfg_attr(not(windows), forbid(unsafe_code))]
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 pub mod dacl;
+pub mod edit;
+pub mod frames;
 pub mod grants;
 pub mod name;
+pub mod opening;
 pub mod pipe;
+pub mod places;
 pub mod plan;
 /// Test only: lowered principals a test thread impersonates, a restricted token (R4) and the
 /// user's medium duplicate (R6), behind the `test-principals` feature that only a
@@ -15,11 +20,16 @@ pub mod principals;
 compile_error!(
     "test-principals impersonates lowered tokens for tests only and never reaches a release build"
 );
+#[cfg(all(feature = "test-watch", not(debug_assertions)))]
+compile_error!("test-watch makes the helper fail on request and never reaches a release build");
 pub mod private;
 pub mod profile;
 pub mod quote;
 pub mod request;
+pub mod say;
 pub mod snapshot;
+pub mod wait;
+pub mod ways;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -27,7 +37,9 @@ pub use win::runs_under;
 
 #[cfg(windows)]
 pub use win::{
-    BoundaryError, ProcessTree, changeable_part, container_sid, elevated, file_id, final_name,
-    listener_beside, owner_only, program_trusted, release, run, system_folder,
-    unreadable_drive_root, unreadable_read_root, unreadable_root, wait_for_exit,
+    Blocked, BoundaryError, Place, PlaceError, ProcessTree, access_lock, administrators_only,
+    changeable_part, closed_to_agents, container_sid, elevated, elevated_on_request, file_id,
+    final_name, fixed_drives, listener_beside, makes_a_pipe, owner_only, program_trusted, release,
+    run, system_folder, unreadable_drive_root, unreadable_read_root, unreadable_root,
+    wait_for_exit,
 };

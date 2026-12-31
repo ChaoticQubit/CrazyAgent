@@ -74,4 +74,13 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         )
         .map(drop),
     );
+    seen(
+        sdk::generated::project_policy::Provide::folder_history(
+            none.project_policy,
+            "plugin",
+            String::new(),
+            String::new(),
+        )
+        .map(drop),
+    );
 }

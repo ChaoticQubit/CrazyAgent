@@ -1,24 +1,25 @@
 //! Draws the client: the links, the tabs or areas, the pages placed on the route and the
-//! overlay over them. Every word that did not come from this crate is stripped of control
-//! characters before it reaches the terminal.
+//! overlay over them. Every word that did not come from this crate has what cannot be seen
+//! written out before it reaches the terminal.
 
 use std::time::Instant;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::confirm::Prompt;
 use super::places::{LATER_AREA, LATER_TITLE};
 use super::route::Route;
+use super::sheet::{Asked, SHEET_CELLS_MIN};
 use super::terminal_area::{TERMINAL_AREA, TERMINAL_TITLE};
 use super::view::FOCUS_MARK;
 use super::{App, Instance, Item};
 use crate::glyphs::Glyphs;
 use crate::modal::draw_lines;
 use crate::render;
-use crate::text::{join, styled, wrap};
+use crate::text::{join, seen, squeeze, styled, wrap};
 use crate::theme::{Role, Theme};
 
 const NAV_CELLS: u16 = 30;
@@ -29,22 +30,18 @@ const FROZEN: &str = "This page will not update by itself.";
 const UNCERTAIN: &str =
     "We couldn't confirm that change. The page shows what the app has now. Esc dismisses this.";
 
-/// A text from outside this crate as the terminal may draw it: no control and no bidi
-/// character, a line break as a space. Input: the text. Output: the plain text.
+/// A text from outside this crate as the terminal may draw it on one line: every character
+/// that cannot be seen is written out as its code, a line break is a space. Input: the text.
+/// Output: the plain text.
 pub fn plain(text: &str) -> String {
-    text.chars()
-        .map(|c| if c == '\n' { ' ' } else { c })
-        .filter(|&c| !::ui::is_refused_control(c) && !::ui::is_bidi_control(c) && c != FOCUS_MARK)
-        .collect()
+    seen(&text.replace(['\n', '\t'], " "))
 }
 
 /// A value the owner decides on as the terminal may draw it: every character that cannot be
 /// seen or that reorders the text is written out as its code. Input: the text. Output: the
 /// text, with its line breaks.
 pub(super) fn spelled(text: &str) -> String {
-    ::ui::visible_text(text)
-        .replace(FOCUS_MARK, "")
-        .replace('\t', " ")
+    seen(&text.replace('\t', " "))
 }
 
 /// One row of a sheet. Only its first line starts at the edge, so no value can look like a
@@ -52,7 +49,7 @@ pub(super) fn spelled(text: &str) -> String {
 pub(super) fn fact(label: &str, value: &str, width: usize) -> Vec<Line<'static>> {
     const INDENT: &str = "  ";
     let room = width.saturating_sub(INDENT.len()).max(1);
-    let lines = wrap(&format!("{label}: {value}"), room).into_iter();
+    let lines = wrap(&squeeze(&format!("{label}: {value}")), room).into_iter();
     lines
         .enumerate()
         .map(|(at, line)| match at {
@@ -262,31 +259,32 @@ fn body(app: &App, width: u16, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'stat
 
 /// The owner's prompt, alone on the screen so no page can imitate or cover it. The keys
 /// that answer it stay on the last line however long the input is.
-fn confirmation(app: &mut App, prompt: &Prompt, buffer: &mut Buffer, area: Rect, theme: &Theme) {
-    let width = area.width.max(PAGE_CELLS_MIN);
-    let mut lines = paragraphs("Confirm this change", Role::Heading, width, theme);
+fn confirmation(
+    app: &mut App,
+    prompt: &Prompt,
+    buffer: &mut Buffer,
+    area: Rect,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) {
+    let width = area.width.max(SHEET_CELLS_MIN);
+    let mut rows = paragraphs("Confirm this change", Role::Heading, width, theme);
     let asks = format!("{} asks to run {}", prompt.asker, prompt.capability);
-    lines.extend(paragraphs(&asks, Role::Warning, width, theme));
-    lines.push(Line::default());
+    rows.extend(paragraphs(&squeeze(&asks), Role::Warning, width, theme));
+    rows.push(Line::default());
     for (name, value) in &prompt.fields {
-        lines.extend(fact(name, value, usize::from(width)));
+        rows.extend(fact(name, value, usize::from(width)));
     }
-    let room = usize::from(area.height).saturating_sub(2).max(1);
-    app.asks.scroll = app.asks.scroll.min(lines.len().saturating_sub(room));
-    let more = lines.len() > room;
-    let mut shown: Vec<Line<'static>> =
-        lines.into_iter().skip(app.asks.scroll).take(room).collect();
-    shown.resize(room, Line::default());
-    let rest = if more {
-        "  PgUp PgDn shows the rest."
-    } else {
-        ""
+    let asked = Asked {
+        needed: rows.len(),
+        rows,
+        keys: "y confirms. n or Esc cancels.",
     };
-    let keys = format!("y confirms. n or Esc cancels.{rest}");
-    shown.push(Line::default());
-    shown.push(styled(keys, Role::Accent, theme));
-    draw_lines(buffer, area, &shown);
-    app.prompt_drawn(Instant::now());
+    if let Some(sheet) = app.prompt_sheet() {
+        let size = (area.width, area.height);
+        let lines = sheet.lay(size, asked, theme, Instant::now());
+        draw_lines(buffer, area, &lines, glyphs);
+    }
 }
 
 /// A label cut to a width from its start, so a long path keeps its file name.
@@ -295,13 +293,20 @@ fn tail(label: String, cells: usize, ellipsis: &str) -> String {
         return label;
     }
     let room = cells.saturating_sub(crate::text::width(ellipsis));
+    let span = Span::raw(&label);
     let mut used = 0;
-    let kept = label.char_indices().rev().take_while(|(_, c)| {
-        used += crate::text::char_width(*c);
+    let mut kept: Vec<&str> = span
+        .styled_graphemes(Style::default())
+        .map(|drawn| drawn.symbol)
+        .collect();
+    kept.reverse();
+    let whole = kept.iter().take_while(|drawn| {
+        used += crate::text::width(drawn);
         used <= room
     });
-    let from = kept.last().map_or(label.len(), |(at, _)| at);
-    format!("{ellipsis}{}", &label[from..])
+    kept.truncate(whole.count());
+    kept.reverse();
+    format!("{ellipsis}{}", kept.concat())
 }
 
 /// Go to, alone on the screen: the typed query over the rows it matches, those around the
@@ -327,7 +332,15 @@ fn go_to(app: &App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Gly
         .saturating_sub(lines.len() + end.len())
         .max(1);
     let selected = open.at(&matches);
+    let room = match matches.len() > room {
+        true => room.saturating_sub(2).max(1),
+        false => room,
+    };
     let first = (selected + 1).saturating_sub(room);
+    let hidden = || styled(glyphs.ellipsis.to_owned(), Role::Muted, theme);
+    if first > 0 {
+        lines.push(hidden());
+    }
     for (at, target) in matches.iter().enumerate().skip(first).take(room) {
         let kind = match target.kind.as_str() {
             "" => String::new(),
@@ -349,24 +362,27 @@ fn go_to(app: &App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Gly
             lines.push(join(line));
         }
     }
+    if first + room < matches.len() {
+        lines.push(hidden());
+    }
     if matches.is_empty() {
         lines.push(styled("No match", Role::Muted, theme));
     }
     lines.extend(end);
-    draw_lines(buffer, area, &lines);
+    draw_lines(buffer, area, &lines, glyphs);
 }
 
 /// Draws the whole client. Inputs: the client, the buffer, its area, the theme and the
 /// glyphs. The client keeps the scroll that shows its focus.
 pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) {
     let width = area.width.max(PAGE_CELLS_MIN);
-    let size = (width, area.height);
+    let size = (area.width, area.height);
     if let Some(lines) = app.owner_lines(size, theme, glyphs.ascii, Instant::now()) {
-        draw_lines(buffer, area, &lines);
+        draw_lines(buffer, area, &lines, glyphs);
         return;
     }
     if let Some(prompt) = app.prompt() {
-        confirmation(app, &prompt, buffer, area, theme);
+        confirmation(app, &prompt, buffer, area, theme, glyphs);
         return;
     }
     if app.go_to.is_some() {
@@ -389,11 +405,17 @@ pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyph
         }
     }
     app.scroll = app.scroll.min(body.len().saturating_sub(room));
+    let past = match (app.scroll > 0, app.scroll + room < body.len()) {
+        (true, true) => "More above and below.   ",
+        (true, false) => "More above.   ",
+        (false, true) => "More below.   ",
+        (false, false) => "",
+    };
     let mut lines = head;
     lines.extend(body.into_iter().skip(app.scroll).take(room));
     lines.resize(usize::from(area.height).saturating_sub(1), Line::default());
-    lines.push(styled(KEY_BAR, Role::Muted, theme));
-    draw_lines(buffer, area, &lines);
+    lines.push(styled([past, KEY_BAR].concat(), Role::Muted, theme));
+    draw_lines(buffer, area, &lines, glyphs);
     if !app.overlay {
         return;
     }
@@ -404,5 +426,7 @@ pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyph
     }
 }
 
+#[cfg(test)]
+mod sheet_tests;
 #[cfg(test)]
 mod tests;

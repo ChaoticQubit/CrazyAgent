@@ -28,6 +28,7 @@ mod render;
 mod screen;
 pub mod style;
 mod table;
+mod turn;
 #[cfg(target_os = "macos")]
 mod view;
 #[cfg(target_os = "macos")]

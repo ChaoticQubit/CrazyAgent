@@ -14,7 +14,12 @@ const MODEL = "made-up-model";
 const KEY = "made-up-key";
 const ASKED = /^(GET \/v1\/models|POST \/v1\/(messages|messages\/count_tokens|responses))(\?[^ ]*)?$/u;
 const DENIED = /Sandbox: (.+?)\((\d+)\) deny\(\d+\) network-outbound (.*)$/u;
+const TOLD_AT = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d+) /u;
 const SAMPLE_MS = 100;
+/** How long before it was first seen and after it was last seen a process may have been refused:
+ * the system tells a refusal late, and gives the number to another process much later. */
+const BEFORE_MS = 2_000;
+const AFTER_MS = 10_000;
 /** The socket a name lookup goes through. */
 const LOOKUP = "/private/var/run/mDNSResponder";
 /** The ports the host's key relays listen on, on macOS. */
@@ -134,8 +139,8 @@ export function addCodexAccount(state, url) {
 
 /** Sets the project's network to None on its Agent access screen, and fails unless a fresh read of
  * that screen shows it was saved. Without this an agent's sandbox has a proxy to every public
- * address. Inputs: the app, its navigation and the project id. */
-export async function closeNetwork({ app, go, settled, until }, project) {
+ * address. Inputs: the app, its navigation, the yes to a sheet and the project id. */
+export async function closeNetwork({ agree, app, go, settled, until }, project) {
   await until("the project's network saved as None", async () => {
     await go(`#/project/${project}/overview`);
     await go(`#/project/${project}/settings-access`);
@@ -146,8 +151,7 @@ export async function closeNetwork({ app, go, settled, until }, project) {
     await app.card("None");
     await settled(app);
     await app.tap("Save agent access", ".frame-main");
-    await settled(app);
-    if (await app.page(`return document.querySelector(".ask-panel") !== null`)) await app.tap("Confirm", ".ask-panel");
+    await agree(app);
     await settled(app);
     return false;
   });
@@ -174,11 +178,31 @@ export function open(profile, port) {
   });
 }
 
-/** The refused connections of a run's own processes. Inputs: the system log's lines and the
- * process ids. Output: program and target of each. */
-export function refused(lines, pids) {
-  return lines.map((line) => DENIED.exec(line)).filter((found) => found !== null && pids.has(Number(found[2])))
-    .map((found) => `${found[1]} ${found[3]}`);
+/** Notes the processes that run now, each with the spans it was seen in. Inputs: the spans by
+ * process id, the ids and the time. Output: the spans, changed in place. */
+export function sighted(seen, pids, now) {
+  for (const pid of pids) {
+    const spans = seen.get(pid) ?? [];
+    const last = spans.at(-1);
+    if (last !== undefined && now - last.to <= AFTER_MS) last.to = now;
+    else spans.push({ from: now, to: now });
+    seen.set(pid, spans);
+  }
+  return seen;
+}
+
+/** The refused connections of a run's own processes. A line that tells no time counts whenever
+ * its process was seen. Inputs: the system log's lines and the spans each process id was seen
+ * in. Output: program and target of each. */
+export function refused(lines, seen) {
+  return lines.flatMap((line) => {
+    const found = DENIED.exec(line);
+    const spans = seen.get(Number(found?.[2])) ?? [];
+    const told = TOLD_AT.exec(line);
+    const at = told === null ? null : new Date(`${told[1]}T${told[2]}`).getTime();
+    const ours = spans.some(({ from, to }) => at === null || (at >= from - BEFORE_MS && at <= to + AFTER_MS));
+    return ours ? [`${found[1]} ${found[3]}`] : [];
+  });
 }
 
 /** Parts the refused connections into name lookups and the rest. The real harnesses look
@@ -204,8 +228,8 @@ export async function watch(pids) {
     }, Boolean, 30_000);
   };
   await heard("starting").catch((error) => { log.kill(); throw error; });
-  const seen = new Set();
-  const timer = setInterval(() => { for (const pid of pids()) seen.add(pid); }, SAMPLE_MS);
+  const seen = new Map();
+  const timer = setInterval(() => sighted(seen, pids(), Date.now()), SAMPLE_MS);
   return {
     async assertNone() {
       await heard("ending");

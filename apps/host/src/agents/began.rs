@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use kernel_sandbox::paths;
@@ -5,15 +6,28 @@ use kernel_sandbox::policy::{AgentAccess, AgentNetwork, ToolCacheScope};
 use kernel_sandbox::shared_folders::{SharedAccess, SharedFolders, SharedScope};
 use kernel_sandbox::toolchains::Toolchain;
 
+use serde::{Deserialize, Serialize};
+
+use super::home_caches::Carried;
 use crate::layout::shell_access;
 use crate::project_policy::LaunchPaths;
 
-/// What a running agent or shell was started with: its level, network, toolchains, hidden
-/// folders and extra read folders, and for an agent its shared folders choice.
-pub(super) struct Began {
+/// What a running agent or shell was started with, and what its home holds of its caches.
+pub(crate) struct Began {
+    pub(crate) had: Had,
+    pub(super) caches: Carried,
+}
+
+/// What a launch gave: its level, network, toolchains, hidden folders and extra read folders,
+/// and for an agent its shared folders choice. Written down, it is read back only whole. Every
+/// field takes part in the names of tool caches, so each is in one order for the same choices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Had {
     access: AgentAccess,
     network: AgentNetwork,
     toolchains: Vec<Toolchain>,
+    #[serde(deserialize_with = "Option::deserialize")]
     shared: Option<SharedFolders>,
     hidden: Vec<PathBuf>,
     reads: Vec<PathBuf>,
@@ -23,20 +37,27 @@ pub(super) struct Began {
 impl Began {
     /// Whether it runs inside a sandbox.
     pub(super) fn confined(&self) -> bool {
-        self.access != AgentAccess::Full
+        self.had.access != AgentAccess::Full
     }
 
     /// What a launch gets. Inputs: the launch's paths and the project's folder.
-    pub(super) fn under(paths: &LaunchPaths, project: &Path) -> Self {
+    pub(crate) fn under(paths: &LaunchPaths, project: &Path) -> Self {
         let policy = paths.policy();
-        Self {
+        let mut shared = policy.shared_folders.clone();
+        shared.chosen.sort();
+        shared.secrets.sort();
+        let had = Had {
             access: policy.access,
             network: policy.network,
             toolchains: policy.allowed(project),
-            shared: Some(policy.shared_folders.clone()),
+            shared: Some(shared),
             hidden: settled(paths.hidden_folders()),
             reads: settled(paths.read_folders()),
             shared_cache: policy.tool_cache == ToolCacheScope::Shared,
+        };
+        Self {
+            had,
+            caches: Carried::default(),
         }
     }
 
@@ -44,8 +65,8 @@ impl Began {
     /// folder to writes, and whether it holds a tool cache. Output: the same, holding no
     /// writing and no shared cache where it was given none.
     pub(super) fn granted(mut self, writable: bool, cached: bool) -> Self {
-        self.shared_cache &= cached;
-        if let Some(shared) = &mut self.shared
+        self.had.shared_cache &= cached;
+        if let Some(shared) = &mut self.had.shared
             && !writable
         {
             shared.access = SharedAccess::ReadOnly;
@@ -53,18 +74,30 @@ impl Began {
         self
     }
 
+    /// Holds what the run's home carries. Input: it. Output: the same.
+    pub(super) fn carrying(mut self, caches: Carried) -> Self {
+        self.caches = caches;
+        self
+    }
+
     /// What the owner's project shell gets, at the level [`shell_access`] gives and with no
     /// shared folders choice. Inputs: the launch's paths and the project's folder.
     pub(super) fn shell(paths: &LaunchPaths, project: &Path) -> Self {
-        Self {
-            access: shell_access(paths.policy().access),
-            shared: None,
-            shared_cache: false,
-            ..Self::under(paths, project)
-        }
+        let mut began = Self::under(paths, project);
+        began.had.access = shell_access(paths.policy().access);
+        began.had.shared = None;
+        began.had.shared_cache = false;
+        began
     }
 
-    /// Whether this holds more than a launch would get now. Input: what it would get.
+    /// Whether this holds more than a launch would get now, as [`Had::wider_than`] tells.
+    pub(super) fn wider_than(&self, now: &Self) -> bool {
+        self.had.wider_than(&now.had)
+    }
+}
+
+impl Had {
+    /// Whether this holds more than another launch gets. Input: what that one gets, called now.
     /// Output: true for a wider level and, unless the level now is Full access, which
     /// limits none of them, for a wider network, a toolchain no longer allowed, a folder or
     /// shared-back secret no longer shared, folders that are now Read-only, a folder now
@@ -88,12 +121,13 @@ impl Began {
     }
 }
 
-/// Each saved folder as the disk names it now, one that cannot be resolved as written.
+/// Each saved folder as the disk names it now, one that cannot be resolved as written, sorted and
+/// each once.
 fn settled(folders: &[String]) -> Vec<PathBuf> {
-    folders
-        .iter()
-        .map(|text| paths::canonical(Path::new(text)).unwrap_or_else(|_| PathBuf::from(text)))
-        .collect()
+    let named =
+        |text: &String| paths::canonical(Path::new(text)).unwrap_or_else(|_| PathBuf::from(text));
+    let each: BTreeSet<PathBuf> = folders.iter().map(named).collect();
+    each.into_iter().collect()
 }
 
 /// Whether one of `folders` is neither one of `covering` nor inside one.

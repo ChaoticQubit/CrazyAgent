@@ -150,6 +150,7 @@ impl EditorHost {
                         "webview_port": info.port,
                         "token_file": info.token_file,
                         "workspace": info.workspace,
+                        "network_open": info.network_open,
                     }),
                     Answer::Starting => json!({ "starting": true }),
                 })
@@ -162,7 +163,11 @@ impl EditorHost {
             },
             Action::Touch { project } => {
                 let running = self.held(&project, true)?;
-                Ok(json!({ "running": running, "unsaved": self.servers.unsaved(&project) }))
+                Ok(json!({
+                    "running": running,
+                    "unsaved": self.servers.unsaved(&project),
+                    "address": self.servers.address(&project),
+                }))
             }
             Action::Seats {} => {
                 let open = self.servers.running().into_iter().map(|project| {

@@ -26,6 +26,11 @@ pub mod warden;
 /// Each grant checks its input and returns `Invalid` for one the profile cannot hold.
 mod allows;
 
+/// The rule writer that keeps a project's hidden folders closed in every copy of the project.
+mod hidden_copies;
+mod hidden_held;
+pub mod readable;
+
 /// The rule writers that turn a sandbox into its Seatbelt profile text, and the install,
 /// command and wrap steps that start an agent under that profile. Input: a built sandbox.
 /// Output: the profile, the installed file and the confined command.
@@ -319,6 +324,7 @@ pub struct ProjectSandbox {
     tool_bin: Option<PathBuf>,
     owner_config: bool,
     job_folder: bool,
+    agent: bool,
     #[cfg(unix)]
     engine_home: Option<bool>,
 }
@@ -432,6 +438,7 @@ impl ProjectSandbox {
             tool_bin: None,
             owner_config: false,
             job_folder: false,
+            agent: false,
             #[cfg(unix)]
             engine_home: None,
         })

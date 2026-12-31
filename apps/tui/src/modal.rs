@@ -1,7 +1,7 @@
 use crate::glyphs::Glyphs;
 use crate::keys::Key;
 use crate::render::MODAL_WIDTH_MIN;
-use crate::text::{cut, join, pad, width};
+use crate::text::{cut, join, line_width, pad, width};
 use crate::theme::{Role, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -15,9 +15,15 @@ const SCROLL_ROWS_MIN: usize = 5;
 
 /// Writes lines down an area from its first row, each cut at its width.
 /// Inputs: buffer, area and lines. Output: none; lines past the last row are not drawn.
-pub fn draw_lines(buffer: &mut Buffer, area: Rect, lines: &[Line<'static>]) {
+pub fn draw_lines(buffer: &mut Buffer, area: Rect, lines: &[Line<'static>], glyphs: &Glyphs) {
+    let wide = usize::from(area.width);
     for (row, line) in (area.y..area.bottom()).zip(lines) {
-        buffer.set_line(area.x, row, line, area.width);
+        if line_width(line) > wide {
+            let marked = pad(line.clone(), wide, glyphs);
+            buffer.set_line(area.x, row, &marked, area.width);
+        } else {
+            buffer.set_line(area.x, row, line, area.width);
+        }
     }
 }
 
@@ -148,7 +154,7 @@ impl Modal {
             cell.reset();
             cell.set_style(theme.paint.unwrap_or_default());
         }
-        draw_lines(buffer, boxed, &lines);
+        draw_lines(buffer, boxed, &lines, glyphs);
         Rect::new(
             boxed.x + 2,
             boxed.y + 1,

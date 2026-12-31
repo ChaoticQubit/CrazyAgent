@@ -67,12 +67,12 @@ const CATALOG: [Harness; 2] = [
     Harness {
         id: "claude-code",
         name: "Claude Code",
-        programs: &["claude", "claude.exe"],
+        programs: &["claude", "claude.exe", "claude.cmd"],
     },
     Harness {
         id: "codex",
         name: "Codex",
-        programs: &["codex", "codex.exe"],
+        programs: &["codex", "codex.exe", "codex.cmd"],
     },
 ];
 

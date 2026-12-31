@@ -7,11 +7,11 @@ use landing::{Verb, tree};
 use super::super::AgentCaps;
 use super::super::git::Git;
 use super::super::records::Record;
-use super::below::Below;
 use super::ignored;
 use super::large::UNREAD;
 use super::lost::{self, Loss, Lost};
 use crate::plain_file;
+use kernel_storage::folder::Below;
 
 /// The refusal of an accept that would leave files or commits behind in the agent's copy.
 pub(super) const LEAVES: &str = "agents_accept_leaves_files";

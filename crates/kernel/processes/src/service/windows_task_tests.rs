@@ -175,3 +175,41 @@ fn a_written_windows_task_is_judged_by_the_engine_it_names() -> TestResult {
     assert!(!own.runs_another_program());
     Ok(())
 }
+
+/// A definition that is there and cannot be read, in the wrong encoding or cut in the middle
+/// of a character, is told apart from none, and an installed app's repair sets it up again
+/// while a build folder's engine leaves it.
+#[test]
+fn a_definition_that_cannot_be_read_is_set_up_again() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let hooks = Hooks {
+        reported_version: |_| None,
+        prepare_root: |_| Ok(()),
+        private_folder: |_| Ok(()),
+        is_private_folder: |_| true,
+    };
+    for (platform, unread) in [
+        (Platform::Windows, &b"another program"[..]),
+        (Platform::Windows, &[0xff, 0xfe, 0x41]),
+        (Platform::MacOs, &[0xff, 0xfe, 0x41]),
+        (Platform::Linux, &[0xff, 0xfe, 0x41]),
+    ] {
+        let place = tempfile::tempdir_in(folder.path())?;
+        let mut own = service(platform);
+        own.executable = place.path().join("crazyagent-host");
+        own.root = place.path().join("engine");
+        own.home = Some(place.path().to_path_buf());
+        own.definition = place.path().join("definition");
+        at(&own.executable, std::fs::write(&own.executable, ""))?;
+        assert!(!own.unreadable(), "{platform:?}: none is installed");
+        write_definition(&own.definition, &own.definition_text().unwrap(), platform)?;
+        assert!(!own.unreadable(), "{platform:?}: its own");
+        at(&own.definition, std::fs::write(&own.definition, unread))?;
+        assert!(own.unreadable(), "{platform:?}: {unread:?}");
+        let repair = || own.repair(&own.executable, true, false, &hooks);
+        assert!(matches!(repair(), Repair::Start), "{platform:?}");
+        std::fs::write(place.path().join("uninstall.exe"), "")?;
+        assert!(matches!(repair(), Repair::Install), "{platform:?}");
+    }
+    Ok(())
+}

@@ -24,10 +24,9 @@ const draw = async (plugin) => (await plugin.render({ page: "changes", target })
 
 const STOPPED = {
   agents_accept_leaves_files: /^Nothing was accepted: .*only a link, and its files and commits would stay behind\. The project's Activity names the folder\. .*then accept\.$/mu,
-  agents_copy_removing: /^The agent's copy is still being deleted\. Try again in a moment\.$/mu,
 };
 
-test("an accept that would leave files behind, or comes while the copy is deleted, says so", async () => {
+test("an accept that would leave files behind says so", async () => {
   for (const [code, words] of Object.entries(STOPPED)) {
     const over = { "agent_desk.accept": refused(code) };
     const plugin = await loadPlugin("changes-ui", fixtures(["@.@@ -1,1 +1,1 @@", "+.new"], over));

@@ -5,7 +5,7 @@ use sdk::Refusal;
 use super::super::records::{Record, State};
 use super::super::writer::{boot, since_boot};
 use super::super::{AgentCaps, Held, now_ms};
-use super::below::{Below, Stood};
+use kernel_storage::folder::{Below, Stood};
 
 /// The refusal while another git holds the index the host reads an agent's copy with.
 pub(in super::super) const LOCKED: &str = "agents_copy_locked";
@@ -25,7 +25,7 @@ impl AgentCaps {
         let id = record.id.as_str();
         let gone = matches!(record.state, State::Stopped | State::Finished)
             && !held.live.contains_key(id)
-            && !held.apart.contains_key(id)
+            && held.deciding.as_deref() != Some(id)
             && !record.writer.may_remain(boot())
             && self.reads.none_of(id);
         if !gone {
@@ -50,7 +50,7 @@ impl AgentCaps {
 
     /// [`AgentCaps::unlocked`] before a read of an agent's copy. Input: the agent's id.
     pub(in super::super) fn unlocked_for(&self, id: &str) -> Result<(), Refusal> {
-        let held = self.held();
+        let held = self.held.look();
         self.unlocked(&held, &Self::record(&held, id)?);
         Ok(())
     }

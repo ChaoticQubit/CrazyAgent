@@ -478,7 +478,7 @@ fn a_private_folder_and_file_carry_no_label_of_their_own() {
 /// V244-WIN-SAVE-CHANNEL-ROOT-LABEL (leader 06:32, #524 r3 sec LOW): a plain private folder
 /// already there takes its store's label once it is judged private, and so does a file
 /// already in it, so a store gets its label whatever made it first; a folder another account
-/// owns is refused as before and keeps no label.
+/// owns is refused as before and keeps no label, which only an administrator can prepare.
 #[test]
 fn an_existing_plain_folder_takes_its_store_label_only_once_judged_private() {
     let root = scratch("relabel");
@@ -493,6 +493,10 @@ fn an_existing_plain_folder_takes_its_store_label_only_once_judged_private() {
     );
     drop(held);
     std::fs::remove_dir_all(&root).unwrap();
+    if !crazyagent_win_sandbox::elevated().unwrap() {
+        println!("not run: only an administrator can give a folder to another account");
+        return;
+    }
     let foreign = scratch("relabel-foreign");
     drop(private::dir(&foreign).unwrap());
     run(

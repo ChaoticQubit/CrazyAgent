@@ -2,7 +2,7 @@
 //! Codex is named them by `-c` words, which a project's `.codex/config.toml` cannot replace.
 
 use std::collections::HashSet;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 use kernel_sandbox::grants::reserved_port;
@@ -11,6 +11,7 @@ use kernel_sandbox::policy::AgentNetwork;
 use kernel_sandbox::ports::{BRIDGE_PORT_MIN, REMOTES_MAX};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_security::secret::{SecretString, Zeroizing};
+use kernel_storage::private_files;
 use sdk::Refusal;
 use sdk::launch::{Bundle, Runs, Server, ToolOff};
 use serde_json::{Value, json};
@@ -21,9 +22,18 @@ use super::reach::Reach;
 use super::relay::Guarded;
 
 mod codex_hooks;
+pub(super) mod codex_skills;
+#[cfg(all(test, unix))]
+mod codex_skills_tests;
 mod guarded;
 #[cfg(all(test, unix))]
 mod guarded_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod hooks_tests;
+#[cfg(all(test, unix))]
+mod import_store_tests;
+#[cfg(all(test, unix))]
+mod import_tests;
 mod keys;
 #[cfg(all(test, unix))]
 mod keys_tests;
@@ -31,7 +41,11 @@ mod keys_tests;
 mod launch_tests;
 #[cfg(all(test, unix))]
 mod mcp_tests;
+#[cfg(all(test, unix))]
+mod memory_tests;
 mod packs;
+#[cfg(all(test, unix))]
+mod skills_tests;
 #[cfg(test)]
 mod tests;
 
@@ -58,7 +72,6 @@ const VARIABLE: &str = "${";
 
 const NAME_BYTES_MAX: usize = 64;
 const TOOL_BYTES_MAX: usize = 128;
-const COMMAND_BYTES_MAX: usize = 4096;
 
 /// The most instruction sections of one launch and their bytes together: the lists of
 /// memories, skills, tools and memory tools a plugin keeps within 13, 8, 3 and a half KB.
@@ -85,7 +98,8 @@ const CODEX_NONE: [&str; 2] = ["-c", "mcp_servers={}"];
 /// Joins what each plugin gives. Input: their bundles. Output: one, or the refusal of a
 /// launch past a bound, with a name that is malformed, taken, the app's own or one a harness
 /// drops, or with text that holds hidden characters, a line break where one line is meant, a
-/// variable for Claude Code to fill in or nothing where a harness needs words.
+/// variable for Claude Code to fill in or nothing where a harness needs words. A hook that may
+/// not run refuses no launch: [`Packs::place`] leaves it out and names it.
 pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, Refusal> {
     let mut whole = Bundle::default();
     for part in parts {
@@ -111,10 +125,6 @@ pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, 
         || whole.off.len() > OFF_MAX
         || whole.sections.len() > SECTIONS_MAX
         || texts > SECTION_BYTES_MAX
-        || whole
-            .hooks
-            .iter()
-            .any(|hook| hook.command.len() > COMMAND_BYTES_MAX)
     {
         return failed("agents_bundle_too_large");
     }
@@ -132,22 +142,14 @@ pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, 
             .off
             .iter()
             .all(|off| (1..=TOOL_BYTES_MAX).contains(&off.tool.len()) && one_line(&off.tool))
-        || !whole.hooks.iter().all(|hook| {
-            (1..=NAME_BYTES_MAX).contains(&hook.event.len())
-                && hook.event.bytes().all(|byte| byte.is_ascii_alphabetic())
-        })
     {
         return failed("agents_bundle_name_refused");
     }
-    let titles = whole.sections.iter().map(|section| section.title.as_str());
-    let matchers = whole
-        .hooks
-        .iter()
-        .filter_map(|hook| hook.matcher.as_deref());
+    let mut titles = whole.sections.iter().map(|section| section.title.as_str());
     let mut lines = whole.skills.iter().map(|skill| skill.line.as_str());
     let mut run = whole.servers.iter().flat_map(run_words);
     if shown(&whole).any(ui::hidden_text)
-        || !titles.chain(matchers).all(one_line)
+        || !titles.all(one_line)
         || lines.any(|line| line.trim().is_empty() || line.contains(HEADER_END))
         || run.any(|word| word.contains(VARIABLE))
     {
@@ -174,24 +176,16 @@ fn run_words(server: &Server) -> Vec<&str> {
     }
 }
 
-/// Every text of a bundle that is shown or handed on, names already checked aside.
+/// Every text of a bundle that is shown or handed on, names already checked and hooks aside.
 fn shown(bundle: &Bundle) -> impl Iterator<Item = &str> {
     let servers = bundle.servers.iter().flat_map(run_words);
     let off = bundle.off.iter().map(|off| off.tool.as_str());
     let skills = bundle.skills.iter().map(|skill| skill.line.as_str());
-    let hooks = bundle
-        .hooks
-        .iter()
-        .flat_map(|hook| std::iter::once(hook.command.as_str()).chain(hook.matcher.as_deref()));
     let sections = bundle
         .sections
         .iter()
         .flat_map(|section| [section.title.as_str(), section.text.as_str()]);
-    servers
-        .chain(off)
-        .chain(skills)
-        .chain(hooks)
-        .chain(sections)
+    servers.chain(off).chain(skills).chain(sections)
 }
 
 /// Whether a server name is safe as a JSON key, a TOML key and part of a tool name.
@@ -258,6 +252,9 @@ pub(super) enum Unapplied {
     HooksUnsafe,
     /// An approved hook cannot be copied, or the harness has no event for it.
     HookUnplaced,
+    /// A skill folder of the project cannot be read to its end, so its skills cannot all be
+    /// switched off.
+    ProjectSkills,
 }
 
 /// The servers of one launch.
@@ -362,17 +359,22 @@ impl Servers {
         self
     }
 
+    /// The plugins' servers that are given, without the app's own. Input: the bundle's servers.
+    /// Output: those of them that are not left out.
+    pub(super) fn plugged<'a>(&'a self, servers: &'a [Server]) -> impl Iterator<Item = &'a Server> {
+        servers
+            .iter()
+            .filter(|server| self.given.iter().any(|entry| entry.name == server.name))
+    }
+
     /// The programs of the plugins' command servers that are given. Input: the bundle's
     /// servers. Output: their programs.
     pub(super) fn programs<'a>(&'a self, servers: &'a [Server]) -> impl Iterator<Item = &'a Path> {
-        servers.iter().filter_map(|server| match &server.runs {
-            Runs::Command { program, .. }
-                if self.given.iter().any(|entry| entry.name == server.name) =>
-            {
-                Some(Path::new(program))
-            }
-            _ => None,
-        })
+        self.plugged(servers)
+            .filter_map(|server| match &server.runs {
+                Runs::Command { program, .. } => Some(Path::new(program)),
+                Runs::Url(_) => None,
+            })
     }
 
     /// Leaves out each server by URL the run's network does not reach, so approving one
@@ -608,10 +610,7 @@ pub(super) fn opens(installed: &InstalledSandbox, project: [&Path; 2], folder: &
     if installed.is_unconfined() || !cfg!(target_os = "macos") {
         return true;
     }
-    let Ok(real) = kernel_sandbox::paths::canonical(folder) else {
-        return false;
-    };
-    project.iter().any(|root| real.starts_with(root)) || installed.sandbox().reads(&real)
+    crate::project_policy::caches::opens(installed.sandbox(), project, folder)
 }
 
 /// Whether a sandboxed run reaches a server's address under a network choice.
@@ -674,14 +673,5 @@ fn claude_tool(tool: &str) -> String {
 
 /// Writes a new file that only the owner's account reads, in place of any there.
 fn private(file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
-    if let Err(refused) = std::fs::remove_file(file)
-        && refused.kind() != io::ErrorKind::NotFound
-    {
-        return Err(refused);
-    }
-    let mut fresh = std::fs::OpenOptions::new();
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut fresh, 0o600);
-    let mut made = fresh.create_new(true).write(true).open(file)?;
-    made.write_all(text.as_ref())
+    private_files::fresh(file, text.as_ref())
 }

@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -14,17 +13,21 @@ use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::shared_folders::SharedAccess;
+use kernel_storage::private_files;
 use sdk::Refusal;
 use sdk::launch::{Asked, Role, Server};
 
 use super::account_home::{self, Credential, Handoff, sign_in_home};
+use super::activity;
 use super::began::Began;
 use super::briefed;
 use super::briefed::Given;
 use super::bundle;
 use super::channel::{self, Channel};
+use super::home_caches::{self, Carried, Starting};
 use super::kept::{self, Restored};
 use super::records::Record;
+use super::turn::Turn;
 use super::writer::boot;
 use super::{
     AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected, stopped,
@@ -33,7 +36,7 @@ use super::{
 use super::{clone_git, codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
-use crate::sdk_exec::{Leaves, run_key, torn_down};
+use crate::sdk_exec::{Leaves, run_key};
 
 /// The endpoint a harness with its own sign-in or key and no address of its own reaches.
 const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
@@ -42,10 +45,10 @@ const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
 /// API.
 const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.com"];
 
-/// Why a harness did not start, and whether nothing its launch started may still run.
+/// Why a harness did not start, and what is known of everything its launch started.
 struct Unstarted {
     refusal: Refusal,
-    whole: bool,
+    end: End,
 }
 
 impl Unstarted {
@@ -53,7 +56,10 @@ impl Unstarted {
     fn of(code: &str) -> Self {
         Self {
             refusal: unstarted(code),
-            whole: code != CLEANUP_UNCONFIRMED,
+            end: match code {
+                CLEANUP_UNCONFIRMED => End::Unconfirmed,
+                _ => End::Whole,
+            },
         }
     }
 }
@@ -63,7 +69,7 @@ impl From<Refusal> for Unstarted {
     fn from(refusal: Refusal) -> Self {
         Self {
             refusal,
-            whole: true,
+            end: End::Whole,
         }
     }
 }
@@ -95,7 +101,7 @@ impl AgentCaps {
     /// no terminal or this one continues a conversation.
     pub(super) fn launch(
         &self,
-        held: &mut Held,
+        held: &mut Turn<'_>,
         record: &mut Record,
         picked: &Picked,
         screen: Option<Size>,
@@ -103,7 +109,6 @@ impl AgentCaps {
         if held.closing {
             return Err(failed("agents_host_stopping"));
         }
-        Self::not_apart(held, &record.id)?;
         let spec = known_harness(&record.harness).map_err(rejected)?;
         self.make_room(held)?;
         if held
@@ -144,7 +149,11 @@ impl AgentCaps {
             true => Role::Workflow,
             false => Role::Agent,
         };
-        match self.spawn(record, picked, (start, role), paths, &leaves, screen) {
+        let mut carried = Carried::default();
+        let places = (&leaves, &mut carried);
+        let spawned =
+            held.apart(|| self.spawn(record, picked, (start, role), paths, places, screen));
+        match spawned {
             Ok(Spawned {
                 run,
                 driver,
@@ -184,7 +193,7 @@ impl AgentCaps {
                     Err(code) => {
                         let end = self.end_run(owner, run);
                         drop(credential);
-                        torn_down(&leaves.folder, &leaves.profile);
+                        home_caches::leave(&self.layout, carried, end, &leaves);
                         Self::written_by(held, record, |writer| writer.ended(end == End::Whole))?;
                         return stopped(end).and(Err(failed(code)));
                     }
@@ -222,7 +231,7 @@ impl AgentCaps {
                         usage,
                         leaves,
                         _installed: installed,
-                        began,
+                        began: began.carrying(carried),
                         read_at: Instant::now(),
                         _proxy: proxy,
                         _relay: relay,
@@ -232,9 +241,9 @@ impl AgentCaps {
                 );
                 Ok(())
             }
-            Err(Unstarted { refusal, whole }) => {
-                torn_down(&leaves.folder, &leaves.profile);
-                Self::written_by(held, record, |writer| writer.ended(whole))?;
+            Err(Unstarted { refusal, end }) => {
+                home_caches::leave(&self.layout, carried, end, &leaves);
+                Self::written_by(held, record, |writer| writer.ended(end == End::Whole))?;
                 Err(refusal)
             }
         }
@@ -272,7 +281,7 @@ impl AgentCaps {
                 base: &record.base,
             };
             match record.own_branch {
-                true => copy.renewed(),
+                true => copy.renewed(&|folder| self.put_away(record, folder)),
                 false => copy.judged(),
             }
             .map_err(failed)?;
@@ -286,7 +295,7 @@ impl AgentCaps {
         picked: &Picked,
         (start, role): (Vec<String>, Role),
         paths: LaunchPaths,
-        leaves: &Leaves,
+        (leaves, carried): (&Leaves, &mut Carried),
         screen: Option<Size>,
     ) -> Result<Spawned, Unstarted> {
         let text = |path: &Path| {
@@ -368,11 +377,23 @@ impl AgentCaps {
         let channel = self
             .desk
             .as_ref()
-            .filter(|_| cfg!(target_os = "macos") && !ask_off)
-            .map(|desk| Channel::open(Arc::clone(desk), &record.id, &record.project))
+            .filter(|_| cfg!(target_os = "macos"))
+            .map(|desk| {
+                let from = activity::who(record);
+                Channel::open(
+                    Arc::clone(desk),
+                    &record.id,
+                    &record.project,
+                    &from,
+                    !ask_off,
+                )
+            })
             .transpose()
             .map_err(|_| failed("agents_channel_unavailable"))?;
-        let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
+        let asking = channel
+            .as_ref()
+            .filter(|_| !ask_off)
+            .map_or("", |_| channel::tool::ASK_RULE);
         let bounded = (access != AgentAccess::Full).then_some(choice);
         let saved = |server: &Server, kept: &str| self.desk.as_deref()?.server_key(server, kept);
         let ask = channel.as_ref().map(Channel::server);
@@ -402,6 +423,7 @@ impl AgentCaps {
             bundle::Unapplied::HooksPath => failed("agents_hooks_home_unusable"),
             bundle::Unapplied::HooksUnsafe => failed("agents_hooks_folder_unsafe"),
             bundle::Unapplied::HookUnplaced => failed("agents_bundle_hook_unplaced"),
+            bundle::Unapplied::ProjectSkills => failed("agents_project_skills_unread"),
         };
         let packs = bundle::Packs::place(
             &added.skills,
@@ -416,7 +438,7 @@ impl AgentCaps {
         let opened = paths
             .clone()
             .starting(servers.programs(&added.servers), [&record.root, &worktree])
-            .caching(&record.id);
+            .caching(&record.id, picked.id, servers.plugged(&added.servers));
         let installed = agent_sandbox_running(
             &self.layout,
             &record.root,
@@ -469,6 +491,9 @@ impl AgentCaps {
             .apply(codex, &leaves.home, &mut argv)
             .and_then(|()| servers.apply(codex, &worktree, &leaves.home, &mut argv))
             .map_err(unapplied)?;
+        if codex {
+            bundle::codex_skills::switch_off(&worktree, &mut argv).map_err(unapplied)?;
+        }
         if let Some(given) = &given {
             given
                 .keep(self.layout.state_root(), &record.id)
@@ -481,6 +506,21 @@ impl AgentCaps {
             let state = self.layout.state_root();
             (kind, kept::restore(state, &record.id, kind, &leaves.home))
         });
+        let began = Began::under(&paths, &record.root).granted(writable, cached);
+        *carried = home_caches::take_in(
+            &self.layout,
+            &Starting {
+                project: &record.root,
+                agent: &record.id,
+                account: picked.id,
+                harness: &record.harness,
+                began: &began,
+                servers: servers.plugged(&added.servers).collect(),
+                in_checkout: worktree == record.root,
+                choice: paths.policy().home_caches,
+                home: &leaves.home,
+            },
+        );
         let resume = matches!(memory, Some((_, Restored::Resume)));
         let memory = memory.map(|(kind, restored)| match restored {
             Restored::Lost(code) => (kind, Some(code)),
@@ -533,7 +573,7 @@ impl AgentCaps {
             let driver = Driver::Terminal;
             let proxy = reach.proxy;
             return Ok(Spawned {
-                began: Began::under(&paths, &record.root).granted(writable, cached),
+                began,
                 relay,
                 server_relay,
                 given,
@@ -550,9 +590,10 @@ impl AgentCaps {
         }
         let run =
             kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(Unstarted::of)?;
-        match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
+        let hooks = packs.hook_keys();
+        match self.drive(codex, leaves.owner, run, text(&worktree)?, record, hooks) {
             Ok(driver) => Ok(Spawned {
-                began: Began::under(&paths, &record.root).granted(writable, cached),
+                began,
                 relay,
                 server_relay,
                 given,
@@ -570,7 +611,7 @@ impl AgentCaps {
                 let end = self.end_run(leaves.owner, run);
                 Err(Unstarted {
                     refusal: stopped(end).err().unwrap_or_else(|| failed(code)),
-                    whole: end == End::Whole,
+                    end,
                 })
             }
         }
@@ -609,21 +650,32 @@ impl AgentCaps {
     }
 
     /// Gives a started harness its task. Inputs: whether it is Codex, the run and its owner,
-    /// the worktree and the task. Output: the driver, or the refusal code.
+    /// the worktree, the agent's record and the keys of its hooks under Codex. Output: the
+    /// driver, or the refusal code.
     fn drive(
         &self,
         codex: bool,
         owner: Owner,
         run: RunId,
         worktree: String,
-        task: &str,
+        record: &Record,
+        hooks: Vec<String>,
     ) -> Result<Driver, &'static str> {
         if codex {
             let runs = Arc::clone(&self.runs);
-            return codex::Session::start(runs, owner, run, worktree, task.to_owned())
+            let (state, id) = (self.layout.state_root().to_owned(), record.id.clone());
+            let hooked = codex::Hooked {
+                keys: hooks,
+                tell: Box::new(move |heard| {
+                    if briefed::keep_heard(&state, &id, heard).is_err() {
+                        eprintln!("agents_hooks_unkept {heard:?}");
+                    }
+                }),
+            };
+            return codex::Session::start(runs, owner, run, worktree, record.task.clone(), hooked)
                 .map(Driver::Codex);
         }
-        self.say(owner, run, task)?;
+        self.say(owner, run, &record.task)?;
         Ok(Driver::Claude)
     }
 }
@@ -638,15 +690,7 @@ fn relayed(saved: &SavedKey, home: &Path) -> Result<(relay::Relay, Account), &'s
     const UNWRITTEN: &str = "agents_home_unwritten";
     let relay = relay::Relay::start(&saved.upstream, Arc::clone(&saved.value))?;
     let file = home.join(TOKEN_FILE);
-    let _ = fs::remove_file(&file);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(&file)
-        .and_then(|mut open| open.write_all(relay.token().as_bytes()))
-        .map_err(|_| UNWRITTEN)?;
+    private_files::fresh(&file, relay.token().as_bytes()).map_err(|_| UNWRITTEN)?;
     let account = Account::Keyed {
         key_file: file.to_str().ok_or("agents_path_not_text")?.to_owned(),
         base_url: Some(relay.base_url()),

@@ -6,7 +6,7 @@ use landing::check::STAGED_PATHS_MAX;
 use landing::diff::{RawChange, Status, raw};
 
 use super::super::git::{FAILED, Git};
-use super::below::{Below, Stood, folders_of};
+use kernel_storage::folder::{Below, Stood, folders_of};
 
 pub(super) const IN_THE_WAY: &str = "agents_your_files_in_the_way";
 

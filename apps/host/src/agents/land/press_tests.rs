@@ -1,23 +1,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
 
 use super::super::ignored::Ignored;
+use super::super::removal::tests::in_the_midst;
 use super::super::settle_tests::leftovers;
 use super::super::steps::{acting, listing_runs};
 use super::tests::{ALL, NOT_KEPT, READING, SOON, changed, code, read, sparse, unkept};
 use super::{beside, large};
 use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
-use crate::layout::LayoutScope;
-
-/// Longer than a call that waits for nothing takes on a busy machine.
-const MIDDLE: Duration = Duration::from_secs(40);
 
 /// The most git runs one press may take, however many large files there are.
 const RUNS_MAX: usize = 20;
@@ -33,79 +29,51 @@ fn press(case: &Case, agent: &Agent, files: Option<&[String]>) -> Result<(), Ref
     }
 }
 
-/// Presses Discard and has another thread do `work` while the first large file is out of the
-/// copy. Output: whether that ended meanwhile, and what the press gave.
-fn in_the_middle(
-    case: &Case,
-    agent: &Agent,
-    files: Option<&[String]>,
-    work: impl FnOnce() + Send,
-) -> (bool, Result<(), Refusal>) {
-    let (reached, middle) = mpsc::channel();
-    let (done, ended) = mpsc::channel();
-    let meanwhile = Arc::new(Mutex::new(false));
-    let seen = Arc::clone(&meanwhile);
-    let mut first = Some(reached);
-    let act = move |point: &str| {
-        if point == "large file out"
-            && let Some(reached) = first.take()
-        {
-            reached.send(()).expect("the other thread waits");
-            *seen.lock().expect("whole") = ended.recv_timeout(MIDDLE).is_ok();
-        }
-    };
-    let pressed = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _scope = LayoutScope::enter(&case.caps.layout);
-            middle.recv().expect("the middle");
-            work();
-            let _ = done.send(());
-        });
-        acting(act, || press(case, agent, files))
-    });
-    let meanwhile = *meanwhile.lock().expect("whole");
-    (meanwhile, pressed)
-}
+/// Where the first large file is out of the copy.
+const MIDDLE: &str = "large file out";
 
 #[test]
-fn others_are_stopped_started_and_discarded_in_the_middle_of_a_press() {
+fn others_are_looked_at_in_the_middle_of_a_press_and_changed_after_it() {
     let (case, agent, _, copy) = changed();
     sparse(&copy.join("sub/endless.bin"), 1 << 40);
     let others = [finished(&case), finished(&case)];
     let tree = shown(&case, &others[1]);
-    let work = || {
+    let look = || {
+        case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+        assert_eq!(shown(&case, &others[1]), tree);
+    };
+    let change = || {
         let [stopped, discarded] = others.each_ref().map(|agent| agent.id.clone());
         case.caps.stop(PLUGIN, stopped).expect("stopped");
         case.start().expect("started");
-        let done = case.caps.discard(PLUGIN, discarded, tree);
+        let done = case.caps.discard(PLUGIN, discarded, tree.clone());
         done.expect("discarded");
     };
-    let (meanwhile, pressed) = in_the_middle(&case, &agent, None, work);
-    assert!(meanwhile, "another agent waited for the press");
+    let done = || press(&case, &agent, None);
+    let (pressed, ()) = in_the_midst(&case, MIDDLE, done, look, change);
     assert_eq!(code(pressed), NOT_KEPT);
 }
 
 #[test]
-fn a_copy_that_is_being_discarded_is_not_started_read_or_decided_on() {
+fn a_copy_that_is_being_discarded_is_not_read_and_is_whole_for_the_next_change() {
     let (case, agent, tree, copy) = changed();
     let file = copy.join("sub/endless.bin");
     sparse(&file, 1 << 40);
     let id = || agent.id.clone();
-    let work = || {
-        assert_eq!(code(case.caps.restart(PLUGIN, id())), READING);
+    let look = || {
         assert_eq!(code(case.caps.diff(PLUGIN, id(), 0)), READING);
-        assert_eq!(code(case.caps.update(PLUGIN, id())), READING);
-        assert_eq!(code(press(&case, &agent, None)), READING);
-        let accepted = case
-            .caps
-            .accept(PLUGIN, id(), tree.clone(), "agent: work".into());
-        assert_eq!(code(accepted), READING);
-        case.caps.stop(PLUGIN, id()).expect("nothing to stop");
+        assert_eq!(code(case.caps.changes(PLUGIN, id(), 0)), READING);
     };
-    let (meanwhile, pressed) = in_the_middle(&case, &agent, None, work);
-    assert!(meanwhile, "a call waited for the press");
+    let change = || {
+        case.caps.stop(PLUGIN, id()).expect("nothing to stop");
+        let whole = fs::metadata(&file).is_ok_and(|file| file.len() == 1 << 40);
+        case.caps.update(PLUGIN, id()).expect("nothing to bring in");
+        whole
+    };
+    let done = || press(&case, &agent, None);
+    let (pressed, whole) = in_the_midst(&case, MIDDLE, done, look, change);
+    assert!(whole, "the next change finds every file back");
     assert_eq!(code(pressed), NOT_KEPT);
-    assert_eq!(fs::metadata(&file).expect("the file").len(), 1 << 40);
     assert_eq!(read(&copy.join(".env")), "KEY=mine\n");
     assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
     let files = unkept(&case, &agent);

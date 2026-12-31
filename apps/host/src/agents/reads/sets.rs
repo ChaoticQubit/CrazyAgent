@@ -241,14 +241,14 @@ impl AgentCaps {
     /// The agents of a project whose changes wait for the owner or are set aside: those at work
     /// first, then the newest, in the order of the Changes page. Input: the project's id.
     pub(crate) fn change_sets(&self, project: &str) -> Result<Vec<ChangeSet>, Refusal> {
-        let mut held = self.held();
-        self.reap(&mut held)?;
+        let held = self.held.look_settled(|held| self.reap(held))?;
         let landing = Self::landing_of(&held, project).ok();
         let chosen = landing.and_then(|landing| landing.branch);
         let mut found: Vec<&Record> = held
             .records
             .all()
             .filter(|record| record.project == project && record.state != State::Accepted)
+            .filter(|record| !held.making.contains(&record.id))
             .collect();
         found.sort_by(|a, b| at_work(b).cmp(&at_work(a)).then_with(|| b.id.cmp(&a.id)));
         let sets = found.into_iter().map(|record| ChangeSet {
@@ -270,7 +270,7 @@ impl AgentCaps {
     /// A number that stays the same while nothing is written in an agent's copy, found without
     /// git. Input: the agent's id. Output: it, or none when that cannot be told.
     pub(crate) fn copy_stamp(&self, id: &str) -> Option<u64> {
-        let record = Self::record(&self.held(), id).ok()?;
+        let record = Self::record(&self.held.look(), id).ok()?;
         stamp(&record.root, &Self::worktree(&record))
     }
 
@@ -342,7 +342,7 @@ impl AgentCaps {
         let _scope = self.scoped();
         let asked = format!("{content}\n");
         landing::object_id(asked.as_bytes()).map_err(failed)?;
-        let root = Self::record(&self.held(), id)?.root;
+        let root = Self::record(&self.held.look(), id)?.root;
         let _turn = self.reads.turn();
         let told = self
             .git(&root)

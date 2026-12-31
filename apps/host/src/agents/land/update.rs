@@ -5,12 +5,10 @@ use sdk::Refusal;
 
 use super::super::git::Git;
 use super::super::own_branch;
-use super::super::reads::READING;
 use super::super::records::{Record, State};
 use super::super::{AgentCaps, Held, failed, rejected};
 use super::in_the_way::{self, Tracked};
 use super::large::UNREAD;
-use super::removal::Apart;
 use super::shared;
 use super::steps::at;
 use super::{change_id, open, subject};
@@ -170,11 +168,10 @@ impl AgentCaps {
     /// The copy is looked through first, while every other agent goes on, for folders that are a
     /// repository no more. It is changed as it is staged after that.
     pub(in super::super) fn updated(&self, id: &str) -> Result<(), Refusal> {
-        let still = self.reads.changing(Some(id))?;
-        let mut held = self.held();
+        let (mut held, still) = self.change_of(id)?;
         self.reap(&mut held)?;
         self.settled_for(&mut held, id)?;
-        let record = Self::stopped(&held, id)?;
+        let mut record = Self::stopped(&held, id)?;
         let git = self.git(&record.root);
         let branch = Self::landing_of(&held, &record.project)?
             .branch
@@ -183,18 +180,18 @@ impl AgentCaps {
         if target == record.base {
             return Ok(());
         }
-        let apart = Apart::new(self, &mut held, id, READING);
-        drop(held);
+        held.decides_on(id);
         drop(still);
-        at("copy apart");
-        let looked = git.within(git.limits.copy_within, || Self::staged_copy(&git, &record));
-        looked.map_err(|code| failed(if git.cut() { UNREAD } else { code }))?;
-        at("copy looked through");
-        let _still = self.reads.changing(Some(id))?;
-        let mut held = apart.over();
-        self.settled_for(&mut held, id)?;
-        let mut record = Self::stopped(&held, id)?;
-        record.brought = Self::brought_in(&git, &record, &target).map_err(failed)?;
+        let (brought, _still) = held.apart(|| {
+            at("copy apart");
+            let looked = git.within(git.limits.copy_within, || Self::staged_copy(&git, &record));
+            looked.map_err(|code| failed(if git.cut() { UNREAD } else { code }))?;
+            at("copy looked through");
+            let still = self.reads.changing(Some(id))?;
+            let brought = Self::brought_in(&git, &record, &target).map_err(failed)?;
+            Ok((brought, still))
+        })?;
+        record.brought = brought;
         record.base = target;
         Self::put(&mut held, record)?;
         at("update saved");

@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.HostPty = void 0;
 const node_string_decoder_1 = require("node:string_decoder");
 const vscode = __importStar(require("vscode"));
+const screen_js_1 = require("./screen.js");
 const words_js_1 = require("./words.js");
 const INPUT_BYTES_MAX = 16 * 1024;
 const SIDE_MAX = 1_000;
@@ -57,6 +58,7 @@ class HostPty {
     #id;
     #over = false;
     #left = false;
+    #keys = new screen_js_1.Typed();
     #typed = [];
     #sized;
     #sending = false;
@@ -77,7 +79,7 @@ class HostPty {
     handleInput(text) {
         if (this.#over)
             return this.#closed.fire();
-        this.#typed.push(Buffer.from(text, "utf8"));
+        this.#typed.push(Buffer.from(this.#keys.sent(text), "utf8"));
         void this.#send();
     }
     setDimensions({ rows, columns }) {
@@ -108,6 +110,7 @@ class HostPty {
     }
     async #read(terminal) {
         const text = new node_string_decoder_1.StringDecoder("utf8");
+        const screen = new screen_js_1.Screen();
         let from = 0;
         while (!this.#left) {
             const reply = await this.#again("ide.terminal_read", { terminal, from });
@@ -118,7 +121,7 @@ class HostPty {
             this.#settle(true);
             const { data_hex, next, ended } = reply.data;
             from = next;
-            const shown = text.write(Buffer.from(data_hex, "hex"));
+            const shown = screen.shown(text.write(Buffer.from(data_hex, "hex")));
             if (shown !== "")
                 this.#written.fire(shown);
             if (ended)

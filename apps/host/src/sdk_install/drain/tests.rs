@@ -22,6 +22,10 @@ impl programs::Provide for Pins {
         Ok(None)
     }
 
+    fn refused(&self, _: &'static str, _: String) -> Result<Option<String>, Refusal> {
+        Ok(None)
+    }
+
     fn find(&self, _: &'static str, _: String) -> Result<Vec<programs::Program>, Refusal> {
         Ok(Vec::new())
     }

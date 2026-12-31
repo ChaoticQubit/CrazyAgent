@@ -165,6 +165,7 @@ impl Agents for AgentCaps {
                 break;
             }
         }
+        found.retain(|agent| !["starting", "refused"].contains(&agent.state.as_str()));
         Ok(found)
     }
 

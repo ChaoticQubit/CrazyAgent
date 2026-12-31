@@ -199,7 +199,7 @@ test("the Windows CI job is off until v2.2.1: an if that is always false skips i
   assert(windows.includes("    name: Windows lint and tests (off until v2.2.1)"));
   assert.deepEqual(windows.filter((line) => /^ {4}if:/.test(line)), ["    if: ${{ false }}"], "the job never runs");
   assert(windows.includes("    continue-on-error: true"));
-  assert(windows.includes("        run: cargo test -p crazyagent-win-sandbox --locked --offline"), "the job body is kept");
+  assert(windows.includes("        run: cargo test -p crazyagent-win-sandbox --features test-watch --locked --offline"), "the job body is kept");
   assert.equal(windows.filter((line) => line.includes("continue-on-error")).length, 1, "no Windows step hides its own failure");
   for (const job of ["linux", "macos"]) assert(!block(jobs, 2, job).some((line) => line.includes("continue-on-error")), job);
 });

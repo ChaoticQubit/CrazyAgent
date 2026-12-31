@@ -20,6 +20,9 @@ const PUMP_EVERY: Duration = Duration::from_millis(20);
 const INITIALIZE_ID: u64 = 1;
 const THREAD_ID: u64 = 2;
 
+/// The id of the one `hooks/list`, below those the turns count up from.
+const HOOKS_ID: u64 = 0;
+
 /// The refusal of an app server that does not answer as this driver asked.
 const PROTOCOL_REFUSED: &str = "agents_codex_protocol";
 
@@ -33,6 +36,23 @@ enum Phase {
     Active { turn: String },
 }
 
+/// What Codex says of the hooks its launch gave it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Heard {
+    /// Each is trusted and on.
+    Taken,
+    /// So many are missing, off or not trusted, and do not run.
+    Left(usize),
+    /// It did not answer, or not with a list.
+    Unsaid,
+}
+
+/// The hooks of one launch: the keys Codex lists them by and who is told what it says of them.
+pub(super) struct Hooked {
+    pub(super) keys: Vec<String>,
+    pub(super) tell: Box<dyn Fn(Heard) + Send>,
+}
+
 /// The app-server conversation of one Codex agent: it holds no process, takes each frame
 /// the server prints and answers the frames to write back.
 #[derive(Debug)]
@@ -42,18 +62,24 @@ pub(super) struct Protocol {
     phase: Phase,
     thread: String,
     waiting: VecDeque<String>,
+    /// The keys of the launch's hooks, until Codex has listed its own.
+    hooks: Vec<String>,
+    heard: Option<Heard>,
 }
 
 impl Protocol {
-    /// A conversation for one working folder. Inputs: the folder and the task, which starts
-    /// the first turn once the thread is open. Output: the conversation and its first frame.
-    pub(super) fn new(cwd: String, task: String) -> (Self, Value) {
+    /// A conversation for one working folder. Inputs: the folder, the task, which starts the
+    /// first turn once the thread is open, and the keys of the launch's hooks. Output: the
+    /// conversation and its first frame.
+    pub(super) fn new(cwd: String, task: String, hooks: Vec<String>) -> (Self, Value) {
         let protocol = Self {
             cwd,
             next: THREAD_ID + 1,
             phase: Phase::Initializing,
             thread: String::new(),
             waiting: VecDeque::from([task]),
+            hooks,
+            heard: None,
         };
         let first = json!({
             "id": INITIALIZE_ID,
@@ -74,9 +100,45 @@ impl Protocol {
         match (method, id) {
             (Some(method), Some(id)) => Ok(vec![denied(method, id)]),
             (Some(method), None) => Ok(self.notified(method, &frame["params"])),
+            (None, Some(id)) if id.as_u64() == Some(HOOKS_ID) => {
+                self.listed(&frame["result"]["data"]);
+                Ok(Vec::new())
+            }
             (None, Some(id)) => self.answered(id.as_u64(), frame),
             (None, None) => Ok(Vec::new()),
         }
+    }
+
+    /// What Codex said of the launch's hooks since the last call, or that a turn ended without
+    /// a word of them. Output: none when there is nothing new.
+    pub(super) fn heard(&mut self) -> Option<Heard> {
+        self.heard.take()
+    }
+
+    /// Holds Codex's list of its hooks against the launch's. Input: the list of its folders.
+    fn listed(&mut self, folders: &Value) {
+        let Some(folders) = folders.as_array().filter(|folders| !folders.is_empty()) else {
+            return;
+        };
+        let keys = std::mem::take(&mut self.hooks);
+        if keys.is_empty() {
+            return;
+        }
+        let runs = |key: &String| {
+            folders
+                .iter()
+                .filter_map(|folder| folder["hooks"].as_array())
+                .flatten()
+                .any(|hook| {
+                    hook["key"] == key.as_str()
+                        && hook["enabled"] == true
+                        && hook["trustStatus"] == "trusted"
+                })
+        };
+        self.heard = Some(match keys.iter().filter(|key| !runs(key)).count() {
+            0 => Heard::Taken,
+            left => Heard::Left(left),
+        });
     }
 
     /// Queues a message of the owner. Output: the frames to write, or a refusal when too
@@ -161,6 +223,9 @@ impl Protocol {
         match (method, params["turn"]["id"].as_str()) {
             ("turn/started", Some(turn)) => self.started(turn),
             ("turn/completed", Some(_)) => {
+                if !self.hooks.is_empty() {
+                    self.heard = Some(Heard::Unsaid);
+                }
                 self.phase = Phase::Idle;
                 self.turn().into_iter().collect()
             }
@@ -202,7 +267,14 @@ impl Protocol {
                 }
                 self.thread = thread.to_owned();
                 self.phase = Phase::Idle;
-                Ok(self.turn().into_iter().collect())
+                let list = (!self.hooks.is_empty()).then(|| {
+                    json!({
+                        "id": HOOKS_ID,
+                        "method": "hooks/list",
+                        "params": { "cwds": [self.cwd] },
+                    })
+                });
+                Ok(list.into_iter().chain(self.turn()).collect())
             }
             (Phase::Starting { id: asked, .. }, Some(id)) if *asked == id => {
                 match result["turn"]["id"].as_str() {
@@ -288,16 +360,18 @@ fn locked(protocol: &Mutex<Protocol>) -> MutexGuard<'_, Protocol> {
 
 impl Session {
     /// Opens the conversation with a started app server and drives its first turn. Inputs:
-    /// the run table, the run and its owner, the working folder and the task. Output: the
-    /// session, or the refusal of the first write or of the pump's thread.
+    /// the run table, the run and its owner, the working folder, the task and the launch's
+    /// hooks. Output: the session, or the refusal of the first write or of the pump's thread.
     pub(super) fn start(
         runs: Arc<Runs>,
         owner: Owner,
         run: RunId,
         cwd: String,
         task: String,
+        hooked: Hooked,
     ) -> Result<Self, &'static str> {
-        let (protocol, first) = Protocol::new(cwd, task);
+        let Hooked { keys, tell } = hooked;
+        let (protocol, first) = Protocol::new(cwd, task, keys);
         write_line(&runs, owner, run, &first)?;
         let protocol = Arc::new(Mutex::new(protocol));
         let (alive, ended) = mpsc::channel::<()>();
@@ -318,6 +392,8 @@ impl Session {
                             let _ = table.kill(owner, run);
                             return;
                         }
+                        let heard = locked(&pumped).heard();
+                        heard.into_iter().for_each(&tell);
                     }
                     if read.ended && read.data.is_empty() {
                         return;

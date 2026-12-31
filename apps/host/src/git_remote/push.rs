@@ -28,7 +28,6 @@ const NAME_INVALID: &str = "github_repo_name_invalid";
 const COMMIT_INVALID: &str = "github_push_commit_invalid";
 const UNSUPPORTED: &str = "github_push_unsupported";
 const NOT_KEPT: &str = "github_push_commit_not_kept";
-const NO_GIT: &str = "github_git_missing";
 const NOT_SIGNED_IN: &str = "github_not_signed_in";
 const FAILED: &str = "github_push_failed";
 const STOPPED: &str = "github_push_stopped";
@@ -121,7 +120,7 @@ pub(super) fn push(
         return Err(NOT_KEPT);
     }
     let (address, host) = remote.address(owner, name).ok_or(NAME_INVALID)?;
-    let git = (setup.git)().ok_or(NO_GIT)?;
+    let git = (setup.git)()?;
     let _running = remote.installs.begin(Task::Pushes).ok_or(STOPPED)?;
     if (remote.stopping)() {
         return Err(STOPPED);
@@ -158,7 +157,24 @@ pub(super) fn push(
     status.success().then_some(()).ok_or(FAILED)
 }
 
-/// Removes what a stopped host left half made and the commits kept too long. Input: the
+/// Whether a folder has a name the host makes: 16 digits for one being made, 40 for a commit or
+/// 32 for the copy of a remote.
+fn host_named(place: &Path) -> bool {
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    let name = place.file_name().and_then(|name| name.to_str());
+    name.and_then(|name| name.split_once('.'))
+        .is_some_and(|(digits, end)| {
+            digits.bytes().all(digit)
+                && match end {
+                    MAKING => digits.len() == 16,
+                    "git" => matches!(digits.len(), 32 | 40),
+                    _ => false,
+                }
+        })
+}
+
+/// Removes what a stopped host left half made and the commits kept too long. A folder of another
+/// name stays. Input: the
 /// folder of kept commits.
 pub(crate) fn sweep(pushes: &Path) {
     let Ok(entries) = std::fs::read_dir(pushes) else {
@@ -166,6 +182,9 @@ pub(crate) fn sweep(pushes: &Path) {
     };
     for entry in entries.flatten() {
         let place = entry.path();
+        if !host_named(&place) {
+            continue;
+        }
         let old = entry
             .metadata()
             .and_then(|found| found.modified())

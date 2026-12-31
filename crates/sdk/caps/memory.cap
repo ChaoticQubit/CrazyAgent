@@ -1,0 +1,84 @@
+events "Follow your notes"
+enum NoteState { waiting, approved }
+type Note { id: text, project: option<text>, text: text, state: NoteState, left_out: bool, from: option<text> }
+type NotePage { notes: list<Note>, next: option<text>, left_out: u32 }
+type MemorySettings { ask_first: bool, this_project_only: bool }
+type Proposed { id: text, text: text, everywhere: bool }
+type RecalledNote { text: text, read_by_owner: bool }
+type Recalled { notes: list<RecalledNote>, left_out: u32 }
+type LeftOut { name: text, why: text }
+type Found { name: text, words: text }
+type Imported { notes: list<Found>, left_out: list<LeftOut> }
+capability memory.notes(project: option<text>, search: option<text>, after: option<text>) -> NotePage
+  tier: t2
+  needs: memory.read
+  access: read
+  words: "See your notes for agents"
+capability memory.add(project: option<text>, text: text) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Add a note agents are given"
+  emits: MemoryChanged { changed: bool }
+capability memory.approve(id: text, shown: text, text: option<text>) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Approve a note, or change its words"
+  emits: MemoryChanged { changed: bool }
+capability memory.remove(id: text) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Delete a note"
+  emits: MemoryChanged { changed: bool }
+capability memory.place(id: text, project: option<text>) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Move a note to one project or to every project"
+  emits: MemoryChanged { changed: bool }
+capability memory.settings() -> MemorySettings
+  tier: t2
+  needs: memory.read
+  access: read
+  words: "See how your agents' notes are kept"
+capability memory.save_settings(settings: MemorySettings) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Choose how your agents' notes are kept"
+  emits: MemoryChanged { changed: bool }
+capability memory.propose(project: text, agent: text, everywhere: bool, text: text) -> Proposed
+  tier: t2
+  needs: memory.agent
+  access: write
+  words: "Suggest a note as one of your agents"
+  emits: MemoryChanged { changed: bool }
+capability memory.save_unchecked(id: text, shown: text) -> unit
+  tier: t2
+  needs: memory.agent
+  access: write
+  words: "Save your agents' notes without your check"
+  emits: MemoryChanged { changed: bool }
+capability memory.recall(project: text, query: text) -> Recalled
+  tier: t2
+  needs: memory.agent
+  access: read
+  words: "Search your notes as one of your agents"
+capability memory.preview_folder(project: text, folder: text) -> Imported
+  tier: t2
+  needs: memory.read
+  access: read
+  words: "See which files of a picked folder would become notes"
+capability memory.drop_folder(folder: text) -> unit
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Throw away the copy of a picked folder"
+capability memory.import_folder(project: text, folder: text) -> Imported
+  tier: t2
+  needs: memory.write
+  access: write
+  words: "Add the files of a picked folder as notes"
+  emits: MemoryChanged { changed: bool }

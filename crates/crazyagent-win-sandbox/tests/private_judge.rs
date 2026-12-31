@@ -5,6 +5,31 @@ use crazyagent_win_sandbox::private::{
     Facts, Store, judge, judge_folder, judge_store_before_label, label_list, list, uninherited,
 };
 
+/// The entry that lets an agent's container pass through a folder, on that folder alone.
+#[test]
+fn a_private_folder_an_agent_may_pass_through_is_private_and_a_file_is_not() {
+    let facts = |entry: (u8, u8, u32, &'static [u8])| Facts {
+        owner: USER.to_vec(),
+        list: Some(private_list(&[entry])),
+        label: None,
+        reparse: false,
+        links: 1,
+        remote: false,
+    };
+    let way = facts((ALLOW, 0, 0x0010_0080, &CONTAINER));
+    assert_eq!(judge_folder(&way, &USER), Ok(()));
+    assert_eq!(judge_store_before_label(&way, &USER), Ok(()));
+    assert!(judge(&way, &USER).is_err());
+    for more in [
+        (ALLOW, 0, 0x0010_0081, &CONTAINER[..]),
+        (ALLOW, INHERITABLE, 0x0010_0080, &CONTAINER),
+        (ALLOW, 0, 0x0010_0080, &ALL_APPLICATION_PACKAGES),
+        (ALLOW, 0, 0x0010_0080, &OTHER_USER),
+    ] {
+        assert!(judge_folder(&facts(more), &USER).is_err(), "{more:?}");
+    }
+}
+
 const USER: [u8; 28] = [
     1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 233, 3, 0, 0,
 ];

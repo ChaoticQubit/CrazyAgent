@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join, resolve } from "node:path";
 import { settled, until } from "./harness.mjs";
 import { installStandIn } from "./editor-stand-in.mjs";
+import { isWhole, said, timesTaken } from "./prompts.mjs";
 import { waitUntil } from "./wait.mjs";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
@@ -12,8 +13,6 @@ const MODEL = /messages(\?|$)|responses/u;
 const BOX_SHOWN = { claude: "bypass permissions on", codex: "made-up-model default" };
 /** The sizes of the window the last messages are sent at, the smallest it can have first. */
 const SIZES = [[760, 560], [1440, 900], [900, 640]];
-/** What the host writes above a message from the editor, whose lines it marks as a quote. */
-const FROM_EDITOR = "A comment from the editor.";
 const LONG = "many words ".repeat(400).trim();
 const PARAGRAPH = "more words ".repeat(55).trim();
 
@@ -61,13 +60,6 @@ export async function openRoutes({ app, go }, home, project) {
   };
 }
 
-/** What the last message of a prompt says, in parts. Input: a request to the model. */
-function asked({ body }) {
-  const { messages, input } = JSON.parse(body);
-  const last = (messages ?? input).filter((each) => each.role === "user").at(-1).content;
-  return typeof last === "string" ? [last] : last.map((each) => each.text ?? "");
-}
-
 /** Sends an agent in sight every kind of message, from the box and from the editor, and holds
  * that each reaches the model whole and once, that one never joins a draft or answers a
  * question, and that the next one goes in after each. Inputs: the app and the words on the
@@ -97,15 +89,12 @@ export async function sendMessages({ app, front, model, call }, harness, task) {
   const again = /a moment ago|agents_terminal_unread|ide_messages_too_many/u;
   const send = (route, text) => waitUntil(`${harness}, ${route}: an end that is no "try again"`,
     () => routes[route](text), (end) => !again.test(end), 60_000);
+  const prompted = (from) => model.sent.slice(from).filter((each) => MODEL.test(each.asked));
   const arrives = async (route, kind, text) => {
     const from = model.sent.length;
     assert.equal(await send(route, text), "sent", `${harness}, ${route}, ${kind}\n${await front()}`);
-    const prompts = () => model.sent.slice(from).filter((each) => MODEL.test(each.asked)).map(asked);
-    const quoted = `\n${text.split("\n").map((line) => `> ${line}`).join("\n")}`;
-    const folded = (part, wanted) => /^\s*<pasted_content/u.test(part) && part.includes(wanted);
-    const whole = (part) => route === "box" ? part === text || folded(part, text)
-      : (part.startsWith(FROM_EDITOR) && part.endsWith(quoted)) || folded(part, quoted);
-    await waitUntil(`${harness}, ${route}: ${kind} at the model`, () => prompts().some((parts) => whole(parts.at(-1))), Boolean, 30_000)
+    const prompts = () => prompted(from).map((each) => said(each).at(-1));
+    await waitUntil(`${harness}, ${route}: ${kind} at the model`, () => prompts().some((parts) => isWhole(route, text, parts.at(-1))), Boolean, 30_000)
       .catch((error) => { console.error(JSON.stringify(prompts()).slice(-2000)); return fail(error); });
     console.log(`${harness}, ${route}: ${kind} arrived whole`);
   };
@@ -129,11 +118,15 @@ export async function sendMessages({ app, front, model, call }, harness, task) {
   await arrives("box", "one after a command", "msgaftershell say two");
 
   model.after(6_000);
+  const begun = model.sent.length;
   await arrives("box", "one that keeps it at work", "msgwork one");
-  for (const [route, text] of [["box", "msgwork two @README.md"], ["editor", "msgwork three"]]) assert.equal(await send(route, text), "sent");
+  const atWork = [["box", "msgwork two @README.md"], ["editor", "msgwork three"]];
+  for (const [route, text] of atWork) assert.equal(await send(route, text), "sent");
   model.after(0);
-  await waitUntil(`${harness}: the messages sent at work`, () => ["msgwork two @README.md", "msgwork three"].every((text) =>
-    model.sent.some((each) => MODEL.test(each.asked) && asked(each).some((part) => part.includes(text)))), Boolean, 60_000).catch(fail);
+  const taken = () => atWork.map(([route, text]) => timesTaken(prompted(begun), route, text));
+  await waitUntil(`${harness}: the messages sent at work`, taken, (times) => times.every((each) => each > 0), 60_000)
+    .catch((error) => { console.error(JSON.stringify(prompted(begun).map(said)).slice(-2000)); return fail(error); });
+  assert.deepEqual(taken(), [1, 1], `${harness}: each message sent at work comes once`);
 
   await app.send("type", "half a thought");
   await refused("a draft", (text) => text.includes("half a thought"), /already holds text/u, "agents_terminal_draft");

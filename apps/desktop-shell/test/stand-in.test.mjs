@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertExpected, open, parted, refused } from "./live/stand-in.mjs";
+import { assertExpected, open, parted, refused, sighted } from "./live/stand-in.mjs";
 
 const SOCKET = '(allow network-outbound (remote unix-socket (path-literal "/private/tmp/ask.sock")))';
 const outbound = (target) => `(allow network-outbound (remote ip "${target}"))`;
@@ -22,7 +22,17 @@ test("a refused connection counts for the run's processes alone, repeats include
     "E kernel[0:1] (Sandbox) Sandbox: codex(99) deny(1) network-outbound remote:*:443",
     "E kernel[0:1] (Sandbox) Sandbox: codex(12) deny(1) mach-lookup com.apple.diagnosticd",
   ];
-  assert.deepEqual(refused(lines, new Set([12, 13])), ["codex remote:*:443", "claude /private/var/run/mDNSResponder"]);
+  assert.deepEqual(refused(lines, sighted(sighted(new Map(), [12, 13], 0), [12, 13], 500)), ["codex remote:*:443", "claude /private/var/run/mDNSResponder"]);
+});
+
+test("a refused connection counts only while its number was a process of the run", () => {
+  const at = (time, pid) => `2026-12-31 02:${time} E kernel[0:1] (Sandbox) Sandbox: curl(${pid}) deny(1) network-outbound remote:*:${pid}`;
+  const when = (time) => new Date(`2026-12-31T02:${time}`).getTime();
+  const seen = new Map();
+  for (const time of ["20:00.000", "20:00.100", "20:00.200", "35:00.000"]) sighted(seen, [12], when(time));
+  const told = (time) => refused([at(time, 12)], seen).length;
+  assert.deepEqual(["19:50.000", "20:00.150", "20:05.000", "28:00.000", "35:01.000", "41:00.000"].map(told), [0, 1, 1, 0, 1, 0]);
+  assert.deepEqual(refused([at("20:00.150", 13)], seen), []);
 });
 
 test("a refused name lookup is named by its program and every other refusal stays", () => {

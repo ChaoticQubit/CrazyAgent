@@ -1351,3 +1351,75 @@ fn curl_is_started_with_no_setting_of_its_own_or_of_the_user() {
         [(OsStr::new("PATH"), Some(OsStr::new("/usr/bin:/bin")))]
     );
 }
+
+/// Says back the line it was sent, then far more than a socket holds.
+#[cfg(target_os = "macos")]
+struct Echo;
+
+#[cfg(target_os = "macos")]
+impl Serves for Echo {
+    fn answer(
+        &self,
+        reader: &mut BufReader<Harness>,
+        caller: &mut Harness,
+        _: &Slot,
+    ) -> Result<(), Refused> {
+        let mut line = String::new();
+        reader.read_line(&mut line).map_err(|_| 400)?;
+        caller.write_all(line.as_bytes()).map_err(|_| 400)?;
+        caller.write_all(&vec![7; 8 << 20]).map_err(|_| 400)?;
+        Ok(())
+    }
+}
+
+/// Waits a while on `far`, which hears nothing and no close: the other end is by then inside
+/// its own wait. Input: a socket nothing is due on.
+#[cfg(target_os = "macos")]
+fn quiet(mut far: &TcpStream) {
+    use std::io::Read;
+    far.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let heard = far.read(&mut [0_u8; 1]).map_err(|error| error.kind());
+    assert_eq!(heard, Err(std::io::ErrorKind::WouldBlock));
+    far.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+}
+
+/// A program that reads the record of a caller's connection while a process closes its copy
+/// makes every waiting read and write of it fail. The request is still read and answered.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_caller_another_program_looked_at_is_still_answered() {
+    let listener = kernel_processes::spawn_gate::bind_tcp_std(("127.0.0.1", 0)).unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut far = kernel_processes::spawn_gate::connect_tcp_std(at).unwrap();
+    let (held, _) = kernel_processes::spawn_gate::accept_tcp_std(&listener).unwrap();
+    assert_eq!(
+        kernel_sandbox::marked::mark_closing(&held),
+        Some(rustix::io::Errno::BADF.raw_os_error())
+    );
+    let shared = Arc::new(Shared {
+        serves: Arc::new(Echo),
+        connections: Connections::of(1),
+        workers: Mutex::default(),
+        stop: AtomicBool::new(false),
+    });
+    Doorway::new(&shared).admit(held);
+    far.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    quiet(&far);
+    far.write_all(b"asked\n").unwrap();
+    let mut got = Vec::new();
+    far.read_to_end(&mut got).unwrap();
+    assert!(
+        got.len() == 6 + (8 << 20),
+        "{}",
+        String::from_utf8_lossy(&got[..got.len().min(200)])
+    );
+    held_workers(&shared);
+}
+
+#[cfg(target_os = "macos")]
+fn held_workers(shared: &Shared) {
+    for worker in held(&shared.workers).drain(..) {
+        worker.join().unwrap();
+    }
+}

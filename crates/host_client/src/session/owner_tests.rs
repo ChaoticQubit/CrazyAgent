@@ -41,6 +41,8 @@ fn a_call_that_needs_the_owner_raises_an_ask_and_sends_no_mint() {
         assert_eq!(answer["ask"]["plugin"], "projects-ui");
         assert_eq!(answer["ask"]["capability"], "projects.remove");
         assert_eq!(answer["ask"]["action"], "Remove a project from CrazyAgent");
+        let kept = "It leaves the app and its notes are deleted. Its folder and files stay.";
+        assert_eq!(answer["ask"]["words"], kept);
         assert_eq!(answer["ask"]["detail"], "{\n  \"project\": \"one\"\n}");
         assert_eq!(stub.count("confirm"), 0);
     });
@@ -247,6 +249,9 @@ fn an_empty_or_long_key_sends_nothing() {
 fn folders(request: &Value) -> Reply {
     match request["op"].as_str() {
         Some("pick") if request["picking"] == "move_home" => Reply::Say(r#"{"pick":"981"}"#),
+        Some("pick") if request["picking"] == "keep_folder" => {
+            Reply::Say(r#"{"done":true,"folder":"f","left_out":[".env"],"left_out_count":1}"#)
+        }
         Some("pick") => Reply::Say(r#"{"done":true}"#),
         Some("confirm") => Reply::Text(format!(r#"{{"confirm":"{}"}}"#, "7".repeat(64))),
         _ => Reply::Usual,
@@ -341,17 +346,22 @@ fn a_kept_folder_is_the_dialogs_pick_and_never_a_path_a_page_names() {
     block_on(async {
         let stub = Stub::start(folders).await;
         let session = picking(&stub);
-        let named = json!({ "path": "/etc", "folder": "/etc" });
-        let answer = ask_of(&session, "owner.keep_folder", named).await;
+        for named in [json!({}), json!({ "for": "skill", "path": "/etc" })] {
+            let answer = ask_of(&session, "owner.keep_folder", named).await;
+            assert_eq!(answer["reply"]["refused"]["code"], "sdk_input_invalid");
+        }
+        let answer = ask_of(&session, "owner.keep_folder", json!({ "for": "skill" })).await;
         assert_eq!(answer["ask"]["kind"], "folder");
         assert!(stub.seen.lock().unwrap().is_empty());
         let ticket = answer["ask"]["ticket"].as_u64().unwrap();
         assert_eq!(session.choose(ticket).await, json!({ "path": "/picked" }));
-        session.settle(ticket, true, None).await;
+        let kept = session.settle(ticket, true, None).await;
+        let named = json!({ "folder": "f", "left_out": [".env"], "left_out_count": 1 });
+        assert_eq!(kept["reply"]["ok"], named);
         let seen = stub.seen.lock().unwrap().clone();
         let pick = seen.iter().find(|request| request["op"] == "pick").unwrap();
         assert_eq!(pick["picking"], "keep_folder");
-        assert_eq!(pick["value"], "/picked");
+        assert_eq!(pick["value"], r#"["skill","/picked"]"#);
         assert!(seen.iter().all(|request| request["op"] != "call"));
     });
 }
@@ -547,7 +557,7 @@ fn every_action_that_reaches_the_sheet_has_words_of_its_own() {
     }
 }
 
-fn naming(request: &Value) -> Reply {
+pub(super) fn naming(request: &Value) -> Reply {
     let capability = request["capability"].as_str().unwrap_or_default();
     match (request["op"].as_str(), capability) {
         (Some("call"), "projects.list") if !request["input"].to_string().contains(":32}") => {
@@ -584,7 +594,7 @@ fn naming(request: &Value) -> Reply {
     }
 }
 
-async fn asked(capability: &str, input: Value) -> Value {
+pub(super) async fn asked(capability: &str, input: Value) -> Value {
     let stub = Stub::start(naming).await;
     let session = stub.session();
     let answer = session
@@ -978,6 +988,51 @@ fn full_access(policy: &str) -> Value {
 }
 
 const EVERY_PART: &str = r#"{"access":"full","toolchains":[{"toolchain":"node","allowed":false}],"ide_git_hooks":true,"network":"https","tool_cache":"per_agent","home_caches":"keep","ide_agent_files":"read_only","apply_changes":"next_start","grants":[{"kind":"socket","path":"/tmp/a_b.sock"},{"kind":"port","port":5432},{"kind":"temp_folder"}],"shared_folders":{"scope":"chosen","access":"read_write","chosen":["my_data"],"secrets":["app/.env"]}}"#;
+
+#[test]
+fn the_sheet_for_hooks_shows_every_event_and_command_whole() {
+    block_on(async {
+        let long = format!("{} end", "x".repeat(4000));
+        let mut input = json!({ "project": null, "folder": "f".repeat(64), "name": "guard", "hooks": [
+            { "event": "PreToolUse", "matcher": "Bash|Edit", "command": long, "timeout": 5 },
+            { "event": "Stop", "matcher": null, "command": "true\nrm x", "timeout": null },
+            { "event": "Interrupt", "matcher": "user", "command": "say no", "timeout": null },
+            { "event": "Interrupt", "matcher": null, "command": "say all", "timeout": null },
+        ] });
+        let ask = asked("packs.add_hooks", input.clone()).await;
+        assert_eq!(ask["action"], "Approve hooks");
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Hooks of", "guard"],
+                ["When", "PreToolUse"],
+                ["Matching", "Bash|Edit"],
+                ["Runs", long],
+                ["Seconds it may take", "5"],
+                ["When", "Stop"],
+                ["Runs", "true\\u000arm x"],
+                ["When", "Interrupt"],
+                ["Matching", "user"],
+                [
+                    "In Codex",
+                    "Runs on every Interrupt. Codex ignores what it matches."
+                ],
+                ["Runs", "say no"],
+                ["When", "Interrupt"],
+                ["Runs", "say all"],
+                [
+                    "Set before each command",
+                    "CLAUDE_PLUGIN_ROOT, to the app's copy of the plugin's folder. In Codex also CLAUDE_PROJECT_DIR, to the folder the command starts in."
+                ],
+                ["Fingerprint of the app's copy", "f".repeat(64)],
+            ])
+        );
+        assert_eq!(ask["open"], false);
+        input["hooks"][1]["async"] = json!(true);
+        let odd = asked("packs.add_hooks", input).await;
+        assert_eq!(odd["open"], true, "a field no row names opens what is sent");
+    });
+}
 
 #[test]
 fn a_policy_is_one_row_for_each_part_and_no_part_is_cut() {

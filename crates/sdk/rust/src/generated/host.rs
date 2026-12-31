@@ -1,7 +1,7 @@
 use super::{
     agent_desk, agents, app_settings, context, context_rows, editor, events, exec, folders, fs,
-    git_publish, git_remote, github, harness, installer, landing, mcp, message_rows, model,
-    model_rows, model_store, net, process, programs, project_policy, project_rows, projects,
+    git_publish, git_remote, github, harness, installer, landing, mcp, memory, message_rows, model,
+    model_rows, model_store, net, packs, process, programs, project_policy, project_rows, projects,
     questions, sandbox, secrets, service, settings, setup, storage, update, workflow,
     workflow_graphs,
 };
@@ -535,9 +535,6 @@ pub trait Host {
         version: u64,
     ) -> Result<u64, Refusal>;
 
-    /// Calls context.default_process (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn context_default_process(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
-
     /// Calls context.items (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_items(
         &self,
@@ -644,7 +641,18 @@ pub trait Host {
     ) -> Result<folders::FilePart, Refusal>;
 
     /// Calls folders.found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn folders_found(&self) -> Result<alloc::vec::Vec<folders::FoundFolder>, Refusal>;
+    fn folders_found(
+        &self,
+        tool: alloc::string::String,
+        from: u32,
+    ) -> Result<folders::FoundFolders, Refusal>;
+
+    /// Calls folders.look_found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_look_found(
+        &self,
+        tool: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<folders::LookedFolder, Refusal>;
 
     /// Calls folders.drop (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_drop(&self, id: alloc::string::String) -> Result<bool, Refusal>;
@@ -658,8 +666,9 @@ pub trait Host {
     /// Calls folders.keep_found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_keep_found(
         &self,
-        names: alloc::vec::Vec<alloc::string::String>,
-    ) -> Result<alloc::vec::Vec<folders::KeptFolder>, Refusal>;
+        tool: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<folders::KeptFolder, Refusal>;
 
     /// Calls fs.watch_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_watch_home(
@@ -898,6 +907,12 @@ pub trait Host {
     /// Calls harness.find (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn harness_find(&self, id: alloc::string::String) -> Result<harness::HarnessFound, Refusal>;
 
+    /// Calls harness.refused (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_refused(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
+
     /// Calls harness.choose_path (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn harness_choose_path(
         &self,
@@ -1112,6 +1127,93 @@ pub trait Host {
         server: alloc::string::String,
         project: core::option::Option<alloc::string::String>,
     ) -> Result<(), Refusal>;
+
+    /// Calls memory.notes (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_notes(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        search: core::option::Option<alloc::string::String>,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<memory::NotePage, Refusal>;
+
+    /// Emits a batch of memory.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn memory_emit_batch(&self, events: &[memory::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls memory.add (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_add(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Emits MemoryChanged (memory.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn memory_emit_memory_changed(&self, body: &memory::MemoryChanged) -> Result<(), Refusal>;
+
+    /// Calls memory.approve (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_approve(
+        &self,
+        id: alloc::string::String,
+        shown: alloc::string::String,
+        text: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls memory.remove (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls memory.place (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_place(
+        &self,
+        id: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls memory.settings (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_settings(&self) -> Result<memory::MemorySettings, Refusal>;
+
+    /// Calls memory.save_settings (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_save_settings(&self, settings: memory::MemorySettings) -> Result<(), Refusal>;
+
+    /// Calls memory.propose (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_propose(
+        &self,
+        project: alloc::string::String,
+        agent: alloc::string::String,
+        everywhere: bool,
+        text: alloc::string::String,
+    ) -> Result<memory::Proposed, Refusal>;
+
+    /// Calls memory.save_unchecked (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_save_unchecked(
+        &self,
+        id: alloc::string::String,
+        shown: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls memory.recall (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_recall(
+        &self,
+        project: alloc::string::String,
+        query: alloc::string::String,
+    ) -> Result<memory::Recalled, Refusal>;
+
+    /// Calls memory.preview_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_preview_folder(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<memory::Imported, Refusal>;
+
+    /// Calls memory.drop_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_drop_folder(&self, folder: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls memory.import_folder (memory.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn memory_import_folder(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<memory::Imported, Refusal>;
 
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(
@@ -1431,6 +1533,94 @@ pub trait Host {
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;
 
+    /// Calls packs.skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_skills(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<packs::Skill>, Refusal>;
+
+    /// Emits a batch of packs.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn packs_emit_batch(&self, events: &[packs::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls packs.skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_skill(
+        &self,
+        name: alloc::string::String,
+        from: u64,
+    ) -> Result<packs::SkillDetail, Refusal>;
+
+    /// Calls packs.add_skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_add_skill(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        folder: alloc::string::String,
+    ) -> Result<alloc::string::String, Refusal>;
+
+    /// Emits PacksChanged (packs.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn packs_emit_packs_changed(&self, body: &packs::PacksChanged) -> Result<(), Refusal>;
+
+    /// Calls packs.find_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_find_skills(&self) -> Result<packs::FoundSkills, Refusal>;
+
+    /// Calls packs.look_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_look_skills(
+        &self,
+        skills: alloc::vec::Vec<packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<packs::LookedSkill>, Refusal>;
+
+    /// Calls packs.import_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_import_skills(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        skills: alloc::vec::Vec<packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<packs::ImportedSkill>, Refusal>;
+
+    /// Calls packs.switch_skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_switch_skill(
+        &self,
+        name: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+        on: bool,
+    ) -> Result<(), Refusal>;
+
+    /// Calls packs.remove_skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_remove_skill(&self, name: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls packs.hooks (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_hooks(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<packs::HookGroup>, Refusal>;
+
+    /// Calls packs.hooks_in (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_hooks_in(&self, folder: alloc::string::String) -> Result<packs::HookFolder, Refusal>;
+
+    /// Calls packs.add_hooks (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_add_hooks(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        folder: alloc::string::String,
+        name: alloc::string::String,
+        hooks: alloc::vec::Vec<packs::Hook>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls packs.switch_hook (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_switch_hook(
+        &self,
+        name: alloc::string::String,
+        at: core::option::Option<u32>,
+        project: core::option::Option<alloc::string::String>,
+        on: bool,
+    ) -> Result<(), Refusal>;
+
+    /// Calls packs.remove_hooks (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_remove_hooks(&self, name: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls packs.leave_folder (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_leave_folder(&self, folder: alloc::string::String) -> Result<(), Refusal>;
+
     /// Calls process.install (process.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn process_install(
         &self,
@@ -1445,6 +1635,12 @@ pub trait Host {
 
     /// Calls programs.elsewhere (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn programs_elsewhere(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
+
+    /// Calls programs.refused (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_refused(
         &self,
         program: alloc::string::String,
     ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
@@ -1525,6 +1721,13 @@ pub trait Host {
         project: alloc::string::String,
         query: alloc::string::String,
     ) -> Result<project_policy::FileList, Refusal>;
+
+    /// Calls project_policy.folder_history (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_folder_history(
+        &self,
+        project: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<core::option::Option<bool>, Refusal>;
 
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(

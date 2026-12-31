@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
@@ -282,6 +283,26 @@ test("a project with more than an agent can take says what to turn off", async (
   assert.ok(texts(await draw(plugin)).includes("This project gives agents more MCP servers, skills or hooks than one agent can take. Turn some off, then start again."));
 });
 
+test("a project whose Codex skills cannot be read says which folders to check", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": rejected("agents_project_skills_unread") }));
+  await draw(plugin);
+  await plugin.act("start", { harness: "codex", "task.turn0": "do" });
+  assert.ok(texts(await draw(plugin)).includes("This project's Codex skill folders can't be read to their end, so CrazyAgent can't keep its skills out. Nothing was started. Check .agents/skills and .codex/skills in the project, then start again."));
+});
+
+test("a start whose hooks cannot be placed says nothing was started and what to do", async () => {
+  for (const [code, line] of [
+    ["agents_bundle_hook_unplaced", "An approved hook can't run as you approved it, because the app's copy is missing or changed. Nothing was started. Remove that plugin's hooks under Skills and hooks and add them again."],
+    ["agents_hooks_home_unusable", "Your home folder's path has a space or a special character, so hooks can't run from it. Nothing was started. Turn your hooks off under Skills and hooks, then start again."],
+    ["agents_hooks_folder_unsafe", "The folder the app puts hooks in can't be made, or isn't yours alone. Nothing was started. Turn your hooks off under Skills and hooks to start without them."],
+  ]) {
+    const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": rejected(code) }));
+    await draw(plugin);
+    await plugin.act("start", { harness: "codex", "task.turn0": "do" });
+    assert.ok(texts(await draw(plugin)).includes(line), code);
+  }
+});
+
 test("each long list turns its own page", async () => {
   const items = [agent("ag-1", "accepted")];
   const plugin = await loadPlugin("agents-ui", fixtures({
@@ -485,6 +506,26 @@ test("a chosen file that is gone is read again until it is fixed", async () => {
   await draw(plugin);
   listed = ok([harness("claude-code")]);
   assert.ok(!texts(await draw(plugin)).some((text) => text.includes("you chose")));
+});
+
+test("the host's lines before the instructions are on the agent's page, in a terminal or not", async () => {
+  const line = "Codex did not take 2 of this agent's hooks, so they do not run.";
+  const source = await readFile(new URL("../../host/src/agents/brief.rs", import.meta.url), "utf8");
+  const heading = /HEADER_TITLE: &str = "(.*?)\\n/u.exec(source)[1];
+  const given = (before) => ok({ chunks: [`${before}${heading}\n\nCodex did not write this.`], more: false, unsent: false });
+  const notices = (tree) => tree.nodes.map((node) => node.component).filter((each) => each.kind === "notice").map((each) => each.text);
+  for (const [state, terminal] of [["running", false], ["stopped", false], ["running", true]]) {
+    for (const [before, shown] of [[`${line}\n\n`, [line]], ["", []]]) {
+      const plugin = await loadPlugin("agents-ui", fixtures({
+        "agent_desk.given": given(before), "agent_desk.list": only({ ...agent("ag-1", state), terminal }),
+      }));
+      await draw(plugin);
+      await plugin.act("pick:ag-1");
+      for (const reply of Object.values(await plugin.renderBoth({ page: "agents", target }))) {
+        assert.deepEqual(notices(reply.page), shown, `${state} ${terminal}`);
+      }
+    }
+  }
 });
 
 test("a refused read of the untyped task is asked again until it answers", async () => {

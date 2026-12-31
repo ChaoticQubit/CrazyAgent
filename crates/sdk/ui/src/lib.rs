@@ -5,7 +5,11 @@ mod plain;
 mod route;
 
 pub use check::{check, check_input, decode_reply, is_bidi_control, is_refused_control};
-pub use plain::{diff_line, hidden_char, hidden_text, plain_text, visible_text, without_hidden};
+pub use plain::{
+    diff_line, hidden_char, hidden_text, marked, plain_text, visible_text, without_hidden,
+};
+
+pub use sdk::MARKS_MAX;
 
 pub use route::{PAGE_MAIN, PageId, Target, TargetId};
 

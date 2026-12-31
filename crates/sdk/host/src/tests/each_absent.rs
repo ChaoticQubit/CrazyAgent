@@ -203,10 +203,11 @@ fn each_none_provider_answers_provider_absent() {
         let folders = none.folders;
         seen(Provide::files(folders, "plugin", String::new()).map(drop));
         seen(Provide::read(folders, "plugin", String::new(), String::new(), 0).map(drop));
-        seen(Provide::found(folders, "plugin").map(drop));
+        seen(Provide::found(folders, "plugin", String::new(), 0).map(drop));
         seen(Provide::drop(folders, "plugin", String::new()).map(drop));
         seen(Provide::shipped(folders, "plugin", String::new()).map(drop));
-        seen(Provide::keep_found(folders, "plugin", Vec::new()).map(drop));
+        seen(Provide::keep_found(folders, "plugin", String::new(), String::new()).map(drop));
+        seen(Provide::look_found(folders, "plugin", String::new(), String::new()).map(drop));
     }
     project_policy_absent::calls(&none, &seen);
     seen(
@@ -221,6 +222,10 @@ fn each_none_provider_answers_provider_absent() {
     seen(sdk::generated::programs::Provide::find(none.programs, "plugin", String::new()).map(drop));
     seen(
         sdk::generated::programs::Provide::elsewhere(none.programs, "plugin", String::new())
+            .map(drop),
+    );
+    seen(
+        sdk::generated::programs::Provide::refused(none.programs, "plugin", String::new())
             .map(drop),
     );
     seen(sdk::generated::programs::Provide::pin(none.programs, "plugin", String::new()).map(drop));
@@ -668,5 +673,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 167);
+    assert_eq!(kernel, 170);
 }

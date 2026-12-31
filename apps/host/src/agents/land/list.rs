@@ -9,9 +9,9 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::super::records::Record;
-use super::below::{Below, Mark, folders_of};
 use super::swap::{next_index, same_files};
 use crate::own_lock::{Same, detached, tells_apart, unnamed};
+use kernel_storage::folder::{Below, Mark, folders_of};
 
 const FOLDER: &str = "landings";
 const UNWRITTEN: &str = "agents_record_write_failed";
@@ -52,7 +52,7 @@ impl Lock {
     /// Makes the lock that a list on disk says is next. Input: the project's git folder.
     /// Output: it, open to be written, or the error, `AlreadyExists` while another git has one.
     pub(crate) fn make(git: &Below) -> io::Result<File> {
-        git.create_as(INDEX_LOCK, rustix::fs::Mode::RWXU)
+        git.create_private(INDEX_LOCK)
     }
 
     /// Whether the project's index lock is this one. One the list does not name yet is known by

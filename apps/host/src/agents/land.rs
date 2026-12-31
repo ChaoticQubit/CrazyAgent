@@ -1,6 +1,3 @@
-use std::fs;
-use std::io::ErrorKind;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -12,20 +9,17 @@ use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
 use super::activity::{self, Told};
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex, unstarted};
-use super::reads::READING;
 use super::records::{Record, Removal, State};
+use super::turn::Turn;
 use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
-use below::Below;
 use ignored::{Ignored, NOT_KEPT};
 use in_the_way::Tracked;
 use large::Rest;
 use list::{List, Noted};
 use lost::{Lost, told};
-use removal::Apart;
 use settle::{INDEX_LEFT, Move, UNSETTLED, advanced};
-use steps::{at, did};
+use steps::at;
 
-pub(super) mod below;
 pub(super) mod ignored;
 mod in_the_way;
 pub(super) mod large;
@@ -131,26 +125,31 @@ impl AgentCaps {
         read: Read,
     ) -> Result<Accepted, Refusal> {
         may_commit(message)?;
-        let still = self.reads.changing(Some(id))?;
-        let mut held = self.held();
+        let (mut held, still) = self.change_of(id)?;
         self.settled_for(&mut held, id)?;
         let now = Self::record(&held, id)?;
         open(&now)?;
         self.git(&now.root).may_write().map_err(failed)?;
         let moved = self.halt_shown(&mut held, id, shown)?;
         let record = Self::record(&held, id)?;
-        let apart = Apart::new(self, &mut held, id, READING);
-        drop(held);
+        held.decides_on(id);
         drop(still);
-        at("copy apart");
-        let git = self.git(&record.root);
-        let looked = self.looked(&git, &record, shown, read, moved)?;
-        at("copy looked through");
-        let still = self.reads.changing(Some(id))?;
-        let mut held = apart.over();
-        let landed = self.accepted(&mut held, id, &git, looked, message, moved)?;
+        let root = record.root.clone();
+        let git = self.git(&root);
+        let (looked, still) = held.apart(|| {
+            at("copy apart");
+            let looked = self.looked(&git, &record, shown, read, moved)?;
+            at("copy looked through");
+            let still = self.reads.changing(Some(id))?;
+            if !Self::still_as(&git, &record, &looked).map_err(failed)? {
+                return Err(failed(moved));
+            }
+            Ok((looked, still))
+        })?;
+        let landed = self.accepted(&mut held, record, &git, looked, message)?;
+        drop(still);
         if let Some((record, tree)) = landed.goes {
-            drop(self.clean_up(held, Some(still), record, &tree));
+            self.clean_up(&mut held, record, &tree);
         }
         up_to_date(landed.indexed)?;
         let commit = landed.commit;
@@ -180,7 +179,6 @@ impl AgentCaps {
         let behind = behind.map_err(failed)?;
         if !behind.left.is_empty() {
             let told = Told::Behind(&behind.left);
-            let _held = self.held();
             activity::tell(self.layout.state_root(), record, told, now_ms());
             return Err(failed(links::LEAVES));
         }
@@ -223,12 +221,17 @@ impl AgentCaps {
     /// Stops the agent of a change the owner read at the tree `shown`. A running one is
     /// checked first and goes on running when refused. Output: the code a tree that differs
     /// after the stop is refused with.
-    fn halt_shown(&self, held: &mut Held, id: &str, shown: &str) -> Result<&'static str, Refusal> {
+    fn halt_shown(
+        &self,
+        held: &mut Turn<'_>,
+        id: &str,
+        shown: &str,
+    ) -> Result<&'static str, Refusal> {
         self.reap(held)?;
         let record = Self::record(held, id)?;
         let running = record.state == State::Running;
         if running {
-            self.holds_shown(&record, shown)?;
+            held.apart(|| self.holds_shown(&record, shown))?;
             at("stopping");
         }
         self.halt_for(held, id, None)?;
@@ -238,12 +241,11 @@ impl AgentCaps {
 
     /// Keeps every agent as it is while the caller holds the answer, so project folders can
     /// move. Output: the hold, or none while an agent's work is neither accepted nor
-    /// discarded, or a copy is being deleted.
+    /// discarded.
     pub(crate) fn all_closed(&self) -> Option<impl Sized + '_> {
-        let still = self.reads.changing(None).ok()?;
-        let held = self.held();
-        let working = held.records.all().any(|record| open(record).is_ok());
-        let busy = working || !held.apart.is_empty();
+        let mut held = self.held();
+        let still = held.apart(|| self.reads.changing(None)).ok()?;
+        let busy = held.records.all().any(|record| open(record).is_ok());
         (!busy && !self.unsettled()).then_some((still, held))
     }
 
@@ -351,10 +353,8 @@ impl AgentCaps {
         })
     }
 
-    /// Settles what an earlier change left of the project an agent is in, and refuses an agent
-    /// that is being discarded.
+    /// Settles what an earlier change left of the project an agent is in.
     fn settled_for(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        Self::not_apart(held, id)?;
         let record = Self::record(held, id)?;
         self.unlocked(held, &record);
         self.settled(held, Some(&record.root))
@@ -402,27 +402,19 @@ impl AgentCaps {
     }
 
     /// Puts a stopped agent's changes on the project's chosen branch, else the one it started from,
-    /// as the chosen kind of commit with `message` as typed, refused with `moved` unless its copy is
-    /// still as it was looked through, and refused when the agent merged work the project does not
-    /// have, which Activity names, or when it decided on lines of the branch the diff does not show
-    /// ([`CONFLICT`]).
+    /// as the chosen kind of commit with `message` as typed, refused when the agent merged work the
+    /// project does not have, which Activity names, or when it decided on lines of the branch the
+    /// diff does not show ([`CONFLICT`]).
     /// A copy that was written to since it was read, or that has a submodule checked out, is not
     /// removed.
     fn accepted(
         &self,
         held: &mut Held,
-        id: &str,
+        mut record: Record,
         git: &Git<'_>,
         looked: Looked,
         message: &str,
-        moved: &'static str,
     ) -> Result<Landed, Refusal> {
-        self.settled_for(held, id)?;
-        let mut record = Self::record(held, id)?;
-        open(&record)?;
-        if !Self::still_as(git, &record, &looked).map_err(failed)? {
-            return Err(failed(moved));
-        }
         let Looked {
             head,
             snapshot,
@@ -524,8 +516,12 @@ impl AgentCaps {
         }
         record.accepted = None;
         record.landed_on = None;
-        let copy = Self::worktree(&record).try_exists();
-        if copy.map_err(|_| failed("agents_copy_unreadable"))? && record.removal == Removal::None {
+        let copy = Self::worktree(&record);
+        let there = copy.try_exists();
+        if there.map_err(|_| failed("agents_copy_unreadable"))? && record.removal == Removal::None {
+            if record.own_branch {
+                discarded_git::keep_whole(&record, &copy).map_err(failed)?;
+            }
             record.kept = None;
             record.kept_head = None;
             record.state = State::Stopped;
@@ -545,7 +541,12 @@ impl AgentCaps {
     }
 
     /// Stops an agent that may be discarded, as [`AgentCaps::halt_shown`] does.
-    fn may_discard(&self, held: &mut Held, id: &str, shown: &str) -> Result<&'static str, Refusal> {
+    fn may_discard(
+        &self,
+        held: &mut Turn<'_>,
+        id: &str,
+        shown: &str,
+    ) -> Result<&'static str, Refusal> {
         self.settled_for(held, id)?;
         let now = Self::record(held, id)?;
         open(&now)?;
@@ -587,7 +588,7 @@ impl AgentCaps {
         record.kept_head = rest.head.clone();
         let copy = Self::worktree(&record);
         let aside = match record.own_branch {
-            true => kept.and_then(|_| discarded_git::keep(&record, &copy)),
+            true => kept.and_then(|_| discarded_git::keep(&record, &copy, &self.leaving)),
             false => kept.map(drop),
         };
         let saved = aside
@@ -647,7 +648,8 @@ impl AgentCaps {
         Self::room(held, &root)?;
         git.worktrees_folder().map_err(failed)?;
         if record.own_branch {
-            discarded_git::keep_left(&record, &Self::worktree(&record)).map_err(failed)?;
+            discarded_git::keep_left(&record, &Self::worktree(&record), &self.leaving)
+                .map_err(failed)?;
         }
         if let Err(code) = self.remove_copy(&record) {
             if record.removal == Removal::Going && !unstarted(code) {
@@ -674,7 +676,8 @@ impl AgentCaps {
         });
         let ignored = saved.inspect_err(|_| {
             let copy = Self::worktree(&record);
-            if !record.own_branch || discarded_git::keep_left(&record, &copy).is_ok() {
+            if !record.own_branch || discarded_git::keep_left(&record, &copy, &self.leaving).is_ok()
+            {
                 let _ = self.remove_copy(&record);
             }
         })?;
@@ -743,32 +746,6 @@ impl AgentCaps {
     }
 }
 
-/// The refusal to remove what does not stand at its own path, of which nothing is removed.
-const UNSAFE: &str = "agents_project_folder_unsafe";
-
-/// Removes a folder that is a real folder at exactly its path, with folders in it that are
-/// closed to their owner; an absent one is done.
-pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
-    const UNREMOVED: &str = "agents_copy_remove_failed";
-    did("remove folder");
-    match fs::symlink_metadata(folder) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        found => found.map_err(|_| UNREMOVED)?,
-    };
-    if kernel_sandbox::paths::canonical(folder).map_err(|_| UNSAFE)? != folder {
-        return Err(UNSAFE);
-    }
-    if fs::remove_dir_all(folder).is_ok() {
-        return Ok(());
-    }
-    if let (Some(parent), Some(name)) = (folder.parent(), folder.file_name())
-        && let Ok(parent) = Below::open(parent)
-    {
-        parent.open_up(name.as_bytes());
-    }
-    fs::remove_dir_all(folder).map_err(|_| UNREMOVED)
-}
-
 #[cfg(test)]
 #[path = "land/disk_tests.rs"]
 mod disk_tests;
@@ -812,6 +789,10 @@ pub(super) mod putback_tests;
 #[cfg(test)]
 #[path = "land/reads_tests.rs"]
 mod reads_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "land/removed_tests.rs"]
+mod removed_tests;
 
 #[cfg(test)]
 #[path = "land/runs_tests.rs"]

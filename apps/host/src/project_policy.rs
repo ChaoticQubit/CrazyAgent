@@ -11,6 +11,8 @@ use kernel_sandbox::policy::AgentFilesRule;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use kernel_sandbox::profile::ProjectSandbox;
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
+#[cfg(unix)]
+use kernel_sandbox::profile::readable::check_hidden;
 use kernel_sandbox::python_tool::PythonTool;
 use kernel_sandbox::shared_folders::SharedScope;
 use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
@@ -28,7 +30,10 @@ use serde::{Deserialize, Serialize};
 mod cache_tests;
 pub(crate) mod caches;
 mod choices;
+#[cfg(all(test, target_os = "macos"))]
+mod copies_tests;
 mod files;
+mod history;
 #[cfg(all(test, target_os = "macos"))]
 mod led_tests;
 mod listing;
@@ -90,7 +95,7 @@ pub struct LaunchPaths {
     hidden: Vec<String>,
     asking: Option<PathBuf>,
     tool: Option<PythonTool>,
-    agent: Option<String>,
+    agent: Option<caches::Agent>,
 }
 
 impl LaunchPaths {
@@ -186,6 +191,11 @@ impl LaunchPaths {
     /// The one socket the launch may connect to, none without it.
     pub(crate) fn asking(&self) -> Option<&Path> {
         self.asking.as_deref()
+    }
+
+    /// Whether the launch starts an agent, not a plugin's run or a check. Output: the answer.
+    pub(crate) fn starts_agent(&self) -> bool {
+        self.agent.is_some()
     }
 
     /// The access level, network and toolchain choices of the launch.
@@ -716,7 +726,18 @@ impl PolicyCaps<'_> {
             true => Vec::new(),
             false => {
                 let folder = project_folder(self.storage, self.state, &project)?;
-                checked_hidden(&hidden_paths, &folder)?
+                let hidden = checked_hidden(&hidden_paths, &folder)?;
+                #[cfg(unix)]
+                check_hidden(
+                    &crate::layout::HOST_HOOKS,
+                    &folder,
+                    &hidden.iter().map(Path::new).collect::<Vec<_>>(),
+                    self.state_root,
+                )
+                .map_err(|error| {
+                    rejected(refusal(&error).unwrap_or("hidden_path_profile_unchecked"))
+                })?;
+                hidden
             }
         };
         let held = Record {
@@ -741,6 +762,16 @@ impl project_policy::Provide for PolicyCaps<'_> {
         let root = project_folder(self.storage, self.state, &project)?;
         let homes = ToolHomes::owner().map_err(|_| failed("tool_homes_unknown"))?;
         choices::choices(saved.as_deref(), &root, &homes)
+    }
+
+    fn folder_history(
+        &self,
+        _: &'static str,
+        project: String,
+        folder: String,
+    ) -> Result<Option<bool>, Refusal> {
+        let root = project_folder(self.storage, self.state, &project)?;
+        history::tracked(&root, &folder)
     }
 
     fn instruction_file(

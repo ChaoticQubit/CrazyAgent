@@ -1,17 +1,14 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { defaultProcess, processText, saveProcessText } from "../../../../crates/sdk/ts/src/generated/context.ts";
+import { processText, saveProcessText } from "../../../../crates/sdk/ts/src/generated/context.ts";
 import { button, el, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { bytes, failure, parts, shown, size, TEXT_BYTES_MAX } from "./text.ts";
 
-/** A text offered to the editor: its dialog's words, whether it goes after the editor's text
- * or replaces it, and whether the dialog draws it as a document. */
+/** A text offered to be added to the editor, with its dialog's words. */
 export type Preview = {
   readonly title: string;
   readonly about: string;
   readonly text: string;
-  readonly append: boolean;
-  readonly formatted?: boolean;
 };
 
 /** What the editor of one scope holds between draws. `draft` is the owner's text once an
@@ -55,8 +52,8 @@ function read(value: string): Tree[] {
   return parts(shown(value)).map((part) => text(part));
 }
 
-/** The editor of one scope's instructions: the fields, Save and the seeds, after a stale save
- * the text that landed, and a seed's preview. Inputs: the host, the project, null for the app
+/** The editor of one scope's instructions: the fields, Save and what can be added, after a stale save
+ * the text that landed, and an offered text's preview. Inputs: the host, the project, null for the app
  * text, and extra buttons, each given the field ids. Output: the tree. */
 export async function editor(host: Host, project: string | null, extra: (ids: readonly string[]) => Tree[] = () => []): Promise<Tree> {
   if (held.project !== project) held = fresh(project);
@@ -91,16 +88,14 @@ export async function editor(host: Host, project: string | null, extra: (ids: re
   tree.push(held.stale ? stack(...fields) : el({ kind: "form", id: "instructions", label: "Save", submit: { id: "save", inputs: ids } }, ...fields));
   if (held.draft !== null) tree.push(text("Not saved yet.", "warning"));
   if (value !== "") tree.push(text(`${size(bytes(value))} of ${size(TEXT_BYTES_MAX)} used`, "muted"));
-  const app = project === null
-    ? button("Use the CrazyAgent default process", "default", ids)
-    : button("Use app default", "clear");
-  tree.push(row(app, ...extra(ids), ...(held.stale ? [] : [button("Discard edits", "discard", [], { look: "quiet" })])));
+  const app = project === null ? [] : [button("Use app default", "clear")];
+  tree.push(row(...app, ...extra(ids), ...(held.stale ? [] : [button("Discard edits", "discard", [], { look: "quiet" })])));
   if (held.preview !== null) {
     tree.push(el(
       { kind: "dialog", title: held.preview.title, close: "cancel" },
       text(held.preview.about, "muted"),
-      ...(held.preview.formatted ? [el({ kind: "markdown", text: shown(held.preview.text) })] : read(held.preview.text)),
-      row(button("Cancel", "cancel"), button(held.preview.append ? "Add to the editor" : "Put in the editor", "use", ids)),
+      ...read(held.preview.text),
+      row(button("Cancel", "cancel"), button("Add to the editor", "use", ids)),
     ));
   }
   return stack(...tree);
@@ -122,22 +117,22 @@ async function save(host: Host, inputs: Readonly<Record<string, string>>): Promi
   replace(value);
 }
 
-/** Keeps what the owner typed and offers a seed, or says why there is none. Inputs: the
- * fields the action sent, the seed or null, and the failure or "". Output: none. */
+/** Keeps what the owner typed and offers a text, or says why there is none. Inputs: the
+ * fields the action sent, the text or null, and the failure or "". Output: none. */
 export function offer(inputs: Readonly<Record<string, string>>, preview: Preview | null, failed: string): void {
   held.draft = typed(inputs);
   held.preview = preview;
   held.failed = failed;
 }
 
-/** Takes the offered text into the editor, after its text and a blank line when it appends. */
+/** Takes the offered text into the editor, after its text and a blank line. */
 function take(inputs: Readonly<Record<string, string>>, preview: Preview): void {
-  const before = preview.append ? typed(inputs).replace(/\n+$/u, "") : "";
+  const before = typed(inputs).replace(/\n+$/u, "");
   replace(before === "" ? preview.text : `${before}\n\n${preview.text}`);
   held.preview = null;
 }
 
-/** Runs an editor action: save, reload, discard, clear, default, use or cancel. Inputs: the host, the
+/** Runs an editor action: save, reload, discard, clear, use or cancel. Inputs: the host, the
  * action id and the fields it sent. Output: none. */
 export async function edit(host: Host, id: string, inputs: Readonly<Record<string, string>>): Promise<void> {
   held.note = "";
@@ -147,18 +142,6 @@ export async function edit(host: Host, id: string, inputs: Readonly<Record<strin
     held.stale = false;
     replace(null);
   } else if (id === "clear") replace("");
-  else if (id === "default") {
-    const found = await defaultProcess(host);
-    if (!found.ok) offer(inputs, null, failure("Couldn't read the default process.", found.refusal));
-    else {
-      offer(inputs, {
-        title: "CrazyAgent default process",
-        about: "It replaces the editor's text; nothing is saved until you click Save.",
-        text: found.value.join(""),
-        append: false,
-        formatted: true,
-      }, "");
-    }
-  } else if (id === "use" && held.preview !== null) take(inputs, held.preview);
+  else if (id === "use" && held.preview !== null) take(inputs, held.preview);
   else if (id === "cancel") held.preview = null;
 }

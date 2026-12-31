@@ -322,6 +322,7 @@ fn each_harness_builds_its_exact_words_with_tools_on_and_off() {
         "features.multi_agent=false",
         "features.multi_agent_v2=false",
         "mcp_servers={}",
+        "skills.bundled.enabled=false",
     ]));
     settings.push(
         "projects={\"/w/repo/a \\\"b\\\"\"={trust_level=\"untrusted\"},\"/w/repo\"={trust_level=\"untrusted\"}}"
@@ -357,6 +358,7 @@ fn each_harness_builds_its_exact_words_with_tools_on_and_off() {
         "features.goals=false",
         "web_search=\"disabled\"",
         "mcp_servers={}",
+        "skills.bundled.enabled=false",
     ]);
     settings.push("projects={\"C:\\\\w\\\\repo\"={trust_level=\"untrusted\"}}".to_owned());
     let mut want = vec!["/opt/codex/bin/codex".to_owned()];

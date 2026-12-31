@@ -2,6 +2,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide as _};
@@ -9,8 +10,9 @@ use sdk::generated::agents::{Agent, Provide as _};
 use super::super::large::tests::{NOT_KEPT, READING, changed, code, read, unkept};
 use super::super::putback_tests::put;
 use super::super::steps::{acting, while_others_wait};
-use super::tests::{killed_at, while_deleted};
+use super::tests::{in_the_midst, killed_at};
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
+use crate::layout::LayoutScope;
 #[cfg(target_os = "macos")]
 use {
     super::super::large::tests::{UNREAD, sparse},
@@ -214,7 +216,7 @@ fn many_files_git_cannot_read_do_not_make_other_agents_wait() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_large_git_folder_is_deleted_while_other_agents_go_on() {
+fn a_large_git_folder_is_deleted_while_nothing_is_held() {
     let (case, agent, _, copy) = changed();
     let other = finished(&case);
     let press = ready(&case, &agent, Way::Remove);
@@ -225,46 +227,98 @@ fn a_large_git_folder_is_deleted_while_other_agents_go_on() {
     let (_, calls) = while_others_wait(|| {
         let id = || agent.id.clone();
         let aside = case.project.join(".git/crazyagent-discarded").join(id());
-        let work = || {
+        let look = || {
             assert!(aside.join("own").exists(), "it is still there");
-            case.caps.stop(PLUGIN, other.id.clone()).expect("stopped");
-            let removing = case.caps.restore(PLUGIN, id());
-            assert_eq!(code(removing), "agents_copy_removing");
+            case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
         };
-        let (meanwhile, pressed) = while_deleted(&case, "copy gone", press, work);
-        assert!(meanwhile, "another agent waited for the git folder");
+        let change = || {
+            case.caps.stop(PLUGIN, other.id.clone()).expect("stopped");
+            case.caps.restore(PLUGIN, id())
+        };
+        let (pressed, restored) = in_the_midst(&case, "copy gone", press, look, change);
         pressed.expect("removed");
+        assert_eq!(code(restored), "agents_nothing_to_restore");
         assert!(!aside.exists());
     });
     assert_eq!(calls.get("remove folder"), None, "{calls:?}");
     assert!(gone(&case, &agent, &copy));
 }
 
+/// The points of a press between which it looks through a copy.
+const LOOKS: [&str; 2] = ["copy apart", "copy looked through"];
+
 #[test]
-fn others_go_on_while_a_copy_is_looked_through() {
-    for press in PRESSES {
+fn looks_go_on_while_a_copy_is_looked_through_and_changes_wait() {
+    for (press, at) in PRESSES
+        .into_iter()
+        .flat_map(|press| LOOKS.map(|at| (press, at)))
+    {
+        let label = format!("{press:?} {at}");
         let (case, agent, _, copy) = changed();
         let other = finished(&case);
         let other_tree = shown(&case, &other);
         let tree = shown(&case, &agent);
         ahead(&case);
-        let work = || {
-            let discarded = pressed(&case, &other, &other_tree, Press::Discard);
-            discarded.expect("discarded");
-            for twice in PRESSES {
-                let refused = pressed(&case, &agent, &tree, twice);
-                assert_eq!(code(refused), READING, "{press:?} {twice:?}");
-            }
-            let refused = case.caps.restart(PLUGIN, agent.id.clone());
-            assert_eq!(code(refused), READING, "{press:?}");
+        let look = || {
+            case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+            assert_eq!(shown(&case, &other), other_tree, "{label}");
+            let read = case.caps.diff(PLUGIN, agent.id.clone(), 0);
+            assert_eq!(code(read), READING, "{label}");
             assert!(copy.join("added.txt").exists());
         };
+        let change = || {
+            pressed(&case, &other, &other_tree, Press::Discard).expect("discarded");
+            case.caps.restart(PLUGIN, agent.id.clone())
+        };
         let done = || pressed(&case, &agent, &tree, press);
-        let (meanwhile, done) = while_deleted(&case, "copy apart", done, work);
-        assert!(meanwhile, "{press:?}: another agent waited");
-        done.expect("done");
-        assert!(case.caps.held().apart.is_empty(), "{press:?}");
+        let (done, restarted) = in_the_midst(&case, at, done, look, change);
+        done.expect(&label);
+        match press {
+            Press::Update => restarted.expect("started"),
+            _ => assert_eq!(code(restarted), "agents_already_closed", "{label}"),
+        }
+        assert_eq!(case.caps.held().deciding, None, "{label}");
     }
+}
+
+#[test]
+fn a_host_told_to_stop_while_a_copy_is_looked_through_stops_after_the_press() {
+    for press in PRESSES {
+        let (case, agent, tree, _) = changed();
+        ahead(&case);
+        let done = || pressed(&case, &agent, &tree, press);
+        let close = || case.caps.close(true);
+        let (done, closed) = in_the_midst(&case, "copy apart", done, || {}, close);
+        done.expect("done");
+        closed.expect("closed");
+        let started = case.start();
+        assert_eq!(code(started), "agents_host_stopping", "{press:?}");
+    }
+}
+
+#[test]
+fn a_press_that_waits_for_a_slow_start_keeps_no_read_waiting() {
+    let (case, agent, tree, _) = changed();
+    let other = finished(&case);
+    let other_tree = shown(&case, &other);
+    let mut slow = case.caps.held();
+    std::thread::scope(|scope| {
+        let waiting = slow.apart(|| {
+            let waiting = scope.spawn(|| {
+                let _scope = LayoutScope::enter(&case.caps.layout);
+                pressed(&case, &agent, &tree, Press::Discard)
+            });
+            let (_never, pause) = std::sync::mpsc::channel::<()>();
+            assert!(pause.recv_timeout(Duration::from_secs(1)).is_err());
+            assert!(!waiting.is_finished(), "a change waits for the start");
+            assert_eq!(shown(&case, &other), other_tree);
+            assert_eq!(shown(&case, &agent), tree);
+            waiting
+        });
+        drop(slow);
+        let done = waiting.join().expect("the press went on");
+        done.expect("discarded");
+    });
 }
 
 /// What someone does to a copy once it was looked through.

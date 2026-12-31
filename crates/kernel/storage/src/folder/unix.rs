@@ -1,15 +1,14 @@
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
-use serde::{Deserialize, Serialize};
 
-use super::steps::{Step, did, lacks};
+use super::{Mark, Step, Stood, Told, did, folders_of, lacks, split};
 
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -24,17 +23,11 @@ const FILE: OFlags = OFlags::RDONLY
 const DEEPEST: usize = 64;
 
 /// The names in a folder, each with whether it is a folder, a link not one.
-pub(crate) type Listing = Vec<(Vec<u8>, bool)>;
+type Listing = Vec<(Vec<u8>, bool)>;
 
-/// What tells a file or link as it stood from any other of its disk and from itself after a
-/// write. The number of its device is no part of it, since that is another one once the disk is
-/// attached again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) struct Mark {
-    number: u64,
-    size: u64,
-    written: (i64, i64),
-}
+/// The mode of a file only its owner has rights to, theirs to run included, which no git gives
+/// one.
+const PRIVATE: u32 = 0o700;
 
 impl Mark {
     #[allow(clippy::unnecessary_cast)]
@@ -45,45 +38,31 @@ impl Mark {
             written: (found.st_mtime as i64, found.st_mtime_nsec as i64),
         }
     }
-
-    pub(crate) fn size(&self) -> u64 {
-        self.size
-    }
-
-    /// Whether both are one file, written to since or not.
-    pub(crate) fn one_file(&self, other: &Self) -> bool {
-        self.number == other.number
-    }
 }
 
-/// What stands at a path: a folder with its mode, or anything else with its mark.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stood {
-    Nothing,
-    Folder(u32),
-    Thing(Mark),
+/// What tells an open file from another program's of its name. Input: the file.
+///
+/// # Errors
+///
+/// The disk's own.
+pub fn told(file: &File) -> io::Result<Told> {
+    let found = file.metadata()?;
+    Ok(Told {
+        number: found.ino(),
+        names: found.nlink(),
+        private: found.mode() & 0o777 == PRIVATE,
+    })
 }
 
 /// An open folder and everything below it. Every path is relative to it, every part of a
 /// path is opened from the one before, and no link is followed at any level, so nothing
 /// outside the folder is read, written or moved.
-pub(crate) struct Below(OwnedFd);
+pub struct Below(OwnedFd);
 
 impl AsFd for Below {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
     }
-}
-
-/// A path as the parts before its last one, and the last one, or an error for a path that
-/// could name anything but an entry below.
-fn split(path: &[u8]) -> io::Result<(&[u8], &[u8])> {
-    let plain = |part: &[u8]| !matches!(part, b"" | b"." | b"..") && !part.contains(&0);
-    if !path.split(|byte| *byte == b'/').all(plain) {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    let at = path.iter().rposition(|byte| *byte == b'/');
-    Ok(at.map_or((b"".as_slice(), path), |at| (&path[..at], &path[at + 1..])))
 }
 
 /// The first `most` names of an open folder, fewer once the time is over. Output: them, and
@@ -112,21 +91,13 @@ fn listed(folder: &OwnedFd, most: usize, over: &dyn Fn() -> bool) -> io::Result<
     Ok((entries, true))
 }
 
-/// Every folder a path is in, the outermost first.
-pub(crate) fn folders_of(path: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let ends = path.iter().enumerate().filter(|(_, byte)| **byte == b'/');
-    ends.map(|(end, _)| &path[..end])
-}
-
-/// A path with its last part replaced.
-pub(crate) fn beside(path: &[u8], leaf: &[u8]) -> Vec<u8> {
-    let at = path.iter().rposition(|byte| *byte == b'/');
-    [at.map_or(b"".as_slice(), |at| &path[..=at]), leaf].concat()
-}
-
 impl Below {
     /// Opens a folder that is no link itself. Input: its path. Output: it, or the error.
-    pub(crate) fn open(folder: &Path) -> io::Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// The disk's own, a folder that is a link included.
+    pub fn open(folder: &Path) -> io::Result<Self> {
         did("open");
         Ok(Self(rustix::fs::open(folder, FOLDER, Mode::empty())?))
     }
@@ -155,7 +126,12 @@ impl Below {
 
     /// The folder at a path, this one for an empty path, as one everything is reached below, none
     /// when there is none.
-    pub(crate) fn below(&self, path: &[u8]) -> io::Result<Option<Self>> {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn below(&self, path: &[u8]) -> io::Result<Option<Self>> {
         if !path.is_empty() {
             split(path)?;
         }
@@ -163,8 +139,13 @@ impl Below {
     }
 
     /// What stands at a path, a link as itself.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
     #[allow(clippy::useless_conversion)]
-    pub(crate) fn stood(&self, path: &[u8]) -> io::Result<Stood> {
+    pub fn stood(&self, path: &[u8]) -> io::Result<Stood> {
         let (parent, leaf) = split(path)?;
         let Some(parent) = self.folder(parent)? else {
             return Ok(Stood::Nothing);
@@ -182,8 +163,13 @@ impl Below {
 
     /// When the file or link at a path, or what is known of it, last changed, in milliseconds
     /// since the epoch, zero when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
     #[allow(clippy::unnecessary_cast)]
-    pub(crate) fn changed_ms(&self, path: &[u8]) -> io::Result<u64> {
+    pub fn changed_ms(&self, path: &[u8]) -> io::Result<u64> {
         let (parent, leaf) = split(path)?;
         let Some(parent) = self.folder(parent)? else {
             return Ok(0);
@@ -202,8 +188,27 @@ impl Below {
             .max(since(found.st_mtime as i64, found.st_mtime_nsec as i64)))
     }
 
-    /// The names in the folder at a path with their file numbers, none for no folder.
-    pub(crate) fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
+    /// The names in the folder at a path with their file numbers, those in this folder itself
+    /// for an empty path, none for no folder.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
+        self.names_up_to(path, usize::MAX)
+    }
+
+    /// The first names in the folder at a path as [`Self::names`] gives them. Inputs: the path
+    /// and how many names are read at most.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::names`].
+    pub fn names_up_to(&self, path: &[u8], most: usize) -> io::Result<Vec<(Vec<u8>, u64)>> {
+        if !path.is_empty() {
+            split(path)?;
+        }
         let Some(folder) = self.folder(path)? else {
             return Ok(Vec::new());
         };
@@ -211,10 +216,14 @@ impl Below {
         for entry in Dir::read_from(&folder)? {
             let entry = entry?;
             let name = entry.file_name().to_bytes();
-            if !matches!(name, b"." | b"..") {
-                did("entry");
-                names.push((name.to_vec(), entry.ino()));
+            if matches!(name, b"." | b"..") {
+                continue;
             }
+            did("entry");
+            if names.len() == most {
+                break;
+            }
+            names.push((name.to_vec(), entry.ino()));
         }
         Ok(names)
     }
@@ -223,7 +232,7 @@ impl Below {
     /// depth costs once. `look` is told each folder by its path with its listing, or why it has
     /// none, and names the folders to go into. Inputs: the entries that may still be listed,
     /// whether the time is over, and `look`. Output: whether all was listed, or what `look` ended with.
-    pub(crate) fn walk<T>(
+    pub fn walk<T>(
         &self,
         left: &mut usize,
         over: &dyn Fn() -> bool,
@@ -282,7 +291,12 @@ impl Below {
     }
 
     /// The plain file at a path, open to read, none when there is none.
-    pub(crate) fn file(&self, path: &[u8]) -> io::Result<Option<File>> {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn file(&self, path: &[u8]) -> io::Result<Option<File>> {
         let (parent, leaf) = split(path)?;
         let Some(parent) = self.folder(parent)? else {
             return Ok(None);
@@ -298,7 +312,12 @@ impl Below {
     }
 
     /// What the link at a path leads to, as it is written, none when there is no link.
-    pub(crate) fn link(&self, path: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn link(&self, path: &[u8]) -> io::Result<Option<Vec<u8>>> {
         let (parent, leaf) = split(path)?;
         let Some(parent) = self.folder(parent)? else {
             return Ok(None);
@@ -311,13 +330,24 @@ impl Below {
     }
 
     /// Makes a new empty file at a path of the host's own.
-    pub(crate) fn create(&self, path: &[u8]) -> io::Result<File> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create_private`].
+    pub fn create(&self, path: &[u8]) -> io::Result<File> {
         self.create_as(path, Mode::from_raw_mode(0o644))
     }
 
-    /// Makes a new empty file at a path, with a mode. Output: it, open to be written, or the
-    /// error, `AlreadyExists` for a taken path.
-    pub(crate) fn create_as(&self, path: &[u8], mode: Mode) -> io::Result<File> {
+    /// Makes a new empty file at a path that only its owner has rights to.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::AlreadyExists`] for a taken path, or the disk's own.
+    pub fn create_private(&self, path: &[u8]) -> io::Result<File> {
+        self.create_as(path, Mode::RWXU)
+    }
+
+    fn create_as(&self, path: &[u8], mode: Mode) -> io::Result<File> {
         const NEW: OFlags = OFlags::WRONLY
             .union(OFlags::CREATE)
             .union(OFlags::EXCL)
@@ -329,9 +359,22 @@ impl Below {
         Ok(File::from(made))
     }
 
+    /// The number the disk tells what stands at a path by, a link as itself.
+    #[allow(clippy::unnecessary_cast)]
+    pub(super) fn number(&self, path: &[u8]) -> io::Result<u64> {
+        let (parent, leaf) = split(path)?;
+        let folder = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
+        let found = rustix::fs::statat(&folder, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
+        Ok(found.st_ino as u64)
+    }
+
     /// Makes each folder of a path that is absent. Inputs: the path and the mode each gets,
     /// none for the usual one. Output: the error when something else stands in the way.
-    pub(crate) fn make(&self, path: &[u8], mode: impl Fn(&[u8]) -> Option<u32>) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// When something else stands in the way, or the disk's own.
+    pub fn make(&self, path: &[u8], mode: impl Fn(&[u8]) -> Option<u32>) -> io::Result<()> {
         split(path)?;
         for folder in folders_of(path).chain([path]) {
             let (parent, leaf) = split(folder)?;
@@ -352,8 +395,13 @@ impl Below {
     }
 
     /// Gives the folder at a path a mode, whatever rights to it there are.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
     #[allow(clippy::useless_conversion)]
-    pub(crate) fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+    pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         let (parent, leaf) = split(path)?;
         let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
         let mode = mode.try_into().map_err(|_| ErrorKind::InvalidInput)?;
@@ -374,31 +422,15 @@ impl Below {
         )?)
     }
 
-    /// Gives the owner every right to the folder at a path and to those in it, as far as the
-    /// disk lets it.
-    pub(crate) fn open_up(&self, path: &[u8]) {
-        let mut folders = vec![path.to_vec()];
-        while let Some(folder) = folders.pop() {
-            let Ok(Stood::Folder(mode)) = self.stood(&folder) else {
-                continue;
-            };
-            if mode & 0o700 != 0o700 {
-                let _ = self.set_mode(&folder, mode | 0o700);
-            }
-            let names = self.names(&folder).unwrap_or_default();
-            folders.extend(
-                names
-                    .iter()
-                    .map(|(name, _)| [&folder[..], b"/", name].concat()),
-            );
-        }
-    }
-
     /// Renames what stands at a path to a path below another folder, whose folders are
     /// there, replacing nothing. A disk that cannot do that in one step first gets an empty
     /// file at the new path, which no other program can then make, and the file goes over it.
     /// Output: the error, `AlreadyExists` for a taken path.
-    pub(crate) fn rename(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::AlreadyExists`] for a taken path, or the disk's own.
+    pub fn rename(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
         match self.rename_new(from, other, to) {
             Err(error) if error.kind() == ErrorKind::Unsupported => {}
             renamed => return renamed,
@@ -449,25 +481,56 @@ impl Below {
     }
 
     /// Renames a file over whatever file is at another path, in one step.
-    pub(crate) fn replace(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn replace(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
         let ((folder, old), (into, new)) = (split(from)?, split(to)?);
         let folder = self.folder(folder)?.ok_or(ErrorKind::NotFound)?;
         let into = self.folder(into)?.ok_or(ErrorKind::NotFound)?;
         Ok(rustix::fs::renameat(&folder, old, &into, new)?)
     }
 
+    /// Gives a file that came from an agent's box the rights a new file in its folder gets, so
+    /// that the box can no longer change it. Here a file has no rights a box gave it, and this
+    /// does nothing. Inputs: the path and the mark the file has.
+    ///
+    /// # Errors
+    ///
+    /// None here.
+    pub fn list_again(&self, _path: &[u8], _ours: Mark) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Removes the folder at a path when it is empty.
-    pub(crate) fn remove_empty(&self, path: &[u8]) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn remove_empty(&self, path: &[u8]) -> io::Result<()> {
         self.unlinked(path, AtFlags::REMOVEDIR)
     }
 
     /// Removes the file or link at a path of the host's own.
-    pub(crate) fn remove_own(&self, path: &[u8]) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn remove_own(&self, path: &[u8]) -> io::Result<()> {
         self.unlinked(path, AtFlags::empty())
     }
 
     /// Removes a folder of the host's own with everything in it.
-    pub(crate) fn remove_all_own(&self, path: &[u8]) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
+    /// or the disk's own.
+    pub fn remove_all_own(&self, path: &[u8]) -> io::Result<()> {
         for (name, _) in self.names(path)? {
             let path = [path, b"/", &name].concat();
             match self.stood(&path)? {
@@ -483,7 +546,7 @@ impl Below {
     }
 
     /// Removes the folder at a path and those in it that hold no file, and no file.
-    pub(crate) fn remove_empty_all(&self, path: &[u8]) {
+    pub fn remove_empty_all(&self, path: &[u8]) {
         for (name, _) in self.names(path).unwrap_or_default() {
             let path = [path, b"/", &name].concat();
             if let Ok(Stood::Folder(_)) = self.stood(&path) {
@@ -497,31 +560,6 @@ impl Below {
         did("remove");
         let (parent, leaf) = split(path)?;
         let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
-        Ok(rustix::fs::unlinkat(parent.as_fd(), leaf, flags)?)
-    }
-}
-
-/// The names folders hold, each folder read once.
-#[derive(Default)]
-pub(crate) struct Names(BTreeMap<Vec<u8>, Vec<(Vec<u8>, u64)>>);
-
-impl Names {
-    /// The name the disk has for what stands at a path, which can differ from the path's in
-    /// letter case or accent form. Inputs: the folder and the path. Output: the name.
-    pub(crate) fn real(&mut self, below: &Below, path: &[u8]) -> io::Result<Vec<u8>> {
-        let (parent, leaf) = split(path)?;
-        if !self.0.contains_key(parent) {
-            self.0.insert(parent.to_vec(), below.names(parent)?);
-        }
-        let held = &self.0[parent];
-        if held.iter().any(|(name, _)| name == leaf) {
-            return Ok(leaf.to_vec());
-        }
-        let folder = below.folder(parent)?.ok_or(ErrorKind::NotFound)?;
-        let found = rustix::fs::statat(&folder, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
-        #[allow(clippy::unnecessary_cast)]
-        let number = found.st_ino as u64;
-        let same = held.iter().find(|(_, held)| *held == number);
-        Ok(same.map_or_else(|| leaf.to_vec(), |(name, _)| name.clone()))
+        Ok(rustix::fs::unlinkat(&parent, leaf, flags)?)
     }
 }

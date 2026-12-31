@@ -9,7 +9,7 @@ const overviewOf = (refresh = "after_landing") => ok({
   refresh: { overview: refresh, apply: "always_ask", roadmap: "off" },
 });
 const POLICY = ok({ policy: '{"access":"sandboxed"}', read_paths: ["/srv/docs"], hidden_paths: [], version: "3" });
-const NO_CHOICES = ok({ access: "sandboxed", network: "open", levels: [{ id: "sandboxed", unavailable: "" }], toolchains: [], tool_cache: "shared", tool_cache_unavailable: "" });
+const NO_CHOICES = ok({ access: "sandboxed", network: "open", levels: [{ id: "sandboxed", unavailable: "" }], toolchains: [], tool_cache: "shared", tool_cache_unavailable: "", home_caches: "clear_when_raised", home_caches_unavailable: "" });
 const SETUP = ok({ about: "A shop.", tech_stack: ["Rust", "React"], platforms: ["cli", "website"], research: [], pool: null });
 const graphIs = (state, more = {}) => ok({ state, built_ms: null, commit: null, reason: null, ...more });
 const settings = (fixtures = {}) => loadPlugin("project-ui", {

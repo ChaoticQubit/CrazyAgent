@@ -10,9 +10,12 @@ use sdk::Refusal;
 use sdk::launch::Role;
 
 use super::records::{Record, State};
+use super::starting::{Asked, Born};
 use super::terminal::{Answer, SESSION_TASK};
-use super::{AgentCaps, Asked, Driver, Held, Picked, RUNNING_MAX, failed, rejected};
+use super::turn::Turn;
+use super::{AgentCaps, Driver, Held, Picked, RUNNING_MAX, failed, rejected};
 use crate::sdk_exec::PROGRAM_MISSING;
+use crate::start_checks::{PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME};
 
 /// How long an untouched session runs after its terminal was last read.
 const UNSEEN_FOR: Duration = Duration::from_secs(15 * 60);
@@ -68,7 +71,14 @@ impl AgentCaps {
             known_harness(named).map_err(rejected)?;
         }
         let root = self.project_root(&project)?;
-        let next = Self::session_of(&self.held(), &project, &root, harness.as_deref());
+        let next = {
+            let mut held = self.held.look();
+            let next = Self::session_of(&held, &project, &root, harness.as_deref());
+            if let Some(record) = next.as_ref().filter(|record| self.shows(&held, record)) {
+                return self.seen(&mut held, record.id.clone(), size);
+            }
+            next
+        };
         let waiting = match &next {
             Some(record) if record.state == State::Running => None,
             stopped => {
@@ -76,7 +86,7 @@ impl AgentCaps {
                 Some(self.warmed(&project, again))
             }
         };
-        let mut held = self.held();
+        let mut held = self.held_to_start()?;
         if waiting.as_ref().is_some_and(|waiting| waiting.given_up()) {
             return Err(rejected("agents_not_running"));
         }
@@ -91,12 +101,15 @@ impl AgentCaps {
             }
             Some(record) => match self.reopen(&mut held, &record.id, size) {
                 Ok(()) => return Ok(Answer::Opened(record.id)),
-                Err(Refusal::Failed { code }) if code == PROGRAM_MISSING && harness.is_none() => {}
+                Err(Refusal::Failed { code })
+                    if harness.is_none()
+                        && [PROGRAM_MISSING, PROGRAM_REPLACEABLE, PROGRAM_SECOND_NAME]
+                            .contains(&code.as_str()) => {}
                 Err(refusal) => return Err(refusal),
             },
             None => {}
         }
-        let picked = self.session_account(&held, &project, harness)?;
+        let picked = self.session_account(&mut held, &project, harness)?;
         let account = picked.1.id;
         self.start_in_own_copy(&mut held, project, root, picked, size)
             .inspect_err(|_| self.accounts.release(account))
@@ -110,8 +123,7 @@ impl AgentCaps {
     /// `agents_unknown`, `agents_not_running`, or `terminal_unknown` for a run with no
     /// terminal.
     pub(super) fn attach(&self, id: String, project: &str, size: Size) -> Result<Answer, Refusal> {
-        let mut held = self.held();
-        self.reap(&mut held)?;
+        let mut held = self.held.look_settled(|held| self.reap(held))?;
         let record = Self::record(&held, &id)?;
         if record.project != project {
             return Err(rejected("agents_unknown"));
@@ -120,6 +132,17 @@ impl AgentCaps {
             return Err(rejected("agents_not_running"));
         }
         self.seen(&mut held, id, size)
+    }
+
+    /// Whether a session's terminal can be shown at once, with nothing to settle before it.
+    fn shows(&self, held: &Held, record: &Record) -> bool {
+        let live = held.live.get(&record.id);
+        record.state == State::Running
+            && has_folder(record)
+            && live.is_some_and(|live| {
+                let read = self.runs.read(live.leaves.owner, live.run, live.read_to);
+                matches!(live.driver, Driver::Terminal) && read.is_ok_and(|read| !read.ended)
+            })
     }
 
     /// Takes a running terminal as looked at and gives it the looker's size.
@@ -141,7 +164,7 @@ impl AgentCaps {
     /// whichever is installed and has an account ready.
     fn session_account(
         &self,
-        held: &Held,
+        held: &mut Turn<'_>,
         project: &str,
         named: Option<String>,
     ) -> Result<(String, Picked), Refusal> {
@@ -150,26 +173,31 @@ impl AgentCaps {
                 .all()
                 .filter(|record| !here || record.project == project)
                 .max_by_key(|record| (record.started_ms, &record.id))
-                .map(|record| record.harness.as_str())
+                .map(|record| record.harness.clone())
         };
-        let wanted: Vec<&str> = match &named {
+        let wanted: Vec<String> = match named {
             Some(named) => vec![named],
             None => newest(true)
                 .into_iter()
                 .chain(newest(false))
-                .chain(catalog().iter().map(|harness| harness.id))
+                .chain(catalog().iter().map(|harness| harness.id.to_owned()))
                 .collect(),
         };
         let mut refused = None;
         for id in wanted {
-            let installed = known_harness(id)
-                .ok()
-                .is_some_and(|spec| self.harness_file(spec).is_ok());
-            if !installed {
+            let Ok(spec) = known_harness(&id) else {
                 continue;
+            };
+            match self.harness_file(spec) {
+                Ok(_) => {}
+                Err(code @ (PROGRAM_REPLACEABLE | PROGRAM_SECOND_NAME)) => {
+                    refused.get_or_insert(code);
+                    continue;
+                }
+                Err(_) => continue,
             }
-            match self.accounts.pick(id, project, SESSION_TASK) {
-                Ok(picked) => return Ok((id.to_owned(), picked)),
+            match held.apart(|| self.accounts.pick(&id, project, SESSION_TASK)) {
+                Ok(picked) => return Ok((id, picked)),
                 Err(code) => {
                     refused.get_or_insert(code);
                 }
@@ -182,13 +210,14 @@ impl AgentCaps {
     /// session the host starts works: a copy of the project of its own.
     fn start_in_own_copy(
         &self,
-        held: &mut Held,
+        held: &mut Turn<'_>,
         project: String,
         root: PathBuf,
         (harness, picked): (String, Picked),
         size: Size,
     ) -> Result<Answer, Refusal> {
         let asked = Asked {
+            born: Born::now(),
             project,
             root,
             harness,
@@ -575,6 +604,26 @@ mod tests {
         assert_ne!(opened[0], opened[1]);
         assert_eq!(opened[2..], opened[..2]);
         assert_eq!(case.caps.held().records.all().count(), 2);
+    }
+
+    #[test]
+    fn a_harness_someone_else_could_replace_gives_another_or_its_own_refusal() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let case = case();
+        let bin = case.project.with_file_name("home").join(".local/bin");
+        let open_to_all = |name: &str| {
+            let mode = fs::Permissions::from_mode(0o777);
+            fs::set_permissions(bin.join(name), mode).expect("the mode");
+        };
+        open_to_all("claude");
+        let named = open(&case.caps, Some("claude-code"));
+        assert_eq!(code(named), "exec_program_replaceable");
+        let second = id_of(open(&case.caps, None));
+        assert_eq!(record(&case, &second).harness, "codex");
+        case.caps.stop(PLUGIN, second).expect("stopped");
+        open_to_all("codex");
+        assert_eq!(code(open(&case.caps, None)), "exec_program_replaceable");
+        assert!(case.caps.held().live.is_empty());
     }
 
     #[test]

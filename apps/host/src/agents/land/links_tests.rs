@@ -10,12 +10,12 @@ use rustix::fs::{Mode, OFlags};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide as _};
 
-use super::super::below::Below;
 use super::super::large::tests::{NOT_KEPT, changed, code, read, sparse, unkept};
 use super::super::putback_tests::{commit, on_disk, put};
 use super::super::settle_tests::activity;
 use super::super::steps::listing_runs;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
+use kernel_storage::folder::Below;
 
 const LEAVES: &str = "agents_accept_leaves_files";
 const ENDLESS: &str = "large/endless.bin (larger than 512 MB)";
@@ -237,7 +237,7 @@ fn a_copy_whose_link_was_filled_after_its_accept_is_not_removed() {
         crate::agents::AgentCaps::record(&held, &agent.id).expect("a record")
     };
     let accepted = record(&case);
-    drop(case.caps.clean_up(case.caps.held(), None, accepted, &tree));
+    case.caps.clean_up(&mut case.caps.held(), accepted, &tree);
     assert_eq!(read(&copy.join("sub/late.txt")), "late\n");
     assert!(record(&case).copy_changed);
 }

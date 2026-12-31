@@ -16,7 +16,7 @@ async function stored(policy, over = {}) {
     "project_policy.choices": () => ok({
       access: JSON.parse(held.policy ?? '{"access":"sandboxed"}').access, network: "open", toolchains: [],
       levels: ["sandboxed", "own_branch", "full"].map((id) => ({ id, unavailable: "" })),
-      tool_cache: JSON.parse(held.policy ?? "{}").tool_cache ?? "shared", tool_cache_unavailable: "",
+      tool_cache: JSON.parse(held.policy ?? "{}").tool_cache ?? "shared", tool_cache_unavailable: "", home_caches: "clear_when_raised", home_caches_unavailable: "",
     }),
     "project_policy.save": (input) => {
       if (input.version !== `${held.version}`) return refused("stale_revision");
@@ -104,7 +104,7 @@ test("an unsaved pick above is kept: the editor's choices wait until it is saved
 });
 
 test("a refused save says so, and one the owner declines says nothing", async () => {
-  for (const [code, said] of [["storage_failed", true], ["owner_declined", false]]) {
+  for (const [code, said] of [["storage_failed", true], ["confirm_refused", true], ["owner_declined", false]]) {
     const { plugin } = await stored(null, { "project_policy.save": refused(code) });
     await plugin.render(ACCESS);
     await plugin.act("editor:hooks:false", { "editor-hooks": "true" });

@@ -7,7 +7,9 @@ use ratatui::text::{Line, Span};
 
 use super::glyphs::Glyphs;
 use super::markdown::{self, Role as MdRole};
-use super::text::{cells, cut, join, pad, styled, width, wrap};
+use super::text::{
+    BLANK_MARK, FOCUS_MARK, cells, cut, join, line_width, pad, seen, squeeze, styled, width, wrap,
+};
 use super::theme::{Role, Theme};
 use super::widgets::{buttons, checkbox, radio};
 use crate::modal::Modal;
@@ -57,10 +59,10 @@ pub fn modal(
         return None;
     };
     let room = root.width.unwrap_or(area_width).min(WIDTH_CELLS_MAX);
-    let budget = usize::from(room.saturating_sub(MODAL_FRAME_CELLS));
+    let budget = usize::from(room.min(area_width).saturating_sub(MODAL_FRAME_CELLS));
     let body = column(page, &root.children, 0, 2, budget, theme, glyphs);
     let title = one_line(title);
-    let widest = body.iter().map(Line::width).max().unwrap_or(0);
+    let widest = body.iter().map(line_width).max().unwrap_or(0);
     let cells = (widest + usize::from(MODAL_FRAME_CELLS)).max(width(&title) + 5);
     let fallback = u16::try_from(cells)
         .unwrap_or(u16::MAX)
@@ -120,9 +122,10 @@ fn lines(
             current: Some(true),
             ..
         } => {
-            let mut out = column(page, below, 0, depth + 1, budget, theme, glyphs);
+            let mark = format!("{} ", glyphs.active);
+            let room = budget.saturating_sub(width(&mark));
+            let mut out = column(page, below, 0, depth + 1, room, theme, glyphs);
             if let Some(first) = out.first_mut() {
-                let mark = format!("{} ", glyphs.active);
                 *first = join([Line::raw(mark), std::mem::take(first)]);
             }
             out
@@ -181,11 +184,11 @@ fn leaf_lines(
         Component::Heading { text } => vec![styled(one_line(text), Role::Heading, theme)],
         Component::Text { text, tone }
         | Component::StatusChip { text, tone }
-        | Component::Notice { text, tone } => text_lines(text, tone_role(*tone), theme),
+        | Component::Notice { text, tone } => text_lines(text, tone_role(*tone), budget, theme),
         Component::Empty { text } | Component::Loading { text } => {
-            text_lines(text, Some(Role::Muted), theme)
+            text_lines(text, Some(Role::Muted), budget, theme)
         }
-        Component::LoadError { text } => text_lines(text, Some(Role::Error), theme),
+        Component::LoadError { text } => text_lines(text, Some(Role::Error), budget, theme),
         Component::KeyList {
             title,
             rows,
@@ -200,7 +203,7 @@ fn leaf_lines(
         } => chart(title, series, bars, budget, theme, glyphs),
         Component::Meter {
             label, text, tone, ..
-        } => text_lines(&format!("{label}: {text}"), tone_role(*tone), theme),
+        } => text_lines(&format!("{label}: {text}"), tone_role(*tone), budget, theme),
         Component::Markdown { text } => markdown_lines(text, budget, theme, glyphs),
         Component::Diff { path, lines } => diff_lines(path, lines, budget, theme, glyphs),
         Component::Message {
@@ -224,7 +227,7 @@ fn leaf_lines(
         Component::Switch { label, on, .. } => vec![Line::raw(checkbox(*on, &one_line(label)))],
         Component::Field { label, value, .. } => {
             let mut out = vec![styled(one_line(label), Role::Muted, theme)];
-            out.extend(text_lines(value, None, theme));
+            out.extend(text_lines(value, None, budget, theme));
             out
         }
         Component::Select {
@@ -293,11 +296,7 @@ fn radio_lines(on: bool, label: &str, budget: usize) -> Vec<Line<'static>> {
     let mark = radio(on, "");
     let room = budget.saturating_sub(width(&mark)).max(1);
     let blank = " ".repeat(width(&mark));
-    let mut parts = wrap(label, room);
-    if parts.is_empty() {
-        parts.push(String::new());
-    }
-    let words = parts.into_iter().enumerate();
+    let words = broken(label, room).into_iter().enumerate();
     words
         .map(|(at, part)| Line::raw([if at == 0 { &mark } else { &blank }, part.as_str()].concat()))
         .collect()
@@ -315,17 +314,36 @@ fn tone_role(tone: Tone) -> Option<Role> {
     }
 }
 
-/// A text that may hold line feeds, one drawn line per text line. Inputs: the text, its
-/// colour role if any and the theme. Output: at least one line.
-fn text_lines(text: &str, role: Option<Role>, theme: &Theme) -> Vec<Line<'static>> {
+/// A text that may hold line feeds, each of its lines wrapped to the budget and each long
+/// run of blanks shown short. Inputs: the text, its colour role if any, the budget in cells
+/// and the theme. Output: at least one line.
+fn text_lines(text: &str, role: Option<Role>, budget: usize, theme: &Theme) -> Vec<Line<'static>> {
     let checked = cell_text(text);
-    let parts = checked.split('\n').map(str::to_owned);
-    let drawn: Vec<Line<'static>> = match role {
-        Some(role) => parts.map(|part| styled(part, role, theme)).collect(),
-        None => parts.map(Line::raw).collect(),
-    };
-    assert!(drawn.len() == text.matches('\n').count() + 1);
+    let room = budget.max(1);
+    let mut drawn = Vec::new();
+    for line in checked.split('\n') {
+        let parts = match width(line) > room {
+            true => broken(line, room),
+            false => vec![line.to_owned()],
+        };
+        drawn.extend(parts.into_iter().map(|part| match role {
+            Some(role) => styled(part, role, theme),
+            None => Line::raw(part),
+        }));
+    }
+    assert!(!drawn.is_empty());
     drawn
+}
+
+/// One line of a text broken to a width. Inputs: the line and the width. Output: at least one
+/// line; one of blanks too long for the width is shown as the mark of blank space.
+fn broken(line: &str, room: usize) -> Vec<String> {
+    let parts = wrap(line, room);
+    match parts.is_empty() {
+        true if width(line) > room => wrap(BLANK_MARK, room),
+        true => vec![String::new()],
+        false => parts,
+    }
 }
 
 /// The narrowest budget the Markdown parser wraps to; a narrower body cuts its lines.
@@ -346,13 +364,13 @@ fn markdown_lines(text: &str, budget: usize, theme: &Theme, glyphs: &Glyphs) -> 
         parsed
             .iter()
             .map(|line| markdown_line(line, theme))
-            .map(|line| match line.width() > budget {
+            .map(|line| match line_width(&line) > budget {
                 true => pad(line, budget, glyphs),
                 false => line,
             })
             .collect()
     };
-    assert!(drawn.iter().all(|line| line.width() <= budget));
+    assert!(drawn.iter().all(|line| line_width(line) <= budget));
     drawn
 }
 
@@ -372,7 +390,7 @@ fn diff_lines(
         Line::from(Span::styled(cut(text, budget, glyphs.ellipsis), style))
     };
     let mut drawn = Vec::with_capacity(lines.len() + 1);
-    drawn.push(row(path, theme.style(Role::Muted)));
+    drawn.push(row(&seen(path), theme.style(Role::Muted)));
     for line in lines {
         let (mark, style) = match line.kind {
             DiffKind::Hunk => ("", theme.style(Role::Accent)),
@@ -382,10 +400,10 @@ fn diff_lines(
             DiffKind::NoNewline => ("\\", Style::default()),
         };
         let end = if line.clipped { glyphs.ellipsis } else { "" };
-        drawn.push(row(&format!("{mark}{}{end}", line.text), style));
+        drawn.push(row(&format!("{mark}{}{end}", seen(&line.text)), style));
     }
     assert_eq!(drawn.len(), lines.len() + 1);
-    assert!(drawn.iter().all(|line| line.width() <= budget));
+    assert!(drawn.iter().all(|line| line_width(line) <= budget));
     drawn
 }
 
@@ -409,9 +427,7 @@ fn markdown_line(line: &markdown::MdLine, theme: &Theme) -> Line<'static> {
 /// A text for a one-line slot (a title, label, key or heading): line feeds become spaces.
 /// Input: the text. Output: the line's text.
 fn one_line(text: &str) -> String {
-    let flat = cell_text(text).replace('\n', " ");
-    assert!(flat.len() == text.len());
-    flat
+    cell_text(&text.replace('\n', " "))
 }
 
 /// The tab labels on one line, the selected one in the accent role. Inputs: the labels, the
@@ -478,18 +494,18 @@ fn row(
             let hint = page.nodes[usize::from(child)].width.map(usize::from);
             let inner = hint.map_or(budget, |cells| cells.min(budget));
             let drawn = lines(page, child, depth, inner, theme, glyphs);
-            let cells = hint.unwrap_or_else(|| drawn.iter().map(Line::width).max().unwrap_or(0));
+            let cells = hint.unwrap_or_else(|| drawn.iter().map(line_width).max().unwrap_or(0));
             (cells.min(usize::from(WIDTH_CELLS_MAX)), drawn)
         })
         .collect();
-    let height = columns
+    let full = columns
         .iter()
         .map(|(_, drawn)| drawn.len())
         .max()
-        .unwrap_or(0)
-        .min(ROW_LINES_MAX);
+        .unwrap_or(0);
+    let height = full.min(ROW_LINES_MAX);
     let spacer = " ".repeat(usize::from(gap));
-    let out: Vec<Line<'static>> = (0..height)
+    let mut out: Vec<Line<'static>> = (0..height)
         .map(|index| {
             let mut parts = Vec::with_capacity(columns.len() * 2);
             for (place, (cells, drawn)) in columns.iter().enumerate() {
@@ -505,6 +521,7 @@ fn row(
             join(parts)
         })
         .collect();
+    mark_cut(&mut out, full, glyphs);
     assert!(out.len() <= ROW_LINES_MAX);
     assert!(
         columns
@@ -539,13 +556,9 @@ fn sides(
         .zip(widths)
         .map(|(&child, side)| lines(page, child, depth, side, theme, glyphs))
         .collect();
-    let height = drawn
-        .iter()
-        .map(Vec::len)
-        .max()
-        .unwrap_or(0)
-        .min(ROW_LINES_MAX);
-    let out: Vec<Line<'static>> = (0..height)
+    let full = drawn.iter().map(Vec::len).max().unwrap_or(0);
+    let height = full.min(ROW_LINES_MAX);
+    let mut out: Vec<Line<'static>> = (0..height)
         .map(|index| {
             let parts = drawn
                 .iter()
@@ -554,7 +567,11 @@ fn sides(
             cells(&widths, parts, GAP_CELLS, glyphs)
         })
         .collect();
-    assert!(out.iter().all(|line| line.width() == budget));
+    mark_cut(&mut out, full, glyphs);
+    if let (true, Some(last)) = (full > height, out.last_mut()) {
+        *last = pad(std::mem::take(last), budget, glyphs);
+    }
+    assert!(out.iter().all(|line| line_width(line) == budget));
     out
 }
 
@@ -588,12 +605,8 @@ fn grid(
             .iter()
             .map(|&child| lines(page, child, depth, cell, theme, glyphs))
             .collect();
-        let height = drawn
-            .iter()
-            .map(Vec::len)
-            .max()
-            .unwrap_or(0)
-            .min(ROW_LINES_MAX);
+        let full = drawn.iter().map(Vec::len).max().unwrap_or(0);
+        let height = full.min(ROW_LINES_MAX);
         out.extend((0..height).map(|index| {
             let parts = drawn
                 .iter()
@@ -601,8 +614,9 @@ fn grid(
                 .collect();
             cells(&widths, parts, GAP_CELLS, glyphs)
         }));
+        mark_cut(&mut out, full, glyphs);
     }
-    assert!(out.iter().all(|line| line.width() <= budget));
+    assert!(out.iter().all(|line| line_width(line) <= budget));
     out
 }
 
@@ -692,20 +706,14 @@ fn table(
 /// after it, wrapped to the rest of the budget. Inputs: the rows, the budget, the theme and
 /// the glyph set. Output: at least one line per row.
 fn kv(rows: &[KvRow], budget: usize, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'static>> {
-    let longest = rows.iter().map(|row| width(&row.key)).max().unwrap_or(0);
+    let keys: Vec<String> = rows.iter().map(|row| one_line(&row.key)).collect();
+    let longest = keys.iter().map(|key| width(key)).max().unwrap_or(0);
     let column = (longest + GAP_CELLS).min(budget / 2).max(GAP_CELLS + 1);
     let room = budget.saturating_sub(column).max(1);
     let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let key = pad(
-            styled(one_line(&row.key), Role::Muted, theme),
-            column - GAP_CELLS,
-            glyphs,
-        );
-        let mut parts = wrap(&one_line(&row.value), room);
-        if parts.is_empty() {
-            parts.push(String::new());
-        }
+    for (row, key) in rows.iter().zip(keys) {
+        let key = pad(styled(key, Role::Muted, theme), column - GAP_CELLS, glyphs);
+        let parts = broken(&one_line(&row.value), room);
         for (index, part) in parts.into_iter().enumerate() {
             let value = match tone_role(row.tone) {
                 Some(role) => styled(part, role, theme),
@@ -741,13 +749,20 @@ fn message(
         head.push(styled(one_line(time), Role::Muted, theme));
     }
     let mut out = vec![join(head)];
-    out.extend(
-        wrap(&cell_text(text), budget.max(1))
-            .into_iter()
-            .map(Line::raw),
-    );
+    let checked = cell_text(text);
+    let checked = checked.trim_end_matches('\n');
+    let lines = checked.split('\n').filter(|_| !checked.is_empty());
+    out.extend(lines.flat_map(|line| broken(line, budget.max(1)).into_iter().map(Line::raw)));
     assert!(!out.is_empty());
     out
+}
+
+/// Marks the last line when lines past the most one row draws are left out. Inputs: the
+/// drawn lines, how many there were and the glyph set. Output: none.
+fn mark_cut(out: &mut [Line<'static>], full: usize, glyphs: &Glyphs) {
+    if let (true, Some(last)) = (full > ROW_LINES_MAX, out.last_mut()) {
+        *last = Line::raw(glyphs.ellipsis);
+    }
 }
 
 /// A key list: its title as a heading, then one line per key, the key muted in a column of
@@ -760,7 +775,8 @@ fn key_list(
     theme: &Theme,
     glyphs: &Glyphs,
 ) -> Vec<Line<'static>> {
-    let longest = rows.iter().map(|row| width(&row.keys)).max().unwrap_or(0);
+    let longest = rows.iter().map(|row| width(&one_line(&row.keys)));
+    let longest = longest.max().unwrap_or(0);
     let cells = key_width.map_or(longest + 2, usize::from);
     assert!(cells >= 1);
     let mut out = Vec::with_capacity(rows.len() + 1);
@@ -781,13 +797,19 @@ fn key_list(
     out
 }
 
-/// A plugin text bound for terminal cells. Input: a text from a checked page. Output: an
-/// owned copy. Panics if it holds a control character `ui::check` refuses, since a
-/// terminal would act on it.
+/// A plugin text bound for terminal cells. Input: a text from a checked page, with the focus
+/// mark the app may have put in it. Output: the text with every character shown and each long
+/// run of blanks short, the marks where they were. Panics if it holds another control character
+/// `ui::check` refuses, since a terminal would act on it.
 fn cell_text(text: &str) -> String {
-    assert!(!text.chars().any(::ui::is_refused_control));
-    text.to_owned()
+    let parts = text.split(FOCUS_MARK).map(|part| {
+        assert!(!part.chars().any(::ui::is_refused_control));
+        seen(&squeeze(part))
+    });
+    parts.collect::<Vec<_>>().join(&FOCUS_MARK.to_string())
 }
 
+#[cfg(test)]
+mod seen_tests;
 #[cfg(test)]
 mod tests;

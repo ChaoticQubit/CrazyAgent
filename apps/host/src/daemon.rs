@@ -40,6 +40,7 @@ use crate::sdk_install::{Installs, drain};
 use crate::search_places;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
+use crate::start_checks;
 use crate::store;
 use crate::switches::HostSwitches;
 use crate::tick::{self, Tick};
@@ -83,7 +84,8 @@ const ROOT_MISMATCH: &str = "host_service_root_mismatch";
 /// Runs the host daemon's start sequence.
 ///
 /// A first argument of [`SERVICE_COMMAND`] is a word about the login service: it is answered
-/// by [`service_words::run`] and starts no host. Else the help form, then the layout of this process's environment, this state root's
+/// by [`service_words::run`] and starts no host. Else the help form, then the account that
+/// runs the host, which must not be an administrator, then the layout of this process's environment, this state root's
 /// single-instance lock, the host folders, the layout and data root every later call reads,
 /// the leftover runs of an earlier host, the host tick, whose first job is the periodic
 /// prune of plugin events, and the accept loop on the endpoint, which an accept failure ends,
@@ -123,7 +125,8 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     };
     let ended = stopped(service_root.as_deref(), stop_with_stdin, background);
     let _ = writeln!(std::io::stderr(), "{ended}");
-    let settled = ended == ALREADY_RUNNING || ended == ROOT_MISMATCH;
+    let settled =
+        ended == ALREADY_RUNNING || ended == ROOT_MISMATCH || start_checks::refused(&ended);
     match settled && service_root.is_some() || ended == STOPPED_BY_OWNER {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
@@ -131,8 +134,13 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 /// Serves until something stops the host, every step under the instance lock.
+/// A host an administrator runs makes nothing and tells its owner why.
 /// Output: why it stopped, which a start always reaches.
 fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool) -> String {
+    if let Err(refusal) = start_checks::may_start(start_checks::run_by()) {
+        eprintln!("host_says {}", refusal.words);
+        return refusal.code.to_owned();
+    }
     let layout = match HostLayout::current() {
         Ok(layout) => layout,
         Err(refusal) => return refusal.to_owned(),
@@ -195,7 +203,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         Err(error) => return format!("host_runtime_failed {error}"),
     };
     runtime.block_on(async {
-        let limits = ClientLimits::default();
+        let limits = ClientLimits {
+            timeout_ms: listener::HOST_REQUEST_MS,
+            ..ClientLimits::default()
+        };
         let listener = match listener::bind(&endpoint, &limits).await {
             Ok(listener) => listener,
             Err(error) => return format!("host_bind_failed {error}"),
@@ -227,7 +238,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             calls,
             Arc::clone(&running),
         )
-        .with_exec(exec_provider(layout));
+        .with_exec(exec_provider(layout))
+        .with_owner_home(std::env::var_os("HOME").map(PathBuf::from));
         #[cfg(unix)]
         let agents = agent_provider(layout, &running)
             .map(Arc::new)
@@ -331,6 +343,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         if background && let Err(error) = background::detach(layout.state_root()) {
             eprintln!("host_log_unavailable {error}");
         }
+        let sweeping = Arc::clone(&requests);
+        std::thread::spawn(move || sweeping.sweep_folders());
         let serve = listener::serve_peers(listener, limits, move |frame: Vec<u8>, process| {
             let requests = Arc::clone(&requests);
             async move {

@@ -2,6 +2,8 @@ use super::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use kernel_sandbox::net::SandboxRemote;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const WORKSPACE: &str = "/p q/crazyagent.code-workspace";
@@ -45,6 +47,12 @@ async fn heard(stream: &mut TcpStream) -> Option<String> {
 }
 
 async fn stand_in() -> (Stand, tokio::task::JoinSet<()>) {
+    stand_in_on(SandboxNetwork::Open, b'k').await
+}
+
+/// [`stand_in`] for a project whose editor reaches this network and whose page seals what it
+/// keeps with a key of this byte only.
+async fn stand_in_on(network: SandboxNetwork, key: u8) -> (Stand, tokio::task::JoinSet<()>) {
     let bind = || kernel_processes::spawn_gate::bind_tcp(("127.0.0.1", 0));
     let (front, back) = (bind().await.unwrap(), bind().await.unwrap());
     let folder = tempfile::tempdir().unwrap();
@@ -63,8 +71,10 @@ async fn stand_in() -> (Stand, tokio::task::JoinSet<()>) {
         upstream: back.local_addr().unwrap().port(),
         pre: stand.folder.path().to_path_buf(),
         token: TOKEN.into(),
+        sealing: std::array::from_fn(|_| key),
         workspace: WORKSPACE.into(),
         defaults: serde_json::json!({ "k": "<v>" }),
+        network,
         served: Box::new(move || asked.load(Ordering::SeqCst)),
     };
     let mut tasks = tokio::task::JoinSet::new();
@@ -128,6 +138,17 @@ impl Stand {
 
 fn status(reply: &str) -> &str {
     reply.split(' ').nth(1).unwrap_or("closed")
+}
+
+/// The policy of a reply that shows nothing.
+const CLOSED: &str = "default-src 'none'; sandbox";
+
+/// Every content policy a reply names.
+fn policies(reply: &str) -> Vec<&str> {
+    let lines = reply.lines().take_while(|line| !line.is_empty());
+    let named = lines.filter_map(|line| line.split_once(": "));
+    let own = named.filter(|(name, _)| name.eq_ignore_ascii_case("content-security-policy"));
+    own.map(|(_, value)| value).collect()
 }
 
 fn run(test: impl Future<Output = ()>) {
@@ -237,6 +258,7 @@ fn an_unsound_or_foreign_request_is_refused_and_never_reaches_the_server() {
         for (expected, request) in rows {
             let reply = stand.ask(&request).await;
             assert_eq!(status(&reply), expected, "{request}");
+            assert_eq!(policies(&reply), [CLOSED], "{request}");
         }
         assert_eq!(stand.seen(), Vec::<String>::new());
     });
@@ -295,6 +317,7 @@ fn the_token_in_the_address_becomes_a_cookie_of_this_port() {
             ))
             .await;
         assert_eq!(status(&first), "302");
+        assert_eq!(policies(&first), [CLOSED]);
         let fields = first.to_ascii_lowercase();
         assert!(
             fields.contains(&format!("\r\nlocation: /?{OPENED}\r\n").to_ascii_lowercase()),
@@ -394,6 +417,9 @@ fn a_page_that_cannot_be_dressed_is_a_bad_gateway() {
             *stand.answer.lock().unwrap() = answer.clone();
             let reply = stand.page(&format!("GET /?{OPENED}"), "\r\n").await;
             assert_eq!(status(&reply), expected, "{answer}");
+            if expected == "502" {
+                assert_eq!(policies(&reply), [CLOSED], "{answer}");
+            }
         }
     });
 }
@@ -421,6 +447,49 @@ fn a_webview_host_gets_a_webview_file_with_no_token() {
 }
 
 #[test]
+fn a_panel_reaches_what_its_project_reaches() {
+    const OWN: &str = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval' https://*.vscode-resource.vscode-cdn.net";
+    const REST: &str = "; frame-src 'self'; form-action 'self'";
+    let secure = SandboxNetwork::Only(vec![SandboxRemote::AnyHost(443)]);
+    let model = SandboxNetwork::Only(vec![SandboxRemote::Loopback(8080)]);
+    for (network, wanted) in [
+        (SandboxNetwork::Open, None),
+        (
+            SandboxNetwork::Only(Vec::new()),
+            Some(format!("{OWN}{REST}")),
+        ),
+        (model, Some(format!("{OWN}{REST}"))),
+        (
+            secure,
+            Some(format!("{OWN} https://*:443 wss://*:443{REST}")),
+        ),
+    ] {
+        run(async {
+            let (stand, _tasks) = stand_in_on(network, b'k').await;
+            let view = format!("Host: {}.localhost:PORT\r\n\r\n", "a1".repeat(26));
+            for ask in ["GET /none.html", "HEAD /none.html", "POST /fake.html"] {
+                let refused = stand.ask(&format!("{ask} HTTP/1.1\r\n{view}")).await;
+                assert_eq!(policies(&refused), [CLOSED], "{ask}");
+            }
+            for file in ["index.html", "fake.html", "service-worker.js"] {
+                let path = stand.folder.path().join(file);
+                let _ = std::fs::remove_file(&path);
+                std::fs::write(path, "file").unwrap();
+                let host = format!("Host: {}.localhost:PORT\r\n\r\n", "a1".repeat(26));
+                let reply = stand.ask(&format!("GET /{file} HTTP/1.1\r\n{host}")).await;
+                let field = |name: &str| {
+                    let mut lines = reply.lines().take_while(|line| !line.is_empty());
+                    lines.find_map(|line| Some(line.strip_prefix(name)?.to_owned()))
+                };
+                assert_eq!(field("content-security-policy: "), wanted, "{file}");
+                let lookups = wanted.as_ref().map(|_| "off".to_owned());
+                assert_eq!(field("x-dns-prefetch-control: "), lookups, "{file}");
+            }
+        });
+    }
+}
+
+#[test]
 fn nothing_is_sent_once_the_port_is_no_longer_the_servers() {
     run(async {
         let (stand, _tasks) = stand_in().await;
@@ -431,7 +500,9 @@ fn nothing_is_sent_once_the_port_is_no_longer_the_servers() {
             (&format!("GET /?{OPENED}"), "\r\n"),
             ("GET /s", upgrade),
         ] {
-            assert_eq!(status(&stand.page(line, more).await), "502", "{line}");
+            let reply = stand.page(line, more).await;
+            assert_eq!(status(&reply), "502", "{line}");
+            assert_eq!(policies(&reply), [CLOSED], "{line}");
         }
         assert!(stand.seen().is_empty());
     });
@@ -469,5 +540,102 @@ fn no_reply_that_carries_the_token_may_be_kept() {
         let plain = "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: 4\r\n\r\nfile";
         *stand.answer.lock().unwrap() = plain.to_owned();
         assert_eq!(stand.page("GET /file", "\r\n").await, plain);
+    });
+}
+
+/// The address the page is told to ask its key at.
+fn key_address(page: &str) -> String {
+    let told = page.lines().find_map(|line| {
+        let cookie = line.strip_prefix("set-cookie: ")?;
+        cookie.strip_prefix("vscode-secret-key-path=")
+    });
+    let (address, limits) = told
+        .expect("the page is told an address")
+        .split_once("; ")
+        .unwrap();
+    assert_eq!(
+        limits, "Path=/; SameSite=Strict",
+        "the page's script reads it"
+    );
+    address.to_owned()
+}
+
+#[test]
+fn a_page_gets_the_key_that_seals_what_it_keeps_from_its_own_editor_only() {
+    run(async {
+        let (one, _first) = stand_in_on(SandboxNetwork::Open, b'1').await;
+        let (two, _second) = stand_in_on(SandboxNetwork::Open, b'2').await;
+        let ours = "Origin: http://127.0.0.1:PORT\r\nContent-Length: 0\r\n\r\n";
+        let mut addresses = Vec::new();
+        for (stand, key) in [(&one, "1"), (&two, "2")] {
+            let page = stand.page(&format!("GET /?{OPENED}"), "\r\n").await;
+            let address = key_address(&page);
+            let ask = format!("POST {address}");
+            for _ in 0..2 {
+                let reply = stand.page(&ask, ours).await;
+                let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+                assert_eq!((status(&reply), body), ("200", key.repeat(32).as_str()));
+                assert!(head.contains("cache-control: no-store"), "{head}");
+            }
+            assert_eq!(stand.seen().len(), 1, "only the page reached the server");
+            addresses.push(address);
+        }
+        assert_eq!(addresses[0], addresses[1], "a cookie is every port's");
+    });
+}
+
+#[test]
+fn nobody_but_the_signed_in_page_gets_its_key() {
+    run(async {
+        let (stand, _tasks) = stand_in().await;
+        let page = stand.page(&format!("GET /?{OPENED}"), "\r\n").await;
+        let at = key_address(&page);
+        let own = format!(
+            "Host: 127.0.0.1:PORT\r\nCookie: {}\r\n",
+            cookie(stand.port, TOKEN)
+        );
+        let other = format!(
+            "Host: 127.0.0.1:PORT\r\nCookie: {}\r\n",
+            cookie(stand.port, OTHERS)
+        );
+        let label = "a1".repeat(26);
+        let view = format!("Host: {label}.localhost:PORT\r\n");
+        let origin = "Origin: http://127.0.0.1:PORT\r\n";
+        let rows = [
+            ("405", format!("GET {at} HTTP/1.1\r\n{own}{origin}\r\n")),
+            (
+                "400",
+                format!("POST {at} HTTP/1.1\r\n{own}{origin}Content-Length: 1\r\n\r\n1"),
+            ),
+            ("403", format!("POST {at} HTTP/1.1\r\n{own}\r\n")),
+            (
+                "403",
+                format!("POST {at} HTTP/1.1\r\n{own}Origin: null\r\n\r\n"),
+            ),
+            (
+                "403",
+                format!("POST {at} HTTP/1.1\r\n{own}Origin: http://127.0.0.1:1\r\n\r\n"),
+            ),
+            (
+                "403",
+                format!("POST {at} HTTP/1.1\r\n{own}Origin: http://{label}.localhost:PORT\r\n\r\n"),
+            ),
+            (
+                "403",
+                format!("POST {at} HTTP/1.1\r\n{own}{origin}Origin: null\r\n\r\n"),
+            ),
+            ("403", format!("POST {at} HTTP/1.1\r\n{other}{origin}\r\n")),
+            (
+                "403",
+                format!("POST {at} HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n{origin}\r\n"),
+            ),
+            ("405", format!("POST {at} HTTP/1.1\r\n{view}{origin}\r\n")),
+        ];
+        for (wanted, request) in rows {
+            let reply = stand.ask(&request).await;
+            assert_eq!(status(&reply), wanted, "{request}");
+            assert!(!reply.contains(&"k".repeat(32)), "{request}");
+        }
+        assert_eq!(stand.seen().len(), 1, "only the page reached the server");
     });
 }

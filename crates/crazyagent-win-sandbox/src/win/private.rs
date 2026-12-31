@@ -1,4 +1,5 @@
 use super::acl::{ACL_BYTES_MAX, Local};
+use super::bounded::{ANSWER_WAIT, BETWEEN};
 use super::owner::{sid_bytes, user_sid as token_user};
 use super::{Words, final_name, last_error};
 use crate::dacl::{inherited_label, label, trusted_owner};
@@ -12,18 +13,19 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
+use std::time::Instant;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-    FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT,
+    FILE_COMPLETE_IF_OPLOCKED, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
+    FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT,
     FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS,
     FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformationEx, NtCreateFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_HANDLE_EOF, ERROR_LOCK_VIOLATION, ERROR_MORE_DATA,
-    ERROR_NO_MORE_FILES, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-    OBJ_CASE_INSENSITIVE, UNICODE_STRING,
+    ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE,
+    INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
@@ -616,7 +618,7 @@ const KEPT_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY
 /// Checks an entry name is one plain folder part before any call: not empty, not `.` or
 /// `..`, at most 255 units, and holding no `\`, `/`, `:` or NUL, so no path, parent hop or
 /// stream name passes. Input: the name. Output: its UTF-16 units, or `InvalidInput`.
-fn segment(name: &OsStr) -> io::Result<Vec<u16>> {
+pub(super) fn segment(name: &OsStr) -> io::Result<Vec<u16>> {
     const DOT: u16 = b'.' as u16;
     let units: Vec<u16> = name.encode_wide().collect();
     let plain = !units.is_empty()
@@ -641,12 +643,52 @@ fn segment(name: &OsStr) -> io::Result<Vec<u16>> {
 /// Windows refuses for a folder, so a folder still in the cloud is refused after its open.
 /// Inputs: the folder, the checked name, the access, the disposition, the [`Kind`] and the
 /// descriptor a create gives, if any. Output: the handle, or the error.
-fn nt_open(
+pub(super) fn nt_open(
     folder: &File,
     units: &[u16],
     access: u32,
     disposition: u32,
     kind: Kind,
+    planned: Option<&Planned>,
+) -> io::Result<File> {
+    let (shape, recall, read) = match kind {
+        Kind::Folder => (FILE_DIRECTORY_FILE, 0, FILE_READ_ATTRIBUTES),
+        Kind::NotFolder => (FILE_NON_DIRECTORY_FILE, FILE_OPEN_NO_RECALL, 0),
+        Kind::Any => (0, FILE_OPEN_NO_RECALL, 0),
+    };
+    let call = Call {
+        access: access | read | SYNCHRONIZE,
+        share: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        disposition,
+        options: FILE_SYNCHRONOUS_IO_NONALERT | shape | recall,
+    };
+    let opened = nt_create(folder, units, &call, planned)?;
+    if kind == Kind::Folder {
+        let basic: FILE_BASIC_INFO = info(&opened, FileBasicInfo)?;
+        if basic.FileAttributes & CLOUD_ATTRIBUTES != 0 {
+            return Err(refused("a folder still in the cloud is not opened"));
+        }
+    }
+    Ok(opened)
+}
+
+/// What one [`nt_create`] asks Windows for.
+pub(super) struct Call {
+    pub(super) access: u32,
+    pub(super) share: u32,
+    pub(super) disposition: u32,
+    pub(super) options: u32,
+}
+
+/// Opens or creates the entry named by `units` relative to the held folder, the folder itself
+/// for no units, a reparse point always as itself. Inputs: the folder, the checked name, what
+/// is asked for and the descriptor a create gives, if any. Output: the handle, or the error, a
+/// sharing violation when another program has a lock on the entry and does not answer within
+/// [`ANSWER_WAIT`] that it gives it back.
+pub(super) fn nt_create(
+    folder: &File,
+    units: &[u16],
+    call: &Call,
     planned: Option<&Planned>,
 ) -> io::Result<File> {
     let length = u16::try_from(size_of_val(units)).expect("a checked name fits");
@@ -665,45 +707,62 @@ fn nt_open(
         }),
         SecurityQualityOfService: std::ptr::null(),
     };
-    let (shape, recall, read) = match kind {
-        Kind::Folder => (FILE_DIRECTORY_FILE, 0, FILE_READ_ATTRIBUTES),
-        Kind::NotFolder => (FILE_NON_DIRECTORY_FILE, FILE_OPEN_NO_RECALL, 0),
-        Kind::Any => (0, FILE_OPEN_NO_RECALL, 0),
-    };
-    let options = FILE_OPEN_REPARSE_POINT
-        | FILE_OPEN_FOR_BACKUP_INTENT
-        | FILE_SYNCHRONOUS_IO_NONALERT
-        | shape
-        | recall;
+    let began = Instant::now();
+    loop {
+        // SAFETY: the name, the root folder and the descriptor in the attributes outlive the loop.
+        let (opened, answered) = unsafe { nt_create_once(&attributes, call) }?;
+        if answered {
+            return Ok(opened);
+        }
+        drop(opened);
+        if began.elapsed() >= ANSWER_WAIT {
+            return Err(code(ERROR_SHARING_VIOLATION));
+        }
+        std::thread::sleep(BETWEEN);
+    }
+}
+
+/// One try of [`nt_create`], which never waits for another program. Inputs: the attributes and
+/// what is asked for. Output: the handle and whether it may be used, which one to an entry
+/// another program still has a lock on may not, or the error. An entry made by this call may,
+/// since a lock is on the folder it is in then.
+///
+/// # Safety
+///
+/// The name, the root handle and the descriptor in the attributes must be alive for the call.
+unsafe fn nt_create_once(attributes: &OBJECT_ATTRIBUTES, call: &Call) -> io::Result<(File, bool)> {
+    const MADE: usize = 2;
     let mut handle = std::ptr::null_mut();
     let mut status_block = IO_STATUS_BLOCK::default();
+    // SAFETY: the caller keeps what the attributes name alive, and both out places outlive the
+    // call.
     let status = unsafe {
         NtCreateFile(
             &mut handle,
-            access | read | SYNCHRONIZE,
-            &attributes,
+            call.access,
+            attributes,
             &mut status_block,
             std::ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            disposition,
-            options,
+            call.share,
+            call.disposition,
+            call.options
+                | FILE_OPEN_REPARSE_POINT
+                | FILE_OPEN_FOR_BACKUP_INTENT
+                | FILE_COMPLETE_IF_OPLOCKED,
             std::ptr::null(),
             0,
         )
     };
     if status < 0 {
+        // SAFETY: the call takes and gives a plain number.
         return Err(code(unsafe { RtlNtStatusToDosError(status) }));
     }
     assert!(!handle.is_null() && handle != INVALID_HANDLE_VALUE);
+    // SAFETY: the call above gave this handle, and nothing else owns it.
     let opened = unsafe { File::from_raw_handle(handle) };
-    if kind == Kind::Folder {
-        let basic: FILE_BASIC_INFO = info(&opened, FileBasicInfo)?;
-        if basic.FileAttributes & CLOUD_ATTRIBUTES != 0 {
-            return Err(refused("a folder still in the cloud is not opened"));
-        }
-    }
-    Ok(opened)
+    let answered = status != STATUS_OPLOCK_BREAK_IN_PROGRESS || status_block.Information == MADE;
+    Ok((opened, answered))
 }
 
 /// Opens the entry `name` in the held folder `folder` as itself, never by a path and never
@@ -762,7 +821,7 @@ pub fn create_folder_at(folder: &File, name: &OsStr, wanted: &[u8]) -> io::Resul
 /// Reads one fixed-size information class of an open entry through its handle. Relies on
 /// `class` naming the record `T` lays out. Inputs: the handle and the class. Output: the
 /// record, or the Windows error.
-fn info<T: Default>(object: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
+pub(super) fn info<T: Default>(object: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
     let mut record = T::default();
     let read = unsafe {
         GetFileInformationByHandleEx(
@@ -1160,17 +1219,17 @@ fn read(object: &File) -> io::Result<(Facts, u32)> {
 
 /// What [`security`] reads from one object: its owner SID, its access list and its system
 /// list holding the mandatory label, each list None when the object has none.
-struct Security {
+pub(super) struct Security {
     owner: Vec<u8>,
-    list: Option<Vec<u8>>,
-    label: Option<Vec<u8>>,
+    pub(super) list: Option<Vec<u8>>,
+    pub(super) label: Option<Vec<u8>>,
 }
 
 /// Reads the owner SID, the access list and the mandatory label list of an open object.
 /// Relies on the handle staying open for the call, and on the owner and lists pointing into
 /// the descriptor the call allocated, which stays alive until all three are copied. Input:
 /// the handle. Output: what was read, or the error.
-fn security(object: &File) -> io::Result<Security> {
+pub(super) fn security(object: &File) -> io::Result<Security> {
     let mut owner: PSID = std::ptr::null_mut();
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut sacl: *mut ACL = std::ptr::null_mut();
@@ -1201,7 +1260,7 @@ fn security(object: &File) -> io::Result<Security> {
 /// Copies an access list Windows returned, or none for a null pointer.
 /// Safety: `list`, when not null, must point at a list whose size field is right, inside
 /// memory that stays alive for the call.
-unsafe fn copied(list: *const ACL) -> Option<Vec<u8>> {
+pub(super) unsafe fn copied(list: *const ACL) -> Option<Vec<u8>> {
     if list.is_null() {
         return None;
     }
@@ -1272,7 +1331,7 @@ fn open_sharing(
 /// access list and, when one is named, a label in an unprotected system list, as a protected
 /// one needs SeSecurityPrivilege (error 1314). The buffers do not move when this value does,
 /// so the descriptor's pointers stay valid.
-struct Planned {
+pub(super) struct Planned {
     owner: Words,
     list: Words,
     label: Option<Words>,
@@ -1282,7 +1341,7 @@ struct Planned {
 impl Planned {
     /// Builds the descriptor. Inputs: the user's SID, the access list and the system list
     /// holding its label, if any. Output: the descriptor, or the Windows error.
-    fn new(user: &[u8], list: &[u8], label: Option<Vec<u8>>) -> io::Result<Self> {
+    pub(super) fn new(user: &[u8], list: &[u8], label: Option<Vec<u8>>) -> io::Result<Self> {
         assert!(list.len() >= 8);
         assert!(label.as_ref().is_none_or(|sacl| sacl.len() > 8));
         let mut planned = Self {
@@ -1341,10 +1400,10 @@ fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-fn code(error: u32) -> io::Error {
+pub(super) fn code(error: u32) -> io::Error {
     io::Error::from_raw_os_error(error as i32)
 }
 
-fn refused(reason: &'static str) -> io::Error {
+pub(super) fn refused(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, reason)
 }

@@ -9,6 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
+#[cfg(unix)]
+use std::time::Instant;
 use std::time::{Duration, SystemTime};
 
 use bus_gateway::listener;
@@ -24,6 +26,8 @@ use serde_json::{Value, json};
 
 /// The host's usage line, which both the help form and a usage error print.
 const USAGE: &str = "usage: crazyagent-host";
+/// The variable in which a test names the account its host is to believe runs it.
+const RUN_BY: &str = "CRAZYAGENT_TEST_RUN_BY";
 
 /// How long a row waits for a line of a child's stderr or for the end of a stream, far above
 /// any limit a start sets.
@@ -256,6 +260,32 @@ fn a_started_host_answers_a_client() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_client_that_is_slow_to_send_its_request_is_still_waited_for() {
+    use std::io::Read as _;
+
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    let (endpoint, _line) = host.serving();
+    let short = tempfile::tempdir_in("/tmp").unwrap();
+    let link = short.path().join("e");
+    std::os::unix::fs::symlink(&endpoint, &link).unwrap();
+    let mut client = std::os::unix::net::UnixStream::connect(&link).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_millis(1_500)))
+        .unwrap();
+    let closed = client.read(&mut [0_u8; 1]);
+    let waited = closed.expect_err("the host gave up on the request");
+    assert!(
+        matches!(
+            waited.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ),
+        "{waited}"
+    );
+}
+
 #[test]
 fn a_second_start_on_one_state_root_is_refused() {
     let (_folder, base) = fixture_base();
@@ -294,6 +324,27 @@ fn a_killed_host_starts_again_and_sweeps_its_runs() {
         asked(&endpoint, b"hello").is_empty(),
         "the new host does not answer on the endpoint the dead one left"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_started_host_deletes_a_copy_left_without_a_record_a_day_ago() {
+    let (_folder, base) = fixture_base();
+    let mut first = Host::start(&base);
+    first.serving();
+    drop(first);
+    let left = state_root(&base)
+        .join("plugin-folders")
+        .join("a".repeat(64));
+    fs::create_dir_all(&left).unwrap();
+    fs::write(left.join("SKILL.md"), "left").unwrap();
+    let then = SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
+    fs::File::open(&left).unwrap().set_modified(then).unwrap();
+
+    let mut second = Host::start(&base);
+    second.serving();
+    let gone = poll_support::poll_until(Instant::now() + WAIT, || !left.exists());
+    assert!(gone, "the start left the copy");
 }
 
 #[test]
@@ -946,6 +997,54 @@ fn ends_told(mut host: Host, code: &str, words: &str) {
     let line = said.iter().find_map(|line| line.strip_prefix("host_says "));
     assert!(line.is_some_and(|line| line.starts_with(words)), "{said:?}");
     assert_eq!(host.child.wait().unwrap().code(), Some(1));
+}
+
+/// A host an administrator runs, or one whose account Windows does not tell, ends before it
+/// makes anything, in the words the shell shows its owner.
+#[test]
+fn a_host_run_as_administrator_makes_nothing_and_says_why() {
+    for (by, code, words) in [
+        (
+            "administrator",
+            "host_run_as_administrator",
+            "CrazyAgent runs as administrator, so it didn't start.",
+        ),
+        (
+            "always_administrator",
+            "host_always_administrator",
+            "This Windows account always runs programs as administrator, so CrazyAgent didn't start.",
+        ),
+        (
+            "unknown",
+            "host_account_unread",
+            "CrazyAgent can't tell whether it runs as administrator, so it didn't start.",
+        ),
+    ] {
+        let (_folder, base) = fixture_base();
+        let before = listed(&base);
+        let mut command = host_command(&base, &[]);
+        command.env(RUN_BY, by);
+        ends_told(Host::of(command), code, words);
+        assert_eq!(listed(&base), before);
+    }
+}
+
+/// The login service's host ends well when an administrator runs it, so the service manager
+/// does not start it again and again.
+#[test]
+fn a_service_host_run_as_administrator_is_not_started_again() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut command = host_command(&base, &["engine", "--home", root.to_str().unwrap()]);
+    command
+        .env(RUN_BY, "administrator")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let done = spawn_gate::output(&mut command).unwrap();
+    assert_eq!(done.status.code(), Some(0));
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(said.ends_with("host_run_as_administrator\n"), "{said}");
+    assert!(!root.exists());
 }
 
 #[test]

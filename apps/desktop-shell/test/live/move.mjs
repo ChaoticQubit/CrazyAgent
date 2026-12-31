@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { waitUntil } from "./wait.mjs";
-import { close, dispose, home, passProfile, settled, start, until } from "./harness.mjs";
+import { agree, close, dispose, home, passProfile, settled, start, until } from "./harness.mjs";
 import { addClaudeAccount, assertExpected, assertNoAccountOutside, assertSealed, closeNetwork, standIn, watch } from "./stand-in.mjs";
 
 /** Renames, moves and copies projects in the real app on a throwaway home, quits the host in
@@ -155,7 +155,7 @@ async function add(folder) {
   await press("Add an existing folder", ".frame-main", "Use where it is");
   await app.tap("Use where it is", ".frame-main");
   await settled(app);
-  if (await app.page(`return document.querySelector(".ask-panel") !== null`)) await app.tap("Confirm", ".ask-panel");
+  if (await app.page(`return document.querySelector(".ask-panel") !== null`)) await agree(app);
   await shown("is added.");
   await press("Open project", ".frame-main", "Quick info");
   const id = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
@@ -315,7 +315,7 @@ try {
   await shown("Moved into your projects folder.");
   same("the backup after the move that was refused before", manifest(join(projects, "zeta")), zetaBefore);
 
-  await closeNetwork({ app, go, settled, until }, gamma);
+  await closeNetwork({ agree, app, go, settled, until }, gamma);
   await addClaudeAccount({ app, go, press, settled, until }, state, model.url);
   const gammaBefore = manifest(join(work, "gamma"));
   await go(`#/project/${gamma}/agents`);

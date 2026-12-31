@@ -98,7 +98,7 @@ pub async fn terminal_open(
         viewport,
         style: look.style()?,
         typing: look.typing(),
-        covered: false,
+        covered: true,
         events,
         wire,
     };
@@ -117,7 +117,14 @@ pub async fn terminal_open(
             }
         },
         None => match target {
-            Target::Open { terminal } => terminal,
+            Target::Open { terminal } => {
+                let (rows, cols) = (opened.rows, opened.cols);
+                if let Err(code) = terminals::reach_host(&session, &terminal, rows, cols).await {
+                    let _ = apply(&app, window.label(), opened.view, vec![Command::Close]).await;
+                    return Err(code);
+                }
+                terminal
+            }
             _ => unreachable!("only an open terminal has no opening action"),
         },
     };
@@ -135,8 +142,9 @@ pub async fn terminal_open(
     let listed = Arc::clone(&terminals);
     tauri::async_runtime::spawn(async move {
         let session = app.state::<Session>();
+        let feeder = host::Feeder::default();
         let tell = |fed| async {
-            host::feed(fed).await;
+            feeder.feed(fed).await;
         };
         terminals::pump(&session, &shown, opened.view, replayed, asked, tell).await;
         listed.view_gone(opened.view);

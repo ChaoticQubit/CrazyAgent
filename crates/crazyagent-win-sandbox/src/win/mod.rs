@@ -1,18 +1,28 @@
 mod acl;
+pub(crate) mod below;
+pub(crate) mod bounded;
 mod container;
 mod exit_wait;
 mod file_id;
 mod images;
 mod job;
 mod launch;
+mod list;
 mod listeners;
 mod name;
+mod names;
 mod owner;
 pub(crate) mod pipe;
+mod pipe_name;
+mod places;
 pub(crate) mod private;
+mod pty;
 mod record;
 mod system;
 mod tree;
+mod turn;
+mod watch;
+mod ways;
 
 pub use exit_wait::wait_for_exit;
 pub use file_id::file_id;
@@ -20,23 +30,32 @@ pub use images::runs_under;
 pub use listeners::listener_beside;
 pub use name::final_name;
 pub use owner::{
-    changeable_part, elevated, owner_only, program_trusted, unreadable_drive_root,
-    unreadable_read_root, unreadable_root,
+    administrators_only, changeable_part, elevated, elevated_on_request, owner_only,
+    program_trusted, unreadable_drive_root, unreadable_read_root, unreadable_root,
 };
+pub use pipe_name::makes_a_pipe;
+pub use places::{Place, PlaceError, closed_to_agents, fixed_drives};
 pub use system::system_folder;
 pub use tree::ProcessTree;
+pub use turn::access_lock;
+pub use ways::Blocked;
 
-use crate::plan::{nested_read_roots, plan};
+use crate::plan::{nested_read_roots, plan, ways as ways_to};
 use crate::profile::{BoundaryProfile, ProfileError};
 use crate::request::Request;
+use std::borrow::Cow;
 use std::fmt;
+use std::io;
 use std::path::Path;
 use windows_sys::Win32::Foundation::GetLastError;
 
 /// Why the boundary did not start the agent: a refused profile, a refused launch with a plain
 /// reason, a Windows call that failed at a named step with its error code, an access list
 /// that could not be read or changed, with the path it belongs to (V244-WIN-NPM), or a read
-/// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT).
+/// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT), or a
+/// folder above the agent's own that could not be opened for it to pass, with its path, or the
+/// folder of the lock all helpers of this user share, when it cannot be used. `Ended` alone means
+/// the agent ran: the boundary ended it for a plain reason.
 #[derive(Debug)]
 pub enum BoundaryError {
     Profile(ProfileError),
@@ -51,6 +70,15 @@ pub enum BoundaryError {
         code: u32,
     },
     Unreached(String),
+    Way {
+        path: String,
+        why: Blocked,
+    },
+    Turn {
+        path: String,
+        why: io::Error,
+    },
+    Ended(Cow<'static, str>),
 }
 
 impl fmt::Display for BoundaryError {
@@ -74,11 +102,42 @@ impl fmt::Display for BoundaryError {
                 f,
                 "agent not started: app containers cannot read the read root {path}, and the grant on the folder around it does not reach it"
             ),
+            Self::Way { path, why } => write!(
+                f,
+                "agent not started: the agent must pass through the folder {path}, {why}"
+            ),
+            Self::Turn { path, why } => {
+                write!(
+                    f,
+                    "agent not started: the folder {path}, which keeps two agents from changing \
+                     access at the same time, "
+                )?;
+                match why.raw_os_error() {
+                    Some(code) => write!(f, "could not be used (Windows error {code})"),
+                    None => write!(
+                        f,
+                        "cannot be used: {why}; if you delete that folder, CrazyAgent makes a new \
+                         one at the next start"
+                    ),
+                }
+            }
+            Self::Ended(reason) => write!(f, "agent ended: {reason}"),
         }
     }
 }
 
 impl std::error::Error for BoundaryError {}
+
+/// Test only: whether a row asks the helper to fail in one way. Without the feature it never does.
+#[cfg(feature = "test-watch")]
+fn failing(how: &str) -> bool {
+    std::env::var_os("CRAZYAGENT_TEST_FAILING").is_some_and(|asked| asked == how)
+}
+
+#[cfg(not(feature = "test-watch"))]
+const fn failing(_how: &str) -> bool {
+    false
+}
 
 fn windows(step: &'static str) -> impl FnOnce(u32) -> BoundaryError {
     move |code| BoundaryError::Windows { step, code }
@@ -91,20 +150,59 @@ fn access_list(step: &'static str, path: &str) -> impl FnOnce(u32) -> BoundaryEr
     move |code| BoundaryError::AccessList { step, path, code }
 }
 
-/// Starts one agent inside its boundary and waits for it: takes back what an earlier profile of
-/// its AppContainer granted and this one does not, puts the planned entries in place, refuses a
-/// read root the grant around it does not reach ([`reach`]), then starts the program suspended
-/// in that container, in a job that kills what is left when the helper exits, and resumes it.
-/// Input: the request. Output: the agent's exit code, or why nothing started.
+/// Starts one agent inside its boundary and waits for it. It takes back the ways that killed
+/// helpers left open for their agents, then what an earlier profile of this AppContainer granted
+/// and this one does not. It lets the container pass through the folders above the ones it is
+/// granted, for an agent only ([`ways_to`]), puts the planned entries in place and runs the agent ([`confined`]).
+/// When the agent ended or did not start, it closes the container's ways again, unless another
+/// run of the same agent is there. It waits for other helpers at most five minutes before the agent
+/// starts and as long again after it. Input: the request. Output: the agent's exit code, why nothing
+/// started, or why the boundary ended the agent.
 pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     let profile = BoundaryProfile::load(&request.profile).map_err(BoundaryError::Profile)?;
     let aces = plan(&profile, acl::present).map_err(BoundaryError::Refused)?;
+    let ways = ways_to(&profile, &ways::left_alone()?);
     let container = container::open(&profile.container)?;
-    record::Record::open(&profile.grants, &profile.container)?.reconcile(&container, &aces)?;
-    reach(&profile, &container)?;
+    let queue = turn::Queue::join()?;
+    record::sweep(&profile.grants, &profile.container, &queue);
+    let record = record::Record::open(&profile.grants, &profile.container, &queue)?;
+    let run = record.begin()?;
+    if let Err(refusal) = record.reconcile(&container, &aces, &ways, &run, &queue) {
+        run.end(&container, &queue);
+        return Err(refusal);
+    }
+    let ended = confined(request, &profile, &container);
+    run.end(&container, &queue.again());
+    ended
+}
+
+/// Runs the agent once its access is in place: refuses a read root the grant around it does not
+/// reach ([`reach`]) and, unless the host says pipes were checked, a box in which no program can make
+/// a pipe ([`pipe_name::checked_in_the_box`]). Then it starts the program suspended in the container,
+/// in a job that kills what is left when this returns or the helper exits, and resumes it. A request
+/// with a terminal size runs it on a terminal of its own. An agent that was ended because one of its programs had no pipe
+/// names is an error. Inputs: the request, its profile and the container SID.
+/// Output: as [`run`].
+fn confined(
+    request: &Request,
+    profile: &BoundaryProfile,
+    container: &Words,
+) -> Result<u32, BoundaryError> {
+    reach(profile, container)?;
     let capabilities = container::capabilities(&profile.capabilities)?;
     let job = job::Job::new(profile.active_processes)?;
-    launch::start(request, &container, &capabilities, &job)
+    if !request.pipes_checked {
+        pipe_name::checked_in_the_box(container, &capabilities, &job)?;
+    }
+    let watched = job.watched();
+    let ended = match request.terminal {
+        Some(size) => pty::start(request, size, container, &capabilities, job),
+        None => launch::start(request, container, &capabilities, &job),
+    };
+    match watched.get() {
+        Some(Some(why)) => Err(BoundaryError::Ended(why.clone().into())),
+        Some(None) | None => ended,
+    }
 }
 
 /// Refuses, by name, the first read root the helper does not grant itself
@@ -135,7 +233,8 @@ pub fn release(profile: &Path, container: &str) -> Result<(), BoundaryError> {
     }
     plan(&profile, |_| true).map_err(BoundaryError::Refused)?;
     let sid = container::sid(&profile.container)?;
-    record::Record::open(&profile.grants, &profile.container)?.release(&sid)?;
+    let queue = turn::Queue::join()?;
+    record::Record::open(&profile.grants, &profile.container, &queue)?.release(&sid, &queue)?;
     container::delete(&profile.container)
 }
 

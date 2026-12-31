@@ -14,10 +14,16 @@ const REFERENCES: [(char, &str); 5] = [
     ('>', "&gt;"),
 ];
 
-/// A reply the proxy writes itself.
+/// The content policy of a reply that is no page of the editor: a frame that shows it loads
+/// nothing, runs nothing and is of no page's origin.
+const CLOSED: &str = "default-src 'none'; sandbox";
+
+/// A reply the proxy writes itself. It is held to [`CLOSED`] until [`Reply::under`] names
+/// another policy.
 pub struct Reply {
     status: String,
     fields: Vec<Field>,
+    policy: Option<String>,
     body: Vec<u8>,
 }
 
@@ -32,8 +38,15 @@ impl Reply {
         Self {
             status: status.to_owned(),
             fields: Vec::new(),
+            policy: Some(CLOSED.to_owned()),
             body,
         }
+    }
+
+    /// The reply under a content policy of its own, or under none.
+    pub fn under(mut self, policy: Option<String>) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// The reply with one more field.
@@ -46,6 +59,9 @@ impl Reply {
     /// out, as for a `HEAD`.
     pub fn wire(mut self, bodiless: bool) -> Vec<u8> {
         let length = self.body.len().to_string();
+        if let Some(policy) = self.policy.take() {
+            self = self.with("content-security-policy", policy);
+        }
         self = self
             .with("content-length", length)
             .with("connection", "close");
@@ -133,7 +149,8 @@ impl Dress<'_> {
         }
         let policy = self.tightened(&policy);
         Ok(reply
-            .with("content-security-policy", policy)
+            .under(Some(policy))
+            .with("set-cookie", super::gate::key_cookie())
             .with("cache-control", "no-store")
             .wire(false))
     }

@@ -22,6 +22,10 @@ fn settings_an_earlier_server_left_cannot_turn_ai_on_or_add_an_extension() {
     assert_eq!(settings["chat.disableAIFeatures"], json!(true));
     assert_eq!(settings["chat.agent.enabled"], json!(false));
     assert_eq!(settings["telemetry.telemetryLevel"], json!("off"));
+    assert_eq!(
+        settings["workbench.trustedDomains.promptInTrustedWorkspace"],
+        json!(true)
+    );
     let manifest: Value = serde_json::from_str(BUILT_IN).unwrap();
     assert_eq!(
         settings["extensions.allowed"],
@@ -36,6 +40,14 @@ fn a_change_of_white_space_alone_shows_in_every_diff() {
     let key = "diffEditor.ignoreTrimWhitespace";
     assert_eq!(workspace_keys().get(key), Some(&json!(false)));
     assert_eq!(locked().get(key), Some(&json!(false)));
+}
+
+#[test]
+fn a_shell_of_the_server_ends_with_the_window_that_shows_it() {
+    assert_eq!(
+        locked().get("terminal.integrated.enablePersistentSessions"),
+        Some(&json!(false))
+    );
 }
 
 #[test]

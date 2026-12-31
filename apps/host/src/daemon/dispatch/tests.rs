@@ -26,7 +26,7 @@ use std::sync::Mutex;
 
 /// A dispatcher over the host store of a state root. Inputs: the root, the grants and the
 /// flag its writes are fenced by. Output: the dispatcher.
-pub(super) fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatch {
+pub(crate) fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatch {
     let writer = store::open(root).unwrap();
     Dispatch::new(
         root.to_path_buf(),
@@ -90,7 +90,9 @@ fn the_render_rule_follows_each_capabilitys_access() {
         match known.access {
             sdk::Access::Write => {
                 assert_eq!(render["refused"], CALL_IN_RENDER, "{}", known.name);
-                assert!(act["refused"].is_null(), "{}", known.name);
+                let unserved = !cfg!(unix) && known.name == "mcp.check";
+                let refused = unserved.then_some("mcp_check_unserved");
+                assert_eq!(act["refused"].as_str(), refused, "{}", known.name);
             }
             sdk::Access::Read => {
                 assert!(render["refused"].is_null(), "{}", known.name);
@@ -729,6 +731,26 @@ fn an_agent_call_answers_while_another_write_holds_the_lock() {
     let input = r#"{"project":"one","harness":"claude-code","task":"say hi"}"#;
     let reply = call_during_a_write(&dispatch, "agent_desk.start", input);
     assert_eq!(reply["refusal"]["code"], "cap_provider_absent", "{reply}");
+}
+
+/// An app for Windows starts no agent and opens no terminal of one, and is built without the
+/// switch that lets the agents code be compiled there.
+#[cfg(windows)]
+#[test]
+fn agents_and_their_terminals_are_refused_on_windows() {
+    const { assert!(!cfg!(windows_agents), "no app and no row is built with it") };
+    let (_root, _writer, dispatch) = rig();
+    let start = r#"{"project":"one","harness":"claude-code","task":"say hi"}"#;
+    for (phase, cap, input) in [
+        (Phase::Act, "agents.start", start),
+        (Phase::Render, "agents.counts", "{}"),
+    ] {
+        let reply = call(&dispatch, "agents", phase, cap, input);
+        assert_eq!(reply["refusal"]["code"], "cap_provider_absent", "{reply}");
+    }
+    let opened = dispatch.terminal(json!({ "open": { "agent": "one" } }));
+    let opened: Value = serde_json::from_slice(&opened).unwrap();
+    assert_eq!(opened["refused"], "terminal_unserved", "{opened}");
 }
 
 /// The installer and setup reads are served to a plugin that holds them, and the program

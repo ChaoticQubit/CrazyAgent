@@ -383,6 +383,31 @@ fn thirty_two_abandoned_sessions_do_not_block_a_new_open_after_the_idle_window()
     assert!(ids.iter().all(|id| table.touch(id, due).is_none()));
 }
 
+/// A picked copy is left once no open session holds it, a session that idles out included, and
+/// is named once.
+#[test]
+fn a_picked_copy_is_left_when_its_last_session_ends() {
+    let mut table = Sessions::new(system_fill);
+    let mut open = |at| {
+        let token = table.mint(FLOW, 0, at).unwrap();
+        table.open(&token, at).unwrap()
+    };
+    let due = AT + SESSION_IDLE_MS;
+    let (silent, polling) = (open(AT), open(AT + 1));
+    for (id, copy) in [(&silent, "a"), (&silent, "b"), (&polling, "b")] {
+        table.pick(id, copy.into());
+        table.pick(id, copy.into());
+    }
+    assert!(table.left().is_empty());
+    assert!(table.touch(&polling, due).is_some());
+    assert_eq!(table.left(), ["a"]);
+    assert!(table.left().is_empty());
+    assert!(table.close(&polling));
+    assert_eq!(table.left(), ["b"]);
+    table.pick(&polling, "late".into());
+    assert_eq!(table.left(), ["late"]);
+}
+
 /// A poll renews its session's idle time, so a client that keeps polling is never dropped,
 /// while a session beside it that stayed silent is.
 #[test]

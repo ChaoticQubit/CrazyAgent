@@ -444,3 +444,51 @@ fn a_row_alone_under_a_name_no_row_has_fails_naming_it() {
         folder.path(),
     );
 }
+
+/// A child starts while a connect to a listener whose queue is full is still waiting.
+#[cfg(unix)]
+#[test]
+fn a_child_starts_while_a_connect_to_a_full_queue_waits() {
+    let listener = super::bind_tcp_std((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    rustix::net::listen(&listener, 1).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut held = Vec::new();
+    let short = std::time::Duration::from_millis(200);
+    while let Ok(stream) = super::connect_tcp_std_timeout(&address, short) {
+        held.push(stream);
+        assert!(held.len() < 64, "the queue never filled");
+    }
+    let (says, hears) = std::sync::mpsc::channel();
+    let connector = std::thread::spawn(move || {
+        super::CONNECT_WAITS.set(Some(says));
+        super::connect_tcp_std_timeout(&address, std::time::Duration::from_secs(20))
+    });
+    hears.recv().unwrap();
+    assert!(status(&mut succeeding()).unwrap().success());
+    let waiting = !connector.is_finished();
+    drop(listener);
+    let ended = connector.join().unwrap();
+    assert!(waiting, "the start waited for the connect: {ended:?}");
+}
+
+/// A connect with a time limit keeps the standard one's answers: a refused port is refused and
+/// a zero limit is no input.
+#[cfg(unix)]
+#[test]
+fn a_timed_connect_is_refused_by_a_refusing_port_and_takes_no_zero_limit() {
+    let (_held, port) = super::refusing_tcp_port().unwrap();
+    let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+    let kind = |limit| {
+        super::connect_tcp_std_timeout(&address, limit)
+            .unwrap_err()
+            .kind()
+    };
+    assert_eq!(
+        kind(std::time::Duration::from_secs(20)),
+        std::io::ErrorKind::ConnectionRefused
+    );
+    assert_eq!(
+        kind(std::time::Duration::ZERO),
+        std::io::ErrorKind::InvalidInput
+    );
+}

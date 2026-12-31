@@ -3,8 +3,9 @@ use owner_pick::Moving;
 pub use owner_pick::Picking;
 use paste::{Asking, Turn};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use bus_gateway::{Confirmed, Gateway, Grants, Switches};
@@ -26,7 +27,7 @@ use crate::agents::AgentCaps;
 use crate::context_rows::ContextRows;
 #[cfg(unix)]
 use crate::editor::serve::EditorHost;
-use crate::gateway::host_refusals;
+use crate::gateway::{bundled_grants, host_refusals};
 use crate::generated_served::served::served;
 #[cfg(unix)]
 use crate::git_publish::editor::EditorGit;
@@ -35,7 +36,7 @@ use crate::model_rows::{ModelRows, first_pool};
 use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
-use crate::sdk_folders::FolderCaps;
+use crate::sdk_folders::{self, COPYING, FolderCaps};
 use crate::sdk_fs::FsCaps;
 use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_install::{Counted, HOST_STOPPING, InstallCaps, Installs};
@@ -55,6 +56,7 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 use super::requests::refused;
 
+mod folder_sweep;
 #[cfg(unix)]
 mod mcp_check;
 mod mcp_keys;
@@ -72,6 +74,7 @@ mod running;
 #[cfg(all(test, unix))]
 mod running_tests;
 mod security;
+mod skill_import;
 pub(crate) use model_keys::LeftKeys;
 #[cfg(unix)]
 pub(crate) use security::SavedKeys;
@@ -93,10 +96,10 @@ mod workflow_tests;
 /// The refusal of a write capability called in the render phase, before the gateway.
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
-/// The namespaces and capabilities whose write calls touch programs, the credential store or the
-/// network and never write the host's store through the call, so they run outside its write
-/// lock.
-const OUTSIDE_THE_STORE: [&str; 10] = [
+/// The namespaces and capabilities whose write calls touch programs, the owner's own folders, the
+/// credential store or the network and never write the host's store through the call, so they
+/// run outside its write lock.
+const OUTSIDE_THE_STORE: [&str; 12] = [
     "agent_desk.",
     "app_settings.check_update",
     "agents.",
@@ -106,11 +109,26 @@ const OUTSIDE_THE_STORE: [&str; 10] = [
     "model.check",
     "model.local_models",
     "net.",
+    "packs.find_skills",
+    "packs.look_skills",
     "secrets.",
 ];
 
 /// The capability that forgets a project, whose host-owned policy record goes with it.
 const PROJECT_REMOVE: &str = "projects.remove";
+/// The calls that end a pick of a folder of notes, whose copy goes with them.
+const PICK_OVER: [&str; 2] = ["memory.import_folder", "memory.drop_folder"];
+/// The plugin whose notes a removed project takes with it, on or off.
+const MEMORY_PLUGIN: &str = "memory";
+
+/// The switches of work the host does for a plugin whether the owner has it on or off.
+struct Regardless;
+
+impl Switches for Regardless {
+    fn is_on(&self, _: &str) -> bool {
+        true
+    }
+}
 const PROJECT_ADOPT: &str = "projects.adopt";
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
@@ -172,6 +190,9 @@ pub struct Dispatch {
     moving: Mutex<Option<Moving>>,
     copying: Arc<Mutex<Option<String>>>,
     installs: Arc<Installs>,
+    owner_home: Option<PathBuf>,
+    /// Whether the log was told that copies without a record are kept.
+    unswept_said: AtomicBool,
 }
 
 impl Dispatch {
@@ -200,6 +221,8 @@ impl Dispatch {
             moving: Mutex::new(None),
             copying: Arc::default(),
             installs: Arc::default(),
+            owner_home: None,
+            unswept_said: AtomicBool::new(false),
             security,
             state_root,
             grants,
@@ -219,11 +242,18 @@ impl Dispatch {
         }
     }
 
+    /// The dispatcher that may look for the owner's own skills in their home folder. Without
+    /// one it finds none and reads nothing. Input: the home, none when it is not known.
+    pub(crate) fn with_owner_home(self, owner_home: Option<PathBuf>) -> Self {
+        Self { owner_home, ..self }
+    }
+
     /// The dispatcher serving `agents` from the process's one provider, which holds the
     /// running agents. Without it `agents` answers its absent refusal.
     #[cfg(unix)]
     pub(crate) fn with_agents(self, agents: impl Into<Arc<AgentCaps>>) -> Self {
         let agents = agents.into();
+        agents.share();
         let git = Arc::new(EditorGit::host(
             &self.state_root,
             Arc::clone(&self.installs),
@@ -322,6 +352,9 @@ impl Dispatch {
             (true, Phase::Act) if mcp_keys::DROPS_KEYS.contains(&capability) => {
                 self.dropping_keys(plugin, capability, input, confirmed, turn)
             }
+            (true, Phase::Act) if capability == skill_import::IMPORT => {
+                self.import_skills(plugin, input, confirmed, turn)
+            }
             (true, Phase::Act) if paste::STORED_AFTER_COMMIT.contains(&capability) => {
                 self.stored_after_commit(plugin, capability, input, confirmed, turn)
             }
@@ -360,7 +393,7 @@ impl Dispatch {
         #[cfg(unix)]
         return self
             .command(&action)
-            .unwrap_or_else(|| crate::agents::terminal::serve(self.agents.as_deref(), action));
+            .unwrap_or_else(|| crate::agents::terminal::serve(self.agents.as_ref(), action));
         #[cfg(not(unix))]
         {
             let _ = action;
@@ -510,9 +543,8 @@ impl Dispatch {
             .map_or(Providers::NONE.agents, |agents| agents.as_ref());
         #[cfg(not(unix))]
         let agents = Providers::NONE.agents;
-        let folders = FolderCaps {
-            state_root: &self.state_root,
-        };
+        let until = Instant::now() + COPYING;
+        let folders = FolderCaps::new(&self.state_root, self.owner_home.as_deref(), until);
         let providers = Providers {
             agents,
             folders: &folders,
@@ -550,9 +582,17 @@ impl Dispatch {
             .then(|| first_pool::projects(log.tx()))
             .transpose()?;
         let output = call_wire(&host, capability, input)?;
+        if PICK_OVER.contains(&capability) {
+            let read = serde_json::from_slice::<serde_json::Value>(input).ok();
+            let folder = read.as_ref().and_then(|value| value["folder"].as_str());
+            sdk_folders::drop_unused(&self.state_root, &storage, folder.unwrap_or_default())?;
+        }
         if capability == PROJECT_REMOVE {
             let removed = project_policy::forget(&storage, input)?;
             first_pool::leave(log.tx(), &removed)?;
+            let every = Gateway::new(bundled_grants(), host_refusals(), &Regardless);
+            let notes = Bound::new(every.bind(MEMORY_PLUGIN), &providers);
+            crazyagent_plugin_memory::forget_project(&notes, &removed)?;
             if self.switches.is_on(WORKFLOW_PLUGIN) {
                 gateway.bind_for(WORKFLOW_PLUGIN, &workflow::CANCEL, |caller| {
                     forget_project(&Bound::new(caller, &providers), &removed)

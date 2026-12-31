@@ -1,8 +1,9 @@
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
+use kernel_storage::private_files;
 use landing::merges::Outside;
 use sdk::generated::agents::{Activity, ActivityList};
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,13 @@ impl Event {
     }
 }
 
+/// What the owner can do about files that no other try of the host's deletes.
+const PART_LEFT_HELP: &str = if cfg!(target_os = "macos") {
+    "If they stay, press Command-Shift-Period in Finder to see that folder, eject any disk in it and turn off Locked in Get Info for its locked files, then use Remove under Left over copies"
+} else {
+    "If they stay, unmount any disk in that folder and make sure you may delete the files there, then use Remove under Left over copies"
+};
+
 /// What the owner is told of a change of the project's files that did not run to its end.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Told<'a> {
@@ -126,6 +134,13 @@ pub(super) enum Told<'a> {
     CopyStays,
     /// The deletion of the agent's copy failed, and a part of it may be gone.
     CopyInPart,
+    /// The agent's copy could not be moved out of its place, so all of it is still there.
+    CopyUnremoved,
+    /// A disk is mounted in the agent's copy, so all of the copy is still there.
+    CopyHoldsDisk,
+    /// Some of what was made for the agent could not be deleted and is at this place, given from
+    /// the project's folder.
+    PartLeft(&'a Path),
     /// The agent merged these from outside the project's branch, so nothing was accepted.
     Merged(&'a [Outside]),
     /// Git holds a link in place of these folders of the agent's copy, whose files or commits an
@@ -191,8 +206,12 @@ impl Told<'_> {
         match self {
             Self::Settled { done: true, .. } => "landing_finished",
             Self::Settled { done: false, .. } => "landing_undone",
-            Self::Kept(_) | Self::CopyStays | Self::LeftOut(_) => "files_kept",
-            Self::Left(_) | Self::Unlinked | Self::CopyInPart => "files_left",
+            Self::Kept(_)
+            | Self::CopyStays
+            | Self::CopyUnremoved
+            | Self::CopyHoldsDisk
+            | Self::LeftOut(_) => "files_kept",
+            Self::Left(_) | Self::Unlinked | Self::CopyInPart | Self::PartLeft(_) => "files_left",
             Self::OldIndex => "index_left",
             Self::Merged(_) | Self::Behind(_) => "not_accepted",
         }
@@ -239,8 +258,20 @@ impl Told<'_> {
                 kernel_common::names::CRAZYAGENT_DIRECTORY
             ),
             Self::CopyInPart => format!(
-                "Only a part of the agent's copy for \"{goal}\" could be deleted. The rest is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
+                "The agent's copy for \"{goal}\" could not be deleted. What is left of it is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent deletes it",
                 kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::CopyUnremoved => format!(
+                "The agent's copy for \"{goal}\" could not be deleted after you accepted it, so all of it is still there. It is in {}/worktrees/{agent} in the project's folder. Remove copy on the agent tries again",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::CopyHoldsDisk => format!(
+                "A disk is mounted in the agent's copy for \"{goal}\", so the copy was not deleted. It is in {}/worktrees/{agent} in the project's folder. Eject the disk, then use Remove copy on the agent",
+                kernel_common::names::CRAZYAGENT_DIRECTORY
+            ),
+            Self::PartLeft(place) => format!(
+                "Some files of the agent's copy for \"{goal}\" could not be deleted. They are in {} in the project's folder. CrazyAgent tries again when it starts. {PART_LEFT_HELP}",
+                place.display()
             ),
             Self::Unlinked => format!(
                 "Your project's folder moved, but the agent's copy for \"{goal}\" could not be pointed to the new place, so Git may not work in it. It is in {}/worktrees/{agent} in the project's folder",
@@ -388,6 +419,25 @@ pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u6
     }
 }
 
+/// The harness's name as the owner reads it.
+fn harness_name(record: &Record) -> &str {
+    match record.harness.as_str() {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        other => other,
+    }
+}
+
+/// An agent as the owner knows it: its harness and, when it has one, the first line of its
+/// task.
+pub(super) fn who(record: &Record) -> String {
+    let (name, goal) = (harness_name(record), goal(&record.task));
+    match goal.is_empty() {
+        true => name.to_owned(),
+        false => format!("{name}: {goal}"),
+    }
+}
+
 /// Adds a row to its project's file. Inputs: the host's state folder, the agent's record,
 /// what it did and when. A row that cannot be written is reported and left out.
 pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64) {
@@ -397,11 +447,7 @@ pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64)
     if matches!(event, Event::Accepted) {
         note_accepted(state_root, &record.project, at_ms);
     }
-    let name = match record.harness.as_str() {
-        "claude-code" => "Claude Code",
-        "codex" => "Codex",
-        other => other,
-    };
+    let name = harness_name(record);
     let goal = goal(&record.task);
     let row = Row {
         at_ms,
@@ -422,19 +468,8 @@ pub(crate) fn note_accepted(state_root: &Path, project: &str, at_ms: u64) {
         return;
     };
     let file = file.with_extension(ACCEPTED);
-    let written = DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(file.parent().unwrap_or(state_root))
-        .and_then(|()| {
-            OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&file)?
-                .write_all(at_ms.to_string().as_bytes())
-        });
+    let written = private_files::make_folder(file.parent().unwrap_or(state_root))
+        .and_then(|()| private_files::emptied(&file)?.write_all(at_ms.to_string().as_bytes()));
     if let Err(error) = written {
         eprintln!("agents_activity_write_failed {}", error.kind());
     }
@@ -452,7 +487,8 @@ pub(crate) fn accepted(state_root: &Path) -> Vec<(String, u64)> {
                 return None;
             }
             let project = file.file_stem()?.to_str()?.to_owned();
-            let at_ms = fs::read_to_string(&file).ok()?.parse().ok()?;
+            let at_ms = String::from_utf8(private_files::read(&file).ok()?).ok()?;
+            let at_ms = at_ms.parse().ok()?;
             Some((project, at_ms))
         })
         .collect()
@@ -466,7 +502,7 @@ fn tail(file: &Path) -> io::Result<(Vec<u8>, u64)> {
         Ok(found) if !found.is_file() => return Err(io::ErrorKind::InvalidData.into()),
         Ok(_) => {}
     }
-    let mut open = fs::File::open(file)?;
+    let mut open = private_files::opened(file)?;
     let length = open.metadata()?.len();
     open.seek(SeekFrom::Start(length.saturating_sub(FILE_BYTES_MAX)))?;
     let mut bytes = Vec::new();
@@ -474,12 +510,13 @@ fn tail(file: &Path) -> io::Result<(Vec<u8>, u64)> {
     Ok((bytes, length))
 }
 
+/// Held while a row is added, which may write the whole file again.
+static APPENDING: Mutex<()> = Mutex::new(());
+
 fn append(file: &Path, row: &Row<'_>) -> io::Result<()> {
+    let _alone = APPENDING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(folder) = file.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
+        private_files::make_folder(folder)?;
     }
     let (mut held, length) = tail(file)?;
     let mut line = serde_json::to_vec(row)?;
@@ -487,10 +524,8 @@ fn append(file: &Path, row: &Row<'_>) -> io::Result<()> {
     let torn = held.last().is_some_and(|byte| *byte != b'\n');
     let lines = held.iter().filter(|byte| **byte == b'\n').count() + usize::from(torn) + 1;
     let full = lines > ROWS_MAX || length + line.len() as u64 > FILE_BYTES_MAX;
-    let mut options = OpenOptions::new();
-    options.mode(0o600);
     if !full {
-        let mut open = options.create(true).append(true).open(file)?;
+        let mut open = private_files::append(file)?;
         if torn {
             line.insert(0, b'\n');
         }
@@ -501,18 +536,12 @@ fn append(file: &Path, row: &Row<'_>) -> io::Result<()> {
     }
     let older = held.split_inclusive(|byte| *byte == b'\n');
     let dropped = older.clone().count().saturating_sub(ROWS_MAX - 1);
-    let next = file.with_extension("next");
-    let mut open = options
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&next)?;
-    for kept in older.skip(dropped) {
-        open.write_all(kept)?;
-    }
-    open.write_all(&line)?;
-    open.sync_all()?;
-    fs::rename(&next, file)
+    private_files::replace(file, &file.with_extension("next"), |open| {
+        for kept in older.skip(dropped) {
+            open.write_all(kept)?;
+        }
+        open.write_all(&line)
+    })
 }
 
 /// A saved row, or none for a line that is broken or holds what the host never writes.

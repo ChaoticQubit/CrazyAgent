@@ -2,7 +2,7 @@ import { linkTargetHost, parseMarkdown, pluginHref } from "./markdown.js";
 import { SVG_NS, iconShapes } from "./icons.js";
 import { h, invariant } from "./view-inputs.js";
 
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ue000\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffc\u{13430}-\u{13442}\u{16fe4}\u{1bca0}-\u{1bca3}\u{1d159}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
 const EMOJI_BASE = String.raw`[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\u{1f000}-\u{1faff}]`;
 /** Matches, at one index, the selector or joiner that is part of an emoji there. */
 const EMOJI_GLUE = new RegExp(String.raw`(?<=${EMOJI_BASE})[\ufe0e\ufe0f](?![\ufe00-\ufe0f])|(?<=${EMOJI_BASE}\ufe0f?)\u200d(?=${EMOJI_BASE})`, "uy");

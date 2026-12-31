@@ -120,6 +120,58 @@ pub(crate) fn address(text: &str) -> Result<Address, String> {
 }
 
 impl Address {
+    /// Whether git takes a sign-in setting for this address, by the address the setting is for:
+    /// a whole one, whose path may be the start of this one's and whose server may have `*` for
+    /// a word, or a part of one, whose server and path are the same as here. Input: the
+    /// setting's address, from `credential.<address>.helper`. Output: the answer, true where a
+    /// percent sign, a dotted path or a doubled slash in a whole address leaves it open.
+    pub(crate) fn signs_in_by(&self, setting: &str) -> bool {
+        if self.scheme != Scheme::Https {
+            return false;
+        }
+        let (scheme, rest) = match setting.split_once("://") {
+            Some((scheme, rest)) => (Some(scheme), rest),
+            None => (None, setting),
+        };
+        if scheme.is_some_and(|scheme| !scheme.eq_ignore_ascii_case("https")) {
+            return false;
+        }
+        let (place, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let (user, server) = match place.rsplit_once('@') {
+            Some((user, server)) => (user.split(':').next(), server),
+            None => (None, place),
+        };
+        let own = self.user.as_deref().and_then(|user| user.split(':').next());
+        let open = |text: &str| text.contains('%');
+        let same_user =
+            user.is_none_or(|user| own == Some(user) || open(user)) || own.is_some_and(open);
+        let (path, own) = (path.trim_matches('/'), self.path.trim_matches('/'));
+        let within = own.strip_prefix(path).is_some_and(|rest| {
+            path.is_empty() || rest.is_empty() || (scheme.is_some() && rest.starts_with('/'))
+        });
+        let below = within || open(path) || open(own) || format!("/{path}").contains("/.");
+        let here = server.is_empty() || open(server) || self.is_at(server, scheme.is_some());
+        same_user && below && here
+    }
+
+    /// Whether a server a setting names is this one. Inputs: the server with its port, and
+    /// whether git reads it as a part of a whole address or compares it as it is written.
+    fn is_at(&self, server: &str, whole: bool) -> bool {
+        let own = self.port.map(|port| format!("{}:{port}", self.server));
+        if own.as_deref().unwrap_or(&self.server) == server {
+            return true;
+        }
+        let (name, port) = server.split_once(':').unwrap_or((server, ""));
+        let port = Some(port).filter(|port| !port.is_empty()).unwrap_or("443");
+        let mut words = name.split('.');
+        let mut fits = self.server.split('.').map(|own| {
+            let word = words.next();
+            word.is_some_and(|word| word == "*" || word.eq_ignore_ascii_case(own))
+        });
+        let same = fits.all(|fits| fits);
+        whole && same && words.next().is_none() && port.parse() == Ok(self.port.unwrap_or(443))
+    }
+
     pub(crate) fn scheme(&self) -> Scheme {
         self.scheme
     }

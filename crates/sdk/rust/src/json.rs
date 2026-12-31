@@ -108,6 +108,22 @@ impl Json {
         }
     }
 
+    /// Whether this is an object.
+    pub fn is_object(&self) -> bool {
+        matches!(self.0, Node::Object(_))
+    }
+
+    /// The names of this object's fields, in name order; none when this is not an object.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let fields = match &self.0 {
+            Node::Object(fields) => Some(fields),
+            _ => None,
+        };
+        fields
+            .into_iter()
+            .flat_map(|fields| fields.keys().map(String::as_str))
+    }
+
     /// This object with the field `name` set to `value`, every other field as it was. A value
     /// that is not an object comes back unchanged.
     pub fn with(mut self, name: &str, value: Json) -> Json {

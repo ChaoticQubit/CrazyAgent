@@ -30,7 +30,9 @@ const HOME_UNSET: &str = "projects_home_unset";
 const HOME_MISSING: &str = "projects_home_missing";
 const HOME_MOVING: &str = "home_move_in_progress";
 const TAKEN: &str = "clone_destination_exists";
-const NO_GIT: &str = "github_git_missing";
+pub(super) const NO_GIT: &str = "github_git_missing";
+pub(super) const GIT_REPLACEABLE: &str = "github_git_replaceable";
+pub(super) const GIT_SECOND_NAME: &str = "github_git_second_name";
 const NOT_SIGNED_IN: &str = "github_not_signed_in";
 const UNSUPPORTED: &str = "github_clone_unsupported";
 const FAILED: &str = "github_clone_failed";
@@ -87,7 +89,7 @@ pub(super) fn clone(
         return Err(TAKEN);
     }
     let (address, host) = remote.address(owner, name).ok_or(NAME_INVALID)?;
-    let git = (setup.git)().ok_or(NO_GIT)?;
+    let git = (setup.git)()?;
     let _running = remote.installs.begin(Task::Clones).ok_or(STOPPED)?;
     if (remote.stopping)() {
         return Err(STOPPED);

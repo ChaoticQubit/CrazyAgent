@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::super::codex::{Lines, Protocol, WAITING_MAX};
+use super::super::codex::{Heard, Lines, Protocol, WAITING_MAX};
 use super::{Case, PLUGIN};
 use sdk::generated::agents::Provide;
 
@@ -35,7 +35,11 @@ fn thread_reply(cwd: &str) -> Value {
 }
 
 fn opened() -> Protocol {
-    let (mut protocol, first) = Protocol::new("/w".into(), "the task".into());
+    opened_with(Vec::new())
+}
+
+fn opened_with(hooks: Vec<String>) -> Protocol {
+    let (mut protocol, first) = Protocol::new("/w".into(), "the task".into(), hooks);
     assert_eq!(first["method"], "initialize");
     let next = protocol
         .receive(&json!({"id": 1, "result": {}}))
@@ -64,6 +68,64 @@ fn a_thread_with_other_powers_than_asked_is_refused() {
             "{field}"
         );
     }
+}
+
+#[test]
+fn hooks_are_taken_only_when_codex_lists_each_as_trusted_and_on() {
+    let hook = |key: &str, enabled: bool, trust: &str| json!({"key": key, "enabled": enabled, "trustStatus": trust});
+    let good = || hook("a", true, "trusted");
+    let list = |hooks: &[Value]| json!({"id": 0, "result": {"data": [{"hooks": hooks}]}});
+    let none = json!({"id": 0, "result": {"data": [{"hooks": [], "errors": [{"message": "x"}]}]}});
+    for (answer, said) in [
+        (
+            list(&[good(), hook("b", true, "trusted")]),
+            Some(Heard::Taken),
+        ),
+        (
+            list(&[good(), hook("b", false, "trusted")]),
+            Some(Heard::Left(1)),
+        ),
+        (
+            list(&[good(), hook("b", true, "modified")]),
+            Some(Heard::Left(1)),
+        ),
+        (
+            list(&[good(), hook("b", true, "untrusted")]),
+            Some(Heard::Left(1)),
+        ),
+        (list(&[good()]), Some(Heard::Left(1))),
+        (none, Some(Heard::Left(2))),
+        (json!({"id": 0, "result": {"data": []}}), None),
+        (json!({"id": 0, "result": {}}), None),
+        (json!({"id": 0, "error": {"code": -32600}}), None),
+    ] {
+        let mut protocol = opened_with(vec!["a".into(), "b".into()]);
+        let asked = protocol.receive(&thread_reply("/w")).expect("asked");
+        assert_eq!(asked[0]["method"], "hooks/list");
+        assert_eq!(asked[0]["params"], json!({"cwds": ["/w"]}));
+        assert_eq!(
+            (&asked[1]["method"], &asked[1]["id"]),
+            (&json!("turn/start"), &json!(3))
+        );
+        assert_eq!(protocol.receive(&answer), Ok(Vec::new()));
+        assert_eq!(protocol.heard(), said, "{answer}");
+        let done = json!({"method": "turn/completed",
+            "params": {"threadId": "t1", "turn": {"id": "u1"}}});
+        protocol.receive(&done).expect("ended");
+        let later = said.is_none().then_some(Heard::Unsaid);
+        assert_eq!(protocol.heard(), later, "{answer}");
+    }
+}
+
+#[test]
+fn a_launch_with_no_hook_asks_nothing_of_them() {
+    let mut protocol = opened();
+    let asked = protocol.receive(&thread_reply("/w")).expect("a turn");
+    assert_eq!(asked.len(), 1);
+    protocol
+        .receive(&json!({"id": 0, "result": {"data": [{"hooks": []}]}}))
+        .expect("passed over");
+    assert_eq!(protocol.heard(), None);
 }
 
 #[test]

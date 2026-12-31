@@ -12,7 +12,7 @@ use sdk::Refusal;
 use super::git::{FAILED, Git, Limits, WAIT_MAX};
 use super::land::steps::Mark;
 use super::records::{Record, State};
-use super::{AgentCaps, failed};
+use super::{AgentCaps, failed, turn};
 use crate::layout::HostLayout;
 use crate::sdk_exec::ExecCaps;
 
@@ -232,6 +232,18 @@ pub(super) struct Changing<'a> {
     _mark: Mark,
 }
 
+/// Has the reads of one agent's changes end.
+struct Quitting<'a>(&'a Reads, String);
+
+impl Drop for Quitting<'_> {
+    fn drop(&mut self) {
+        let mut doors = lock(&self.0.doors);
+        if let Some(at) = doors.quitting.iter().position(|quit| *quit == self.1) {
+            doors.quitting.swap_remove(at);
+        }
+    }
+}
+
 impl Reads {
     fn leave(&self, change: impl FnOnce(&mut Doors)) {
         change(&mut lock(&self.doors));
@@ -263,59 +275,62 @@ impl Reads {
         Turn(self)
     }
 
-    /// Waits until no read looks at the copy that changes and lets none start. The reads of
-    /// other copies are waited for at most `others_within`, and the other agents go on while a
-    /// longer read of this one is waited for. A read that has not said whose copy it is of
-    /// counts as one of this. Input: the agent whose copy changes, or none for all of them.
-    /// Output: the hold, after which that agent is read anew, or [`READING`] when a read of the
-    /// copy has not ended within [`WAIT_MAX`], or any read for all of them within
-    /// `others_within`.
+    /// Holds the copies still once no read looks at the one that changes. The reads of others are
+    /// waited for at most `others_within`. A read that has not said whose copy it is of counts as
+    /// one of this. Input: the agent whose copy changes, or none for all of them. Output: the
+    /// hold, after which that agent is read anew, or none while a read of the copy goes on.
+    fn tried(&self, id: Option<&str>) -> Option<Changing<'_>> {
+        let mut doors = self
+            .freed
+            .wait_while(lock(&self.doors), |doors| doors.changing)
+            .unwrap_or_else(PoisonError::into_inner);
+        doors.changing = true;
+        (doors, _) = self
+            .freed
+            .wait_timeout_while(doors, self.others_within, |doors| doors.open > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        if doors.pass(id) {
+            return Some(Changing {
+                reads: self,
+                id: id.map(str::to_owned),
+                _mark: Mark::new(),
+            });
+        }
+        doors.changing = false;
+        self.freed.notify_all();
+        None
+    }
+
+    /// Waits until no open read can be of an agent's copy. Output: whether none is by then.
+    fn passed(&self, id: &str, until: Instant) -> bool {
+        let left = until.saturating_duration_since(Instant::now());
+        let (doors, _) = self
+            .freed
+            .wait_timeout_while(lock(&self.doors), left, |doors| !doors.pass(Some(id)))
+            .unwrap_or_else(PoisonError::into_inner);
+        doors.pass(Some(id))
+    }
+
+    /// Waits until no read looks at the copy that changes and lets none start. Only the call that
+    /// has the turn asks. Input: the agent whose copy changes, or none for all of them. Output:
+    /// the hold, or [`READING`] when a read of the copy has not ended within [`WAIT_MAX`], or any
+    /// read for all of them within `others_within`.
     pub(super) fn changing(&self, id: Option<&str>) -> Result<Changing<'_>, Refusal> {
         let until = Instant::now() + WAIT_MAX;
-        let mut doors = lock(&self.doors);
         loop {
-            doors = self
-                .freed
-                .wait_while(doors, |doors| doors.changing)
-                .unwrap_or_else(PoisonError::into_inner);
-            doors.changing = true;
-            (doors, _) = self
-                .freed
-                .wait_timeout_while(doors, self.others_within, |doors| doors.open > 0)
-                .unwrap_or_else(PoisonError::into_inner);
-            if doors.pass(id) {
-                return Ok(Changing {
-                    reads: self,
-                    id: id.map(str::to_owned),
-                    _mark: Mark::new(),
-                });
+            if let Some(changing) = self.tried(id) {
+                return Ok(changing);
             }
-            doors.changing = false;
-            self.freed.notify_all();
-            let left = until.saturating_duration_since(Instant::now());
-            if id.is_none() || left.is_zero() {
+            if !id.is_some_and(|id| self.passed(id, until)) {
                 return Err(failed(READING));
             }
-            (doors, _) = self
-                .freed
-                .wait_timeout_while(doors, left, |doors| !doors.pass(id))
-                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
-    /// [`Reads::changing`] for a decision on an agent's changes, which ends a read of them that
-    /// goes on when the owner was shown none. Inputs: the agent and the tree of what was shown.
-    pub(super) fn deciding(&self, id: &str, shown: &str) -> Result<Changing<'_>, Refusal> {
-        if !shown.is_empty() {
-            return self.changing(Some(id));
-        }
+    /// Ends every read of an agent's changes that goes on while the answer is kept.
+    fn quitting(&self, id: &str) -> Quitting<'_> {
         lock(&self.doors).quitting.push(id.to_owned());
-        let changing = self.changing(Some(id));
-        let mut doors = lock(&self.doors);
-        if let Some(at) = doors.quitting.iter().position(|quit| quit == id) {
-            doors.quitting.swap_remove(at);
-        }
-        changing
+        Quitting(self, id.to_owned())
     }
 
     /// Whether no open read can be of an agent's copy.
@@ -458,13 +473,47 @@ impl Reader {
 }
 
 impl AgentCaps {
-    /// The record of an agent whose copy may be read, asked with the leave to look at the copies. Of
-    /// a closed agent the copy is not read.
+    /// The turn to change an agent's copy, once no read looks at it. While a read of it goes on
+    /// the turn is given up, and while the turn is waited for every copy may be read. Input: the
+    /// agent. Output: the turn and the hold on the copies, or [`READING`] when a read of the copy
+    /// has not ended within [`WAIT_MAX`].
+    pub(super) fn change_of(&self, id: &str) -> Result<(turn::Turn<'_>, Changing<'_>), Refusal> {
+        self.not_starting(id)?;
+        let mut until = None;
+        loop {
+            let mut held = self.held();
+            if let Some(still) = held.apart(|| self.reads.tried(Some(id))) {
+                return Ok((held, still));
+            }
+            drop(held);
+            let until = *until.get_or_insert_with(|| Instant::now() + WAIT_MAX);
+            if !self.reads.passed(id, until) {
+                return Err(failed(READING));
+            }
+        }
+    }
+
+    /// [`AgentCaps::change_of`] for a decision on an agent's changes, which ends a read of them
+    /// that goes on when the owner was shown none. Inputs: the agent and the tree of what was
+    /// shown.
+    pub(super) fn decision_on(
+        &self,
+        id: &str,
+        shown: &str,
+    ) -> Result<(turn::Turn<'_>, Changing<'_>), Refusal> {
+        let _quitting = shown.is_empty().then(|| self.reads.quitting(id));
+        self.change_of(id)
+    }
+
+    /// The record of an agent whose copy may be read, asked with the leave to look at the copies.
+    /// Refused with [`READING`] while the copy of an open agent is decided on. Of a closed agent
+    /// the copy is not read.
     fn readable(&self, id: &str) -> Result<Record, Refusal> {
-        let held = self.held();
+        let held = self.held.look();
         let record = Self::record(&held, id)?;
-        if !matches!(record.state, State::Accepted | State::Discarded) {
-            Self::not_apart(&held, id)?;
+        let closed = matches!(record.state, State::Accepted | State::Discarded);
+        if !closed && held.deciding.as_deref() == Some(id) {
+            return Err(failed(READING));
         }
         Ok(record)
     }

@@ -1,115 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { createTerminalBox } = await import("../frontend/terminal-box.js");
 const { loadPlugin } = await import("./fake-host.mjs");
-
-const settle = async () => {
-  for (let turn = 0; turn < 5; turn += 1) await new Promise((done) => setImmediate(done));
-};
-
-function element(tag) {
-  const listeners = {};
-  const attributes = {};
-  return {
-    tagName: tag.toUpperCase(),
-    className: "",
-    hidden: false,
-    isConnected: true,
-    style: {},
-    kids: [],
-    text: "",
-    get textContent() { return this.text + this.kids.map((kid) => kid.textContent).join(""); },
-    set textContent(value) { this.text = value; this.kids = []; },
-    setAttribute(name, value) { attributes[name] = value; },
-    getAttribute(name) { return attributes[name] ?? null; },
-    append(...nodes) { this.kids.push(...nodes); },
-    addEventListener(name, run) { listeners[name] = run; },
-    press() { listeners.click({ isTrusted: true }); },
-    getBoundingClientRect: () => ({ left: 0, top: 100, width: 600, height: 400 }),
-    contains: () => false,
-    scrollIntoView() {},
-  };
-}
-
-const all = (node) => [node, ...node.kids.flatMap(all)];
-
-/** A window, a document with at most one terminal box, and the box's terminals. `answer` gives
- * each `terminal_open` its reply, and `listed` what the shell already holds. */
-function rig({ hash = "#/project/p1/agents", answer = null, listed = [], typing = null, input = undefined } = {}) {
-  const calls = [];
-  const channels = [];
-  let box = null;
-  let dialog = false;
-  let frames = [];
-  let tick = null;
-  let opened = 0;
-  const window = {
-    location: { hash },
-    innerHeight: 800,
-    MutationObserver: class { observe() {} },
-    requestAnimationFrame: (run) => frames.push(run),
-    addEventListener() {},
-    setInterval: (run) => { tick = run; },
-  };
-  const document = {
-    hidden: false,
-    body: element("body"),
-    activeElement: null,
-    createElement: element,
-    hasFocus: () => true,
-    querySelector(selector) {
-      if (selector.includes("aria-modal")) return dialog ? {} : null;
-      if (box === null || !selector.includes(`[data-plugin="${box.plugin}"]`)) return null;
-      return box.node;
-    },
-    querySelectorAll: () => [],
-    elementFromPoint: () => all(box.node).find((node) => node.className === "terminal-screen"),
-  };
-  const invoke = async (command, args) => {
-    calls.push([command, args]);
-    if (command === "terminal_list") return listed;
-    if (command === "terminal_send" && typing !== null) return typing();
-    if (command !== "terminal_open") return null;
-    opened += 1;
-    const id = args.target.terminal ?? args.target.id ?? (args.target.kind === "shell" ? `shell-${opened}` : "ag-1");
-    const made = { view: opened, terminal: id };
-    return answer === null ? made : answer(made, args.target);
-  };
-  const Channel = class { constructor() { channels.push(this); } };
-  const show = (handle, plugin = "agents-ui", label = null) => {
-    if (box !== null) box.node.isConnected = false;
-    const node = element("section");
-    node.setAttribute("data-run", handle);
-    if (label !== null) node.setAttribute("aria-label", label);
-    box = { node, plugin };
-  };
-  const terminals = createTerminalBox({ window, document, invoke, Channel, input });
-  const pass = async (times = 1) => {
-    for (let count = 0; count < times; count += 1) {
-      tick();
-      for (const run of frames.splice(0)) run();
-      await settle();
-    }
-  };
-  const sent = (command) => calls.filter(([name]) => name === command).map(([, args]) => args);
-  const asked = (what) => sent("terminal_ask").filter((args) => args.ask === what);
-  const find = (className) => all(box.node).find((node) => node.className === className);
-  const buttons = () => all(box.node).filter((node) => node.tagName === "BUTTON" && !node.hidden);
-  return {
-    terminals, window, document, channels, pass, sent, asked, show,
-    targets: () => sent("terminal_open").map((args) => args.target),
-    status: () => find("terminal-status muted").textContent,
-    fix: () => all(find("terminal-fix")).filter((node) => node.tagName === "BUTTON"),
-    button: (label) => buttons().find((node) => node.textContent === label),
-    tabs: () => find("terminal-tabs").kids.map((node) => node.textContent),
-    tabsHidden: () => find("terminal-tabs").hidden,
-    node: () => box.node,
-    drop: () => { box.node.isConnected = false; box = null; },
-    cover: (on) => { dialog = on; },
-    go: (to) => { window.location.hash = to; },
-  };
-}
+const { all, rig, settle } = await import("./terminal-rig.mjs");
 
 test("a box naming session opens its project's session once over ten passes", async () => {
   const page = rig();
@@ -156,11 +49,15 @@ const REFUSALS = [
   ["agents_sign_in_missing", /signed out/u, "Open Accounts", "#/settings/accounts"],
   ["agents_project_no_pool", /no account pool/u, "Open Pools", "#/settings/pools"],
   ["exec_program_missing", /Install Claude Code or Codex/u, "Open Harnesses", "#/settings/harnesses"],
+  ["exec_program_replaceable", /could replace the program[^]*only you and administrators/u, "Open Harnesses", "#/settings/harnesses"],
+  ["exec_program_second_name", /second name on this disk[^]*install it again with npm[^]*Git's installer and choose "Run as administrator"/u, "Open Harnesses", "#/settings/harnesses"],
   ["agents_project_no_commit", /first commit/u, "Try again", null],
   ["agents_running_full", /Too many agents are running\. Stop one/u, "Try again", null],
   ["terminal_limit", /Too many terminals/u, "Try again", null],
   ["agents_copy_missing", /copy of the project is gone/u, "Try again", null],
   ["agents_project_missing", /folder is missing/u, "Try again", null],
+  ["hidden_path_profile_refused", /couldn't load the rules[^]*nothing started/u, "Try again", null],
+  ["agents_graph_copy_stays", /code graph[^]*Delete the graphify-out folder/u, "Try again", null],
   ["agents_copy_end_unknown", /even after a restart of this computer[^]*Start a new agent/u, "Try again", null],
   ["agents_copy_nested_repository", /another Git repository inside it/u, "Try again", null],
   ["agents_copy_runs_programs", /middle of a rebase or cherry-pick/u, "Try again", null],
@@ -359,24 +256,6 @@ test("Jump to latest shows only while the view is behind", async () => {
   assert.notEqual(page.button("Jump to latest"), undefined);
   page.channels[0].onmessage({ type: "behind", behind: false });
   assert.equal(page.button("Jump to latest"), undefined);
-});
-
-test("a terminal not up after a minute says so and can be tried again", async (context) => {
-  let time = 1000;
-  context.mock.method(Date, "now", () => time);
-  const page = rig({ answer: () => new Promise(() => {}) });
-  page.show("session");
-  await page.pass(2);
-  assert.equal(page.status(), "Opening the terminal.");
-  time += 59_000;
-  await page.pass(1);
-  assert.equal(page.status(), "Opening the terminal.");
-  time += 1_000;
-  await page.pass(1);
-  assert.equal(page.status(), "The terminal hasn't opened after a minute.");
-  page.button("Try again").press();
-  await page.pass(2);
-  assert.equal(page.targets().length, 2);
 });
 
 test("the Terminals tab names its shell, so it opens by itself", async () => {

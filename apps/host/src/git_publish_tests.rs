@@ -16,10 +16,18 @@ use crate::sdk_install::Installs;
 
 #[path = "git_publish_tests/editor_asked.rs"]
 mod editor_asked;
+#[path = "git_publish_tests/editor_blocks.rs"]
+mod editor_blocks;
+#[path = "git_publish_tests/editor_forms.rs"]
+mod editor_forms;
+#[path = "git_publish_tests/editor_includes.rs"]
+mod editor_includes;
 #[path = "git_publish_tests/editor_index.rs"]
 mod editor_index;
 #[path = "git_publish_tests/editor_links.rs"]
 mod editor_links;
+#[path = "git_publish_tests/editor_named.rs"]
+mod editor_named;
 #[path = "git_publish_tests/editor_places.rs"]
 mod editor_places;
 #[path = "git_publish_tests/editor_plan.rs"]

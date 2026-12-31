@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use kernel_security::error::StoreError;
@@ -11,7 +12,9 @@ use serde_json::{Value, json};
 use super::tests::{MemoryStore, over};
 use super::{Dispatch, Phase};
 use crate::gateway::bundled_grants;
+#[cfg(unix)]
 use crate::poll_support::poll_until;
+#[cfg(unix)]
 use crate::projects_served_tests::owner_confirmed;
 use crate::serving::Serving;
 
@@ -277,6 +280,7 @@ fn a_changed_command_deletes_the_saved_value_from_the_credential_store() {
     assert_eq!(shown["output"][0]["keys"][0]["cleared"], false);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_check_answers_at_once_and_records_why_the_server_could_not_start() {
     let rig = Rig::new();

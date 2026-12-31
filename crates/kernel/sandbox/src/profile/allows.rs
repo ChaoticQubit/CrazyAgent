@@ -342,7 +342,8 @@ impl ProjectSandbox {
 
     /// Grants the agent's tool cache, made by `tool_cache::prepare`, as one more writable
     /// root: a non-working-tree root, so no `.git` entry can be made,
-    /// moved or written there, and the root of `pnpm_config_store_dir`, and of `UV_CACHE_DIR`
+    /// moved or written there, and the root of `pnpm_config_store_dir`, of the `XDG_RUNTIME_DIR`
+    /// pnpm locks that store in, and of `UV_CACHE_DIR`
     /// when its uv markers are in place. Inputs: the cache root, a canonical existing
     /// folder clear of [`Self::secret_paths`] and of every other root, and whether its uv
     /// markers are in place. Output: the widened sandbox, or `Invalid` for an unsafe or second
@@ -416,8 +417,9 @@ impl ProjectSandbox {
     /// Keeps one folder inside a granted root out of the agent's reach, read and write, as
     /// the secret paths are; the graph step hides the project's `.crazyagent/` from graphify.
     /// Input: a clean absolute path below a root, in a real parent folder, absent or a real
-    /// folder. Output: the narrowed sandbox, or `Invalid`. Seatbelt holds it, the Linux
-    /// bubblewrap backends too where no second mount shows it; plain Landlock and Windows refuse.
+    /// folder. Output: the narrowed sandbox, or `Invalid`. Seatbelt holds it, and holds a folder
+    /// inside the project in every copy of the project too. The Linux bubblewrap backends hold
+    /// the folder alone, where no second mount shows it; plain Landlock and Windows refuse.
     pub fn hide(mut self, folder: &Path) -> Result<Self, SandboxError> {
         if self.hidden.len() >= HIDDEN_MAX {
             return Err(invalid("too many hidden folders"));
@@ -985,8 +987,25 @@ impl ProjectSandbox {
     pub fn as_job_folder(mut self) -> Self {
         assert_eq!(self.confinements(), 0);
         assert!(!self.job_folder);
+        assert!(!self.agent);
         self.job_folder = true;
         self
+    }
+
+    /// Marks the sandbox as one an agent runs in. On Windows its container then carries
+    /// CrazyAgent's own capability, which reaches the places an administrator opened to the
+    /// agents; a sandbox without the mark never gets it. Seatbelt and Landlock are unchanged.
+    /// Input: a sandbox that is no job folder. Output: it, marked.
+    pub fn for_agent(mut self) -> Self {
+        assert!(!self.job_folder);
+        self.agent = true;
+        self
+    }
+
+    /// Whether an agent runs in this sandbox: true only once [`Self::for_agent`] marked it.
+    /// Output: the answer.
+    pub fn is_agents(&self) -> bool {
+        self.agent
     }
 
     /// Whether the project folder holds the project guards of [`Self::protected_paths`]:

@@ -122,7 +122,7 @@ pub(super) fn nothing_lost(case: &Case, had: &std::collections::BTreeMap<PathBuf
     }
 }
 
-pub(super) fn activity(case: &Case) -> Vec<(String, String)> {
+pub(in crate::agents) fn activity(case: &Case) -> Vec<(String, String)> {
     let rows = case.caps.activity(PLUGIN, "p1".into(), 0).expect("rows");
     let rows = rows.items.into_iter();
     rows.map(|row| (row.kind, row.text)).collect()

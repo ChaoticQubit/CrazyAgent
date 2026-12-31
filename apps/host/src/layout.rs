@@ -32,6 +32,8 @@ use kernel_storage::StorageError;
 
 mod hooks;
 #[cfg(unix)]
+mod removal;
+#[cfg(unix)]
 pub(crate) use hooks::NoHookFolder;
 pub(crate) use hooks::remove_hooks;
 mod search;
@@ -750,6 +752,9 @@ pub(crate) fn agent_sandbox_running(
         sandbox = sandbox.guard_retained(root)?;
     }
     sandbox = sandbox.guard_retained(layout.hooks_root())?;
+    if paths.starts_agent() {
+        sandbox = sandbox.for_agent();
+    }
     let sandbox = match checkout {
         Checkout::Linked => sandbox.confine_to_worktree(worktree)?,
         #[cfg(unix)]
@@ -1055,7 +1060,67 @@ fn remove_agent_tree_in(layout: &HostLayout, folder: &Path) -> io::Result<()> {
     if !accepted {
         return Err(io::Error::other("host_agent_tree_outside"));
     }
-    fs::remove_dir_all(&found)
+    remove_folder(&found)
+}
+
+/// The open folder a path is in and the path's own name, refused where a link is on the way.
+/// Input: a path with no link in it.
+#[cfg(unix)]
+fn parent_of(path: &Path) -> io::Result<(std::os::fd::OwnedFd, std::ffi::CString)> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let open = std::os::fd::OwnedFd::from(fs::File::open(parent)?);
+    match handle_path(std::os::fd::AsFd::as_fd(&open))? == parent {
+        true => Ok((open, std::ffi::CString::new(name.as_bytes())?)),
+        false => Err(io::Error::other("host_folder_moved")),
+    }
+}
+
+/// Removes a folder something else than the host could write to, with all it holds, as
+/// [`removal::remove_tree`] does. Input: its path with no link in it. Output: done, also when
+/// nothing is there, or the error, with all that could be removed gone.
+#[cfg(unix)]
+pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
+    use std::os::fd::AsFd as _;
+    match parent_of(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        found => found.and_then(|(parent, name)| {
+            removal::remove_tree(parent.as_fd(), &name).map_err(io::Error::from)
+        }),
+    }
+}
+
+/// Removes a folder something else than the host could write to. Input: its path with no link in
+/// it. Output: done, or the error.
+#[cfg(not(unix))]
+pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
+    fs::remove_dir_all(folder)
+}
+
+/// Gives this user a folder back that something else than the host shut against everyone, so that
+/// it can be looked at. Input: its path with no link in it.
+#[cfg(unix)]
+pub(crate) fn open_up(folder: &Path) -> io::Result<()> {
+    let (parent, name) = parent_of(folder)?;
+    removal::opened_to_owner(std::os::fd::AsFd::as_fd(&parent), &name)?;
+    Ok(())
+}
+
+/// Moves a folder something else than the host could write to, whole and in one step. Inputs:
+/// its path and the new one on the same disk, neither with a link in it. Output: done, or the
+/// error with everything where it was, `ResourceBusy` for a folder a disk is mounted in.
+#[cfg(unix)]
+pub(crate) fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::fd::AsFd as _;
+    let ((parent, name), (into, new)) = (parent_of(from)?, parent_of(to)?);
+    Ok(removal::move_tree(
+        parent.as_fd(),
+        &name,
+        into.as_fd(),
+        &new,
+    )?)
 }
 
 /// Removes a run's agent folder tree, refusing when no layout is set. Input: the folder.
@@ -1142,11 +1207,9 @@ fn empty_folder(
     depth: usize,
     left: &mut usize,
 ) -> Result<(), Option<&'static str>> {
-    use rustix::fs::{Dir, Mode, OFlags, openat};
-    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
-    let folder = openat(parent, name, flags, Mode::empty()).map_err(|_| None)?;
+    let folder = removal::opened_to_owner(parent, name).map_err(|_| None)?;
     let mut held = Vec::new();
-    for listed in Dir::read_from(&folder).map_err(|_| None)? {
+    for listed in rustix::fs::Dir::read_from(&folder).map_err(|_| None)? {
         let inner = listed.map_err(|_| None)?.file_name().to_owned();
         if ![c".", c".."].contains(&inner.as_c_str()) {
             *left = left.checked_sub(1).ok_or(Some(HOME_WALK_TOO_LONG))?;
@@ -1179,9 +1242,9 @@ fn remove_home_entry_in(
     remove_entry(home, entry, code)
 }
 
-/// Removes one entry of a tool cache folder of the layout with all it holds, never
-/// following a link. Inputs: the open folder, the entry and the fallback code. Output:
-/// done, or the refusal code, also for a folder outside the layout's tool caches.
+/// Removes one entry of a tool cache folder of the layout with all it holds, as
+/// [`removal::remove_tree`] does. Inputs: the open folder, the entry and the code for a refusal.
+/// Output: done, or the refusal code, also for a folder outside the layout's tool caches.
 #[cfg(target_os = "macos")]
 pub(crate) fn remove_cache_entry(
     folder: std::os::fd::BorrowedFd<'_>,
@@ -1193,10 +1256,17 @@ pub(crate) fn remove_cache_entry(
     let caches = kernel_sandbox::paths::canonical(layout.state_root())
         .map_err(|_| code)?
         .join(kernel_sandbox::tool_cache::FOLDER);
-    if !at.starts_with(&caches) {
+    if !at.starts_with(&caches) || !plain_entry(entry) {
         return Err(code);
     }
-    remove_entry(folder, entry, code)
+    let name = std::ffi::CString::new(entry).map_err(|_| code)?;
+    removal::remove_tree(folder, &name).map_err(|_| code)
+}
+
+/// Whether a text is one plain name of a folder.
+#[cfg(unix)]
+fn plain_entry(entry: &str) -> bool {
+    !entry.is_empty() && entry != "." && entry != ".." && !entry.contains('/')
 }
 
 /// Removes one plain name of an open folder with all it holds. Inputs: the folder, the
@@ -1207,7 +1277,7 @@ fn remove_entry(
     entry: &str,
     code: &'static str,
 ) -> Result<(), &'static str> {
-    if entry.is_empty() || entry == "." || entry == ".." || entry.contains('/') {
+    if !plain_entry(entry) {
         return Err(code);
     }
     let name = std::ffi::CString::new(entry).map_err(|_| code)?;

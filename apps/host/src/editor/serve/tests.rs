@@ -193,8 +193,12 @@ fn the_owner_opens_touches_and_stops_a_projects_editor() {
         opened["workspace"],
         json!(folder.join("crazyagent.code-workspace"))
     );
-    assert_eq!(opened.as_object().unwrap().len(), 4);
-    assert_eq!(rig.ask("touch"), json!({"running": true, "unsaved": null}));
+    assert_eq!(opened["network_open"], false);
+    assert_eq!(opened.as_object().unwrap().len(), 5);
+    assert_eq!(
+        rig.ask("touch"),
+        json!({"running": true, "unsaved": null, "address": opened["address"]})
+    );
     assert_eq!(rig.ask("state")["running"], json!(true));
     assert_eq!(rig.ask("stop"), json!({"running": false}));
     assert_eq!(rig.ask("touch")["running"], false);
@@ -213,6 +217,7 @@ fn saving_another_access_level_stops_the_running_editor() {
     rig.save("own_branch", "3");
     assert!(!token.exists());
     assert_eq!(rig.ask("state")["running"], json!(false));
+    assert_eq!(rig.opened()["network_open"], true);
 }
 
 #[test]
@@ -484,6 +489,7 @@ fn an_agent_that_runs_is_in_the_explorer_however_long_ago_it_started() {
         terminal: true,
         started_ms,
         session: true,
+        refused: None,
     };
     let mut all: Vec<_> = (1..=200)
         .map(|at| agent(format!("done-{at}"), "exited", at + 10))

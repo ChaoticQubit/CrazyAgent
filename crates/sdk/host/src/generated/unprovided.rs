@@ -476,7 +476,18 @@ impl folders::Provide for Unprovided {
     fn found(
         &self,
         _caller: &'static str,
-    ) -> Result<alloc::vec::Vec<sdk::generated::folders::FoundFolder>, Refusal> {
+        _tool: alloc::string::String,
+        _from: u32,
+    ) -> Result<sdk::generated::folders::FoundFolders, Refusal> {
+        Err(unprovided())
+    }
+
+    fn look_found(
+        &self,
+        _caller: &'static str,
+        _tool: alloc::string::String,
+        _folder: alloc::string::String,
+    ) -> Result<sdk::generated::folders::LookedFolder, Refusal> {
         Err(unprovided())
     }
 
@@ -495,8 +506,9 @@ impl folders::Provide for Unprovided {
     fn keep_found(
         &self,
         _caller: &'static str,
-        _names: alloc::vec::Vec<alloc::string::String>,
-    ) -> Result<alloc::vec::Vec<sdk::generated::folders::KeptFolder>, Refusal> {
+        _tool: alloc::string::String,
+        _folder: alloc::string::String,
+    ) -> Result<sdk::generated::folders::KeptFolder, Refusal> {
         Err(unprovided())
     }
 }
@@ -955,6 +967,14 @@ impl programs::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn refused(
+        &self,
+        _caller: &'static str,
+        _program: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        Err(unprovided())
+    }
+
     fn pin(
         &self,
         _caller: &'static str,
@@ -1053,6 +1073,15 @@ impl project_policy::Provide for Unprovided {
         _project: alloc::string::String,
         _query: alloc::string::String,
     ) -> Result<sdk::generated::project_policy::FileList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn folder_history(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _folder: alloc::string::String,
+    ) -> Result<core::option::Option<bool>, Refusal> {
         Err(unprovided())
     }
 }

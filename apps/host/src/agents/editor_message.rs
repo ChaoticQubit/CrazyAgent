@@ -111,7 +111,7 @@ impl AgentCaps {
         let gate = self.inputs.of(id);
         let mut typed = input_gate::hold(&gate);
         let terminal = matches!(
-            self.held().live.get(id).map(|live| &live.driver),
+            self.held.look().live.get(id).map(|live| &live.driver),
             Some(Driver::Terminal)
         );
         if !terminal {
@@ -126,7 +126,7 @@ impl AgentCaps {
     /// Where a message to a running agent is typed. Input: the agent's id. Output: none for
     /// one that runs on no terminal.
     fn addressed(&self, id: &str) -> Result<Option<Addressed>, Refusal> {
-        let mut held = self.held();
+        let mut held = self.held.look();
         let codex = Self::record(&held, id)?.harness == "codex";
         let live = held
             .live
@@ -161,7 +161,7 @@ impl AgentCaps {
         let drawn = Drawn::new(&printed);
         let keys = keys(text, codex, drawn.screen(), &printed, cut).map_err(rejected)?;
         alone(typed.since(run, Instant::now()), codex, drawn.screen()).map_err(rejected)?;
-        Self::typed_in(&mut self.held(), id)?;
+        Self::typed_in(&mut self.held.look(), id)?;
         self.runs.write(owner, run, &keys).map_err(failed)?;
         typing::enter(&self.runs, at, codex, text, drawn, next).map_err(|code| {
             typed.owner(run, Instant::now());

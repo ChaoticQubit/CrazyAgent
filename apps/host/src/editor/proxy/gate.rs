@@ -12,6 +12,11 @@ const TOO_LARGE: &str = "413 Content Too Large";
 
 /// The cookie the editor server itself reads its token from.
 const SERVER_COOKIE: &str = "vscode-tkn";
+/// Where a page asks for this launch's half of the key it seals its secrets with, the same for
+/// every editor because a browser sends a cookie to every port.
+const KEY_PATH: &str = "/crazyagent-page-key";
+/// The cookie the page's own script reads [`KEY_PATH`] from.
+const KEY_COOKIE: &str = "vscode-secret-key-path";
 /// The characters of a webview's own host label.
 const LABEL_CHARS: usize = 52;
 const BODY_BYTES_MAX: u64 = 64 * 1024 * 1024;
@@ -51,6 +56,8 @@ pub enum Way {
     SignIn,
     /// The workbench page.
     Page,
+    /// The launch's half of the key the page seals its secrets with.
+    Key,
     /// A websocket.
     Socket,
     /// Anything else, with this many body bytes.
@@ -102,6 +109,10 @@ impl Gate {
             ("GET", "/") if self.opens_the_workspace(query) => Ok(Way::Page),
             ("GET", "/") => Ok(Way::SignIn),
             (_, "/") => Err(NOT_ALLOWED),
+            ("POST", KEY_PATH) if body != 0 => Err(BAD_REQUEST),
+            ("POST", KEY_PATH) if self.our_page_sent(head) => Ok(Way::Key),
+            ("POST", KEY_PATH) => Err(FORBIDDEN),
+            (_, KEY_PATH) => Err(NOT_ALLOWED),
             _ if path.ends_with('/') => Err(NOT_FOUND),
             _ => Ok(Way::Pass(body)),
         }
@@ -140,15 +151,23 @@ impl Gate {
         if head.method != "GET" || body != 0 {
             return Err(BAD_REQUEST);
         }
-        let ours = |origin: &str| {
-            self.hosts
-                .iter()
-                .any(|own| origin == format!("http://{own}"))
-        };
-        match head.all("origin").into_iter().all(ours) {
+        match head.all("origin").into_iter().all(|from| self.ours(from)) {
             true => Ok(Way::Socket),
             false => Err(FORBIDDEN),
         }
+    }
+
+    /// Whether an origin is the page's own.
+    fn ours(&self, origin: &str) -> bool {
+        self.hosts
+            .iter()
+            .any(|own| origin == format!("http://{own}"))
+    }
+
+    /// Whether a request says once that a page of this editor made it, which a browser says of
+    /// every `POST`.
+    fn our_page_sent(&self, head: &Head) -> bool {
+        matches!(head.all("origin").as_slice(), [from] if self.ours(from))
     }
 
     /// Sends the browser to the workspace with the token in a cookie of this port, which no
@@ -194,6 +213,12 @@ impl Gate {
         }
         sent
     }
+}
+
+/// The cookie that has the page keep its secrets sealed in its own storage, where they outlive
+/// a reload, and says where it gets the launch's half of the key. The page's script reads it.
+pub fn key_cookie() -> String {
+    format!("{KEY_COOKIE}={KEY_PATH}; Path=/; SameSite=Strict")
 }
 
 fn webview_file(head: &Head) -> Result<Way, &'static str> {

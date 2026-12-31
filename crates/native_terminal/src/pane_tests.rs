@@ -327,11 +327,17 @@ fn shift_page_keys_scroll_locally_and_others_go_to_the_agent() {
 }
 
 #[test]
-fn a_query_is_answered_and_clipboard_and_title_requests_are_not() {
+fn a_query_is_answered_and_clipboard_title_and_window_requests_are_not() {
     let mut pane = Pane::new(true);
     assert!(pane.on_attached(20, 4));
     pane.on_output(b"\x1b]52;c;aGVsbG8=\x07\x1b]52;c;?\x07\x1b]0;title\x07\x1b[21t");
-    assert!(pane.take_replies().is_empty());
+    pane.on_output(b"\x1b]7;file://host/folder\x07\x1b]9;note\x07\x1b]777;notify;a;b\x07");
+    for window in [
+        "8;40;100", "3;0;0", "2", "9;1", "11", "13", "14", "18", "19", "20", "22;0",
+    ] {
+        pane.on_output(format!("\x1b[{window}t").as_bytes());
+    }
+    assert_eq!(pane.take_replies(), b"", "a window command has no answer");
     pane.on_output(b"ab\x1b[6n");
     assert_eq!(pane.take_replies(), b"\x1b[1;3R");
     assert!(pane.take_replies().is_empty(), "an answer goes once");
@@ -379,6 +385,17 @@ fn dropped_output_is_named_and_the_next_output_reads_cleanly() {
 }
 
 #[test]
+fn a_title_that_never_ends_is_dropped_and_the_next_output_is_drawn() {
+    let mut pane = Pane::new(true);
+    assert!(pane.on_attached(60, 6));
+    pane.on_output(b"\x1b]0;");
+    pane.on_output(&vec![b'x'; super::bound::STRING_BYTES_MAX]);
+    pane.on_output(b"\r\nafter");
+    let shown = pane.copy(true).expect("output");
+    assert!(shown.contains("after"), "{shown}");
+}
+
+#[test]
 fn with_typing_off_the_owners_input_stays_and_the_box_still_sends() {
     let mut pane = attached(b"");
     pane.set_typing(false);
@@ -418,4 +435,27 @@ fn a_box_message_is_one_bracketed_paste_then_enter() {
     );
     pane.on_ended(&Ending::Lost);
     assert_eq!(pane.message("late"), Err("native_terminal_keys_off"));
+}
+
+#[test]
+fn an_unfinished_character_is_shown_as_unknown_when_output_is_lost_or_the_program_ends() {
+    let rows = |pane: &Pane| pane.copy(true).unwrap();
+    let mut pane = attached(b"ab\xd0");
+    assert_eq!(rows(&pane).trim_end(), "ab");
+    pane.on_dropped(7);
+    assert!(
+        rows(&pane).starts_with("ab\u{fffd}\n[7 bytes"),
+        "{}",
+        rows(&pane)
+    );
+    pane.on_output(b"\xbec\xf0\x9f\x98");
+    pane.on_ended(&Ending::Exited(None));
+    assert!(
+        rows(&pane).contains("c\u{fffd}\n[the program ended]"),
+        "{}",
+        rows(&pane)
+    );
+    assert!(pane.on_attached(20, 4) && pane.on_output(b"\xd0"));
+    assert!(pane.on_attached(20, 4) && pane.on_output(b"\xbed"));
+    assert_eq!(rows(&pane).trim_end(), "\u{fffd}d");
 }

@@ -1,11 +1,18 @@
-use super::{LaunchPaths, PolicyCaps, launch_paths};
-use crate::layout::{HostLayout, LayoutScope, agent_sandbox};
+#[cfg(unix)]
+use super::LaunchPaths;
+use super::{PolicyCaps, launch_paths};
+use crate::layout::HostLayout;
+#[cfg(unix)]
+use crate::layout::{LayoutScope, agent_sandbox};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use kernel_common::names::ENGINE_DATABASE;
+#[cfg(unix)]
 use kernel_sandbox::error::SandboxError;
+#[cfg(unix)]
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
+#[cfg(unix)]
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::toolchains::ToolHomes;
 use kernel_storage::fs_home::home;
@@ -22,6 +29,7 @@ const PROJECT: &str = "process-1";
 
 pub(super) struct Folders {
     _temp: tempfile::TempDir,
+    #[cfg(unix)]
     root: PathBuf,
     pub(super) layout: HostLayout,
     pub(super) project: PathBuf,
@@ -71,6 +79,7 @@ pub(super) fn folders() -> Folders {
     );
     Folders {
         _temp: temp,
+        #[cfg(unix)]
         root,
         layout,
         project,
@@ -128,6 +137,7 @@ fn with_policies<T>(
     )
 }
 
+#[cfg(unix)]
 pub(super) fn build(
     folders: &Folders,
     paths: &LaunchPaths,
@@ -139,7 +149,11 @@ pub(super) fn build(
     agent_sandbox(
         &folders.layout,
         &folders.project,
-        &folders.project.join(".crazyagent/worktrees/w"),
+        &folders
+            .project
+            .join(".crazyagent")
+            .join("worktrees")
+            .join("w"),
         &run.join("home"),
         &run.join("tmp"),
         SandboxNetwork::Open,
@@ -148,10 +162,18 @@ pub(super) fn build(
     )
 }
 
+#[cfg(unix)]
 fn invalid_code(result: Result<InstalledSandbox, SandboxError>) -> String {
     match result {
         Err(SandboxError::Invalid(code)) => code,
         other => panic!("{:?}", other.map(drop)),
+    }
+}
+
+/// The refusal of a level that cannot run on this computer.
+fn unavailable() -> Refusal {
+    Refusal::Failed {
+        code: kernel_sandbox::policy::AGENT_ACCESS_UNAVAILABLE.to_owned(),
     }
 }
 
@@ -197,8 +219,31 @@ fn a_save_is_checked_versioned_and_read_back() {
         assert_eq!(code(save(None, &[], &[], 0)), "stale_revision");
         let stored = policies.get("project-ui", PROJECT.to_owned()).unwrap();
         assert_eq!((stored.hidden_paths, stored.version), (kept.clone(), 1));
-        assert_eq!(launch_paths(storage, PROJECT).unwrap().hidden, kept);
+        let launched = launch_paths(storage, PROJECT);
+        match AgentAccess::Sandboxed.refusal() {
+            None => assert_eq!(launched.unwrap().hidden, kept),
+            Some(_) => assert_eq!(launched.err(), Some(unavailable())),
+        }
         assert!(!kernel_plugin_host::manifest::is_plugin_id(super::OWNER));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_projects_page_is_told_whether_git_ever_tracked_a_folder() {
+    let folders = folders();
+    let secret = text(&folders.project.join("secret"));
+    with_policies(&folders, |policies, _| {
+        let asked =
+            |project: &str| policies.folder_history("project-ui", project.into(), secret.clone());
+        assert_eq!(asked(PROJECT), Ok(Some(false)));
+        fs::write(folders.project.join("secret/key"), "held").unwrap();
+        git(&folders.project, &["add", "secret/key"]);
+        git(&folders.project, &["commit", "-q", "-m", "in"]);
+        git(&folders.project, &["rm", "-q", "--cached", "secret/key"]);
+        git(&folders.project, &["commit", "-q", "-m", "out"]);
+        assert_eq!(asked(PROJECT), Ok(Some(true)));
+        assert!(asked("process-2").is_err());
     });
 }
 
@@ -260,6 +305,7 @@ fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder(
     assert!(!cat(&legacy.join(ENGINE_DATABASE)));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_hidden_folder_outside_the_project_or_gone_refuses_the_launch() {
     let folders = folders();
@@ -320,6 +366,12 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
                 .unwrap()
         };
         let launched = || launch_paths(storage, PROJECT).map(|paths| paths.policy().clone());
+        if cfg!(windows) {
+            assert_eq!(launched(), Err(unavailable()));
+            assert_eq!(save(None, 0), 1);
+            assert_eq!(launched(), Err(unavailable()));
+            return;
+        }
         let new = launched().unwrap();
         assert_eq!(new, kernel_sandbox::policy::AgentPolicy::default());
         assert_eq!(new.access, AgentAccess::Sandboxed);
@@ -358,14 +410,16 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
         let lower = warned(super::FULL_ACCESS_WARNING, chosen);
         assert_eq!(lower, Err(Refusal::Rejected { code }));
         assert_eq!(launched().unwrap().access, AgentAccess::Sandboxed);
-        if AgentAccess::Full.refusal().is_none() {
-            warned(super::FULL_ACCESS_WARNING, full).unwrap();
-        }
         match AgentAccess::Full.refusal() {
-            None => assert_eq!(launched().unwrap().access, AgentAccess::Full),
+            None => {
+                warned(super::FULL_ACCESS_WARNING, full).unwrap();
+                assert_eq!(launched().unwrap().access, AgentAccess::Full);
+            }
             Some((_, code)) => {
                 let code = code.into();
-                assert_eq!(launched(), Err(Refusal::Failed { code }));
+                let refused = warned(super::FULL_ACCESS_WARNING, full);
+                assert_eq!(refused, Err(Refusal::Rejected { code }));
+                assert_eq!(launched().unwrap().access, AgentAccess::Sandboxed);
             }
         }
     });
@@ -542,4 +596,39 @@ fn a_new_project_starts_on_its_own_branch_or_sandboxed_with_the_open_network() {
         ..kernel_sandbox::policy::AgentPolicy::default()
     };
     assert_eq!(made, expected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hidden_folders_whose_sandbox_rules_cannot_be_read_are_refused_at_save_and_at_start() {
+    let folders = folders();
+    let hidden: Vec<String> = (0..8)
+        .map(|at| {
+            let folder = folders.project.join(vec![format!("{at}sk"); 80].join("/"));
+            fs::create_dir_all(&folder).unwrap();
+            text(&folder)
+        })
+        .collect();
+    let code = "hidden_path_profile_refused";
+    with_policies(&folders, |policies, _| {
+        let save = |hidden: &[String], version| {
+            policies.save(
+                "project-ui",
+                PROJECT.to_owned(),
+                None,
+                vec![],
+                hidden.to_vec(),
+                version,
+            )
+        };
+        let refused = save(&hidden, 0);
+        assert!(
+            matches!(&refused, Err(Refusal::Rejected { code: named }) if named == code),
+            "{refused:?}"
+        );
+        assert_eq!(save(&hidden[..1], 0), Ok(1));
+    });
+    let mut paths = LaunchPaths::hiding(&hidden[0]);
+    paths.hidden = hidden;
+    assert_eq!(invalid_code(build(&folders, &paths)), code);
 }

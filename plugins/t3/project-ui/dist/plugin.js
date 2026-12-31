@@ -210,6 +210,7 @@ function encodeAgent(value       )       {
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
     session: value.session,
+    refused: value.refused,
   };
 }
 
@@ -230,6 +231,7 @@ function decodeAgent(value      )        {
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
+    refused: record.refused                 ,
   };
 }
 
@@ -1761,7 +1763,21 @@ const FILES             = {
 function files(host      , project        , query        )                            {
   return call(host, FILES, { project, query }, (value) => value            );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files };
+
+const FOLDER_HISTORY             = {
+  name: "project_policy.folder_history",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function folderHistory(
+  host      ,
+  project        ,
+  folder        ,
+)                                  {
+  return call(host, FOLDER_HISTORY, { project, folder }, (value) => value                  );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files, FOLDER_HISTORY, folderHistory };
 })();
 
 const __m5 = (() => {
@@ -2552,6 +2568,11 @@ function prose(value        )         {
   return value.replace(/\r\n?/gu, "\n").replace(HIDDEN, " ");
 }
 
+const HIDDEN_SAVE_REFUSALS                                      = {
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for these hidden folders, so nothing was saved. Hide fewer folders, or ones with shorter paths.",
+  hidden_path_profile_unchecked: "CrazyAgent couldn't try these hidden folders in the sandbox, so nothing was saved. Try again.",
+};
+
 function codeOf(refusal         )         {
   return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
 }
@@ -2567,10 +2588,10 @@ const option = (label        , means        , on         , id        )       =>
   el(
     { kind: "card", action: { id, inputs: [] } },
     row(text(label), ...(on ? [el({ kind: "status_chip", text: "Selected", tone: "normal" })] : [])),
-    text(means, "muted"),
+    ...(means === "" ? [] : [text(means, "muted")]),
   );
 
-const declined = (code        )          => code === "owner_declined" || code === "confirm_refused";
+const declined = (code        )          => code === "owner_declined";
 
 function utf8(value        )             {
   const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
@@ -2589,7 +2610,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
+return { PLATFORMS, projectName, prose, HIDDEN_SAVE_REFUSALS, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m9 = (() => {
@@ -3562,7 +3583,8 @@ return { pickedTab, overviewPage, overviewAct };
 const __m18 = (() => {
 const { actionable, button, row, stack, text } = __m0;
 const SECTIONS                                         = [
-  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"], ["settings-skills", "Skills and hooks"],
+  ["settings-memory", "Memory"],
   ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
 ];
 
@@ -3570,7 +3592,7 @@ function underSections(input                                        , tab       
   const { client, target } = input;
   if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
   const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
-  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+  return stack(stack(row(...ways.slice(0, 5)), row(...ways.slice(5))), drawn);
 }
 return { underSections };
 })();
@@ -3601,7 +3623,7 @@ const __m20 = (() => {
 const { get, save } = __m4;
 const { el, text } = __m0;
 const { ELSEWHERE, UNWRITTEN, picks } = __m19;
-const { codeOf, declined, titled } = __m8;
+const { codeOf, declined, HIDDEN_SAVE_REFUSALS, titled } = __m8;
 const FILES                                                                                       = [
   { value: "allow_all", label: "Allow all changes", means: "The editor, its terminals and its tasks may edit, delete and rename files in agent folders." },
   { value: "no_delete_or_rename", label: "No delete or rename", means: "Files in agent folders can be edited, with Edit anyway too, but not deleted or renamed. Tools that delete as they go fail there." },
@@ -3655,7 +3677,7 @@ async function store(host      , project        , which                   , seen
   const next = which === "files" ? { ide_agent_files: wanted } : { ide_git_hooks: wanted === "true" };
   const { read_paths, hidden_paths, version } = held.value;
   const done = await save(host, project, JSON.stringify({ ...policy, ...next }), read_paths, hidden_paths, version);
-  if (!done.ok) return declined(codeOf(done.refusal)) ? "" : UNWRITTEN;
+  if (!done.ok) return declined(codeOf(done.refusal)) ? "" : HIDDEN_SAVE_REFUSALS[codeOf(done.refusal)] ?? UNWRITTEN;
   made.wrote(which, wanted);
   saved = true;
   return "";
@@ -3683,7 +3705,7 @@ return { editorChoices, editorAct };
 const __m21 = (() => {
 const { choices, get, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { codeOf, declined, option, titled, unread } = __m8;
+const { codeOf, declined, HIDDEN_SAVE_REFUSALS, option, titled, unread } = __m8;
 const { editorAct, editorChoices } = __m20;
 const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 const CHANGED = "Agent access changed since you opened it. The page now shows the saved access; make your change again.";
@@ -3699,13 +3721,19 @@ const NETWORKS                   = [
   { value: "none", label: "None", means: "Only the model the agent runs on." },
 ];
 const CACHES                   = [
-  { value: "shared", label: "Shared by agents with the same access", means: "A package downloads once, but one agent can change what another installs." },
+  { value: "shared", label: "Shared by agents with the same access", means: "Only agents with the same account, access settings, folders and tool servers share downloads, but one can change what another installs." },
   { value: "per_agent", label: "One per agent", means: "No agent sees what another downloaded, but each downloads its own packages." },
+];
+
+const HOME_CACHES                   = [
+  { value: "keep", label: "Keep", means: "An agent keeps its .cache and npm cache from start to start, even when a run on another account or with less access filled them, so tools download less." },
+  { value: "clear_when_raised", label: "Clear when access is raised", means: "An agent loses its .cache and npm cache when it starts with more access than a run that filled them, so nothing a narrower run left there reaches a wider one. What it left on another account waits until it runs on that account again." },
+  { value: "clear_every_launch", label: "Clear every launch", means: "An agent loses its .cache and npm cache at every start; tools download what they need again." },
 ];
 
 let shown               = null;
 let draft                                                                                                       = null;
-let note = "";
+let note                                                           = null;
 let saved               = null;
 
 const offered = (read               )                   =>
@@ -3721,19 +3749,23 @@ const stored = (read               )         => ({
   network: read.network,
   allowed: new Set(read.toolchains.filter((each) => each.allowed).map((each) => each.id)),
   cache: read.tool_cache,
+  homeCaches: read.home_caches,
 });
 
 const same = (a        , b        )          =>
-  a.access === b.access && a.network === b.network && a.cache === b.cache && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
+  a.access === b.access && a.network === b.network && a.cache === b.cache && a.homeCaches === b.homeCaches && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
 
 const cards = (group       , list                  , value        )         =>
   list.map((each) => option(each.label, each.means, each.value === value, `${group}:${each.value}`));
 
-const saving = (group       )         => (draft?.group !== group ? [] : [row(
-  button("Save agent access", "access-save", [], { look: "primary" }),
-  button("Undo", "access-undo"),
-  text("Not saved yet.", "muted"),
-)]);
+const saving = (group       )         => [
+  ...(note?.group !== group ? [] : [el({ kind: "notice", text: note.words, tone: "warning" })]),
+  ...(draft?.group !== group ? [] : [row(
+    button("Save agent access", "access-save", [], { look: "primary" }),
+    button("Undo", "access-undo"),
+    text("Not saved yet.", "muted"),
+  )]),
+];
 
 function toolchains(rows                         , allowed                     )         {
   if (rows.length === 0) return [];
@@ -3754,8 +3786,23 @@ function toolCache(read               , picked        )         {
   if (read.tool_cache_unavailable !== "") return [title, text(clean(read.tool_cache_unavailable), "muted")];
   return [
     title,
-    ...(picked.access === "full" ? [text("Full access runs agents without a sandbox, so their tools use their own caches.", "muted")] : []),
+    text(picked.access === "full"
+      ? "Full access runs agents without a sandbox, so their tools use their own caches."
+      : "When an agent's account, access settings, folders or tool servers change, its tools may download packages again.", "muted"),
     ...cards("tool_cache", CACHES, picked.cache),
+  ];
+}
+
+function homeCaches(read               , picked        )         {
+  const title = titled("Tool caches in agent homes", saved === "home_caches");
+  if (read.home_caches_unavailable !== "") return [title, text(clean(read.home_caches_unavailable), "muted")];
+  return [
+    title,
+    ...HOME_CACHES.map((each) => option(each.label, each.value === picked.homeCaches ? each.means : "", each.value === picked.homeCaches, `home_caches:${each.value}`)),
+    el(
+      { kind: "fold", title: "More about these caches", open: false },
+      text("A new choice counts from an agent's next start. If CrazyAgent stops unexpectedly, running agents lose these caches. Caches kept elsewhere, such as pip, Go and Homebrew, are cleared at every start.", "muted"),
+    ),
   ];
 }
 
@@ -3767,8 +3814,8 @@ async function accessSection(host      , project        )                {
   if (!read.ok) return stack(heading("Agent access"), ...unread("the access level", read.refusal));
   shown = { held: held.value, read: read.value };
   if (draft !== null && draft.version !== held.value.version) {
+    note = { group: draft.group, words: CHANGED };
     draft = null;
-    note = CHANGED;
   }
   const levels = offered(read.value);
   const picked = draft?.picked ?? stored(read.value);
@@ -3777,7 +3824,6 @@ async function accessSection(host      , project        )                {
   const stale = levels.every((each) => each.value !== read.value.access);
   return stack(
     titled("Agent access", saved === "access"),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...(stale ? [el({ kind: "notice", text: "The saved access level can't run here, so agents don't start. Pick another and save.", tone: "warning" })] : []),
     ...cards("access", levels, picked.access),
     ...unoffered.map((each) => text(clean(each.unavailable), "muted")),
@@ -3793,6 +3839,8 @@ async function accessSection(host      , project        )                {
     ...saving("toolchains"),
     ...toolCache(read.value, picked),
     ...saving("tool_cache"),
+    ...homeCaches(read.value, picked),
+    ...saving("home_caches"),
     el(
       { kind: "fold", title: "What a change does to running agents", open: false },
       text("A change reaches each agent and shell when it next starts.", "muted"),
@@ -3813,7 +3861,8 @@ function composed({ held, read }       , picked        )         {
     .map((each) => ({ toolchain: each.id, allowed: !each.allowed }));
   const kept = (before.toolchains ?? []).filter((each) => changed.every((next) => next.toolchain !== each.toolchain));
   const cache = before.tool_cache !== undefined || picked.cache !== read.tool_cache ? { tool_cache: picked.cache } : {};
-  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed], ...cache });
+  const home = before.home_caches !== undefined || picked.homeCaches !== read.home_caches ? { home_caches: picked.homeCaches } : {};
+  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed], ...cache, ...home });
 }
 
 function change({ held, read }       , group       , next                 )       {
@@ -3825,6 +3874,7 @@ function pick(at       , group                    , value        , inputs       
   if (group === "access" && offered(at.read).some((each) => each.value === value)) change(at, "access", { access: value });
   if (group === "network" && NETWORKS.some((each) => each.value === value)) change(at, "network", { network: value });
   if (group === "tool_cache" && at.read.tool_cache_unavailable === "" && CACHES.some((each) => each.value === value)) change(at, "tool_cache", { cache: value });
+  if (group === "home_caches" && at.read.home_caches_unavailable === "" && HOME_CACHES.some((each) => each.value === value)) change(at, "home_caches", { homeCaches: value });
   if (group !== "toolchain" || at.read.toolchains.every((each) => each.id !== value)) return;
   const allowed = new Set((draft?.picked ?? stored(at.read)).allowed);
   if (inputs[`toolchain-${value}`] === "true") allowed.add(value);
@@ -3847,14 +3897,15 @@ async function commit(host      , project        , at       , picked        , gr
   const code = codeOf(done.refusal);
   if (declined(code)) return;
   if (code === "stale_revision") draft = null;
-  note = code === "sandbox_full_unavailable_windows"
+  const words = code === "sandbox_full_unavailable_windows"
     ? "Full access isn't available on Windows in this version."
-    : code === "stale_revision" ? CHANGED : `The access wasn't saved (${clean(code)}).`;
+    : code === "stale_revision" ? CHANGED : HIDDEN_SAVE_REFUSALS[code] ?? `The access wasn't saved (${clean(code)}).`;
+  note = { group, words };
 }
 
 async function accessAct(host      , project        , id        , inputs                                    )                {
   if (shown === null) return;
-  note = "";
+  note = null;
   saved = null;
   if (await editorAct(host, project, id, inputs, draft !== null)) return;
   const at = id.indexOf(":");
@@ -3866,9 +3917,9 @@ return { accessSection, accessAct };
 })();
 
 const __m22 = (() => {
-const { get, save } = __m4;
+const { folderHistory, get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { codeOf, declined, titled, unread } = __m8;
+const { codeOf, declined, HIDDEN_SAVE_REFUSALS, titled, unread } = __m8;
 const LISTS
 
     = [
@@ -3878,7 +3929,8 @@ const LISTS
     changed: "These folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
   {
-    kind: "hidden", title: "Folders agents can't open", means: "Folders inside this project that Git ignores and agents can't see into.",
+    kind: "hidden", title: "Folders agents can't open",
+    means: "Folders inside this project that Git doesn't track. Agents that start after you save can't open them, here or in any agent's copy. Agents with Full access still can. An agent may be able to open one by moving a copy that was made, or got the folder, after it started. Files Git once saved from one, even if only staged or stashed, can stay readable in the project's Git data.",
     none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
     changed: "These hidden folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
@@ -3904,13 +3956,15 @@ const FAILURES                                      = {
   hidden_path_unchecked: "CrazyAgent couldn't check that folder against Git. Try again.",
   hidden_path_name_unchecked: "A folder path with non-English letters or symbols can't be checked against Git on this system yet. Pick another.",
   hidden_paths_need_macos: "Hidden folders work only on macOS for now. Remove them all and save.",
+  ...HIDDEN_SAVE_REFUSALS,
   hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
 
 let shown                      = null;
 let drafts                             = {};
+let tracked                                      = new Map();
 let typed = 0;
-let note = "";
+let notes                              = {};
 let saved = false;
 
 const stored = (held              , kind      )                    =>
@@ -3919,13 +3973,28 @@ const stored = (held              , kind      )                    =>
 const same = (a                   , b                   )          =>
   a.length === b.length && a.every((value, at) => value === b[at]);
 
-function folders(held              , each                        )       {
+function inHistory(path        )                {
+  const known = tracked.get(path);
+  if (known === undefined) return null;
+  if (known === false) {
+    return `CrazyAgent found no commit that holds files from ${clean(path)}. Files that Git has staged or stashed from it may still be readable.`;
+  }
+  return known
+    ? `Git tracked files in ${clean(path)} before. Agents can still read those files in the project's Git history. Replace any key that was in them.`
+    : `CrazyAgent couldn't tell whether Git ever tracked files in ${clean(path)}. If it did, agents can still read them in the project's Git data. Replace any key that was in them.`;
+}
+
+function folders(held              , each                        , means        )       {
   const draft = drafts[each.kind];
   const list = draft?.list ?? stored(held, each.kind);
   const field = `${each.kind}-path.turn${typed}`;
+  const note = notes[each.kind];
+  const kept = each.kind === "hidden" && draft !== undefined
+    ? draft.list.filter((path) => !draft.base.includes(path)).flatMap((path) => inHistory(path) ?? [])
+    : [];
   return stack(
     heading(each.title),
-    text(each.means, "muted"),
+    text(means, "muted"),
     el(
       { kind: "card" },
       ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
@@ -3933,6 +4002,8 @@ function folders(held              , each                        )       {
       el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
       row(button(each.add, `${each.kind}-add`, [field])),
     ),
+    ...kept.map((line) => el({ kind: "notice", text: line, tone: "warning" })),
+    ...(note === undefined ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...(draft === undefined ? [] : [row(
       button(each.save, `${each.kind}-save`, [], { look: "primary" }),
       button("Undo", `${each.kind}-undo`),
@@ -3952,15 +4023,13 @@ async function foldersSection(host      , project        , mac         )        
     const draft = drafts[each.kind];
     if (draft !== undefined && !same(draft.base, stored(read.value, each.kind))) {
       delete drafts[each.kind];
-      note = each.changed;
+      notes[each.kind] = each.changed;
     }
   }
   return stack(
     titled("Sandbox", saved),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    folders(read.value, LISTS[0] ),
-    folders(read.value, LISTS[1] ),
-    ...(mac ? [] : [text("Hidden folders work only on macOS for now.", "muted")]),
+    folders(read.value, LISTS[0] , LISTS[0] .means),
+    folders(read.value, LISTS[1] , mac ? LISTS[1] .means : "Hidden folders work only on macOS for now."),
   );
 }
 
@@ -3968,6 +4037,12 @@ function change(held              , kind      , list                   )       {
   const base = drafts[kind]?.base ?? stored(held, kind);
   if (same(base, list)) delete drafts[kind];
   else drafts[kind] = { base, list };
+}
+
+async function look(host      , project        , path        )                {
+  const asked = await folderHistory(host, project, path);
+  if (!asked.ok && codeOf(asked.refusal).startsWith("hidden_path")) return;
+  tracked = new Map(tracked).set(path, asked.ok ? asked.value : null);
 }
 
 async function commit(host      , project        , held              , kind      )                {
@@ -3989,21 +4064,22 @@ async function commit(host      , project        , held              , kind     
   const code = codeOf(done.refusal);
   if (declined(code)) return;
   if (code === "stale_revision") drafts = {};
-  note = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
+  notes[kind] = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
 }
 
 async function foldersAct(host      , project        , id        , inputs                                    )                {
   const kind              = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
   if (kind === null || shown === null) return;
-  note = "";
+  notes = {};
   saved = false;
   const list = drafts[kind]?.list ?? stored(shown, kind);
   if (id === `${kind}-add`) {
     const path = (inputs[`${kind}-path.turn${typed}`] ?? "").trim();
-    if (path === "") note = "Type the full path of a folder.";
-    else if (list.includes(path)) note = "That folder is already in the list.";
+    if (path === "") notes[kind] = "Type the full path of a folder.";
+    else if (list.includes(path)) notes[kind] = "That folder is already in the list.";
     else {
-      change(shown, kind, [...list, path]);
+      if (kind === "hidden") await look(host, project, path);
+      change(shown, kind, [...(drafts[kind]?.list ?? stored(shown, kind)), path]);
       typed += 1;
     }
   }
@@ -4027,6 +4103,7 @@ const WORDS                                      = {
   hidden_path_not_absolute: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_not_plain: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_outside_project: "A hidden folder is outside this project. Fix the list in the project's settings.",
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for this project's hidden folders, so the agent didn't start. Hide fewer folders, or shorter paths, in the project's settings.",
   hidden_path_tracked: "A hidden folder holds files git tracks. Fix the list in the project's settings.",
   project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
@@ -4041,7 +4118,7 @@ const WORDS                                      = {
   agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
   agents_graph_copy_stays:
-    "The agent's copy of the code graph lists a folder that's now hidden and couldn't be removed, so the agent didn't start. Remove or rename the graphify-out folder in the agent's copy, or start a new agent.",
+    "The agent's copy of the code graph couldn't be removed and may list a folder that's now hidden, so the agent didn't start. Delete the graphify-out folder in the agent's copy, then start the agent again.",
   agents_copy_end_unknown:
     "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
   agents_copy_nested_repository:
@@ -4057,6 +4134,8 @@ const WORDS                                      = {
   agents_copy_unsafe:
     "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
+  agents_places_closed:
+    "Agents can't start: the administrator step wasn't done on this computer, or part of it is missing. Run the CrazyAgent installer again and choose Yes when it asks. The rest of CrazyAgent works without it.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
   agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
   agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",
@@ -4082,6 +4161,11 @@ const WORDS                                      = {
   agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
   agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
   sandbox_full_unavailable_windows: "Full access isn't available on Windows in this version.",
+  exec_program_missing: "Install Claude Code or Codex to start agents.",
+  exec_program_replaceable:
+    "Someone else who uses this computer could replace the program that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
+  exec_program_second_name:
+    "The program that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. If you installed it with pnpm, install it again with npm or its own installer. If it is Git, uninstall it, then right-click Git's installer and choose \"Run as administrator\". Then try again.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
   agents_git_supervisor_off: "The Linux call supervisor is off, so CrazyAgent can't keep this project's Git hooks and settings safe while it works there. Nothing was changed. Turn it on in Settings, Sandbox, then try again.",
   agents_git_as_root: "CrazyAgent runs as root, where its Linux call supervisor doesn't start, so it can't change this project's Git safely. Nothing was changed. Start CrazyAgent as your own user, then try again.",
@@ -4096,6 +4180,10 @@ const WORDS                                      = {
   agents_project_missing: "The project folder is missing.",
   agents_project_unknown: "This project is no longer listed.",
   agents_head_detached: "Your project is not on a branch. Check one out and try again.",
+  agents_project_skills_unread: "This project's Codex skill folders can't be read to their end, so CrazyAgent can't keep its skills out. Nothing was started. Check .agents/skills and .codex/skills in the project, then start again.",
+  agents_bundle_hook_unplaced: "An approved hook can't run as you approved it, because the app's copy is missing or changed. Nothing was started. Remove that plugin's hooks under Skills and hooks and add them again.",
+  agents_hooks_home_unusable: "Your home folder's path has a space or a special character, so hooks can't run from it. Nothing was started. Turn your hooks off under Skills and hooks, then start again.",
+  agents_hooks_folder_unsafe: "The folder the app puts hooks in can't be made, or isn't yours alone. Nothing was started. Turn your hooks off under Skills and hooks to start without them.",
   agents_bundle_too_large: "This project gives agents more MCP servers, skills or hooks than one agent can take. Turn some off, then start again.",
   agents_unknown: "That agent is no longer listed.",
   agents_not_running: "That agent is not running.",
@@ -4120,6 +4208,7 @@ const WORDS                                      = {
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
   agents_ignored_files_not_kept: "Nothing was discarded: some files in the agent's copy can't be kept. The Changes page lists them.",
   agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
+  agents_copy_holds_disk: "A disk is mounted inside the agent's copy, so it was not deleted. Eject the disk, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
   agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",
   agents_landing_write_failed: "The files couldn't be written, so your project is as it was. Check that the disk has room and that the project's folders can be changed, then try again.",
@@ -4131,6 +4220,9 @@ const WORDS                                      = {
   agents_index_left_old: "Your branch was moved, but Git's list of the project's files could not be updated, so git status shows the move backwards. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_new_files_changed: "Something changed the new files before they were put in your project, so the change was stopped and your branch is as it was. Try again.",
   agents_index_write_failed: "Git's list of the project's files couldn't be written. Check that the disk has room, then try again.",
+  agents_starting: "This agent is still starting. Stop it, or wait until it runs.",
+  agents_start_stopped: "You stopped this agent before it ran.",
+  agents_start_lost: "The start ended without an answer. Start the agent again.",
   agents_record_unreadable:
     "The app couldn't read its record of this agent, so it didn't start. Try again.",
   agents_record_write_failed: "The app couldn't save its record. Check that the disk has room, then try again.",
@@ -4141,7 +4233,6 @@ const WORDS                                      = {
   agents_copy_unreadable: "The agent's copy can't be read right now, so nothing was changed. Check that the project's folder can be opened, then try again.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_reading: "The changes are still being read. Try again in a moment.",
-  agents_copy_removing: "The agent's copy is still being deleted. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
   agents_changes_moved_after_stop:
@@ -4158,6 +4249,10 @@ const WORDS                                      = {
   capability_needs_owner: "Nothing was done. This needs your confirmation.",
 };
 
+const STARTING_WORDS = "The agent is starting. This page changes by itself when it runs.";
+
+const refusedWords = (code        )         => words({ kind: "failed", code });
+
 function words(refusal         )         {
   if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
   if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
@@ -4172,7 +4267,7 @@ function failed(what        , refusal         )       {
 const leftOutWords = (count        )         => count === 1
   ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
   : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
-return { words, failed, leftOutWords };
+return { STARTING_WORDS, refusedWords, words, failed, leftOutWords };
 })();
 
 const __m24 = (() => {
@@ -4743,7 +4838,7 @@ async function removeSection()                {
   if (removed) return gone();
   return stack(
     heading("Remove project"),
-    text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),
+    text("CrazyAgent forgets this project, its setup, its notes and its Overview tabs.", "muted"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     el(
       { kind: "card" },

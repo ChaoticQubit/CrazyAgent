@@ -708,6 +708,10 @@ const SENTENCES                                      = {
   github_not_ready: "This isn't in this build yet. Update CrazyAgent and try again.",
   github_input_too_large: `That repository name is too long. ${BY_HAND}`,
   github_git_missing: "Git isn't installed on this computer. Install git, then try again.",
+  github_git_replaceable:
+    "Someone else who uses this computer could replace the git that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
+  github_git_second_name:
+    "The git that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. Uninstall this Git. Then install Git for all users: right-click its installer and choose \"Run as administrator\", which needs an administrator once. Then try again.",
   clone_destination_exists: "Your projects folder already has a folder with this repository's name. Rename or move that folder, then clone again.",
   projects_home_unset: "Choose your projects folder first, then clone again.",
   home_move_in_progress: "Your projects folder is being moved. Wait for that to finish, then clone again.",
@@ -1339,6 +1343,10 @@ const SENTENCES                                      = {
   github_job_invalid: "The app couldn't run that request. Press it again.",
   github_input_too_large: "Something here is longer than GitHub takes. Shorten it and try again.",
   github_git_missing: "Git wasn't found on this computer. Install it, then try again.",
+  github_git_replaceable:
+    "Someone else who uses this computer could replace the git that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",
+  github_git_second_name:
+    "The git that was found has a second name on this disk, and a change made under that name would change it too, so CrazyAgent didn't start it. Uninstall this Git. Then install Git for all users: right-click its installer and choose \"Run as administrator\", which needs an administrator once. Then try again.",
   github_orgs_refused: "GitHub did not list your organizations. Allow this sign-in for them on GitHub, then reopen this form.",
   github_orgs_cut: "Only the first organizations are listed.",
   github_scope_missing_read_org: "This sign-in can't see your organizations. Sign in again to publish under one.",
@@ -1804,7 +1812,8 @@ return { defaultsCard, defaultsAct };
 const __m9 = (() => {
 const { actionable, button, row, stack, text } = __m2;
 const SECTIONS                                         = [
-  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"],
+  ["settings", "General"], ["settings-overview", "Overview"], ["settings-pool", "Pool"], ["settings-mcp", "MCP servers"], ["settings-skills", "Skills and hooks"],
+  ["settings-memory", "Memory"],
   ["settings-access", "Agent access"], ["settings-sandbox", "Sandbox"], ["settings-github", "GitHub"], ["settings-remove", "Remove project"],
 ];
 
@@ -1812,7 +1821,7 @@ function underSections(input                                        , tab       
   const { client, target } = input;
   if (client !== "tui" || target.kind !== "project" || !actionable(target.id)) return drawn;
   const ways = SECTIONS.map(([each, label]) => each === tab ? text(label, "accent") : button(label, `go:project:${each}:${target.id}`));
-  return stack(stack(row(...ways.slice(0, 4)), row(...ways.slice(4))), drawn);
+  return stack(stack(row(...ways.slice(0, 5)), row(...ways.slice(5))), drawn);
 }
 return { underSections };
 })();

@@ -25,13 +25,16 @@ fn a_folder_name_from_uv_is_lowercase_letters_digits_and_dashes_only() {
 }
 
 /// No two level and shape pairs share a cache, Full access gets none, and under One per agent each
-/// agent gets its own, apart from every shared one.
+/// agent gets its own, apart from every shared one. What a run is given sets each of them apart.
 #[test]
 fn shared_caches_differ_by_level_and_shape_and_full_access_gets_none() {
     let mut keys = std::collections::BTreeSet::new();
     for access in [AgentAccess::Sandboxed, AgentAccess::OwnBranch] {
         for shape in CacheShape::ALL {
-            assert!(keys.insert(key(ToolCacheScope::Shared, access, shape, "35").unwrap()));
+            for given in ["", "a server", "a key"] {
+                let shared = key(ToolCacheScope::Shared, access, shape, "35", given);
+                assert!(keys.insert(shared.unwrap()));
+            }
         }
         for agent in ["35", "52", "master"] {
             let own = key(
@@ -39,19 +42,23 @@ fn shared_caches_differ_by_level_and_shape_and_full_access_gets_none() {
                 access,
                 CacheShape::Worktree,
                 agent,
+                "",
             )
             .unwrap();
-            assert_eq!(
-                own,
-                key(ToolCacheScope::PerAgent, access, CacheShape::Clone, agent).unwrap()
-            );
+            let clone = CacheShape::Clone;
+            let scope = ToolCacheScope::PerAgent;
+            assert_eq!(own, key(scope, access, clone, agent, "").unwrap());
             keys.insert(own);
+            keys.insert(key(scope, access, clone, agent, "a server").unwrap());
         }
     }
-    assert_eq!(keys.len(), 2 * CacheShape::ALL.len() + 6);
+    assert_eq!(keys.len(), 2 * 3 * CacheShape::ALL.len() + 12);
+    for start in ["sandboxed-worktree-", "own-branch-clone-"] {
+        assert_eq!(keys.iter().filter(|key| key.starts_with(start)).count(), 3);
+    }
     for scope in [ToolCacheScope::Shared, ToolCacheScope::PerAgent] {
         assert_eq!(
-            key(scope, AgentAccess::Full, CacheShape::ProjectRoot, "35"),
+            key(scope, AgentAccess::Full, CacheShape::ProjectRoot, "35", ""),
             None
         );
     }
@@ -463,8 +470,13 @@ fn cached(runtime: &Path, project: &str, names: &[&str]) -> PathBuf {
 }
 
 fn own(agent: &str) -> String {
+    own_name(AgentAccess::Sandboxed, agent)
+}
+
+fn given(agent: &str, given: &str) -> String {
     let scope = ToolCacheScope::PerAgent;
-    key(scope, AgentAccess::Sandboxed, CacheShape::Worktree, agent).unwrap()
+    let access = AgentAccess::Sandboxed;
+    key(scope, access, CacheShape::Worktree, agent, given).unwrap()
 }
 
 /// Setting an agent's caches aside moves only its own, a shut one included, and follows no link;
@@ -476,10 +488,20 @@ fn an_agents_caches_are_set_aside_and_then_deleted_without_following_a_link() {
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("decoy"), "x").unwrap();
     let [mine, theirs, writes] = [own("mine"), own("theirs"), own("mine+writes")];
+    let served = given("mine", "a server");
+    let beside = format!("{served}-2");
+    let served_theirs = given("theirs", "a server");
     let owned = cached(
         runtime.path(),
         "project",
-        &[&mine, &theirs, "sandboxed-root"],
+        &[
+            &mine,
+            &served,
+            &beside,
+            &theirs,
+            &served_theirs,
+            "sandboxed-root",
+        ],
     );
     std::os::unix::fs::symlink(outside.path(), owned.join(&writes)).unwrap();
     std::os::unix::fs::symlink(outside.path(), owned.join(&mine).join("out")).unwrap();
@@ -489,7 +511,7 @@ fn an_agents_caches_are_set_aside_and_then_deleted_without_following_a_link() {
     assert_eq!(set_aside_agents(runtime.path(), "project", &agents), Ok(()));
     let mut left = names_in(&owned);
     left.sort();
-    let mut expected = vec![theirs, "sandboxed-root".to_owned()];
+    let mut expected = vec![theirs, served_theirs, "sandboxed-root".to_owned()];
     expected.sort();
     assert_eq!(left, expected);
 
@@ -498,6 +520,29 @@ fn an_agents_caches_are_set_aside_and_then_deleted_without_following_a_link() {
     let tools = names_in(&runtime.path().join(FOLDER));
     assert_eq!(tools.len(), 1, "{tools:?}");
     assert!(outside.path().join("decoy").is_file());
+}
+
+/// A folder in the tool cache folder that the host gave no such name stays.
+#[test]
+fn a_sweep_deletes_only_what_has_the_name_of_a_cache_set_aside() {
+    let runtime = tempfile::tempdir().unwrap();
+    cached(runtime.path(), "project", &[]);
+    let tools = runtime.path().join(FOLDER);
+    let others = [
+        ".removed-notes",
+        ".removed-1-1",
+        ".removed-1-1-x",
+        ".removed-1-1-1-1",
+    ];
+    for name in others.into_iter().chain([".removed-1-1-1"]) {
+        std::fs::create_dir(tools.join(name)).unwrap();
+    }
+    let hooks = priming_hooks(removed, priming_fails);
+    assert_eq!(sweep_removed(&hooks, runtime.path()), Ok(()));
+    assert!(!tools.join(".removed-1-1-1").exists());
+    for name in others {
+        assert!(tools.join(name).is_dir(), "{name}");
+    }
 }
 
 /// Only the caches of a project that is not kept are set aside.
@@ -515,23 +560,32 @@ fn an_unlisted_projects_caches_are_set_aside() {
     assert!(runtime.path().join(FOLDER).join(RECORD).is_file());
 }
 
-/// A removal that was refused stays set aside and reports why, and a later sweep finishes it.
+/// What a removal refused is reported once and left alone by the sweeps after it, which still
+/// delete what is set aside later.
 #[test]
-fn a_removal_cut_short_is_finished_by_the_next_sweep() {
+fn a_cache_that_cannot_be_removed_is_tried_and_reported_once() {
     let runtime = tempfile::tempdir().unwrap();
-    cached(runtime.path(), "project", &[&own("mine")]);
-    assert_eq!(
-        set_aside_agents(runtime.path(), "project", &["mine"]),
-        Ok(())
-    );
+    let set_aside = || {
+        cached(runtime.path(), "project", &[&own("mine")]);
+        assert_eq!(
+            set_aside_agents(runtime.path(), "project", &["mine"]),
+            Ok(())
+        );
+    };
+    let asked = || ASKED.with(|asked| asked.borrow().len());
+    set_aside();
     let refusing = priming_hooks(noted_and_kept, priming_fails);
     assert_eq!(
         sweep_removed(&refusing, runtime.path()),
         Err("kept by the stand-in")
     );
-    let hooks = priming_hooks(removed, priming_fails);
+    assert_eq!(sweep_removed(&refusing, runtime.path()), Ok(()));
+    assert_eq!(asked(), 1);
+    set_aside();
+    let hooks = priming_hooks(noted, priming_fails);
     assert_eq!(sweep_removed(&hooks, runtime.path()), Ok(()));
-    assert_eq!(names_in(&runtime.path().join(FOLDER)).len(), 1);
+    assert_eq!(asked(), 2);
+    assert_eq!(names_in(&runtime.path().join(FOLDER)).len(), 2);
 }
 
 /// A link in place of a folder above the caches, to one outside holding a cache of the same
@@ -591,4 +645,179 @@ fn a_pinned_file_in_the_way_gives_a_fresh_cache_beside_it() {
         Ok(())
     );
     assert!(!first.exists() && !beside.exists());
+}
+
+/// What pnpm does to install from its store: it locks the store in a private folder of
+/// `XDG_RUNTIME_DIR`, or of the folder every program shares when that is not set, writes the
+/// package's metadata and files, and clones and links them into the project.
+#[cfg(target_os = "macos")]
+const INSTALLS: &str = r#"set -e
+locks="${XDG_RUNTIME_DIR:-$1}/pnpm-store-operation-locks"
+mkdir -p -m 700 "$locks"
+/usr/bin/perl -MFcntl=:flock -e 'open(my $l, ">>", $ARGV[0]) or exit 1; flock($l, LOCK_EX | LOCK_NB) or exit 2' "$locks/all-stores.lock"
+mkdir -p "$pnpm_config_store_dir/files" "$pnpm_config_cache_dir/metadata"
+echo x > "$pnpm_config_store_dir/files/a"
+echo x > "$pnpm_config_cache_dir/metadata/a"
+cp -c "$pnpm_config_store_dir/files/a" cloned
+ln "$pnpm_config_store_dir/files/a" linked"#;
+
+#[cfg(target_os = "macos")]
+struct Agent {
+    folder: PathBuf,
+    sandbox: crate::profile::ProjectSandbox,
+}
+
+#[cfg(target_os = "macos")]
+impl Agent {
+    /// An agent with folders of its own below `root`, given a cache when it has one.
+    fn at(root: &Path, name: &str, cache: Option<&Path>) -> Self {
+        let folder = root.join(name);
+        let [project, home, tmp] = ["project", "home", "tmp"].map(|part| folder.join(part));
+        for made in [&project, &home, &tmp] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let hooks = &crate::test_hooks::STAND_IN;
+        let network = crate::net::SandboxNetwork::Open;
+        let sandbox =
+            crate::profile::ProjectSandbox::new(hooks, &project, &home, &tmp, network).unwrap();
+        let sandbox = match cache {
+            Some(cache) => sandbox.allow_tool_cache(cache, false).unwrap(),
+            None => sandbox,
+        };
+        Self { folder, sandbox }
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let profile = self.folder.join("agent.sb");
+        self.sandbox.install(&profile).unwrap();
+        self.sandbox.command(&profile, Path::new(program))
+    }
+
+    fn runs(&self, script: &str, argument: &Path) -> std::process::Output {
+        let mut command = self.command("/bin/sh");
+        command.args(["-c", script, "row"]).arg(argument);
+        kernel_processes::spawn_gate::collected(&mut command).unwrap()
+    }
+
+    fn variable(&self, name: &str) -> Option<PathBuf> {
+        let command = self.command("/usr/bin/true");
+        let mut held = command.get_envs().filter(|(known, _)| *known == name);
+        held.next()?.1.map(PathBuf::from)
+    }
+}
+
+/// Agents of one cache install from its store and lock it in the same place, with nothing
+/// written in the folder every program shares.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_agent_installs_from_the_store_it_is_given() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(scratch.path()).unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let prepared = || prepare(&hooks, &root, "project", "sandboxed-worktree", None);
+    let shared = root.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+
+    let cache = prepared().unwrap().root;
+    let agents = ["one", "two"].map(|name| Agent::at(&root, name, Some(&cache)));
+    for agent in &agents {
+        let done = agent.runs(INSTALLS, &shared);
+        assert!(done.status.success(), "{done:?}");
+    }
+    assert_eq!(names_in(&shared), Vec::<String>::new());
+    let locks = agents[0].variable("XDG_RUNTIME_DIR").expect("a folder");
+    assert_eq!(agents[1].variable("XDG_RUNTIME_DIR"), Some(locks.clone()));
+
+    std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o777)).unwrap();
+    prepared().unwrap();
+    let mode = std::fs::metadata(&locks).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "pnpm locks only in a private folder");
+}
+
+/// The owner's store and locks, and another agent's cache and home, take no write, no lock and
+/// no link from an agent that installs from its own store.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_agents_store_opens_no_other_store() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(scratch.path()).unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let [mine, theirs] = ["mine", "theirs"].map(|agent| {
+        let cache = prepare(&hooks, &root, "project", &own(agent), None).unwrap();
+        Agent::at(&root, agent, Some(&cache.root))
+    });
+    let held = |name: &str| theirs.variable(name).expect("a folder");
+    let kept_out = [
+        root.join("owner/Library/pnpm/store"),
+        root.join("owner/pnpm-store-operation-locks"),
+        held("pnpm_config_store_dir"),
+        held("pnpm_config_cache_dir"),
+        held("XDG_RUNTIME_DIR"),
+    ];
+    let tries = [
+        "echo y > \"$1/kept\"",
+        "echo y > \"$1/new\"",
+        "ln \"$1/kept\" linked",
+        "/usr/bin/perl -MFcntl=:flock -e 'open(my $l, \"<\", $ARGV[0]) or exit 1; flock($l, LOCK_EX) or exit 2' \"$1/kept\"",
+    ];
+    for folder in &kept_out {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("kept"), "x").unwrap();
+        for script in tries {
+            let done = mine.runs(script, folder);
+            assert!(!done.status.success(), "{script} in {folder:?}");
+        }
+        assert_eq!(names_in(folder), ["kept"], "{folder:?}");
+        assert_eq!(std::fs::read(folder.join("kept")).unwrap(), b"x");
+    }
+}
+
+/// Without a tool cache, as at Full access, pnpm's store and metadata both lie in the `.cache`
+/// that is carried from run to run; with one only the metadata does.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_pnpm_needs_offline_lies_in_folders_that_are_kept() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(scratch.path()).unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let cache = prepare(&hooks, &root, "project", &own("one"), None).unwrap();
+    for (name, granted) in [("one", Some(cache.root.as_path())), ("two", None)] {
+        let agent = Agent::at(&root, name, granted);
+        let carried = agent.folder.join("home/.cache");
+        let metadata = agent.variable("pnpm_config_cache_dir").expect("a folder");
+        assert!(metadata.starts_with(&carried), "{metadata:?}");
+        let store = agent.variable("pnpm_config_store_dir").expect("a folder");
+        assert!(store.starts_with(granted.unwrap_or(&carried)), "{store:?}");
+    }
+}
+
+/// Files pnpm installs share no file with the store, with a tool cache or without, in a sandbox
+/// or at Full access, whatever a harness asks for.
+#[cfg(target_os = "macos")]
+#[test]
+fn pnpm_installs_no_hard_link_to_the_store_it_is_given() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(scratch.path()).unwrap();
+    let hooks = priming_hooks(removed, priming_fails);
+    let cache = prepare(&hooks, &root, "project", &own("one"), None).unwrap();
+    let method = "pnpm_config_package_import_method";
+    for (name, granted) in [("one", Some(cache.root.as_path())), ("two", None)] {
+        let agent = Agent::at(&root, name, granted);
+        let mut harness = Command::new("/usr/bin/true");
+        harness.current_dir(agent.folder.join("project"));
+        harness.env(method, "hardlink");
+        let profile = agent.folder.join("agent.sb");
+        agent.sandbox.install(&profile).unwrap();
+        let confined = agent.sandbox.wrap(&profile, &harness).unwrap();
+        let full_access = agent.sandbox.wrap_unconfined(&harness).unwrap();
+        for command in [agent.command("/usr/bin/true"), confined, full_access] {
+            let held: Vec<_> = command
+                .get_envs()
+                .filter(|(known, _)| *known == method)
+                .collect();
+            let wanted = std::ffi::OsStr::new("clone-or-copy");
+            assert_eq!(held, [(method.as_ref(), Some(wanted))], "{name}");
+        }
+    }
 }

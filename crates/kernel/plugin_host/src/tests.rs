@@ -922,7 +922,7 @@ fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_a_permission_outside_its_
     assert_eq!(refused(&net), Err("plugin_manifest_invalid"));
 }
 
-const UI_SET: [&str; 45] = [
+const UI_SET: [&str; 50] = [
     "agent_desk.confirm",
     "agent_desk.read",
     "agent_desk.write",
@@ -944,9 +944,14 @@ const UI_SET: [&str; 45] = [
     "mcp.confirm",
     "mcp.read",
     "mcp.write",
+    "memory.read",
+    "memory.write",
     "model.pick",
     "model.read",
     "model.write",
+    "packs.confirm",
+    "packs.read",
+    "packs.write",
     "project_policy.read",
     "project_policy.write",
     "projects.move",

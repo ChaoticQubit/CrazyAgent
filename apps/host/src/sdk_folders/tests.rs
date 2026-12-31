@@ -2,11 +2,18 @@ use std::fs;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 
 use sdk::generated::folders::Provide as _;
 
-use super::{BYTES_MAX, FILES_MAX, FolderCaps, STORE, Step, Tree, keep, keep_watched, stored};
+use super::claims::Claim;
+use super::{
+    BYTES_MAX, FILES_MAX, FolderCaps, STORE, Step, Tree, Watch, drop_unused, keep, stored,
+};
+use crate::key_files::CopyFor;
+use crate::sdk_storage::StorageCaps;
+use crate::serving::{self, Serving};
 
 /// A picked folder holding a skill and a program, and an empty state folder.
 struct Case {
@@ -43,7 +50,12 @@ impl Case {
     }
 
     fn keep(&self) -> Result<String, &'static str> {
-        keep(&self.state(), &self.picked())
+        keep(&self.state(), &self.picked(), CopyFor::Packs).map(|kept| kept.id)
+    }
+
+    fn keep_watched(&self, watch: Watch<'_>) -> Result<String, &'static str> {
+        super::keep_watched(&self.state(), &self.picked(), CopyFor::Packs, watch)
+            .map(|(kept, _)| kept.id)
     }
 
     fn store(&self) -> Vec<String> {
@@ -89,6 +101,95 @@ fn a_kept_folder_is_copied_whole_read_only_under_its_digest() {
 }
 
 #[test]
+fn hidden_and_key_like_files_of_a_picked_folder_are_not_kept() {
+    let case = Case::new();
+    for left_out in [
+        ".env",
+        ".git/config",
+        "notes/.DS_Store",
+        "scripts/.claude-plugin/plugin.json",
+        "id_rsa",
+        "id_ed25519.pub",
+        "server.pem",
+        "tls.KEY",
+        "prod.env",
+        "token",
+        "api_key.txt",
+        "secrets/values.yaml",
+        "notes/Credentials.json",
+        "AuthKey_AB12.p8",
+        "login.ppk",
+        "vault.kdbx",
+        "signing.asc",
+        "kubeconfig",
+        "service-account.json",
+        "serviceAccountProd.json",
+        "client_secret_1.json",
+        "clientSecret.json",
+        "apiKey.json",
+        "APIKey.txt",
+        "myToken.txt",
+        "auth.json",
+        "work_rsa",
+        "server.pem.bak",
+        "prod.env.local",
+    ] {
+        case.put(left_out, "private");
+    }
+    for kept in [
+        "keyboard.md",
+        "tokenizer.py",
+        "authentication.md",
+        "keys.md",
+        "notes/monkey.md",
+        "notes/accountService.md",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+    ] {
+        case.put(kept, "shared");
+    }
+    let id = case.keep().expect("kept");
+    let tree = stored(&case.state(), &id).expect("sound");
+    let files: Vec<&str> = tree
+        .entries()
+        .iter()
+        .filter(|entry| entry.file.is_some())
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ".claude-plugin/plugin.json",
+            ".codex-plugin/plugin.json",
+            "SKILL.md",
+            "authentication.md",
+            "keyboard.md",
+            "keys.md",
+            "notes/accountService.md",
+            "notes/monkey.md",
+            "scripts/run.sh",
+            "tokenizer.py",
+        ]
+    );
+    let kept = keep(&case.state(), &case.picked(), CopyFor::Packs).expect("kept");
+    assert_eq!(kept.id, id);
+    for named in [
+        ".git",
+        "secrets",
+        "serviceAccountProd.json",
+        "notes/Credentials.json",
+        "scripts/.claude-plugin",
+    ] {
+        assert!(kept.left_out.iter().any(|path| path == named), "{named}");
+    }
+    assert!(
+        kept.left_out
+            .iter()
+            .all(|path| !files.contains(&path.as_str()))
+    );
+}
+
+#[test]
 fn the_id_changes_with_any_byte_name_folder_or_run_permission() {
     let case = Case::new();
     let mut seen = vec![case.keep().expect("kept")];
@@ -105,8 +206,6 @@ fn the_id_changes_with_any_byte_name_folder_or_run_permission() {
     )
     .expect("renamed");
     changed(&case, "a name");
-    fs::create_dir(case.picked().join("empty")).expect("made");
-    changed(&case, "an empty folder");
     set_mode(&case.picked().join("SKILL.mD"), 0o744);
     changed(&case, "the run permission");
     case.put("ab", "c");
@@ -114,6 +213,17 @@ fn the_id_changes_with_any_byte_name_folder_or_run_permission() {
     fs::remove_file(case.picked().join("ab")).expect("removed");
     case.put("a", "bc");
     changed(&case, "a byte moved from the name to the content");
+}
+
+#[test]
+fn an_empty_folder_is_not_kept() {
+    let case = Case::new();
+    let id = case.keep().expect("kept");
+    fs::create_dir_all(case.picked().join("empty/inner")).expect("made");
+    case.put("private/.env", "left out");
+    assert_eq!(case.keep().expect("kept"), id);
+    let copy = case.state().join(STORE).join(&id);
+    assert!(!copy.join("empty").exists() && !copy.join("private").exists());
 }
 
 #[test]
@@ -133,7 +243,7 @@ fn a_link_a_second_name_and_a_pipe_are_refused() {
     assert_eq!(case.keep(), Err("folders_link"));
 
     let case = Case::new();
-    fs::hard_link(outside(&case), case.picked().join("key")).expect("linked");
+    fs::hard_link(outside(&case), case.picked().join("again")).expect("linked");
     assert_eq!(case.keep(), Err("folders_link"));
 
     let case = Case::new();
@@ -152,7 +262,7 @@ fn a_picked_path_that_passes_through_a_link_is_refused() {
     let linked = case.base().join("linked");
     std::os::unix::fs::symlink(case.base(), &linked).expect("linked");
     assert_eq!(
-        keep(&case.state(), &linked.join("picked")),
+        keep(&case.state(), &linked.join("picked"), CopyFor::Packs),
         Err("folders_link")
     );
 }
@@ -167,7 +277,7 @@ fn an_entry_swapped_between_the_listing_and_the_open_is_refused() {
         let case = Case::new();
         let secret = case.base().join("secret");
         fs::write(&secret, "key").expect("written");
-        let kept = keep_watched(&case.state(), &case.picked(), &|step| {
+        let kept = case.keep_watched(&|step| {
             if step != Step::Listed(name) {
                 return Ok(());
             }
@@ -197,7 +307,7 @@ fn a_file_that_grows_or_changes_while_it_is_read_is_refused() {
             .open(case.picked().join("SKILL.md"))
             .and_then(|file| file.set_modified(earlier))
             .expect("an older file");
-        let kept = keep_watched(&case.state(), &case.picked(), &|step| {
+        let kept = case.keep_watched(&|step| {
             if step == Step::Opened("SKILL.md") {
                 case.put("SKILL.md", text);
             }
@@ -238,11 +348,27 @@ fn a_folder_over_the_bounds_or_with_nothing_in_it_is_refused() {
     fs::remove_dir_all(case.picked()).expect("removed");
     fs::create_dir_all(case.picked().join("only/folders")).expect("made");
     assert_eq!(case.keep(), Err("folders_empty"));
+    case.put(".DS_Store", "");
+    case.put("key-decisions.md", "Use tabs.");
+    case.put("only/design-tokens.md", "Blue.");
+    let kept = keep(&case.state(), &case.picked(), CopyFor::Notes);
+    assert_eq!(kept, Err("folders_left_out"));
 }
 
 #[test]
 fn a_name_that_hides_characters_is_refused() {
-    for name in ["a\u{202e}b", "a\nb", "a\u{200b}"] {
+    let names = [
+        "a\u{202e}b",
+        "a\nb",
+        "a\tb",
+        "a\u{200b}",
+        "a\u{2800}",
+        "a\u{3164}",
+        "a\u{115f}",
+        "a\u{34f}",
+        "a\u{fe01}",
+    ];
+    for name in names {
         let case = Case::new();
         case.put(name, "");
         assert_eq!(case.keep(), Err("folders_name"), "{name:?}");
@@ -252,9 +378,7 @@ fn a_name_that_hides_characters_is_refused() {
 #[test]
 fn a_full_disk_leaves_no_part_of_a_copy() {
     let case = Case::new();
-    let kept = keep_watched(&case.state(), &case.picked(), &|step| match step
-        == Step::Writing("scripts/run.sh")
-    {
+    let kept = case.keep_watched(&|step| match step == Step::Writing("scripts/run.sh") {
         true => Err(io::ErrorKind::StorageFull.into()),
         false => Ok(()),
     });
@@ -266,7 +390,7 @@ fn a_full_disk_leaves_no_part_of_a_copy() {
 fn a_crash_between_the_copy_and_the_record_leaves_no_copy_and_the_next_keep_clears_it() {
     let case = Case::new();
     let crashed = catch_unwind(AssertUnwindSafe(|| {
-        keep_watched(&case.state(), &case.picked(), &|step| {
+        case.keep_watched(&|step| {
             assert!(step != Step::Recording, "the host dies here");
             Ok(())
         })
@@ -275,7 +399,13 @@ fn a_crash_between_the_copy_and_the_record_leaves_no_copy_and_the_next_keep_clea
     let left = case.store();
     assert_eq!(left.len(), 1);
     assert!(left[0].starts_with(".partial-"), "{left:?}");
+    let store = case.state().join(STORE);
+    let taken_out = format!(".partial-old-{}", "0".repeat(64));
+    fs::create_dir(store.join(taken_out)).expect("a copy half taken out");
+    let other = store.join(".partial-notes");
+    fs::create_dir(&other).expect("a folder of another name");
     let id = case.keep().expect("kept");
+    fs::remove_dir(other).expect("it stayed");
     assert_eq!(case.store(), [id]);
 }
 
@@ -312,9 +442,8 @@ fn files_are_listed_read_in_parts_and_dropped() {
     let case = Case::new();
     case.put("long", &"y".repeat(40_000));
     let id = case.keep().expect("kept");
-    let caps = FolderCaps {
-        state_root: &case.state(),
-    };
+    let state = case.state();
+    let caps = FolderCaps::new(&state, None, std::time::Instant::now());
     let listed: Vec<(String, u64, bool)> = caps
         .files("packs", id.clone())
         .expect("listed")
@@ -399,4 +528,109 @@ fn a_tree_is_read_from_a_plain_path_with_its_names_in_order() {
     let climbing = case.picked().join("scripts/..");
     assert_eq!(Tree::read(&climbing).err(), Some("folders_link"));
     assert_eq!(Tree::read(Path::new("")).err(), Some("folders_link"));
+}
+
+/// Long enough for any copy of these rows, and short of the test's own time.
+const SOON: Duration = Duration::from_secs(20);
+
+#[test]
+fn a_slow_copy_holds_up_no_other_copy_and_no_removal_and_loses_nothing() {
+    let slow = Case::new();
+    let state = slow.state();
+    let gone = slow.keep().expect("kept");
+    slow.put("SKILL.md", "---\nname: slow\n---\n");
+    let other = Case::new();
+    let (reached, at_the_disk) = mpsc::channel();
+    let (go_on, waits) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let copying = scope.spawn(|| {
+            let waits = waits;
+            slow.keep_watched(&|step| {
+                if step == Step::Writing("SKILL.md") {
+                    reached.send(()).expect("told");
+                    waits.recv().expect("released");
+                }
+                Ok(())
+            })
+        });
+        at_the_disk.recv_timeout(SOON).expect("the copy began");
+        let (done, finished) = mpsc::channel();
+        scope.spawn(move || {
+            let caps = FolderCaps::new(&state, None, std::time::Instant::now());
+            let removed = caps.drop("packs", gone);
+            let kept = keep(&state, &other.picked(), CopyFor::Packs).map(|kept| kept.id);
+            done.send((removed, kept)).expect("told");
+        });
+        let meanwhile = finished.recv_timeout(SOON);
+        go_on.send(()).expect("released");
+        let (removed, kept) = meanwhile.expect("nothing waits for the slow copy");
+        assert_eq!(removed, Ok(true));
+        let kept = kept.expect("kept");
+        let slowly = copying.join().expect("ended").expect("kept");
+        let mut both = vec![kept, slowly];
+        both.sort();
+        assert_eq!(slow.store(), both, "both copies and no part of one");
+        for id in both {
+            stored(&slow.state(), &id).expect("sound");
+        }
+    });
+}
+
+#[test]
+fn two_copies_of_one_folder_at_once_leave_one_sound_copy() {
+    let case = Case::new();
+    let (reached, both_wrote) = mpsc::channel();
+    let gate = std::sync::Barrier::new(2);
+    let ids: Vec<String> = std::thread::scope(|scope| {
+        let copies = [(); 2].map(|()| {
+            let (case, gate, reached) = (&case, &gate, reached.clone());
+            scope.spawn(move || {
+                case.keep_watched(&|step| {
+                    if step == Step::Recording {
+                        reached.send(()).expect("told");
+                        gate.wait();
+                    }
+                    Ok(())
+                })
+            })
+        });
+        copies
+            .map(|copy| copy.join().expect("ended").expect("kept"))
+            .to_vec()
+    });
+    assert_eq!(both_wrote.try_iter().count(), 2, "both wrote a copy");
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(case.store(), [ids[0].clone()]);
+    stored(&case.state(), &ids[0]).expect("sound");
+}
+
+#[test]
+fn a_copy_a_running_import_needs_is_not_taken_out() {
+    let case = Case::new();
+    let id = case.keep().expect("kept");
+    let state = case.state();
+    let caps = FolderCaps::new(&state, None, std::time::Instant::now());
+    let needed = Claim::of(state.join(STORE).join(&id));
+    assert_eq!(caps.drop("packs", id.clone()), Ok(false));
+    stored(&state, &id).expect("still there");
+    drop(needed);
+    assert_eq!(caps.drop("packs", id.clone()), Ok(true));
+    assert!(case.store().is_empty());
+}
+
+#[test]
+fn a_copy_a_running_import_needs_stays_when_a_pick_of_it_is_over() {
+    let case = Case::new();
+    let (kept, claim) =
+        super::keep_watched(&case.state(), &case.picked(), CopyFor::Packs, &|_| Ok(()))
+            .expect("kept");
+    let mut db = crate::store::open(&case.state()).expect("the store");
+    let tx = db.transaction().expect("a write");
+    let log = serving::writing(&tx, &Arc::new(Serving::new()));
+    let storage = StorageCaps::new(&log, 1);
+    drop_unused(&case.state(), &storage, &kept.id).expect("read");
+    assert_eq!(case.store(), std::slice::from_ref(&kept.id));
+    drop(claim);
+    drop_unused(&case.state(), &storage, &kept.id).expect("read");
+    assert!(case.store().is_empty());
 }

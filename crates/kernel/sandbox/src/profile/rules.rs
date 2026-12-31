@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::readable::{READ_TIME, UNREAD, read_by_seatbelt};
 use super::*;
 
 /// The rules that have a run open no pipe, and no device but `/dev/null` for reading, since the
@@ -153,6 +155,7 @@ impl ProjectSandbox {
             }
             text.push_str(")\n");
         }
+        text.push_str(&self.hidden_copies_rule());
         if !self.kept_out.is_empty() {
             text.push_str(KEPT_OUT_DENY);
             for path in &self.kept_out {
@@ -709,15 +712,15 @@ impl ProjectSandbox {
             make_config_parents(self.hooks, &self.agent_home, self.engine_home == Some(true))?;
         }
         let profile = self.profile();
+        let hidden = cfg!(target_os = "macos") && !self.hidden.is_empty();
+        let over = |reason| invalid(if hidden { UNREAD } else { reason });
         if !sbpl_overlong(&profile).is_empty() {
-            return Err(invalid(
+            return Err(over(
                 "a path or name in the sandbox profile is longer than Seatbelt reads",
             ));
         }
         if profile.len() > PROFILE_BYTES_MAX {
-            return Err(invalid(
-                "the sandbox profile is larger than its 512 KiB cap",
-            ));
+            return Err(over("the sandbox profile is larger than its 512 KiB cap"));
         }
         let staging = parent.join(format!(".{name}.{}.tmp", std::process::id()));
         let mut file = OpenOptions::new()
@@ -728,8 +731,13 @@ impl ProjectSandbox {
             .open(&staging)?;
         let written = file
             .write_all(profile.as_bytes())
-            .and_then(|()| file.sync_all())
-            .and_then(|()| fs::rename(&staging, &target));
+            .and_then(|()| file.sync_all());
+        let git = self.only_git.as_ref().map(|[git, _]| git.as_path());
+        if hidden && written.is_ok() && !read_by_seatbelt(&staging, git, READ_TIME) {
+            let _ = fs::remove_file(&staging);
+            return Err(invalid(UNREAD));
+        }
+        let written = written.and_then(|()| fs::rename(&staging, &target));
         if let Err(error) = written {
             let _ = fs::remove_file(&staging);
             return Err(error.into());
@@ -798,13 +806,39 @@ impl ProjectSandbox {
             ("LC_ALL", OsString::from("C")),
         ];
         env.extend(crate::toolchains::agent_env(&self.agent_home, &homes));
-        if let Some((cache, uv)) = &self.tool_cache {
-            if *uv {
-                env.push((TOOL_CACHE_ENV[0], cache.join("uv").into_os_string()));
-            }
-            env.push((TOOL_CACHE_ENV[1], cache.join("pnpm-store").into_os_string()));
-        }
+        env.extend(self.cache_env());
         env
+    }
+
+    /// The variables of [`TOOL_CACHE_ENV`]. With a tool cache, uv's cache, pnpm's store and the
+    /// locks of that store lie in it, so agents that share the store share its locks. On macOS
+    /// pnpm's metadata, and its store when there is no tool cache, lie in the `.cache` of the
+    /// agent's home, which [`crate::home_cache`] carries; the owner's terminal home keeps pnpm's
+    /// own places. From a store set here pnpm installs by [`PNPM_IMPORT`]. Output: the variables.
+    fn cache_env(&self) -> Vec<(&'static str, OsString)> {
+        let [uv_cache, pnpm_store, pnpm_metadata, runtime, import] = TOOL_CACHE_ENV;
+        let carried = (cfg!(target_os = "macos") && !self.owner_config)
+            .then(|| self.agent_home.join(".cache"));
+        let mut set: Vec<(&'static str, OsString)> = Vec::new();
+        let store = match (&self.tool_cache, &carried) {
+            (Some((cache, uv)), _) => {
+                if *uv {
+                    set.push((uv_cache, cache.join("uv").into()));
+                }
+                set.push((runtime, cache.join("locks").into()));
+                Some(cache.join("pnpm-store"))
+            }
+            (None, Some(carried)) => Some(carried.join("pnpm-store")),
+            (None, None) => None,
+        };
+        if let Some(store) = store {
+            set.push((pnpm_store, store.into()));
+            set.push((import, PNPM_IMPORT.into()));
+        }
+        if let Some(carried) = carried {
+            set.push((pnpm_metadata, carried.join("pnpm").into()));
+        }
+        set
     }
 
     /// Rebuilds a harness launch command (absolute program, arguments,

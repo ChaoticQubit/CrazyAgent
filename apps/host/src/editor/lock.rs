@@ -54,7 +54,8 @@ pub fn workspace_keys() -> Map<String, Value> {
 }
 
 /// Every locked key with its value: AI, agents, accounts of a marketplace, telemetry,
-/// announcements, updates and automatic tasks off.
+/// announcements, updates and automatic tasks off, a shell of the server ended with the window
+/// that shows it, and a question before a link of a page leaves for the browser.
 pub fn locked() -> Map<String, Value> {
     let below_the_workspace = keys(json!({
         "chat.agent.enabled": false,
@@ -62,6 +63,7 @@ pub fn locked() -> Map<String, Value> {
         "chat.mcp.gallery.enabled": false,
         "window.commandCenter": false,
         "terminal.integrated.initialHint": false,
+        "terminal.integrated.enablePersistentSessions": false,
         "workbench.tips.enabled": false,
         "workbench.welcomePage.extraAnnouncements": false,
         "workbench.welcomePage.walkthroughs.openOnInstall": false,
@@ -72,6 +74,7 @@ pub fn locked() -> Map<String, Value> {
         "extensions.autoUpdate": "off",
         "extensions.autoCheckUpdates": false,
         "task.allowAutomaticTasks": "off",
+        "workbench.trustedDomains.promptInTrustedWorkspace": true,
     }));
     workspace_keys()
         .into_iter()

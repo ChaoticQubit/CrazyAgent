@@ -114,6 +114,8 @@ export const GENERATED = new Map([
   ["plugins/t3/settings-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/usage-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/mcp-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
+  ["plugins/t3/packs-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
+  ["plugins/t3/memory-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/project-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/dashboard-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/github-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],

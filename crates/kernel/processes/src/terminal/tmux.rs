@@ -7,6 +7,7 @@ use super::{
 use super::{LeadPaths, PaneCommand};
 use crate::group::Ending;
 use control::*;
+use ending::*;
 #[cfg(all(test, target_os = "macos"))]
 use groups::*;
 use lines::*;
@@ -172,13 +173,13 @@ type Answer = Result<Lines, HostError>;
 pub struct Confinement {
     pub sandbox_exec: &'static str,
     #[cfg(target_os = "macos")]
-    pub keeper: [&'static str; 6],
+    pub keeper: [&'static str; 7],
     #[cfg(target_os = "macos")]
     pub keeper_deadline_variable: &'static str,
     #[cfg(target_os = "macos")]
     pub keeper_state_variable: &'static str,
     #[cfg(target_os = "macos")]
-    pub pane_shim: [&'static str; 5],
+    pub pane_shim: [&'static str; 6],
     pub variable_allowed: fn(&OsStr, &OsStr) -> bool,
     #[cfg(target_os = "macos")]
     pub unkept_pane: fn(&[String]) -> Option<Vec<String>>,
@@ -425,25 +426,6 @@ impl Tmux {
             .is_ok_and(|metadata| metadata.file_type().is_socket())
     }
 
-    /// Waits until the private server stops listening after kill-server, then
-    /// removes the socket file tmux leaves behind, so `running` reports no server
-    /// and a later `alive` starts none. Output: Ok once it is gone, or
-    /// `terminal_not_answering` when it still listens at the deadline.
-    fn forget_server(&self) -> Result<(), HostError> {
-        let socket = self.socket();
-        let deadline = Instant::now() + REPLY_TIME;
-        while crate::spawn_gate::connect_unix_std(&socket).is_ok() {
-            if Instant::now() >= deadline {
-                return Err(failure("terminal_not_answering"));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if !self.running() {
-            return Ok(());
-        }
-        self.remove_socket()
-    }
-
     /// Removes the socket file an ended server left behind. A teammates' socket stays: once
     /// it is gone a teammate still running could bind a server of its own there, which the
     /// lead's tmux clients would then obey, and the lead's next start names
@@ -606,8 +588,8 @@ impl Tmux {
     /// confined host always connects with -N, so its client, inside the lead's profile, never
     /// starts a server: a lead's own server and its teammates' server start under their
     /// keepers (KEEPER (b), FBTMUX-P1-R1-L1, `Servers`). Takes whether it may start one.
-    /// Output: the control, or a plain code.
-    fn connect(&self, may_start: bool) -> Result<Control, HostError> {
+    /// Output: the control, or a plain code and whether the server ended meanwhile.
+    fn connect_once(&self, may_start: bool) -> Result<Control, Refused> {
         let executable = self
             .executable
             .as_deref()
@@ -617,7 +599,7 @@ impl Tmux {
         if let Ok(metadata) = std::fs::symlink_metadata(&socket)
             && (!metadata.file_type().is_socket() || metadata.uid() != user())
         {
-            return Err(failure("terminal_folder_unsafe"));
+            return Err(failure("terminal_folder_unsafe").into());
         }
         let mut command = match &self.confined {
             Some(profile) => {
@@ -647,7 +629,7 @@ impl Tmux {
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(failure("terminal_unavailable"));
+            return Err(failure("terminal_unavailable").into());
         };
         let state = Arc::new(Mutex::new(State {
             pending: VecDeque::from([Pending::Startup]),
@@ -668,30 +650,31 @@ impl Tmux {
             .is_err()
         {
             control.stop();
-            return Err(failure("terminal_unavailable"));
+            return Err(failure("terminal_unavailable").into());
         }
         let version = control
             .ask(&format!("display-message -p '#{{version}}{FORMAT_END}'"))
-            .map_err(|_| failure("terminal_unavailable"))?;
+            .map_err(refused_as(&control, "terminal_unavailable"))?;
         if version
             .first()
             .and_then(|line| supported(&String::from_utf8_lossy(line)))
             != Some(true)
         {
-            return Err(failure("terminal_tmux_unsupported"));
+            return Err(failure("terminal_tmux_unsupported").into());
         }
         if let Some(pin) = &self.pin
             && let Err(refused) = pinned(&control, pin)
         {
             control.stop();
-            return Err(refused);
+            return Err(refused.into());
         }
         for option in server_options(self.confined.is_some()) {
             control
                 .run(&option)
-                .map_err(|_| failure("terminal_unavailable"))?;
+                .map_err(refused_as(&control, "terminal_unavailable"))?;
         }
-        clear_unmarked_environment(&control)?;
+        clear_unmarked_environment(&control)
+            .map_err(refused_as(&control, "terminal_environment_unclean"))?;
         Ok(control)
     }
 
@@ -863,7 +846,7 @@ impl Tmux {
     /// get those and the tmux variables, and nothing of the engine's. Takes the control
     /// client and the command. Returns Ok, or `terminal_environment_unclean`.
     fn lead_environment(control: &Control, command: &PaneCommand) -> Result<(), HostError> {
-        clear_environment(control)?;
+        clear_environment(control).map_err(|_| failure("terminal_environment_unclean"))?;
         let defaults = TERMINAL_DEFAULTS
             .iter()
             .filter(|(default, _)| !command.env.iter().any(|(name, _)| name == default))
@@ -1041,12 +1024,12 @@ impl Tmux {
             None if pane_env.is_empty() => spawn_line(agent, command, &self.confinement)?,
             None => return Err(failure("terminal_command_invalid")),
         };
-        let control = self.control()?;
         let _one = self
             .spawning
             .lock()
             .map_err(|_| failure("terminal_unavailable"))?;
-        if windows(&control)?.contains(agent) {
+        let (control, alive) = self.listed()?;
+        if alive.contains(agent) {
             return Err(failure("terminal_agent_running"));
         }
         if self.confined.is_some() {
@@ -1451,6 +1434,8 @@ const _: () = assert!(SEND_KEYS_BYTES_MAX <= INPUT_BYTES_MAX);
 
 /// The control client the host drives tmux through and the reader that matches its replies.
 mod control;
+/// How a connect gets past a server that is ending while it connects.
+mod ending;
 /// How the host ends the process groups of the panes it closes and waits for their reapers.
 mod groups;
 /// The tmux command lines the host builds and the screen it renders from a pane.

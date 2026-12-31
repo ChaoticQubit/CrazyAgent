@@ -54,6 +54,45 @@ fn a_sandbox_on_stand_in_hooks_refuses_a_remote_list_past_its_bound() {
     );
 }
 
+/// A sandbox nobody marked is no agent's, whatever its network, and neither is one for the
+/// engine's own process; only [`ProjectSandbox::for_agent`] makes it an agent's.
+#[test]
+fn a_sandbox_is_an_agents_only_once_it_is_marked_as_one() {
+    let (_scratch, [project, home, tmp]) = folders();
+    for network in [
+        SandboxNetwork::Open,
+        SandboxNetwork::Only(Vec::new()),
+        SandboxNetwork::Only(vec![SandboxRemote::AnyHost(443)]),
+    ] {
+        let sandbox = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network).unwrap();
+        assert!(!sandbox.is_agents());
+        assert!(!sandbox.clone().as_job_folder().is_agents());
+        assert!(sandbox.for_agent().is_agents());
+    }
+}
+
+/// A sandbox for the engine's own process cannot be marked as an agent's.
+#[test]
+#[should_panic(expected = "job_folder")]
+fn a_job_folder_is_never_marked_as_an_agents() {
+    let (_scratch, [project, home, tmp]) = folders();
+    let _ = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, SandboxNetwork::Open)
+        .unwrap()
+        .as_job_folder()
+        .for_agent();
+}
+
+/// A sandbox marked as an agent's cannot become one for the engine's own process.
+#[test]
+#[should_panic(expected = "self.agent")]
+fn an_agents_sandbox_never_becomes_a_job_folder() {
+    let (_scratch, [project, home, tmp]) = folders();
+    let _ = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, SandboxNetwork::Open)
+        .unwrap()
+        .for_agent()
+        .as_job_folder();
+}
+
 mod order_tests {
     use super::*;
 
@@ -988,6 +1027,28 @@ fn a_run_narrowed_to_git_starts_no_other_program() {
     let at = text.find(&rule).expect("the rule");
     assert!(!text[at + rule.len()..].contains("(allow process-exec"));
     assert!(!sandbox().profile().contains("(deny process-exec)\n"));
+}
+
+/// A run narrowed to one git that also hides a folder installs.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_run_narrowed_to_git_with_a_hidden_folder_installs() {
+    let (scratch, [project, home, tmp]) = folders();
+    let [private, profiles] = [project.join("private"), tmp.with_file_name("profiles")];
+    fs::create_dir(&private).unwrap();
+    fs::create_dir(&profiles).unwrap();
+    let mut find = std::process::Command::new("/usr/bin/xcrun");
+    let found = kernel_processes::spawn_gate::collected(find.args(["--find", "git"])).unwrap();
+    let git = std::path::PathBuf::from(String::from_utf8(found.stdout).unwrap().trim());
+    let network = SandboxNetwork::Only(Vec::new());
+    let sandbox = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network)
+        .unwrap()
+        .starting_only_git(&git)
+        .unwrap()
+        .hide(&private)
+        .unwrap();
+    sandbox.install(&profiles.join("git.sb")).unwrap();
+    drop(scratch);
 }
 
 /// A run narrowed to one git opens no pipe and no device but `/dev/null`, by the last rules on

@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// The screen permissions on a stem with confirmed verbs that still write without the
 /// owner's confirmation: each with exactly those verbs and why a screen may call them.
-const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 9] = [
+const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 10] = [
     (
         "agent_desk.write",
         &[
@@ -113,6 +113,22 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 9] = [
         "these read, or keep the app's own records; nothing is written to the project or sent \
          to GitHub beyond what the owner approved on the publish sheet, which the github \
          plugin's own tests hold",
+    ),
+    (
+        "packs.write",
+        &[
+            "packs.add_skill",
+            "packs.find_skills",
+            "packs.leave_folder",
+            "packs.look_skills",
+            "packs.remove_hooks",
+            "packs.remove_skill",
+            "packs.switch_hook",
+            "packs.switch_skill",
+        ],
+        "a skill's folder is picked in the app's own dialog and is read, not run; a hook runs only \
+         after the owner approved its command, and these switch or remove what was approved; \
+         looking for or at the owner's own skills copies none, and importing them asks",
     ),
     (
         "projects.write",

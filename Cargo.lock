@@ -888,7 +888,9 @@ dependencies = [
  "crazyagent-plugin-harnesses",
  "crazyagent-plugin-installers",
  "crazyagent-plugin-mcp",
+ "crazyagent-plugin-memory",
  "crazyagent-plugin-model-access",
+ "crazyagent-plugin-packs",
  "crazyagent-plugin-projects",
  "crazyagent-plugin-workflow",
  "crazyagent-sdk",
@@ -945,8 +947,10 @@ name = "crazyagent-kernel-cwd-hold"
 version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-processes",
+ "crazyagent-win-sandbox",
  "rustix 1.1.5",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1191,6 +1195,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-plugin-memory"
+version = "2.5.0"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
 name = "crazyagent-plugin-model-access"
 version = "2.5.0"
 dependencies = [
@@ -1243,6 +1255,7 @@ dependencies = [
 name = "crazyagent-tui"
 version = "2.5.0"
 dependencies = [
+ "alacritty_terminal",
  "crazyagent-bus-gateway",
  "crazyagent-host",
  "crazyagent-host-client",
@@ -1251,9 +1264,11 @@ dependencies = [
  "crazyagent-kernel-security",
  "crazyagent-ui",
  "crossterm",
+ "icu_properties",
  "libc",
  "ratatui",
  "rquickjs",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "tempfile",
@@ -1265,6 +1280,7 @@ dependencies = [
 name = "crazyagent-ui"
 version = "2.5.0"
 dependencies = [
+ "crazyagent-sdk",
  "serde",
  "serde_json",
 ]
@@ -1274,8 +1290,17 @@ name = "crazyagent-win-sandbox"
 version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "crazyagent-win-setup"
+version = "2.5.0"
+dependencies = [
+ "crazyagent-win-sandbox",
  "windows-sys 0.61.2",
 ]
 

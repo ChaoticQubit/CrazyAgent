@@ -1,4 +1,5 @@
 mod parts;
+mod skills;
 mod words;
 
 use super::{Phase, Session, Slot, Waiting, answer_of, code_of, failed, lock};
@@ -159,7 +160,7 @@ fn want(capability: &str, reply: &Value) -> Option<Want> {
 }
 
 /// One call held until the owner answers: the plugin, its slot and release count, the session
-/// that made it, and the capability and input exactly as the wire carries them.
+/// that made it, and the capability and input exactly as the wire will carry them.
 struct Held {
     plugin: String,
     slot: Arc<Slot>,
@@ -214,7 +215,8 @@ fn answered(reply: Value) -> Value {
 }
 
 impl Session {
-    /// Holds a call the host refused until the owner confirms it or types its key. Inputs: the call as sent,
+    /// Holds a call the host refused until the owner confirms it or types its key. An import of
+    /// skills is held with the digests of the files the host sees now. Inputs: the call as sent,
     /// its capability and input text and the host's reply. Output: the ask for the frame, or
     /// none when the reply asks nothing of the owner or too many calls already wait.
     pub(super) async fn ask_of(
@@ -232,11 +234,19 @@ impl Session {
             Want::Folder { .. } => return None,
         };
         let action = words::action_of(named)?;
-        let sent_input = serde_json::from_str::<Value>(input).ok()?;
-        let detail = serde_json::to_string_pretty(&sent_input).ok()?;
+        let mut sent_input = serde_json::from_str::<Value>(input).ok()?;
         if lock(&self.asks).held.len() >= ASKS_MAX {
             return None;
         }
+        let drawn = match capability {
+            skills::IMPORT => self.look_at_skills(&sent.plugin, &mut sent_input).await,
+            _ => sent_input.clone(),
+        };
+        let bound = match capability {
+            skills::IMPORT => sent_input.to_string(),
+            _ => input.to_owned(),
+        };
+        let detail = serde_json::to_string_pretty(&sent_input).ok()?;
         let sheet = match &want {
             Want::Key { asker, .. } => {
                 let label = if words::bundled(asker) {
@@ -254,7 +264,7 @@ impl Session {
                 sheet.rows.insert(0, (label, asker.clone()));
                 sheet
             }
-            Want::Confirm | Want::Folder { .. } => self.rows(action, &sent_input).await,
+            Want::Confirm | Want::Folder { .. } => self.rows(action, &drawn).await,
         };
         let mut sheet = sheet;
         if capability == RESTART_ENGINE
@@ -299,7 +309,7 @@ impl Session {
             generation: sent.generation,
             session: sent.session,
             capability: capability.to_owned(),
-            input: input.to_owned(),
+            input: bound,
             want,
         };
         asks.held.insert(ticket, held);
@@ -331,8 +341,11 @@ impl Session {
             | Folder::SetHome
             | Folder::MoveHome
             | Folder::CopyIn
-            | Folder::KeepPlace
-            | Folder::KeepCopy => String::new(),
+            | Folder::KeepPlace => String::new(),
+            Folder::KeepCopy => match (input["for"].as_str(), input.as_object()) {
+                (Some(purpose), Some(fields)) if fields.len() == 1 => purpose.to_owned(),
+                _ => return answered(failed("sdk_input_invalid")),
+            },
             Folder::FindProject => match (input["project"].as_str(), input.as_object()) {
                 (Some(project), Some(fields)) if fields.len() == 1 => project.to_owned(),
                 _ => return answered(failed("sdk_input_invalid")),
@@ -364,7 +377,10 @@ impl Session {
             "action": action.action,
             "words": action.change,
             "rows": shown_rows(rows),
-            "detail": if folder == Folder::FindProject { String::new() } else { ui::visible_text(&detail) },
+            "detail": match folder {
+                Folder::FindProject | Folder::KeepCopy => String::new(),
+                _ => ui::visible_text(&detail),
+            },
             "review": folder == Folder::MoveHome,
         });
         let held = Held {
@@ -734,11 +750,11 @@ impl Session {
                 let value = match folder {
                     Folder::New => Some(held.input),
                     Folder::NewDemo => Some(String::new()),
+                    Folder::KeepCopy => chosen.map(|path| json!([held.input, path]).to_string()),
                     Folder::SetHome
                     | Folder::MoveHome
                     | Folder::CopyIn
                     | Folder::KeepPlace
-                    | Folder::KeepCopy
                     | Folder::Trash
                     | Folder::MoveProject
                     | Folder::CopyProject
@@ -795,7 +811,7 @@ impl Session {
         };
         if picked["done"] == true {
             let mut added = serde_json::Map::new();
-            for key in ["folder", "copying"] {
+            for key in ["folder", "copying", "left_out", "left_out_count"] {
                 if let Some(value) = picked.get(key) {
                     added.insert(key.to_owned(), value.clone());
                 }

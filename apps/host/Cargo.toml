@@ -16,6 +16,9 @@ path = "src/main.rs"
 [features]
 test-support = []
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(windows_agents)"] }
+
 [dependencies]
 base64 = "=0.22.1"
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
@@ -35,6 +38,8 @@ crazyagent-plugin-app-settings = { path = "../../plugins/t2/app-settings" }
 crazyagent-plugin-github = { path = "../../plugins/t2/github" }
 crazyagent-plugin-installers = { path = "../../plugins/t2/installers" }
 crazyagent-plugin-mcp = { path = "../../plugins/t2/mcp" }
+crazyagent-plugin-memory = { path = "../../plugins/t2/memory" }
+crazyagent-plugin-packs = { path = "../../plugins/t2/packs" }
 crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
 crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
 crazyagent-plugin-workflow = { path = "../../plugins/t1/workflow" }
@@ -63,8 +68,8 @@ sha2 = "=0.10.9"
 crazyagent-win-sandbox = { path = "../../crates/crazyagent-win-sandbox" }
 
 [dev-dependencies]
-crazyagent-kernel-processes = { path = "../../crates/kernel/processes", features = ["test-support"] }
 crazyagent-host = { path = ".", features = ["test-support"] }
+crazyagent-kernel-storage = { path = "../../crates/kernel/storage", features = ["test-support"] }
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
 crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox", features = ["test-support"] }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["hooks"] }

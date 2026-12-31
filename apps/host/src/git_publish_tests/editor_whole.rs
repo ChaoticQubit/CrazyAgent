@@ -111,7 +111,7 @@ impl Editor {
         let case = Arc::new(case);
         let held = tempfile::Builder::new()
             .prefix("ca-ew-")
-            .tempdir_in("/private/tmp")
+            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
             .unwrap();
         let mut bridge = None;
         let desk = Desk::around(held, case.project.clone(), |folder, tmp| {

@@ -935,3 +935,79 @@ fn a_web_address_is_public_and_never_this_machine() {
     }
     assert!(public_address("93.184.216.34".parse().unwrap()));
 }
+
+/// Waits a while on `far`, which hears nothing and no close: the other end is by then inside
+/// its own wait. Input: a socket nothing is due on.
+#[cfg(target_os = "macos")]
+fn quiet(mut far: &TcpStream) {
+    use std::io::Read;
+    far.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let heard = far.read(&mut [0_u8; 1]).map_err(|error| error.kind());
+    assert_eq!(heard, Err(std::io::ErrorKind::WouldBlock));
+    far.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+}
+
+/// Two connected loopback sockets, the first as the proxy holds it. Output: both ends.
+#[cfg(target_os = "macos")]
+fn looked_at() -> (TcpStream, TcpStream) {
+    let any = (std::net::Ipv4Addr::LOCALHOST, 0);
+    let listener = spawn_gate::bind_tcp_std(any).unwrap();
+    let far = spawn_gate::connect_tcp_std(listener.local_addr().unwrap()).unwrap();
+    let (held, _) = spawn_gate::accept_tcp_std(&listener).unwrap();
+    assert_eq!(
+        crate::marked::mark_closing(&held),
+        Some(rustix::io::Errno::BADF.raw_os_error())
+    );
+    far.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    (held, far)
+}
+
+/// A program that reads the records of a tunnel's sockets while a process closes its copies
+/// makes every waiting read and write of them fail. The handshake is still read, and the tunnel
+/// still carries both ways, past a reader slower than the sender.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_tunnel_another_program_looked_at_is_still_read_and_carried() {
+    let deadline = || Instant::now() + Duration::from_secs(10);
+
+    let (held, mut far) = looked_at();
+    let harness = std::thread::spawn(move || {
+        quiet(&far);
+        far.write_all(b"CONNECT a:443 HTTP/1.1\r\n\r\n\x16\x03\x01\x00\x01")
+            .unwrap();
+        quiet(&far);
+        far.write_all(b"x").unwrap();
+        far
+    });
+    let (head, rest) = read_head(&held, deadline()).unwrap();
+    assert!(head.starts_with("CONNECT a:443"));
+    let (record, end) = read_record(&held, rest, deadline()).unwrap();
+    assert_eq!((record.len(), end), (6, 6));
+    drop(harness.join().unwrap());
+
+    let (client, mut harness) = looked_at();
+    let (upstream, mut model) = looked_at();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let tunnel = std::thread::spawn(move || pump(client, upstream, &stopped));
+    quiet(&model);
+    harness.write_all(b"ask").unwrap();
+    let mut heard = [0_u8; 3];
+    model.read_exact(&mut heard).unwrap();
+    assert_eq!(&heard, b"ask");
+    let asked = model.try_clone().unwrap();
+    let answer = vec![7_u8; 8 << 20];
+    let said = answer.clone();
+    let model = std::thread::spawn(move || {
+        model.write_all(&said).unwrap();
+        model
+    });
+    quiet(&asked);
+    let mut got = vec![0_u8; answer.len()];
+    harness.read_exact(&mut got).unwrap();
+    assert!(got == answer);
+    stop.store(true, Ordering::SeqCst);
+    drop(model.join().unwrap());
+    tunnel.join().unwrap();
+}

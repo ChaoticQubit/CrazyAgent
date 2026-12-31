@@ -167,3 +167,21 @@ fn a_folder_of_links_that_cannot_be_read_does_not_stop_a_move() {
     mode(0o755);
     assert_eq!(done, Ok(["worktrees".into()].into()));
 }
+
+#[test]
+fn a_copy_set_aside_to_be_deleted_is_passed_over_by_a_move_and_no_other_is() {
+    let held = tempfile::tempdir().unwrap();
+    let base = held.path().canonicalize().unwrap();
+    let (from, to) = (base.join("old"), base.join("new"));
+    let place = to.join(".crazyagent/worktrees");
+    let link = format!("gitdir: {}/.git/worktrees/ag-1\n", from.display());
+    for name in ["ag-1", "ag-1-removed-5", "theirs-removed-5"] {
+        fs::create_dir_all(place.join(name)).unwrap();
+        fs::write(place.join(name).join(".git"), &link).unwrap();
+    }
+    relink(&from, &to).unwrap();
+    let now = |name: &str| fs::read_to_string(place.join(name).join(".git")).unwrap();
+    assert!(now("ag-1").contains("/new/"));
+    assert!(now("theirs-removed-5").contains("/new/"));
+    assert_eq!(now("ag-1-removed-5"), link);
+}

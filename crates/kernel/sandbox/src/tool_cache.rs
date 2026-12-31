@@ -2,6 +2,7 @@ use crate::policy::{AgentAccess, ToolCacheScope};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
@@ -11,6 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const FOLDER: &str = "tool-cache";
 pub const UV: &str = "uv";
 pub const PNPM: &str = "pnpm-store";
+/// Where pnpm keeps the locks of the store beside it.
+pub const LOCKS: &str = "locks";
 pub const MARKER: &str = ".git";
 pub const MARKER_TARGET: &str = "/dev/null";
 const BUCKETS_MAX: usize = 16;
@@ -30,7 +33,7 @@ static PRIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A count of this process's own, which names each staging file and each cache set aside.
 static STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-const OPEN_FOLDER: OFlags = OFlags::RDONLY
+pub(crate) const OPEN_FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
@@ -88,23 +91,35 @@ pub struct Prepared {
 
 /// The folder name of one launch's tool cache inside its project's folder: none at Full
 /// access, which gets no cache; under Shared the level and the shape; under One per agent
-/// the level and the agent, so an agent's cache does not follow it to a wider level.
-/// Inputs: the setting, the level, the shape and the agent's id. Output: a plain name, or
-/// None.
+/// the level and the agent, so an agent's cache does not follow it to a wider level. Each also
+/// holds a digest of what the run is given, so runs given different things have different names.
+/// Inputs: the setting, the level, the shape, the agent's id and all that decides what the run
+/// can reach, as text. Output: a plain name, or None.
 pub fn key(
     scope: ToolCacheScope,
     access: AgentAccess,
     shape: CacheShape,
     agent: &str,
+    given: &str,
 ) -> Option<String> {
-    let level = access.id().replace('_', "-");
-    let key = match (access, scope) {
+    let start = match (access, scope) {
         (AgentAccess::Full, _) => return None,
-        (_, ToolCacheScope::Shared) => format!("{level}-{}", shape.id()),
-        (_, ToolCacheScope::PerAgent) => format!("{level}-agent-{}", digest(agent, 16)),
+        (_, ToolCacheScope::Shared) => format!("{}-{}", level(access), shape.id()),
+        (_, ToolCacheScope::PerAgent) => own_name(access, agent),
     };
-    assert!(plain_name(&key));
+    let key = format!("{start}-{}", digest(given, 16));
+    assert!(plain_name(&key) && key.len() + "-0".len() <= NAME_BYTES_MAX);
     Some(key)
+}
+
+/// A level as a part of a folder name.
+fn level(access: AgentAccess) -> String {
+    access.id().replace('_', "-")
+}
+
+/// What the name of every cache One per agent gives an agent at one level starts with.
+fn own_name(access: AgentAccess, agent: &str) -> String {
+    format!("{}-agent-{}", level(access), digest(agent, 16))
 }
 
 /// The folder holding one project's tool caches and their priming records,
@@ -117,7 +132,7 @@ pub fn project_folder(runtime: &Path, project: &str) -> PathBuf {
 
 /// The first `length` hex digits of the SHA-256 of `text`, a plain folder name for an id of
 /// any form. Inputs: the text and the length. Output: the digits.
-fn digest(text: &str, length: usize) -> String {
+pub(crate) fn digest(text: &str, length: usize) -> String {
     let hex: String = Sha256::digest(text.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -137,7 +152,8 @@ fn plain_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// Sets aside the caches One per agent gave some agents of one project, at every level, each in
+/// Sets aside the caches One per agent gave some agents of one project, at every level and
+/// whatever their runs were given, and the shelves of their home caches, each in
 /// one rename into the tool cache folder, so it returns at once; [`sweep_removed`] deletes them.
 /// A shared cache stays, since other agents of its level use it. No link is followed: a link in a
 /// cache's place is moved as it is, and a link or another user's folder above the caches fails
@@ -155,14 +171,17 @@ pub fn set_aside_agents(
     let Some(owned) = existing_engine_folder(&tools, &digest(project, 32))? else {
         return Ok(());
     };
+    let held = names(&owned)?;
     for agent in agents {
-        for access in AgentAccess::ALL {
-            let shape = CacheShape::Worktree;
-            if let Some(key) = key(ToolCacheScope::PerAgent, access, shape, agent) {
-                for name in cache_names(&key) {
-                    set_aside(&tools, &owned, &name)?;
-                }
-            }
+        crate::home_cache::set_aside_shelves(&tools, &owned, agent)?;
+        let own = AgentAccess::ALL.map(|access| own_name(access, agent));
+        let theirs = |name: &str| {
+            own.iter()
+                .filter_map(|own| name.strip_prefix(own.as_str()))
+                .any(|rest| rest.is_empty() || rest.starts_with('-'))
+        };
+        for name in held.iter().filter(|name| theirs(name)) {
+            set_aside(&tools, &owned, name)?;
         }
     }
     Ok(())
@@ -186,13 +205,21 @@ pub fn set_aside_projects(runtime: &Path, kept: &[String]) -> Result<(), &'stati
     Ok(())
 }
 
+/// Whether a name is one [`set_aside`] gives: its mark, a process, a time and a count.
+fn is_set_aside(name: &str) -> bool {
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    name.strip_prefix(REMOVED)
+        .is_some_and(|rest| rest.split('-').count() == 3 && rest.split('-').all(number))
+}
+
 /// Deletes everything set aside, through the hooks' removal, which opens what an agent shut and
-/// follows no link. What an earlier run did not finish goes too. One sweep runs at a time.
-/// Inputs: the hooks and the engine runtime folder. Output: Ok once nothing is left, else the
+/// follows no link. What an earlier run did not finish goes too. One sweep runs at a time. What
+/// is refused once is left alone until the host starts again. Inputs: the hooks and the engine
+/// runtime folder. Output: Ok once nothing is left but what an earlier sweep reported, else the
 /// last refusal's code, the other folders still deleted.
 pub fn sweep_removed(hooks: &ToolCacheHooks, runtime: &Path) -> Result<(), &'static str> {
-    static SWEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = SWEEPING
+    static REFUSED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+    let mut refused = REFUSED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(tools) = existing_tools(runtime)? else {
@@ -200,7 +227,8 @@ pub fn sweep_removed(hooks: &ToolCacheHooks, runtime: &Path) -> Result<(), &'sta
     };
     let mut ended = Ok(());
     for name in names(&tools)? {
-        if !name.starts_with(REMOVED) {
+        let place = runtime.join(FOLDER).join(&name);
+        if !is_set_aside(&name) || refused.contains(&place) {
             continue;
         }
         let gone = match rustix::fs::statat(&tools, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
@@ -210,13 +238,16 @@ pub fn sweep_removed(hooks: &ToolCacheHooks, runtime: &Path) -> Result<(), &'sta
             _ => rustix::fs::unlinkat(&tools, name.as_str(), AtFlags::empty())
                 .map_err(|_| "tool_cache_removal_failed"),
         };
+        if gone.is_err() {
+            refused.insert(place);
+        }
         ended = gone.and(ended);
     }
     ended
 }
 
 /// The engine's open tool cache folder, or none when nothing was ever cached.
-fn existing_tools(runtime: &Path) -> Result<Option<OwnedFd>, &'static str> {
+pub(crate) fn existing_tools(runtime: &Path) -> Result<Option<OwnedFd>, &'static str> {
     match rustix::fs::open(runtime, OPEN_FOLDER, Mode::empty()) {
         Ok(base) => existing_engine_folder(&base, FOLDER),
         Err(Errno::NOENT) => Ok(None),
@@ -224,18 +255,23 @@ fn existing_tools(runtime: &Path) -> Result<Option<OwnedFd>, &'static str> {
     }
 }
 
-/// The names in an open folder that are text.
-fn names(folder: &OwnedFd) -> Result<Vec<String>, &'static str> {
+/// The names in an open folder, refused when one cannot be read or is not text, so a caller
+/// never acts on a part of them.
+pub(crate) fn names(folder: &OwnedFd) -> Result<Vec<String>, &'static str> {
     let listed = rustix::fs::Dir::read_from(folder).map_err(|_| "tool_cache_removal_failed")?;
-    Ok(listed
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().to_str().ok().map(str::to_owned))
-        .collect())
+    listed
+        .map(|entry| {
+            let entry = entry.map_err(|_| "tool_cache_removal_failed")?;
+            let name = entry.file_name().to_str();
+            name.map(str::to_owned)
+                .map_err(|_| "tool_cache_removal_failed")
+        })
+        .collect()
 }
 
 /// Renames one entry of `parent` to a name of its own in the tool cache folder. A folder shut
 /// against its owner is opened first, since macOS refuses to move it shut.
-fn set_aside(tools: &OwnedFd, parent: &OwnedFd, name: &str) -> Result<(), &'static str> {
+pub(crate) fn set_aside(tools: &OwnedFd, parent: &OwnedFd, name: &str) -> Result<(), &'static str> {
     let found = match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(found) => found,
         Err(Errno::NOENT) => return Ok(()),
@@ -286,8 +322,8 @@ pub fn warm(
     write_record(&tools, RECORD, &identity, &buckets)
 }
 
-/// Makes, or finds, the tool cache `<project folder>/<key>` for one launch, with `uv` and
-/// `pnpm-store` folders inside, and, when [`warm`] has recorded the given uv binary, a `.git`
+/// Makes, or finds, the tool cache `<project folder>/<key>` for one launch, with `uv`,
+/// `pnpm-store` and `locks` folders inside, and, when [`warm`] has recorded the given uv binary, a `.git`
 /// link to exactly `/dev/null` in each cache bucket uv makes a `.git` file in, so uv runs under
 /// the deny of `.git` in every writable root that is not a working tree, with no exemption. It
 /// starts no program. Every folder is made and opened one part at a time with no link followed,
@@ -348,6 +384,7 @@ fn filled(
 ) -> Result<(), &'static str> {
     let cache = reopened(hooks, engine_folder(owned, name)?)?;
     agent_folder(hooks, &cache, PNPM)?;
+    agent_folder(hooks, &cache, LOCKS)?;
     let store = agent_folder(hooks, &cache, UV)?;
     for bucket in buckets {
         marker(&agent_folder(hooks, &store, bucket)?)?;
@@ -358,7 +395,7 @@ fn filled(
 /// Makes or opens one of the engine's own folders below `parent` with no link followed, and
 /// accepts it only as a folder of this user that nobody else may enter. Inputs: the open
 /// parent and the name. Output: the open folder, or the plain code that refused it.
-fn engine_folder(parent: &OwnedFd, name: &str) -> Result<OwnedFd, &'static str> {
+pub(crate) fn engine_folder(parent: &OwnedFd, name: &str) -> Result<OwnedFd, &'static str> {
     engine_owned(open_folder(parent, name)?)
 }
 
@@ -366,7 +403,10 @@ fn engine_folder(parent: &OwnedFd, name: &str) -> Result<OwnedFd, &'static str> 
 /// followed, by the rule [`engine_folder`] applies, and makes none. Inputs: the open parent
 /// and a plain name. Output: the open folder, None when nothing has the name, else
 /// `tool_cache_link`, `tool_cache_unmade` or `tool_cache_folder_refused`.
-fn existing_engine_folder(parent: &OwnedFd, name: &str) -> Result<Option<OwnedFd>, &'static str> {
+pub(crate) fn existing_engine_folder(
+    parent: &OwnedFd,
+    name: &str,
+) -> Result<Option<OwnedFd>, &'static str> {
     assert!(plain_name(name), "{name}");
     match rustix::fs::openat(parent, name, OPEN_FOLDER, Mode::empty()) {
         Ok(folder) => engine_owned(folder).map(Some),
@@ -429,8 +469,9 @@ fn agent_folder(
 }
 
 /// Gives an open folder of the cache agents write back to its owner: clears the immutable and
-/// append-only flags an agent may set on it and owner rwx it took away, so no agent at a Shared key
-/// keeps every later launch there from making what it needs inside. A folder of another user keeps
+/// append-only flags an agent may set on it, owner rwx it took away and writing it gave to others,
+/// so no agent at a Shared key keeps every later launch there from making what it needs inside, or
+/// pnpm from locking in a folder it takes only while no one else can write it. A folder of another user keeps
 /// its mode. A link pinned in a folder's place, or an entry pinned at mode 000, cannot be unpinned
 /// safely and still refuses the cache. Input: the open folder. Output: the folder, or
 /// `tool_cache_unmade`.
@@ -438,7 +479,7 @@ fn reopened(hooks: &ToolCacheHooks, folder: OwnedFd) -> Result<OwnedFd, &'static
     (hooks.unpin)(folder.as_fd(), ".");
     let stat = rustix::fs::fstat(&folder).map_err(|_| "tool_cache_unmade")?;
     if stat.st_uid == rustix::process::geteuid().as_raw()
-        && u32::from(stat.st_mode) & 0o700 != 0o700
+        && u32::from(stat.st_mode) & 0o722 != 0o700
     {
         rustix::fs::fchmod(&folder, Mode::RWXU).map_err(|_| "tool_cache_unmade")?;
     }

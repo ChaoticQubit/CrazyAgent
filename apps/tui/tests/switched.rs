@@ -124,7 +124,7 @@ fn a_link_to_a_switched_off_page_says_so_and_leads_to_app_plugins() {
     settle(&mut app);
     let shown = text(&mut app);
     assert!(
-        shown.contains("The plugin \"Questions[2J\" is switched off."),
+        shown.contains("The plugin \"Questions\\u001b[2J\" is switched off."),
         "{shown}"
     );
     assert!(!shown.contains("later build"), "{shown}");

@@ -654,6 +654,8 @@ fn a_name_is_reached_over_tls_at_the_address_looked_up_and_only_with_its_own_cer
         let server = behind("docs", &url, &[("Authorization", PLAIN_KEY)]);
         let relay = ServerRelay::reaching(vec![server], outside).expect("a relay");
         let said = whole(ask(&relay, "POST /docs", &token(&relay, "docs"), "", "{}"));
+        let ended = || child.try_wait().is_ok_and(|status| status.is_some());
+        let _ = poll_until(Instant::now() + WAIT, ended);
         let _ = child.kill();
         let sent = child.wait_with_output().expect("ended").stdout;
         let sent = String::from_utf8_lossy(&sent);

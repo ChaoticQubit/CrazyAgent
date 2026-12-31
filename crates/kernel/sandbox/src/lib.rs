@@ -35,6 +35,9 @@ pub mod grants;
 /// A project's hidden folders: the bounds, the digest a launch records, the check that git
 /// tracks none of them and the list of engine runs that can still open one.
 pub mod hidden_paths;
+/// The shelf where a macOS agent's `.cache` and npm cache wait between two runs.
+#[cfg(target_os = "macos")]
+pub mod home_cache;
 /// What this Linux holds for an agent beyond its Landlock rules: namespaces, signal scope,
 /// the call supervisor, root, AppArmor and its own network.
 pub mod host;
@@ -102,11 +105,13 @@ pub mod windows;
 
 #[cfg(test)]
 mod low_ports_tests;
+/// The test agents rows start under the real project profile: a private project, home,
+/// peer home and engine runtime, and a shell run inside the sandbox.
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub mod marked;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "../../../test_support/poll_support/mod.rs"]
 mod poll_support;
-/// The test agents rows start under the real project profile: a private project, home,
-/// peer home and engine runtime, and a shell run inside the sandbox.
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 pub mod test_agent;
 /// The stand-in profile hooks test rows build sandboxes on, in place of a product's real
