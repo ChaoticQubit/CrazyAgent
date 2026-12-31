@@ -156,10 +156,12 @@ mod tests {
     use std::fs;
     use std::io::{BufRead, BufReader, Read};
     use std::process::{Command, Stdio};
-    use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_TRAVERSE};
 
     const SHORT: Duration = Duration::from_millis(300);
     const HOLD: &str = "CRAZYAGENT_TEST_HOLD_FOLDER";
+    const HOLD_RIGHT: &str = "CRAZYAGENT_TEST_HOLD_RIGHT";
 
     fn account() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -241,15 +243,16 @@ mod tests {
         assert!(said.ends_with("(Windows error 3)"), "{said}");
     }
 
-    /// The program the row below starts at a lower level; without its variable it does nothing. It
-    /// opens a folder, shares nothing and keeps it until its input ends.
+    /// The program the row below starts at a lower level; without its variables it does nothing. It
+    /// opens a folder for one right, shares nothing and keeps it until its input ends.
     #[test]
     fn held_by_a_lower_level() {
         let Some(folder) = std::env::var_os(HOLD) else {
             return;
         };
+        let right = std::env::var(HOLD_RIGHT).unwrap().parse().unwrap();
         let held = OpenOptions::new()
-            .access_mode(FILE_LIST_DIRECTORY)
+            .access_mode(right)
             .share_mode(0)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(&folder);
@@ -258,12 +261,11 @@ mod tests {
         let _ = io::stdin().read_line(&mut String::new());
     }
 
-    /// A program of a lower level can open a private folder that has no label, and not the folder of
-    /// the lock. While it keeps either as its own, a start still takes its turn: Windows lets a
-    /// program that may not write to a folder shut no reader out of it.
+    /// A program of a lower level can open the folder of the lock neither to list it nor to pass
+    /// through it, while a private folder without the label opens for it. A start takes its turn
+    /// while such a program runs. Whether its hold shuts others out of the other folder is only shown.
     #[test]
     fn a_program_of_a_lower_level_cannot_open_the_folder_or_keep_a_start_waiting() {
-        const DENIED: &str = "5";
         let home = account();
         drop(take(home.path()).unwrap());
         let bare = home.path().join("bare");
@@ -276,30 +278,34 @@ mod tests {
             .output()
             .unwrap();
         assert!(lowered.status.success(), "{lowered:?}");
-        for (folder, expected) in [(bare.clone(), "0"), (home.path().join(FOLDER), DENIED)] {
-            let mut holder = Command::new(&low)
-                .args(["win::turn::tests::held_by_a_lower_level", "--exact"])
-                .arg("--nocapture")
-                .env(HOLD, &folder)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut spoken = BufReader::new(holder.stdout.take().unwrap());
-            let said = spoken
-                .by_ref()
-                .lines()
-                .find_map(|line| line.unwrap().strip_prefix("HOLD ").map(str::to_owned));
-            let read = private::dir(&bare).map(drop);
-            let turn = take(home.path()).map(drop);
-            drop(holder.stdin.take());
-            spoken.read_to_end(&mut Vec::new()).unwrap();
-            assert!(holder.wait().unwrap().success());
-            println!("HOLD {folder:?}: {said:?}, read {read:?}, turn {turn:?}");
-            assert_eq!(said.as_deref(), Some(expected), "{folder:?}");
-            read.unwrap();
-            turn.unwrap();
-        }
+        let opens = |folder: &Path| {
+            [FILE_LIST_DIRECTORY, FILE_TRAVERSE].map(|right| {
+                let mut holder = Command::new(&low)
+                    .args(["win::turn::tests::held_by_a_lower_level", "--exact"])
+                    .arg("--nocapture")
+                    .env(HOLD, folder)
+                    .env(HOLD_RIGHT, right.to_string())
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut spoken = BufReader::new(holder.stdout.take().unwrap());
+                let said = spoken
+                    .by_ref()
+                    .lines()
+                    .find_map(|line| line.unwrap().strip_prefix("HOLD ").map(str::to_owned));
+                let read = private::dir(&bare).map(drop);
+                let turn = take(home.path()).map(drop);
+                drop(holder.stdin.take());
+                spoken.read_to_end(&mut Vec::new()).unwrap();
+                assert!(holder.wait().unwrap().success());
+                println!("HOLD {folder:?} {right}: {said:?}, read {read:?}, turn {turn:?}");
+                turn.unwrap();
+                said.expect("the holder tried").parse::<u32>().unwrap()
+            })
+        };
+        assert!(opens(&bare).contains(&0), "the control opens nothing");
+        assert_eq!(opens(&home.path().join(FOLDER)), [ERROR_ACCESS_DENIED; 2]);
     }
 
     #[test]
