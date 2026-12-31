@@ -133,6 +133,9 @@ pub(crate) struct Record {
     /// How far the deletion of the agent's copy is.
     #[serde(default, alias = "copy_goes", deserialize_with = "removal")]
     pub(crate) removal: Removal,
+    /// When that deletion began, in milliseconds since the epoch, or 0 when the record does not say.
+    #[serde(default)]
+    pub(crate) removal_ms: u64,
     /// The chosen branch an accept landed on, none when it went to `target`.
     #[serde(default)]
     pub(crate) landed_on: Option<String>,

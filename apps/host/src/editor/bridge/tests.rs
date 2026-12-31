@@ -31,6 +31,7 @@ fn agent(id: &str, project: &str, task: &str, started_ms: u64) -> Agent {
         started_ms,
         session: true,
         refused: None,
+        copy_left: false,
     }
 }
 

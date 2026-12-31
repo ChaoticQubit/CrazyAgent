@@ -4,10 +4,11 @@ use landing::Verb;
 use landing::diff::{self, RawChange};
 use sdk::Refusal;
 
+use super::super::aside::late::Since;
 use super::super::git::{FAILED, Git};
 use super::super::reads::READING;
 use super::super::records::Record;
-use super::super::{AgentCaps, Held, failed};
+use super::super::{AgentCaps, Held, failed, now_ms};
 use super::ignored::Ignored;
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
@@ -195,7 +196,8 @@ impl AgentCaps {
     /// diff was read at, empty for changes the owner could not be shown, of which what git cannot
     /// read is lost. The copy is read, looked through and deleted while every other agent goes on,
     /// and it is staged once more before anything is taken out of it. While something is lost it is
-    /// refused with everything back in the copy, and what is lost is held. With `without`, the lines
+    /// refused with everything back in the copy, and what is lost is held. What is written into the copy
+    /// from the look on keeps it, beside the others and told of. With `without`, the lines
     /// the owner read of what is held, it goes on, and is refused when they are others now.
     pub(in super::super) fn discard_of(
         &self,
@@ -209,6 +211,7 @@ impl AgentCaps {
         let moved = self.may_discard(&mut held, id, shown)?;
         let record = Self::record(&held, id)?;
         let ignored = Ignored::open(&record).map_err(failed)?;
+        let looked = now_ms();
         let git = self.git(&record.root);
         let rest = held.apart(|| {
             at("copy apart");
@@ -243,7 +246,11 @@ impl AgentCaps {
         match done {
             Ok((part, record)) => {
                 held.apart(|| ignored.dropped(part));
-                let removed = self.deleted(&mut held, &record);
+                let since = Since {
+                    files: looked,
+                    folders: record.removal_ms,
+                };
+                let removed = self.deleted(&mut held, &record, Some(since));
                 self.disk_told(&record, removed).map_err(failed)
             }
             Err(refused) => {

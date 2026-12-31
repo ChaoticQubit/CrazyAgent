@@ -518,3 +518,41 @@ fn one_cache_per_agent_stops_only_an_agent_that_shares_one() {
         assert_eq!(listed.items[0].state, state, "{before:?} to {after:?}");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_start_and_a_shell_say_what_is_wrong_with_a_hidden_folder() {
+    for (folder, code) in [
+        ("gone", "hidden_path_missing"),
+        ("kept.txt", "hidden_path_not_folder"),
+        ("tracked", "hidden_path_tracked"),
+    ] {
+        let mut case = Case::new();
+        std::fs::create_dir(case.project.join("tracked")).expect("a folder");
+        std::fs::write(case.project.join("tracked/file"), "a\n").expect("a file");
+        git(&case.project, &["add", "-A"]);
+        let record = serde_json::json!({
+            "policy": null, "read_paths": [], "hidden_paths": [case.project.join(folder)],
+            "version": 1,
+        });
+        let storage = Arc::new(Mutex::new(TestStorage::new()));
+        {
+            let storage = storage.lock().expect("storage");
+            storage.writable.set(true);
+            let record = serde_json::to_vec(&record).expect("a record");
+            storage
+                .put("host_policy", "p1".to_owned(), record)
+                .expect("saved");
+        }
+        case.caps.projects = Box::new(Recorded(case.project.clone(), storage));
+        case.fake("claude", WAITS);
+        let failed = Refusal::Failed { code: code.into() };
+        assert_eq!(case.start().map(|agent| agent.state), Err(failed.clone()));
+        let shell = crate::agents::terminal::Action::Shell {
+            project: "p1".into(),
+            rows: 24,
+            cols: 80,
+        };
+        assert_eq!(case.caps.terminal(shell).map(|_| ()), Err(failed));
+    }
+}

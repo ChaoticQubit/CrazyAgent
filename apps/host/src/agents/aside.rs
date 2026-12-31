@@ -8,7 +8,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use late::Since;
 use notes::Notes;
+use rustix::io::Errno;
 
 use super::activity::{self, Told};
 use super::finished::PREFIX;
@@ -16,6 +18,8 @@ use super::records::Record;
 use super::{AgentCaps, discarded_git, now_ms};
 use crate::layout::{move_folder, open_up, remove_folder};
 
+/// What was written into a folder after it was decided on.
+pub(super) mod late;
 /// What the host set aside, on disk, so that a start deletes nothing else.
 mod notes;
 
@@ -25,6 +29,22 @@ pub(super) const UNSAFE: &str = "agents_project_folder_unsafe";
 pub(super) const UNREMOVED: &str = "agents_copy_remove_failed";
 /// The refusal of a folder that stays whole since a disk is mounted in it.
 pub(super) const HOLDS_DISK: &str = "agents_copy_holds_disk";
+
+/// The refusal of a folder that stays whole since the host has too many files open.
+const NO_FILE_FREE: &str = "agents_too_many_open_files";
+
+/// The code of a failure to look at a folder or to move it: [`NO_FILE_FREE`] where that is why,
+/// else the one given.
+fn why(error: &std::io::Error, other: &'static str) -> &'static str {
+    let short = [Errno::MFILE, Errno::NFILE].map(Errno::raw_os_error);
+    match error
+        .raw_os_error()
+        .is_some_and(|code| short.contains(&code))
+    {
+        true => NO_FILE_FREE,
+        false => other,
+    }
+}
 
 /// What stands between an agent's name and the time in the name something of it is set aside
 /// under.
@@ -51,9 +71,9 @@ fn is_real(folder: &Path) -> Result<bool, &'static str> {
     });
     let found = match found {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        found => found.map_err(|_| UNREMOVED)?,
+        found => found.map_err(|error| why(&error, UNREMOVED))?,
     };
-    let real = kernel_sandbox::paths::canonical(folder).map_err(|_| UNSAFE)?;
+    let real = kernel_sandbox::paths::canonical(folder).map_err(|error| why(&error, UNSAFE))?;
     match found.is_dir() && real == folder {
         true => Ok(true),
         false => Err(UNSAFE),
@@ -72,10 +92,11 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     }
 }
 
-/// A folder to delete, and whose it was where the owner is to be told what of it stays.
+/// A folder to delete, whose it was, and whether the owner is told what of it could not be deleted.
 struct Set {
     folder: PathBuf,
     owner: Option<Record>,
+    first: bool,
 }
 
 #[derive(Default)]
@@ -104,19 +125,53 @@ impl Shared {
         Ok(())
     }
 
-    /// Deletes the next folder, unless another one has its place by now. Output: false once none
-    /// waits, with the thread's place given up.
+    /// Has the activity of an agent say something of a folder. Inputs: the record, the folder and
+    /// what is told of its place in the project.
+    fn tell<'a>(&self, record: &Record, folder: &'a Path, told: impl FnOnce(&'a Path) -> Told<'a>) {
+        let place = folder.strip_prefix(&record.root).unwrap_or(folder);
+        activity::tell(&self.state, record, told(place), now_ms());
+    }
+
+    /// Leaves a folder to the owner when something was written into it after it was decided on.
+    /// Nothing can be written there by its old path any more. Inputs: the folder and the record of
+    /// its agent. Output: whether it stays.
+    fn stays(&self, folder: &Path, owner: Option<&Record>) -> bool {
+        let Some(since) = self.notes.since(folder) else {
+            return false;
+        };
+        if !late::written(folder, since) {
+            self.notes.looked_through(folder);
+            return false;
+        }
+        eprintln!("agents_copy_kept folder={}", folder.display());
+        if let Some(record) = owner {
+            self.tell(record, folder, Told::CopyAside);
+        }
+        self.notes.drop(folder);
+        true
+    }
+
+    /// Deletes the next folder, unless another one has its place by now or it stays. Output: false
+    /// once none waits, with the thread's place given up.
     fn deleted_next(&self) -> bool {
         let mut held = self.queue();
-        let Some(Set { folder, owner }) = held.waiting.pop_front() else {
+        let Some(set) = held.waiting.pop_front() else {
             held.now = None;
             held.running = None;
             return false;
         };
+        let Set {
+            folder,
+            owner,
+            first,
+        } = set;
         held.now = Some(folder.clone());
         drop(held);
         if !self.notes.has(&folder) {
             self.notes.drop(&folder);
+            return true;
+        }
+        if self.stays(&folder, owner.as_ref()) {
             return true;
         }
         if let Err(code) = self.remove(&folder) {
@@ -124,9 +179,8 @@ impl Shared {
                 "agents_copy_removal_left code={code} folder={}",
                 folder.display()
             );
-            if let Some(record) = owner {
-                let place = folder.strip_prefix(&record.root).unwrap_or(&folder);
-                activity::tell(&self.state, &record, Told::PartLeft(place), now_ms());
+            if let Some(record) = owner.filter(|_| first) {
+                self.tell(&record, &folder, Told::PartLeft);
             }
         }
         true
@@ -149,13 +203,15 @@ impl Leaving {
 
     /// Moves a folder out of its place, whole and in one step, and notes it as one to delete.
     /// Inputs: the folder, the one it goes to, on the same disk, which no confined agent can
-    /// write, and the agent it was made for. Output: where it is now, none when there was none,
-    /// or why it is still at its place, whole. One set aside already stays there.
+    /// write, the agent it was made for, and since when what is written into it keeps it, none for
+    /// one that goes whatever is in it. Output: where it is now, none when there was none, or why
+    /// it is still at its place, whole. One set aside already stays there.
     pub(super) fn set_aside(
         &self,
         folder: &Path,
         into: &Path,
         agent: &str,
+        since: Option<Since>,
     ) -> Result<Option<PathBuf>, &'static str> {
         if !is_real(folder)? {
             return Ok(None);
@@ -164,14 +220,15 @@ impl Leaving {
             return Ok(Some(folder.to_owned()));
         }
         let named = |time| format!("{agent}{REMOVED}{time}");
-        let name = self.0.notes.add(folder, named).map_err(|_| UNREMOVED)?;
+        let name = self.0.notes.add(folder, named, since);
+        let name = name.map_err(|error| why(&error, UNREMOVED))?;
         let aside = into.join(&name);
         super::land::steps::did("move folder");
         move_folder(folder, &aside).map_err(|error| {
             self.0.notes.drop(&aside);
             match error.kind() {
                 ErrorKind::ResourceBusy => HOLDS_DISK,
-                _ => UNREMOVED,
+                _ => why(&error, UNREMOVED),
             }
         })?;
         Ok(Some(aside))
@@ -188,7 +245,7 @@ impl Leaving {
         agent: &str,
     ) -> Result<Option<PathBuf>, &'static str> {
         let [copies, _] = places(root);
-        self.set_aside(admin, &copies, agent)
+        self.set_aside(admin, &copies, agent, None)
             .or_else(|_| remove_real_folder(admin).map(|()| None))
     }
 
@@ -201,6 +258,10 @@ impl Leaving {
     /// Has a folder that is set aside deleted. Inputs: the folder and the record of the agent it
     /// was made for, whose activity then says what stays, or none.
     pub(super) fn add(&self, folder: PathBuf, owner: Option<&Record>) {
+        self.waits(folder, owner, true);
+    }
+
+    fn waits(&self, folder: PathBuf, owner: Option<&Record>, first: bool) {
         assert!(
             self.0.notes.number(&folder).is_some(),
             "only what the host set aside is deleted here"
@@ -209,6 +270,7 @@ impl Leaving {
         held.waiting.push_back(Set {
             folder,
             owner: owner.cloned(),
+            first,
         });
         if held.running.is_some() {
             return;
@@ -262,8 +324,12 @@ impl AgentCaps {
         if projects.is_some() && roots.iter().all(there) {
             self.leaving.0.notes.keep(&found);
         }
+        let held = self.held.look();
         for folder in found {
-            self.leaving.add(folder, None);
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            let agent = name.rsplit_once(REMOVED).map(|(agent, _)| agent.to_owned());
+            let owner = agent.and_then(|agent| held.records.get(&agent));
+            self.leaving.waits(folder, owner, false);
         }
     }
 
@@ -271,7 +337,7 @@ impl AgentCaps {
     /// Inputs: the record and the folder, which stays where it is when it cannot be moved.
     pub(super) fn put_away(&self, record: &Record, folder: &Path) {
         let [copies, _] = places(&record.root);
-        match self.leaving.set_aside(folder, &copies, &record.id) {
+        match self.leaving.set_aside(folder, &copies, &record.id, None) {
             Ok(None) => {}
             Ok(Some(aside)) => self.leaving.add(aside, Some(record)),
             Err(code) => eprintln!("agents_git_folder_left code={code} id={}", record.id),
@@ -279,11 +345,19 @@ impl AgentCaps {
     }
 
     /// Sets an agent's worktree and its admin folder aside, each whole, to be deleted meanwhile.
-    /// Input: the record. Output: done, or why the worktree or the admin folder is where it was.
-    pub(super) fn set_copy_aside(&self, record: &Record) -> Result<(), &'static str> {
+    /// Inputs: the record and since when what is written into the worktree keeps it, as
+    /// [`Leaving::set_aside`] takes it. Output: done, or why the worktree or the admin folder is
+    /// where it was.
+    pub(super) fn set_copy_aside(
+        &self,
+        record: &Record,
+        since: Option<Since>,
+    ) -> Result<(), &'static str> {
         let lease = Self::lease(record);
         let [copies, _] = places(&record.root);
-        let copy = self.leaving.set_aside(&lease.path, &copies, &record.id)?;
+        let copy = self
+            .leaving
+            .set_aside(&lease.path, &copies, &record.id, since)?;
         if let Some(aside) = copy {
             self.leaving.add(aside, Some(record));
         }

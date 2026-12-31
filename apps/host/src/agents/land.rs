@@ -636,6 +636,7 @@ impl AgentCaps {
         let git = self.git(&root);
         record.state = State::Discarded;
         record.removal = Removal::Going;
+        record.removal_ms = now_ms();
         record.kept = Some(rest.snapshot.clone());
         record.kept_head = rest.head.clone();
         let copy = Self::worktree(&record);
@@ -659,8 +660,8 @@ impl AgentCaps {
         Ok(record)
     }
 
-    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Inputs: the git, the record,
-    /// still discarded, and the commit of the changes.
+    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Inputs: the git,
+    /// the record, still discarded, and the commit of the changes.
     fn copy_again(&self, git: &Git<'_>, record: &Record, kept: &str) -> Result<(), &'static str> {
         Self::checkout(git, record, &Self::worktree(record))?;
         at("copy begun");
@@ -826,6 +827,10 @@ impl AgentCaps {
 #[cfg(test)]
 #[path = "land/apart_tests.rs"]
 mod apart_tests;
+
+#[cfg(test)]
+#[path = "land/deep_tests.rs"]
+mod deep_tests;
 
 #[cfg(test)]
 #[path = "land/disk_tests.rs"]

@@ -37,7 +37,7 @@ pub(super) enum Way {
     Days,
 }
 
-const WAYS: [Way; 5] = [
+pub(super) const WAYS: [Way; 5] = [
     Way::Discard,
     Way::DiscardUnread,
     Way::Accept,

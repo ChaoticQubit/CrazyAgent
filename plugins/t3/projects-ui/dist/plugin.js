@@ -1447,6 +1447,7 @@ function encodeAgent(value       )       {
     started_ms: encodeU64(value.started_ms),
     session: value.session,
     refused: value.refused,
+    copy_left: value.copy_left,
   };
 }
 
@@ -1468,6 +1469,7 @@ function decodeAgent(value      )        {
     started_ms: decodeU64(record.started_ms),
     session: record.session           ,
     refused: record.refused                 ,
+    copy_left: record.copy_left           ,
   };
 }
 
@@ -3211,6 +3213,10 @@ const WORDS                                      = {
   project_files_query_invalid: "Type a shorter search on one line.",
   hidden_path_missing: "A hidden folder of this project is gone. Fix the list in the project's settings.",
   hidden_path_not_absolute: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
+  hidden_path_name_unchecked: "A hidden folder with non-English letters or symbols can't be checked against Git on this system yet. Fix the list in the project's settings.",
+  hidden_path_not_folder: "A hidden folder of this project is no longer a folder. Fix the list in the project's settings.",
+  hidden_path_unchecked: "CrazyAgent couldn't check this project's hidden folders against Git, so the agent didn't start. Try again.",
+  hidden_paths_too_many: "This project hides more than 8 folders. Fix the list in the project's settings.",
   hidden_path_not_plain: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_outside_project: "A hidden folder is outside this project. Fix the list in the project's settings.",
   hidden_path_profile_refused: "The sandbox couldn't load the rules for this project's hidden folders, so the agent didn't start. Hide fewer folders, or shorter paths, in the project's settings.",
@@ -3318,6 +3324,7 @@ const WORDS                                      = {
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
   agents_ignored_files_not_kept: "Nothing was discarded: some files in the agent's copy can't be kept. The Changes page lists them.",
   agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
+  agents_too_many_open_files: "CrazyAgent has too many files open right now, so the agent's copy was not deleted. Try again in a moment. If this stays, restart CrazyAgent.",
   agents_copy_holds_disk: "A disk is mounted inside the agent's copy, so it was not deleted. Eject the disk, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
   agents_your_files_changed: "A file in your project changed at that moment, so the change was stopped and your branch is as it was. Try again.",

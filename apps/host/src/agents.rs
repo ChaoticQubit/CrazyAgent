@@ -106,7 +106,7 @@ use desk::Desk;
 use diff::Read;
 use git::Git;
 use page::{at_work, paged};
-use records::{Record, Records, State};
+use records::{Record, Records, Removal, State};
 use refusals::{failed, rejected, start_refused, stopped, unstarted};
 use writer::{Writer, boot};
 
@@ -524,6 +524,7 @@ impl AgentCaps {
             started_ms: record.started_ms,
             session: record.is_session(),
             refused: None,
+            copy_left: record.state == State::Discarded && record.removal == Removal::Failed,
         }
     }
 

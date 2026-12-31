@@ -95,12 +95,12 @@ pub(crate) fn since_boot() -> Duration {
 
 #[cfg(target_os = "macos")]
 fn read_boot() -> Option<String> {
-    let read = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "kern.bootsessionuuid"])
-        .env_clear()
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    use std::process::{Command, Stdio};
+    let mut asked = Command::new("/usr/sbin/sysctl");
+    asked.args(["-n", "kern.bootsessionuuid"]).env_clear();
+    asked.stdin(Stdio::null()).stdout(Stdio::piped());
+    asked.stderr(Stdio::null());
+    let read = kernel_processes::spawn_gate::output(&mut asked).ok()?;
     let text = String::from_utf8(read.stdout).ok()?.trim().to_owned();
     (read.status.success() && !text.is_empty()).then_some(text)
 }

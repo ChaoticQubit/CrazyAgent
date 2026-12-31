@@ -265,6 +265,7 @@ impl AgentCaps {
                 started_ms: born.at_ms,
                 session: false,
                 refused: None,
+                copy_left: false,
             };
             let shared = held.starts.same(&asked);
             if let Some(agent) = shared.and_then(|id| held.starts.tell(&id)) {
