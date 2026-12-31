@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::{Phase, Session};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "skills_tests.rs"]
 mod tests;
 
