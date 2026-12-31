@@ -281,10 +281,8 @@ pub fn kill_wardens_of(harness: &str) -> Vec<i32> {
     .unwrap();
     assert!(listing.status.success());
     let shim = format!(
-        "{} {} {} setpgrp(0, getpgrp(getppid()))",
-        super::super::SESSION_SHIM[0],
-        super::super::SESSION_SHIM[1],
-        super::super::SESSION_SHIM[2]
+        "{} setpgrp(0, getpgrp(getppid()))",
+        super::super::SESSION_SHIM[..4].join(" ")
     );
     let named = format!(" -- {harness}");
     let wardens: Vec<i32> = naming(

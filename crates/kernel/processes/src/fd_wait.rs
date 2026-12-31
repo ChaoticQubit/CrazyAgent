@@ -161,5 +161,99 @@ pub fn ready(fds: &mut [PollFd<'_>], until: Option<Instant>) -> io::Result<usize
     }
 }
 
+/// What [`Unwaited`] reads and writes: a socket.
+#[cfg(unix)]
+pub trait Socket: std::os::fd::AsFd {}
+#[cfg(unix)]
+impl<S: std::os::fd::AsFd> Socket for S {}
+
+/// What [`Unwaited`] reads and writes: a socket.
+#[cfg(not(unix))]
+pub trait Socket: io::Read + io::Write {}
+#[cfg(not(unix))]
+impl<S: io::Read + io::Write> Socket for S {}
+
+/// A socket on which no read or write waits inside the call: each waits in poll(2), for at most
+/// the limit, and so goes on where macOS fails every waiting call with EBADF, as it does on a
+/// socket of which a descriptor was closed while another program read its record. The socket
+/// stays non-blocking for every holder. Off Unix the calls are the socket's own, under the
+/// timeouts its owner set.
+pub struct Unwaited<S> {
+    socket: S,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    limit: Duration,
+}
+
+impl<S: Socket> Unwaited<S> {
+    /// Takes `socket`, whose every read and write then waits at most `limit`.
+    ///
+    /// # Errors
+    /// When the socket cannot be made non-blocking.
+    pub fn new(socket: S, limit: Duration) -> io::Result<Self> {
+        assert!(limit > Duration::ZERO);
+        #[cfg(unix)]
+        rustix::io::ioctl_fionbio(&socket, true)?;
+        Ok(Self { socket, limit })
+    }
+
+    /// The socket itself.
+    #[must_use]
+    pub fn socket(&self) -> &S {
+        &self.socket
+    }
+
+    #[cfg(unix)]
+    fn attempted(
+        &self,
+        events: PollFlags,
+        mut call: impl FnMut() -> Result<usize, Errno>,
+    ) -> io::Result<usize> {
+        let until = Instant::now() + self.limit;
+        loop {
+            match call() {
+                Err(Errno::AGAIN) => {
+                    let mut fds = [PollFd::new(&self.socket, events)];
+                    if ready(&mut fds, Some(until))? == 0 {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                }
+                done => return done.map_err(io::Error::from),
+            }
+        }
+    }
+}
+
+impl<S: Socket> io::Read for Unwaited<S> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            self.attempted(PollFlags::IN, || {
+                rustix::io::read(&self.socket, &mut *buffer)
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            self.socket.read(buffer)
+        }
+    }
+}
+
+impl<S: Socket> io::Write for Unwaited<S> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            self.attempted(PollFlags::OUT, || rustix::io::write(&self.socket, buffer))
+        }
+        #[cfg(not(unix))]
+        {
+            self.socket.write(buffer)
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests;

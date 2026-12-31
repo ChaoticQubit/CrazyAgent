@@ -173,13 +173,13 @@ type Answer = Result<Lines, HostError>;
 pub struct Confinement {
     pub sandbox_exec: &'static str,
     #[cfg(target_os = "macos")]
-    pub keeper: [&'static str; 6],
+    pub keeper: [&'static str; 7],
     #[cfg(target_os = "macos")]
     pub keeper_deadline_variable: &'static str,
     #[cfg(target_os = "macos")]
     pub keeper_state_variable: &'static str,
     #[cfg(target_os = "macos")]
-    pub pane_shim: [&'static str; 5],
+    pub pane_shim: [&'static str; 6],
     pub variable_allowed: fn(&OsStr, &OsStr) -> bool,
     #[cfg(target_os = "macos")]
     pub unkept_pane: fn(&[String]) -> Option<Vec<String>>,

@@ -778,3 +778,126 @@ fn one_run_suggests_only_so_many_notes() {
     assert_eq!(budget.take(&note, minutes(40)), Err(memory::NOTES_LAST));
     assert_eq!(budget.take(&search, minutes(41)), Ok(()));
 }
+
+/// Waits a while on `far`, which hears nothing and no close: the other end is by then inside
+/// its own wait. Input: a socket nothing is due on.
+#[cfg(target_os = "macos")]
+fn quiet(mut far: &UnixStream) {
+    use std::io::Read;
+    far.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let heard = far.read(&mut [0_u8; 1]).map_err(|error| error.kind());
+    assert_eq!(heard, Err(std::io::ErrorKind::WouldBlock));
+    far.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+}
+
+/// A program that reads the record of a connection while a process closes its copy makes every
+/// waiting read of it fail. The connection is still served.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_connection_another_program_looked_at_is_still_served() {
+    let channel = channel(&Arc::new(Memory::default()));
+    let (held, far) = kernel_processes::spawn_gate::unix_pair_std().expect("a pair");
+    assert_eq!(
+        kernel_sandbox::marked::mark_closing(&held),
+        Some(rustix::io::Errno::BADF.raw_os_error())
+    );
+    let run = Arc::clone(&channel.run);
+    let served = std::thread::spawn(move || Connection::new(&run).serve(held));
+    far.set_read_timeout(Some(WAIT)).expect("a timeout");
+    let lines = BufReader::new(far.try_clone().expect("a clone"));
+    let mut peer = Peer { stream: far, lines };
+    quiet(&peer.stream);
+    peer.write(channel.token());
+    quiet(&peer.stream);
+    peer.send(1, "tools/list", json!({}));
+    let reply = peer.read().expect("a reply");
+    assert_eq!(reply["id"], 1);
+    drop(peer);
+    served.join().expect("served");
+}
+
+/// A harness gives the server a socket for its input. One another program looked at while the
+/// harness closed its copy still carries what the harness writes, to the end of its input.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_whose_input_another_program_looked_at_still_carries_it() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("ask");
+    let listener = kernel_processes::spawn_gate::bind_unix_std(&path).expect("a listener");
+    let (mut harness, input) = kernel_processes::spawn_gate::unix_pair_std().expect("a pair");
+    assert_eq!(
+        kernel_sandbox::marked::mark_closing(&input),
+        Some(rustix::io::Errno::BADF.raw_os_error())
+    );
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", BRIDGE, "sh"]).arg(&path);
+    command
+        .env(TOKEN_ENV, "key")
+        .stdin(std::os::fd::OwnedFd::from(input))
+        .stdout(std::process::Stdio::null());
+    let mut server = kernel_processes::spawn_gate::spawn(&mut command).expect("the server");
+    drop(command);
+    let heard = kernel_processes::spawn_gate::accept_unix_std(&listener).expect("its line");
+    heard.set_read_timeout(Some(WAIT)).expect("a timeout");
+    let mut lines = BufReader::new(heard.try_clone().expect("a clone"));
+    let mut line = String::new();
+    lines.read_line(&mut line).expect("the key");
+    assert_eq!(line, "key\n");
+    quiet(&heard);
+    let long = format!("{}\n", "x".repeat(200_000));
+    harness.set_write_timeout(Some(WAIT)).expect("a timeout");
+    let call = long.clone();
+    let asking = std::thread::spawn(move || {
+        let written = harness.write_all(call.as_bytes());
+        (harness, written)
+    });
+    line.clear();
+    lines.read_line(&mut line).expect("the call");
+    assert_eq!(line.len(), long.len());
+    let (harness, written) = asking.join().expect("asked");
+    written.expect("a call");
+    drop(harness);
+    drop((lines, heard));
+    server.wait().expect("ended");
+}
+
+#[test]
+fn the_bridge_passes_bytes_whatever_the_launch_asks_of_perl() {
+    let folder = tempfile::Builder::new()
+        .prefix("crazyagent-bridge-")
+        .tempdir_in("/private/tmp")
+        .unwrap();
+    for (at, value) in ["S", "I", "SDA", ""].into_iter().enumerate() {
+        let path = folder.path().join(at.to_string());
+        let listener = kernel_processes::spawn_gate::bind_unix_std(&path).unwrap();
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", BRIDGE, "sh"])
+            .arg(&path)
+            .env_clear()
+            .env("LC_ALL", "en_US.UTF-8")
+            .env("CRAZYAGENT_ASK_KEY", "key")
+            .env("PERL_UNICODE", value)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut bridge = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
+        let mut input = bridge.stdin.take().unwrap();
+        input.write_all("line \u{e9}\n".as_bytes()).unwrap();
+        let stream = kernel_processes::spawn_gate::accept_unix_std(&listener).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let mut heard = BufReader::new(stream);
+        let mut said = String::new();
+        let first = heard.read_line(&mut said);
+        let second = heard.read_line(&mut said);
+        drop((input, heard));
+        let _ = bridge.kill();
+        let _ = bridge.wait();
+        assert!(
+            first.is_ok() && second.is_ok(),
+            "[{value}] {first:?} {second:?}"
+        );
+        assert_eq!(said, "key\nline \u{e9}\n", "[{value}]");
+    }
+}

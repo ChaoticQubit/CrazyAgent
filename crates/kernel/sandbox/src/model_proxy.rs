@@ -1,7 +1,7 @@
 mod web;
 
 use crate::ports::PROXY_PORTS;
-use kernel_processes::fd_wait::{self, Wake};
+use kernel_processes::fd_wait::{self, Unwaited, Wake};
 use kernel_processes::spawn_gate;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -619,7 +619,7 @@ fn tunnel(client: TcpStream, shared: &Shared) {
 /// Reads a request head, up to its blank line, within `HEADER_BYTES_MAX` and the deadline.
 /// Inputs: the client and the deadline. Output: the head as text and any bytes the client
 /// sent after it, or an error for a head too long, not text, or not finished in time.
-fn read_head(mut client: &TcpStream, deadline: Instant) -> io::Result<(String, Vec<u8>)> {
+fn read_head(client: &TcpStream, deadline: Instant) -> io::Result<(String, Vec<u8>)> {
     let mut buffer = Vec::with_capacity(512);
     let mut chunk = [0u8; 1024];
     loop {
@@ -637,7 +637,7 @@ fn read_head(mut client: &TcpStream, deadline: Instant) -> io::Result<(String, V
             return Err(io::ErrorKind::TimedOut.into());
         }
         client.set_read_timeout(Some(left))?;
-        let read = client.read(&mut chunk)?;
+        let read = Unwaited::new(client, left)?.read(&mut chunk)?;
         if read == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -649,7 +649,7 @@ fn read_head(mut client: &TcpStream, deadline: Instant) -> io::Result<(String, V
 /// Inputs: the client, the bytes it already sent and the deadline. Output: every byte read
 /// so far and where the first record ends, or an error for anything but a handshake record.
 fn read_record(
-    mut client: &TcpStream,
+    client: &TcpStream,
     mut buffer: Vec<u8>,
     deadline: Instant,
 ) -> io::Result<(Vec<u8>, usize)> {
@@ -678,7 +678,7 @@ fn read_record(
             return Err(io::ErrorKind::TimedOut.into());
         }
         client.set_read_timeout(Some(left))?;
-        let read = client.read(&mut chunk)?;
+        let read = Unwaited::new(client, left)?.read(&mut chunk)?;
         if read == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -923,25 +923,27 @@ fn pump(client: TcpStream, upstream: TcpStream, stop: &AtomicBool) {
 /// Copies one direction of a tunnel. On the reading side's end it ends the writing side's
 /// output; on a stop, an idle tunnel or an error it closes both. Inputs: the two sides, the
 /// stop flag, the tunnel's start and the time anything last moved. Output: none.
-fn copy(
-    mut from: &TcpStream,
-    mut to: &TcpStream,
-    stop: &AtomicBool,
-    started: Instant,
-    moved: &AtomicU64,
-) {
+fn copy(from: &TcpStream, to: &TcpStream, stop: &AtomicBool, started: Instant, moved: &AtomicU64) {
     let mut buffer = vec![0u8; COPY_BYTES];
-    let ready =
-        from.set_read_timeout(Some(POLL)).is_ok() && to.set_write_timeout(Some(WRITE_TIME)).is_ok();
-    while ready && !stop.load(Ordering::SeqCst) {
+    let ends = from
+        .set_read_timeout(Some(POLL))
+        .and_then(|()| to.set_write_timeout(Some(WRITE_TIME)))
+        .and_then(|()| Unwaited::new(from, POLL))
+        .and_then(|reading| Ok((reading, Unwaited::new(to, WRITE_TIME)?)));
+    let Ok((mut reading, mut writing)) = ends else {
+        let _ = from.shutdown(Shutdown::Both);
+        let _ = to.shutdown(Shutdown::Both);
+        return;
+    };
+    while !stop.load(Ordering::SeqCst) {
         let since = started.elapsed().as_millis();
-        match from.read(&mut buffer) {
+        match reading.read(&mut buffer) {
             Ok(0) => {
                 let _ = to.shutdown(Shutdown::Write);
                 return;
             }
             Ok(read) => {
-                if to.write_all(&buffer[..read]).is_err() {
+                if writing.write_all(&buffer[..read]).is_err() {
                     break;
                 }
                 moved.store(u64::try_from(since).unwrap_or(u64::MAX), Ordering::SeqCst);

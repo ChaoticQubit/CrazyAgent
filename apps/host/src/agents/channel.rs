@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use kernel_processes::fd_wait::Unwaited;
 use kernel_storage::questions::{ClosedBy, NewQuestion};
 use sdk::Refusal;
 use serde_json::Value;
@@ -30,11 +31,12 @@ pub(super) use kernel_exec_cap::ASK_TOKEN_ENV as TOKEN_ENV;
 const SOCKET_PARENT: &str = "/private/tmp";
 const SOCKET_NAME: &str = "ask";
 
-/// The words the harness runs as the tool's server: the token from its environment as the
-/// first line, then its own input, all to the socket named by the first argument. The token
-/// is never an argument.
-const BRIDGE: &str =
-    "{ printf '%s\\n' \"$CRAZYAGENT_ASK_KEY\"; exec /bin/cat; } | exec /usr/bin/nc -U \"$1\"";
+/// The words the harness runs as the tool's server: the token from its environment as the first
+/// line, then its own input, to the socket the first argument names; the token is never an
+/// argument. The input may be a socket, read only once select(2) finds it ready: macOS fails a
+/// waiting read of a socket another program looked at while it was closed. `-T` keeps a variable
+/// of the launch from giving perl code to run, `-C0` one from making its handles text.
+const BRIDGE: &str = r#"{ printf '%s\n' "$CRAZYAGENT_ASK_KEY"; exec /usr/bin/perl -C0 -T -e 'vec(my $in = "", 0, 1) = 1; while (select(my $ready = $in, undef, undef, undef) > 0 and sysread(STDIN, my $bytes, 65536)) { for (my $at = 0; $at < length $bytes;) { $at += syswrite(STDOUT, $bytes, length($bytes) - $at, $at) || exit 1 } }'; } | exec /usr/bin/nc -U "$1""#;
 
 /// The harness's own limit on one tool call: far past any wait for a person.
 const CLAUDE_CALL_MS: u64 = 2_147_483_647;
@@ -255,20 +257,25 @@ impl<'r> Connection<'r> {
 
     /// Serves one connection until it closes, breaks a bound or the run ends. A call still
     /// held is then answered as closed when the run ends, and its question closed.
-    fn serve(mut self, mut stream: UnixStream) {
-        if stream.set_nonblocking(false).is_err()
-            || stream.set_read_timeout(Some(TICK)).is_err()
+    fn serve(mut self, stream: UnixStream) {
+        if stream.set_read_timeout(Some(TICK)).is_err()
             || stream.set_write_timeout(Some(WRITE_TIME)).is_err()
         {
             return;
         }
+        let Ok(mut reading) = Unwaited::new(&stream, TICK) else {
+            return;
+        };
+        let Ok(mut stream) = Unwaited::new(&stream, WRITE_TIME) else {
+            return;
+        };
         let opened = Instant::now();
         let (mut window, mut lines) = (Instant::now(), 0_u32);
         let mut polled = Instant::now();
         let mut pending: Vec<u8> = Vec::new();
         let mut chunk = [0_u8; 4096];
         'served: while !self.run.stop.load(Ordering::SeqCst) {
-            match stream.read(&mut chunk) {
+            match reading.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(read) => pending.extend_from_slice(&chunk[..read]),
                 Err(error)
@@ -312,7 +319,7 @@ impl<'r> Connection<'r> {
     }
 
     /// Takes one line. Output: whether the connection goes on.
-    fn line(&mut self, line: &[u8], stream: &mut UnixStream) -> bool {
+    fn line(&mut self, line: &[u8], stream: &mut impl Write) -> bool {
         if !self.proven {
             self.proven = bool::from(self.run.token.as_bytes().ct_eq(line));
             return self.proven;
@@ -389,7 +396,7 @@ impl<'r> Connection<'r> {
 
     /// Answers the held call once its question is settled. Output: whether the connection
     /// goes on.
-    fn settle(&mut self, stream: &mut UnixStream) -> bool {
+    fn settle(&mut self, stream: &mut impl Write) -> bool {
         let Some((call, question)) = &self.held else {
             return true;
         };
@@ -412,7 +419,7 @@ impl<'r> Connection<'r> {
     }
 }
 
-fn send(stream: &mut UnixStream, reply: &Value) -> bool {
+fn send(stream: &mut impl Write, reply: &Value) -> bool {
     let mut line = reply.to_string().into_bytes();
     line.push(b'\n');
     stream.write_all(&line).is_ok()

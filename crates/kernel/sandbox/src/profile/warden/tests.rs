@@ -405,34 +405,6 @@ fn a_warden_whose_line_failed_is_told_apart_and_still_confirmed() {
     assert_eq!(warden.fire(FIRE_TIME), Ok(()));
 }
 
-/// Marks the socket behind `line` as one the kernel is closing, as any program does that reads the
-/// record of a descriptor of it, such as `lsof`, while its holder closes that one: from then on a
-/// blocking read that has to wait fails, on every descriptor of the socket. Input: a descriptor of
-/// the socket. Output: the error a blocking read of `line` then ends with.
-fn marked_closing(line: &std::os::unix::net::UnixStream) -> Option<i32> {
-    use std::io::Read;
-    use std::os::fd::{AsRawFd, IntoRawFd};
-
-    let (said, heard) = std::sync::mpsc::channel();
-    for _ in 0..50 {
-        let mut closed = line.try_clone().unwrap();
-        let mut asked = line.try_clone().unwrap();
-        let number = closed.as_raw_fd();
-        let said = said.clone();
-        std::thread::spawn(move || {
-            assert!(closed.read(&mut [0_u8; 1]).is_err());
-            let _ = closed.into_raw_fd();
-            let _ = said.send(asked.read(&mut [0_u8; 1]).unwrap_err().raw_os_error());
-        });
-        let early = heard.recv_timeout(Duration::from_millis(50));
-        nix::unistd::close(number).unwrap();
-        if let Ok(error) = early.or_else(|_| heard.recv_timeout(Duration::from_millis(200))) {
-            return error;
-        }
-    }
-    None
-}
-
 /// A program that reads the record of a run's line while a process closes its copy makes every
 /// blocking read of the line fail. The run goes on, and its warden still ends it at the line's end.
 #[test]
@@ -450,7 +422,7 @@ fn a_line_another_program_looked_at_while_it_was_closed_ends_no_run() {
     let mut warden = Warden::reported(engine, Duration::from_secs(10));
     let processes = run.processes();
     assert_eq!(
-        marked_closing(&kept),
+        crate::marked::mark_closing(&kept),
         Some(rustix::io::Errno::BADF.raw_os_error())
     );
     standing("looked at", &mut child, processes);
@@ -459,4 +431,29 @@ fn a_line_another_program_looked_at_while_it_was_closed_ends_no_run() {
     assert_eq!(warden.fire(Duration::from_secs(10)), Ok(()));
     assert!(reaped_within(&mut child, Duration::from_secs(10)));
     assert_eq!(survivors(processes, Duration::from_secs(10)), []);
+}
+
+#[test]
+fn a_warden_arms_and_fires_whatever_the_launch_asks_of_perl() {
+    for value in ["SDA", "D", ""] {
+        let run = DetachingRun::new(&STAND_IN);
+        let mut command = run.command(&run.profile);
+        command
+            .env("LC_ALL", "en_US.UTF-8")
+            .env("PERL_UNICODE", value);
+        let (mut child, warden) = spawn(&mut command).unwrap();
+        let processes = run.processes();
+        let fired = warden.map(|warden| warden.fire(FIRE_TIME));
+        let reaped = reaped_within(&mut child, Duration::from_secs(2));
+        if !reaped {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        let left = survivors(processes, Duration::from_secs(1));
+        for process in &left {
+            let _ = rustix::process::kill_process(*process, rustix::process::Signal::KILL);
+        }
+        assert_eq!(fired, Some(Ok(())), "[{value}]");
+        assert!(reaped && left.is_empty(), "[{value}] {reaped} {left:?}");
+    }
 }

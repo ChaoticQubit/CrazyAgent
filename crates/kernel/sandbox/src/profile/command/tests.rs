@@ -81,8 +81,8 @@ const BOUND: std::time::Duration = std::time::Duration::from_secs(20);
 #[test]
 fn the_rows_copy_of_the_keeper_and_the_shim_is_the_apps() {
     let copy = include_str!("../../../../processes/src/terminal/tmux/test_seams.rs");
-    assert!(copy.contains(KEEPER[4]));
-    assert!(copy.contains(PANE_SHIM[3]));
+    assert!(copy.contains(KEEPER[5]));
+    assert!(copy.contains(PANE_SHIM[4]));
 }
 
 /// A keeper whose command cannot start, as under a profile the system refuses, ends by itself,
@@ -139,4 +139,23 @@ fn a_server_keeper_whose_starter_ended_lasts_until_its_deadline() {
     let keeper = left(words, Some(format!("1 2 {}", record.display())));
     assert!(!gone_within(keeper, std::time::Duration::from_secs(4)));
     assert!(ends_within(keeper, BOUND), "stayed past its deadline");
+}
+
+#[test]
+fn a_kept_pane_runs_its_command_whatever_the_launch_asks_of_perl() {
+    let folder = tempfile::tempdir().unwrap();
+    let profile = folder.path().join("open.sb");
+    std::fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
+    for value in ["SDA", "D", ""] {
+        let words = kept(&profile, &["/bin/sh", "-c", "/bin/sleep 1; echo ran"]);
+        let mut command = quiet(&words);
+        command
+            .env("LC_ALL", "en_US.UTF-8")
+            .env("PERL_UNICODE", value)
+            .stderr(std::process::Stdio::piped());
+        let ran = kernel_processes::spawn_gate::collected(&mut command).unwrap();
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "[{value}] {} {said}", ran.status);
+        assert_eq!((&ran.stdout[..], &*said), (&b"ran\n"[..], ""), "[{value}]");
+    }
 }

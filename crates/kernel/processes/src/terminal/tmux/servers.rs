@@ -323,7 +323,7 @@ impl Servers {
             id,
         ));
         let confinement = self.engine.confinement;
-        assert!(confinement.keeper[4].contains(confinement.keeper_deadline_variable));
+        assert!(confinement.keeper[5].contains(confinement.keeper_deadline_variable));
         if let Ok(metadata) = std::fs::symlink_metadata(socket)
             && (!metadata.file_type().is_socket() || metadata.uid() != user())
         {

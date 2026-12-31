@@ -7,7 +7,7 @@ use super::mask::Mask;
 use super::place::{Outside, Place};
 use super::reply::{answered, written_head};
 use super::request::{Incoming, read_body_within, read_head_of};
-use super::{Door, Refused, Serves, Slot, UNAVAILABLE};
+use super::{Door, Harness, Refused, Serves, Slot, UNAVAILABLE};
 use kernel_security::relay_token::RelayToken;
 use kernel_security::secret::Piece::{self, Escaped, Plain};
 use kernel_security::secret::{SecretString, sized};
@@ -158,8 +158,11 @@ impl Behind {
 
     /// Gives the server's answer to the harness, its keys covered. Inputs: curl's output and
     /// the harness's connection. Output: Ok, or what the harness is refused with.
-    fn deliver(&self, output: ChildStdout, caller: &mut TcpStream) -> Result<(), Refused> {
-        let hearing = caller.try_clone().map_err(|_| Refused::Status(500))?;
+    fn deliver(&self, output: ChildStdout, caller: &mut Harness) -> Result<(), Refused> {
+        let hearing = caller
+            .socket()
+            .try_clone()
+            .map_err(|_| Refused::Status(500))?;
         let mut output = BufReader::new(Watched {
             output,
             caller: hearing,
@@ -268,8 +271,8 @@ struct Servers {
 impl Serves for Servers {
     fn answer(
         &self,
-        reader: &mut BufReader<TcpStream>,
-        caller: &mut TcpStream,
+        reader: &mut BufReader<Harness>,
+        caller: &mut Harness,
         slot: &Slot,
     ) -> Result<(), Refused> {
         let Slot { shared, id } = slot;
