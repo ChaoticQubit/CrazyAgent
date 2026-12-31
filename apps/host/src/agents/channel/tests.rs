@@ -804,3 +804,48 @@ fn a_connection_another_program_looked_at_is_still_served() {
     drop(peer);
     served.join().expect("served");
 }
+
+/// A harness gives the server a socket for its input. One another program looked at while the
+/// harness closed its copy still carries what the harness writes, to the end of its input.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_whose_input_another_program_looked_at_still_carries_it() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("ask");
+    let listener = kernel_processes::spawn_gate::bind_unix_std(&path).expect("a listener");
+    let (mut harness, input) = kernel_processes::spawn_gate::unix_pair_std().expect("a pair");
+    assert_eq!(
+        kernel_sandbox::marked::mark_closing(&input),
+        Some(rustix::io::Errno::BADF.raw_os_error())
+    );
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", BRIDGE, "sh"]).arg(&path);
+    command
+        .env(TOKEN_ENV, "key")
+        .stdin(std::os::fd::OwnedFd::from(input))
+        .stdout(std::process::Stdio::null());
+    let mut server = kernel_processes::spawn_gate::spawn(&mut command).expect("the server");
+    drop(command);
+    let heard = kernel_processes::spawn_gate::accept_unix_std(&listener).expect("its line");
+    heard.set_read_timeout(Some(WAIT)).expect("a timeout");
+    let mut lines = BufReader::new(heard);
+    let mut line = String::new();
+    lines.read_line(&mut line).expect("the key");
+    assert_eq!(line, "key\n");
+    std::thread::sleep(Duration::from_millis(200));
+    let long = format!("{}\n", "x".repeat(200_000));
+    harness.set_write_timeout(Some(WAIT)).expect("a timeout");
+    let call = long.clone();
+    let asking = std::thread::spawn(move || {
+        let written = harness.write_all(call.as_bytes());
+        (harness, written)
+    });
+    line.clear();
+    lines.read_line(&mut line).expect("the call");
+    assert_eq!(line.len(), long.len());
+    let (harness, written) = asking.join().expect("asked");
+    written.expect("a call");
+    drop(harness);
+    drop(lines);
+    server.wait().expect("ended");
+}
