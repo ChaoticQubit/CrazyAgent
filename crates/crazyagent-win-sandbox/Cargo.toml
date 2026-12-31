@@ -10,10 +10,15 @@ path = "src/lib.rs"
 
 [features]
 test-principals = []
+test-times = []
 
 [[bin]]
 name = "crazyagent-win-boundary"
 path = "src/bin/crazyagent-win-boundary.rs"
+
+[[example]]
+name = "first-pipe"
+path = "tests/names_windows/first_pipe.rs"
 
 [dependencies]
 crazyagent-kernel-common = { path = "../kernel/common" }
@@ -42,6 +47,14 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_Shell",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_System_LibraryLoader",
 ] }
 
 [dev-dependencies]

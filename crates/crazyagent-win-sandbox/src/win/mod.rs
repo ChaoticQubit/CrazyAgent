@@ -8,6 +8,7 @@ mod launch;
 mod list;
 mod listeners;
 mod name;
+mod names;
 mod owner;
 pub(crate) mod pipe;
 mod places;
@@ -40,6 +41,7 @@ use crate::request::Request;
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use windows_sys::Win32::Foundation::GetLastError;
 
 /// Why the boundary did not start the agent: a refused profile, a refused launch with a plain
@@ -121,6 +123,8 @@ impl fmt::Display for BoundaryError {
 
 impl std::error::Error for BoundaryError {}
 
+const NO_NAMES: &str = "one of its programs could not be given its pipe names, so it would hang";
+
 fn windows(step: &'static str) -> impl FnOnce(u32) -> BoundaryError {
     move |code| BoundaryError::Windows { step, code }
 }
@@ -161,7 +165,8 @@ pub fn run(request: &Request) -> Result<u32, BoundaryError> {
 /// Runs the agent once its access is in place: refuses a read root the grant around it does not
 /// reach ([`reach`]), then starts the program suspended in the container, in a job that kills what
 /// is left when this returns or the helper exits, and resumes it. A request with a terminal size
-/// runs it on a terminal of its own. Inputs: the request, its profile and the container SID.
+/// runs it on a terminal of its own. An agent that was ended because one of its programs had no pipe
+/// names is an error. Inputs: the request, its profile and the container SID.
 /// Output: as [`run`].
 fn confined(
     request: &Request,
@@ -171,10 +176,15 @@ fn confined(
     reach(profile, container)?;
     let capabilities = container::capabilities(&profile.capabilities)?;
     let job = job::Job::new(profile.active_processes)?;
-    match request.terminal {
+    let lost = job.lost();
+    let ended = match request.terminal {
         Some(size) => pty::start(request, size, container, &capabilities, job),
         None => launch::start(request, container, &capabilities, &job),
+    };
+    if lost.load(Ordering::Acquire) {
+        return Err(BoundaryError::Ended(NO_NAMES));
     }
+    ended
 }
 
 /// Refuses, by name, the first read root the helper does not grant itself
