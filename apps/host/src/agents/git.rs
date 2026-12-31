@@ -16,7 +16,7 @@ use kernel_sandbox::host::GitGap;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::diff::DIFF_BYTES_MAX;
 use landing::reads::{self, Tip};
-use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
+use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, STAGED_PARTLY, Verb};
 
 use super::land::large::UNREAD;
 use super::land::list::{INDEX_LOCK, Lock, Noted};
@@ -478,7 +478,9 @@ impl<'a> Git<'a> {
         })
     }
 
-    /// Stages everything in a working copy, as one pack while the project has few of them.
+    /// Stages everything in a working copy, as one pack while the project has few of them. Of an
+    /// agent's copy that is also what lies outside its sparse checkout and what is in a repository
+    /// without a commit.
     pub(crate) fn stage_all(&self, lease: &Lease) -> Result<(), &'static str> {
         let packs = fs::read_dir(self.root.join(".git/objects/pack")).map_or(0, |found| {
             let packs = found.flatten().map(|entry| entry.path());
@@ -487,11 +489,13 @@ impl<'a> Git<'a> {
                 .take(PACKS_MAX)
                 .count()
         });
-        let staged = self.run(&Verb::StageAll {
+        let verb = Verb::StageAll {
             eol: self.safecrlf(lease)?,
             lease: lease.clone(),
             packed: packs < PACKS_MAX,
-        })?;
+            whole: self.is_of_agent(&lease.gitdir),
+        };
+        let staged = self.staged_whole(lease, &verb)?;
         let (_, said) = staged.heard()?;
         match passed_over(&said, &lease.path) {
             true => Err(UNREAD),
@@ -626,7 +630,10 @@ impl<'a> Git<'a> {
                 self.confined(&installed, &leaves, program, words, input, &enough)
             })
             .and_then(|ran| {
-                self.looked(&leaves.home, stages && ran.code == 0)?;
+                self.looked(
+                    &leaves.home,
+                    stages && matches!(ran.code, 0 | STAGED_PARTLY),
+                )?;
                 then(&leaves.home, ran)
             });
         let ended = (self.cut() || self.broken.get()) && !self.left.get();

@@ -1035,6 +1035,7 @@ fn a_verb_that_writes_in_a_git_folder_says_so() {
         },
         Verb::StageAll {
             eol: false,
+            whole: true,
             lease: lease(),
             packed: true,
         },
@@ -1080,5 +1081,24 @@ fn a_verb_that_writes_in_a_git_folder_says_so() {
     ];
     for verb in reading {
         assert!(!verb.writes(), "{verb:?}");
+    }
+}
+
+#[test]
+fn a_copy_is_staged_with_what_lies_outside_its_checkout_only_when_all_of_it_is_asked_for() {
+    for (whole, more) in [
+        (false, &[][..]),
+        (true, &["--sparse", "--ignore-errors"][..]),
+    ] {
+        let verb = Verb::StageAll {
+            lease: lease(),
+            packed: false,
+            eol: false,
+            whole,
+        };
+        let words = words(&prefix(), &verb).expect("words");
+        let at = words.iter().position(|word| word == "add").expect("add");
+        let tail = [&["--no-warn-embedded-repo", "-A"][..], more].concat();
+        assert_eq!(words[at + 1..], tail, "{whole}");
     }
 }

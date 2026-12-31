@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,20 +70,32 @@ fn staged(git: &Git<'_>, record: &Record) -> String {
 
 #[test]
 fn a_look_reads_no_file_again_that_did_not_change_since_the_last_one() {
-    for split in [false, true] {
+    for (split, inside) in [(false, false), (true, false), (false, true)] {
         let (case, agent, copy, at) = many();
         if split {
             git(&copy, &["update-index", "--split-index"]);
         }
+        if inside {
+            fs::create_dir(copy.join("empty")).expect("a folder");
+            ["many", "empty"].map(|at| git(&copy.join(at), &["init", "-q"]));
+        }
         let first = shown(&case, &agent);
         swapped(&copy, at);
         let second = shown(&case, &agent);
-        assert_eq!(apart(&case, &first, &second), 0, "files read, {split}");
+        assert_eq!(
+            apart(&case, &first, &second),
+            0,
+            "files read, {split} {inside}"
+        );
         written(&copy, &file(3), "third\n", SystemTime::now());
         let third = shown(&case, &agent);
-        assert_eq!(apart(&case, &second, &third), 1, "{split}");
+        assert_eq!(apart(&case, &second, &third), 1, "{split} {inside}");
         let git = case.caps.git(&case.project);
-        assert_eq!(git.looks.expect("the looks").held().1, 1, "{split}");
+        assert_eq!(
+            git.looks.expect("the looks").held().1,
+            1,
+            "{split} {inside}"
+        );
     }
 }
 
@@ -169,7 +182,7 @@ fn a_kept_index_is_no_later_than_the_first_file_git_read_for_it() {
 /// What somebody does to a copy or its project between two looks.
 type Change = (&'static str, fn(&Path, &Path));
 
-const CHANGES: [Change; 11] = [
+const CHANGES: [Change; 13] = [
     ("nothing", |_, _| {}),
     ("ignores a new file", |copy, _| {
         fs::write(copy.join(".gitignore"), "/many/1.txt\n").expect("a file");
@@ -197,6 +210,13 @@ const CHANGES: [Change; 11] = [
         git(&many, &["init", "-q"]);
         git(&many, &["add", "1.txt"]);
         git(&many, &["commit", "-qm", "test: its own"]);
+    }),
+    ("begins a repository in a folder", |copy, _| {
+        git(&copy.join("many"), &["init", "-q"]);
+    }),
+    ("has a sparse checkout", |copy, _| {
+        let set = ["sparse-checkout", "set", "--no-cone", "/many/1.txt"];
+        git(copy, &set);
     }),
     ("takes new files away", |copy, _| {
         fs::remove_file(copy.join("many/1.txt")).expect("removed");
@@ -237,7 +257,12 @@ fn a_look_that_goes_on_shows_what_one_that_begins_anew_does() {
         anew.looks = None;
         let tree = staged(&on, &record);
         assert_eq!(tree, staged(&anew, &record), "{what}");
-        let same = ["nothing", "commits what it has"].contains(&what);
+        let same = [
+            "nothing",
+            "commits what it has",
+            "begins a repository in a folder",
+        ]
+        .contains(&what);
         assert_eq!(tree == first, same, "{what}");
     }
 }
@@ -332,6 +357,7 @@ fn the_oldest_looks_go_first_past_the_bounds() {
             index: vec![Part { name, bytes, at }],
             more: Vec::new(),
             less: Vec::new(),
+            unborn: BTreeSet::new(),
         })
     };
     let ids = |looks: &Looks| {

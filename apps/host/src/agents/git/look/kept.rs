@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::hash::{BuildHasher as _, RandomState};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +10,7 @@ use landing::{Lease, Verb};
 
 use super::super::{FAILED, Git};
 use super::names::{self, Name};
+use super::unborn::{Now, now};
 use super::{Look, Part};
 #[cfg(test)]
 use crate::layout::LayoutScope;
@@ -31,13 +32,16 @@ pub(super) struct Kept {
     /// The paths that index holds and the copy's own does not, and those it is without, sorted.
     more: Vec<Name>,
     less: Vec<Name>,
+    /// The folders it looked into as repositories without a commit.
+    unborn: BTreeSet<Vec<u8>>,
 }
 
 impl Kept {
     fn bytes(&self) -> usize {
         let parts = self.index.iter().map(|part| part.bytes.len());
         let names = self.more.iter().chain(&self.less).map(Name::bytes);
-        parts.chain(names).sum()
+        let folders = self.unborn.iter().map(Vec::len);
+        parts.chain(names).chain(folders).sum()
     }
 }
 
@@ -149,15 +153,35 @@ fn all_new(last: &Kept, listed: &[u8], lease: &Lease) -> bool {
     unlike.all(|name| matches!(copy.stood(&name.path), Ok(Stood::Nothing)))
 }
 
+/// The folders the last look looked into as repositories without a commit and in which such a one
+/// still is. Inputs: that look and the lease of the copy. Output: them, none where one may have a
+/// commit by now or cannot be looked at.
+fn still_unborn(last: &Kept, lease: &Lease) -> Option<BTreeSet<Vec<u8>>> {
+    if last.unborn.is_empty() {
+        return Some(BTreeSet::new());
+    }
+    let copy = Below::open(&lease.path).ok()?;
+    let mut still = BTreeSet::new();
+    for folder in &last.unborn {
+        match now(&copy, folder) {
+            Ok(Now::Plain) => {}
+            Ok(Now::Unborn) => drop(still.insert(folder.clone())),
+            Ok(Now::Other) | Err(_) => return None,
+        }
+    }
+    Some(still)
+}
+
 impl Git<'_> {
     /// Stages an agent's copy, with a look that begins with the index the last one staged, so that
     /// git reads no file again that did not change since. It begins with the copy's own index where
-    /// that is another one by now, and where a file it holds and the last look had lost is back. A look
-    /// that goes on is left as it is. Another git meanwhile lists the files that a look which begins
-    /// with the copy's own index would stage as new. Inputs: the lease of the copy and what stages it.
-    /// Output: what that gave, or the failure, with [`Git::locked`] set while another git holds the
-    /// index, also where a file of the last look would not be staged as it was, since git ignores it
-    /// now, has it under another name or takes its folder for a repository.
+    /// that is another one by now, where a file it holds and the last look had lost is back, and where a
+    /// repository that had no commit may have one. A look that goes on is left as it is. Another git
+    /// meanwhile lists the files that a look which begins with the copy's own index would stage as new.
+    /// Inputs: the lease of the copy and what stages it. Output: what that gave, or the failure, with
+    /// [`Git::locked`] set while another git holds the index, also where a file of the last look would
+    /// not be staged as it was, since git ignores it now, has it under another name or takes its folder
+    /// for a repository.
     pub(crate) fn look_again<T>(
         &self,
         lease: &Lease,
@@ -177,7 +201,9 @@ impl Git<'_> {
             git.limits = limits;
             git.until.set(until);
             git.quit = Some(&quit);
+            let unborn = anew.unborn.clone();
             git.look.replace(Some(anew));
+            git.looks_into(lease, &unborn)?;
             let lease = lease.clone();
             git.output(&Verb::Untracked { lease })
         };
@@ -208,12 +234,17 @@ impl Git<'_> {
         let Some(last) = last.filter(|last| !is_back(last, lease)) else {
             return Ok(None);
         };
+        let Some(unborn) = still_unborn(&last, lease) else {
+            return Ok(None);
+        };
         let anew = Look {
             of: look.of.clone(),
             own: look.own.clone(),
             parts: look.own.clone(),
+            unborn: unborn.clone(),
             from: None,
         };
+        look.unborn = unborn;
         look.parts.retain(|part| !part.is_index());
         look.parts.extend(last.index.iter().cloned());
         look.from = Some(Arc::clone(&last));
@@ -281,6 +312,7 @@ impl Look {
             index: index().cloned().collect(),
             more,
             less,
+            unborn: self.unborn.clone(),
         })
     }
 }

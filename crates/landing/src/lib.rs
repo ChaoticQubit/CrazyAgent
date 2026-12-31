@@ -123,6 +123,9 @@ pub enum Why {
     Reset,
 }
 
+/// How git ends once it staged a whole working copy but for what it could not.
+pub const STAGED_PARTLY: i32 = 1;
+
 /// One git command the landing plugin runs, with its caller values typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verb {
@@ -303,11 +306,14 @@ pub enum Verb {
     Branches,
     /// Stages all of a working copy; `packed` writes the new contents as one pack, not as a
     /// file each. `eol` has git refuse a line ending change it could not undo; without it,
-    /// git warns of no line ending, and it never warns of a repository inside.
+    /// git warns of no line ending, and it never warns of a repository inside. `whole` stages
+    /// what lies outside a sparse checkout too, and what git cannot stage does not keep it from
+    /// the rest: git then ends with [`STAGED_PARTLY`].
     StageAll {
         lease: Lease,
         packed: bool,
         eol: bool,
+        whole: bool,
     },
     WriteTree {
         lease: Lease,
@@ -666,13 +672,22 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             fixed(&["config", "--null", "--list"])
         }
         Verb::Branches => fixed(&["for-each-ref", "--format=%(refname)", "refs/heads/"]),
-        Verb::StageAll { lease, packed, eol } => {
+        Verb::StageAll {
+            lease,
+            packed,
+            eol,
+            whole,
+        } => {
             words.extend(scoped(lease)?);
             if *packed {
                 words.extend(fixed(&["-c", "core.bigFileThreshold=1"]));
             }
             words.extend(["-c".into(), format!("core.safecrlf={eol}")]);
-            fixed(&["add", "--no-warn-embedded-repo", "-A"])
+            let mut tail = fixed(&["add", "--no-warn-embedded-repo", "-A"]);
+            if *whole {
+                tail.extend(fixed(&["--sparse", "--ignore-errors"]));
+            }
+            tail
         }
         Verb::WriteTree { lease } => {
             words.extend(scoped(lease)?);

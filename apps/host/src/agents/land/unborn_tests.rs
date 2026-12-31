@@ -4,12 +4,20 @@ use std::time::Duration;
 
 use sdk::generated::agents::{Agent, Provide as _};
 
-use super::putback_tests::{accept, commit, put};
+use super::large::tests::{NOT_KEPT, code, read, unkept};
+use super::putback_tests::{accept, commit, on_disk, put};
 use super::settle_tests::activity;
-use crate::agents::tests::{Case, PLUGIN, finished, git};
+use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 
 /// Longer than the git runs of one read take on a busy machine.
 const BUSY: Duration = Duration::from_secs(60);
+
+/// Names a repository may be at in a copy, with what else a path may hold.
+const PLACES: [&str; 3] = ["inner", "deep/er/in  ner", "li\nne"];
+
+/// What the owner reads of the one repository of the project's own folder.
+const ONE: &str = "The accepted changes for \"fix the thing\" have the files in old/, but not the Git \
+                   repository there, nor any commits in it. The agent's copy was kept for it.";
 
 /// A case with a stopped agent whose copy has new files, the project one it ignores a folder of.
 fn stopped() -> (Case, Agent, PathBuf) {
@@ -32,6 +40,150 @@ fn unborn(at: &Path) {
     git(at, &["init", "-q"]);
 }
 
+/// Commits everything in a repository.
+fn born(at: &Path) {
+    git(at, &["config", "user.name", "a"]);
+    git(at, &["config", "user.email", "a@b"]);
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-qm", "own"]);
+}
+
+/// The files the owner is shown as changed, those of the fake agent left out.
+fn names(case: &Case, agent: &Agent) -> Vec<String> {
+    let list = case.caps.changes(PLUGIN, agent.id.clone(), 0);
+    let files = list.expect("a list").files.into_iter();
+    files
+        .map(|file| file.path)
+        .filter(|path| !["added.txt", "kept.txt", "task.json"].contains(&&path[..]))
+        .collect()
+}
+
+/// Starts the host again, which then knows of no look.
+fn restart(case: &mut Case) {
+    case.caps = case.restarted();
+    case.caps.git_limits.copy_within = BUSY;
+}
+
+/// Does something to a copy before or after its first look. Output: the tree of the look after it,
+/// which one of a host that started again gives too.
+fn shown_with(case: &mut Case, agent: &Agent, looked: bool, act: impl FnOnce()) -> String {
+    if looked {
+        shown(case, agent);
+    }
+    act();
+    let tree = shown(case, agent);
+    assert_eq!(shown(case, agent), tree, "{looked}");
+    restart(case);
+    assert_eq!(shown(case, agent), tree, "{looked}");
+    tree
+}
+
+#[test]
+fn the_files_of_a_repository_without_a_commit_are_shown_and_accepted_and_it_is_named() {
+    for looked in [false, true] {
+        let (mut case, agent, copy) = stopped();
+        PLACES
+            .iter()
+            .for_each(|at| put(&copy, &format!("{at}/src/a.txt"), "a\n"));
+        shown_with(&mut case, &agent, looked, || {
+            PLACES.iter().for_each(|at| unborn(&copy.join(at)));
+            put(&copy, "inner/later.txt", "later\n");
+        });
+        let files = [
+            "deep/er/in  ner/src/a.txt",
+            "inner/later.txt",
+            "inner/src/a.txt",
+            "li\nne/src/a.txt",
+            "new.txt",
+            "zoo.txt",
+        ];
+        assert_eq!(names(&case, &agent), files, "{looked}");
+        accept(&case, &agent).expect("accepted");
+        assert_eq!(read(&case.project.join("inner/later.txt")), "later\n");
+        assert_eq!(read(&case.project.join("li\nne/src/a.txt")), "a\n");
+        assert!(!case.project.join("inner/.git").exists());
+        assert!(copy.join("inner/.git/HEAD").exists(), "the copy stays");
+        let rows = activity(&case);
+        let (_, text) = rows
+            .iter()
+            .find(|(kind, _)| kind == "files_kept")
+            .expect("a row that says what was not taken");
+        assert!(
+            text.contains("deep/er/in ner/") && text.contains("inner/"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_repository_without_a_commit_is_named_by_a_discard_and_its_files_come_back() {
+    for looked in [false, true] {
+        let (mut case, agent, copy) = stopped();
+        put(&copy, "inner/a.txt", "a\n");
+        let tree = shown_with(&mut case, &agent, looked, || unborn(&copy.join("inner")));
+        let id = || agent.id.clone();
+        let pressed = case.caps.discard(PLUGIN, id(), tree.clone());
+        assert_eq!(code(pressed), NOT_KEPT, "{looked}");
+        let files = unkept(&case, &agent);
+        let line = "inner/ (a Git repository of its own, with its commits and files)";
+        assert_eq!(files, [line], "{looked}");
+        let done = case.caps.discard_without(PLUGIN, id(), tree.clone(), files);
+        done.expect("discarded");
+        case.caps.restore(PLUGIN, id()).expect("restored");
+        assert_eq!(read(&copy.join("inner/a.txt")), "a\n");
+        assert_eq!(shown(&case, &agent), tree, "{looked}");
+    }
+}
+
+#[test]
+fn empty_nested_and_ignored_repositories_without_a_commit_keep_nothing_else_back() {
+    for looked in [false, true] {
+        let (mut case, agent, copy) = stopped();
+        put(&copy, "outer/a.txt", "a\n");
+        put(&copy, "outer/deep/in/b.txt", "b\n");
+        put(&copy, "made/c.txt", "c\n");
+        shown_with(&mut case, &agent, looked, || {
+            for at in ["empty", "outer", "outer/deep/in", "made", "zz/empty"] {
+                unborn(&copy.join(at));
+            }
+        });
+        let files = ["new.txt", "outer/a.txt", "outer/deep/in/b.txt", "zoo.txt"];
+        assert_eq!(names(&case, &agent), files, "{looked}");
+        accept(&case, &agent).expect("accepted");
+        let landed = on_disk(&case.project);
+        assert!(landed.contains_key(Path::new("outer/deep/in/b.txt")));
+        assert!(!landed.contains_key(Path::new("empty")));
+        let rows = activity(&case);
+        let named = rows.iter().find(|(kind, _)| kind == "files_kept");
+        let (_, text) = named.expect("a row that says what was not taken");
+        let words = "have the files in empty/ and outer/ and 2 more folders, but not the Git \
+                     repositories there, nor any commits in them. The agent's copy was kept for them.";
+        assert!(text.contains(words), "{text}");
+    }
+}
+
+#[test]
+fn a_repository_that_gets_its_first_commit_is_a_link_to_the_next_look() {
+    for again in [false, true] {
+        let (mut case, agent, copy) = stopped();
+        put(&copy, "inner/a.txt", "a\n");
+        unborn(&copy.join("inner"));
+        shown(&case, &agent);
+        assert!(names(&case, &agent).contains(&"inner/a.txt".to_owned()));
+        born(&copy.join("inner"));
+        if again {
+            restart(&mut case);
+        }
+        shown(&case, &agent);
+        assert_eq!(names(&case, &agent), ["inner", "new.txt", "zoo.txt"]);
+        let refused = accept(&case, &agent).expect_err("not taken");
+        assert_eq!(refused, "agents_accept_leaves_files", "{again}");
+        fs::remove_dir_all(copy.join("inner/.git")).expect("gone");
+        accept(&case, &agent).expect("accepted");
+        assert_eq!(read(&case.project.join("inner/a.txt")), "a\n");
+    }
+}
+
 #[test]
 fn a_repository_whose_files_the_agent_staged_before_is_named_by_an_accept() {
     let (case, agent, copy) = stopped();
@@ -39,6 +191,73 @@ fn a_repository_whose_files_the_agent_staged_before_is_named_by_an_accept() {
     git(&copy, &["add", "-A"]);
     unborn(&copy.join("inner"));
     accept(&case, &agent).expect("accepted");
+    let rows = activity(&case);
+    let named = rows
+        .iter()
+        .any(|(kind, text)| kind == "files_kept" && text.contains("inner/"));
+    assert!(named, "{rows:?}");
+}
+
+/// The rows of a sparse checkout, which takes the files git tracks outside its patterns off the disk
+/// and leaves the others.
+#[test]
+fn a_copy_with_a_sparse_checkout_is_shown_and_accepted_whole() {
+    for looked in [false, true] {
+        for words in [&["--cone", "old"][..], &["--no-cone", "/new.txt"]] {
+            let (mut case, agent, copy) = stopped();
+            shown_with(&mut case, &agent, looked, || {
+                git(&copy, &[&["sparse-checkout", "set"], words].concat());
+                put(&copy, "out/side.txt", "side\n");
+            });
+            let files = ["new.txt", "out/side.txt", "zoo.txt"];
+            assert_eq!(names(&case, &agent), files, "{looked} {words:?}");
+            accept(&case, &agent).expect("accepted");
+            for (name, text) in [("out/side.txt", "side\n"), ("old/o.txt", "old\n")] {
+                assert_eq!(read(&case.project.join(name)), text, "{words:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_copy_with_a_sparse_checkout_is_discarded_and_restored() {
+    let (mut case, agent, copy) = stopped();
+    let tree = shown_with(&mut case, &agent, false, || {
+        git(&copy, &["sparse-checkout", "set", "--no-cone", "/new.txt"]);
+    });
+    let id = || agent.id.clone();
+    let done = case.caps.discard(PLUGIN, id(), tree.clone());
+    done.expect("discarded");
+    case.caps.restore(PLUGIN, id()).expect("restored");
+    assert_eq!(read(&copy.join("zoo.txt")), "zoo\n");
+    assert_eq!(shown(&case, &agent), tree);
+}
+
+#[test]
+fn a_repository_in_a_folder_the_agent_emptied_is_named_by_an_accept() {
+    let (case, agent, copy) = stopped();
+    fs::remove_file(copy.join("old/o.txt")).expect("removed");
+    unborn(&copy.join("old"));
+    accept(&case, &agent).expect("accepted");
+    assert!(!case.project.join("old").exists());
+    let rows = activity(&case);
+    let named = rows
+        .iter()
+        .any(|(kind, text)| kind == "files_kept" && text.contains(ONE));
+    assert!(named, "{rows:?}");
+}
+
+/// An index of a sparse checkout may name a folder and not the files in it.
+#[test]
+fn a_sparse_index_keeps_no_repository_from_being_named() {
+    let (case, agent, copy) = stopped();
+    let set = ["sparse-checkout", "set", "--cone", "--sparse-index", "made"];
+    git(&copy, &set);
+    put(&copy, "inner/a.txt", "a\n");
+    unborn(&copy.join("inner"));
+    accept(&case, &agent).expect("accepted");
+    assert_eq!(read(&case.project.join("old/o.txt")), "old\n");
+    assert_eq!(read(&case.project.join("inner/a.txt")), "a\n");
     let rows = activity(&case);
     let named = rows
         .iter()
