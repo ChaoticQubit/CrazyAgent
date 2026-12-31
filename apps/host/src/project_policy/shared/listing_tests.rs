@@ -13,7 +13,6 @@ fn git(root: &Path, arguments: &[&str]) {
     assert!(done.status.success(), "{arguments:?}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_listing_is_every_record_of_a_git_that_succeeds_and_nothing_otherwise() {
     let dir = tempfile::tempdir().expect("tempdir");

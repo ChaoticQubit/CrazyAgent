@@ -352,5 +352,5 @@ impl LaunchPaths {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod listing_tests;
