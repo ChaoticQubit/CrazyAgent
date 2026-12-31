@@ -29,7 +29,7 @@ use crate::plain_file;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 use kernel_storage::folder::{Below, folders_of};
 use look::Look;
-pub(crate) use look::Stamp;
+pub(crate) use look::{Looks, Stamp};
 
 /// The index that the reads of an agent's copy work on.
 mod look;
@@ -190,6 +190,8 @@ pub(crate) struct Git<'a> {
     /// Whether the last run writes the index of a copy and another git held it as it began.
     locked: Cell<bool>,
     look: RefCell<Option<Look>>,
+    /// The looks that ended before, none where each begins with the copy's own index.
+    pub(crate) looks: Option<&'a Looks>,
     owner: OnceCell<Identity>,
     hooks: RefCell<Vec<Hooks>>,
 }
@@ -370,6 +372,7 @@ impl<'a> Git<'a> {
             locked: Cell::new(false),
             sift: Cell::new(None),
             look: RefCell::default(),
+            looks: None,
             owner: OnceCell::new(),
             hooks: RefCell::default(),
         }

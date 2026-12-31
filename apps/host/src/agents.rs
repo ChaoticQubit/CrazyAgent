@@ -412,6 +412,7 @@ impl AgentCaps {
     fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {
         let mut git = Git::new(&self.layout, &self.exec, &self.runs, root, git::WAIT_MAX);
         git.limits = self.git_limits;
+        git.looks = Some(&self.reads.looks);
         git
     }
 

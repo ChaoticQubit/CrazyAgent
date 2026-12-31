@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kernel_processes::exec::Runs;
 use sdk::Refusal;
 
-use super::git::{FAILED, Git, Limits, Stamp, WAIT_MAX};
+use super::git::{FAILED, Git, Limits, Looks, Stamp, WAIT_MAX};
 use super::land::steps::Mark;
 use super::records::{Record, State};
 use super::{AgentCaps, failed, turn};
@@ -204,6 +204,8 @@ struct Shown {
 pub(super) struct Reads {
     /// The longest a read or a change of one agent's copy waits for the reads of others.
     pub(super) others_within: Duration,
+    /// The last look at each copy, for the next one.
+    pub(super) looks: Looks,
     kept: Mutex<VecDeque<(String, Arc<Reading>)>>,
     shown: Mutex<VecDeque<Shown>>,
     doors: Mutex<Doors>,
@@ -214,6 +216,7 @@ impl Default for Reads {
     fn default() -> Self {
         Self {
             others_within: OTHERS_WITHIN,
+            looks: Looks::default(),
             kept: Mutex::default(),
             shown: Mutex::default(),
             doors: Mutex::default(),
@@ -468,6 +471,7 @@ impl Reader {
             RUN_WAIT_MAX,
         );
         git.limits = self.limits;
+        git.looks = Some(&self.reads.looks);
         git.quit = Some(&quit);
         let files = self.files(&git);
         let files = files.map_err(|code| if quit() { READING } else { code });

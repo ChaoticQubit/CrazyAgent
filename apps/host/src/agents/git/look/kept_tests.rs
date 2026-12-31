@@ -1,0 +1,327 @@
+//! A look that goes on from the last one at the same copy.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use landing::Verb;
+use sdk::generated::agents::{Agent, Provide as _};
+
+use super::super::super::Git;
+use super::super::{INDEX, Part};
+use super::{BYTES_MAX, COPIES_MAX, Kept, Looks};
+use crate::agents::AgentCaps;
+use crate::agents::records::Record;
+use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
+
+/// How many new files a copy has.
+const FILES: usize = 40;
+
+fn file(number: usize) -> String {
+    format!("many/{number}.txt")
+}
+
+/// Writes a file with a time of its last write.
+fn written(copy: &Path, name: &str, text: &str, at: SystemTime) {
+    let path = copy.join(name);
+    fs::create_dir_all(path.parent().expect("a folder")).expect("its folder");
+    fs::write(&path, text).expect("a file");
+    let file = File::options().write(true).open(&path).expect("the file");
+    file.set_modified(at).expect("a time");
+}
+
+/// Gives every new file other bytes of the same number and the time it had, which a git that is told
+/// not to look at any other time sees only when it reads the file.
+fn swapped(copy: &Path, at: SystemTime) {
+    for number in 0..FILES {
+        written(copy, &file(number), "other\n", at);
+    }
+}
+
+/// A running agent with new files in its copy, which were written a while ago.
+fn many() -> (Case, Agent, PathBuf, SystemTime) {
+    let case = Case::new();
+    git(&case.project, &["config", "core.trustctime", "false"]);
+    let agent = finished(&case);
+    let copy = case.worktree(&agent);
+    let at = SystemTime::now() - Duration::from_secs(3600);
+    for number in 0..FILES {
+        written(&copy, &file(number), "first\n", at);
+    }
+    (case, agent, copy, at)
+}
+
+/// How many files of a tree are not as in another one.
+fn apart(case: &Case, one: &str, other: &str) -> usize {
+    let names = git(
+        &case.project,
+        &["diff-tree", "-r", "--name-only", one, other],
+    );
+    names.lines().count()
+}
+
+fn record(case: &Case, agent: &Agent) -> Record {
+    AgentCaps::record(&case.caps.held(), &agent.id).expect("a record")
+}
+
+fn staged(git: &Git<'_>, record: &Record) -> String {
+    AgentCaps::staged_copy(git, record).expect("a tree")
+}
+
+#[test]
+fn a_look_reads_no_file_again_that_did_not_change_since_the_last_one() {
+    for split in [false, true] {
+        let (case, agent, copy, at) = many();
+        if split {
+            git(&copy, &["update-index", "--split-index"]);
+        }
+        let first = shown(&case, &agent);
+        swapped(&copy, at);
+        let second = shown(&case, &agent);
+        assert_eq!(apart(&case, &first, &second), 0, "files read, {split}");
+        written(&copy, &file(3), "third\n", SystemTime::now());
+        let third = shown(&case, &agent);
+        assert_eq!(apart(&case, &second, &third), 1, "{split}");
+        let git = case.caps.git(&case.project);
+        assert_eq!(git.looks.expect("the looks").held().1, 1, "{split}");
+    }
+}
+
+#[test]
+fn an_accept_of_a_running_agent_reads_no_file_again_and_commits_what_was_shown() {
+    let (case, agent, copy, at) = many();
+    let tree = shown(&case, &agent);
+    swapped(&copy, at);
+    let id = agent.id.clone();
+    let accepted = case
+        .caps
+        .accept(PLUGIN, id, tree.clone(), "agent: work".into());
+    let commit = accepted.expect("accepted").commit;
+    assert_eq!(apart(&case, &tree, &commit), 0);
+}
+
+#[test]
+fn a_file_changed_right_after_a_look_is_seen_by_the_next_one() {
+    let case = Case::new();
+    let agent = finished(&case);
+    let copy = case.worktree(&agent);
+    let mut last = String::new();
+    for round in 0..6 {
+        fs::write(copy.join("same.txt"), format!("{round}\n")).expect("a file");
+        let tree = shown(&case, &agent);
+        assert_ne!(tree, last, "{round}");
+        last = tree;
+    }
+}
+
+#[test]
+fn a_kept_index_is_no_later_than_the_first_file_git_read_for_it() {
+    let (case, agent, ..) = many();
+    let record = record(&case, &agent);
+    let packs = case.project.join(".git/objects/pack");
+    let listed = || {
+        let entries = fs::read_dir(&packs).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path()).collect::<Vec<_>>()
+    };
+    let before = listed();
+    let host = case.caps.git(&record.root);
+    staged(&host, &record);
+    let made = listed().into_iter().filter(|pack| !before.contains(pack));
+    let made = made.map(|pack| {
+        fs::metadata(pack)
+            .expect("a pack")
+            .modified()
+            .expect("a time")
+    });
+    let first = made.min().expect("the files are in a pack");
+    let look = host.look.borrow();
+    let mut index = look.iter().flat_map(|look| &look.parts);
+    let index = index.find(|part| part.name == INDEX).expect("an index");
+    assert!(index.at <= first);
+}
+
+/// What somebody does to a copy or its project between two looks.
+type Change = (&'static str, fn(&Path, &Path));
+
+const CHANGES: [Change; 11] = [
+    ("nothing", |_, _| {}),
+    ("ignores a new file", |copy, _| {
+        fs::write(copy.join(".gitignore"), "/many/1.txt\n").expect("a file");
+    }),
+    ("ignores a folder of new files", |copy, _| {
+        fs::write(copy.join(".gitignore"), "many/\n").expect("a file");
+    }),
+    ("ignores a new file for the project alone", |_, project| {
+        fs::write(project.join(".git/info/exclude"), "2.txt\n.crazyagent\n").expect("a file");
+    }),
+    ("adds a file that is ignored", |copy, _| {
+        fs::write(copy.join(".gitignore"), "/many/1.txt\n").expect("a file");
+        git(copy, &["add", "-f", "many/1.txt"]);
+    }),
+    ("commits what it has", |copy, _| {
+        git(copy, &["add", "-A"]);
+        git(copy, &["commit", "-qm", "test: more"]);
+    }),
+    ("writes a new file with another letter case", |copy, _| {
+        fs::rename(copy.join("many/1.txt"), copy.join("many/ONE")).expect("renamed");
+        fs::rename(copy.join("many/ONE"), copy.join("many/1.TXT")).expect("renamed");
+    }),
+    ("makes a repository of a folder", |copy, _| {
+        let many = copy.join("many");
+        git(&many, &["init", "-q"]);
+        git(&many, &["add", "1.txt"]);
+        git(&many, &["commit", "-qm", "test: its own"]);
+    }),
+    ("takes new files away", |copy, _| {
+        fs::remove_file(copy.join("many/1.txt")).expect("removed");
+        fs::remove_file(copy.join("many/2.txt")).expect("removed");
+    }),
+    (
+        "writes a file again that it had deleted and that is ignored",
+        |copy, _| {
+            fs::write(copy.join("gone.log"), "again\n").expect("a file");
+        },
+    ),
+    ("puts a folder in the place of a file", |copy, _| {
+        fs::remove_file(copy.join("many/1.txt")).expect("removed");
+        fs::create_dir(copy.join("many/1.txt")).expect("a folder");
+        fs::write(copy.join("many/1.txt/deep"), "deep\n").expect("a file");
+    }),
+];
+
+/// The next look and one that knows of no other give the same tree, whatever changed.
+#[test]
+fn a_look_that_goes_on_shows_what_one_that_begins_anew_does() {
+    for (what, change) in CHANGES {
+        let case = Case::new();
+        fs::write(case.project.join("gone.log"), "log\n").expect("a file");
+        git(&case.project, &["add", "-f", "gone.log"]);
+        git(&case.project, &["commit", "-qm", "test: a log"]);
+        fs::write(case.project.join(".git/info/exclude"), "*.log\n").expect("a file");
+        let agent = finished(&case);
+        let copy = case.worktree(&agent);
+        let at = SystemTime::now() - Duration::from_secs(3600);
+        (0..5).for_each(|number| written(&copy, &file(number), "first\n", at));
+        fs::remove_file(copy.join("gone.log")).expect("removed");
+        let first = shown(&case, &agent);
+        change(&copy, &case.project);
+        let record = record(&case, &agent);
+        let on = case.caps.git(&record.root);
+        let mut anew = case.caps.git(&record.root);
+        anew.looks = None;
+        let tree = staged(&on, &record);
+        assert_eq!(tree, staged(&anew, &record), "{what}");
+        let same = ["nothing", "commits what it has"].contains(&what);
+        assert_eq!(tree == first, same, "{what}");
+    }
+}
+
+#[test]
+fn a_look_begins_anew_once_git_has_dropped_what_the_last_one_staged() {
+    let (case, agent, ..) = many();
+    let tree = shown(&case, &agent);
+    git(&case.project, &["gc", "-q", "--prune=now"]);
+    let there = || {
+        let mut asked = std::process::Command::new("git");
+        asked.args(["cat-file", "-e", &tree]);
+        let asked = asked.current_dir(&case.project).output().expect("git");
+        asked.status.success()
+    };
+    assert!(!there(), "nothing holds it");
+    assert_eq!(shown(&case, &agent), tree);
+    assert!(there());
+    let blob = git(
+        &case.project,
+        &["cat-file", "-p", &format!("{tree}:many/1.txt")],
+    );
+    assert_eq!(blob, "first");
+}
+
+#[test]
+fn a_look_that_is_cut_off_is_not_kept_and_leaves_the_last_one() {
+    let (case, agent, copy, _) = many();
+    let record = record(&case, &agent);
+    let looks = &case.caps.reads.looks;
+    let cut = || {
+        let mut host = case.caps.git(&record.root);
+        host.quit = Some(&|| true);
+        AgentCaps::staged_copy(&host, &record).expect_err("cut off");
+    };
+    cut();
+    assert_eq!(looks.held().1, 0);
+    let tree = shown(&case, &agent);
+    let kept = looks.held();
+    assert_eq!(kept.1, 1);
+    written(&copy, &file(1), "later\n", SystemTime::now());
+    cut();
+    assert_eq!(looks.held(), kept);
+    let next = shown(&case, &agent);
+    assert_eq!(apart(&case, &tree, &next), 1);
+}
+
+#[test]
+fn two_looks_at_one_copy_each_go_on_with_their_own_index() {
+    let (case, agent, copy, _) = many();
+    let record = record(&case, &agent);
+    let write = |git: &Git<'_>| {
+        let lease = AgentCaps::lease(&record);
+        git.id(&Verb::WriteTree { lease }).expect("a tree")
+    };
+    let (one, other) = (case.caps.git(&record.root), case.caps.git(&record.root));
+    let first = staged(&one, &record);
+    written(&copy, &file(1), "later\n", SystemTime::now());
+    let second = staged(&other, &record);
+    assert_eq!(
+        (write(&one), write(&other)),
+        (first.clone(), second.clone())
+    );
+    assert_eq!(apart(&case, &first, &second), 1);
+    assert_eq!(shown(&case, &agent), second);
+    assert_eq!(staged(&one, &record), second);
+}
+
+#[test]
+fn a_kept_look_goes_with_its_copy() {
+    let (case, agent, ..) = many();
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let tree = shown(&case, &agent);
+    assert_eq!(case.caps.reads.looks.held().1, 1);
+    let done = case.caps.discard(PLUGIN, agent.id.clone(), tree.clone());
+    done.expect("discarded");
+    assert_eq!(case.caps.reads.looks.held(), (0, 0));
+    let restored = case.caps.restore(PLUGIN, agent.id.clone());
+    restored.expect("restored");
+    assert_eq!(shown(&case, &agent), tree);
+}
+
+#[test]
+fn the_oldest_looks_go_first_past_the_bounds() {
+    let look = |number: usize, bytes: usize| {
+        let bytes = Arc::new(vec![0; bytes]);
+        let at = SystemTime::UNIX_EPOCH;
+        let name = INDEX.to_vec();
+        Arc::new(Kept {
+            id: number.to_string(),
+            own: 0,
+            index: vec![Part { name, bytes, at }],
+            more: Vec::new(),
+            less: Vec::new(),
+        })
+    };
+    let ids = |looks: &Looks| {
+        let kept = looks.kept();
+        kept.iter().map(|kept| kept.id.clone()).collect::<Vec<_>>()
+    };
+    let looks = Looks::default();
+    let third = BYTES_MAX / 3;
+    (0..3).for_each(|number| looks.keep(look(number, third)));
+    looks.keep(look(0, third));
+    looks.keep(look(3, third));
+    assert_eq!(ids(&looks), ["2", "0", "3"]);
+    looks.keep(look(4, BYTES_MAX + 1));
+    assert_eq!(ids(&looks), ["2", "0", "3"]);
+    (0..=COPIES_MAX).for_each(|number| looks.keep(look(number, 1)));
+    assert_eq!(looks.held().1, COPIES_MAX);
+    assert_eq!(ids(&looks).last(), Some(&COPIES_MAX.to_string()));
+}

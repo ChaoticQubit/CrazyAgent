@@ -124,6 +124,7 @@ impl AgentCaps {
         let git = self.git(&record.root);
         git.may_change()?;
         self.set_copy_aside(record, since)?;
+        self.reads.looks.forget(&record.id);
         let branch = git.run(&Verb::BranchCommit {
             branch: record.branch.clone(),
         })?;

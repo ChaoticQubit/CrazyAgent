@@ -1,12 +1,11 @@
-use std::ffi::OsStr;
-use std::fs;
+use std::hash::{BuildHasher as _, RandomState};
 use std::io::ErrorKind;
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use kernel_storage::folder::{Below, Stood};
+use kernel_storage::folder::Below;
+use rustix::fs::{AtFlags, FileType, Stat, statat};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::super::now_ms;
@@ -32,33 +31,60 @@ impl Since {
     }
 }
 
-/// Whether a folder was last changed by its own move or its rights, which leave the time its content
-/// changed as it was, and not by what was put in or taken out, which sets both. Yes where that cannot
-/// be told. Input: the folder.
-fn moved(folder: &Path) -> bool {
-    fs::symlink_metadata(folder).map_or(true, |found| {
-        (found.ctime(), found.ctime_nsec()) != (found.mtime(), found.mtime_nsec())
-    })
+/// One entry of a folder that is looked through.
+struct Entry<'a> {
+    /// Its path below the top.
+    path: &'a [u8],
+    is_folder: bool,
+    found: &'a Stat,
+}
+
+impl Entry<'_> {
+    /// When it was last written, and when that or anything else of it changed.
+    #[allow(clippy::unnecessary_cast)]
+    fn times(&self) -> [(i64, i64); 2] {
+        let of = self.found;
+        [
+            (of.st_mtime as i64, of.st_mtime_nsec as i64),
+            (of.st_ctime as i64, of.st_ctime_nsec as i64),
+        ]
+    }
+
+    /// The later of its times, in milliseconds since the epoch.
+    fn changed_ms(&self) -> u64 {
+        let [written, changed] = self.times();
+        let (seconds, nanos) = written.max(changed);
+        let millis = seconds.saturating_mul(1_000);
+        u64::try_from(millis.saturating_add(nanos / 1_000_000)).unwrap_or_default()
+    }
+
+    /// Whether it was last changed by its own move or its rights, which leave the time its content
+    /// changed as it was, and not by what was put in or taken out, which sets both.
+    fn moved(&self) -> bool {
+        let [written, changed] = self.times();
+        written != changed
+    }
 }
 
 /// The most folders a look holds open, one in the other. What lies below them is opened again from
 /// the top once they are closed.
 const HELD_MAX: usize = 64;
 
-/// A look through a folder for what came after it was decided on.
+/// A look through a folder that ends at the first entry which is not taken.
 struct Look<'a> {
-    top: &'a Path,
-    since: Since,
     over: &'a dyn Fn() -> bool,
+    /// Whether an entry does not count, asked with its path and whether it is a folder, into which
+    /// the look then does not go.
     left_out: &'a dyn Fn(&[u8], bool) -> bool,
+    takes: &'a mut dyn FnMut(&Entry<'_>) -> bool,
     left: usize,
 }
 
 impl Look<'_> {
     /// Looks at what one folder holds. Inputs: the folder, open, and its path below the top.
-    /// Output: the folders in it, or none where something is new or cannot be told.
+    /// Output: the folders in it, or none where an entry is not taken or cannot be told.
     fn through(&mut self, folder: &Below, path: &[u8]) -> Option<Vec<Vec<u8>>> {
-        let names = match folder.names(b"") {
+        let names = match folder.names_up_to(b"", self.left.saturating_add(1)) {
             Err(error) if error.kind() == ErrorKind::PermissionDenied => return Some(Vec::new()),
             Ok(names) if names.len() <= self.left => names,
             _ => return None,
@@ -69,30 +95,71 @@ impl Look<'_> {
             if (self.over)() {
                 return None;
             }
-            let looked = folder
-                .stood(&name)
-                .and_then(|stood| Ok((stood, folder.changed_ms(&name)?)));
-            let (stood, at) = match looked {
-                Err(error) if error.kind() == ErrorKind::PermissionDenied => continue,
-                Err(_) => return None,
-                Ok(looked) => looked,
+            let found = match statat(folder, &name[..], AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::ACCESS | Errno::PERM | Errno::NOENT) => continue,
+                found => found.ok()?,
             };
-            let is_folder = matches!(stood, Stood::Folder(_));
-            if (self.left_out)(&joined(path, &name), is_folder) {
+            let is_folder = FileType::from_raw_mode(found.st_mode) == FileType::Directory;
+            let path = joined(path, &name);
+            if (self.left_out)(&path, is_folder) {
                 continue;
             }
-            if !is_folder && at > self.since.files || at > self.since.folders {
+            let entry = Entry {
+                path: &path,
+                is_folder,
+                found: &found,
+            };
+            if !(self.takes)(&entry) {
                 return None;
             }
             if is_folder {
-                let place = || self.top.join(OsStr::from_bytes(&joined(path, &name)));
-                if at > self.since.files && moved(&place()) {
-                    return None;
-                }
                 folders.push(name);
             }
         }
         Some(folders)
+    }
+
+    /// Looks at everything in a folder. Output: whether all of it was looked at and taken.
+    fn all(&mut self, top: &Path) -> bool {
+        let Ok(copy) = Below::open(top) else {
+            return false;
+        };
+        let mut later = vec![Vec::new()];
+        while let Some(path) = later.pop() {
+            let mut next = match copy.below(&path) {
+                Ok(found) => found.map(|folder| (folder, path)),
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
+                Err(_) => return false,
+            };
+            let mut held: Vec<(Below, Vec<u8>, Vec<Vec<u8>>)> = Vec::new();
+            loop {
+                if let Some((folder, path)) = next.take() {
+                    let Some(folders) = self.through(&folder, &path) else {
+                        return false;
+                    };
+                    held.push((folder, path, folders));
+                }
+                let depth = held.len();
+                let Some((folder, path, folders)) = held.last_mut() else {
+                    break;
+                };
+                let Some(name) = folders.pop() else {
+                    held.pop();
+                    continue;
+                };
+                let below = joined(path, &name);
+                if depth == HELD_MAX {
+                    later.push(below);
+                    continue;
+                }
+                next = match folder.below(&name) {
+                    Ok(found) => found.map(|folder| (folder, below)),
+                    Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
+                    Err(_) => return false,
+                };
+            }
+        }
+        true
     }
 }
 
@@ -110,66 +177,84 @@ fn joined(path: &[u8], name: &[u8]) -> Vec<u8> {
 /// into, since nobody could write there. Inputs: the folder, the moments and the longest the look
 /// takes.
 pub(super) fn written(top: &Path, since: Since, within: Duration) -> bool {
-    let until = Instant::now() + within;
-    written_beside(top, since, &|| Instant::now() >= until, &|_, _| false)
-}
-
-/// [`written`] beside what does not count. Inputs: the folder, the moments, whether the time is over
-/// and whether something does not count, asked with its path below the folder and whether it is a
-/// folder, into which the look then does not go.
-pub(in super::super) fn written_beside(
-    top: &Path,
-    since: Since,
-    over: &dyn Fn() -> bool,
-    left_out: &dyn Fn(&[u8], bool) -> bool,
-) -> bool {
-    let Ok(copy) = Below::open(top) else {
-        return true;
-    };
     if now_ms() < since.files.max(since.folders) {
         return true;
     }
+    let until = Instant::now() + within;
     let mut look = Look {
-        top,
-        since,
-        over,
-        left_out,
+        over: &|| Instant::now() >= until,
+        left_out: &|_, _| false,
+        takes: &mut |entry| {
+            let at = entry.changed_ms();
+            match entry.is_folder {
+                true => at <= since.folders && (at <= since.files || !entry.moved()),
+                false => at <= since.files,
+            }
+        },
         left: LOOKED_AT_MAX,
     };
-    let mut later = vec![Vec::new()];
-    while let Some(path) = later.pop() {
-        let mut next = match copy.below(&path) {
-            Ok(found) => found.map(|folder| (folder, path)),
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
-            Err(_) => return true,
-        };
-        let mut held: Vec<(Below, Vec<u8>, Vec<Vec<u8>>)> = Vec::new();
-        loop {
-            if let Some((folder, path)) = next.take() {
-                let Some(folders) = look.through(&folder, &path) else {
-                    return true;
-                };
-                held.push((folder, path, folders));
-            }
-            let depth = held.len();
-            let Some((folder, path, folders)) = held.last_mut() else {
-                break;
-            };
-            let Some(name) = folders.pop() else {
-                held.pop();
-                continue;
-            };
-            let below = joined(path, &name);
-            if depth == HELD_MAX {
-                later.push(below);
-                continue;
-            }
-            next = match folder.below(&name) {
-                Ok(found) => found.map(|folder| (folder, below)),
-                Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
-                Err(_) => return true,
-            };
-        }
+    !look.all(top)
+}
+
+/// What a folder held at one moment, in one number: the path of each folder and file in it, and of a
+/// file what tells it from itself after any change, its times down to the nanosecond, its size and its
+/// number on the disk. No time is held against a clock, so one that lies ahead tells no less.
+pub(in super::super) struct Note {
+    sum: u64,
+    by: RandomState,
+}
+
+impl Note {
+    /// Notes what a folder holds. Inputs: the folder, whether the time is over and whether something
+    /// does not count, asked with its path below the folder and whether it is a folder, into which the
+    /// look then does not go. Output: the note, none when not all of it could be looked at in time.
+    pub(in super::super) fn of(
+        top: &Path,
+        over: &dyn Fn() -> bool,
+        left_out: &dyn Fn(&[u8], bool) -> bool,
+    ) -> Option<Self> {
+        let by = RandomState::new();
+        let sum = summed(&by, top, over, left_out, &|_, _| None)?;
+        Some(Self { sum, by })
     }
-    false
+
+    /// Whether a folder still holds just what was noted. Inputs: as [`Note::of`] takes them, and
+    /// whether something the note does not hold may be there all the same, none for what the note
+    /// speaks for. Output: no also when not all of it could be looked at in time.
+    pub(in super::super) fn holds(
+        &self,
+        top: &Path,
+        over: &dyn Fn() -> bool,
+        left_out: &dyn Fn(&[u8], bool) -> bool,
+        beside: &dyn Fn(&[u8], bool) -> Option<bool>,
+    ) -> bool {
+        summed(&self.by, top, over, left_out, beside) == Some(self.sum)
+    }
+}
+
+/// The number of what a folder holds, none where something may not be there or it cannot be told.
+/// Inputs: what makes the numbers, and the rest as [`Note::holds`] takes it.
+fn summed(
+    by: &RandomState,
+    top: &Path,
+    over: &dyn Fn() -> bool,
+    left_out: &dyn Fn(&[u8], bool) -> bool,
+    beside: &dyn Fn(&[u8], bool) -> Option<bool>,
+) -> Option<u64> {
+    let mut sum = 0_u64;
+    let mut look = Look {
+        over,
+        left_out,
+        takes: &mut |entry| {
+            if let Some(may) = beside(entry.path, entry.is_folder) {
+                return may;
+            }
+            let of = entry.found;
+            let file = (!entry.is_folder).then(|| (of.st_ino, of.st_size, entry.times()));
+            sum = sum.wrapping_add(by.hash_one((entry.path, file)));
+            true
+        },
+        left: LOOKED_AT_MAX,
+    };
+    look.all(top).then_some(sum)
 }

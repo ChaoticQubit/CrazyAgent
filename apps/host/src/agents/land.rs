@@ -7,6 +7,7 @@ use sdk::Refusal;
 use sdk::generated::agents::{Accepted, CleanupMode, Landing, LandingMode};
 
 use super::activity::{self, Told};
+use super::aside::late::Since;
 use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex, unstarted};
 use super::records::{Record, Removal, State};
@@ -628,22 +629,23 @@ impl AgentCaps {
     }
 
     /// Discards a stopped agent whose changes were read and whose ignored files are aside. Inputs:
-    /// the turn, the agent, what is kept of the changes and up to when the copy was read. Output: the
-    /// record, saved, whose copy the caller deletes, or the refusal, after which the caller puts the
-    /// files outside the copy back.
+    /// the turn, the agent, what is kept of the changes and up to when the files and the folders of the
+    /// copy were read. Output: the record, saved, whose copy the caller deletes, or the refusal, after
+    /// which the caller puts the files outside the copy back.
     fn discard_rest(
         &self,
         held: &mut Turn<'_>,
         id: &str,
-        (rest, read_ms): (&Rest, u64),
+        rest: &Rest,
+        read: Since,
     ) -> Result<Record, Refusal> {
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
         let git = self.git(&root);
         record.state = State::Discarded;
         record.removal = Removal::Going;
-        record.removal_ms = now_ms();
-        record.read_ms = read_ms;
+        record.removal_ms = read.folders;
+        record.read_ms = read.files;
         record.kept = Some(rest.snapshot.clone());
         record.kept_head = rest.head.clone();
         let copy = Self::worktree(&record);
