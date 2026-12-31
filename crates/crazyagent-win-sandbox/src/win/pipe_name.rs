@@ -2,6 +2,7 @@ use super::job::Job;
 use super::launch::{self, Screen};
 use super::{BoundaryError, Words, failing, last_error, wide, windows};
 use crate::request::{PIPE_FLAG, Request};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -53,15 +54,15 @@ pub(super) fn checked_in_the_box(
     }
 }
 
-/// Makes one pipe by a plain name, as Node and Python do, and closes it. Output: Ok, or the Windows
-/// error code.
+/// Makes one pipe by a plain name, as Node and Python do, and closes it. The name is random, so that
+/// no other program in the same box can have taken it. Output: Ok, or the Windows error code.
 pub fn makes_a_pipe() -> Result<(), u32> {
     if failing("stuck") {
         std::thread::sleep(LONGEST * 3);
     }
     let name = wide(&format!(
-        r"\\.\pipe\crazyagent-check-{}",
-        std::process::id()
+        r"\\.\pipe\crazyagent-check-{:016x}",
+        RandomState::new().build_hasher().finish()
     ));
     // SAFETY: the name ends in a zero and outlives the call; no security means Windows' own.
     let pipe = unsafe {
