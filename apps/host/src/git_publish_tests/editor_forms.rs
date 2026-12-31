@@ -9,8 +9,107 @@ use std::process::Command;
 use super::super::editor::address::address;
 use super::super::editor::sign_in::{SignIn, Trust};
 use super::Case;
+use super::editor_reach::taken;
 
 const SHORT: &str = "without its whole path";
+const UNCLEAR: &str = "more than one plain command or path";
+const VARIABLE: &str = "a variable whose value the editor does not know";
+/// The settings the help page of 1Password gives for a computer that is also reached over ssh.
+const ONE_PASSWORD: &str = "Match host * exec \"test -z $SSH_TTY\"\n  \
+     IdentityAgent \"~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock\"\n";
+
+#[test]
+fn a_plain_test_and_a_server_in_brackets_are_used() {
+    let case = Case::following();
+    for text in [
+        ONE_PASSWORD,
+        "Match exec \"test -z $SSH_CONNECTION\"\n",
+        "Match exec \"[ -z \\\"$SSH_TTY\\\" ]\"\n",
+        "Match exec \"[ -z ${SSH_TTY} -a %h = far.invalid ]\"\n",
+        "Match exec \"[ -S \\\"$HOME/agent.sock\\\" ]\"\n",
+        "Match exec \"[ ! -f ~/.ssh/away ]\"\n",
+        "Match exec \"test -d '/Applications/My  App.app'\"\n",
+        "ProxyCommand ssh -W [%h]:%p jump.invalid\n",
+        "ProxyCommand ssh -qW \"[%h]:%p\" o@jump.invalid\n",
+        "ProxyCommand sh -c 'ssh jump.invalid -W [%h]:%p'\n",
+    ] {
+        assert_eq!(case.with_ssh_settings(text), None, "{text}");
+    }
+    let nested = "ssh -o 'ProxyCommand ssh -W [%h]:%p o@jump.invalid'";
+    taken("core.sshcommand", nested).unwrap();
+}
+
+#[test]
+fn a_test_that_runs_or_writes_more_is_not_used() {
+    let case = Case::following();
+    for (line, why) in [
+        ("Match exec \"test -z $(id)\"", UNCLEAR),
+        ("Match exec \"test -z `id`\"", UNCLEAR),
+        ("Match exec \"test -z $SSH_TTY; id\"", UNCLEAR),
+        ("Match exec \"[ -z $SSH_TTY ] && id\"", UNCLEAR),
+        ("Match exec \"[ -z $SSH_TTY ] || [ -z x ]\"", UNCLEAR),
+        ("Match exec \"[ -z $SSH_TTY\"", UNCLEAR),
+        ("Match exec \"test -f $PLACE/key\"", UNCLEAR),
+        ("Match exec \"test $SSH_TTY >/dev/null\"", UNCLEAR),
+        ("Match exec \"check $SSH_TTY\"", UNCLEAR),
+        ("Match exec \"[ $SSH_TTY -nt sub/key ]\"", SHORT),
+        ("ProxyCommand test -z $SSH_TTY", UNCLEAR),
+        ("ProxyCommand ssh -W [%h]:%p[a] jump.invalid", UNCLEAR),
+        ("ProxyCommand nc [%h]:%p", UNCLEAR),
+    ] {
+        let refused = case.with_ssh_settings(&format!("\n{line}\n")).expect(line);
+        assert!(refused.contains(why), "{line}: {refused}");
+    }
+    let key = "Match exec \"test -z $SSH_TTY\"\nIdentityFile key\n";
+    let refused = case.with_ssh_settings(key).unwrap();
+    assert!(refused.contains(SHORT), "{refused}");
+}
+
+#[test]
+fn every_part_ssh_puts_in_a_files_name_is_known() {
+    let case = Case::following();
+    let sockets = case.home().join("sockets");
+    fs::create_dir(&sockets).unwrap();
+    for token in "CdhijkLlnpru".chars() {
+        let line = format!("ControlPath ~/sockets/%{token}\n");
+        assert_eq!(case.with_ssh_settings(&line), None, "{token}");
+    }
+    let theirs = case.project.join("theirs");
+    std::os::unix::fs::symlink(theirs, sockets.join("far.invalid")).unwrap();
+    for token in "Chijklnpru".chars() {
+        let line = format!("ControlPath ~/sockets/%{token}\n");
+        let refused = case.with_ssh_settings(&line).expect(&line);
+        assert!(refused.contains("an agent may change it"), "{refused}");
+    }
+    for token in "fHIKTtx".chars() {
+        let line = format!("ControlPath ~/sockets/%{token}\n");
+        let refused = case.with_ssh_settings(&line).expect(&line);
+        assert!(refused.contains(UNCLEAR), "{refused}");
+    }
+    for keyword in ["HostKeyAlias", "HostName", "User"] {
+        let line = format!("ControlPath ~/none/%k\n{keyword} ../../away\n");
+        let refused = case.with_ssh_settings(&line).expect(&line);
+        assert!(refused.starts_with("Line 2 of"), "{refused}");
+    }
+}
+
+#[test]
+fn a_file_named_by_a_variable_is_refused_as_that() {
+    let case = Case::following();
+    for line in [
+        "ControlPath ${PLACE}/%h",
+        "IdentityFile ${PLACE}",
+        "IdentityFile ~/${PLACE}/key",
+        "UserKnownHostsFile ${HOMES}/known",
+        "RemoteForward /run/far.sock ${PLACE}/near.sock",
+        "IdentityAgent $AGENT",
+        "ForwardAgent $AGENT",
+    ] {
+        let refused = case.with_ssh_settings(&format!("\n{line}\n")).expect(line);
+        assert!(refused.starts_with("Line 2 of"), "{refused}");
+        assert!(refused.contains(VARIABLE), "{line}: {refused}");
+    }
+}
 
 #[test]
 fn a_repository_above_the_state_folder_adds_nothing_to_the_owners_settings() {
