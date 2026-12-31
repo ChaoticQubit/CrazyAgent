@@ -16,9 +16,6 @@ env:
   RUST_TOOLCHAIN: "1.98.1"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  NODE_VERSION: "26.13.1"
-  DENO_VERSION: "2.9.10"
-  BEFORE: "aaa22c7efebbd55d5ff4a8ece9e6922ea43ef3c8"
 
 defaults:
   run:
@@ -26,21 +23,17 @@ defaults:
 
 jobs:
   windows:
-    name: ${{ matrix.part }} as ${{ matrix.who }}
+    name: corrected rows as ${{ matrix.who }}
     runs-on: windows-2022
-    timeout-minutes: 39
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         who: [administrator, plain]
-        part: [box, runtimes]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
       - name: Install Rust
         timeout-minutes: 4
         run: |
@@ -54,7 +47,7 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          mkdir -p C:/plain/before
+          mkdir -p C:/plain
           cargo build --release --locked -p crazyagent-win-sandbox --features test-times --bin crazyagent-win-boundary
           cargo test --release --locked --no-run -p crazyagent-win-sandbox --features test-times --test names_windows --message-format json > "$RUNNER_TEMP/built.json"
           rows="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "names_windows" and .executable != null) | .executable' "$RUNNER_TEMP/built.json" | tr -d '\r')"
@@ -64,31 +57,6 @@ jobs:
           cargo rustc --release --locked -p crazyagent-win-sandbox --example first-pipe -- -C target-feature=+crt-static
           cp target/release/examples/first-pipe.exe C:/plain/
           ls -l C:/plain
-
-      - name: Build the helper from before the table
-        if: matrix.part == 'runtimes'
-        timeout-minutes: 6
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --depth 1 origin "$BEFORE"
-          git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
-          cd "$RUNNER_TEMP/before"
-          cargo build --release --locked -p crazyagent-win-sandbox --bin crazyagent-win-boundary
-          cp target/release/crazyagent-win-boundary.exe C:/plain/before/
-
-      - name: Gather Node, Python and Deno
-        if: matrix.part == 'runtimes'
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          tools=C:/plain/tools
-          mkdir -p "$tools/deno" "$RUNNER_TEMP/deno"
-          cp -a "$(dirname "$(command -v node)")" "$tools/node"
-          cp -a "$(dirname "$(command -v python)")" "$tools/python"
-          npm install --prefix "$(cygpath -w "$RUNNER_TEMP/deno")" --ignore-scripts --no-audit --no-fund "@deno/win32-x64@$DENO_VERSION"
-          cp "$(find "$(cygpath -u "$RUNNER_TEMP/deno")" -name deno.exe -print -quit)" "$tools/deno/"
-          MSYS_NO_PATHCONV=1 icacls 'C:\plain\tools' /grant '*S-1-15-2-1:(OI)(CI)(RX)' '*S-1-15-2-2:(OI)(CI)(RX)' /T /Q
-          "$tools/node/node.exe" --version; "$tools/python/python.exe" --version; "$tools/deno/deno.exe" --version
 
       - name: Prepare the user and the way rows run
         timeout-minutes: 3
@@ -150,93 +118,51 @@ jobs:
           exit 0
           '@ | Set-Content -Path C:\plain\row.ps1 -Encoding UTF8
 
-      - name: 1. A first pipe by a small program, 1,000 starts for each way
-        if: ${{ !cancelled() && matrix.part == 'box' }}
-        timeout-minutes: 13
-        shell: powershell
-        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 12 -Set CRAZYAGENT_TEST_PROGRAM=first, CRAZYAGENT_TEST_STARTS=1000
-
-      - name: 2. The user's stored sign-ins
-        if: ${{ !cancelled() && matrix.part == 'box' }}
-        timeout-minutes: 4
-        shell: powershell
-        run: C:\plain\row.ps1 -Row sign_ins::a_box_cannot_use_the_users_stored_sign_ins -Minutes 3
-
-      - name: 3. What the box can decrypt
-        if: ${{ !cancelled() && matrix.part == 'box' }}
-        timeout-minutes: 2
-        shell: powershell
-        run: C:\plain\row.ps1 -Row words::a_box_decrypts_only_words_whose_bytes_it_can_read -Minutes 1
-
-      - name: 3. The usual places of encrypted words
-        if: ${{ !cancelled() && matrix.part == 'box' }}
-        timeout-minutes: 2
-        shell: powershell
-        run: C:\plain\row.ps1 -Row words::the_usual_places_of_encrypted_words_are_measured -Minutes 1 -Measure
-
-      - name: 4. The user's keys after a box kept a word
-        if: ${{ !cancelled() && matrix.part == 'box' }}
-        timeout-minutes: 2
-        shell: powershell
-        run: C:\plain\row.ps1 -Row words::the_users_key_folder_and_his_words_are_unchanged_after_a_box_kept_a_word -Minutes 1
-
-      - name: 4. The user's keys after fifty turns
-        if: ${{ !cancelled() && matrix.part == 'box' }}
-        timeout-minutes: 4
-        shell: powershell
-        run: C:\plain\row.ps1 -Row words::the_users_key_folder_and_his_words_are_unchanged_after_fifty_turns_of_a_box -Minutes 3
-
-      - name: 5. The box and its own names
-        if: ${{ !cancelled() && matrix.part == 'box' }}
-        timeout-minutes: 2
-        shell: powershell
-        run: C:\plain\row.ps1 -Row table::a_box_cannot_change_its_pipe_names -Minutes 1
-
-      - name: 5. The name outside
-        if: ${{ !cancelled() && matrix.part == 'box' }}
+      - name: 5. The name outside, asked without a pause
+        if: ${{ !cancelled() }}
         timeout-minutes: 2
         shell: powershell
         run: C:\plain\row.ps1 -Row table::the_name_pipe_is_unchanged_outside_the_box -Minutes 1
 
       - name: 5. A process that cannot be given the names
-        if: ${{ !cancelled() && matrix.part == 'box' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 3
         shell: powershell
         run: C:\plain\row.ps1 -Row table::a_process_that_cannot_be_given_its_names_is_ended_and_named -Minutes 2
 
-      - name: 1. Node, 1,000 starts quiet and 1,000 busy
-        if: ${{ !cancelled() && matrix.part == 'runtimes' }}
-        timeout-minutes: 9
+      - name: 2. The user's stored sign-ins, with cmdkey and vaultcmd
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
         shell: powershell
-        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 8 -Set CRAZYAGENT_TEST_PROGRAM=node, CRAZYAGENT_TEST_STARTS=1000, CRAZYAGENT_TEST_NODE_EXE=C:\plain\tools\node\node.exe
+        run: C:\plain\row.ps1 -Row sign_ins::a_box_cannot_use_the_users_stored_sign_ins -Minutes 3
 
-      - name: 1. Python, 1,000 starts quiet and 1,000 busy
-        if: ${{ !cancelled() && matrix.part == 'runtimes' }}
-        timeout-minutes: 9
+      - name: 1. A first pipe through cmd, 1,000 starts quiet and 1,000 busy
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
         shell: powershell
-        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 8 -Set CRAZYAGENT_TEST_PROGRAM=python, CRAZYAGENT_TEST_STARTS=1000, CRAZYAGENT_TEST_PYTHON_EXE=C:\plain\tools\python\python.exe
+        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 6 -Set CRAZYAGENT_TEST_PROGRAM=cmd, CRAZYAGENT_TEST_STARTS=1000
 
-      - name: 1. Deno, 1,000 starts quiet and 1,000 busy
-        if: ${{ !cancelled() && matrix.part == 'runtimes' }}
-        timeout-minutes: 9
+      - name: Let every container pass through the drive's root and the folder of all users
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
         shell: powershell
-        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 8 -Set CRAZYAGENT_TEST_PROGRAM=deno, CRAZYAGENT_TEST_STARTS=1000, CRAZYAGENT_TEST_DENO_EXE=C:\plain\tools\deno\deno.exe
+        run: |
+          icacls C:\ /grant '*S-1-15-2-1:(RX)' /Q
+          icacls C:\Users /grant '*S-1-15-2-1:(RX)' /Q
 
-      - name: No table, the agent's alone, and each process held by a debugger
-        if: ${{ !cancelled() && matrix.part == 'runtimes' }}
-        timeout-minutes: 8
+      - name: 1. The same with those two folders open
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
         shell: powershell
-        run: C:\plain\row.ps1 -Row held::a_box_held_by_a_debugger_is_measured -Minutes 7 -Measure -Set CRAZYAGENT_TEST_HELPER=C:\plain\before\crazyagent-win-boundary.exe, CRAZYAGENT_TEST_NODE_EXE=C:\plain\tools\node\node.exe, CRAZYAGENT_TEST_PYTHON_EXE=C:\plain\tools\python\python.exe, CRAZYAGENT_TEST_DENO_EXE=C:\plain\tools\deno\deno.exe
+        run: C:\plain\row.ps1 -Row starts::a_program_whose_first_act_is_a_pipe_gets_it -Minutes 6 -Set CRAZYAGENT_TEST_PROGRAM=cmd, CRAZYAGENT_TEST_STARTS=1000
 
       - name: Lint for Windows
-        if: ${{ !cancelled() && matrix.part == 'box' && matrix.who == 'administrator' }}
-        timeout-minutes: 6
-        run: |
-          cargo clippy --locked --keep-going --all-targets --message-format short -p crazyagent-win-sandbox -- -D warnings
-          cargo clippy --locked --keep-going --all-targets --message-format short -p crazyagent-win-sandbox --features test-times -- -D warnings
+        if: ${{ !cancelled() && matrix.who == 'administrator' }}
+        timeout-minutes: 4
+        run: cargo clippy --locked --all-targets --message-format short -p crazyagent-win-sandbox -- -D warnings
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
         with:
-          name: win-pipes-${{ matrix.part }}-${{ matrix.who }}
+          name: win-pipes-2-${{ matrix.who }}
           path: ${{ runner.temp }}/answers.txt

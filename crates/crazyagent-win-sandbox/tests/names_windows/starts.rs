@@ -3,7 +3,7 @@ use super::{FIRST, ROLE, created, exit_within, inside, printed, show};
 use std::collections::HashMap;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
@@ -16,10 +16,13 @@ use windows_sys::Win32::System::Threading::{
 /// How often each program is started under each load, when the run says more or less than usual.
 const COUNT: &str = "CRAZYAGENT_TEST_STARTS";
 const COUNT_USUAL: usize = 40;
-/// The one program a run is about; without it every program that is there.
+/// The one program a run is about, or `cmd` for the first program by way of `cmd`; without it every
+/// program that is there.
 const ONLY: &str = "CRAZYAGENT_TEST_PROGRAM";
 /// What the program in the box starts, as [`Cell::told`] writes it.
 const CELL: &str = "CRAZYAGENT_TEST_CELL";
+/// The line by which `cmd` starts the first program.
+const FORM: &str = "CRAZYAGENT_TEST_CMD_LINE";
 /// A program that has not ended by then hangs.
 const HANGS: u32 = 10_000;
 /// How many programs start at the same time while every core is busy.
@@ -114,6 +117,11 @@ pub fn play() {
     if way == "own-job" {
         in_a_job_of_its_own();
     }
+    if way == "cmd" {
+        let line = line_for_cmd(&std::env::var(FIRST).unwrap());
+        // SAFETY: Windows guards its environment itself, so setting a variable is sound there.
+        unsafe { std::env::set_var(FORM, line) };
+    }
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..at_once {
@@ -140,16 +148,12 @@ fn start(program: &str, way: &str) {
     let first = std::env::var(FIRST).unwrap();
     let (process, pid) = match (program, way) {
         ("first", "suspended") => {
-            let (process, thread, pid) = created(&first, CREATE_SUSPENDED, None);
+            let (process, thread, pid) = created(&first, CREATE_SUSPENDED, None).unwrap();
             // SAFETY: the thread is live and was made suspended.
             unsafe { ResumeThread(std::os::windows::io::AsRawHandle::as_raw_handle(&thread)) };
             (process, pid)
         }
-        ("first", "cmd") => {
-            let system = std::env::var("SystemRoot").unwrap();
-            let mut command = Command::new(format!(r"{system}\System32\cmd.exe"));
-            spawned(command.raw_arg(format!("/d /c {first}")))
-        }
+        ("first", "cmd") => spawned(&mut by_cmd(&std::env::var(FORM).unwrap())),
         ("first", _) => spawned(&mut Command::new(first)),
         (name, _) => {
             let (_, path, args) = RUNTIMES.iter().find(|(it, ..)| *it == name).unwrap();
@@ -166,6 +170,43 @@ fn start(program: &str, way: &str) {
             )
         };
     }
+}
+
+/// The command line's own program, told to run one line.
+fn by_cmd(line: &str) -> Command {
+    let system = std::env::var("SystemRoot").unwrap();
+    let mut command = Command::new(format!(r"{system}\System32\cmd.exe"));
+    command.raw_arg(format!("/d /c {line}"));
+    command
+}
+
+/// Finds a line by which the command line's program starts the first program in this box: by its
+/// whole path, by its name in the working folder, or from its own folder. Shows what each gave.
+/// Output: the line that worked.
+fn line_for_cmd(first: &str) -> String {
+    let (folder, name) = first.rsplit_once('\\').unwrap();
+    std::fs::copy(first, name).unwrap();
+    let lines = [
+        first.to_owned(),
+        name.to_owned(),
+        format!(r".\{name}"),
+        format!("cd /d {folder} && {name}"),
+    ];
+    let mut worked = None;
+    for line in lines {
+        let done = by_cmd(&line).stdin(Stdio::inherit()).output().unwrap();
+        let [said, errors] = [&done.stdout, &done.stderr]
+            .map(|bytes| String::from_utf8_lossy(bytes).replace(['\r', '\n'], " "));
+        let good = said.contains("FIRST ");
+        println!(
+            "CMD {line}: {:?}, ran it: {good}, {errors}",
+            done.status.code()
+        );
+        if good && worked.is_none() {
+            worked = Some(line);
+        }
+    }
+    worked.expect("cmd starts a program of the box in one of these ways")
 }
 
 fn spawned(command: &mut Command) -> (OwnedHandle, u32) {
@@ -255,6 +296,7 @@ pub fn counted(name: &str, output: &str, errors: &str, took: u128) -> Counted {
         let words: Vec<&str> = line.split(' ').collect();
         match words[..] {
             ["HUNG", _] => counts.hung += 1,
+            ["CMD", ..] => show(line),
             ["RUNTIME", word, ms] => {
                 counts.runtimes += 1;
                 counts.failed += usize::from(word != "ok");
@@ -343,9 +385,14 @@ fn a_program_whose_first_act_is_a_pipe_gets_it() {
             ("first", "plain", 0, count),
             ("first", "plain", DEEP, count),
             ("first", "suspended", 0, count),
-            ("first", "cmd", 0, count),
             ("first", "own-job", 0, count),
         ]);
+    }
+    if only
+        .as_deref()
+        .is_none_or(|only| ["first", "cmd"].contains(&only))
+    {
+        cells.push(("first", "cmd", 0, count));
     }
     for (name, path, _) in RUNTIMES {
         let there = std::env::var_os(path).is_some();
