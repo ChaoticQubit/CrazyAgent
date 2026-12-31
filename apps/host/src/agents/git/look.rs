@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use kernel_storage::folder::{Below, Stood};
@@ -11,6 +12,12 @@ use landing::{Lease, Verb};
 use super::super::entries;
 use super::super::land::large::UNREAD;
 use super::{FAILED, Git};
+
+/// The looks that ended, for the next look at the same copy.
+mod kept;
+/// The names an index holds.
+mod names;
+pub(crate) use kept::Looks;
 
 const INDEX: &[u8] = b"index";
 
@@ -26,13 +33,17 @@ const BYTES_MAX: u64 = 256 << 20;
 /// The folder in a run's home that stands for the admin folder of a copy.
 const FOLDER: &str = "look.git";
 
+/// The first file made in that folder, which no run changes.
+const COMMON: &str = "commondir";
+
 /// The size and the time of a copy's own index, none for a copy without one.
 pub(crate) type Stamp = Option<(u64, SystemTime)>;
 
 /// A file of an admin folder.
+#[derive(Clone)]
 struct Part {
     name: Vec<u8>,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     at: SystemTime,
 }
 
@@ -71,6 +82,7 @@ fn parts(folder: &Below, names: impl Iterator<Item = Vec<u8>>) -> io::Result<Vec
         left = left
             .checked_sub(bytes.len() as u64)
             .ok_or(ErrorKind::FileTooLarge)?;
+        let bytes = Arc::new(bytes);
         parts.push(Part { name, bytes, at });
     }
     Ok(parts)
@@ -88,42 +100,64 @@ fn index_names(folder: &Below) -> io::Result<impl Iterator<Item = Vec<u8>> + use
 pub(super) struct Look {
     /// The admin folder of the copy.
     of: PathBuf,
+    /// The files as they were in it when the look began.
+    own: Vec<Part>,
     parts: Vec<Part>,
-    stamp: Stamp,
+    /// The ended look this one goes on from, none for one that began with the copy's own index.
+    from: Option<Arc<kept::Kept>>,
 }
 
 impl Look {
     fn begun(gitdir: &Path) -> io::Result<Self> {
         let folder = Below::open(gitdir)?;
         let read_with = READ_WITH.iter().map(|name| name.to_vec());
-        let parts = parts(&folder, read_with.chain(index_names(&folder)?))?;
-        let own = parts.iter().find(|part| part.name == INDEX);
+        let own = parts(&folder, read_with.chain(index_names(&folder)?))?;
         Ok(Self {
             of: gitdir.to_owned(),
-            stamp: own.map(|own| (own.bytes.len() as u64, own.at)),
-            parts,
+            parts: own.clone(),
+            own,
+            from: None,
         })
     }
 
-    /// Writes the files into a run's home. Inputs: the home and the project's folder. Output: the
-    /// folder that is the admin folder for the run.
-    fn given(&self, home: &Path, root: &Path) -> io::Result<PathBuf> {
+    /// The size and the time of the copy's own index as the look began.
+    fn stamp(&self) -> Stamp {
+        let own = self.own.iter().find(|part| part.name == INDEX);
+        own.map(|own| (own.bytes.len() as u64, own.at))
+    }
+
+    /// Writes files into a run's home. Inputs: the files, the home and the project's folder. Output:
+    /// the folder that is the admin folder for the run.
+    fn given(parts: &[Part], home: &Path, root: &Path) -> io::Result<PathBuf> {
         let made = home.join(FOLDER);
         fs::create_dir(&made)?;
-        fs::create_dir(made.join("info"))?;
         let common = [root.join(".git").as_os_str().as_bytes(), b"\n"].concat();
-        fs::write(made.join("commondir"), common)?;
+        fs::write(made.join(COMMON), common)?;
+        fs::create_dir(made.join("info"))?;
         let folder = Below::open(&made)?;
-        for part in &self.parts {
+        for part in parts {
             part.into(folder.create(&part.name)?)?;
         }
         Ok(made)
     }
 
-    /// Goes on with the index as a run left it in its home.
+    /// Goes on with the index as a run left it in its home. Its time is no later than the run, so that
+    /// a file that changed after the run read it, in the second it was written in, is read again: git
+    /// tells times apart by the second, and a file from before that of its index by its size and time.
     fn staged(&mut self, home: &Path) -> io::Result<()> {
-        let folder = Below::open(&home.join(FOLDER))?;
-        let staged = parts(&folder, index_names(&folder)?)?;
+        let folder = home.join(FOLDER);
+        let began = fs::symlink_metadata(folder.join(COMMON))?.modified()?;
+        let folder = Below::open(&folder)?;
+        let mut staged = parts(&folder, index_names(&folder)?)?;
+        for part in &mut staged {
+            let same = |had: &&Part| had.name == part.name && had.bytes == part.bytes;
+            if let Some(had) = self.parts.iter().find(same) {
+                part.bytes = Arc::clone(&had.bytes);
+            }
+            if part.name == INDEX {
+                part.at = part.at.min(began);
+            }
+        }
         self.parts.retain(|part| !part.is_index());
         self.parts.extend(staged);
         Ok(())
@@ -151,14 +185,16 @@ impl Look {
     }
 }
 
-/// The lease of a verb that reads a working copy or stages it.
-fn lease_of(verb: &mut Verb) -> Option<&mut Lease> {
+/// The lease of a verb that reads a working copy or stages it, and whether it does so with the
+/// index as the look began and not as it goes on.
+fn lease_of(verb: &mut Verb) -> Option<(&mut Lease, bool)> {
     match verb {
+        Verb::Untracked { lease } => Some((lease, true)),
         Verb::StageAll { lease, .. }
         | Verb::IndexInfo { lease }
         | Verb::WriteTree { lease }
         | Verb::Gone { lease }
-        | Verb::Ignored { lease } => Some(lease),
+        | Verb::Ignored { lease } => Some((lease, false)),
         _ => None,
     }
 }
@@ -171,28 +207,36 @@ impl Git<'_> {
             && name.is_some_and(entries::is_agent)
     }
 
+    /// Begins a look with the copy's own index, unless one of that copy goes on. Input: the admin
+    /// folder of the copy. Output: whether one began, or the failure, with [`Git::locked`] set while
+    /// another git holds that index.
+    fn look_begun(&self, gitdir: &Path) -> Result<bool, &'static str> {
+        let mut look = self.look.borrow_mut();
+        if look.as_ref().is_some_and(|look| look.of == gitdir) {
+            return Ok(false);
+        }
+        let lock = fs::symlink_metadata(gitdir.join("index.lock"));
+        if !lock.is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+            self.locked.set(true);
+            return Err(FAILED);
+        }
+        *look = Some(Look::begun(gitdir).map_err(|error| unread(&error))?);
+        Ok(true)
+    }
+
     /// Has a verb that reads or stages an agent's copy work on the index of the look, which begins
     /// with the first of them. Inputs: the verb and the run's home. Output: the verb as it is run, or
-    /// the failure, with [`Git::locked`] set while another git holds the copy's own index.
+    /// the failure as [`Git::look_begun`] gives it.
     pub(super) fn looking(&self, mut verb: Verb, home: &Path) -> Result<Verb, &'static str> {
-        let lease = lease_of(&mut verb).filter(|lease| self.is_of_agent(&lease.gitdir));
-        let Some(lease) = lease else {
+        let lease = lease_of(&mut verb).filter(|(lease, _)| self.is_of_agent(&lease.gitdir));
+        let Some((lease, own)) = lease else {
             return Ok(verb);
         };
-        let mut look = self.look.borrow_mut();
-        let look = match look.as_mut().filter(|look| look.of == lease.gitdir) {
-            Some(look) => look,
-            None => {
-                let lock = fs::symlink_metadata(lease.gitdir.join("index.lock"));
-                if !lock.is_err_and(|error| error.kind() == ErrorKind::NotFound) {
-                    self.locked.set(true);
-                    return Err(FAILED);
-                }
-                let begun = Look::begun(&lease.gitdir).map_err(|error| unread(&error))?;
-                look.insert(begun)
-            }
-        };
-        lease.gitdir = look.given(home, self.root).map_err(|error| {
+        self.look_begun(&lease.gitdir)?;
+        let look = self.look.borrow();
+        let look = look.as_ref().expect("a look has begun");
+        let parts = if own { &look.own } else { &look.parts };
+        lease.gitdir = Look::given(parts, home, self.root).map_err(|error| {
             eprintln!("{FAILED} look {}", error.kind());
             FAILED
         })?;
@@ -235,7 +279,7 @@ impl Git<'_> {
 
     /// The size and the time the copy's own index had when the look began, none without a look.
     pub(crate) fn index_stamp(&self) -> Option<Stamp> {
-        self.look.borrow().as_ref().map(|look| look.stamp)
+        self.look.borrow().as_ref().map(Look::stamp)
     }
 }
 

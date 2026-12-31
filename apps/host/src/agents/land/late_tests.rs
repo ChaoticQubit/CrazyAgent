@@ -156,6 +156,54 @@ fn a_file_written_as_a_copy_goes_is_kept_and_told() {
     }
 }
 
+/// A change of a file shows nowhere outside of its folder, so one that cannot be read keeps the copy.
+#[test]
+fn a_file_changed_in_a_folder_that_cannot_be_read_is_kept_and_told() {
+    let (case, agent, _, copy) = changed();
+    put(&copy, ".gitignore", "node_modules/\n");
+    let below = "node_modules/shut/file.txt";
+    put(&copy, below, "made\n");
+    let tree = shown(&case, &agent);
+    let give = |file: &Path, mode| {
+        let folder = file.parent().expect("a folder");
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(folder, mode).expect("its rights");
+    };
+    let file = copy.join(below);
+    give(&file, 0o300);
+    let act = move |point: &str| {
+        if point == "copy goes" {
+            assert_eq!(read(&file), "made\n");
+            fs::write(&file, "late\n").expect("written");
+        }
+    };
+    let id = agent.id.clone();
+    acting(act, || case.caps.discard(PLUGIN, id, tree.clone())).expect("discarded");
+    let file = one_kept(&case, &agent, &tree, "a file").join(below);
+    give(&file, 0o700);
+    assert_eq!(read(&file), "late\n");
+}
+
+/// A folder that was made before the copy was read and lost a file as it came in has one time for all
+/// that changed, as an untouched one has.
+#[test]
+fn what_is_left_of_a_folder_moved_in_as_a_copy_goes_is_kept_and_told() {
+    let (case, agent, tree, copy) = changed();
+    let outside = case.project.with_file_name("pkg");
+    put(&outside, "a.txt", "older\n");
+    put(&outside, "b.txt", "older\n");
+    let act = move |point: &str| {
+        if point == "copy goes" {
+            fs::rename(&outside, copy.join("pkg")).expect("moved in");
+            fs::remove_file(copy.join("pkg/b.txt")).expect("removed");
+        }
+    };
+    let id = agent.id.clone();
+    acting(act, || case.caps.discard(PLUGIN, id, tree.clone())).expect("discarded");
+    let place = one_kept(&case, &agent, &tree, "a folder");
+    assert_eq!(read(&place.join("pkg/a.txt")), "older\n");
+}
+
 #[test]
 fn a_copy_whose_removal_was_cut_short_is_looked_through_before_it_goes() {
     for (way, late) in WAYS.into_iter().flat_map(|way| [(way, true), (way, false)]) {

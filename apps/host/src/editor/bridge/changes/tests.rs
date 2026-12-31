@@ -246,7 +246,7 @@ fn a_list_of_what_did_not_change_starts_no_git_however_many_sets_there_are() {
         assert!(started > 0, "a changed copy is read again");
         let grown = sets.iter().filter(|set| set["total"] == 4).count();
         assert_eq!(grown, 1, "{sets:?}");
-        assert!(started <= 5, "only the changed copy: {started} runs");
+        assert!(started <= 6, "only the changed copy: {started} runs");
     }
 }
 

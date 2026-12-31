@@ -41,6 +41,10 @@ fn still_reading<T: std::fmt::Debug>(answer: Result<T, Refusal>) {
     assert_eq!(answer.expect_err("still read"), Refusal::Failed { code });
 }
 
+/// The git runs a read has beside those of the first one: it goes on from what that staged and lists
+/// what git does not ignore by then.
+const LISTED: u64 = 1;
+
 #[test]
 fn a_long_read_says_so_holds_nothing_up_and_is_shared_by_all_who_wait() {
     let (mut case, agent) = ready();
@@ -71,6 +75,7 @@ fn a_long_read_says_so_holds_nothing_up_and_is_shared_by_all_who_wait() {
     assert_eq!(listed.total, read.expect("read").total);
     case.caps.answer_within = Duration::from_secs(60);
     let (next, _) = runs(|| diff(&case.caps, &agent, 0).expect("a read of its own"));
+    let next = next - LISTED;
     assert_eq!(next + 2, one_read, "all who waited had one read");
 }
 
@@ -98,11 +103,12 @@ fn files_that_stayed_the_same_are_not_compared_again() {
     let (case, agent) = ready();
     let (all, first) = runs(|| diff(&case.caps, &agent, 0).expect("the first read"));
     let (again, second) = runs(|| diff(&case.caps, &agent, 0).expect("the second read"));
+    let again = again - LISTED;
     assert_eq!((all, again), (5, 3), "the list and the patch are kept");
     assert_eq!(first, second);
     fs::write(case.worktree(&agent).join("late.txt"), "late\n").expect("a late file");
     let (all, third) = runs(|| diff(&case.caps, &agent, 0).expect("the third read"));
-    assert_eq!((all, third.total), (5, first.total + 1));
+    assert_eq!((all - LISTED, third.total), (5, first.total + 1));
 }
 
 #[test]

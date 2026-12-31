@@ -1,14 +1,16 @@
 use std::collections::{BTreeSet, VecDeque};
+use std::time::Duration;
 
 use landing::Verb;
 use landing::diff::{self, RawChange};
 use sdk::Refusal;
 
+use super::super::aside::late::Since;
 use super::super::git::{FAILED, Git};
 use super::super::reads::READING;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, failed, now_ms};
-use super::ignored::{Ignored, Moves};
+use super::ignored::{Ignored, Moves, noted};
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
 use super::settle::of_time;
@@ -140,8 +142,10 @@ fn indexed(git: &Git<'_>, record: &Record, entries: &[u8]) -> Result<(), &'stati
 }
 
 /// Stages everything in an agent's copy with a fixed number of git runs and puts entries into its
-/// index. A folder git holds a link in place of stays a link unless the copy was looked through
-/// since ([`staged_with`]). Output: the tree, or the failure as [`AgentCaps::staged`] gives it.
+/// index. It goes on from the last look at the copy ([`Git::look_again`]), and from the copy's own
+/// index where git cannot, and is kept for the next one unless entries were put in. A folder git holds
+/// a link in place of stays a link unless the copy was looked through since ([`staged_with`]).
+/// Output: the tree, or the failure as [`AgentCaps::staged`] gives it.
 pub(super) fn staged_again(
     git: &Git<'_>,
     record: &Record,
@@ -150,11 +154,23 @@ pub(super) fn staged_again(
     let lease = AgentCaps::lease(record);
     let staged = || {
         git.no_programs(&lease)?;
-        git.stage_all(&lease)?;
-        indexed(git, record, entries)?;
-        git.id(&Verb::WriteTree { lease })
+        git.look_again(&lease, || {
+            git.stage_all(&lease)?;
+            indexed(git, record, entries)?;
+            let lease = lease.clone();
+            git.id(&Verb::WriteTree { lease })
+        })
     };
-    staged().map_err(|code| of_index(git, code))
+    let tree = staged()
+        .or_else(|code| match git.look_forgotten() {
+            true => staged(),
+            false => Err(code),
+        })
+        .map_err(|code| of_index(git, code))?;
+    if entries.is_empty() {
+        git.look_ended(&tree);
+    }
+    Ok(tree)
 }
 
 /// Stages everything in an agent's copy, the files of what is a repository no more too, and puts
@@ -245,6 +261,15 @@ impl Drop for Unwound<'_> {
     }
 }
 
+/// A moment, in milliseconds since the epoch, that no file written from now on has as its time: the
+/// disk's clock goes on in steps and may be one behind.
+fn a_moment() -> u64 {
+    const STEP_MAX: Duration = Duration::from_millis(11);
+    let moment = now_ms();
+    std::thread::sleep(STEP_MAX);
+    moment
+}
+
 impl AgentCaps {
     /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores aside
     /// and deletes its copy, refused unless its changes are the tree `shown`, the one the caller's
@@ -289,15 +314,18 @@ impl AgentCaps {
             let as_read = held.apart(|| {
                 git.within(git.limits.copy_within, || {
                     checking();
-                    let same = Self::untouched(&git, &record, &rest, &moves, &lost);
-                    match same.map_err(|code| of_time(&git, code))? {
-                        true => Ok(()),
-                        false => Err(of_time(&git, moved)),
-                    }
+                    let asked = Self::untouched(&git, &record, &rest, &moves, &lost);
+                    asked
+                        .map_err(|code| of_time(&git, code))?
+                        .ok_or_else(|| of_time(&git, moved))
                 })
             });
-            as_read.map_err(failed)?;
-            let record = self.discard_rest(&mut held, id, (&rest, looked))?;
+            let asked = as_read.map_err(failed)?;
+            let read = Since {
+                files: looked,
+                folders: asked,
+            };
+            let record = self.discard_rest(&mut held, id, &rest, read)?;
             Ok((rest.part, record))
         });
         match done {
@@ -331,46 +359,38 @@ impl AgentCaps {
         let mut lost = git.within(within, || {
             let mut lost = links::unlooked(git, record, &rest.snapshot);
             lost.extend(ignored.repositories(git, record));
+            lost.extend(rest.lost.iter().cloned());
             lost
         });
         at("copy looked through");
         drop(self.reads.changing(Some(&record.id))?);
         let left_out = git.within(within, || {
             checking();
-            let looked = now_ms();
+            let note = noted(git, record, &ignored.copy, &lost);
             Self::unmoved(git, record, rest, moved).map_err(|code| of_time(git, code))?;
             at("copy checked");
-            Ok(ignored.set_aside(git, record, looked))
+            Ok(ignored.set_aside(git, record, note))
         });
         at("ignored files out");
         let (left_out, moves) = left_out.map_err(failed)?;
         lost.extend(left_out);
-        lost.extend(rest.lost.iter().cloned());
         Ok((lost, moves))
     }
 
-    /// Whether a copy whose ignored files are out of it is as it was when the moves began, told by its
-    /// names and times and by the files of the last look that are gone. Inputs: the git, the record,
-    /// what was read, the moves and what a discard loses. Output: the answer, or the failure.
+    /// Whether a copy whose ignored files are out of it is as it was noted before it was staged for
+    /// the last time. Inputs: the git, the record, what was read, the moves and what a discard loses.
+    /// Output: when that was asked, in milliseconds since the epoch, none for a copy that changed, or
+    /// the failure.
     fn untouched(
         git: &Git<'_>,
         record: &Record,
         rest: &Rest,
         moves: &Moves,
         lost: &Lost,
-    ) -> Result<bool, &'static str> {
-        if let Some(seen) = &rest.seen {
-            let gone = Verb::Gone {
-                lease: Self::lease(record),
-            };
-            let gone = git.output(&gone).map_err(of_copy)?;
-            let gone = diff::raw(&gone).map_err(|_| UNREAD)?;
-            let mut gone = gone.iter().filter(|change| !moves.ignored(change.path));
-            if gone.any(|change| !seen.last_read.contains(&entry_of(change))) {
-                return Ok(false);
-            }
-        }
-        Ok(!moves.written_since(git, record, lost) && Self::shared_head(git, record)? == rest.head)
+    ) -> Result<Option<u64>, &'static str> {
+        let asked = a_moment();
+        let same = !moves.changed_since(git, record, lost);
+        Ok((same && Self::shared_head(git, record)? == rest.head).then_some(asked))
     }
 
     /// Commits the changes of a copy that must be the tree `shown`. Inputs: the git, the record, that
@@ -525,3 +545,7 @@ mod lost_tests;
 #[cfg(test)]
 #[path = "first_press_tests.rs"]
 mod first_press_tests;
+
+#[cfg(test)]
+#[path = "noted_tests.rs"]
+mod noted_tests;
