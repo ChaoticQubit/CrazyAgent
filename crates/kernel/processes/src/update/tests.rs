@@ -926,3 +926,119 @@ fn with_nothing_saved_the_channel_follows_the_build_and_a_saved_choice_wins() ->
     assert_eq!(followed("2.5.0"), Channel::Dev);
     Ok(())
 }
+
+/// A system tool that is not there is refused, and the program of the same name that `PATH`
+/// offers is not run.
+#[cfg(unix)]
+#[test]
+fn a_missing_system_tool_is_refused_and_no_program_on_the_path_runs() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir()?;
+    let name = "crazyagent-no-such-tool";
+    let planted = folder.path().join(name);
+    let ran = folder.path().join("ran");
+    let script = format!("#!/bin/sh\n: > '{}'\n", ran.display());
+    at(&planted, std::fs::write(&planted, script))?;
+    at(
+        &planted,
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)),
+    )?;
+    let chosen = shipped(Path::new("/usr/bin").join(name), "update_download_failed");
+    if let Ok(program) = &chosen {
+        let mut command = std::process::Command::new(program);
+        command.env("PATH", folder.path());
+        let _ = crate::spawn_gate::status(&mut command);
+    }
+    assert!(!ran.exists(), "a program named by PATH ran");
+    let (code, message) = said(chosen.expect_err("a missing tool is refused"));
+    assert_eq!(code, "update_download_failed");
+    assert!(message.contains(name), "{message}");
+    Ok(())
+}
+
+/// An update downloads with the system's curl in the caller's environment and unpacks with
+/// the system's tar in the emptied one.
+#[test]
+fn an_update_runs_the_systems_curl_and_an_emptied_tar() -> TestResult {
+    let download = curl().map_err(|error| error.message)?;
+    assert_eq!(download.get_program(), crate::install::curl_path());
+    assert_eq!(download.get_envs().count(), 0);
+    let unpacking = tar().map_err(|error| error.message)?;
+    let system = crate::install::system_tar();
+    assert_eq!(unpacking.get_program(), crate::install::tar_path());
+    assert_eq!(
+        unpacking.get_envs().collect::<Vec<_>>(),
+        system.get_envs().collect::<Vec<_>>()
+    );
+    assert!(unpacking.get_envs().any(|(name, _)| name == "PATH"));
+    Ok(())
+}
+
+/// The system's tar, in its emptied environment, unpacks a gzip release archive.
+#[test]
+fn a_release_archive_unpacks_with_the_systems_tar() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let content = folder.path().join("content");
+    at(&content, std::fs::create_dir(&content))?;
+    let main = format!("crazyagent{EXE_SUFFIX}");
+    let file = content.join(&main);
+    at(&file, std::fs::write(&file, "engine"))?;
+    let archive = folder.path().join("release.tar.gz");
+    let made = crate::spawn_gate::status(
+        std::process::Command::new(crate::install::tar_path())
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&content)
+            .arg(&main),
+    )?;
+    assert!(made.success());
+    let into = folder.path().join("unpacked");
+    let unpacked =
+        unpack(&super::test_support::verified(&archive), &into).map_err(|error| error.message)?;
+    assert_eq!(
+        std::fs::read_to_string(unpacked.folder.join(&main))?,
+        "engine"
+    );
+    Ok(())
+}
+
+/// On Windows a changed `SystemRoot` that holds its own `curl.exe` and `tar.exe` names
+/// neither program of an update.
+#[cfg(windows)]
+#[test]
+fn a_changed_system_root_names_neither_program_of_an_update() -> TestResult {
+    const SYSTEM: &str = "CRAZYAGENT_ROW_SYSTEM_FOLDER";
+    if let Some(system) = std::env::var_os(SYSTEM) {
+        let system = PathBuf::from(system);
+        let download = curl().map_err(|error| error.message)?;
+        assert_eq!(download.get_program(), system.join("curl.exe"));
+        let unpacking = tar().map_err(|error| error.message)?;
+        assert_eq!(unpacking.get_program(), system.join("tar.exe"));
+        return Ok(());
+    }
+    let root = tempfile::tempdir()?;
+    let planted = root.path().join("System32");
+    at(&planted, std::fs::create_dir(&planted))?;
+    for name in ["curl.exe", "tar.exe"] {
+        let file = planted.join(name);
+        at(&file, std::fs::write(&file, ""))?;
+    }
+    let system = crazyagent_win_sandbox::system_folder().expect("the system folder");
+    let child = run_bounded(
+        std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "update::tests::a_changed_system_root_names_neither_program_of_an_update",
+            ])
+            .env("SystemRoot", root.path())
+            .env(SYSTEM, system),
+        Duration::from_secs(60),
+        "update_service_failed",
+    )
+    .map_err(|error| error.message)?;
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+    Ok(())
+}

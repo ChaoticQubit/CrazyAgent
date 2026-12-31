@@ -372,7 +372,7 @@ mod steps;
 pub use steps::run;
 pub use steps::{
     ARCHIVE_BYTES_MAX, DOWNLOAD_SECS, InstallPaths, MEMBER_BYTES_MAX, NPM, SOURCE_BYTES_MAX, Step,
-    curl_path, steps, system_curl, tar_path,
+    curl_path, steps, system_curl, system_tar, tar_path,
 };
 
 #[cfg(test)]

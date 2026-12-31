@@ -1,3 +1,4 @@
+use crate::install::{curl_path, system_tar, tar_path};
 use crate::version::{VERSION, channel_of};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -385,28 +386,35 @@ fn allowed_url(text: &str) -> Result<url::Url, UpdateError> {
     }
 }
 
-/// The system copy of a tool such as curl or tar under `%SystemRoot%\System32`, else the
-/// bare `<name>.exe` for a PATH lookup. Input: the tool name without suffix.
-/// Output: the path to run.
-#[cfg(windows)]
-pub fn system_tool(name: &str) -> PathBuf {
-    let executable = format!("{name}.exe");
-    std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join(&executable))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from(executable))
+/// The program the system ships. Inputs: its full path and the failure code. Output: the
+/// path when a file is there, else that code with one sentence naming the missing file.
+fn shipped(program: PathBuf, code: &'static str) -> Result<PathBuf, UpdateError> {
+    if program.is_file() {
+        Ok(program)
+    } else {
+        Err(fail(
+            code,
+            format!(
+                "This system has no {}, so nothing was installed.",
+                program.display()
+            ),
+        ))
+    }
 }
 
-/// The system copy of a tool such as curl or tar: `/usr/bin` when it is there, else the
-/// bare name for a PATH lookup. Input: the tool name. Output: the path to run.
-#[cfg(not(windows))]
-pub fn system_tool(name: &str) -> PathBuf {
-    let path = Path::new("/usr/bin").join(name);
-    if path.is_file() {
-        path
-    } else {
-        PathBuf::from(name)
-    }
+/// The curl an update downloads with: the system's own, in the caller's environment, so a
+/// proxy or certificate setting there applies. Output: the command with no argument, or
+/// `update_download_failed` when the system has no curl.
+fn curl() -> Result<Command, UpdateError> {
+    shipped(curl_path(), "update_download_failed").map(Command::new)
+}
+
+/// The tar an update unpacks with: the system's own, in an emptied environment, so no
+/// variable names a program for it to run. Output: the command with no argument, or
+/// `update_archive_invalid` when the system has no tar.
+fn tar() -> Result<Command, UpdateError> {
+    shipped(tar_path(), "update_archive_invalid")?;
+    Ok(system_tar())
 }
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
@@ -527,7 +535,7 @@ pub fn download(
 ) -> Result<u64, UpdateError> {
     let url = allowed_url(url)?;
     let seconds = timeout.as_secs().max(1);
-    let mut command = Command::new(system_tool("curl"));
+    let mut command = curl()?;
     command
         .arg("-q")
         .args([
@@ -814,14 +822,10 @@ pub fn unpack(archive: &Verified, into: &Path) -> Result<Unpacked, UpdateError> 
             "The release archive can't be unpacked, so nothing was installed.",
         )
     };
+    let mut command = tar()?;
     std::fs::create_dir(into).map_err(|error| io_failure("Can't unpack the download", error))?;
     let output = run_bounded(
-        Command::new(system_tool("tar"))
-            .arg("-x")
-            .arg("-f")
-            .arg(archive)
-            .arg("-C")
-            .arg(into),
+        command.arg("-x").arg("-f").arg(archive).arg("-C").arg(into),
         UNPACK_TIMEOUT,
         "update_archive_invalid",
     )

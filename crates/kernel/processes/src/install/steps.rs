@@ -41,6 +41,15 @@ pub fn system_curl() -> Command {
     command
 }
 
+/// This system's tar in an empty environment but for `PATH`. Output: the command, with no
+/// argument.
+#[cfg(not(windows))]
+pub fn system_tar() -> Command {
+    let mut command = Command::new(tar_path());
+    command.env_clear().env("PATH", "/usr/bin:/bin");
+    command
+}
+
 /// The folder Windows ships its own programs in, named by the system and never by a variable
 /// or the search path.
 ///
@@ -80,11 +89,29 @@ pub fn tar_path() -> PathBuf {
 /// Panics when Windows does not name its system folder.
 #[cfg(windows)]
 pub fn system_curl() -> Command {
+    in_system_folder_only(curl_path())
+}
+
+/// The tar that Windows ships, in an empty environment but for the Windows folder and the
+/// system folder as `PATH`. Output: the command, with no argument.
+///
+/// # Panics
+///
+/// Panics when Windows does not name its system folder.
+#[cfg(windows)]
+pub fn system_tar() -> Command {
+    in_system_folder_only(tar_path())
+}
+
+/// A program in an empty environment but for the Windows folder and the system folder as
+/// `PATH`. Input: the program. Output: the command, with no argument.
+#[cfg(windows)]
+fn in_system_folder_only(program: PathBuf) -> Command {
     let system = system_folder();
     let windows = system
         .parent()
         .expect("the system folder is inside Windows");
-    let mut command = Command::new(curl_path());
+    let mut command = Command::new(program);
     command
         .env_clear()
         .env("SystemRoot", windows)
