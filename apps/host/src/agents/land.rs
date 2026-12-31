@@ -748,6 +748,10 @@ impl AgentCaps {
 }
 
 #[cfg(test)]
+#[path = "land/deep_tests.rs"]
+mod deep_tests;
+
+#[cfg(test)]
 #[path = "land/disk_tests.rs"]
 mod disk_tests;
 

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use late::Since;
 use notes::Notes;
+use rustix::io::Errno;
 
 use super::activity::{self, Told};
 use super::finished::PREFIX;
@@ -28,6 +29,22 @@ pub(super) const UNSAFE: &str = "agents_project_folder_unsafe";
 pub(super) const UNREMOVED: &str = "agents_copy_remove_failed";
 /// The refusal of a folder that stays whole since a disk is mounted in it.
 pub(super) const HOLDS_DISK: &str = "agents_copy_holds_disk";
+
+/// The refusal of a folder that stays whole since the host has too many files open.
+const NO_FILE_FREE: &str = "agents_too_many_open_files";
+
+/// The code of a failure to look at a folder or to move it: [`NO_FILE_FREE`] where that is why,
+/// else the one given.
+fn why(error: &std::io::Error, other: &'static str) -> &'static str {
+    let short = [Errno::MFILE, Errno::NFILE].map(Errno::raw_os_error);
+    match error
+        .raw_os_error()
+        .is_some_and(|code| short.contains(&code))
+    {
+        true => NO_FILE_FREE,
+        false => other,
+    }
+}
 
 /// What stands between an agent's name and the time in the name something of it is set aside
 /// under.
@@ -54,9 +71,9 @@ fn is_real(folder: &Path) -> Result<bool, &'static str> {
     });
     let found = match found {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        found => found.map_err(|_| UNREMOVED)?,
+        found => found.map_err(|error| why(&error, UNREMOVED))?,
     };
-    let real = kernel_sandbox::paths::canonical(folder).map_err(|_| UNSAFE)?;
+    let real = kernel_sandbox::paths::canonical(folder).map_err(|error| why(&error, UNSAFE))?;
     match found.is_dir() && real == folder {
         true => Ok(true),
         false => Err(UNSAFE),
@@ -204,13 +221,13 @@ impl Leaving {
         }
         let named = |time| format!("{agent}{REMOVED}{time}");
         let name = self.0.notes.add(folder, named, since);
-        let name = name.map_err(|_| UNREMOVED)?;
+        let name = name.map_err(|error| why(&error, UNREMOVED))?;
         let aside = into.join(&name);
         move_folder(folder, &aside).map_err(|error| {
             self.0.notes.drop(&aside);
             match error.kind() {
                 ErrorKind::ResourceBusy => HOLDS_DISK,
-                _ => UNREMOVED,
+                _ => why(&error, UNREMOVED),
             }
         })?;
         Ok(Some(aside))
