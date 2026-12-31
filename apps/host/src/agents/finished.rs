@@ -161,7 +161,8 @@ impl AgentCaps {
     }
 
     /// Removes the copy of a closed agent and what is kept beside it, as the owner asked, while
-    /// every agent can be looked at. Input: the agent's id.
+    /// every agent can be looked at. Of a discarded agent whose copy did not go, what is left of the
+    /// copy goes alone, so that a restore still gives everything back. Input: the agent's id.
     pub(super) fn removed(&self, id: &str) -> Result<(), Refusal> {
         let (mut held, still) = self.change_of(id)?;
         let record = Self::record(&held, id)?;
@@ -171,6 +172,9 @@ impl AgentCaps {
         drop(still);
         let removed = self.remove_landed(&mut held, &record, None);
         self.disk_told(&record, removed).map_err(failed)?;
+        if record.state == State::Discarded && record.removal != Removal::None {
+            return Ok(());
+        }
         held.apart(|| {
             at("copy gone");
             discarded_git::forget(&record, &self.leaving).map_err(failed)?;
@@ -193,7 +197,10 @@ impl AgentCaps {
     ) -> Result<(), &'static str> {
         let copy = Self::worktree(record);
         if record.own_branch {
-            held.apart(|| discarded_git::keep(record, &copy, &self.leaving))?;
+            held.apart(|| match record.state {
+                State::Discarded => discarded_git::keep_left(record, &copy, &self.leaving),
+                _ => discarded_git::keep(record, &copy, &self.leaving),
+            })?;
         }
         Self::noted_removal(held, &record.id, Removal::Going);
         let removed = self.deleted(held, record, since);

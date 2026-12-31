@@ -8,7 +8,7 @@ use super::super::putback_tests::put;
 use super::super::settle_tests::activity;
 use super::super::steps::acting;
 #[cfg(target_os = "macos")]
-use super::tests::{Stuck, stuck};
+use super::tests::{Stuck, own_git, stuck};
 use super::tests::{WAYS, Way, gone, killed_at, ready};
 use crate::agents::tests::{Case, PLUGIN, git, shown};
 
@@ -147,4 +147,25 @@ fn one_kept_after_restore(case: &Case, agent: &Agent, tree: &str, label: &str) -
     let told = |row: &&(String, String)| row.0 == "files_kept" && row.1.contains(&*name);
     assert_eq!(rows.iter().filter(told).count(), 1, "{label} {rows:?}");
     place
+}
+
+/// The rest of a discarded agent's copy can be removed.
+/// Its own commits are not deleted with it.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_rest_of_a_discarded_copy_can_be_removed_and_all_restored() {
+    let (mut case, agent, tree, copy) = changed();
+    let press = ready(&case, &agent, Way::Discard);
+    own_git(&case, &agent, &copy);
+    stuck(&case, Stuck::Copy, Some("copy goes"), press).expect_err("it stays");
+    case.caps = case.restarted();
+    assert!(copy.exists());
+    let rows = activity(&case);
+    let button = |row: &&(String, String)| row.1.contains("Remove copy on the agent");
+    assert_eq!(rows.iter().filter(button).count(), 1, "{rows:?}");
+    case.caps.remove(PLUGIN, agent.id.clone()).expect("removed");
+    assert!(gone(&case, &agent, &copy));
+    case.caps.restore(PLUGIN, agent.id.clone()).expect("back");
+    assert_eq!(read(&copy.join(".git/own")), "mine\n");
+    assert_eq!(shown(&case, &agent), tree);
 }
