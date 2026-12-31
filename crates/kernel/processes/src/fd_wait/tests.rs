@@ -30,3 +30,68 @@ fn a_poll_short_of_memory_is_asked_again() {
     assert!(start.elapsed() >= Duration::from_millis(50));
     SHORT.set(0);
 }
+
+/// Marks the socket behind `socket` as one the kernel is closing, as any program does that reads
+/// the record of a descriptor of it while its holder closes that one, then answers the error a
+/// waiting read of it ends with. Input: a blocking socket with nothing to read.
+#[cfg(target_os = "macos")]
+fn mark_closing(socket: &impl std::os::fd::AsFd) -> Option<i32> {
+    use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
+
+    let copy = || -> OwnedFd { socket.as_fd().try_clone_to_owned().expect("a descriptor") };
+    let (said, heard) = std::sync::mpsc::channel();
+    for _ in 0..50 {
+        let (closed, asked, said) = (copy(), copy(), said.clone());
+        let number = closed.as_raw_fd();
+        std::thread::spawn(move || {
+            assert!(rustix::io::read(&closed, &mut [0_u8; 1]).is_err());
+            let _ = closed.into_raw_fd();
+            let after = rustix::io::read(&asked, &mut [0_u8; 1]).err();
+            let _ = said.send(after.map(Errno::raw_os_error));
+        });
+        let early = heard.recv_timeout(Duration::from_millis(50));
+        nix::unistd::close(number).expect("the descriptor is open");
+        if let Ok(error) = early.or_else(|_| heard.recv_timeout(Duration::from_millis(200))) {
+            return error;
+        }
+    }
+    None
+}
+
+/// On a socket macOS marked as closing, a read that waits and a write larger than the buffer
+/// still go through.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_marked_socket_is_still_read_and_written_past_every_wait() {
+    use std::io::{Read, Write};
+
+    let (held, mut peer) = crate::spawn_gate::unix_pair_std().unwrap();
+    assert_eq!(mark_closing(&held), Some(Errno::BADF.raw_os_error()));
+    let mut unwaited = Unwaited::new(&held, Duration::from_secs(10)).unwrap();
+    let large = vec![7_u8; 1 << 20];
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        peer.write_all(b"g").unwrap();
+        let mut heard = vec![0_u8; 1 << 20];
+        peer.read_exact(&mut heard).unwrap();
+        (peer, heard)
+    });
+    let mut byte = [0_u8; 1];
+    unwaited.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"g");
+    unwaited.write_all(&large).unwrap();
+    let (_peer, heard) = other.join().unwrap();
+    assert_eq!(heard, large);
+}
+
+#[test]
+fn a_socket_with_nothing_to_read_times_out_at_the_limit() {
+    use std::io::Read;
+
+    let (held, _peer) = crate::spawn_gate::unix_pair_std().unwrap();
+    let start = Instant::now();
+    let mut unwaited = Unwaited::new(&held, Duration::from_millis(50)).unwrap();
+    let ended = unwaited.read(&mut [0_u8; 1]).unwrap_err();
+    assert_eq!(ended.kind(), io::ErrorKind::TimedOut);
+    assert!(start.elapsed() >= Duration::from_millis(50));
+}
