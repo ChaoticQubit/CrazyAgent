@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::io::{self, Read as _};
 
 use kernel_storage::folder::{Below, Stood, folders_of};
-use landing::{Lease, STAGED_PARTLY, Verb};
+use landing::write::STAGED_PARTLY;
+use landing::{Lease, Verb};
 
 use super::super::{Git, Ran};
 use super::names;

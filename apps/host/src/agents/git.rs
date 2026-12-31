@@ -16,7 +16,8 @@ use kernel_sandbox::host::GitGap;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::diff::DIFF_BYTES_MAX;
 use landing::reads::{self, Tip};
-use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, STAGED_PARTLY, Verb};
+use landing::write::STAGED_PARTLY;
+use landing::{Identity, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use super::land::large::UNREAD;
 use super::land::list::{INDEX_LOCK, Lock, Noted};
