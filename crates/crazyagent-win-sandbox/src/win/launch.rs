@@ -8,13 +8,15 @@ use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
+use windows_sys::Win32::System::Console::HPCON;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 const STANDARD_HANDLES: usize = 3;
@@ -26,16 +28,42 @@ struct Child {
     thread: OwnedHandle,
 }
 
-/// Starts the program suspended in the container with its capabilities and only the helper's
-/// standard handles, puts it in the job, then resumes it and waits for it to exit. A child that
-/// cannot join the job or resume is terminated before it runs. Inputs: the request, the
-/// container and capability SIDs and the job. Output: the exit code, or why it did not start.
+/// What a program's input and output are: the helper's own pipes, or a live pseudo console,
+/// with which it gets none of the helper's handles.
+#[derive(Clone, Copy)]
+pub(super) enum Screen {
+    Pipes,
+    Terminal(HPCON),
+}
+
+/// Starts the program on the helper's own pipes and waits for it to exit. Inputs and output:
+/// as [`begin`] takes, and the exit code, or why it did not start.
 pub(super) fn start(
     request: &Request,
     container: &Words,
     capabilities: &[Words],
     job: &Job,
 ) -> Result<u32, BoundaryError> {
+    finish(&begin(
+        request,
+        container,
+        capabilities,
+        job,
+        Screen::Pipes,
+    )?)
+}
+
+/// Starts the program suspended in the container with its capabilities and its screen, puts it
+/// in the job, then resumes it. A child that cannot join the job or resume is terminated before
+/// it runs. Inputs: the request, the container and capability SIDs, the job and the screen.
+/// Output: the running program, or why it did not start.
+pub(super) fn begin(
+    request: &Request,
+    container: &Words,
+    capabilities: &[Words],
+    job: &Job,
+    screen: Screen,
+) -> Result<OwnedHandle, BoundaryError> {
     let program = wide(&request.program);
     let args: Vec<Vec<u16>> = request
         .args
@@ -45,8 +73,7 @@ pub(super) fn start(
     let mut line = command_line(&program[..program.len() - 1], &args)
         .map_err(|error| BoundaryError::Refused(error.reason()))?;
     line.push(0);
-    let standard = standard_handles();
-    let child = spawn_suspended(&program, &mut line, container, capabilities, &standard)
+    let child = spawn_suspended(&program, &mut line, container, capabilities, screen)
         .map_err(windows("start the agent"))?;
     if let Err(code) = job.assign(&child.process) {
         terminate(&child.process);
@@ -62,9 +89,33 @@ pub(super) fn start(
             code,
         });
     }
-    drop(child.thread);
-    wait(&child.process).map_err(windows("wait for the agent"))?;
-    exit_code(&child.process).map_err(windows("read the agent's exit code"))
+    Ok(child.process)
+}
+
+/// Waits for a started program. Input: the program. Output: its exit code, or the failed step.
+pub(super) fn finish(process: &OwnedHandle) -> Result<u32, BoundaryError> {
+    wait(process).map_err(windows("wait for the agent"))?;
+    exit_code(process).map_err(windows("read the agent's exit code"))
+}
+
+/// Makes sure no child of the helper, not even a console's host, inherits one of its standard
+/// handles. Output: Ok, or the Windows error code.
+pub(super) fn keep_standard_handles() -> Result<(), u32> {
+    let handles = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for handle in handles {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // SAFETY: the handle is a live standard handle of this process.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(last_error());
+        }
+    }
+    Ok(())
 }
 
 fn standard_handles() -> [Option<RawHandle>; STANDARD_HANDLES] {
@@ -126,13 +177,15 @@ impl Drop for AttributeList {
 /// NUL-terminated UTF-16 (the line writable, as `CreateProcessW` may change it); the container
 /// and capability SIDs, the capability array, the security capabilities and the handle array
 /// being declared before the attribute list, so they stay alive and unmoved until it is
-/// deleted; and the handle list naming only live, inheritable, distinct handles.
+/// deleted; the handle list naming only live, inheritable, distinct handles; and a terminal's
+/// console being open. On a terminal the standard handles are named as empty, so the program and
+/// what it starts take the console's.
 fn spawn_suspended(
     program: &[u16],
     line: &mut [u16],
     container: &Words,
     capabilities: &[Words],
-    standard: &[Option<RawHandle>; STANDARD_HANDLES],
+    screen: Screen,
 ) -> Result<Child, u32> {
     assert_eq!(program.last(), Some(&0));
     assert_eq!(line.last(), Some(&0));
@@ -153,13 +206,19 @@ fn spawn_suspended(
         CapabilityCount: entries.len() as u32,
         Reserved: 0,
     };
+    let standard = match screen {
+        Screen::Pipes => standard_handles(),
+        Screen::Terminal(_) => [None; STANDARD_HANDLES],
+    };
     let mut inherited: Vec<HANDLE> = Vec::with_capacity(STANDARD_HANDLES);
     for handle in standard.iter().flatten() {
         if !inherited.contains(handle) {
             inherited.push(*handle);
         }
     }
-    let mut list = AttributeList::new(if inherited.is_empty() { 1 } else { 2 })?;
+    let handles = u32::from(!inherited.is_empty());
+    let terminal = u32::from(matches!(screen, Screen::Terminal(_)));
+    let mut list = AttributeList::new(1 + handles + terminal)?;
     let list_pointer = list.buffer.as_mut_ptr().cast();
     let updated = unsafe {
         UpdateProcThreadAttribute(
@@ -183,6 +242,24 @@ fn spawn_suspended(
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
                 inherited.as_ptr().cast(),
                 inherited.len() * size_of::<HANDLE>(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if updated == 0 {
+            return Err(last_error());
+        }
+    }
+    if let Screen::Terminal(console) = screen {
+        assert!(inherited.is_empty());
+        // SAFETY: the list has room for this attribute, whose value is the live console itself.
+        let updated = unsafe {
+            UpdateProcThreadAttribute(
+                list_pointer,
+                0,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+                console as *const core::ffi::c_void,
+                size_of::<HPCON>(),
                 std::ptr::null_mut(),
                 std::ptr::null(),
             )

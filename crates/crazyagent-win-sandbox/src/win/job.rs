@@ -4,8 +4,10 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
+
+const ENDED_EXIT_CODE: u32 = 1;
 
 /// A job object only the helper holds: every process in it dies when the helper exits or is
 /// killed, children cannot break away, and at most the profile's number run at once.
@@ -27,6 +29,15 @@ impl Job {
     /// Output: Ok, or the Windows error code.
     pub(super) fn assign(&self, process: &OwnedHandle) -> Result<(), u32> {
         assign_job(&self.handle, process)
+    }
+
+    /// Ends every process in the job. Output: Ok, or the Windows error code.
+    pub(super) fn end(&self) -> Result<(), u32> {
+        // SAFETY: the job handle is live and carries every right, as this value created it.
+        if unsafe { TerminateJobObject(self.handle.as_raw_handle(), ENDED_EXIT_CODE) } == 0 {
+            return Err(last_error());
+        }
+        Ok(())
     }
 }
 

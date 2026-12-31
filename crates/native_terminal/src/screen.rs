@@ -1,5 +1,5 @@
 use super::style::{Theme, blend};
-use crate::pane::Replies;
+use crate::pane::{Replies, ZERO_WIDTH_MAX};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -7,9 +7,6 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{RenderableContent, Term};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use unicode_width::UnicodeWidthChar;
-
-/// The most zero-width characters one cell gives the accessibility text; more are dropped.
-pub const ZERO_WIDTH_MAX: usize = 4;
 
 /// The size of one cell and the padding in physical pixels, the display scale and the
 /// first screen row the view draws, which turn cells into view points.
@@ -633,7 +630,7 @@ mod tests {
 
     #[test]
     fn a_cell_keeps_at_most_zero_width_max_marks_in_its_text_and_row_key() {
-        let most = crate::screen::ZERO_WIDTH_MAX;
+        let most = ZERO_WIDTH_MAX;
         let theme = Theme::default();
         let flood = format!("e{}x", "\u{301}".repeat(200));
         let held = format!("e{}x", "\u{301}".repeat(most));

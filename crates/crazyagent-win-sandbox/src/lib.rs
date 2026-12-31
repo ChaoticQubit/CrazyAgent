@@ -2,8 +2,10 @@
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
 pub mod dacl;
+pub mod frames;
 pub mod grants;
 pub mod name;
+pub mod opening;
 pub mod pipe;
 pub mod plan;
 /// Test only: lowered principals a test thread impersonates, a restricted token (R4) and the

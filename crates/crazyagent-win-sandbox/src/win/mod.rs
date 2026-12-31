@@ -10,6 +10,7 @@ mod name;
 mod owner;
 pub(crate) mod pipe;
 pub(crate) mod private;
+mod pty;
 mod record;
 mod system;
 mod tree;
@@ -36,7 +37,8 @@ use windows_sys::Win32::Foundation::GetLastError;
 /// Why the boundary did not start the agent: a refused profile, a refused launch with a plain
 /// reason, a Windows call that failed at a named step with its error code, an access list
 /// that could not be read or changed, with the path it belongs to (V244-WIN-NPM), or a read
-/// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT).
+/// root the grant around it does not reach, with its path (V244-WIN-NESTED-READ-ROOT). `Ended`
+/// alone means the agent ran: the boundary ended it for a plain reason.
 #[derive(Debug)]
 pub enum BoundaryError {
     Profile(ProfileError),
@@ -51,6 +53,7 @@ pub enum BoundaryError {
         code: u32,
     },
     Unreached(String),
+    Ended(&'static str),
 }
 
 impl fmt::Display for BoundaryError {
@@ -74,6 +77,7 @@ impl fmt::Display for BoundaryError {
                 f,
                 "agent not started: app containers cannot read the read root {path}, and the grant on the folder around it does not reach it"
             ),
+            Self::Ended(reason) => write!(f, "agent ended: {reason}"),
         }
     }
 }
@@ -94,8 +98,9 @@ fn access_list(step: &'static str, path: &str) -> impl FnOnce(u32) -> BoundaryEr
 /// Starts one agent inside its boundary and waits for it: takes back what an earlier profile of
 /// its AppContainer granted and this one does not, puts the planned entries in place, refuses a
 /// read root the grant around it does not reach ([`reach`]), then starts the program suspended
-/// in that container, in a job that kills what is left when the helper exits, and resumes it.
-/// Input: the request. Output: the agent's exit code, or why nothing started.
+/// in that container, in a job that kills what is left when the helper exits, and resumes it. A
+/// request with a terminal size runs it on a terminal of its own. Input: the request. Output:
+/// the agent's exit code, why nothing started, or why the boundary ended the agent.
 pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     let profile = BoundaryProfile::load(&request.profile).map_err(BoundaryError::Profile)?;
     let aces = plan(&profile, acl::present).map_err(BoundaryError::Refused)?;
@@ -104,7 +109,10 @@ pub fn run(request: &Request) -> Result<u32, BoundaryError> {
     reach(&profile, &container)?;
     let capabilities = container::capabilities(&profile.capabilities)?;
     let job = job::Job::new(profile.active_processes)?;
-    launch::start(request, &container, &capabilities, &job)
+    match request.terminal {
+        Some(size) => pty::start(request, size, &container, &capabilities, job),
+        None => launch::start(request, &container, &capabilities, &job),
+    }
 }
 
 /// Refuses, by name, the first read root the helper does not grant itself

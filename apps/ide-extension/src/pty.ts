@@ -1,5 +1,6 @@
 import { StringDecoder } from "node:string_decoder";
 import * as vscode from "vscode";
+import { Screen, Typed } from "./screen.js";
 import type { Call } from "./session.js";
 import type { Reply } from "./wire.js";
 import { refusal } from "./words.js";
@@ -28,7 +29,8 @@ const side = (cells: number | undefined, usual: number): number =>
 /**
  * A terminal of the editor whose shell runs in CrazyAgent, which confines it. It opens a new
  * shell at a level, or shows one CrazyAgent opened. The host decides whether the project allows
- * the level, and what it refuses is written in the terminal.
+ * the level, and what it refuses is written in the terminal. What the shell draws is shown as
+ * {@link Screen} lets it through.
  */
 export class HostPty implements vscode.Pseudoterminal {
   readonly #call: Call;
@@ -43,6 +45,7 @@ export class HostPty implements vscode.Pseudoterminal {
   #id: string | undefined;
   #over = false;
   #left = false;
+  readonly #keys = new Typed();
   #typed: Buffer[] = [];
   #sized: { rows: number; cols: number } | undefined;
   #sending = false;
@@ -65,7 +68,7 @@ export class HostPty implements vscode.Pseudoterminal {
 
   handleInput(text: string): void {
     if (this.#over) return this.#closed.fire();
-    this.#typed.push(Buffer.from(text, "utf8"));
+    this.#typed.push(Buffer.from(this.#keys.sent(text), "utf8"));
     void this.#send();
   }
 
@@ -95,6 +98,7 @@ export class HostPty implements vscode.Pseudoterminal {
 
   async #read(terminal: string): Promise<void> {
     const text = new StringDecoder("utf8");
+    const screen = new Screen();
     let from = 0;
     while (!this.#left) {
       const reply = await this.#again("ide.terminal_read", { terminal, from });
@@ -103,7 +107,7 @@ export class HostPty implements vscode.Pseudoterminal {
       this.#settle(true);
       const { data_hex, next, ended } = reply.data as Output;
       from = next;
-      const shown = text.write(Buffer.from(data_hex, "hex"));
+      const shown = screen.shown(text.write(Buffer.from(data_hex, "hex")));
       if (shown !== "") this.#written.fire(shown);
       if (ended) return this.#closed.fire();
     }

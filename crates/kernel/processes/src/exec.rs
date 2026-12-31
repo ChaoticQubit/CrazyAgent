@@ -41,6 +41,9 @@ const CHUNK_BYTES: usize = 16 * 1024;
 /// left the group and still holds the pipe cannot keep the run from ending.
 const DRAIN_TIME: Duration = Duration::from_secs(2);
 
+/// How long a run that is followed waits for its reader before it goes on without it.
+const FOLLOW_WAIT: Duration = Duration::from_secs(5);
+
 /// How far ahead one wait for the exit looks before it waits again.
 const EXIT_WAIT: Duration = Duration::from_secs(3600);
 
@@ -176,6 +179,9 @@ pub enum Ending {
     ReapFailed(i32),
     /// The system could not be asked whether the leader exited, so the run was ended unseen.
     WatchFailed(i32),
+    /// The start helper of a terminal run, not its program, ended with this code: it refused the
+    /// start or ended the program. [`Runs::helper_reason`] says why.
+    Helper(i32),
 }
 
 impl Ending {
@@ -213,10 +219,13 @@ impl std::fmt::Display for Ending {
             Self::Signal(signal) => write!(to, "signal={signal}"),
             Self::ReapFailed(errno) => write!(to, "reap_failed errno={errno}"),
             Self::WatchFailed(errno) => write!(to, "watch_failed errno={errno}"),
+            Self::Helper(code) => write!(to, "helper code={code}"),
         }
     }
 }
 
+#[cfg(any(windows, test))]
+mod framed;
 #[cfg(unix)]
 mod pty;
 #[cfg(unix)]
@@ -236,7 +245,6 @@ pub struct Size {
 }
 
 impl Size {
-    #[cfg(unix)]
     fn checked(self) -> Result<Self, &'static str> {
         let fits = |count: u16| (1..=SIZE_MAX).contains(&count);
         (fits(self.rows) && fits(self.cols))
@@ -286,6 +294,9 @@ struct Run {
     /// The master side of a terminal run's pty, none for a pipe run.
     #[cfg(unix)]
     terminal: Option<pty::Terminal>,
+    /// Whether a start helper makes the run's terminal and takes its input as frames.
+    #[cfg(any(windows, test))]
+    framed: bool,
 }
 
 /// One live run thread in its table's count: added when made, before its thread starts, and
@@ -308,7 +319,8 @@ impl Drop for Live {
 }
 
 /// A run's newest output, what it said on a stderr of its own, how many pipes are still read,
-/// `closed` once nothing of them is kept any more, and the exit once the run has ended.
+/// `closed` once nothing of them is kept any more, the exit once the run has ended, and up to
+/// where the reader that follows it has read, and when.
 #[derive(Default)]
 struct Kept {
     out: Ring,
@@ -316,6 +328,7 @@ struct Kept {
     reading: usize,
     closed: bool,
     exit: Option<Ending>,
+    followed: Option<(u64, Instant)>,
 }
 
 /// The newest bytes of one pipe, of which the first sits at absolute position `start`, and
@@ -336,6 +349,10 @@ impl Ring {
         self.start += over as u64;
         assert!(self.bytes.len() <= most);
     }
+
+    fn held(&self) -> Vec<u8> {
+        self.bytes.iter().copied().collect()
+    }
 }
 
 /// What a run's child gets to write to.
@@ -347,6 +364,18 @@ enum Streams {
     /// A new terminal of a size.
     #[cfg(unix)]
     Terminal(Size),
+    /// A pipe for each of the two, of a start helper that draws a terminal on its stdout.
+    #[cfg(any(windows, test))]
+    Framed,
+}
+
+impl Streams {
+    fn framed(&self) -> bool {
+        #[cfg(any(windows, test))]
+        return matches!(self, Self::Framed);
+        #[cfg(not(any(windows, test)))]
+        false
+    }
 }
 
 /// One of the pipes a run is read from.
@@ -367,6 +396,44 @@ impl Pipe {
 }
 
 impl Kept {
+    /// Reads the output from a position as [`Runs::read`] describes. Input: the position.
+    /// Output: the bytes, or `POSITION_INVALID`.
+    fn read(&self, from: u64) -> Result<Output, &'static str> {
+        let ring = &self.out;
+        assert!(ring.bytes.len() <= KEPT_BYTES_MAX);
+        let end = ring.start + ring.bytes.len() as u64;
+        if from > end {
+            return Err(POSITION_INVALID);
+        }
+        let at = from.max(ring.start);
+        let skip = usize::try_from(at - ring.start).expect("a kept offset fits a usize");
+        let take = (ring.bytes.len() - skip).min(READ_BYTES_MAX);
+        let data: Vec<u8> = ring.bytes.range(skip..skip + take).copied().collect();
+        let next = at + take as u64;
+        assert!(next <= end && data.len() <= READ_BYTES_MAX);
+        Ok(Output {
+            data,
+            next,
+            dropped: at - from,
+            ended: self.exit.is_some() && next == end,
+            exit_code: self.exit.and_then(Ending::code),
+            ending: self.exit,
+        })
+    }
+
+    /// How long the output has to wait before it takes more, since its reader has not read what
+    /// would be dropped. Input: how many bytes come. Output: the longest wait, none to go on.
+    fn full_for(&self, count: usize) -> Option<Duration> {
+        let (seen, at) = self.followed.filter(|_| !self.closed)?;
+        let over = (self.out.bytes.len() + count).saturating_sub(KEPT_BYTES_MAX);
+        if over == 0 || self.out.start + over as u64 <= seen {
+            return None;
+        }
+        FOLLOW_WAIT
+            .checked_sub(at.elapsed())
+            .filter(|left| !left.is_zero())
+    }
+
     /// The ring a pipe is read into. Input: the pipe. Output: the ring.
     fn ring(&mut self, pipe: Pipe) -> &mut Ring {
         match pipe {
@@ -376,13 +443,37 @@ impl Kept {
     }
 }
 
-/// A run's queued input, whether an empty write ended it, and whether nothing will take it
-/// any more.
+/// A run's queued input, whether an empty write ended it, whether nothing will take it any
+/// more, and the newest size a framed run's helper was not told yet.
 #[derive(Default)]
 struct Queue {
     bytes: VecDeque<u8>,
     closing: bool,
     gone: bool,
+    #[cfg(any(windows, test))]
+    size: Option<Size>,
+}
+
+impl Queue {
+    /// Takes what the child's input gets next. Input: whether it goes out as frames, a new size
+    /// before what is typed. Output: at most one chunk or frame, or none.
+    fn taken(&mut self, framed: bool) -> Option<Vec<u8>> {
+        #[cfg(any(windows, test))]
+        if framed && let Some(size) = self.size.take() {
+            return Some(framed::sized(size));
+        }
+        if self.bytes.is_empty() {
+            return None;
+        }
+        let take = self.bytes.len().min(CHUNK_BYTES);
+        let chunk: Vec<u8> = self.bytes.drain(..take).collect();
+        #[cfg(any(windows, test))]
+        if framed {
+            return Some(framed::typed(&chunk));
+        }
+        assert!(!framed, "only a start helper takes frames");
+        Some(chunk)
+    }
 }
 
 /// What ends a run's processes: the group its leader leads on Unix, the kill-on-close job
@@ -398,6 +489,11 @@ struct Life {
     leader: Option<u64>,
     #[cfg(windows)]
     tree: Option<crazyagent_win_sandbox::ProcessTree>,
+    #[cfg(windows)]
+    framed: bool,
+    /// What [`Runs::keep_while_running`] was given.
+    #[cfg(any(windows, test))]
+    kept: Option<Box<dyn Send>>,
     containment: Option<Box<dyn Containment>>,
     end: End,
     #[cfg(target_os = "macos")]
@@ -412,6 +508,13 @@ impl Life {
         if self.end == End::Whole {
             self.end = End::Untold;
         }
+    }
+
+    /// Whether a process of the run may still run: its leader is not reaped, or its end is not
+    /// confirmed. Output: the answer.
+    #[cfg(any(windows, test))]
+    fn may_run(&self) -> bool {
+        !self.reaped || self.end == End::Unconfirmed
     }
 }
 
@@ -509,16 +612,17 @@ impl Runs {
         let kept = locked(&run.output);
         assert!(kept.said.bytes.len() <= SAID_BYTES_MAX);
         Ok(Said {
-            data: kept.said.bytes.iter().copied().collect(),
+            data: kept.said.held(),
             whole: kept.said.ended && kept.said.start == 0,
         })
     }
 
     /// Starts a run as [`Runs::start`] does, with a new pseudo-terminal of the given size as
-    /// the child's input and output. A command that starts through [`TERMINAL_SHIM`] also
-    /// gets it as its controlling terminal. Inputs: as `start` takes, and
-    /// the size. Output: the run's id, or a refusal code.
-    #[cfg(unix)]
+    /// the child's input and output. On Unix a command that starts through `TERMINAL_SHIM` also
+    /// gets it as its controlling terminal. On Windows the start helper makes it, so any command
+    /// but a start through that helper is refused, and the program gets only the variables the
+    /// command sets. Inputs: as `start` takes, and the size. Output: the run's id, or a refusal
+    /// code.
     pub fn start_terminal(
         &self,
         owner: Owner,
@@ -531,10 +635,50 @@ impl Runs {
         if required && command.get_program() != launcher.as_os_str() {
             return Err(NOT_CONFINED);
         }
-        size.checked()?;
+        let size = size.checked()?;
+        #[cfg(windows)]
+        let (command, streams) = (&mut framed::on_terminal(command, size)?, Streams::Framed);
+        #[cfg(unix)]
+        let streams = Streams::Terminal(size);
         self.started(owner, |threads| {
-            launch(command, &Streams::Terminal(size), self.contain, threads)
+            launch(command, &streams, self.contain, threads)
         })
+    }
+
+    /// Keeps something alive until a run's processes ended, such as an open folder; it goes at
+    /// once when they already have, and with the run when their end is not confirmed. Inputs: the owner, the run and what to keep. Output: none,
+    /// or `RUN_UNKNOWN`.
+    #[cfg(any(windows, test))]
+    pub fn keep_while_running(
+        &self,
+        owner: Owner,
+        id: RunId,
+        kept: impl Send + 'static,
+    ) -> Result<(), &'static str> {
+        let run = self.found(owner, id)?;
+        let mut life = locked(&run.life);
+        if life.may_run() {
+            life.kept = Some(Box::new(kept));
+        }
+        Ok(())
+    }
+
+    /// Why the start helper of a terminal run refused the start or ended the program. Inputs:
+    /// the owner and the run. Output: the reason, none for a program that runs or ended by
+    /// itself, whatever its exit code, or `RUN_UNKNOWN`, or `NOT_TERMINAL` for a run no such
+    /// helper started, as every run on Unix.
+    pub fn helper_reason(&self, owner: Owner, id: RunId) -> Result<Option<String>, &'static str> {
+        let run = self.found(owner, id)?;
+        #[cfg(any(windows, test))]
+        if run.framed {
+            let kept = locked(&run.output);
+            return Ok(match kept.exit {
+                Some(Ending::Helper(code)) => framed::reason(code, &kept.said.held()),
+                _ => None,
+            });
+        }
+        drop(run);
+        Err(NOT_TERMINAL)
     }
 
     fn started(
@@ -621,26 +765,25 @@ impl Runs {
     pub fn read(&self, owner: Owner, id: RunId, from: u64) -> Result<Output, &'static str> {
         let run = self.found(owner, id)?;
         let kept = locked(&run.output);
-        let ring = &kept.out;
-        assert!(ring.bytes.len() <= KEPT_BYTES_MAX);
-        let end = ring.start + ring.bytes.len() as u64;
-        if from > end {
-            return Err(POSITION_INVALID);
+        kept.read(from)
+    }
+
+    /// Reads as [`Self::read`] does, for the one reader that shows a run to the owner: from now
+    /// on nothing past `from` is dropped. A program that prints faster than it is read waits,
+    /// as on any terminal, until its reader reads on or has not for [`FOLLOW_WAIT`], or the run
+    /// is ended; to read the same position again is not to read on. Inputs and output: those of [`Self::read`].
+    pub fn follow(&self, owner: Owner, id: RunId, from: u64) -> Result<Output, &'static str> {
+        let run = self.found(owner, id)?;
+        let mut kept = locked(&run.output);
+        let read = kept.read(from)?;
+        if kept.followed.is_some() || !run.exited.load(Ordering::Acquire) {
+            let stays = |(before, _): &(u64, Instant)| from <= *before && !read.data.is_empty();
+            let at = kept.followed.filter(stays).map(|(_, at)| at);
+            kept.followed = Some((from, at.unwrap_or_else(Instant::now)));
         }
-        let at = from.max(ring.start);
-        let skip = usize::try_from(at - ring.start).expect("a kept offset fits a usize");
-        let take = (ring.bytes.len() - skip).min(READ_BYTES_MAX);
-        let data: Vec<u8> = ring.bytes.range(skip..skip + take).copied().collect();
-        let next = at + take as u64;
-        assert!(next <= end && data.len() <= READ_BYTES_MAX);
-        Ok(Output {
-            data,
-            next,
-            dropped: at - from,
-            ended: kept.exit.is_some() && next == end,
-            exit_code: kept.exit.and_then(Ending::code),
-            ending: kept.exit,
-        })
+        drop(kept);
+        run.drained.notify_all();
+        Ok(read)
     }
 
     /// Queues bytes for a run's input; an empty write ends the input once the queue is
@@ -669,8 +812,7 @@ impl Runs {
         queue_input(&run, data)
     }
 
-    /// Resizes a run's terminal, which signals its foreground program; a pipe run has
-    /// none. Inputs: the owner, the run, and the rows and columns asked for. Output:
+    /// Resizes a run's terminal, which tells its program; a pipe run has none. Inputs: the owner, the run, and the rows and columns asked for. Output:
     /// `RUN_UNKNOWN`, `NOT_TERMINAL` for a pipe run, or `SIZE_INVALID` for a size of 0 or
     /// over [`SIZE_MAX`].
     pub fn resize(
@@ -685,8 +827,13 @@ impl Runs {
         if let Some(terminal) = &run.terminal {
             return terminal.resize(Size { rows, cols });
         }
-        #[cfg(not(unix))]
-        let _ = (run, rows, cols);
+        #[cfg(any(windows, test))]
+        if run.framed {
+            let size = Size { rows, cols }.checked()?;
+            locked(&run.input).size = Some(size);
+            run.queued.notify_one();
+            return Ok(());
+        }
         Err(NOT_TERMINAL)
     }
 
@@ -847,11 +994,20 @@ fn end_group(life: &mut Life) {
     #[cfg(unix)]
     crate::run::signal_group(life.group, rustix::process::Signal::KILL);
     #[cfg(windows)]
-    if let Some(tree) = life.tree.take()
-        && matches!(tree.ended(), Ok(true))
-        && life.end == End::Untold
-    {
-        life.end = End::Whole;
+    if let Some(tree) = life.tree.take() {
+        let within = if life.framed {
+            framed::EMPTY_WITHIN
+        } else {
+            Duration::ZERO
+        };
+        if !framed::emptied(|| tree.ended(), within) {
+            if life.framed {
+                life.end = End::Unconfirmed;
+                life.tree = Some(tree);
+            }
+        } else if life.end == End::Untold {
+            life.end = End::Whole;
+        }
     }
 }
 
@@ -871,7 +1027,7 @@ fn launch(
     #[cfg(unix)]
     let pty = match streams {
         Streams::Terminal(size) => Some(pty::open(command, *size).map_err(|_| SPAWN_FAILED)?),
-        Streams::One | Streams::Apart => None,
+        _ => None,
     };
     #[cfg(unix)]
     let piped = pty.is_none();
@@ -880,7 +1036,8 @@ fn launch(
     let pipe = || {
         spawn_gate::guarded(|| {
             let (reader, out) = std::io::pipe()?;
-            let (said, err) = if matches!(streams, Streams::Apart) {
+            let apart = matches!(streams, Streams::Apart) || streams.framed();
+            let (said, err) = if apart {
                 let (said, err) = std::io::pipe()?;
                 (Some(said), err)
             } else {
@@ -934,6 +1091,10 @@ fn launch(
                 return Err(SPAWN_FAILED);
             }
         },
+        #[cfg(windows)]
+        framed: streams.framed(),
+        #[cfg(any(windows, test))]
+        kept: None,
         containment,
         end: End::Open,
         #[cfg(target_os = "macos")]
@@ -971,6 +1132,8 @@ fn launch(
         woken,
         #[cfg(unix)]
         terminal,
+        #[cfg(any(windows, test))]
+        framed: streams.framed(),
     });
     #[cfg(unix)]
     if exit_wait::has_exited(&child) == Ok(true) {
@@ -1146,7 +1309,7 @@ fn threads_started(
 }
 
 /// Reads a pipe into one of the run's rings until the end or until the output is closed,
-/// dropping the oldest bytes past the ring's bound. On Unix it waits for the pipe in poll(2)
+/// dropping the oldest bytes past the ring's bound, once [`Runs::follow`] lets them go. On Unix it waits for the pipe in poll(2)
 /// with the run's wake, so a descendant that holds the pipe and never writes cannot keep it.
 /// Inputs: the run, the pipe's read end and which pipe it is. Output: none.
 fn kept(run: &Run, mut reader: PipeReader, pipe: Pipe) {
@@ -1171,6 +1334,14 @@ fn kept(run: &Run, mut reader: PipeReader, pipe: Pipe) {
             Err(_) => break,
         };
         let mut output = locked(&run.output);
+        while let Pipe::Output = pipe
+            && let Some(left) = output.full_for(count)
+        {
+            (output, _) = run
+                .drained
+                .wait_timeout(output, left)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
         if output.closed {
             break;
         }
@@ -1184,24 +1355,33 @@ fn kept(run: &Run, mut reader: PipeReader, pipe: Pipe) {
     run.drained.notify_all();
 }
 
-/// Writes the run's queued input into the child's stdin, in order, until an empty write
-/// ended it, the child stopped taking it or the run ended. Inputs: the run and the stdin.
+/// Writes the run's queued input into the child's stdin, in order and with no lock held, until
+/// an empty write ended it, the child stopped taking it or the run ended. A framed run's stdin
+/// outlives the empty write, since new sizes go through it too. Inputs: the run and the stdin.
 /// Output: none; dropping the stdin ends the child's input.
 fn fed(run: &Run, mut stdin: ChildStdin) {
+    #[cfg(any(windows, test))]
+    let framed = run.framed;
+    #[cfg(not(any(windows, test)))]
+    let framed = false;
     loop {
-        let chunk: Vec<u8> = {
+        let chunk = {
             let mut queue = locked(&run.input);
-            while queue.bytes.is_empty() && !queue.closing && !queue.gone {
+            loop {
+                if queue.gone {
+                    return;
+                }
+                if let Some(chunk) = queue.taken(framed) {
+                    break chunk;
+                }
+                if queue.closing && !framed {
+                    return;
+                }
                 queue = run
                     .queued
                     .wait(queue)
                     .unwrap_or_else(PoisonError::into_inner);
             }
-            if queue.gone || queue.bytes.is_empty() {
-                return;
-            }
-            let take = queue.bytes.len().min(CHUNK_BYTES);
-            queue.bytes.drain(..take).collect()
         };
         if !written(run, &mut stdin, &chunk) {
             let mut queue = locked(&run.input);
@@ -1240,7 +1420,8 @@ fn written(run: &Run, stdin: &mut ChildStdin, chunk: &[u8]) -> bool {
 }
 
 /// Waits for the leader's exit, ends what is left of its group or job, reaps it, gives the
-/// output `DRAIN_TIME` to reach its end, then records how it ended. A leader someone else
+/// output `DRAIN_TIME` to reach its end, half of it at the pace of a reader that follows it,
+/// then records how it ended. A leader someone else
 /// reaped has its group left alone, since the number may name another one by now. A run that
 /// ended without an exit code, and was not ended by its table, is named on stderr with its
 /// process number, its age and, on macOS, the program that sent the signal and what the run's
@@ -1269,6 +1450,10 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         end_group(&mut life);
         let reaped = Ending::of(watch.reap(&mut child));
         life.reaped = true;
+        #[cfg(any(windows, test))]
+        if !life.may_run() {
+            drop(life.kept.take());
+        }
         let ending = unseen.map_or(reaped, Ending::WatchFailed);
         if matches!(ending, Ending::ReapFailed(_) | Ending::WatchFailed(_)) {
             life.unseen();
@@ -1286,12 +1471,22 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         queue.bytes.clear();
     }
     run.queued.notify_all();
-    let output = locked(&run.output);
-    let (mut output, _) = run
-        .drained
-        .wait_timeout_while(output, DRAIN_TIME, |output| output.reading > 0)
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut output = locked(&run.output);
+    for _ in 0..2 {
+        (output, _) = run
+            .drained
+            .wait_timeout_while(output, DRAIN_TIME / 2, |output| output.reading > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        output.followed = None;
+        run.drained.notify_all();
+    }
     output.closed = true;
+    #[cfg(any(windows, test))]
+    let ending = if run.framed {
+        framed::judged(ending, &output.said.held())
+    } else {
+        ending
+    };
     output.exit = Some(ending);
     drop(output);
     run.roused();

@@ -135,8 +135,9 @@ pub async fn terminal_open(
     let listed = Arc::clone(&terminals);
     tauri::async_runtime::spawn(async move {
         let session = app.state::<Session>();
+        let feeder = host::Feeder::default();
         let tell = |fed| async {
-            host::feed(fed).await;
+            feeder.feed(fed).await;
         };
         terminals::pump(&session, &shown, opened.view, replayed, asked, tell).await;
         listed.view_gone(opened.view);
