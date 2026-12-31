@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::fs;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
@@ -242,6 +242,28 @@ fn only_what_came_after_the_moment_counts_as_written() {
         "a folder is new"
     );
     assert!(written(&held.path().join("none"), since(0, 0), SOON));
+}
+
+/// A folder that cannot be read says nothing only where nobody could go into it.
+#[test]
+fn a_folder_that_cannot_be_read_counts_as_written_where_its_files_can_be_changed() {
+    let held = tempfile::tempdir().expect("a folder");
+    let top = held.path().join("top");
+    let shut = top.join("a/shut");
+    fs::create_dir_all(&shut).expect("folders");
+    fs::write(shut.join("file"), "x").expect("a file");
+    let give = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(&shut, mode).expect("its rights");
+    };
+    for (mode, enterable) in [(0o000, false), (0o200, false), (0o100, true), (0o300, true)] {
+        give(mode);
+        let moment = Since::moment(a_moment(&held.path().join("clock")));
+        let wrote = fs::write(shut.join("file"), "y").is_ok();
+        assert_eq!(wrote, enterable, "{mode:o}");
+        assert_eq!(written(&top, moment, SOON), enterable, "{mode:o}");
+        give(0o700);
+    }
 }
 
 /// The opens of folders by the look on this thread.

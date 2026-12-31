@@ -156,6 +156,34 @@ fn a_file_written_as_a_copy_goes_is_kept_and_told() {
     }
 }
 
+/// A change of a file shows nowhere outside of its folder, so one that cannot be read keeps the copy.
+#[test]
+fn a_file_changed_in_a_folder_that_cannot_be_read_is_kept_and_told() {
+    let (case, agent, _, copy) = changed();
+    put(&copy, ".gitignore", "node_modules/\n");
+    let below = "node_modules/shut/file.txt";
+    put(&copy, below, "made\n");
+    let tree = shown(&case, &agent);
+    let give = |file: &Path, mode| {
+        let folder = file.parent().expect("a folder");
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(folder, mode).expect("its rights");
+    };
+    let file = copy.join(below);
+    give(&file, 0o300);
+    let act = move |point: &str| {
+        if point == "copy unchanged" {
+            assert_eq!(read(&file), "made\n");
+            fs::write(&file, "late\n").expect("written");
+        }
+    };
+    let id = agent.id.clone();
+    acting(act, || case.caps.discard(PLUGIN, id, tree.clone())).expect("discarded");
+    let file = one_kept(&case, &agent, &tree, "a file").join(below);
+    give(&file, 0o700);
+    assert_eq!(read(&file), "late\n");
+}
+
 /// A folder that was made before the copy was read and lost a file as it came in has one time for all
 /// that changed, as an untouched one has.
 #[test]

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use kernel_storage::folder::Below;
-use rustix::fs::{AtFlags, FileType, Stat, statat};
+use rustix::fs::{Access, AtFlags, FileType, Stat, accessat, statat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +66,13 @@ impl Entry<'_> {
     }
 }
 
+/// Whether what is in a folder that cannot be opened to be read could be changed all the same: one can
+/// go into it, as by the name of a file. Inputs: the folder it is in and its path there.
+fn is_enterable(folder: &Below, path: &[u8]) -> bool {
+    let may = accessat(folder, path, Access::EXEC_OK, AtFlags::EACCESS);
+    !matches!(may, Err(Errno::ACCESS | Errno::PERM | Errno::NOENT))
+}
+
 /// The most folders a look holds open, one in the other. What lies below them is opened again from
 /// the top once they are closed.
 const HELD_MAX: usize = 64;
@@ -77,6 +84,8 @@ struct Look<'a> {
     /// the look then does not go.
     left_out: &'a dyn Fn(&[u8], bool) -> bool,
     takes: &'a mut dyn FnMut(&Entry<'_>) -> bool,
+    /// Whether a folder is passed over that cannot be read and in which files can be changed.
+    enterable: bool,
     left: usize,
 }
 
@@ -85,7 +94,9 @@ impl Look<'_> {
     /// Output: the folders in it, or none where an entry is not taken or cannot be told.
     fn through(&mut self, folder: &Below, path: &[u8]) -> Option<Vec<Vec<u8>>> {
         let names = match folder.names_up_to(b"", self.left.saturating_add(1)) {
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => return Some(Vec::new()),
+            Err(error) if denied(&error) => {
+                return self.passes(folder, b".").then(Vec::new);
+            }
             Ok(names) if names.len() <= self.left => names,
             _ => return None,
         };
@@ -119,6 +130,11 @@ impl Look<'_> {
         Some(folders)
     }
 
+    /// Whether a folder that cannot be read is passed over. Inputs: as [`is_enterable`] takes them.
+    fn passes(&self, folder: &Below, path: &[u8]) -> bool {
+        self.enterable || !is_enterable(folder, path)
+    }
+
     /// Looks at everything in a folder. Output: whether all of it was looked at and taken.
     fn all(&mut self, top: &Path) -> bool {
         let Ok(copy) = Below::open(top) else {
@@ -128,7 +144,7 @@ impl Look<'_> {
         while let Some(path) = later.pop() {
             let mut next = match copy.below(&path) {
                 Ok(found) => found.map(|folder| (folder, path)),
-                Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
+                Err(error) if denied(&error) && self.passes(&copy, &path) => None,
                 Err(_) => return false,
             };
             let mut held: Vec<(Below, Vec<u8>, Vec<Vec<u8>>)> = Vec::new();
@@ -154,13 +170,17 @@ impl Look<'_> {
                 }
                 next = match folder.below(&name) {
                     Ok(found) => found.map(|folder| (folder, below)),
-                    Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
+                    Err(error) if denied(&error) && self.passes(folder, &name) => None,
                     Err(_) => return false,
                 };
             }
         }
         true
     }
+}
+
+fn denied(error: &std::io::Error) -> bool {
+    error.kind() == ErrorKind::PermissionDenied
 }
 
 /// The path of an entry of the folder at `path`, which is empty for the top.
@@ -173,8 +193,8 @@ fn joined(path: &[u8], name: &[u8]) -> Vec<u8> {
 
 /// Whether something was written, made or moved into a folder after what is in it was decided on, yes
 /// where that cannot be told: also with the clock now before those moments, and when the look is not
-/// over in time. The folder's own time says nothing, and neither does what its owner may not look
-/// into, since nobody could write there. Inputs: the folder, the moments and the longest the look
+/// over in time, and with a folder in it that cannot be read and in which files can be changed. One
+/// nobody can go into says nothing, and neither does the folder's own time. Inputs: the folder, the moments and the longest the look
 /// takes.
 pub(super) fn written(top: &Path, since: Since, within: Duration) -> bool {
     if now_ms() < since.files.max(since.folders) {
@@ -191,6 +211,7 @@ pub(super) fn written(top: &Path, since: Since, within: Duration) -> bool {
                 false => at <= since.files,
             }
         },
+        enterable: false,
         left: LOOKED_AT_MAX,
     };
     !look.all(top)
@@ -254,6 +275,7 @@ fn summed(
             sum = sum.wrapping_add(by.hash_one((entry.path, file)));
             true
         },
+        enterable: true,
         left: LOOKED_AT_MAX,
     };
     look.all(top).then_some(sum)

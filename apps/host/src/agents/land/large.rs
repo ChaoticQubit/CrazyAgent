@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, VecDeque};
+use std::time::Duration;
 
 use landing::Verb;
 use landing::diff::{self, RawChange};
@@ -260,6 +261,15 @@ impl Drop for Unwound<'_> {
     }
 }
 
+/// A moment, in milliseconds since the epoch, that no file written from now on has as its time: the
+/// disk's clock goes on in steps and may be one behind.
+fn a_moment() -> u64 {
+    const STEP_MAX: Duration = Duration::from_millis(11);
+    let moment = now_ms();
+    std::thread::sleep(STEP_MAX);
+    moment
+}
+
 impl AgentCaps {
     /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores aside
     /// and deletes its copy, refused unless its changes are the tree `shown`, the one the caller's
@@ -380,7 +390,7 @@ impl AgentCaps {
         moves: &Moves,
         lost: &Lost,
     ) -> Result<Option<u64>, &'static str> {
-        let asked = now_ms();
+        let asked = a_moment();
         let same = !moves.changed_since(git, record, lost);
         Ok((same && Self::shared_head(git, record)? == rest.head).then_some(asked))
     }
