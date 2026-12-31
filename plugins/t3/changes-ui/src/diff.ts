@@ -8,12 +8,12 @@ import { utf8Bytes } from "../../../../crates/sdk/ts/src/ui_shape.ts";
 import type { DiffKind, DiffLine } from "../../../../crates/sdk/ts/src/ui.ts";
 import { failed } from "../../agents-ui/src/words.ts";
 import { blocked, lost } from "./unkept.ts";
+import { visible } from "./visible.ts";
 
 const LINES_PER_BLOCK = 512;
 const BYTES_PER_BLOCK = 98_304;
 const LINE_BYTES_MAX = 8_192;
 const PATH_CHARS_MAX = 1_024;
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}]/gu;
 const KINDS: { readonly [mark: string]: DiffKind } = {
   "@": "hunk", " ": "context", "+": "add", "-": "remove", "\\": "no_newline",
 };
@@ -40,12 +40,11 @@ export const reading = (refusal: Refusal): boolean => "code" in refusal && refus
 /** Whether a refusal says that Git cannot read the agent's copy. Input: the refusal. */
 export const unreadable = (refusal: Refusal): boolean => "code" in refusal && refusal.code === "agents_copy_unread";
 
+/** Whether a refusal says that a git command holds the agent's copy. Input: the refusal. */
+const locked = (refusal: Refusal): boolean => "code" in refusal && refusal.code === "agents_copy_locked";
+
 /** What stands where a change that is still read will be. Output: the line. */
 export const wait = (): Tree => el({ kind: "loading", text: "Reading the changes..." });
-
-/** Agent text made safe to draw: a tab becomes spaces and any hidden character a mark the
- * owner can see. */
-const visible = (value: string): string => value.replaceAll("\t", "    ").replace(HIDDEN, "�");
 
 const path = (value: string | null | undefined): string => {
   const points = [...visible(value ?? "")];
@@ -209,12 +208,13 @@ export async function review(host: Host, shown: Shown, agent: string | null): Pr
     const first = await diff(host, shown.id, shown.part);
     if (!first.ok) {
       late = reading(first.refusal);
-      shown.unread = late || unreadable(first.refusal);
+      const held = locked(first.refusal);
+      shown.unread = late || held || unreadable(first.refusal);
       if (unreadable(first.refusal)) {
         const tree = blocked((await lost(host, shown.id)).files);
         return { tree, acceptable: false, unshown: true, reading: false };
       }
-      return { tree: late ? wait() : failed("the diff", first.refusal), acceptable: false, unshown: false, reading: late };
+      return { tree: late ? wait() : failed("the diff", first.refusal), acceptable: false, unshown: held, reading: late || held };
     }
     shown.read = first.value;
     shown.newer = false;

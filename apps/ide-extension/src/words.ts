@@ -66,13 +66,15 @@ const SENTENCES: Readonly<Record<string, string>> = {
     "The agent is still writing, or its files take too long to check, so nothing was changed. Stop the agent first, then try again.",
   agents_copy_unread:
     "Git can't read every file in the agent's copy, so nothing was changed. The Changes page names the files and can discard the copy.",
+  agents_copy_locked:
+    "A Git command is using the agent's copy, so nothing was changed. Try again in a moment. If this stays, stop the agent. If it still stays, restart the computer. The files in the copy are kept.",
   agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_too_large: "These changes are too large to show here in full. Look at them on the Changes page.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_accept_conflict: "These changes conflict with your branch. Update them on the Changes page first.",
   agents_your_files_in_the_way: "Files of yours are in the way. The Changes page can commit them first.",
   agents_ignored_files_not_kept:
-    "Nothing was discarded: files Git ignores in the agent's copy could not be set aside. The Changes page says which.",
+    "Nothing was discarded: some files in the agent's copy cannot be kept. The Changes page lists them.",
   agents_ignored_files_unclear: "Nothing was discarded: Git could not say which files it ignores in the agent's copy. Try again.",
   agents_already_closed: "Those changes were already accepted or discarded.",
   agents_nothing_to_accept: "This agent changed nothing.",

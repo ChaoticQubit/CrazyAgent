@@ -90,3 +90,27 @@ test("changes that turn out unreadable on Accept or Discard are shown as such", 
     assert.deepEqual(offered(page), ["discard:ag-1"], verb);
   }
 });
+
+test("every line of what is lost is drawn whole, and says what is deleted beside it", async () => {
+  const long = `${"deep/".repeat(120)}data.bin (larger than 512 MB)`;
+  const lines = ["Every change since the last commit on the agent's branch (Git could not read the copy)", ...Array.from({ length: 62 }, (_, at) => `${at}.bin (larger than 512 MB)`), long];
+  const plugin = await unread({ "agent_desk.unkept": ok({ files: lines }) });
+  await draw(plugin);
+  await plugin.act("discard:ag-1");
+  const { desktop, tui } = await plugin.renderBoth({ page: "changes", target });
+  for (const { page } of [desktop, tui]) {
+    const said = texts(page);
+    assert.deepEqual([...new Set(said.filter((words) => lines.includes(words)))], lines);
+    assert.ok(said.includes("If you go on, everything listed here is deleted for good. Everything else can be restored, except ignored folders that tools make again, such as node_modules, target, dist and build."));
+  }
+});
+
+test("a copy whose files another git holds says how to go on and can be discarded", async () => {
+  const locked = refused("agents_copy_locked");
+  const plugin = await unread({ "agent_desk.diff": locked, "agent_desk.changes": locked, "agent_desk.discard": ok(null) });
+  const page = await draw(plugin);
+  assert.match(texts(page).join("\n"), /A Git command is using the agent's copy, so nothing was changed\. Try again in a moment\./u);
+  assert.deepEqual(offered(page), ["discard:ag-1"]);
+  await plugin.act("discard:ag-1");
+  assert.deepEqual(sent(plugin, "discard"), [{ id: "ag-1", tree: "" }]);
+});

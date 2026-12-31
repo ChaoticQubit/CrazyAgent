@@ -97,7 +97,7 @@ export async function detail(
     row(...choices(agent, shown, paging.read !== null, diff)),
     ...asked,
     ...table,
-    ...(paging.read === null && diff.reading ? [] : [diff.tree]),
+    ...(paging.read === null && diff.reading && !diff.unshown ? [] : [diff.tree]),
   );
   return { tree, reading: late };
 }
