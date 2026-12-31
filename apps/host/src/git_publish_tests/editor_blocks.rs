@@ -378,6 +378,18 @@ fn every_block_ssh_uses_is_judged_and_none_for_other_servers() {
         (one(format!("Host b\n{include}{a}Match all\n{b}")), "b"),
         (
             one(format!(
+                "HostName 192.168.12.34\nMatch final host 192.168.*\n{a}Host other\n{b}"
+            )),
+            "a",
+        ),
+        (
+            one(format!(
+                "HostName fd00::1\nMatch final host fd00::1\n{a}Host other\n{b}"
+            )),
+            "a",
+        ),
+        (
+            one(format!(
                 "HostName 127.1\nMatch final host 127.0.0.1\n{a}Host other\n{b}"
             )),
             "ab",

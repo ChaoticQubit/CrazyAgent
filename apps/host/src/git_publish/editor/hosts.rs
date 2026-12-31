@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::net::Ipv6Addr;
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use super::pattern::fits_server;
@@ -92,16 +92,26 @@ fn server_of(text: &str) -> &str {
 }
 
 /// Whether a server's name is an address that ssh may write in another way, by which it then looks
-/// for blocks of settings: numbers with or without dots, or a longer form of an IPv6 address.
+/// for blocks of settings. An address that is already as ssh writes it is a name like any other;
+/// an IPv6 one that ends in an IPv4 address is not, since ssh writes that end with dots.
 fn is_numbers(server: &str) -> bool {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     let number = |part: &str| {
         let hex = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X"));
         digits(part) || hex.is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
     };
-    let mut parts = server.trim_end_matches('.').split('.');
-    let long = |address: Ipv6Addr| address.to_string() != server;
-    parts.all(number) || server.starts_with("0x") || server.parse().is_ok_and(long)
+    match server.parse() {
+        Ok(IpAddr::V4(_)) => false,
+        Ok(IpAddr::V6(address)) => {
+            let parts = address.segments();
+            let ends_in_dots = parts[..6] == [0; 6] && parts[6] != 0;
+            ends_in_dots || address.to_string() != server
+        }
+        Err(_) => {
+            let mut parts = server.trim_end_matches('.').split('.');
+            parts.all(number) || server.starts_with("0x")
+        }
+    }
 }
 
 /// What one word of a `Match` line asks for, in small letters.
@@ -176,7 +186,7 @@ impl Hosts {
         self.settle();
     }
 
-    /// Makes them every server when they are too many or one is written in numbers.
+    /// Makes them every server when they are too many or ssh may write one in another way.
     fn settle(&mut self) {
         let mut servers = self.asked.iter().chain(&self.named);
         self.any |= servers.any(|server| is_numbers(server));

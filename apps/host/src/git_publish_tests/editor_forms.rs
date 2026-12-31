@@ -166,7 +166,8 @@ fn a_server_named_by_numbers_may_be_any_and_a_bracket_is_itself() {
     let other = "Host other\n IdentityFile key\n";
     for name in [
         "127.1",
-        "10.0.0.1",
+        "127.0.0.01",
+        "::102:304",
         "0x7f000001",
         "2130706433",
         "127.0x1",
@@ -197,6 +198,50 @@ fn a_server_named_by_numbers_may_be_any_and_a_bracket_is_itself() {
     };
     assert!(to("127.1").is_err());
     assert_eq!(to("far.invalid"), Ok(()));
+}
+
+#[test]
+fn an_address_as_ssh_writes_it_is_a_server_like_any_other() {
+    let case = Case::following();
+    let trust = owner(&case, None, Vec::new());
+    let block = |server: &str| format!("Host {server}\n IdentityFile key\n");
+    let config = |text: &str| fs::write(case.home().join(".ssh/config"), text).unwrap();
+    let to = |text: &str| trust.unasked(&address(text).unwrap(), &SignIn::default());
+    for name in [
+        "192.168.12.34",
+        "0.0.0.0",
+        "fd00::1",
+        "::1",
+        "::ffff:1.2.3.4",
+    ] {
+        let itself = format!("git@{name}:o/x.git");
+        let home = format!("Host home\n HostName {name}\n");
+        let jump = format!("Host home\n ProxyJump o@[{name}]:22\n");
+        let mut ways = vec![(home.as_str(), "git@home:x.git"), (&jump, "git@home:x.git")];
+        ways.extend((!name.contains(':')).then_some(("", itself.as_str())));
+        for (way, remote) in ways {
+            config(&format!(
+                "{way}{}Match final host 10.*\n User o\n",
+                block("other")
+            ));
+            assert_eq!(to(remote), Ok(()), "{way}{remote}");
+            config(&format!(
+                "{way}Match final host {name}\n IdentityFile key\n"
+            ));
+            assert!(to(remote).unwrap_err().contains(SHORT), "{way}{remote}");
+        }
+    }
+    config(&block("other"));
+    for remote in [
+        "127.1",
+        "0x7f000001",
+        "2130706433",
+        "127.0.0.01",
+        "256.0.0.1",
+    ] {
+        let refused = to(&format!("git@{remote}:o/x.git")).expect_err(remote);
+        assert!(refused.contains(SHORT), "{refused}");
+    }
 }
 
 #[test]
