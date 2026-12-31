@@ -579,7 +579,7 @@ fn the_owners_settings_from_a_place_an_agent_writes_are_not_used() {
 }
 
 /// Whether one of the owner's settings is taken for `a.invalid` when agents write below `/home/o/projects`.
-fn taken(key: &str, value: &str) -> Result<(), String> {
+pub(super) fn taken(key: &str, value: &str) -> Result<(), String> {
     let found = Found {
         file: "/home/o/.gitconfig".into(),
         key: key.into(),
@@ -599,6 +599,7 @@ fn trust() -> Trust<'static> {
         home: "/home/o".into(),
         looked_in: Vec::new(),
         known: RefCell::default(),
+        all_ssh: None,
     }
 }
 

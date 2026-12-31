@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
@@ -505,6 +506,26 @@ test("a chosen file that is gone is read again until it is fixed", async () => {
   await draw(plugin);
   listed = ok([harness("claude-code")]);
   assert.ok(!texts(await draw(plugin)).some((text) => text.includes("you chose")));
+});
+
+test("the host's lines before the instructions are on the agent's page, in a terminal or not", async () => {
+  const line = "Codex did not take 2 of this agent's hooks, so they do not run.";
+  const source = await readFile(new URL("../../host/src/agents/brief.rs", import.meta.url), "utf8");
+  const heading = /HEADER_TITLE: &str = "(.*?)\\n/u.exec(source)[1];
+  const given = (before) => ok({ chunks: [`${before}${heading}\n\nCodex did not write this.`], more: false, unsent: false });
+  const notices = (tree) => tree.nodes.map((node) => node.component).filter((each) => each.kind === "notice").map((each) => each.text);
+  for (const [state, terminal] of [["running", false], ["stopped", false], ["running", true]]) {
+    for (const [before, shown] of [[`${line}\n\n`, [line]], ["", []]]) {
+      const plugin = await loadPlugin("agents-ui", fixtures({
+        "agent_desk.given": given(before), "agent_desk.list": only({ ...agent("ag-1", state), terminal }),
+      }));
+      await draw(plugin);
+      await plugin.act("pick:ag-1");
+      for (const reply of Object.values(await plugin.renderBoth({ page: "agents", target }))) {
+        assert.deepEqual(notices(reply.page), shown, `${state} ${terminal}`);
+      }
+    }
+  }
 });
 
 test("a refused read of the untyped task is asked again until it answers", async () => {

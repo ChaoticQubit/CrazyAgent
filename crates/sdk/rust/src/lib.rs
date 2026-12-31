@@ -15,6 +15,7 @@ pub mod fixture_served;
 pub mod hidden;
 pub mod json;
 pub mod launch;
+mod marks;
 /// Which characters a reader cannot see, or reads in another order.
 pub mod text;
 pub mod wire;
@@ -25,6 +26,7 @@ pub use generated::process;
 pub use generated::secrets;
 pub use generated::settings;
 pub use hidden::{hidden_char, hidden_text};
+pub use marks::MARKS_MAX;
 
 /// Why the bus did not complete a call: no grant, a tier above the caller's, the caller
 /// turned off by the owner, the provider's rejection, or its failure. Rejected and Failed

@@ -29,6 +29,10 @@ mod guarded;
 mod guarded_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod hooks_tests;
+#[cfg(all(test, unix))]
+mod import_store_tests;
+#[cfg(all(test, unix))]
+mod import_tests;
 mod keys;
 #[cfg(all(test, unix))]
 mod keys_tests;
@@ -67,7 +71,6 @@ const VARIABLE: &str = "${";
 
 const NAME_BYTES_MAX: usize = 64;
 const TOOL_BYTES_MAX: usize = 128;
-const COMMAND_BYTES_MAX: usize = 4096;
 
 /// The most instruction sections of one launch and their bytes together: the lists of
 /// memories, skills, tools and memory tools a plugin keeps within 13, 8, 3 and a half KB.
@@ -94,7 +97,8 @@ const CODEX_NONE: [&str; 2] = ["-c", "mcp_servers={}"];
 /// Joins what each plugin gives. Input: their bundles. Output: one, or the refusal of a
 /// launch past a bound, with a name that is malformed, taken, the app's own or one a harness
 /// drops, or with text that holds hidden characters, a line break where one line is meant, a
-/// variable for Claude Code to fill in or nothing where a harness needs words.
+/// variable for Claude Code to fill in or nothing where a harness needs words. A hook that may
+/// not run refuses no launch: [`Packs::place`] leaves it out and names it.
 pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, Refusal> {
     let mut whole = Bundle::default();
     for part in parts {
@@ -120,10 +124,6 @@ pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, 
         || whole.off.len() > OFF_MAX
         || whole.sections.len() > SECTIONS_MAX
         || texts > SECTION_BYTES_MAX
-        || whole
-            .hooks
-            .iter()
-            .any(|hook| hook.command.len() > COMMAND_BYTES_MAX)
     {
         return failed("agents_bundle_too_large");
     }
@@ -141,22 +141,14 @@ pub(super) fn joined(parts: impl IntoIterator<Item = Bundle>) -> Result<Bundle, 
             .off
             .iter()
             .all(|off| (1..=TOOL_BYTES_MAX).contains(&off.tool.len()) && one_line(&off.tool))
-        || !whole.hooks.iter().all(|hook| {
-            (1..=NAME_BYTES_MAX).contains(&hook.event.len())
-                && hook.event.bytes().all(|byte| byte.is_ascii_alphabetic())
-        })
     {
         return failed("agents_bundle_name_refused");
     }
-    let titles = whole.sections.iter().map(|section| section.title.as_str());
-    let matchers = whole
-        .hooks
-        .iter()
-        .filter_map(|hook| hook.matcher.as_deref());
+    let mut titles = whole.sections.iter().map(|section| section.title.as_str());
     let mut lines = whole.skills.iter().map(|skill| skill.line.as_str());
     let mut run = whole.servers.iter().flat_map(run_words);
     if shown(&whole).any(ui::hidden_text)
-        || !titles.chain(matchers).all(one_line)
+        || !titles.all(one_line)
         || lines.any(|line| line.trim().is_empty() || line.contains(HEADER_END))
         || run.any(|word| word.contains(VARIABLE))
     {
@@ -183,24 +175,16 @@ fn run_words(server: &Server) -> Vec<&str> {
     }
 }
 
-/// Every text of a bundle that is shown or handed on, names already checked aside.
+/// Every text of a bundle that is shown or handed on, names already checked and hooks aside.
 fn shown(bundle: &Bundle) -> impl Iterator<Item = &str> {
     let servers = bundle.servers.iter().flat_map(run_words);
     let off = bundle.off.iter().map(|off| off.tool.as_str());
     let skills = bundle.skills.iter().map(|skill| skill.line.as_str());
-    let hooks = bundle
-        .hooks
-        .iter()
-        .flat_map(|hook| std::iter::once(hook.command.as_str()).chain(hook.matcher.as_deref()));
     let sections = bundle
         .sections
         .iter()
         .flat_map(|section| [section.title.as_str(), section.text.as_str()]);
-    servers
-        .chain(off)
-        .chain(skills)
-        .chain(hooks)
-        .chain(sections)
+    servers.chain(off).chain(skills).chain(sections)
 }
 
 /// Whether a server name is safe as a JSON key, a TOML key and part of a tool name.

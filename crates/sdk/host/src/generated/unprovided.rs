@@ -476,7 +476,18 @@ impl folders::Provide for Unprovided {
     fn found(
         &self,
         _caller: &'static str,
-    ) -> Result<alloc::vec::Vec<sdk::generated::folders::FoundFolder>, Refusal> {
+        _tool: alloc::string::String,
+        _from: u32,
+    ) -> Result<sdk::generated::folders::FoundFolders, Refusal> {
+        Err(unprovided())
+    }
+
+    fn look_found(
+        &self,
+        _caller: &'static str,
+        _tool: alloc::string::String,
+        _folder: alloc::string::String,
+    ) -> Result<sdk::generated::folders::LookedFolder, Refusal> {
         Err(unprovided())
     }
 
@@ -495,8 +506,9 @@ impl folders::Provide for Unprovided {
     fn keep_found(
         &self,
         _caller: &'static str,
-        _names: alloc::vec::Vec<alloc::string::String>,
-    ) -> Result<alloc::vec::Vec<sdk::generated::folders::KeptFolder>, Refusal> {
+        _tool: alloc::string::String,
+        _folder: alloc::string::String,
+    ) -> Result<sdk::generated::folders::KeptFolder, Refusal> {
         Err(unprovided())
     }
 }

@@ -641,7 +641,18 @@ pub trait Host {
     ) -> Result<folders::FilePart, Refusal>;
 
     /// Calls folders.found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn folders_found(&self) -> Result<alloc::vec::Vec<folders::FoundFolder>, Refusal>;
+    fn folders_found(
+        &self,
+        tool: alloc::string::String,
+        from: u32,
+    ) -> Result<folders::FoundFolders, Refusal>;
+
+    /// Calls folders.look_found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_look_found(
+        &self,
+        tool: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<folders::LookedFolder, Refusal>;
 
     /// Calls folders.drop (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_drop(&self, id: alloc::string::String) -> Result<bool, Refusal>;
@@ -655,8 +666,9 @@ pub trait Host {
     /// Calls folders.keep_found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn folders_keep_found(
         &self,
-        names: alloc::vec::Vec<alloc::string::String>,
-    ) -> Result<alloc::vec::Vec<folders::KeptFolder>, Refusal>;
+        tool: alloc::string::String,
+        folder: alloc::string::String,
+    ) -> Result<folders::KeptFolder, Refusal>;
 
     /// Calls fs.watch_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_watch_home(
@@ -1542,6 +1554,22 @@ pub trait Host {
     /// Emits PacksChanged (packs.cap) as the serving plugin. Inputs: the event body. Output:
     /// nothing, or the refusal.
     fn packs_emit_packs_changed(&self, body: &packs::PacksChanged) -> Result<(), Refusal>;
+
+    /// Calls packs.find_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_find_skills(&self) -> Result<packs::FoundSkills, Refusal>;
+
+    /// Calls packs.look_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_look_skills(
+        &self,
+        skills: alloc::vec::Vec<packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<packs::LookedSkill>, Refusal>;
+
+    /// Calls packs.import_skills (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn packs_import_skills(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        skills: alloc::vec::Vec<packs::WantedSkill>,
+    ) -> Result<alloc::vec::Vec<packs::ImportedSkill>, Refusal>;
 
     /// Calls packs.switch_skill (packs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn packs_switch_skill(

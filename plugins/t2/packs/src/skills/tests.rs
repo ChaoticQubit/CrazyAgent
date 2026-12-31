@@ -118,6 +118,9 @@ fn a_header_with_a_bad_name_hidden_characters_or_no_description_is_refused_and_d
         ("-tidy", "Tidies.", "packs_skill_name"),
         ("a---b", "Tidies.", "packs_skill_name"),
         ("ti dy", "Tidies.", "packs_skill_name"),
+        ("ti\u{a0}dy", "Tidies.", "packs_skill_name"),
+        ("tidy\u{a0}", "Tidies.", "packs_skill_name"),
+        ("\u{3000}tidy", "Tidies.", "packs_skill_name"),
         ("", "Tidies.", "packs_skill_name"),
         ("tidy", "", "packs_skill_description"),
         ("tidy", long.as_str(), "packs_skill_description"),
@@ -153,6 +156,11 @@ fn a_folder_with_no_skill_file_no_header_or_hidden_text_in_it_is_refused() {
         (
             "SKILL.md",
             "---\nname: tidy\ndescription: Tidies.\n----\nbody\n---\n",
+            "packs_skill_header",
+        ),
+        (
+            "SKILL.md",
+            "---\nname: tidy\ndescription: Tidies.\n---\u{a0}\n",
             "packs_skill_header",
         ),
         (
@@ -216,6 +224,49 @@ fn a_header_is_read_quoted_folded_and_with_windows_line_ends() {
             "{text:?}"
         );
     }
+}
+
+#[test]
+fn a_blank_that_is_no_space_in_a_description_shows_its_code_and_reaches_the_agent_as_written() {
+    let mut store = Kept::default();
+    store.skill("f", "tidy", "Tidies\u{a0}all.");
+    assert_eq!(
+        added_as("Tidies\u{a0}all."),
+        Err("packs_skill_differs".into())
+    );
+    assert_eq!(added_as("Tidies all."), Err("packs_skill_differs".into()));
+    assert_eq!(added_as("Tidies\\u{a0}all."), Ok("tidy".into()));
+    add(&mut store, None, "f").expect("added");
+    let listed = list(&store, None).expect("listed");
+    assert_eq!(listed[0].description, "Tidies\\u{a0}all.");
+    let detail = detail(&store, "tidy", 0).expect("read");
+    assert_eq!(detail.description, "Tidies\\u{a0}all.");
+    assert_eq!(
+        detail.header,
+        ["name: tidy", "description: Tidies\\u{a0}all."]
+    );
+    assert_eq!(launched(&store, "p")[0].1, "Tidies\u{a0}all.");
+}
+
+/// Checks a skill with a hard space in its description against what the owner was shown.
+fn added_as(shown: &str) -> Result<String, String> {
+    let mut store = Kept::default();
+    store.skill("f", "tidy", "Tidies\u{a0}all.");
+    content(&store, "f", Some(("tidy", shown)))
+        .map(|record| record.name)
+        .map_err(|refusal| code::<()>(Err(refusal)))
+}
+
+#[test]
+fn a_header_line_of_codes_is_cut_to_what_a_page_draws() {
+    let mut store = Kept::default();
+    let line = format!("license: {}", "\u{2003}".repeat(2700));
+    let text = format!("---\nname: tidy\ndescription: Tidies.\n{line}\n---\n");
+    store.folder("f", &[("SKILL.md", &text)]);
+    add(&mut store, None, "f").expect("added");
+    let header = detail(&store, "tidy", 0).expect("read").header;
+    assert!(header[2].len() <= sdk::TEXT_BYTES_MAX);
+    assert!(header[2].ends_with("\\u{2003} (longer, cut here)"));
 }
 
 #[test]

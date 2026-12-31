@@ -6,19 +6,21 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event};
-use crossterm::terminal::supports_keyboard_enhancement;
+use crossterm::terminal::{EnableLineWrap, supports_keyboard_enhancement};
 use host_client::feed::Feed;
 use host_client::session::{Phase, Session};
-use ratatui::DefaultTerminal;
+use ratatui::Terminal;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::LocalSet;
 
+use super::paint::{Painter, ask_draws, drop_waiting};
 use super::places::Places;
 use super::{App, Effect, screen};
-use crate::glyphs::Glyphs;
+use crate::glyphs::{self, Glyphs};
 use crate::keys::Key;
 use crate::prefs::{self, ShiftEnter};
+use crate::text::draws_as;
 use crate::theme::{self, Appearance, Colors, Depth, Theme};
 
 const TICK: Duration = Duration::from_millis(30);
@@ -242,7 +244,7 @@ fn key_of(event: Event) -> Option<Key> {
 }
 
 async fn serve(
-    terminal: &mut DefaultTerminal,
+    terminal: &mut Terminal<Painter<io::Stdout>>,
     mut driver: Driver,
     look: Look,
     glyphs: &Glyphs,
@@ -303,17 +305,26 @@ pub fn run(session: Session, kept_in: Option<PathBuf>) -> io::Result<()> {
     let env = |name: &str| std::env::var(name).ok();
     let depth = theme::depth(env).unwrap_or(Depth::Ansi16);
     let system = theme::system_appearance();
-    let glyphs = Glyphs::detect(env);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    drop(ratatui::try_init()?);
+    let draws = ask_draws(&mut io::stdout(), drop_waiting, crossterm::cursor::position)
+        .inspect_err(|_| ratatui::restore())?;
+    draws_as(draws);
+    let glyphs = if draws.narrow {
+        Glyphs::detect(env)
+    } else {
+        &glyphs::ASCII
+    };
     let arrows = ::ui::Arrows {
         left: glyphs.left.into(),
         right: glyphs.right.into(),
         up: glyphs.up.into(),
         down: glyphs.down.into(),
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let mut terminal = ratatui::try_init()?;
+    let mut terminal =
+        Terminal::new(Painter::new(io::stdout())).inspect_err(|_| ratatui::restore())?;
     let _ = crossterm::execute!(io::stdout(), event::EnableBracketedPaste);
     let reports = matches!(supports_keyboard_enhancement(), Ok(true));
     let look = Look {
@@ -329,7 +340,7 @@ pub fn run(session: Session, kept_in: Option<PathBuf>) -> io::Result<()> {
         }
         serve(&mut terminal, driver, look, glyphs).await
     });
-    let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste);
+    let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste, EnableLineWrap);
     ratatui::restore();
     served
 }

@@ -117,7 +117,7 @@ pub(super) fn words(permission: &str) -> Option<&'static str> {
         "memory.events" => "Hear when your notes change",
         "memory.read" => "See your notes",
         "memory.write" => "Add and change your notes",
-        "packs.confirm" => "Approve hooks",
+        "packs.confirm" => "Approve hooks and import skills",
         "packs.events" => "Hear when skills and hooks change",
         "packs.read" => "See your skills and hooks",
         "packs.write" => "Add skills, and switch and remove skills and hooks",

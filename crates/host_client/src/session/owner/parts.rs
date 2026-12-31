@@ -75,6 +75,8 @@ const SOCKETS: Choices = &[
 const SUPERVISOR: Choices = &[("on", "On (recommended)"), ("off", "Off")];
 const STRICT: Choices = &[("off", "Off"), ("on", "On")];
 
+const TOOLS: Choices = &[("claude", "Claude Code"), ("codex", "Codex")];
+
 /// A value as sent: a text as it is, anything else as JSON.
 fn raw(value: &Value) -> String {
     value
@@ -283,8 +285,15 @@ pub(super) fn sandbox(sheet: &mut Sheet, value: &Value) {
     }
 }
 
-/// Every hook of a list, one row each for its event, what it matches, its command as written
-/// and its time. Inputs: the sheet, the label of a hook that cannot be read and the list.
+/// What the app adds in front of every hook's command.
+const HOOK_VARIABLES: &str = "CLAUDE_PLUGIN_ROOT, to the app's copy of the plugin's folder. In Codex also CLAUDE_PROJECT_DIR, to the folder the command starts in.";
+
+/// The events whose matcher Claude Code uses and Codex does not.
+const CODEX_UNMATCHED: [&str; 1] = ["Interrupt"];
+
+/// Every hook of a list, one row each for its event, what it matches and whether Codex heeds
+/// that, its command as written and its time, then the variables the app sets for them.
+/// Inputs: the sheet, the label of a hook that cannot be read and the list.
 pub(super) fn hooks(sheet: &mut Sheet, label: &'static str, value: &Value) {
     let Some(entries) = value.as_array() else {
         return sheet.unread(label, value);
@@ -302,11 +311,63 @@ pub(super) fn hooks(sheet: &mut Sheet, label: &'static str, value: &Value) {
         sheet.say("When", event);
         if !entry["matcher"].is_null() {
             sheet.say("Matching", raw(&entry["matcher"]));
+            if CODEX_UNMATCHED.contains(&event) {
+                sheet.say(
+                    "In Codex",
+                    format!("Runs on every {event}. Codex ignores what it matches."),
+                );
+            }
         }
         sheet.say("Runs", command);
         if !entry["timeout"].is_null() {
             sheet.say("Seconds it may take", raw(&entry["timeout"]));
         }
+    }
+    if !entries.is_empty() {
+        sheet.say("Set before each command", HOOK_VARIABLES);
+    }
+}
+
+/// Every skill of a list, one row each for its name, the tool and folder it is copied from, the
+/// place a link leads to, why it will not be copied and its description. Inputs: the sheet, the
+/// label of a skill that cannot be read and the list.
+pub(super) fn skills(sheet: &mut Sheet, label: &'static str, value: &Value) {
+    let Some(entries) = value.as_array() else {
+        return sheet.unread(label, value);
+    };
+    for entry in entries {
+        let texts = ["name", "tool", "folder", "description"].map(|key| entry[key].as_str());
+        let (Some(record), [Some(name), Some(tool), Some(folder), Some(says)]) =
+            (entry.as_object(), texts)
+        else {
+            sheet.unread(label, entry);
+            continue;
+        };
+        sheet.known(
+            record,
+            &[
+                "tool",
+                "folder",
+                "name",
+                "description",
+                "digest",
+                "place",
+                "problem",
+            ],
+        );
+        let tool = choice(&json!(tool), TOOLS);
+        sheet.say(label, name);
+        sheet.say("From", format!("{tool}, folder {folder}"));
+        if let Some(place) = entry["place"].as_str() {
+            sheet.say("Reached by a link to", place);
+        }
+        if entry["digest"].is_null() {
+            sheet.say(
+                "Will not be imported",
+                super::skills::why(&entry["problem"]),
+            );
+        }
+        sheet.say("Description", says);
     }
 }
 

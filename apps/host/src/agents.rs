@@ -347,24 +347,6 @@ impl AgentCaps {
         })
     }
 
-    /// Removes the tool caches of the projects the host no longer lists, and finishes any
-    /// removal cut short. A project whose folder cannot be named, or a list that cannot be
-    /// read, removes no project's caches. A project with a running agent keeps its caches.
-    pub(crate) fn discard_removed_caches(&self) {
-        let held = self.held();
-        let kept = self.projects.all().and_then(|projects| {
-            let listed = projects.iter().filter(|id| !self.projects.removed(id));
-            let mut kept = listed
-                .map(|id| self.projects.root(id))
-                .collect::<Option<Vec<_>>>()?;
-            let running = held.live.keys().filter_map(|id| held.records.get(id));
-            kept.extend(running.map(|record| record.root.clone()));
-            Some(kept)
-        });
-        caches::discard_unlisted(&self.layout, kept.as_deref());
-        home_caches::discard_strays(&self.layout, &held);
-    }
-
     /// Prepares a project's tool cache for one start before the start takes what is held, so
     /// that a stop is answered meanwhile. The launch reads the project's choices again. Inputs:
     /// the project and the agent starting again, if any. Output: the start's place, which says
@@ -888,12 +870,8 @@ impl agents::Provide for AgentCaps {
     fn given(&self, _: &'static str, id: String) -> Result<GivenText, Refusal> {
         let held = self.held();
         Self::record(&held, &id)?;
-        let kept = match std::fs::read_to_string(briefed::kept_file(self.layout.state_root(), &id))
-        {
-            Ok(kept) => kept,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(_) => return Err(failed("agents_given_unreadable")),
-        };
+        let kept = briefed::kept_text(self.layout.state_root(), &id)
+            .map_err(|_| failed("agents_given_unreadable"))?;
         let mut chunks = crazyagent_plugin_context::chunks(&kept);
         let more = chunks.len() > sdk::LIST_ITEMS_MAX;
         chunks.truncate(sdk::LIST_ITEMS_MAX);
@@ -1139,7 +1117,7 @@ impl agents::Provide for AgentCaps {
         self.remove_copy(&record).map_err(failed)?;
         discarded_git::forget(&record).map_err(failed)?;
         kept::forget(self.layout.state_root(), &record.id);
-        let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
+        briefed::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));
         Ok(())
     }

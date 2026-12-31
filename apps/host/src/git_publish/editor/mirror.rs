@@ -17,6 +17,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::{GitPublish, OwnerGit};
 use super::address::Address;
+use super::command::RUNS_IN;
 use super::remote::Scheme;
 use super::sign_in::{self, SignIn, Trust};
 use crate::editor::private;
@@ -27,6 +28,8 @@ use crate::git_remote::push::{CONFIG, Making};
 pub(crate) const COPIES: &str = "editor-remotes";
 const CHANGING: &str = "changing";
 
+/// The file ssh takes settings for the whole computer from.
+const ALL_SSH: &str = "/etc/ssh/ssh_config";
 /// The longest one command's work with a remote takes, and the most of its words kept.
 const WORK_TIME: Duration = Duration::from_secs(600);
 const SAID_BYTES_MAX: u64 = 64 << 10;
@@ -117,6 +120,7 @@ impl<'a> Signed<'a> {
             home: owner.home.clone(),
             looked_in,
             known: RefCell::new(HashMap::new()),
+            all_ssh: owner.system.then(|| PathBuf::from(ALL_SSH)),
         };
         let mut signed = Self {
             publish,
@@ -180,10 +184,14 @@ impl<'a> Signed<'a> {
         command
     }
 
-    /// A git in one copy, with the owner's sign-in settings alone and one transport.
+    /// A git in one copy, with the owner's sign-in settings alone and one transport. It and all
+    /// it starts run in the top folder, where no agent can put a file, so it is given every path
+    /// from there on.
     fn over(&self, copy: &Path, scheme: Scheme) -> Command {
+        assert!(copy.is_absolute() && self.folder.folder.is_absolute());
         let mut command = self.plain();
         command
+            .current_dir(RUNS_IN)
             .env("GIT_CONFIG_GLOBAL", self.folder.folder.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", scheme.word())
@@ -360,8 +368,8 @@ impl<'s, 'a> Mirror<'s, 'a> {
         project: &Path,
         address: &Address,
     ) -> Result<Self, String> {
+        signed.trust.unasked(address, &signed.sign_in)?;
         let (address, scheme) = (address.given(), address.scheme());
-        signed.trust.unasked(scheme)?;
         let mut hash = Sha256::new();
         hash.update(project.as_os_str().as_encoded_bytes());
         hash.update([0]);

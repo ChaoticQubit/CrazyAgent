@@ -794,8 +794,15 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.folders_read(p0, p1, p2).map(folders::ReadOutput::from))
         }
         "folders.found" => {
-            crate::wire::call_input::<folders::FoundInput>(input)?.into_parts();
-            crate::wire::call_output(host.folders_found().map(folders::FoundOutput::from))
+            let (p0, p1) = crate::wire::call_input::<folders::FoundInput>(input)?.into_parts();
+            crate::wire::call_output(host.folders_found(p0, p1).map(folders::FoundOutput::from))
+        }
+        "folders.look_found" => {
+            let (p0, p1) = crate::wire::call_input::<folders::LookFoundInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.folders_look_found(p0, p1)
+                    .map(folders::LookFoundOutput::from),
+            )
         }
         "folders.drop" => {
             let (p0,) = crate::wire::call_input::<folders::DropInput>(input)?.into_parts();
@@ -806,9 +813,9 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.folders_shipped(p0).map(folders::ShippedOutput::from))
         }
         "folders.keep_found" => {
-            let (p0,) = crate::wire::call_input::<folders::KeepFoundInput>(input)?.into_parts();
+            let (p0, p1) = crate::wire::call_input::<folders::KeepFoundInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.folders_keep_found(p0)
+                host.folders_keep_found(p0, p1)
                     .map(folders::KeepFoundOutput::from),
             )
         }
@@ -1764,6 +1771,24 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(packs::AddSkillOutput::from),
             )
         }
+        "packs.find_skills" => {
+            crate::wire::call_input::<packs::FindSkillsInput>(input)?.into_parts();
+            crate::wire::call_output(host.packs_find_skills().map(packs::FindSkillsOutput::from))
+        }
+        "packs.look_skills" => {
+            let (p0,) = crate::wire::call_input::<packs::LookSkillsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.packs_look_skills(p0)
+                    .map(packs::LookSkillsOutput::from),
+            )
+        }
+        "packs.import_skills" => {
+            let (p0, p1) = crate::wire::call_input::<packs::ImportSkillsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.packs_import_skills(p0, p1)
+                    .map(packs::ImportSkillsOutput::from),
+            )
+        }
         "packs.switch_skill" => {
             let (p0, p1, p2) =
                 crate::wire::call_input::<packs::SwitchSkillInput>(input)?.into_parts();
@@ -2513,6 +2538,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "folders.files" => Some(&super::folders::FILES),
         "folders.read" => Some(&super::folders::READ),
         "folders.found" => Some(&super::folders::FOUND),
+        "folders.look_found" => Some(&super::folders::LOOK_FOUND),
         "folders.drop" => Some(&super::folders::DROP),
         "folders.shipped" => Some(&super::folders::SHIPPED),
         "folders.keep_found" => Some(&super::folders::KEEP_FOUND),
@@ -2673,6 +2699,9 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "packs.skills" => Some(&super::packs::SKILLS),
         "packs.skill" => Some(&super::packs::SKILL),
         "packs.add_skill" => Some(&super::packs::ADD_SKILL),
+        "packs.find_skills" => Some(&super::packs::FIND_SKILLS),
+        "packs.look_skills" => Some(&super::packs::LOOK_SKILLS),
+        "packs.import_skills" => Some(&super::packs::IMPORT_SKILLS),
         "packs.switch_skill" => Some(&super::packs::SWITCH_SKILL),
         "packs.remove_skill" => Some(&super::packs::REMOVE_SKILL),
         "packs.hooks" => Some(&super::packs::HOOKS),

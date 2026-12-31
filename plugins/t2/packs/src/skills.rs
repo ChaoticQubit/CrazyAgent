@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::json::{self, Json};
 use sdk::launch::{Asked, Bundle, FolderId, Skill};
+use sdk::text::coded;
 
 use crate::{header, hooks};
 
@@ -14,6 +15,10 @@ pub(crate) mod tests;
 
 /// Where each skill's record is stored, before its name.
 const KEY: &str = "skill.";
+/// Where the plugin's other records are stored: each plugin's hooks, which name a kept folder
+/// too, and the places a hook is off in, which name none.
+const HOOKS_KEY: &str = "hooks.";
+const HOOKS_OFF_KEY: &str = "hooks_off.";
 /// The one file every skill has.
 const SKILL_FILE: &str = "SKILL.md";
 /// The most skills the owner can add, all projects together: one reply lists them all.
@@ -186,7 +191,7 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Liste
         .map(|record| Listed {
             on_here: project.is_none_or(|here| !record.off_in.iter().any(|off| off == here)),
             name: record.name,
-            description: record.description,
+            description: coded(&record.description),
             project: record.project,
             on: record.on,
         })
@@ -216,38 +221,50 @@ fn skill_text(store: &dyn Store, folder: &str) -> Result<String, Refusal> {
     text_of(store, folder, SKILL_FILE)?.ok_or_else(|| refused("skill_header"))
 }
 
-/// What a launch copies of a kept folder: its files and folders, and their bytes. Input: its
-/// files. Output: both, or the refusal when they do not fit beside all that is added.
-pub(crate) fn room(store: &dyn Store, files: &[(String, u64)]) -> Result<(u64, u64), Refusal> {
+/// What a launch copies of a folder: its files and folders, and their bytes. Input: its files.
+fn size_of(files: &[(String, u64)]) -> (u64, u64) {
     let folders: BTreeSet<&str> = files
         .iter()
         .flat_map(|(path, _)| path.match_indices('/').map(|(at, _)| &path[..at]))
         .collect();
-    let mut entries = (files.len() + folders.len()) as u64;
-    let mut bytes: u64 = files.iter().map(|(_, size)| size).sum();
-    let own = (entries, bytes);
-    for record in records(store)? {
-        entries += record.entries;
-        bytes += record.bytes;
-    }
-    for record in hooks::records(store)? {
-        entries += record.entries;
-        bytes += record.bytes;
-    }
-    match entries > LAUNCH_ENTRIES_MAX || bytes > LAUNCH_BYTES_MAX {
+    let bytes = files.iter().map(|(_, size)| size).sum();
+    ((files.len() + folders.len()) as u64, bytes)
+}
+
+/// What a launch copies of all that is added, over skills and hooks together. Input: the store
+/// and its skills. Output: the files and folders, and their bytes.
+fn used(store: &dyn Store, skills: &[Record]) -> Result<(u64, u64), Refusal> {
+    let hooks = hooks::records(store)?;
+    let hooks = hooks.iter().map(|record| (record.entries, record.bytes));
+    let skills = skills.iter().map(|record| (record.entries, record.bytes));
+    Ok(skills
+        .chain(hooks)
+        .fold((0, 0), |all, own| (all.0 + own.0, all.1 + own.1)))
+}
+
+/// Refuses what does not fit beside all that is added. Inputs: what is used and its own size.
+fn fits(used: (u64, u64), own: (u64, u64)) -> Result<(), Refusal> {
+    match used.0 + own.0 > LAUNCH_ENTRIES_MAX || used.1 + own.1 > LAUNCH_BYTES_MAX {
         true => Err(refused("skills_too_large")),
-        false => Ok(own),
+        false => Ok(()),
     }
 }
 
-/// What a folder must be to be added: its header's name and description with what a launch
-/// copies of it, or why it is refused. A second file whose name some disks take for
-/// `SKILL.md` is refused.
-fn checked(
+/// What a launch copies of a kept folder: its files and folders, and their bytes. Input: its
+/// files. Output: both, or the refusal when they do not fit beside all that is added.
+pub(crate) fn room(store: &dyn Store, files: &[(String, u64)]) -> Result<(u64, u64), Refusal> {
+    let own = size_of(files);
+    fits(used(store, &records(store)?)?, own)?;
+    Ok(own)
+}
+
+/// The record a kept folder makes, for every project, or why its files are no skill. A header
+/// other than the one shown and a second file whose name some disks take for `SKILL.md` are
+/// refused. Reads the folder alone, nothing of what is added.
+pub(crate) fn content(
     store: &dyn Store,
-    taken: &[Record],
-    project: Option<String>,
     folder: &str,
+    shown: Option<(&str, &str)>,
 ) -> Result<Record, Refusal> {
     let files = store.files(folder).map_err(|refusal| match refusal {
         Refusal::Failed { code } if code == "cap_output_too_large" => refused("skill_files"),
@@ -266,23 +283,93 @@ fn checked(
         return Err(refused("skill_file_too_large"));
     }
     let read = header::read(&skill_text(store, folder)?).map_err(refused)?;
-    if taken.iter().any(|record| record.name == read.name) {
-        return Err(refused("skill_taken"));
+    if shown.is_some_and(|shown| shown != (read.name.as_str(), coded(&read.description).as_str())) {
+        return Err(refused("skill_differs"));
     }
-    if taken.len() >= SKILLS_MAX {
-        return Err(refused("skill_limit"));
-    }
-    let (entries, bytes) = room(store, &files)?;
+    let (entries, bytes) = size_of(&files);
     Ok(Record {
         name: read.name,
         description: read.description,
-        project,
+        project: None,
         folder: folder.into(),
         on: true,
         off_in: Vec::new(),
         entries,
         bytes,
     })
+}
+
+/// Refuses a project's id that is empty or too long; none means every project.
+fn project_fits(project: Option<&str>) -> Result<(), Refusal> {
+    match project.is_none_or(|id| (1..=PROJECT_BYTES_MAX).contains(&id.len())) {
+        true => Ok(()),
+        false => Err(refused("project_invalid")),
+    }
+}
+
+/// All that is added, read once, for the skills added to it one after another.
+pub(crate) struct Added {
+    names: BTreeSet<String>,
+    used: (u64, u64),
+}
+
+impl Added {
+    pub(crate) fn read(store: &dyn Store) -> Result<Self, Refusal> {
+        let skills = records(store)?;
+        Ok(Self {
+            used: used(store, &skills)?,
+            names: skills.into_iter().map(|record| record.name).collect(),
+        })
+    }
+
+    /// Stores the record of a kept folder, for every project or one, unless its name is taken,
+    /// the most skills are there or it does not fit beside the others. Output: its name.
+    pub(crate) fn put(
+        &mut self,
+        store: &mut dyn Store,
+        project: Option<&str>,
+        record: Record,
+    ) -> Result<String, Refusal> {
+        project_fits(project)?;
+        if self.names.contains(&record.name) {
+            return Err(refused("skill_taken"));
+        }
+        if self.names.len() >= SKILLS_MAX {
+            return Err(refused("skill_limit"));
+        }
+        let own = (record.entries, record.bytes);
+        fits(self.used, own)?;
+        let record = Record {
+            project: project.map(String::from),
+            ..record
+        };
+        store.put(&format!("{KEY}{}", record.name), written(&record))?;
+        self.used = (self.used.0 + own.0, self.used.1 + own.1);
+        self.names.insert(record.name.clone());
+        Ok(record.name)
+    }
+}
+
+/// The id of every kept folder a stored skill or hook names.
+///
+/// # Errors
+///
+/// `packs_records_unread` when a record cannot be read or is of a kind this does not know, for
+/// then nobody can say what it names; else the store's refusal.
+pub(crate) fn held(store: &dyn Store) -> Result<BTreeSet<String>, Refusal> {
+    let mut held = BTreeSet::new();
+    for key in store.keys()? {
+        if key.starts_with(HOOKS_OFF_KEY) {
+            continue;
+        }
+        let known = key.starts_with(KEY) || key.starts_with(HOOKS_KEY);
+        let folder = store.get(&key)?.filter(|_| known).and_then(|bytes| {
+            let value = json::read(&bytes).ok()?;
+            value.field("folder")?.as_text().map(String::from)
+        });
+        held.insert(folder.ok_or_else(|| refused("records_unread"))?);
+    }
+    Ok(held)
 }
 
 /// Deletes a kept folder no skill or hook holds; a copy that stays costs only its room.
@@ -302,17 +389,11 @@ pub(crate) fn add(
     project: Option<String>,
     folder: &str,
 ) -> Result<String, Refusal> {
-    let taken = records(store)?;
-    let project_fits = project
-        .as_deref()
-        .is_none_or(|id| (1..=PROJECT_BYTES_MAX).contains(&id.len()));
-    let checked = match project_fits {
-        true => checked(store, &taken, project, folder),
-        false => Err(refused("project_invalid")),
-    };
-    let record = checked.inspect_err(|_| let_go(store, folder))?;
-    store.put(&format!("{KEY}{}", record.name), written(&record))?;
-    Ok(record.name)
+    let mut added = Added::read(store)?;
+    project_fits(project.as_deref())
+        .and_then(|()| content(store, folder, None))
+        .and_then(|record| added.put(store, project.as_deref(), record))
+        .inspect_err(|_| let_go(store, folder))
 }
 
 /// Turns a skill on or off, for every project or in one.
@@ -351,6 +432,23 @@ pub(crate) fn remove(store: &mut dyn Store, name: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// A header line as the owner is shown it, one too long for a page cut, saying so.
+fn header_line(line: &str) -> String {
+    let whole = coded(line);
+    if whole.len() <= sdk::TEXT_BYTES_MAX {
+        return whole;
+    }
+    let mut shown = String::new();
+    for mark in line.chars() {
+        let next = coded(mark.encode_utf8(&mut [0; 4]));
+        if shown.len() + next.len() + hooks::CUT_HERE.len() > sdk::TEXT_BYTES_MAX {
+            break;
+        }
+        shown.push_str(&next);
+    }
+    shown + hooks::CUT_HERE
+}
+
 /// The part of a skill's text that starts at a byte of it, ending between characters.
 pub(crate) fn detail(store: &dyn Store, name: &str, from: u64) -> Result<Detail, Refusal> {
     let record = record(store, name)?;
@@ -367,8 +465,8 @@ pub(crate) fn detail(store: &dyn Store, name: &str, from: u64) -> Result<Detail,
     Ok(Detail {
         files: store.files(&record.folder)?,
         name: record.name,
-        description: record.description,
-        header: header.into_iter().map(String::from).collect(),
+        description: coded(&record.description),
+        header: header.into_iter().map(header_line).collect(),
         text: body[start..end].into(),
         next: (end < body.len()).then_some(end as u64),
     })

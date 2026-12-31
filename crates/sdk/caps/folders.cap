@@ -1,7 +1,9 @@
 type FolderFile { path: text, bytes: u64, runs: bool }
 type FilePart { data: bytes, more: bool }
-type FoundFolder { name: text, source: text }
-type KeptFolder { name: text, id: text }
+type FoundFolder { folder: text, same: text, head: text, problem: option<text> }
+type FoundFolders { folders: list<FoundFolder>, next: option<u32> }
+type LookedFolder { digest: text, place: option<text> }
+type KeptFolder { id: text, left_out: list<text>, left_out_count: u32 }
 capability folders.files(id: text) -> list<FolderFile>
   tier: kernel
   needs: folders.read
@@ -12,11 +14,16 @@ capability folders.read(id: text, path: text, from: u64) -> FilePart
   needs: folders.read
   access: read
   words: "Read a file of a folder the app keeps a copy of"
-capability folders.found() -> list<FoundFolder>
+capability folders.found(tool: text, from: u32) -> FoundFolders
   tier: kernel
-  needs: folders.read
+  needs: folders.write
   access: read
   words: "See which skills your other coding tools have"
+capability folders.look_found(tool: text, folder: text) -> LookedFolder
+  tier: kernel
+  needs: folders.write
+  access: read
+  words: "See what a copy of one skill of your other coding tools would hold and where it lies"
 capability folders.drop(id: text) -> bool
   tier: kernel
   needs: folders.write
@@ -27,9 +34,8 @@ capability folders.shipped(name: text) -> text
   needs: folders.write
   access: write
   words: "Keep a copy of a skill that ships with the app"
-capability folders.keep_found(names: list<text>) -> list<KeptFolder>
+capability folders.keep_found(tool: text, folder: text) -> KeptFolder
   tier: kernel
   needs: folders.write
   access: write
-  confirm: owner
-  words: "Copy the named skills of your other coding tools into the app"
+  words: "Keep a copy of one skill of your other coding tools"

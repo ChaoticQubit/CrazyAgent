@@ -525,6 +525,29 @@ fn a_note_left_out_by_its_name_is_named_before_the_hidden_files() {
 }
 
 #[test]
+fn a_file_that_writes_about_keys_stays_with_a_skill_or_hooks_and_out_of_the_notes() {
+    let rig = rig();
+    let picked = rig.base.join("next");
+    let about = ["api-keys.md", "key-rotation.md", "token.md"];
+    for name in about.into_iter().chain(["style.md", "secrets.md"]) {
+        std::fs::write(picked.join(name), "Ship weekly.").unwrap();
+    }
+    let left_out = |purpose: &str| {
+        let value = json!([purpose, rig.folder("next")]).to_string();
+        let kept = rig.pick(Picking::KeepFolder, &value);
+        let mut named: Vec<String> = serde_json::from_value(kept["left_out"].clone()).unwrap();
+        named.sort();
+        named
+    };
+    assert_eq!(left_out("skill"), ["secrets.md"]);
+    assert_eq!(left_out("hooks"), ["secrets.md"]);
+    assert_eq!(
+        left_out("notes"),
+        ["api-keys.md", "key-rotation.md", "secrets.md", "token.md"]
+    );
+}
+
+#[test]
 fn a_picked_folder_is_kept_as_the_apps_own_copy_and_no_path_is_answered() {
     let rig = rig();
     let skill = |path: &str| json!(["skill", path]).to_string();

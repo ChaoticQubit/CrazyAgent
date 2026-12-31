@@ -2,17 +2,27 @@
 //! can open. A copy is named by the SHA-256 of its content, written whole or not at all, and
 //! read only while it still has that content.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use sdk::Refusal;
-use sdk::generated::folders::{FilePart, FolderFile, FoundFolder, KeptFolder, Provide};
+use sdk::generated::folders::{
+    FilePart, FolderFile, FoundFolders, KeptFolder, LookedFolder, Provide,
+};
 use sdk::generated::storage;
 use sha2::{Digest as _, Sha256};
 
+use crate::key_files::{CopyFor, marks_a_key};
+
+use claims::{Claim, Part};
+
+pub(crate) mod claims;
+#[cfg(unix)]
+mod found;
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;
@@ -32,46 +42,21 @@ const PART_BYTES: usize = 32 * 1024;
 /// The two folders at a picked folder's top that a copy keeps although their names are hidden.
 const MANIFEST_FOLDERS: [&str; 2] = [".claude-plugin", ".codex-plugin"];
 
-/// The endings, starts and words of a file name that marks a key or a password.
-const KEY_ENDINGS: [&str; 12] = [
-    ".asc",
-    ".env",
-    ".gpg",
-    ".jks",
-    ".kdbx",
-    ".key",
-    ".keystore",
-    ".p12",
-    ".p8",
-    ".pem",
-    ".pfx",
-    ".ppk",
-];
-const KEY_STARTS: [&str; 4] = ["id_dsa", "id_ecdsa", "id_ed25519", "id_rsa"];
-const KEY_WORDS: [&str; 13] = [
-    "apikey",
-    "credential",
-    "credentials",
-    "key",
-    "keys",
-    "kubeconfig",
-    "password",
-    "passwords",
-    "secret",
-    "secrets",
-    "serviceaccount",
-    "token",
-    "tokens",
-];
+/// The most paths an answer names that are not in a copy.
+pub(crate) const LEFT_OUT_NAMED: usize = 32;
 
-/// Two words that mark a key side by side, as in a service account's file.
-const KEY_PAIR: [&str; 2] = ["service", "account"];
+/// How long one call goes on starting copies of the owner's skills, well inside the time its
+/// caller waits for the answer.
+pub(crate) const COPYING: Duration = Duration::from_secs(5);
+
+/// How long a copy nothing names stays, so that a page still open on it can add it.
+const UNNAMED_FOR: Duration = Duration::from_secs(24 * 3600);
+
+/// The most copies one sweep deletes, so that the call behind it answers in time.
+const SWEPT_MAX: usize = 64;
 
 /// The start of the name of a copy that is not yet, or no longer, a kept folder.
 const PARTIAL: &str = ".partial-";
-
-/// One writer of the store at a time.
-static WRITING: Mutex<()> = Mutex::new(());
 
 /// A point of a copy, where a test makes the disk or the picked folder change.
 #[derive(Debug, PartialEq, Eq)]
@@ -101,17 +86,17 @@ pub(crate) struct File {
 pub(crate) struct Tree(Vec<Entry>);
 
 /// What a walk may still take.
-struct Left {
+struct Left<'a> {
     files: usize,
     bytes: usize,
     entries: usize,
-    skipped: fn(&str) -> bool,
+    skipped: &'a dyn Fn(&str) -> bool,
     /// The paths `skipped` named, in the order they were met.
     left_out: Vec<String>,
 }
 
-impl Left {
-    fn new(skipped: fn(&str) -> bool) -> Self {
+impl<'a> Left<'a> {
+    fn new(skipped: &'a dyn Fn(&str) -> bool) -> Self {
         Self {
             files: FILES_MAX,
             bytes: BYTES_MAX,
@@ -135,14 +120,14 @@ impl Tree {
     }
 
     fn read_watched(root: &Path, watch: Watch<'_>) -> Result<Self, &'static str> {
-        Ok(Self::read_without(root, |_| false, watch)?.0)
+        Ok(Self::read_without(root, &|_| false, watch)?.0)
     }
 
     /// Reads a folder but for the paths `skipped` names, which are never opened. Output: its
     /// content and those paths.
     fn read_without(
         root: &Path,
-        skipped: fn(&str) -> bool,
+        skipped: &dyn Fn(&str) -> bool,
         watch: Watch<'_>,
     ) -> Result<(Self, Vec<String>), &'static str> {
         let mut entries = Vec::new();
@@ -246,52 +231,29 @@ fn is_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Whether a folder is none a copy may be made of: a file system root, the owner's home folder
+/// or above it, or one that holds or lies in the app's data. Inputs: the folder, the owner's
+/// home when known and the app's data, each by its real path.
+pub(crate) fn out_of_bounds(folder: &Path, owner: Option<&Path>, data: &Path) -> bool {
+    folder.parent().is_none()
+        || owner.is_some_and(|owner| owner.starts_with(folder))
+        || folder.starts_with(data)
+        || data.starts_with(folder)
+}
+
 /// Whether a name is one the owner can read as it is.
 fn shown(name: &str) -> bool {
     !name.chars().any(char::is_control) && !sdk::text::hides(name)
 }
 
 /// Whether a picked folder's entry stays out of the app's copy: a hidden one but a manifest
-/// folder, or one whose name marks a key or a password.
-fn left_out(path: &str) -> bool {
+/// folder, or one whose name marks a key or a password in a folder copied for that.
+fn left_out(path: &str, copied: CopyFor) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.starts_with('.') {
         true => !MANIFEST_FOLDERS.contains(&path),
-        false => marks_a_key(name),
+        false => marks_a_key(name, copied),
     }
-}
-
-/// The lower-case words of a name, split at each mark that is no letter or digit and at each
-/// capital that starts a word.
-fn words(name: &str) -> Vec<String> {
-    let marks: Vec<char> = name.chars().collect();
-    let mut words = vec![String::new()];
-    for (at, &mark) in marks.iter().enumerate() {
-        let after_small = at > 0 && !marks[at - 1].is_uppercase();
-        let before_small = marks.get(at + 1).is_some_and(|next| next.is_lowercase());
-        if !mark.is_alphanumeric() || (mark.is_uppercase() && (after_small || before_small)) {
-            words.push(String::new());
-        }
-        if mark.is_alphanumeric() {
-            let word = words.last_mut().expect("one word at least");
-            word.extend(mark.to_lowercase());
-        }
-    }
-    words.retain(|word| !word.is_empty());
-    words
-}
-
-/// Whether a name ends or starts as a key file does, or holds a word for one, its words split
-/// at its capitals or not.
-fn marks_a_key(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    let parts = words(name);
-    let mut whole = lower.split(|mark: char| !mark.is_alphanumeric());
-    parts.iter().any(|word| KEY_WORDS.contains(&word.as_str()))
-        || whole.any(|word| KEY_WORDS.contains(&word))
-        || parts.windows(2).any(|pair| pair == KEY_PAIR)
-        || KEY_STARTS.iter().any(|start| lower.starts_with(start))
-        || KEY_ENDINGS.iter().any(|ending| lower.ends_with(ending))
 }
 
 /// The kept copy an id names, read whole and checked against the id.
@@ -327,9 +289,25 @@ pub(crate) struct Kept {
     pub(crate) left_out: Vec<String>,
 }
 
+/// What a copy of a folder holds, without what stays out of it. Inputs: the folder's real path
+/// and what it is copied for. Output: the content and the paths left out.
+fn wanted(
+    picked: &Path,
+    copied: CopyFor,
+    watch: Watch<'_>,
+) -> Result<(Tree, Vec<String>), &'static str> {
+    let (tree, left_out) = Tree::read_without(picked, &|path| left_out(path, copied), watch)?;
+    let tree = tree.without_empty();
+    match (tree.0.is_empty(), left_out.is_empty()) {
+        (true, true) => Err("folders_empty"),
+        (true, false) => Err("folders_left_out"),
+        (false, _) => Ok((tree, left_out)),
+    }
+}
+
 /// Keeps the app's own copy of a folder, but for hidden files, those named like a key and
-/// folders with nothing left in them. Inputs: the state folder and the picked folder by its
-/// real path. Output: the copy.
+/// folders with nothing left in them. Inputs: the state folder, the picked folder by its real
+/// path and what it is copied for. Output: the copy, which no sweep takes for one nothing wants while this host runs.
 ///
 /// # Errors
 ///
@@ -337,71 +315,53 @@ pub(crate) struct Kept {
 /// for one whose every file is hidden or named like a key,
 /// `folders_unsupported` where no link-free copy can be made and `folders_failed` for a copy
 /// that cannot be written, which leaves nothing behind.
-pub(crate) fn keep(state_root: &Path, picked: &Path) -> Result<Kept, &'static str> {
-    keep_watched(state_root, picked, &|_| Ok(()))
+pub(crate) fn keep(
+    state_root: &Path,
+    picked: &Path,
+    copied: CopyFor,
+) -> Result<Kept, &'static str> {
+    let (kept, claim) = keep_watched(state_root, picked, copied, &|_| Ok(()))?;
+    claim.picked();
+    Ok(kept)
 }
 
-fn keep_watched(state_root: &Path, picked: &Path, watch: Watch<'_>) -> Result<Kept, &'static str> {
+/// The folder of the copies by its real path, made when it is not there.
+fn store_in(state_root: &Path) -> io::Result<PathBuf> {
+    let store = state_root.canonicalize()?.join(STORE);
+    match make_folder(&store) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    match fs::symlink_metadata(&store)?.is_dir() {
+        true => Ok(store),
+        false => Err(io::ErrorKind::NotADirectory.into()),
+    }
+}
+
+/// Keeps a copy as [`keep`] does. Output: the copy, and the claim that holds it in the store.
+fn keep_watched(
+    state_root: &Path,
+    picked: &Path,
+    copied: CopyFor,
+    watch: Watch<'_>,
+) -> Result<(Kept, Claim), &'static str> {
     if !cfg!(unix) {
         return Err("folders_unsupported");
     }
-    let (tree, left_out) = Tree::read_without(picked, left_out, watch)?;
-    let tree = tree.without_empty();
-    if tree.0.is_empty() {
-        return Err(match left_out.is_empty() {
-            true => "folders_empty",
-            false => "folders_left_out",
-        });
-    }
+    let (tree, left_out) = wanted(picked, copied, watch)?;
     let id = tree.id();
-    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let store = state_root.join(STORE);
-    let failed = |_| "folders_failed";
-    match make_folder(&store) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err("folders_failed"),
-        _ => {}
-    }
-    if !fs::symlink_metadata(&store).map_err(failed)?.is_dir() {
-        return Err("folders_failed");
-    }
-    sweep(&store).map_err(failed)?;
+    let failed = |_: io::Error| "folders_failed";
+    let store = store_in(state_root).map_err(failed)?;
+    claims::clear(&store).map_err(failed)?;
+    let claim = Claim::of(store.join(&id));
     if stored(state_root, &id).is_ok() {
-        return Ok(Kept { id, left_out });
+        let _ = fs::File::open(claim.copy()).and_then(|copy| copy.set_modified(SystemTime::now()));
+    } else {
+        let part = Part::new(&store);
+        record(&tree, state_root, part, &id, claim.copy(), watch).map_err(failed)?;
+        flush(&store).map_err(failed)?;
     }
-    let part = store.join(format!("{PARTIAL}{id}"));
-    record(&tree, &store, &part, &id, watch).map_err(|_| {
-        let _ = fs::remove_dir_all(&part);
-        "folders_failed"
-    })?;
-    Ok(Kept { id, left_out })
-}
-
-/// Writes the copy aside, reads it back and only then gives it its id's name, in place of a
-/// copy of that name that no longer matches.
-fn record(tree: &Tree, store: &Path, part: &Path, id: &str, watch: Watch<'_>) -> io::Result<()> {
-    tree.write(part, watch)?;
-    let written = Tree::read(&part.canonicalize()?);
-    if !written.is_ok_and(|written| written.id() == id) {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    watch(Step::Recording)?;
-    let target = store.join(id);
-    if fs::symlink_metadata(&target).is_ok() {
-        remove(store, id)?;
-    }
-    fs::rename(part, &target)?;
-    flush(store)
-}
-
-/// Takes a copy out of the store, renamed aside first so it is never seen in part.
-fn remove(store: &Path, id: &str) -> io::Result<()> {
-    let aside = store.join(format!("{PARTIAL}old-{id}"));
-    fs::rename(store.join(id), &aside)?;
-    flush(store)?;
-    match fs::symlink_metadata(&aside)?.is_dir() {
-        true => fs::remove_dir_all(&aside),
-        false => fs::remove_file(&aside),
-    }
+    Ok((Kept { id, left_out }, claim))
 }
 
 /// The plugin whose records name the copies its skills and hooks use.
@@ -409,7 +369,7 @@ const PACKS: &str = "packs";
 
 /// Throws away a copy that no skill or hook uses, once a pick of it is over. Inputs: the
 /// state root, the storage and the copy's id. Output: nothing, or the storage's refusal. A
-/// copy that cannot be removed stays.
+/// copy a running import needs and one that cannot be removed stay.
 pub(crate) fn drop_unused(
     state_root: &Path,
     storage: &dyn storage::Provide,
@@ -432,24 +392,73 @@ pub(crate) fn drop_unused(
             break;
         }
     }
-    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let _ = remove(&state_root.join(STORE), id);
+    let _ = delete_copy(state_root, id);
     Ok(())
 }
 
-/// Removes what a copy or a removal that did not end left behind.
-fn sweep(store: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(store)? {
-        let entry = entry?;
-        if !entry.file_name().to_string_lossy().starts_with(PARTIAL) {
-            continue;
+fn delete_copy(state_root: &Path, id: &str) -> io::Result<()> {
+    let store = state_root.canonicalize()?.join(STORE);
+    let Some(part) = claims::take_out(&store.join(id), 0)? else {
+        return Ok(());
+    };
+    flush(&store)?;
+    part.delete()
+}
+
+/// Writes the copy aside, reads it back and only then gives it its id's name. A copy that
+/// cannot be written leaves nothing behind.
+fn record(
+    tree: &Tree,
+    state_root: &Path,
+    part: Part,
+    id: &str,
+    copy: &Path,
+    watch: Watch<'_>,
+) -> io::Result<()> {
+    let written = tree.write(part.path(), watch).and_then(|()| {
+        let written = Tree::read(part.path());
+        match written.is_ok_and(|written| written.id() == id) {
+            true => watch(Step::Recording),
+            false => Err(io::ErrorKind::InvalidData.into()),
         }
-        match entry.file_type()?.is_dir() {
-            true => fs::remove_dir_all(entry.path())?,
-            false => fs::remove_file(entry.path())?,
-        }
+    });
+    if let Err(error) = written {
+        let _ = part.delete();
+        return Err(error);
     }
-    Ok(())
+    claims::publish(part, copy, || stored(state_root, id).is_ok())
+}
+
+/// The copies nothing touched for as long as [`UNNAMED_FOR`]. Input: the state folder. Output:
+/// their paths, none when the store cannot be read.
+pub(crate) fn untouched(state_root: &Path) -> Vec<PathBuf> {
+    let Ok(root) = state_root.canonicalize() else {
+        return Vec::new();
+    };
+    let copies = fs::read_dir(root.join(STORE)).into_iter().flatten();
+    copies
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let touched = entry.metadata().ok()?.modified().ok()?;
+            let old = touched.elapsed().is_ok_and(|age| age >= UNNAMED_FOR);
+            (old && is_id(entry.file_name().to_str()?)).then(|| entry.path())
+        })
+        .collect()
+}
+
+/// Takes copies out of the store, but for those with these ids and those a pick or an import of
+/// this host holds. Inputs: the copies and the ids. Output: them, for the caller to delete.
+pub(crate) fn take_out_unnamed(copies: Vec<PathBuf>, held: &BTreeSet<String>) -> Vec<Part> {
+    let named = |copy: &Path| {
+        let id = copy.file_name().and_then(|name| name.to_str());
+        id.is_none_or(|id| held.contains(id))
+    };
+    copies
+        .iter()
+        .filter(|copy| !named(copy))
+        .filter_map(|copy| claims::take_out_unpicked(copy).ok().flatten())
+        .take(SWEPT_MAX)
+        .collect()
 }
 
 fn refused(code: &'static str) -> Refusal {
@@ -462,6 +471,64 @@ fn refused(code: &'static str) -> Refusal {
 /// each agent has copies of its own.
 pub(crate) struct FolderCaps<'a> {
     pub(crate) state_root: &'a Path,
+    /// The owner's home folder, whose skills are looked for only while this is set.
+    pub(crate) owner_home: Option<&'a Path>,
+    /// When this call stops starting copies.
+    pub(crate) until: Instant,
+    /// The copies this call made or found, held in the store until it ends.
+    claimed: Mutex<Vec<Claim>>,
+}
+
+impl<'a> FolderCaps<'a> {
+    /// The calls of one plugin's call. Inputs: the state folder, the owner's home folder when
+    /// known and when the call stops starting copies.
+    pub(crate) fn new(state_root: &'a Path, owner_home: Option<&'a Path>, until: Instant) -> Self {
+        Self {
+            state_root,
+            owner_home,
+            until,
+            claimed: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn claimed(&self) -> MutexGuard<'_, Vec<Claim>> {
+        self.claimed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the copies this call made or found out of the store, but for those with these ids
+    /// and those another running import needs. Output: them, for the caller to delete.
+    pub(crate) fn take_out_but(&self, held: &BTreeSet<String>) -> Vec<Part> {
+        let claimed = std::mem::take(&mut *self.claimed());
+        let mut copies: BTreeMap<&Path, usize> = BTreeMap::new();
+        for claim in &claimed {
+            *copies.entry(claim.copy()).or_default() += 1;
+        }
+        let named = |copy: &Path| {
+            let id = copy.file_name().and_then(|name| name.to_str());
+            id.is_none_or(|id| held.contains(id))
+        };
+        copies
+            .into_iter()
+            .filter(|(copy, _)| !named(copy))
+            .filter_map(|(copy, own)| claims::take_out(copy, own).ok().flatten())
+            .collect()
+    }
+
+    /// Takes a copy out of the store, but for one another running import needs. Input: its id.
+    /// Output: whether it is gone.
+    fn take_out(&self, id: &str) -> io::Result<bool> {
+        let store = self.state_root.canonicalize()?.join(STORE);
+        let copy = store.join(id);
+        let mut claimed = self.claimed();
+        let own = claimed.iter().filter(|claim| claim.copy() == copy).count();
+        let Some(part) = claims::take_out(&copy, own)? else {
+            return Ok(false);
+        };
+        claimed.retain(|claim| claim.copy() != copy);
+        flush(&store)?;
+        part.delete()?;
+        Ok(true)
+    }
 }
 
 impl Provide for FolderCaps<'_> {
@@ -504,18 +571,44 @@ impl Provide for FolderCaps<'_> {
         })
     }
 
-    fn found(&self, _: &'static str) -> Result<Vec<FoundFolder>, Refusal> {
-        Err(crate::security_caps::absent())
+    fn found(&self, _: &'static str, tool: String, from: u32) -> Result<FoundFolders, Refusal> {
+        #[cfg(unix)]
+        return found::Tool::of(self.owner_home, self.state_root, &tool)
+            .and_then(|tool| tool.list(from))
+            .map_err(refused);
+        #[cfg(not(unix))]
+        {
+            let _ = (self.owner_home, tool, from);
+            Err(refused("folders_unsupported"))
+        }
+    }
+
+    fn look_found(
+        &self,
+        _: &'static str,
+        tool: String,
+        folder: String,
+    ) -> Result<LookedFolder, Refusal> {
+        if Instant::now() >= self.until {
+            return Err(refused("folders_later"));
+        }
+        #[cfg(unix)]
+        return found::Tool::of(self.owner_home, self.state_root, &tool)
+            .and_then(|tool| tool.look(&folder))
+            .map_err(refused);
+        #[cfg(not(unix))]
+        {
+            let _ = (tool, folder);
+            Err(refused("folders_unsupported"))
+        }
     }
 
     fn drop(&self, _: &'static str, id: String) -> Result<bool, Refusal> {
         if !is_id(&id) {
             return Err(refused("folders_unknown"));
         }
-        let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-        let store: PathBuf = self.state_root.join(STORE);
-        match remove(&store, &id) {
-            Ok(()) => Ok(true),
+        match self.take_out(&id) {
+            Ok(gone) => Ok(gone),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(_) => Err(refused("folders_failed")),
         }
@@ -525,8 +618,32 @@ impl Provide for FolderCaps<'_> {
         Err(crate::security_caps::absent())
     }
 
-    fn keep_found(&self, _: &'static str, _: Vec<String>) -> Result<Vec<KeptFolder>, Refusal> {
-        Err(crate::security_caps::absent())
+    fn keep_found(
+        &self,
+        _: &'static str,
+        tool: String,
+        folder: String,
+    ) -> Result<KeptFolder, Refusal> {
+        if Instant::now() >= self.until {
+            return Err(refused("folders_later"));
+        }
+        #[cfg(unix)]
+        {
+            let (kept, claim) = found::Tool::of(self.owner_home, self.state_root, &tool)
+                .and_then(|tool| tool.keep(&folder))
+                .map_err(refused)?;
+            self.claimed().push(claim);
+            Ok(KeptFolder {
+                id: kept.id,
+                left_out_count: u32::try_from(kept.left_out.len()).unwrap_or(u32::MAX),
+                left_out: kept.left_out.into_iter().take(LEFT_OUT_NAMED).collect(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (tool, folder);
+            Err(refused("folders_unsupported"))
+        }
     }
 }
 
@@ -542,12 +659,12 @@ mod walk {
     use super::{DEPTH_MAX, Entry, File, Left, Step, Watch, shown};
 
     /// Open without following a link and without waiting for the far end of a pipe.
-    const HELD: OFlags = OFlags::RDONLY
+    pub(super) const HELD: OFlags = OFlags::RDONLY
         .union(OFlags::NOFOLLOW)
         .union(OFlags::NONBLOCK)
         .union(OFlags::CLOEXEC);
 
-    fn refusal(error: Errno) -> &'static str {
+    pub(super) fn refusal(error: Errno) -> &'static str {
         match error {
             Errno::LOOP | Errno::NOTDIR => "folders_link",
             _ => "folders_failed",
@@ -565,7 +682,7 @@ mod walk {
     }
 
     /// Opens a real path one name at a time, so no part of it can be a link.
-    fn held(root: &Path) -> Result<OwnedFd, &'static str> {
+    pub(super) fn held(root: &Path) -> Result<OwnedFd, &'static str> {
         let flags = OFlags::DIRECTORY | HELD;
         let top = open("/", flags, Mode::empty()).map_err(refusal)?;
         root.components()
@@ -605,7 +722,7 @@ mod walk {
         }
     }
 
-    fn kind(stat: &Stat) -> FileType {
+    pub(super) fn kind(stat: &Stat) -> FileType {
         FileType::from_raw_mode(stat.st_mode)
     }
 

@@ -1630,18 +1630,24 @@ async function placeOf(host      , place       , read                         , 
   return stack(top, box(handle, agent === undefined ? SESSION_TASK : named(agent.task)));
 }
 
-async function untyped(host      , agent                   )                         {
-  if (agent?.state !== "running" || !agent.terminal || agent.session || !actionable(agent.id)) return [];
+const GIVEN = "# Project context from CrazyAgent";
+
+async function told(host      , agent                   , typed         )                         {
+  if (agent === undefined || agent.session || CLOSED[agent.state] !== undefined || !actionable(agent.id)) return [];
+  if (agent.terminal && agent.state !== "running") return [];
   const read = await given(host, agent.id);
   if (!read.ok) return null;
-  if (!read.value.unsent) return [];
-  return [stack(
+  const first = read.value.chunks[0] ?? "";
+  const lines = first.slice(0, Math.max(0, first.indexOf(GIVEN))).split("\n").filter((line) => line.trim() !== "");
+  const notes = lines.map((line) => el({ kind: "notice", text: line.replace(UNDRAWABLE, " "), tone: "warning" }));
+  if (!agent.terminal || typed || !read.value.unsent) return notes;
+  return [...notes, stack(
     el({ kind: "notice", text: "The task may not have been sent. If it is in the terminal's input box, press Enter there, else copy it in.", tone: "warning" }),
     el({ kind: "field", id: `untyped.${agent.id}`, label: "Task to copy", value: agent.task.replace(UNDRAWABLE, " "), multiline: true }),
     row(button("Done", `typed:${agent.id}`)),
   )];
 }
-return { messageTo, placeOf, untyped };
+return { messageTo, placeOf, told };
 })();
 
 const __m13 = (() => {
@@ -3685,7 +3691,7 @@ const { save, settingsPage } = __m6;
 const { find, finder, forgetFiles, isPath, pathOf, tagged } = __m8;
 const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m9;
 const { instructions } = __m11;
-const { messageTo, placeOf, untyped } = __m12;
+const { messageTo, placeOf, told } = __m12;
 const { blocker, forget, installedNow, lostNow } = __m15;
 const { pressQuestion, QUESTION_KINDS, waitingQuestion } = __m21;
 const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m22;
@@ -3809,7 +3815,7 @@ async function agentsPage(host      , project        )                       {
   ];
   const ready = form?.component.kind === "form";
   const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
-  const note = shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown);
+  const note = await told(host, shown, shown !== undefined && page.typed.includes(shown.id));
   const question = await waitingQuestion(host, project);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),

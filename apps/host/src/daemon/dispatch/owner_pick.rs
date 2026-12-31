@@ -1,6 +1,7 @@
 use super::{Dispatch, Phase};
 use crate::daemon::requests::{PICK_REFUSED, refused};
 use crate::github_worker;
+use crate::key_files::CopyFor;
 use crate::sdk_folders;
 use crate::sdk_fs::FsCaps;
 use crate::sdk_install::{HOST_STOPPING, Task};
@@ -54,21 +55,20 @@ pub enum Picking {
     UseProjectFolder,
 }
 
-/// The most paths a pick names that are not in the copy.
-const LEFT_OUT_NAMED: usize = 32;
-
-/// What a page keeps a copy of a folder for, and the permission it must hold to.
-const KEPT_FOR: [(&str, &str); 3] = [
-    ("skill", "packs.write"),
-    ("hooks", "packs.write"),
-    ("notes", "memory.write"),
+/// What a page keeps a copy of a folder for, the permission it must hold to and the rule for
+/// what stays out of the copy.
+const KEPT_FOR: [(&str, &str, CopyFor); 3] = [
+    ("skill", "packs.write", CopyFor::Packs),
+    ("hooks", "packs.write", CopyFor::Packs),
+    ("notes", "memory.write", CopyFor::Notes),
 ];
 
-/// What a folder is kept for and its path, read from the pick's `[purpose, path]`.
-fn kept_for(value: &str) -> Option<(&'static str, String)> {
+/// The permission a kept folder needs, what it is copied for and its path, read from the pick's
+/// `[purpose, path]`.
+fn kept_for(value: &str) -> Option<(&'static str, CopyFor, String)> {
     let [purpose, path] = serde_json::from_str::<[String; 2]>(value).ok()?;
-    let (_, needs) = KEPT_FOR.iter().find(|(known, _)| *known == purpose)?;
-    Some((needs, path))
+    let (_, needs, copied) = KEPT_FOR.iter().find(|(known, ..)| *known == purpose)?;
+    Some((needs, *copied, path))
 }
 
 impl Picking {
@@ -94,7 +94,7 @@ impl Picking {
     /// The copy a pick made for notes, which only the page it was picked on uses. Inputs: the
     /// pick's value and its answer. Output: the copy's id, none for any other pick.
     pub fn notes_copy(self, value: &str, answer: &[u8]) -> Option<String> {
-        if self != Self::KeepFolder || kept_for(value)?.0 != "memory.write" {
+        if self != Self::KeepFolder || kept_for(value)?.1 != CopyFor::Notes {
             return None;
         }
         let answer: serde_json::Value = serde_json::from_slice(answer).ok()?;
@@ -122,12 +122,10 @@ fn safe_folder(path: &str, state_root: &Path) -> Result<PathBuf, &'static str> {
     let data = state_root
         .canonicalize()
         .map_err(|_| "projects_home_unsafe")?;
-    let holds_owner = owner.is_some_and(|owner| owner.starts_with(&real));
-    if real.parent().is_none() || holds_owner || real.starts_with(&data) || data.starts_with(&real)
-    {
-        return Err("projects_home_unsafe");
+    match sdk_folders::out_of_bounds(&real, owner.as_deref(), &data) {
+        true => Err("projects_home_unsafe"),
+        false => Ok(real),
     }
-    Ok(real)
 }
 
 /// Whether a text names one new folder and nothing else.
@@ -336,12 +334,13 @@ impl Dispatch {
         }
     }
 
-    /// Keeps the app's own copy of a picked folder. Input: what it is for and the picked
-    /// path. Output: `{"done":true,"folder":"<id>","left_out":[..],"left_out_count":n}`, the
-    /// first paths that are not in the copy, those named like a key ahead of hidden ones, and how
-    /// many there are, or the refusal.
+    /// Keeps the app's own copy of a picked folder, then clears copies nothing names. Input:
+    /// what it is for and the picked path. Output:
+    /// `{"done":true,"folder":"<id>","left_out":[..],"left_out_count":n}`, the first paths that
+    /// are not in the copy, those named like a key ahead of hidden ones, and how many there are,
+    /// or the refusal.
     fn keep_folder(&self, value: &str) -> Vec<u8> {
-        let Some((_, picked)) = kept_for(value) else {
+        let Some((_, copied, picked)) = kept_for(value) else {
             return refused(PICK_REFUSED);
         };
         let kept = safe_folder(&picked, &self.state_root)
@@ -349,7 +348,8 @@ impl Dispatch {
                 "projects_home_unsafe" => "folders_unsafe",
                 _ => "folders_not_folder",
             })
-            .and_then(|folder| sdk_folders::keep(&self.state_root, &folder));
+            .and_then(|folder| sdk_folders::keep(&self.state_root, &folder, copied));
+        self.sweep_folders();
         match kept {
             Ok(mut kept) => {
                 let hidden =
@@ -358,7 +358,7 @@ impl Dispatch {
                 serde_json::json!({
                     "done": true,
                     "folder": kept.id,
-                    "left_out": kept.left_out.iter().take(LEFT_OUT_NAMED).collect::<Vec<_>>(),
+                    "left_out": kept.left_out.iter().take(sdk_folders::LEFT_OUT_NAMED).collect::<Vec<_>>(),
                     "left_out_count": kept.left_out.len(),
                 })
                 .to_string()

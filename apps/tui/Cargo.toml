@@ -28,6 +28,7 @@ crazyagent-kernel-processes = { path = "../../crates/kernel/processes" }
 crazyagent-kernel-security = { path = "../../crates/kernel/security" }
 crazyagent-ui = { path = "../../crates/sdk/ui" }
 crossterm = { version = "=0.28.1", default-features = false, features = ["events", "bracketed-paste"] }
+icu_properties = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 ratatui = { version = "=0.29.0", default-features = false, features = ["crossterm"] }
 rquickjs = { version = "=0.14.0", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -36,9 +37,14 @@ tokio = { version = "=1.53.2", features = ["rt", "time", "net", "sync", "macros"
 zeroize = "=1.9.1"
 
 [dev-dependencies]
+alacritty_terminal = "=0.25.1"
 crazyagent-host = { path = "../host", features = ["test-support"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.2", features = ["macros", "rt", "test-util", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
+rustix = { version = "=1.1.5", features = ["termios"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "=1.1.5", features = ["pty"] }
