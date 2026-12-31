@@ -1,4 +1,6 @@
-use std::fs::{self, File};
+use std::fs;
+#[cfg(not(unix))]
+use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -10,6 +12,8 @@ use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
 use sdk::Refusal;
 
 use super::{rejected, tracked_git};
+#[cfg(unix)]
+use crate::plain_file::opened;
 
 /// How long one look at the history runs before it is ended, and how often it is asked if it is
 /// done.
@@ -36,11 +40,11 @@ pub(super) fn tracked(project: &Path, folder: &str) -> Result<Option<bool>, Refu
 }
 
 /// The folder a submodule's store last checked out into, as its `core.worktree` names it, with
-/// `..` taken as written. Inputs: the store. Output: the folder, none when the settings name none
-/// or cannot be read.
+/// `..` taken as written. Inputs: the store. Output: the folder, none when the settings name none,
+/// are no plain file or cannot be read.
 fn checked_out_into(store: &Path) -> Option<PathBuf> {
     let mut text = String::new();
-    let config = File::open(store.join("config")).ok()?;
+    let config = opened(&store.join("config")).ok()?;
     config.take(CONFIG_MAX).read_to_string(&mut text).ok()?;
     let mut core = false;
     let mut named = None;
@@ -63,6 +67,12 @@ fn checked_out_into(store: &Path) -> Option<PathBuf> {
         }
     }
     Some(folder)
+}
+
+/// Off unix no look runs.
+#[cfg(not(unix))]
+fn opened(file: &Path) -> std::io::Result<File> {
+    File::open(file)
 }
 
 /// Whether git may keep a submodule's history under a name that does not tell its path: a store in
@@ -239,6 +249,29 @@ mod tests {
         commit(&root, "out");
         put(&root, "private/key");
         assert_eq!(asked(&root), Some(true));
+    }
+
+    #[test]
+    fn a_store_whose_settings_are_a_pipe_or_a_link_is_answered_at_once() {
+        for kind in ["pipe", "link"] {
+            let (temp, root) = project();
+            let store = root.join(".git/modules/sub");
+            put(&store, "HEAD");
+            let config = store.join("config");
+            if kind == "pipe" {
+                let made = Command::new("mkfifo").arg(&config).status();
+                assert!(made.expect("mkfifo").success());
+            } else {
+                let elsewhere = temp.path().join("config");
+                fs::write(&elsewhere, "[core]\nworktree = ../../../sub\n").unwrap();
+                std::os::unix::fs::symlink(elsewhere, &config).unwrap();
+            }
+            let (answer, answered) = std::sync::mpsc::channel();
+            std::thread::spawn(move || answer.send(asked(&root)));
+            let within = Duration::from_secs(20);
+            let answered = answered.recv_timeout(within);
+            assert_eq!(answered, Ok(None), "{kind}");
+        }
     }
 
     #[test]
