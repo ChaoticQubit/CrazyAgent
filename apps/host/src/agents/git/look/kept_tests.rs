@@ -118,17 +118,27 @@ fn an_accept_of_a_running_agent_reads_no_file_again_and_commits_what_was_shown()
     assert_eq!(apart(&case, &tree, &commit), 0);
 }
 
+/// A file is told from itself by its size and the second it was written in, unless the index is not
+/// from after that second.
 #[test]
 fn a_file_changed_right_after_a_look_is_seen_by_the_next_one() {
-    let case = Case::new();
-    let agent = finished(&case);
-    let copy = case.worktree(&agent);
-    let mut last = String::new();
-    for round in 0..6 {
-        fs::write(copy.join("same.txt"), format!("{round}\n")).expect("a file");
-        let tree = shown(&case, &agent);
-        assert_ne!(tree, last, "{round}");
-        last = tree;
+    for split in [false, true] {
+        let (case, agent, copy, _) = many();
+        if split {
+            git(&copy, &["update-index", "--split-index"]);
+        }
+        let at = SystemTime::now() + Duration::from_secs(5);
+        swapped(&copy, at);
+        let first = shown(&case, &agent);
+        assert!(SystemTime::now() < at, "the look was over in time");
+        for number in 0..FILES {
+            written(&copy, &file(number), "third\n", at);
+        }
+        while SystemTime::now() < at + Duration::from_secs(1) {
+            std::thread::yield_now();
+        }
+        let second = shown(&case, &agent);
+        assert_eq!(apart(&case, &first, &second), FILES, "{split}");
     }
 }
 

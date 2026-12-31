@@ -114,6 +114,7 @@ fn stays_whole(point: &'static str) {
         let (at, from) = (copy.clone(), out.clone());
         let (act, acted) = once(point, move || late(&at, &from));
         let refused = acting(act, || discard(&case, &agent, &tree));
+        assert!(refused.is_err(), "{label}");
         assert_eq!(code(refused), "agents_changes_moved", "{label}");
         assert!(acted.get(), "{label}");
         let there = on_disk(&copy);

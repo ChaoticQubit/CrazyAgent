@@ -172,7 +172,7 @@ fn a_file_changed_in_a_folder_that_cannot_be_read_is_kept_and_told() {
     let file = copy.join(below);
     give(&file, 0o300);
     let act = move |point: &str| {
-        if point == "copy unchanged" {
+        if point == "copy goes" {
             assert_eq!(read(&file), "made\n");
             fs::write(&file, "late\n").expect("written");
         }
@@ -193,7 +193,7 @@ fn what_is_left_of_a_folder_moved_in_as_a_copy_goes_is_kept_and_told() {
     put(&outside, "a.txt", "older\n");
     put(&outside, "b.txt", "older\n");
     let act = move |point: &str| {
-        if point == "copy unchanged" {
+        if point == "copy goes" {
             fs::rename(&outside, copy.join("pkg")).expect("moved in");
             fs::remove_file(copy.join("pkg/b.txt")).expect("removed");
         }

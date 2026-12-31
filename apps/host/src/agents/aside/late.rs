@@ -192,10 +192,12 @@ fn joined(path: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 /// Whether something was written, made or moved into a folder after what is in it was decided on, yes
-/// where that cannot be told: also with the clock now before those moments, and when the look is not
-/// over in time, and with a folder in it that cannot be read and in which files can be changed. One
-/// nobody can go into says nothing, and neither does the folder's own time. Inputs: the folder, the moments and the longest the look
-/// takes.
+/// where that cannot be told: also with the clock now before those moments, when the look is not over
+/// in time, and with a folder in it that cannot be read and in which files can be changed. One nobody
+/// can go into says nothing, and neither does the folder's own time. What was put into a folder or
+/// taken out between the two moments is taken for the host's own work, also in one moved in then,
+/// since a name taken out sets the times a move leaves apart. What counts must be held against its
+/// names as well ([`Note`]). Inputs: the folder, the moments and the longest the look takes.
 pub(super) fn written(top: &Path, since: Since, within: Duration) -> bool {
     if now_ms() < since.files.max(since.folders) {
         return true;

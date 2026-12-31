@@ -321,7 +321,6 @@ impl AgentCaps {
                 })
             });
             let asked = as_read.map_err(failed)?;
-            at("copy unchanged");
             let read = Since {
                 files: looked,
                 folders: asked,
@@ -368,7 +367,6 @@ impl AgentCaps {
         let left_out = git.within(within, || {
             checking();
             let note = noted(git, record, &ignored.copy, &lost);
-            at("copy noted");
             Self::unmoved(git, record, rest, moved).map_err(|code| of_time(git, code))?;
             at("copy checked");
             Ok(ignored.set_aside(git, record, note))
