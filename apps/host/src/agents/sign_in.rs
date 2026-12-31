@@ -643,7 +643,7 @@ impl AgentCaps {
         }
         #[cfg(target_os = "macos")]
         if !cli.codex {
-            kernel_security::keychain::prepare_profile_keychain(&cli.home, true)
+            held.apart(|| kernel_security::keychain::prepare_profile_keychain(&cli.home, true))
                 .map_err(|_| failed("agents_sign_in_keychain"))?;
         }
         let owner = Self::next_owner(&mut held);
@@ -652,7 +652,9 @@ impl AgentCaps {
         let runs = Arc::clone(&self.runs);
         let time = held.sign_ins.time;
         let browser = Arc::clone(&held.sign_ins.browser);
-        let started = flow(runs, owner, cli, device_code, time, done, browser).map_err(failed)?;
+        let started = held
+            .apart(|| flow(runs, owner, cli, device_code, time, done, browser))
+            .map_err(failed)?;
         let reply = locked(&started.view).reply();
         held.sign_ins.flows.insert((id, account), started);
         Ok(reply)
@@ -661,7 +663,7 @@ impl AgentCaps {
     /// Where an account's sign-in stands: the open one, else whether its home holds one.
     pub(super) fn sign_in_read(&self, harness: &str, account: u64) -> Result<SignIn, Refusal> {
         let id = known_harness(harness).map_err(rejected)?.id;
-        if let Some(flow) = self.held().sign_ins.flows.get(&(id, account)) {
+        if let Some(flow) = self.held.look().sign_ins.flows.get(&(id, account)) {
             let view = locked(&flow.view);
             if view.state != SignInState::SignedIn {
                 return Ok(view.reply());
