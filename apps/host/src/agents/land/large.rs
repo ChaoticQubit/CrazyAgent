@@ -8,7 +8,7 @@ use super::super::git::{FAILED, Git};
 use super::super::reads::READING;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, failed, now_ms};
-use super::ignored::Ignored;
+use super::ignored::{Ignored, Moves};
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
 use super::steps::at;
@@ -261,7 +261,7 @@ impl AgentCaps {
             Ok(self.rest(&git, &record, &ignored).map_err(failed))
         })?;
         let done = rest.and_then(|rest| {
-            let lost = held.apart(|| {
+            let (lost, moves) = held.apart(|| {
                 at("copy read");
                 if shown.is_empty() && rest.lost.is_empty() {
                     return Err(failed(READING));
@@ -271,10 +271,9 @@ impl AgentCaps {
             Self::may_lose(&mut held, id, &lost, without)?;
             let as_read = held.apart(|| {
                 git.within(git.limits.copy_within, || {
-                    Self::unmoved(&git, &record, &rest, moved)?;
-                    match ignored.has_more(&git, &record, &lost) {
-                        true => Err(moved),
-                        false => Ok(()),
+                    match Self::untouched(&git, &record, &rest, &moves, &lost)? {
+                        true => Ok(()),
+                        false => Err(if git.over() { UNREAD } else { moved }),
                     }
                 })
             });
@@ -296,8 +295,7 @@ impl AgentCaps {
     }
 
     /// Looks through a copy that was read for a discard, then moves the files git ignores out of it
-    /// once no read looks at it and it is still as it was read, which the caller checks again after
-    /// the moves. No other agent waits for any of it, since none can read this copy until the
+    /// once no read looks at it and it is still as it was read. No other agent waits for any of it, since none can read this copy until the
     /// decision is over. Inputs: the git, the record, its files outside the copy, what was read and what
     /// another tree is refused with. Output: what a discard would lose, with what tells whether the copy
     /// changed since, or the refusal.
@@ -308,7 +306,7 @@ impl AgentCaps {
         ignored: &Ignored,
         rest: &Rest,
         moved: &'static str,
-    ) -> Result<Lost, Refusal> {
+    ) -> Result<(Lost, Moves), Refusal> {
         let within = git.limits.copy_within;
         let mut lost = git.within(within, || {
             let mut lost = links::unlooked(git, record, &rest.snapshot);
@@ -318,14 +316,40 @@ impl AgentCaps {
         at("copy looked through");
         drop(self.reads.changing(Some(&record.id))?);
         let left_out = git.within(within, || {
+            let looked = now_ms();
             Self::unmoved(git, record, rest, moved)?;
             at("copy checked");
-            Ok(ignored.set_aside(git, record))
+            Ok(ignored.set_aside(git, record, looked))
         });
         at("ignored files out");
-        lost.extend(left_out.map_err(failed)?);
+        let (left_out, moves) = left_out.map_err(failed)?;
+        lost.extend(left_out);
         lost.extend(rest.lost.iter().cloned());
-        Ok(lost)
+        Ok((lost, moves))
+    }
+
+    /// Whether a copy whose ignored files are out of it is as it was when the moves began, told by its
+    /// names and times and by the files of the last look that are gone. Inputs: the git, the record,
+    /// what was read, the moves and what a discard loses. Output: the answer, or the failure.
+    fn untouched(
+        git: &Git<'_>,
+        record: &Record,
+        rest: &Rest,
+        moves: &Moves,
+        lost: &Lost,
+    ) -> Result<bool, &'static str> {
+        if let Some(seen) = &rest.seen {
+            let gone = Verb::Gone {
+                lease: Self::lease(record),
+            };
+            let gone = git.output(&gone).map_err(of_copy)?;
+            let gone = diff::raw(&gone).map_err(|_| UNREAD)?;
+            let mut gone = gone.iter().filter(|change| !moves.ignored(change.path));
+            if gone.any(|change| !seen.last_read.contains(&entry_of(change))) {
+                return Ok(false);
+            }
+        }
+        Ok(!moves.written_since(git, record, lost) && Self::shared_head(git, record)? == rest.head)
     }
 
     /// Commits the changes of a copy that must be the tree `shown`. Inputs: the git, the record, that
@@ -476,3 +500,7 @@ mod press_tests;
 #[cfg(test)]
 #[path = "lost_tests.rs"]
 mod lost_tests;
+
+#[cfg(test)]
+#[path = "first_press_tests.rs"]
+mod first_press_tests;

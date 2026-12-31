@@ -49,7 +49,8 @@ const HELD_MAX: usize = 64;
 struct Look<'a> {
     top: &'a Path,
     since: Since,
-    until: Instant,
+    over: &'a dyn Fn() -> bool,
+    left_out: &'a dyn Fn(&[u8], bool) -> bool,
     left: usize,
 }
 
@@ -65,7 +66,7 @@ impl Look<'_> {
         self.left -= names.len();
         let mut folders = Vec::new();
         for (name, _) in names {
-            if Instant::now() >= self.until {
+            if (self.over)() {
                 return None;
             }
             let looked = folder
@@ -77,6 +78,9 @@ impl Look<'_> {
                 Ok(looked) => looked,
             };
             let is_folder = matches!(stood, Stood::Folder(_));
+            if (self.left_out)(&joined(path, &name), is_folder) {
+                continue;
+            }
             if !is_folder && at > self.since.files || at > self.since.folders {
                 return None;
             }
@@ -106,6 +110,19 @@ fn joined(path: &[u8], name: &[u8]) -> Vec<u8> {
 /// into, since nobody could write there. Inputs: the folder, the moments and the longest the look
 /// takes.
 pub(super) fn written(top: &Path, since: Since, within: Duration) -> bool {
+    let until = Instant::now() + within;
+    written_beside(top, since, &|| Instant::now() >= until, &|_, _| false)
+}
+
+/// [`written`] beside what does not count. Inputs: the folder, the moments, whether the time is over
+/// and whether something does not count, asked with its path below the folder and whether it is a
+/// folder, into which the look then does not go.
+pub(in super::super) fn written_beside(
+    top: &Path,
+    since: Since,
+    over: &dyn Fn() -> bool,
+    left_out: &dyn Fn(&[u8], bool) -> bool,
+) -> bool {
     let Ok(copy) = Below::open(top) else {
         return true;
     };
@@ -115,7 +132,8 @@ pub(super) fn written(top: &Path, since: Since, within: Duration) -> bool {
     let mut look = Look {
         top,
         since,
-        until: Instant::now() + within,
+        over,
+        left_out,
         left: LOOKED_AT_MAX,
     };
     let mut later = vec![Vec::new()];
