@@ -6,7 +6,7 @@ use sdk::Refusal;
 
 use super::super::aside::late::Since;
 use super::super::git::{FAILED, Git};
-use super::super::reads::{Changing, READING};
+use super::super::reads::READING;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, failed, now_ms};
 use super::ignored::Ignored;
@@ -206,11 +206,11 @@ impl AgentCaps {
         without: Option<&[String]>,
     ) -> Result<(), Refusal> {
         let (mut held, still) = self.decision_on(id, shown)?;
+        held.decides_on(id);
+        drop(still);
         let moved = self.may_discard(&mut held, id, shown)?;
         let record = Self::record(&held, id)?;
         let ignored = Ignored::open(&record).map_err(failed)?;
-        held.decides_on(id);
-        drop(still);
         let looked = now_ms();
         let git = self.git(&record.root);
         let rest = held.apart(|| {
@@ -222,14 +222,25 @@ impl AgentCaps {
             Ok(self.rest(&git, &record, &ignored).map_err(failed))
         })?;
         let done = rest.and_then(|rest| {
-            let (lost, _still) = held.apart(|| {
+            let lost = held.apart(|| {
                 at("copy read");
                 if shown.is_empty() && rest.lost.is_empty() {
                     return Err(failed(READING));
                 }
                 self.taken_out(&git, &record, &ignored, &rest, moved)
             })?;
-            let record = self.discard_rest(&mut held, id, &rest, lost, without)?;
+            Self::may_lose(&mut held, id, &lost, without)?;
+            let as_read = held.apart(|| {
+                git.within(git.limits.copy_within, || {
+                    Self::unmoved(&git, &record, &rest, moved)?;
+                    match ignored.has_more(&git, &record, &lost) {
+                        true => Err(moved),
+                        false => Ok(()),
+                    }
+                })
+            });
+            as_read.map_err(failed)?;
+            let record = self.discard_rest(&mut held, id, &rest)?;
             Ok((rest.part, record))
         });
         match done {
@@ -250,9 +261,10 @@ impl AgentCaps {
     }
 
     /// Looks through a copy that was read for a discard, then moves the files git ignores out of it
-    /// once no read looks at it and it is still as it was read. Inputs: the git, the record, its
-    /// files outside the copy, what was read and what another tree is refused with. Output: what a
-    /// discard would lose and the hold on the copies, or the refusal.
+    /// once no read looks at it and it is still as it was read, which the caller checks again after
+    /// the moves. No other agent waits for any of it, since none can read this copy until the
+    /// decision is over. Inputs: the git, the record, its files outside the copy, what was read and what
+    /// another tree is refused with. Output: what a discard would lose, or the refusal.
     fn taken_out(
         &self,
         git: &Git<'_>,
@@ -260,22 +272,24 @@ impl AgentCaps {
         ignored: &Ignored,
         rest: &Rest,
         moved: &'static str,
-    ) -> Result<(Lost, Changing<'_>), Refusal> {
-        let mut lost = git.within(git.limits.copy_within, || {
+    ) -> Result<Lost, Refusal> {
+        let within = git.limits.copy_within;
+        let mut lost = git.within(within, || {
             let mut lost = links::unlooked(git, record, &rest.snapshot);
             lost.extend(ignored.repositories(git, record));
             lost
         });
         at("copy looked through");
-        let still = self.reads.changing(Some(&record.id))?;
-        let left_out = git.within(git.limits.copy_within, || {
+        drop(self.reads.changing(Some(&record.id))?);
+        let left_out = git.within(within, || {
             Self::unmoved(git, record, rest, moved)?;
             at("copy checked");
             Ok(ignored.set_aside(git, record))
         });
+        at("ignored files out");
         lost.extend(left_out.map_err(failed)?);
         lost.extend(rest.lost.iter().cloned());
-        Ok((lost, still))
+        Ok(lost)
     }
 
     /// Commits the changes of a copy that must be the tree `shown`. Inputs: the git, the record, that

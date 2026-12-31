@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use super::{Case, PLUGIN, signed_in};
 use crate::agents::Accounts;
 use crate::agents::host::HostAccounts;
+use crate::agents::land::steps::while_others_wait;
 use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::poll_support::poll_until;
 use crate::serving::Serving;
@@ -93,9 +94,10 @@ fn a_codex_device_sign_in_shows_the_code_and_can_be_cancelled() {
         opened,
         Some(vec!["https://auth.openai.com/device".to_owned()])
     );
-    case.caps
-        .sign_in_cancel(PLUGIN, "codex".into(), 3)
-        .expect("cancelled");
+    let cancel = || case.caps.sign_in_cancel(PLUGIN, "codex".into(), 3);
+    let (cancelled, calls) = while_others_wait(cancel);
+    cancelled.expect("cancelled");
+    assert_eq!(calls.get("end"), None, "agents wait for its program");
     let after = waits(&case, "codex", SignInState::SignedOut);
     assert!(after.url.is_empty() && after.code.is_empty());
     assert!(flags(&case).is_empty());

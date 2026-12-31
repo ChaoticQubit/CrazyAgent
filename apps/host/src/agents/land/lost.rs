@@ -201,6 +201,22 @@ pub(super) fn repositories(copy: &Below, ignored: &[Vec<u8>], over: impl Fn() ->
     lost
 }
 
+/// Whether all files of a kind are lost, for whatever reason. Inputs: what is lost and the kind, in
+/// words.
+pub(super) fn of_everything(lost: &Lost, what: &str) -> bool {
+    lost.iter()
+        .any(|loss| loss.of == Of::Everything && loss.path == what.as_bytes())
+}
+
+/// Whether a file is lost by itself or with a folder it is in. Inputs: what is lost and its path.
+pub(super) fn holds(lost: &Lost, path: &[u8]) -> bool {
+    lost.iter().any(|loss| match loss.of {
+        Of::File => loss.path == path,
+        Of::Folder => path.starts_with(&loss.path),
+        Of::Everything | Of::Repository => false,
+    })
+}
+
 /// Adds what is lost, without what is in a folder that is lost already.
 pub(super) fn add(lost: &mut Lost, more: impl Iterator<Item = Loss>) {
     let folders = lost.iter().filter(|loss| loss.of == Of::Folder);

@@ -19,6 +19,7 @@ use sdk::generated::agents::{Graph, GraphState};
 
 use super::land::steps::at;
 use super::records::{Record, Records};
+use super::turn::Turn;
 use super::{AgentCaps, failed, now_ms, rejected};
 use crate::layout::remove_folder;
 use crate::sdk_install::uv_tool;
@@ -437,15 +438,17 @@ impl AgentCaps {
     /// Leaves an agent about to run with a graph copy that lists none of the folders now
     /// hidden from it: a copy made for other folders is removed, and an agent owed one gets
     /// the kept graph when that was built without these, beside whatever else is in its folder.
-    /// Inputs: the records, the agent's record and the hidden folders its
-    /// run is kept out of. Output: done, or why the agent must not start.
+    /// Every agent can be looked at while files are removed and copied, and what goes on is noted
+    /// before it. Inputs: the turn, the agent's record and the hidden folders its run is kept out
+    /// of. Output: done, or why the agent must not start.
     pub(super) fn place_graph(
         &self,
-        records: &Records,
+        held: &mut Turn<'_>,
         record: &Record,
         hidden: &[String],
     ) -> Result<(), &'static str> {
-        let note = records
+        let note = held
+            .records
             .graph_note(&record.id)
             .map_err(|_| "agents_record_unreadable")?;
         let Some(made_for) = note else {
@@ -455,38 +458,43 @@ impl AgentCaps {
         if made_for == current {
             return Ok(());
         }
-        let noted = |made_for: &str| {
+        let noted = |held: &Turn<'_>, made_for: &str| {
+            let records = &held.records;
             records
                 .note_graph(&record.id, made_for)
                 .map_err(|_| "agents_record_write_failed")
         };
         let worktree = Self::worktree(record);
         if !made_for.is_empty() {
-            self.cleared(record)
+            held.apart(|| self.cleared(record))
                 .inspect_err(|error| eprintln!("graph_not_removed {error}"))
                 .map_err(|_| "agents_graph_copy_stays")?;
-            noted("")?;
+            noted(held, "")?;
         }
         let Some(store) = Store::of(self.layout.state_root(), &record.project) else {
             return Ok(());
         };
-        let ready = store
-            .built()
-            .is_some_and(|ended| ended.basis.hidden == current);
-        let room = || Below::open(&worktree).and_then(|copy| store::has_room(&copy));
-        if self.graph_tool().is_none() || !ready || !room().unwrap_or(false) {
+        let ready = held.apart(|| {
+            let room = || Below::open(&worktree).and_then(|copy| store::has_room(&copy));
+            self.graph_tool().is_some()
+                && store
+                    .built()
+                    .is_some_and(|ended| ended.basis.hidden == current)
+                && room().unwrap_or(false)
+        });
+        if !ready {
             return Ok(());
         }
-        noted(PLACING)?;
-        match store.place(&worktree, &current) {
-            Ok(true) => noted(&current),
-            Ok(false) => noted(""),
+        noted(held, PLACING)?;
+        match held.apart(|| store.place(&worktree, &current)) {
+            Ok(true) => noted(held, &current),
+            Ok(false) => noted(held, ""),
             Err(unplaced) => {
                 eprintln!("graph_not_copied kind={:?}", unplaced.error.kind());
                 if unplaced.stays {
                     return Err("agents_graph_copy_stays");
                 }
-                noted("")
+                noted(held, "")
             }
         }
     }

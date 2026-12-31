@@ -1,4 +1,5 @@
 use std::fs;
+use std::time::Duration;
 
 use sdk::generated::agents::{Agent, Provide as _};
 
@@ -77,14 +78,15 @@ fn each_press_after_a_deletion_that_did_not_end_loses_nothing() {
             for next in [Undo, Restore, Accept, Discard, Remove] {
                 let label = format!("{way:?} cut {cut} {next:?}");
                 let (mut case, agent, tree, copy) = changed();
+                case.caps.git_limits.copy_within = Duration::from_secs(60);
                 let press = ready(&case, &agent, way);
                 own_git(&case, &agent, &copy);
                 match cut {
                     true => killed_at("copy removed", press),
-                    false => assert!(
-                        stuck(&case, Stuck::Admin, Some("copy goes"), press).is_err(),
-                        "{label}"
-                    ),
+                    false => {
+                        let refused = stuck(&case, Stuck::Admin, Some("copy goes"), press);
+                        assert_eq!(code(refused), "agents_copy_remove_failed", "{label}");
+                    }
                 }
                 case.caps = case.restarted();
                 let (state, was) = removal(&case, &agent);
@@ -141,7 +143,7 @@ fn each_press_after_a_deletion_that_did_not_end_loses_nothing() {
 fn a_restore_that_is_cut_short_leaves_the_git_folder_it_gave_back() {
     for way in [Way::Remove, Way::Discard] {
         for cut in [true, false] {
-            for stop in ["copy removed", "copy made", "restored"] {
+            for stop in ["copy removed", "copy begun", "copy made", "restored"] {
                 let label = format!("{way:?} cut {cut} {stop}");
                 let (mut case, agent, tree, copy) = changed();
                 let press = ready(&case, &agent, way);

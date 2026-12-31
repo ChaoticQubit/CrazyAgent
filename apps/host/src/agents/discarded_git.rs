@@ -62,6 +62,7 @@ pub(super) fn keep(record: &Record, copy: &Path, leaving: &Leaving) -> Result<()
     forget(record, leaving)?;
     let kept = place(record)?;
     fs::create_dir_all(record.root.join(FOLDER)).map_err(|_| FAILED)?;
+    super::land::steps::did("move folder");
     move_folder(&git, &kept).map_err(|_| FAILED)
 }
 
@@ -78,6 +79,7 @@ pub(super) fn give_back(record: &Record, copy: &Path) -> Result<bool, &'static s
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(FAILED),
         _ => {}
     }
+    super::land::steps::did("move folder");
     fs::rename(kept, git).map_err(|_| FAILED)?;
     Ok(true)
 }

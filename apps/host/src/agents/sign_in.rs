@@ -213,6 +213,7 @@ struct Flow {
 impl Drop for Flow {
     fn drop(&mut self) {
         *locked(&self.view) = View::of(SignInState::SignedOut);
+        super::land::steps::did("end");
         let _ = self.runs.stop(self.owner, self.run);
     }
 }
@@ -637,7 +638,8 @@ impl AgentCaps {
         self.subscribed(harness, account)?;
         let (id, cli) = self.cli(harness, account)?;
         let mut held = self.held_to_start()?;
-        held.sign_ins.flows.remove(&(id, account));
+        let open = held.sign_ins.flows.remove(&(id, account));
+        held.apart(|| drop(open));
         if held.sign_ins.open() >= FLOWS_MAX {
             return Err(failed("agents_sign_ins_full"));
         }
@@ -709,7 +711,9 @@ impl AgentCaps {
     /// Ends an open sign-in, if any.
     pub(super) fn sign_in_cancelled(&self, harness: &str, account: u64) -> Result<(), Refusal> {
         let id = known_harness(harness).map_err(rejected)?.id;
-        self.held().sign_ins.flows.remove(&(id, account));
+        let mut held = self.held();
+        let open = held.sign_ins.flows.remove(&(id, account));
+        held.apart(|| drop(open));
         Ok(())
     }
 
@@ -719,7 +723,8 @@ impl AgentCaps {
         let (id, cli) = self.cli(harness, account)?;
         let owner = {
             let mut held = self.held();
-            held.sign_ins.flows.remove(&(id, account));
+            let open = held.sign_ins.flows.remove(&(id, account));
+            held.apart(|| drop(open));
             Self::next_owner(&mut held)
         };
         #[cfg(target_os = "macos")]

@@ -14,9 +14,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use crazyagent_plugin_harnesses::launch::Account;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat};
 
+use super::AgentCaps;
 use super::entries::is_agent;
 use super::records::Records;
-use super::{AgentCaps, Held};
 
 /// The folder of the kept conversations under the host's state folder.
 const KEPT_FOLDER: &str = "agent-conversations";
@@ -428,14 +428,20 @@ pub(super) fn sweep(state_root: &Path, records: &Records) {
 
 impl AgentCaps {
     /// Keeps the conversation a run leaves in its home, before that home is removed, and has
-    /// the agent's record say when it could not all be kept. A failure stops nothing: the
-    /// next start is then a fresh one.
-    pub(super) fn keep_conversation(&self, held: &mut Held, id: &str, kind: Kind, home: &Path) {
+    /// the caller tell the agent's record when it could not all be kept. A failure stops nothing:
+    /// the next start is then a fresh one. Inputs: the agent, whose conversation it is and the home.
+    /// Output: what the record is to say, none when the run left no conversation.
+    pub(super) fn conversation_kept(
+        &self,
+        id: &str,
+        kind: Kind,
+        home: &Path,
+    ) -> Option<Option<&'static str>> {
         let shelf = Shelf::of(self.layout.state_root(), id);
-        let note = match shelf.replace(home, kind) {
+        Some(match shelf.replace(home, kind) {
             Ok(copied) if copied.left_out => Some(LEFT_OUT),
             Ok(copied) if copied.files > 0 => None,
-            Ok(_) => return,
+            Ok(_) => return None,
             Err(error) => {
                 eprintln!("{UNKEPT} id={id} kind={:?}", error.kind());
                 if shelf.clear().is_err() {
@@ -443,8 +449,7 @@ impl AgentCaps {
                 }
                 Some(UNKEPT)
             }
-        };
-        held.records.note_conversation(id, note);
+        })
     }
 }
 

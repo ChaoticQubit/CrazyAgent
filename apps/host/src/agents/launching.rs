@@ -30,7 +30,7 @@ use super::records::Record;
 use super::turn::Turn;
 use super::writer::boot;
 use super::{
-    AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected, stopped,
+    AgentCaps, Driver, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected, stopped,
     unstarted,
 };
 use super::{clone_git, codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
@@ -120,10 +120,12 @@ impl AgentCaps {
         {
             return Err(failed("agents_running_full"));
         }
-        let (program, first) = self.harness_file(spec).map_err(failed)?;
-        let program = std::fs::canonicalize(program)
-            .map_err(|_| failed("agents_program_unreadable"))?
-            .into_os_string();
+        let (program, first) = held.apart(|| {
+            let (program, first) = self.harness_file(spec).map_err(failed)?;
+            let program = std::fs::canonicalize(program);
+            let program = program.map_err(|_| failed("agents_program_unreadable"))?;
+            Ok((program.into_os_string(), first))
+        })?;
         let start = std::iter::once(program)
             .chain(first)
             .map(|word| word.into_string())
@@ -131,7 +133,7 @@ impl AgentCaps {
             .map_err(|_| failed("agents_program_path_not_text"))?;
         let paths = self.projects.launch_paths(&record.project)?;
         self.readied(held, record, paths.policy().access)?;
-        if let Err(code) = self.place_graph(&held.records, record, paths.hidden_folders()) {
+        if let Err(code) = self.place_graph(held, record, paths.hidden_folders()) {
             Self::written_by(held, record, |writer| writer.ended(true))?;
             return Err(failed(code));
         }
@@ -193,9 +195,12 @@ impl AgentCaps {
                 let usage = match followed {
                     Ok(usage) => Some(usage),
                     Err(code) => {
-                        let end = self.end_run(owner, run);
-                        drop(credential);
-                        home_caches::leave(&self.layout, carried, end, &leaves);
+                        let end = held.apart(|| {
+                            let end = self.end_run(owner, run);
+                            drop(credential);
+                            home_caches::leave(&self.layout, carried, end, &leaves);
+                            end
+                        });
                         Self::written_by(held, record, |writer| writer.ended(end == End::Whole))?;
                         return stopped(end).and(Err(failed(code)));
                     }
@@ -244,7 +249,7 @@ impl AgentCaps {
                 Ok(())
             }
             Err(Unstarted { refusal, end }) => {
-                home_caches::leave(&self.layout, carried, end, &leaves);
+                held.apart(|| home_caches::leave(&self.layout, carried, end, &leaves));
                 Self::written_by(held, record, |writer| writer.ended(end == End::Whole))?;
                 Err(refusal)
             }
@@ -253,11 +258,13 @@ impl AgentCaps {
 
     /// Makes an agent's copy ready for a run at a level and saves that such a run can write
     /// it. Before Full access, a copy a confined run could write gets a git folder made anew
-    /// or, with none of its own, is looked through. Inputs: what is held, the record and the
-    /// level. Output: done, or the refusal, on which the copy counts as confined still.
+    /// or, with none of its own, is looked through, while every agent can be looked at and for at
+    /// most `change_within`. Only a call with the turn opens a terminal, so nothing that was told to
+    /// have ended writes the copy meanwhile. Inputs: the turn, the record and the level. Output:
+    /// done, or the refusal, on which the copy counts as confined still.
     fn readied(
         &self,
-        held: &mut Held,
+        held: &mut Turn<'_>,
         record: &mut Record,
         access: AgentAccess,
     ) -> Result<(), Refusal> {
@@ -277,15 +284,17 @@ impl AgentCaps {
                     false => "agents_copy_end_unknown",
                 }));
             }
+            let until = Instant::now() + self.git_limits.change_within;
             let copy = clone_git::Copy {
                 root: &record.root,
                 id: &record.id,
                 base: &record.base,
+                over: &|| Instant::now() >= until,
             };
-            match record.own_branch {
+            held.apart(|| match record.own_branch {
                 true => copy.renewed(&|folder| self.put_away(record, folder)),
                 false => copy.judged(),
-            }
+            })
             .map_err(failed)?;
         }
         Self::written_by(held, record, |writer| writer.begun(access, boot()))

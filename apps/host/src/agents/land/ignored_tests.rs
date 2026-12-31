@@ -181,14 +181,17 @@ fn a_restore_stopped_at_any_point_ends_with_every_file_in_the_copy() {
     let (mut case, agent, copy, had) = with_ignored_files();
     discard(&case, &agent).expect("discarded");
     let (points, _) = stopped_at(usize::MAX, || restore(&case, &agent));
-    assert_eq!(points[..3], ["copy removed", "copy made", "restored"]);
-    assert_eq!(points[3..], ["ignored file back"; 3]);
+    assert_eq!(
+        points[..4],
+        ["copy removed", "copy begun", "copy made", "restored"]
+    );
+    assert_eq!(points[4..], ["ignored file back"; 3]);
     for number in 1..=points.len() {
         discard(&case, &agent).expect("discarded");
         let (_, ended) = stopped_at(number, || restore(&case, &agent));
         assert!(ended.is_none(), "{number}");
         case.caps = case.restarted();
-        if number <= 2 {
+        if number <= 3 {
             restore(&case, &agent);
         }
         assert_eq!(on_disk(&copy), had, "{number}");

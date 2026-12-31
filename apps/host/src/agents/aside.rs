@@ -223,6 +223,7 @@ impl Leaving {
         let name = self.0.notes.add(folder, named, since);
         let name = name.map_err(|error| why(&error, UNREMOVED))?;
         let aside = into.join(&name);
+        super::land::steps::did("move folder");
         move_folder(folder, &aside).map_err(|error| {
             self.0.notes.drop(&aside);
             match error.kind() {
