@@ -341,7 +341,8 @@ pub(super) fn judged(text: &str, by: By, trust: &Trust<'_>) -> Result<More, Why>
                 }
                 attached => attached,
             };
-            if value.starts_with(REDIRECTS) || value.ends_with(REDIRECTS) {
+            let of_command = option == 'o' && ssh_names::is_command(value);
+            if value.contains(REDIRECTS) && !of_command {
                 return Err(Why::Unclear);
             }
             match option {

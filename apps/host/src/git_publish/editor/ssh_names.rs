@@ -56,8 +56,8 @@ const SOCKET: Files = files("", true, &[]);
 const COMMANDS: [&str; 3] = ["proxycommand", "localcommand", "knownhostscommand"];
 /// What ssh puts something of the remote or of this computer for, beside the owner's home.
 const TOKENS: &str = "CLhijklnpru";
-/// The keywords of ssh whose word a token stands for in the names of files, which holds no slash
-/// in any usual one.
+/// The keywords of ssh whose word a token stands for in the names of files, which leads to no
+/// other folder in any usual one.
 const TOLD: [&str; 3] = ["hostkeyalias", "hostname", "user"];
 /// How ssh is told of the agent the owner's variables name, where any `$` starts a variable.
 const AGENT: &str = "$SSH_AUTH_SOCK";
@@ -130,6 +130,12 @@ pub(super) fn asked(text: Option<&str>, trust: &Trust<'_>) -> Result<More, Why> 
     run(test.as_deref().or(text), trust)
 }
 
+/// Whether the text of a line of settings is a command, which may read from or write to a file.
+pub(super) fn is_command(line: &str) -> bool {
+    let keyword = keyword_of(line).map(|(keyword, _)| keyword.to_ascii_lowercase());
+    keyword.is_some_and(|keyword| COMMANDS.contains(&keyword.as_str()))
+}
+
 /// Judges the files and commands one line of settings names, all but those of `Include` and
 /// `Match`. Inputs: the line and what decides whether an agent can change something. Output: what
 /// it leads ssh to, which is still to be judged, or why the line is not used.
@@ -144,7 +150,7 @@ pub(super) fn line(text: &str, trust: &Trust<'_>) -> Result<More, Why> {
     }
     if TOLD.contains(&keyword.as_str()) {
         let words = further_words(rest).ok_or(Why::Unclear)?;
-        if words.iter().any(|word| word.contains('/')) {
+        if words.iter().any(|word| word.contains('/') || word == "..") {
             return Err(Why::Unclear);
         }
     }
