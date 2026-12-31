@@ -92,6 +92,9 @@ impl<'a> Look<'a> {
     }
 
     fn inside(&mut self, path: &[u8]) -> Inside {
+        if self.git.over() {
+            return Inside::Unlooked;
+        }
         let top = match self.copy.below(path) {
             Ok(Some(top)) => top,
             Ok(None) => return Inside::Nothing,
@@ -121,7 +124,8 @@ impl<'a> Look<'a> {
 
 /// The entries that take each link out of the index of an agent's copy that the agent's base does
 /// not have and whose folder holds files and is no repository, so that git takes its files as any
-/// others. Inputs: the git, the record and the tree of the copy as git staged it.
+/// others. Inputs: the git, the record and the tree of the copy as git staged it. Output: the
+/// entries, or the failure, which is that the copy is unread when the time was over first.
 pub(super) fn outgrown(
     git: &Git<'_>,
     record: &Record,
@@ -135,6 +139,9 @@ pub(super) fn outgrown(
         return Ok(Vec::new());
     };
     links.retain(|path, _| look.inside(path) == Inside::Files);
+    if git.over() {
+        return Err(UNREAD);
+    }
     if links.is_empty() {
         return Ok(Vec::new());
     }

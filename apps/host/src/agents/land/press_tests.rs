@@ -200,7 +200,7 @@ fn a_copy_is_read_beside_thousands_of_large_files() {
     let (case, agent, copy) = many(5_000);
     let record = AgentCaps::record(&case.caps.held(), &agent.id).expect("a record");
     let ignored = Ignored::open(&record).expect("its files");
-    let files = large(&ignored.copy);
+    let files = large(&ignored.copy, || false);
     assert_eq!(files.len(), 5_000);
     let repository = case.caps.git(&record.root);
     let long = Duration::from_secs(600);
@@ -213,7 +213,7 @@ fn a_copy_is_read_beside_thousands_of_large_files() {
     let made = "A\tadded.txt\nM\tkept.txt\nA\ttask.json";
     assert_eq!(changed.trim(), made, "and every large file as last read");
     case.caps.back(&ignored, &record);
-    assert_eq!(large(&ignored.copy).len(), 5_000);
+    assert_eq!(large(&ignored.copy, || false).len(), 5_000);
 }
 
 #[test]

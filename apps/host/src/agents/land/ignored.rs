@@ -377,19 +377,14 @@ impl Ignored {
     /// project's git folder, by renames, so they take no more room than before. What tools
     /// make again and the largest files past the bound stay in the copy. A folder that is
     /// closed to its owner is opened for the move and has its mode again once its files are
-    /// back. Output: what a discard then loses, the repositories in the copy among it.
+    /// back. Output: what a discard then loses of them.
     pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Lost {
-        let paths = listed(git, record, &self.copy);
-        let mut lost = lost::repositories(&self.copy, paths.as_deref().unwrap_or_default(), || {
-            git.over()
-        });
-        let Ok(mut paths) = paths else {
-            lost.insert(Loss::everything(EVERY, "Git could not list them"));
-            return lost;
+        let Ok(mut paths) = listed(git, record, &self.copy) else {
+            return Lost::from([Loss::everything(EVERY, "Git could not list them")]);
         };
         paths.retain(|path| !path.strip_suffix(b"/").is_some_and(made));
         if paths.is_empty() {
-            return lost;
+            return Lost::new();
         }
         let (_, part, note) = match self.next_part() {
             Ok(next) => next,
@@ -398,8 +393,7 @@ impl Ignored {
                     ErrorKind::StorageFull | ErrorKind::QuotaExceeded => why(&error),
                     _ => "the project's .git folder could not be written to",
                 };
-                lost.insert(Loss::everything(EVERY, why));
-                return lost;
+                return Lost::from([Loss::everything(EVERY, why)]);
             }
         };
         let mut walk = Walk::new(&self.copy, Some(note));
@@ -411,8 +405,14 @@ impl Ignored {
                 Err(error) => walk.loses(&path, why(&error)),
             }
         }
-        lost.append(&mut walk.lost);
-        lost
+        walk.lost
+    }
+
+    /// The Git repositories in the copy beside its own, and what could not be looked through for
+    /// them within the time of the git. What git ignores is not looked into.
+    pub(super) fn repositories(&self, git: &Git<'_>, record: &Record) -> Lost {
+        let ignored = listed(git, record, &self.copy).unwrap_or_default();
+        lost::repositories(&self.copy, &ignored, || git.over())
     }
 
     /// Moves files of the copy out of it to a part of their own, until the time for it is over.
