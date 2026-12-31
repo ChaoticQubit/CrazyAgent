@@ -1,5 +1,6 @@
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,11 @@ const LOOK_POLL: Duration = Duration::from_millis(2);
 /// The most of git's answer read: more than the one commit id it is asked for.
 const ANSWER_MAX: u64 = 128;
 
+/// The most entries looked at under git's submodule stores, and the most of one store's settings
+/// read.
+const STORES_MAX: usize = 512;
+const CONFIG_MAX: u64 = 64 * 1024;
+
 /// Whether git ever tracked a file in a folder of the project, as [`looked`] answers it in
 /// [`LOOK_TIME`]. Inputs: the canonical project folder and the typed path. Output: the answer,
 /// none when git could not tell, or the refusal a save of that folder gives.
@@ -29,10 +35,86 @@ pub(super) fn tracked(project: &Path, folder: &str) -> Result<Option<bool>, Refu
     Ok(looked(project, &folder, LOOK_TIME))
 }
 
+/// The folder a submodule's store last checked out into, as its `core.worktree` names it, with
+/// `..` taken as written. Inputs: the store. Output: the folder, none when the settings name none
+/// or cannot be read.
+fn checked_out_into(store: &Path) -> Option<PathBuf> {
+    let mut text = String::new();
+    let config = File::open(store.join("config")).ok()?;
+    config.take(CONFIG_MAX).read_to_string(&mut text).ok()?;
+    let mut core = false;
+    let mut named = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            core = line.eq_ignore_ascii_case("[core]");
+        } else if core
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("worktree")
+        {
+            named = Some(value.trim());
+        }
+    }
+    let mut folder = store.to_path_buf();
+    for part in Path::new(named?).components() {
+        match part {
+            Component::ParentDir => drop(folder.pop()),
+            Component::CurDir => {}
+            part => folder.push(part),
+        }
+    }
+    Some(folder)
+}
+
+/// Whether git may keep a submodule's history under a name that does not tell its path: a store in
+/// `.git/modules` that did not last check out into the folder it is named after, or stores that
+/// cannot all be looked at. Inputs: the project folder. Output: the answer.
+fn unplaced_store(project: &Path) -> bool {
+    let modules = project.join(".git/modules");
+    let mut ahead = vec![modules.clone()];
+    let mut seen = 0;
+    while let Some(folder) = ahead.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                continue;
+            }
+            Err(_) => return true,
+        };
+        for entry in entries {
+            seen += 1;
+            let found = entry.and_then(|entry| Ok((entry.path(), entry.file_type()?)));
+            let Ok((store, kind)) = found else {
+                return true;
+            };
+            if seen > STORES_MAX || kind.is_symlink() {
+                return true;
+            }
+            if !kind.is_dir() {
+                continue;
+            }
+            if store.join("HEAD").symlink_metadata().is_err() {
+                ahead.push(store);
+                continue;
+            }
+            let named = store.strip_prefix(&modules).map(|name| project.join(name));
+            if checked_out_into(&store) != named.ok() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether another repository may hold the history of a folder: a `.git` in a folder between the
-/// project and it, a `.git` file in it, or the store git keeps for a submodule at one of those
-/// paths. Inputs: the project folder and the folder's path from it. Output: the answer.
+/// project and it, a `.git` file in it, the store git keeps for a submodule at one of those paths,
+/// or a store whose path is not known. Inputs: the project folder and the folder's path from it.
+/// Output: the answer.
 fn kept_elsewhere(project: &Path, name: &str) -> bool {
+    if unplaced_store(project) {
+        return true;
+    }
     let modules = project.join(".git/modules");
     let mut path = PathBuf::new();
     let mut parts = Path::new(name).components().peekable();
@@ -76,9 +158,9 @@ fn looked(project: &Path, folder: &Path, time: Duration) -> Option<bool> {
     let mut child = spawn_gate::spawn(&mut command).ok()?;
     let output = child.stdout.take();
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK_POLL),
+        match (Instant::now() < deadline).then(|| child.try_wait()) {
+            Some(Ok(Some(status))) => break status,
+            Some(Ok(None)) => std::thread::sleep(LOOK_POLL),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -283,6 +365,41 @@ mod tests {
                 fs::remove_dir_all(root.join(".git")).unwrap();
                 assert_eq!(tracked(&root, folder.to_str().unwrap()), Ok(None), "{case}");
             }
+        }
+    }
+
+    #[test]
+    fn a_store_of_a_submodule_named_unlike_its_path_has_no_answer() {
+        for gone in ["removed", "deinitialised", "never"] {
+            let (temp, root) = project();
+            let source = fs::canonicalize(temp.path()).unwrap().join("source");
+            put(&source, "inner/key");
+            git(&source, &["init", "-q"]);
+            commit(&source, "in");
+            let (name, path) = match gone {
+                "never" => ("lib", "lib"),
+                _ => ("other", "private/sub"),
+            };
+            let from = source.to_str().unwrap();
+            let add = ["submodule", "add", "-q", "-f", "--name", name, from, path];
+            let allowed = ["-c", "protocol.file.allow=always"];
+            git(&root, &[&allowed[..], &add[..]].concat());
+            commit(&root, "with");
+            if gone == "deinitialised" {
+                git(&root, &["submodule", "deinit", "-q", "-f", path]);
+            }
+            if gone != "never" {
+                git(&root, &["rm", "-q", "-f", path]);
+                commit(&root, "without");
+            }
+            let folder = root.join("private/sub/inner");
+            fs::create_dir_all(&folder).unwrap();
+            let answer = if gone == "never" { Some(false) } else { None };
+            assert_eq!(
+                tracked(&root, folder.to_str().unwrap()),
+                Ok(answer),
+                "{gone}"
+            );
         }
     }
 
