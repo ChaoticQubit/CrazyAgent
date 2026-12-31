@@ -109,6 +109,14 @@ export const otherRow = (agent: Agent, now: number): Tree => row(
   ...(actionable(agent.id) ? [button("Stop", `stop:${agent.id}`)] : []),
 );
 
+/** The refusal of a start in a project that has no account pool. */
+export const NO_POOL = "agents_project_no_pool";
+
+/** The buttons that answer that refusal: choose a pool for the project, or make one. Input: the
+ * project. Output: the row. */
+export const poolHelp = (project: string): Tree => row(button("Open pools", "go:settings:pools"),
+  ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []));
+
 /** The row of a project's own terminal before the host has started one. Input: whether it is
  * shown. Output: the row. */
 export const sessionRow = (shown: boolean): Tree => row(face("pick:", shown, text(SESSION_TASK)));

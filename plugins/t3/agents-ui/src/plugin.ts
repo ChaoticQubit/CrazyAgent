@@ -6,11 +6,11 @@ import type { Agent, AgentList } from "../../../../crates/sdk/ts/src/generated/a
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { TICK } from "../../../../crates/sdk/ts/src/tick.ts";
 import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
-import { actionable, button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { save, settingsPage } from "./cleanup.ts";
 import { find, finder, forgetFiles, isPath, pathOf, tagged } from "./files.ts";
-import { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } from "./list.ts";
+import { NO_POOL, agentRow, copyRow, listOf, poolHelp, sessionOf, sessionRow, sorted } from "./list.ts";
 import type { Drawn } from "./list.ts";
 import { instructions } from "./output.ts";
 import type { Transcript } from "./output.ts";
@@ -146,7 +146,8 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const work = sorted(all.items.filter((agent) => agent.id !== session?.id && AT_WORK.includes(agent.state)));
   const rows = [
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
-    ...work.map((agent) => agentRow(agent, drawn, now)),
+    ...work.flatMap((agent) => [agentRow(agent, drawn, now),
+      ...(block === null && agent.refused === NO_POOL ? [poolHelp(project)] : [])]),
   ];
   const ready = form?.component.kind === "form";
   const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
@@ -154,8 +155,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const question = await waitingQuestion(host, project);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
-      ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
+    ...(page.problem === "" || !page.poolless ? [] : [poolHelp(project)]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(note ?? []),
     ...(full ? [limitNote()] : []),
@@ -214,7 +214,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
 function settled(result: Result<unknown>, harness = ""): boolean {
   const code = !result.ok && "code" in result.refusal ? result.refusal.code : "";
   page.problem = result.ok || code === "owner_declined" ? "" : words(result.refusal);
-  page.poolless = code === "agents_project_no_pool";
+  page.poolless = code === NO_POOL;
   if (code === "agents_harness_unserved") page.unserved.add(harness);
   return result.ok;
 }

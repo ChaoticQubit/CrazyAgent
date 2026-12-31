@@ -97,3 +97,27 @@ test("a change of an agent that still starts says it is starting", async () => {
   const { page } = await draw(plugin, "tui");
   assert.ok(texts(page).includes("This agent is still starting. Stop it, or wait until it runs."));
 });
+
+for (const client of ["desktop", "tui"]) {
+  test(`${client}: a late refusal for want of a pool leads to the pools and the project, as one in time does`, async () => {
+    const plugin = await loadPlugin("agents-ui", fixtures(() => [agent("ag-1", "refused", { refused: "agents_project_no_pool" })]));
+    const offered = actions((await draw(plugin, client)).page);
+    for (const press of ["go:settings:pools", "go:project:settings-pool:p1"]) {
+      assert.equal(offered.filter((id) => id === press).length, 1, offered.join("|"));
+    }
+  });
+}
+
+test("an agent refused for another reason offers no pool", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures(() => [agent("ag-1", "refused", { refused: "agents_no_account" })]));
+  const offered = actions((await draw(plugin, "tui")).page);
+  assert.ok(!offered.some((id) => id.includes("pool")), offered.join("|"));
+});
+
+test("a late refusal for want of a pool offers the pools once when the page already stops at it", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures(() => [agent("ag-1", "refused", { refused: "agents_project_no_pool" })], {
+    "model.pick": refused("model_rows_pool"),
+  }));
+  const offered = actions((await draw(plugin, "tui")).page);
+  assert.equal(offered.filter((id) => id.startsWith("go:") && id.includes("pool")).length, 1, offered.join("|"));
+});

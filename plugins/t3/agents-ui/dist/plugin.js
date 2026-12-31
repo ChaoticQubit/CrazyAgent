@@ -1403,6 +1403,11 @@ const otherRow = (agent       , now        )       => row(
   ...(actionable(agent.id) ? [button("Stop", `stop:${agent.id}`)] : []),
 );
 
+const NO_POOL = "agents_project_no_pool";
+
+const poolHelp = (project        )       => row(button("Open pools", "go:settings:pools"),
+  ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []));
+
 const sessionRow = (shown         )       => row(face("pick:", shown, text(SESSION_TASK)));
 
 const listOf = (rows                 )         =>
@@ -1421,7 +1426,7 @@ function sorted(agents                  )          {
 
 const copyRow = (name        )       =>
   row(text(clean(name)), ...(actionable(name) ? [button("Remove", `leftover:${name}`)] : []));
-return { SESSION_TASK, HARNESSES, harnessName, named, ranWith, chip, agentRow, otherRow, sessionRow, listOf, sessionOf, sorted, copyRow };
+return { SESSION_TASK, HARNESSES, harnessName, named, ranWith, chip, agentRow, otherRow, NO_POOL, poolHelp, sessionRow, listOf, sessionOf, sorted, copyRow };
 })();
 
 const __m10 = (() => {
@@ -3711,10 +3716,10 @@ return { usageCard };
 const { finished, interrupt, leftovers, list, open, remove, removeLeftover, restart, send, start, stop } = __m1;
 const { TICK } = __m2;
 const { gitStep, makeCommit } = __m4;
-const { actionable, button, el, heading, reply, row, stack, text } = __m3;
+const { button, el, heading, reply, row, stack, text } = __m3;
 const { save, settingsPage } = __m6;
 const { find, finder, forgetFiles, isPath, pathOf, tagged } = __m8;
-const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m9;
+const { NO_POOL, agentRow, copyRow, listOf, poolHelp, sessionOf, sessionRow, sorted } = __m9;
 const { instructions } = __m11;
 const { messageTo, placeOf, told } = __m12;
 const { blocker, forget, installedNow, lostNow } = __m15;
@@ -3838,7 +3843,8 @@ async function agentsPage(host      , project        )                       {
   const work = sorted(all.items.filter((agent) => agent.id !== session?.id && AT_WORK.includes(agent.state)));
   const rows = [
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
-    ...work.map((agent) => agentRow(agent, drawn, now)),
+    ...work.flatMap((agent) => [agentRow(agent, drawn, now),
+      ...(block === null && agent.refused === NO_POOL ? [poolHelp(project)] : [])]),
   ];
   const ready = form?.component.kind === "form";
   const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
@@ -3846,8 +3852,7 @@ async function agentsPage(host      , project        )                       {
   const question = await waitingQuestion(host, project);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
-      ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
+    ...(page.problem === "" || !page.poolless ? [] : [poolHelp(project)]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(note ?? []),
     ...(full ? [limitNote()] : []),
@@ -3900,7 +3905,7 @@ async function render(host      , input             )                       {
 function settled(result                 , harness = "")          {
   const code = !result.ok && "code" in result.refusal ? result.refusal.code : "";
   page.problem = result.ok || code === "owner_declined" ? "" : words(result.refusal);
-  page.poolless = code === "agents_project_no_pool";
+  page.poolless = code === NO_POOL;
   if (code === "agents_harness_unserved") page.unserved.add(harness);
   return result.ok;
 }
