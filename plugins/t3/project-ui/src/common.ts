@@ -65,9 +65,9 @@ export const option = (label: string, means: string, on: boolean, id: string): T
     ...(means === "" ? [] : [text(means, "muted")]),
   );
 
-/** Whether the owner said no to a change, which is an answer and not a failure. Input: the
- * refusal's code. Output: the answer. */
-export const declined = (code: string): boolean => code === "owner_declined" || code === "confirm_refused";
+/** Whether the owner said no to a change, which is an answer and not a failure. A yes the host
+ * did not take is a failure. Input: the refusal's code. Output: the answer. */
+export const declined = (code: string): boolean => code === "owner_declined";
 
 /** UTF-8 bytes of a text, without a TextEncoder, which a plugin host need not have. Input:
  * the text, a lone surrogate read as U+FFFD. Output: the bytes. */

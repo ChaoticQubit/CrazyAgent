@@ -155,10 +155,24 @@ impl Fixture {
     }
 
     fn run(&self, version: u64, line: u32, digest: &Value) -> Value {
+        self.ended(self.run_asked(version, line, digest))
+    }
+
+    fn run_asked(&self, version: u64, line: u32, digest: &Value) -> Value {
         self.asked(json!({
             "do": "command", "project": self.project, "version": version, "line": line,
             "digest": digest, "rows": 24, "cols": 80,
         }))
+    }
+
+    /// Asks again for as long as a reply says that its opening goes on.
+    fn ended(&self, mut reply: Value) -> Value {
+        let until = Instant::now() + Duration::from_secs(60);
+        while let Some(id) = reply["opening"].as_str() {
+            assert!(Instant::now() < until, "the opening never ended");
+            reply = self.asked(json!({ "do": "opening", "id": id }));
+        }
+        reply
     }
 
     fn shells(&self) -> usize {
@@ -195,6 +209,30 @@ fn the_confirmed_line_is_typed_into_a_new_shell_of_the_project_and_run() {
     let opened = fixture.run(version, 0, &plan["digest"]);
     let id = opened["terminal"].as_str().expect("a terminal").to_owned();
     assert_eq!(fixture.shells(), 1);
+    shows(&fixture, &id, "\r\nran\r\n");
+    fixture.caps.terminal(Action::Close { id }).expect("closed");
+}
+
+#[test]
+fn a_command_that_waits_behind_another_change_is_told_that_it_opens() {
+    let fixture = Fixture::new();
+    let version = fixture.saved(&block("echo ra''n"), 0);
+    let digest = fixture.plan(version, 0)["plan"]["digest"].clone();
+    let (taken, is_taken) = std::sync::mpsc::channel();
+    let (let_go, gone) = std::sync::mpsc::channel::<()>();
+    let caps = Arc::clone(&fixture.caps);
+    let change = std::thread::spawn(move || {
+        let _turn = caps.held.alone();
+        let _ = taken.send(());
+        let _ = gone.recv_timeout(Duration::from_secs(10));
+    });
+    is_taken.recv().expect("the change began");
+    let reply = fixture.run_asked(version, 0, &digest);
+    assert!(reply["opening"].is_string(), "{reply}");
+    let _ = let_go.send(());
+    change.join().expect("the change ended");
+    let opened = fixture.ended(reply);
+    let id = opened["terminal"].as_str().expect("a terminal").to_owned();
     shows(&fixture, &id, "\r\nran\r\n");
     fixture.caps.terminal(Action::Close { id }).expect("closed");
 }

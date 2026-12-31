@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { probeOf } from "./editor-probe.mjs";
-import { alive, home, keepOffGitHub, offer, settled, until } from "./harness.mjs";
+import { agree, alive, home, keepOffGitHub, offer, settled, until } from "./harness.mjs";
 import { addClaudeAccount, closeNetwork, standIn } from "./stand-in.mjs";
 import { waitUntil } from "./wait.mjs";
 
@@ -38,7 +38,7 @@ export function editorReload({ app, project, root, probe, reload, openAt, page, 
   const agent = async (model) => {
     offer("claude", CLAUDE);
     await addClaudeAccount({ app, go, press, settled, until }, host, model.url);
-    await closeNetwork({ app, go, settled, until }, project);
+    await closeNetwork({ agree, app, go, settled, until }, project);
     await go(`#/project/${project}/agents`);
     const field = `document.querySelector(".frame-main textarea:not(.terminal-box *)")`;
     await until("the task's field", () => page(`return ${field} !== null`));

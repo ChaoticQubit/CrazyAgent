@@ -2570,7 +2570,7 @@ const option = (label        , means        , on         , id        )       =>
     ...(means === "" ? [] : [text(means, "muted")]),
   );
 
-const declined = (code        )          => code === "owner_declined" || code === "confirm_refused";
+const declined = (code        )          => code === "owner_declined";
 
 function utf8(value        )             {
   const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
@@ -3712,7 +3712,7 @@ const HOME_CACHES                   = [
 
 let shown               = null;
 let draft                                                                                                       = null;
-let note = "";
+let note                                                           = null;
 let saved               = null;
 
 const offered = (read               )                   =>
@@ -3737,11 +3737,14 @@ const same = (a        , b        )          =>
 const cards = (group       , list                  , value        )         =>
   list.map((each) => option(each.label, each.means, each.value === value, `${group}:${each.value}`));
 
-const saving = (group       )         => (draft?.group !== group ? [] : [row(
-  button("Save agent access", "access-save", [], { look: "primary" }),
-  button("Undo", "access-undo"),
-  text("Not saved yet.", "muted"),
-)]);
+const saving = (group       )         => [
+  ...(note?.group !== group ? [] : [el({ kind: "notice", text: note.words, tone: "warning" })]),
+  ...(draft?.group !== group ? [] : [row(
+    button("Save agent access", "access-save", [], { look: "primary" }),
+    button("Undo", "access-undo"),
+    text("Not saved yet.", "muted"),
+  )]),
+];
 
 function toolchains(rows                         , allowed                     )         {
   if (rows.length === 0) return [];
@@ -3790,8 +3793,8 @@ async function accessSection(host      , project        )                {
   if (!read.ok) return stack(heading("Agent access"), ...unread("the access level", read.refusal));
   shown = { held: held.value, read: read.value };
   if (draft !== null && draft.version !== held.value.version) {
+    note = { group: draft.group, words: CHANGED };
     draft = null;
-    note = CHANGED;
   }
   const levels = offered(read.value);
   const picked = draft?.picked ?? stored(read.value);
@@ -3800,7 +3803,6 @@ async function accessSection(host      , project        )                {
   const stale = levels.every((each) => each.value !== read.value.access);
   return stack(
     titled("Agent access", saved === "access"),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...(stale ? [el({ kind: "notice", text: "The saved access level can't run here, so agents don't start. Pick another and save.", tone: "warning" })] : []),
     ...cards("access", levels, picked.access),
     ...unoffered.map((each) => text(clean(each.unavailable), "muted")),
@@ -3874,14 +3876,15 @@ async function commit(host      , project        , at       , picked        , gr
   const code = codeOf(done.refusal);
   if (declined(code)) return;
   if (code === "stale_revision") draft = null;
-  note = code === "sandbox_full_unavailable_windows"
+  const words = code === "sandbox_full_unavailable_windows"
     ? "Full access isn't available on Windows in this version."
     : code === "stale_revision" ? CHANGED : `The access wasn't saved (${clean(code)}).`;
+  note = { group, words };
 }
 
 async function accessAct(host      , project        , id        , inputs                                    )                {
   if (shown === null) return;
-  note = "";
+  note = null;
   saved = null;
   if (await editorAct(host, project, id, inputs, draft !== null)) return;
   const at = id.indexOf(":");
@@ -3937,7 +3940,7 @@ const FAILURES                                      = {
 let shown                      = null;
 let drafts                             = {};
 let typed = 0;
-let note = "";
+let notes                              = {};
 let saved = false;
 
 const stored = (held              , kind      )                    =>
@@ -3950,6 +3953,7 @@ function folders(held              , each                        )       {
   const draft = drafts[each.kind];
   const list = draft?.list ?? stored(held, each.kind);
   const field = `${each.kind}-path.turn${typed}`;
+  const note = notes[each.kind];
   return stack(
     heading(each.title),
     text(each.means, "muted"),
@@ -3960,6 +3964,7 @@ function folders(held              , each                        )       {
       el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
       row(button(each.add, `${each.kind}-add`, [field])),
     ),
+    ...(note === undefined ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...(draft === undefined ? [] : [row(
       button(each.save, `${each.kind}-save`, [], { look: "primary" }),
       button("Undo", `${each.kind}-undo`),
@@ -3979,12 +3984,11 @@ async function foldersSection(host      , project        , mac         )        
     const draft = drafts[each.kind];
     if (draft !== undefined && !same(draft.base, stored(read.value, each.kind))) {
       delete drafts[each.kind];
-      note = each.changed;
+      notes[each.kind] = each.changed;
     }
   }
   return stack(
     titled("Sandbox", saved),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     folders(read.value, LISTS[0] ),
     folders(read.value, LISTS[1] ),
     ...(mac ? [] : [text("Hidden folders work only on macOS for now.", "muted")]),
@@ -4016,19 +4020,19 @@ async function commit(host      , project        , held              , kind     
   const code = codeOf(done.refusal);
   if (declined(code)) return;
   if (code === "stale_revision") drafts = {};
-  note = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
+  notes[kind] = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
 }
 
 async function foldersAct(host      , project        , id        , inputs                                    )                {
   const kind              = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
   if (kind === null || shown === null) return;
-  note = "";
+  notes = {};
   saved = false;
   const list = drafts[kind]?.list ?? stored(shown, kind);
   if (id === `${kind}-add`) {
     const path = (inputs[`${kind}-path.turn${typed}`] ?? "").trim();
-    if (path === "") note = "Type the full path of a folder.";
-    else if (list.includes(path)) note = "That folder is already in the list.";
+    if (path === "") notes[kind] = "Type the full path of a folder.";
+    else if (list.includes(path)) notes[kind] = "That folder is already in the list.";
     else {
       change(shown, kind, [...list, path]);
       typed += 1;

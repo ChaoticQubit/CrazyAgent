@@ -2864,7 +2864,7 @@ const option = (label        , means        , on         , id        )       =>
     ...(means === "" ? [] : [text(means, "muted")]),
   );
 
-const declined = (code        )          => code === "owner_declined" || code === "confirm_refused";
+const declined = (code        )          => code === "owner_declined";
 
 function utf8(value        )             {
   const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));

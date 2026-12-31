@@ -260,6 +260,32 @@ fn a_started_host_answers_a_client() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_client_that_is_slow_to_send_its_request_is_still_waited_for() {
+    use std::io::Read as _;
+
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    let (endpoint, _line) = host.serving();
+    let short = tempfile::tempdir_in("/tmp").unwrap();
+    let link = short.path().join("e");
+    std::os::unix::fs::symlink(&endpoint, &link).unwrap();
+    let mut client = std::os::unix::net::UnixStream::connect(&link).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_millis(1_500)))
+        .unwrap();
+    let closed = client.read(&mut [0_u8; 1]);
+    let waited = closed.expect_err("the host gave up on the request");
+    assert!(
+        matches!(
+            waited.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ),
+        "{waited}"
+    );
+}
+
 #[test]
 fn a_second_start_on_one_state_root_is_refused() {
     let (_folder, base) = fixture_base();

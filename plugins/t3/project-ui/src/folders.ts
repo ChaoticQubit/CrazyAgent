@@ -50,7 +50,7 @@ const FAILURES: { readonly [code: string]: string } = {
 let shown: StoredPolicy | null = null;
 let drafts: { [kind in Kind]?: Draft } = {};
 let typed = 0;
-let note = "";
+let notes: { [kind in Kind]?: string } = {};
 let saved = false;
 
 const stored = (held: StoredPolicy, kind: Kind): readonly string[] =>
@@ -63,6 +63,7 @@ function folders(held: StoredPolicy, each: (typeof LISTS)[number]): Tree {
   const draft = drafts[each.kind];
   const list = draft?.list ?? stored(held, each.kind);
   const field = `${each.kind}-path.turn${typed}`;
+  const note = notes[each.kind];
   return stack(
     heading(each.title),
     text(each.means, "muted"),
@@ -73,6 +74,7 @@ function folders(held: StoredPolicy, each: (typeof LISTS)[number]): Tree {
       el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
       row(button(each.add, `${each.kind}-add`, [field])),
     ),
+    ...(note === undefined ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...(draft === undefined ? [] : [row(
       button(each.save, `${each.kind}-save`, [], { look: "primary" }),
       button("Undo", `${each.kind}-undo`),
@@ -95,12 +97,11 @@ export async function foldersSection(host: Host, project: string, mac: boolean):
     const draft = drafts[each.kind];
     if (draft !== undefined && !same(draft.base, stored(read.value, each.kind))) {
       delete drafts[each.kind];
-      note = each.changed;
+      notes[each.kind] = each.changed;
     }
   }
   return stack(
     titled("Sandbox", saved),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     folders(read.value, LISTS[0]!),
     folders(read.value, LISTS[1]!),
     ...(mac ? [] : [text("Hidden folders work only on macOS for now.", "muted")]),
@@ -132,7 +133,7 @@ async function commit(host: Host, project: string, held: StoredPolicy, kind: Kin
   const code = codeOf(done.refusal);
   if (declined(code)) return;
   if (code === "stale_revision") drafts = {};
-  note = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
+  notes[kind] = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
 }
 
 /** Carries out one folder action against what the page last drew; a save keeps the stored
@@ -141,13 +142,13 @@ async function commit(host: Host, project: string, held: StoredPolicy, kind: Kin
 export async function foldersAct(host: Host, project: string, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
   const kind: Kind | null = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
   if (kind === null || shown === null) return;
-  note = "";
+  notes = {};
   saved = false;
   const list = drafts[kind]?.list ?? stored(shown, kind);
   if (id === `${kind}-add`) {
     const path = (inputs[`${kind}-path.turn${typed}`] ?? "").trim();
-    if (path === "") note = "Type the full path of a folder.";
-    else if (list.includes(path)) note = "That folder is already in the list.";
+    if (path === "") notes[kind] = "Type the full path of a folder.";
+    else if (list.includes(path)) notes[kind] = "That folder is already in the list.";
     else {
       change(shown, kind, [...list, path]);
       typed += 1;

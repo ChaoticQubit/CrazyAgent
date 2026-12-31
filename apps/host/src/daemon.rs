@@ -203,7 +203,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         Err(error) => return format!("host_runtime_failed {error}"),
     };
     runtime.block_on(async {
-        let limits = ClientLimits::default();
+        let limits = ClientLimits {
+            timeout_ms: listener::HOST_REQUEST_MS,
+            ..ClientLimits::default()
+        };
         let listener = match listener::bind(&endpoint, &limits).await {
             Ok(listener) => listener,
             Err(error) => return format!("host_bind_failed {error}"),

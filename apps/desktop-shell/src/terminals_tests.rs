@@ -784,3 +784,234 @@ async fn typing_and_a_new_size_reach_the_program_while_the_view_is_still_reading
         .expect("the pump ends with its view")
         .unwrap();
 }
+
+/// A stub whose opening acts answer that they go on, and whose `opening` asks are answered
+/// by `after` from the number of asks so far.
+async fn starting(after: impl Fn(usize) -> Reply + Send + Sync + 'static) -> Stub {
+    let asks = AtomicUsize::new(0);
+    Stub::start(move |request| match did(request) {
+        "opening" => after(asks.fetch_add(1, Ordering::SeqCst)),
+        _ => Reply::Say(r#"{"opening":"4"}"#),
+    })
+    .await
+}
+
+fn shell_action() -> Value {
+    let shell = Target::Shell {
+        project: "p".to_owned(),
+    };
+    shell.action(24, 80).unwrap().unwrap()
+}
+
+#[test]
+fn an_opening_that_goes_on_is_asked_for_until_it_ended() {
+    block_on(async {
+        let stub = starting(|ask| match ask {
+            0 => Reply::Say(r#"{"opening":"4"}"#),
+            _ => Reply::Say(r#"{"terminal":"shell-9"}"#),
+        })
+        .await;
+        let opening = open_host(&stub.session(), &shell_action()).await.unwrap();
+        assert_eq!(opening.terminal, "shell-9");
+        assert_eq!(actions(&stub, "shell").len(), 1);
+        let asked = actions(&stub, "opening");
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0], json!({ "do": "opening", "id": "4" }));
+    });
+}
+
+#[test]
+fn a_reply_lost_while_asking_for_an_opening_is_asked_again() {
+    block_on(async {
+        let stub = starting(|ask| match ask {
+            0..3 => Reply::Silent,
+            _ => Reply::Say(r#"{"terminal":"shell-9","running":true}"#),
+        })
+        .await;
+        let opening = open_host(&stub.session(), &shell_action()).await.unwrap();
+        assert_eq!(opening.terminal, "shell-9");
+        assert_eq!(actions(&stub, "shell").len(), 1);
+    });
+}
+
+#[test]
+fn an_opening_ends_with_the_hosts_refusal_or_as_unanswered() {
+    block_on(async {
+        for (reply, code) in [
+            (r#"{"refused":"agents_no_account"}"#, "agents_no_account"),
+            (r#"{"refused":"terminal_opening_unknown"}"#, UNANSWERED),
+            (r#"{"refused":"terminal_opening_lost"}"#, UNANSWERED),
+        ] {
+            let stub = starting(move |_| Reply::Say(reply)).await;
+            let ended = open_host(&stub.session(), &shell_action()).await;
+            assert_eq!(ended.unwrap_err(), code, "{reply}");
+        }
+    });
+}
+
+#[test]
+fn an_opening_is_not_asked_for_past_its_bound() {
+    block_on(async {
+        let stub = starting(|_| Reply::Say(r#"{"opening":"4"}"#)).await;
+        let most = Duration::from_millis(600);
+        let ended = open_within(&stub.session(), &shell_action(), most).await;
+        assert_eq!(ended.unwrap_err(), UNANSWERED);
+        assert!((1..=3).contains(&actions(&stub, "opening").len()));
+    });
+}
+
+#[test]
+fn a_request_that_was_not_sent_and_one_with_no_reply_are_told_apart() {
+    block_on(async {
+        let stub = Stub::start(|_| Reply::Silent).await;
+        let away = stub.endpoint.with_extension("away");
+        std::fs::rename(&stub.endpoint, &away).unwrap();
+        let session = stub.session();
+        let unsent = open_host(&session, &shell_action()).await;
+        assert_eq!(unsent.unwrap_err(), UNSENT);
+        std::fs::rename(&away, &stub.endpoint).unwrap();
+        let unanswered = open_host(&session, &shell_action()).await;
+        assert_eq!(unanswered.unwrap_err(), UNANSWERED);
+        assert_eq!(actions(&stub, "shell").len(), 1);
+    });
+}
+
+#[test]
+fn a_host_that_fell_silent_is_woken_by_the_next_opening() {
+    block_on(async {
+        let asks = AtomicUsize::new(0);
+        let stub = Stub::start(move |_| match asks.fetch_add(1, Ordering::SeqCst) {
+            0 => Reply::Silent,
+            _ => Reply::Say(r#"{"terminal":"shell-2"}"#),
+        })
+        .await;
+        let session = stub.session();
+        let lost = open_host(&session, &shell_action()).await;
+        assert_eq!(lost.unwrap_err(), UNANSWERED);
+        let again = open_host(&session, &shell_action()).await.unwrap();
+        assert_eq!(again.terminal, "shell-2");
+    });
+}
+
+#[test]
+fn a_terminal_seen_again_is_reached_only_when_the_host_answers() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["action"]["id"].as_str() {
+            Some("gone") => Reply::Say(r#"{"refused":"terminal_unknown"}"#),
+            Some("mute") => Reply::Silent,
+            _ => Reply::Say(DONE),
+        })
+        .await;
+        let session = stub.session();
+        assert_eq!(reach_host(&session, "t1", 24, 80).await, Ok(()));
+        assert_eq!(reach_host(&session, "gone", 24, 80).await, Ok(()));
+        let mute = reach_host(&session, "mute", 24, 80).await;
+        assert_eq!(mute.unwrap_err(), UNANSWERED);
+        assert_eq!(actions(&stub, "resize")[0]["cols"], 80);
+    });
+}
+
+fn typed_hex(stub: &Stub) -> Vec<String> {
+    actions(stub, "input")
+        .iter()
+        .map(|action| action["data_hex"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn keys_that_were_not_sent_are_held_and_typed_in_order() {
+    block_on(async {
+        let shown = AtomicUsize::new(0);
+        let stub = Stub::start(move |request| match did(request) {
+            "read" if shown.fetch_add(1, Ordering::SeqCst) == 0 => {
+                Reply::Text(output("6f6b", 2, false, "null"))
+            }
+            "read" => Reply::Text(output("", 2, false, "null")),
+            _ => Reply::Say(DONE),
+        })
+        .await;
+        let away = stub.endpoint.with_extension("away");
+        let mut run = Run::start(&stub, false);
+        assert!(matches!(run.next().await, Fed::Output { .. }));
+        std::fs::rename(&stub.endpoint, &away).unwrap();
+        run.wire.send(Wire::Input(b"a".to_vec())).await.unwrap();
+        run.wire.send(Wire::Input(b"b".to_vec())).await.unwrap();
+        let quiet = Duration::from_millis(600);
+        let told = tokio::time::timeout(quiet, run.fed.recv()).await;
+        assert!(told.is_err(), "the view ended: {told:?}");
+        assert_eq!(typed_hex(&stub), Vec::<String>::new());
+        std::fs::rename(&away, &stub.endpoint).unwrap();
+        run.wire.send(Wire::Input(b"c".to_vec())).await.unwrap();
+        run.finish().await;
+        assert_eq!(typed_hex(&stub), ["61", "62", "63"]);
+    });
+}
+
+#[test]
+fn more_keys_than_are_held_end_the_view_and_none_is_typed() {
+    block_on(async {
+        let shown = AtomicUsize::new(0);
+        let stub = Stub::start(move |request| match did(request) {
+            "read" if shown.fetch_add(1, Ordering::SeqCst) == 0 => {
+                Reply::Text(output("6f6b", 2, false, "null"))
+            }
+            "read" => Reply::Text(output("", 2, false, "null")),
+            _ => Reply::Say(DONE),
+        })
+        .await;
+        let away = stub.endpoint.with_extension("away");
+        let mut run = Run::start(&stub, false);
+        assert!(matches!(run.next().await, Fed::Output { .. }));
+        std::fs::rename(&stub.endpoint, &away).unwrap();
+        let paste = vec![b'x'; HELD_BYTES_MAX + 1];
+        run.wire.send(Wire::Input(paste)).await.unwrap();
+        let told = tokio::time::timeout(Duration::from_secs(2), run.fed.recv()).await;
+        assert!(
+            matches!(
+                told,
+                Ok(Some(Fed::Ended {
+                    ending: Ending::Lost,
+                    ..
+                }))
+            ),
+            "{told:?}"
+        );
+        std::fs::rename(&away, &stub.endpoint).unwrap();
+        run.finish().await;
+        assert_eq!(typed_hex(&stub), Vec::<String>::new());
+    });
+}
+
+#[test]
+fn keys_held_too_long_end_the_view_and_are_never_typed() {
+    block_on(async {
+        let shown = AtomicUsize::new(0);
+        let stub = Stub::start(move |request| match did(request) {
+            "read" if shown.fetch_add(1, Ordering::SeqCst) == 0 => {
+                Reply::Text(output("6f6b", 2, false, "null"))
+            }
+            "read" => Reply::Text(output("", 2, false, "null")),
+            _ => Reply::Say(DONE),
+        })
+        .await;
+        let away = stub.endpoint.with_extension("away");
+        let mut run = Run::start(&stub, false);
+        assert!(matches!(run.next().await, Fed::Output { .. }));
+        std::fs::rename(&stub.endpoint, &away).unwrap();
+        run.wire.send(Wire::Input(b"a".to_vec())).await.unwrap();
+        let told = tokio::time::timeout(Duration::from_secs(9), run.fed.recv()).await;
+        assert!(
+            matches!(
+                told,
+                Ok(Some(Fed::Ended {
+                    ending: Ending::Lost,
+                    ..
+                }))
+            ),
+            "{told:?}"
+        );
+        std::fs::rename(&away, &stub.endpoint).unwrap();
+        run.finish().await;
+        assert_eq!(typed_hex(&stub), Vec::<String>::new());
+    });
+}

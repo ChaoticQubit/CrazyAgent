@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,9 +14,11 @@ use sdk::generated::projects::CommandMode;
 use sdk::launch::Role;
 use serde::Deserialize;
 
+use super::starting::Asked;
+use super::turn::Turn;
 use super::{
-    AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected,
-    start_refused, unstarted,
+    AgentCaps, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected, start_refused,
+    unstarted,
 };
 use crate::layout::project_shell;
 use crate::project_policy::LaunchPaths;
@@ -122,14 +125,31 @@ pub(crate) enum Action {
     Resize { id: String, rows: u16, cols: u16 },
     /// Ends what runs in the terminal.
     Close { id: String },
+    /// Asks again for an opening that goes on.
+    Opening { id: String },
+}
+
+impl Action {
+    /// The size an opening names.
+    pub(super) fn size(&self) -> Option<(u16, u16)> {
+        match self {
+            Self::Agent { rows, cols, .. }
+            | Self::Project { rows, cols, .. }
+            | Self::Session { rows, cols, .. }
+            | Self::Shell { rows, cols, .. } => Some((*rows, *cols)),
+            _ => None,
+        }
+    }
 }
 
 /// What an action answers.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Answer {
     Opened(String),
     /// A terminal that already ran.
     Running(String),
+    /// An opening that goes on, by the number to ask for it again with.
+    Opening(String),
     Output {
         data: Vec<u8>,
         next: u64,
@@ -312,16 +332,34 @@ pub(crate) fn remove_shell_startup(home: &Path, state_root: &Path) -> Result<(),
 }
 
 /// The reply to one terminal request: `{"terminal":..}` for an opening, `{"output":..}` with
-/// the bytes in hex for a read, `{"done":true}`, or `{"refused":..}` with a fixed code.
+/// the bytes in hex for a read, `{"done":true}`, or `{"refused":..}` with a fixed code. An
+/// opening that takes long answers `{"opening":..}`, the id to ask for it again with.
 /// Inputs: the agents provider, when the host has one, and the request's action.
-pub(crate) fn serve(agents: Option<&AgentCaps>, action: serde_json::Value) -> Vec<u8> {
+pub(crate) fn serve(agents: Option<&Arc<AgentCaps>>, action: serde_json::Value) -> Vec<u8> {
     let Some(agents) = agents else {
         return reply(&serde_json::json!({ "refused": "terminal_unserved" }));
     };
     let Ok(action) = serde_json::from_value::<Action>(action) else {
         return reply(&serde_json::json!({ "refused": "terminal_action_invalid" }));
     };
-    reply(&match agents.terminal(action) {
+    replied(match action {
+        Action::Agent { .. }
+        | Action::Project { .. }
+        | Action::Session { .. }
+        | Action::Shell { .. } => agents.opening(action),
+        action => agents.terminal(action),
+    })
+}
+
+/// The reply that carries an action's answer. Input: the answer or the refusal.
+pub(super) fn replied(answer: Result<Answer, Refusal>) -> Vec<u8> {
+    reply(&told(answer))
+}
+
+/// What a reply says of an answer. Input: the answer or the refusal.
+pub(crate) fn told(answer: Result<Answer, Refusal>) -> serde_json::Value {
+    match answer {
+        Ok(Answer::Opening(id)) => serde_json::json!({ "opening": id }),
         Ok(Answer::Opened(id)) => serde_json::json!({ "terminal": id }),
         Ok(Answer::Running(id)) => serde_json::json!({ "terminal": id, "running": true }),
         Ok(Answer::Output {
@@ -346,7 +384,7 @@ pub(crate) fn serve(agents: Option<&AgentCaps>, action: serde_json::Value) -> Ve
             serde_json::json!({ "refused": code })
         }
         Err(_) => serde_json::json!({ "refused": "terminal_refused" }),
-    })
+    }
 }
 
 fn reply(value: &serde_json::Value) -> Vec<u8> {
@@ -430,7 +468,7 @@ impl AgentCaps {
             Action::Shells {} => Ok(Answer::Shells(self.running_shells())),
             Action::Read { id, from } => {
                 let (owner, run) = {
-                    let mut held = self.held();
+                    let mut held = self.held.look();
                     if let Some(live) = held.live.get_mut(&id) {
                         live.read_at = Instant::now();
                     }
@@ -452,10 +490,11 @@ impl AgentCaps {
             }
             Action::Reply { id, data_hex } => self.type_in(&id, &data_hex, false),
             Action::Resize { id, rows, cols } => {
-                let (owner, run) = self.opened(&self.held(), &id)?;
+                let (owner, run) = self.opened(&self.held.look(), &id)?;
                 self.runs.resize(owner, run, rows, cols).map_err(rejected)?;
                 Ok(Answer::Done)
             }
+            Action::Opening { id } => self.openings.answer(&id, self.answer_within),
             Action::Close { id } => {
                 let mut held = self.held();
                 if held.shells.contains_key(&id) {
@@ -480,7 +519,7 @@ impl AgentCaps {
         let types = by_owner && !only_wheel(&data);
         let gate = by_owner.then(|| self.inputs.of(id));
         let mut typed = gate.as_deref().map(super::input_gate::hold);
-        let mut held = self.held();
+        let mut held = self.held.look();
         if types {
             Self::typed_in(&mut held, id)?;
         }
@@ -498,7 +537,7 @@ impl AgentCaps {
     /// The project shells whose process has not ended, each with its project, save those an
     /// editor shows, which end with it.
     fn running_shells(&self) -> Vec<(String, String)> {
-        let held = self.held();
+        let held = self.held.look();
         let running = held
             .shells
             .iter()
@@ -524,9 +563,9 @@ impl AgentCaps {
     }
 
     fn agent_terminal(&self, id: String, size: Size) -> Result<Answer, Refusal> {
-        let project = Self::record(&self.held(), &id)?.project;
+        let project = Self::record(&self.held.look(), &id)?.project;
         let waiting = self.warmed(&project, Some(&id));
-        let mut held = self.held();
+        let mut held = self.held_to_start()?;
         if waiting.given_up() {
             return Err(rejected("agents_not_running"));
         }
@@ -547,12 +586,14 @@ impl AgentCaps {
 
     /// Starts an agent's harness on a terminal again, in its worktree. Inputs: what is
     /// held, the id of an agent that is not running, and the size.
-    pub(super) fn reopen(&self, held: &mut Held, id: &str, size: Size) -> Result<(), Refusal> {
+    pub(super) fn reopen(&self, held: &mut Turn<'_>, id: &str, size: Size) -> Result<(), Refusal> {
         self.halt(held, id)?;
         let record = Self::record(held, id)?;
-        let picked = self
-            .accounts
-            .pick(&record.harness, &record.project, &record.task)
+        let picked = held
+            .apart(|| {
+                self.accounts
+                    .pick(&record.harness, &record.project, &record.task)
+            })
             .map_err(failed)?;
         let mut record = Self::record(held, id)?;
         record.account = picked.id;
@@ -575,12 +616,11 @@ impl AgentCaps {
         let spec = known_harness(&harness).map_err(rejected)?;
         let _waiting = self.warmed(&project, None);
         let root = self.project_root(&project)?;
-        let mut held = self.held();
+        let mut held = self.held_to_start()?;
         self.reap(&mut held)?;
         let task = SESSION_TASK.to_owned();
-        let picked = self
-            .accounts
-            .pick(spec.id, &project, &task)
+        let picked = held
+            .apart(|| self.accounts.pick(spec.id, &project, &task))
             .map_err(failed)?;
         let started = self.started(
             &mut held,
@@ -660,7 +700,9 @@ impl AgentCaps {
             confirmed: Some(confirmed),
             editor: None,
         };
-        let id = self.shell_at(project, root, wanted, size)?;
+        let id = self
+            .shell_at(project, root, wanted, size)
+            .inspect_err(|refusal| start_refused("command", refusal))?;
         self.type_first(&id, keys)?;
         Ok(id)
     }
@@ -672,7 +714,7 @@ impl AgentCaps {
     ///
     /// The run's refusal of the bytes.
     pub(crate) fn type_first(&self, id: &str, keys: &[u8]) -> Result<(), Refusal> {
-        let (owner, run) = self.opened(&self.held(), id)?;
+        let (owner, run) = self.opened(&self.held.look(), id)?;
         let deadline = Instant::now() + FIRST_OUTPUT;
         while self
             .runs
@@ -711,7 +753,7 @@ impl AgentCaps {
         wanted: Wanted<'_>,
         size: Size,
     ) -> Result<String, Refusal> {
-        let mut held = self.held();
+        let mut held = self.held_to_start()?;
         let saved = self.projects.launch_paths(project)?;
         let paths = match wanted.editor {
             None => saved,
@@ -724,9 +766,6 @@ impl AgentCaps {
             .is_some_and(|confirmed| *confirmed != paths)
         {
             return Err(rejected("terminal_command_changed"));
-        }
-        if held.closing {
-            return Err(failed("agents_host_stopping"));
         }
         if held.shells.len() >= SHELLS_MAX {
             return Err(rejected("terminal_shells_full"));

@@ -436,7 +436,7 @@ impl AgentCaps {
         let deadline = Instant::now() + self.answer_within;
         let left = || deadline.saturating_duration_since(Instant::now());
         let open = self.reads.open(left()).ok_or_else(|| failed(READING))?;
-        let record = Self::record(&self.held(), id)?;
+        let record = Self::record(&self.held.look(), id)?;
         let (reading, new) = self.reads.shared(id, want, anew);
         if let Some(last) = new {
             let reader = Reader {

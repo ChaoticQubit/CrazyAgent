@@ -118,7 +118,7 @@ impl AgentCaps {
         let branch = if tree.is_empty() {
             None
         } else {
-            let landing = Self::landing_of(&self.held(), &record.project)?;
+            let landing = Self::landing_of(&self.held.look(), &record.project)?;
             Some(landing.branch.unwrap_or(record.target))
         };
         names(&self.git(&record.root), &found.files, after, branch)

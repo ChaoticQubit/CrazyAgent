@@ -158,7 +158,8 @@ function fill(parts, state) {
   parts.composer.form.hidden = !state.box;
   parts.screen.hidden = !state.used;
   const idle = state.opening ? "Opening the terminal." : "No terminal is open.";
-  parts.status.textContent = state.message || (state.selected === null ? idle : "");
+  const words = state.message || (state.selected === null ? idle : "");
+  if (parts.status.textContent !== words) parts.status.textContent = words;
   parts.fix.textContent = "";
   if (state.fix !== null) parts.fix.append(parts.press(state.fix.label, () => parts.mend()));
 }

@@ -134,8 +134,8 @@ export function addCodexAccount(state, url) {
 
 /** Sets the project's network to None on its Agent access screen, and fails unless a fresh read of
  * that screen shows it was saved. Without this an agent's sandbox has a proxy to every public
- * address. Inputs: the app, its navigation and the project id. */
-export async function closeNetwork({ app, go, settled, until }, project) {
+ * address. Inputs: the app, its navigation, the yes to a sheet and the project id. */
+export async function closeNetwork({ agree, app, go, settled, until }, project) {
   await until("the project's network saved as None", async () => {
     await go(`#/project/${project}/overview`);
     await go(`#/project/${project}/settings-access`);
@@ -146,8 +146,7 @@ export async function closeNetwork({ app, go, settled, until }, project) {
     await app.card("None");
     await settled(app);
     await app.tap("Save agent access", ".frame-main");
-    await settled(app);
-    if (await app.page(`return document.querySelector(".ask-panel") !== null`)) await app.tap("Confirm", ".ask-panel");
+    await agree(app);
     await settled(app);
     return false;
   });
