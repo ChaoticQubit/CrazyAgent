@@ -93,8 +93,8 @@ function folders(held: StoredPolicy, each: (typeof LISTS)[number], means: string
       el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
       row(button(each.add, `${each.kind}-add`, [field])),
     ),
-    ...(note === undefined ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...kept.map((line) => el({ kind: "notice", text: line, tone: "warning" })),
+    ...(note === undefined ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...(draft === undefined ? [] : [row(
       button(each.save, `${each.kind}-save`, [], { look: "primary" }),
       button("Undo", `${each.kind}-undo`),

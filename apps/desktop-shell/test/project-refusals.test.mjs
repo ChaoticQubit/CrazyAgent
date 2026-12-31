@@ -79,6 +79,9 @@ test("a folder save the host refuses says why beside the button of its own list"
     const order = placed(after).filter((each) => ["notice", "read-add", "read-save", "hidden-add", "hidden-save"].includes(each));
     assert.deepEqual(order, kind === "read" ? ["read-add", "notice", "read-save", "hidden-add"] : ["read-add", "hidden-add", "notice", "notice", "hidden-save"]);
     assert.ok(texts(after).includes("The folders weren't saved (confirm_refused)."));
+    const beside = after.nodes.map(({ component }) => component)
+      .filter((component) => component.kind === "notice" || component.action?.id === `${kind}-save`);
+    assert.equal(beside[beside.findIndex((component) => component.action?.id === `${kind}-save`) - 1].text, "The folders weren't saved (confirm_refused).", kind);
   }
 });
 
