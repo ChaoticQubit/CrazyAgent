@@ -4167,6 +4167,7 @@ const WORDS                                      = {
   agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
   agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
   sandbox_full_unavailable_windows: "Full access isn't available on Windows in this version.",
+  exec_launch_taken: "CrazyAgent couldn't start a program it needs for this, so it stopped before finishing. Try again in a moment. If this stays, check that the disk has room, then restart CrazyAgent.",
   exec_program_missing: "Install Claude Code or Codex to start agents.",
   exec_program_replaceable:
     "Someone else who uses this computer could replace the program that was found, so CrazyAgent didn't start it. Install it again in its usual folder, or let only you and administrators change that folder, then try again.",

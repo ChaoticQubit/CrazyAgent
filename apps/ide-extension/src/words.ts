@@ -157,6 +157,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_unknown: "That agent is no longer listed.",
   ide_agents_unavailable: "CrazyAgent could not reach its agents.",
+  exec_launch_taken: "CrazyAgent couldn't start a program it needs for this, so it stopped before finishing. Try again in a moment. If this stays, check that the disk has room, then restart CrazyAgent.",
   ide_reply_too_large: "There are more than fit in one answer.",
   ide_request_invalid: "The editor and CrazyAgent do not agree. Restart CrazyAgent.",
   host_reply_unreadable: "CrazyAgent gave an answer the editor could not read.",
