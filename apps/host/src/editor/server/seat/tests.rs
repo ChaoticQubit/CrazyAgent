@@ -56,6 +56,10 @@ impl Drop for Server {
     }
 }
 
+fn bind(address: impl std::net::ToSocketAddrs) -> TcpListener {
+    kernel_processes::spawn_gate::bind_tcp_std(address).unwrap()
+}
+
 /// The system's answers, with every process and record asked for written down.
 #[derive(Default)]
 struct Seen {
@@ -97,9 +101,9 @@ fn seated(seen: &Seen, server: &Server) -> Seat {
 
 #[test]
 fn only_the_groups_processes_are_read_and_then_only_the_one_descriptor() {
-    let outside = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let outside = bind((Ipv4Addr::LOCALHOST, 0));
     let server = Server::on(&["127.0.0.1"]);
-    let beside = TcpListener::bind((Ipv6Addr::LOCALHOST, server.port)).unwrap();
+    let beside = bind((Ipv6Addr::LOCALHOST, server.port));
     let seen = Seen::default();
     let seat = seated(&seen, &server);
     assert_eq!(seat.pid, server.pid());
@@ -154,7 +158,7 @@ fn a_group_listening_beyond_the_loopback_address_is_not_ours() {
 #[test]
 fn a_port_the_group_does_not_listen_on_is_anothers_or_nobodys() {
     let server = Server::on(&["127.0.0.1"]);
-    let stranger = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let stranger = bind((Ipv4Addr::LOCALHOST, 0));
     let port = stranger.local_addr().unwrap().port();
     let seen = Seen::default();
     assert_eq!(find_by(&seen, port, server.group()), Found::Another);
