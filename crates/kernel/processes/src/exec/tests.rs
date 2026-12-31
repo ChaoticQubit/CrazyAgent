@@ -1293,14 +1293,11 @@ fn a_run_with_a_process_whose_memory_cannot_be_read_holds_too_much() {
     let runs = Runs::default();
     let owner = Owner(7);
     let id = scripted(&runs, owner, "/usr/bin/top -l 0 -s 1 >/dev/null & wait");
-    let until = Instant::now() + Duration::from_secs(10);
-    let mut over = Ok(false);
-    while over == Ok(false) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-        over = runs.holds_over(owner, id, u64::MAX);
-    }
+    let over = poll_until(Instant::now() + WAIT, || {
+        runs.holds_over(owner, id, u64::MAX) == Ok(true)
+    });
     assert_eq!(runs.stop(owner, id), Ok(()));
-    assert_eq!(over, Ok(true));
+    assert!(over, "a run that cannot be measured went on");
 }
 
 #[cfg(target_os = "linux")]
@@ -1309,11 +1306,10 @@ fn a_run_whose_memory_limit_is_refused_says_so() {
     let runs = Runs::default();
     let owner = Owner(8);
     let id = scripted(&runs, owner, "ulimit -H -d 1048576; echo y; sleep 60");
-    let until = Instant::now() + WAIT;
-    while runs.read(owner, id, 0).expect("read").data.is_empty() {
-        assert!(Instant::now() < until, "the limit was not lowered");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let lowered = poll_until(Instant::now() + WAIT, || {
+        !runs.read(owner, id, 0).expect("read").data.is_empty()
+    });
+    assert!(lowered, "the limit was not lowered");
     let set = runs.limit_memory(owner, id, 2 << 30);
     assert_eq!(runs.stop(owner, id), Ok(()));
     assert_eq!(set, Err(memory::MEMORY_UNLIMITED));
