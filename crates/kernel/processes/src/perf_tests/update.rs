@@ -1,9 +1,10 @@
+use crate::install::{curl_path, tar_path};
 use crate::perf_kit::{Row, SAMPLES, time};
 use crate::update::test_support::{joined, response, serve, unpacked, verified};
 use crate::update::{
     Channel, Unpacked, data_root, data_root_from, download, fail, inside_app_bundle, io_failure,
     is_newer, key_from_config, not_published, parse_manifest, public_key, read_channel,
-    service_command, service_step, swap, system_tool, target, unpack, verify_file, write_channel,
+    service_command, service_step, swap, target, unpack, verify_file, write_channel,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -87,7 +88,7 @@ fn release_tar(folder: &Path) -> PathBuf {
     engine(&content);
     let archive = folder.join("release.tar.gz");
     let made = crate::spawn_gate::status(
-        Command::new(system_tool("tar"))
+        Command::new(tar_path())
             .arg("-czf")
             .arg(&archive)
             .arg("-C")
@@ -199,10 +200,7 @@ fn update_calls() {
     time(&row("update.is_newer", FAST), SAMPLES, || {
         black_box(is_newer(black_box("0.2.1"), black_box(VERSION)).unwrap());
     });
-    time(&row("update.system_tool", FILES), SAMPLES, || {
-        black_box(system_tool(black_box("curl")));
-    });
-    let curl = system_tool("curl");
+    let curl = curl_path();
     time(&row("update.control.curl_version", ONE), SAMPLES, || {
         let mut command = Command::new(&curl);
         command

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use kernel_processes::install::{CURL, TAR};
+use kernel_processes::install::{curl_path, tar_path};
 use kernel_processes::run::file_sha256;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
@@ -360,7 +360,7 @@ impl Builds {
         staging: &Path,
         listing: &Path,
     ) -> Result<(), &'static str> {
-        let mut curl = Command::new(CURL);
+        let mut curl = Command::new(curl_path());
         curl.args(["-q", "-fsSL", "--proto", "=https,file", "--max-filesize"])
             .arg(pin.bytes.to_string())
             .arg("--max-time")
@@ -381,7 +381,7 @@ impl Builds {
         if file_sha256(archive).map_err(|_| STORE)? != pin.sha256 {
             return Err(MISMATCH);
         }
-        let mut list = Command::new(TAR);
+        let mut list = Command::new(tar_path());
         list.arg("-tzPf").arg(archive);
         let out = fs::File::create(listing).map_err(|_| STORE)?;
         if self.run(list, Some(out), UNPACK_LIMIT, None) != Some(0) {
@@ -389,7 +389,7 @@ impl Builds {
         }
         check_names(listing)?;
         private(staging).map_err(|_| STORE)?;
-        let mut unpack = Command::new(TAR);
+        let mut unpack = Command::new(tar_path());
         unpack
             .args(["--no-same-owner", "--no-same-permissions", "-xzf"])
             .arg(archive)

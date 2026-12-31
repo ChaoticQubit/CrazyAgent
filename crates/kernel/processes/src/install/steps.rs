@@ -1,11 +1,8 @@
 use super::{InstallRecipe, SystemManager, TEMPLATE_MISMATCH, Verb};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
-/// The curl every download runs.
-pub const CURL: &str = "/usr/bin/curl";
-/// The tar every archive unpack runs.
-pub const TAR: &str = "/usr/bin/tar";
 /// The most bytes one download may fetch.
 pub const ARCHIVE_BYTES_MAX: u64 = 128 * 1024 * 1024;
 /// The seconds curl may spend on one download.
@@ -22,6 +19,105 @@ const UV: &str = if cfg!(windows) { "uv.exe" } else { "uv" };
 pub const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
 const UV_RELEASE_PROGRAM: &str = "uv";
 const WINGET: &str = "winget.exe";
+
+/// The curl of this system: `/usr/bin/curl`.
+#[cfg(not(windows))]
+pub fn curl_path() -> PathBuf {
+    PathBuf::from("/usr/bin/curl")
+}
+
+/// The tar of this system: `/usr/bin/tar`.
+#[cfg(not(windows))]
+pub fn tar_path() -> PathBuf {
+    PathBuf::from("/usr/bin/tar")
+}
+
+/// This system's curl in an empty environment but for `PATH`. Output: the command, with no
+/// argument.
+#[cfg(not(windows))]
+pub fn system_curl() -> Command {
+    let mut command = Command::new(curl_path());
+    command.env_clear().env("PATH", "/usr/bin:/bin");
+    command
+}
+
+/// This system's tar in an empty environment but for `PATH`. Output: the command, with no
+/// argument.
+#[cfg(not(windows))]
+pub fn system_tar() -> Command {
+    let mut command = Command::new(tar_path());
+    command.env_clear().env("PATH", "/usr/bin:/bin");
+    command
+}
+
+/// The folder Windows ships its own programs in, named by the system and never by a variable
+/// or the search path.
+///
+/// # Panics
+///
+/// Panics when Windows does not name its system folder.
+#[cfg(windows)]
+fn system_folder() -> PathBuf {
+    crazyagent_win_sandbox::system_folder().expect("Windows names its system folder")
+}
+
+/// The curl that Windows ships in its system folder.
+///
+/// # Panics
+///
+/// Panics when Windows does not name its system folder.
+#[cfg(windows)]
+pub fn curl_path() -> PathBuf {
+    system_folder().join("curl.exe")
+}
+
+/// The tar that Windows ships in its system folder.
+///
+/// # Panics
+///
+/// Panics when Windows does not name its system folder.
+#[cfg(windows)]
+pub fn tar_path() -> PathBuf {
+    system_folder().join("tar.exe")
+}
+
+/// The curl that Windows ships, in an empty environment but for the Windows folder Winsock
+/// reads and the system folder as `PATH`. Output: the command, with no argument.
+///
+/// # Panics
+///
+/// Panics when Windows does not name its system folder.
+#[cfg(windows)]
+pub fn system_curl() -> Command {
+    in_system_folder_only(curl_path())
+}
+
+/// The tar that Windows ships, in an empty environment but for the Windows folder and the
+/// system folder as `PATH`. Output: the command, with no argument.
+///
+/// # Panics
+///
+/// Panics when Windows does not name its system folder.
+#[cfg(windows)]
+pub fn system_tar() -> Command {
+    in_system_folder_only(tar_path())
+}
+
+/// A program in an empty environment but for the Windows folder and the system folder as
+/// `PATH`. Input: the program. Output: the command, with no argument.
+#[cfg(windows)]
+fn in_system_folder_only(program: PathBuf) -> Command {
+    let system = system_folder();
+    let windows = system
+        .parent()
+        .expect("the system folder is inside Windows");
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env("SystemRoot", windows)
+        .env("PATH", &system);
+    command
+}
 
 const PROGRAM: u16 = 1;
 const ARCHIVE: u16 = 1 << 1;
@@ -307,7 +403,7 @@ fn brew(
 }
 
 /// The curl download into the archive file, then the tar unpack into the out folder, with
-/// the member last when one is named. Windows names no curl or tar yet, so there it is
+/// the member last when one is named. No download is run on Windows yet, so there it is
 /// refused. Inputs: the paths and the member. Output: the two steps, or
 /// `install_template_mismatch` on Windows or for a source that fails today's pin check.
 fn fetched(paths: &InstallPaths, member: Option<&str>) -> Result<Vec<Step>, &'static str> {
@@ -331,7 +427,7 @@ fn fetched(paths: &InstallPaths, member: Option<&str>) -> Result<Vec<Step>, &'st
     unpack.extend(member.map(OsString::from));
     Ok(vec![
         step(
-            PathBuf::from(CURL),
+            curl_path(),
             vec![
                 "-q".into(),
                 "-fsSL".into(),
@@ -346,7 +442,7 @@ fn fetched(paths: &InstallPaths, member: Option<&str>) -> Result<Vec<Step>, &'st
                 source.into(),
             ],
         ),
-        step(PathBuf::from(TAR), unpack),
+        step(tar_path(), unpack),
     ])
 }
 
