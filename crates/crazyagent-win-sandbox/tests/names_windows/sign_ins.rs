@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::os::windows::io::FromRawHandle;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authentication::Identity::{
     AcquireCredentialsHandleW, DeleteSecurityContext, FreeCredentialsHandle, ISC_REQ_CONNECTION,
@@ -144,6 +144,7 @@ fn said_by(program: &str, args: &[&str], entry: &str) -> String {
     let system = std::env::var("SystemRoot").unwrap();
     match Command::new(format!(r"{system}\System32\{program}"))
         .args(args)
+        .stdin(Stdio::inherit())
         .output()
     {
         Ok(done) => {

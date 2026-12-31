@@ -154,12 +154,13 @@ fn exit_within(process: &impl AsRawHandle, limit: u32) -> Option<u32> {
 }
 
 /// Starts a program that shares this one's output. Inputs: its line, the flags, and its access list
-/// or none for Windows' own. Output: the process, its first thread and its number.
+/// or none for Windows' own. Output: the process, its first thread and its number, or the Windows
+/// error code.
 fn created(
     line: &str,
     flags: u32,
     list: Option<&SECURITY_ATTRIBUTES>,
-) -> (OwnedHandle, OwnedHandle, u32) {
+) -> Result<(OwnedHandle, OwnedHandle, u32), i32> {
     let output: HANDLE = std::io::stdout().as_raw_handle();
     // SAFETY: the handle is this process's own output.
     unsafe { SetHandleInformation(output, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
@@ -185,14 +186,16 @@ fn created(
             &mut made,
         )
     };
-    assert_ne!(started, 0, "{line}: {}", Error::last_os_error());
+    if started == 0 {
+        return Err(last_code());
+    }
     assert_ne!(made.hThread, null_mut());
     // SAFETY: both handles are new and owned here alone.
     unsafe {
-        (
+        Ok((
             OwnedHandle::from_raw_handle(made.hProcess),
             OwnedHandle::from_raw_handle(made.hThread),
             made.dwProcessId,
-        )
+        ))
     }
 }
