@@ -168,6 +168,25 @@ fn a_cache_is_shared_only_on_one_account_and_with_the_same_reach() {
 }
 
 #[test]
+fn only_the_launch_of_an_agent_makes_an_agents_sandbox() {
+    let folders = prepared();
+    let agents = launch(
+        AgentAccess::Sandboxed,
+        ToolCacheScope::Shared,
+        SharedAccess::ReadOnly,
+        "a1",
+    );
+    let others = LaunchPaths {
+        agent: None,
+        ..agents.clone()
+    };
+    for (paths, expected) in [(agents, true), (others, false)] {
+        let installed = build(&folders, &paths).unwrap();
+        assert_eq!(installed.sandbox().is_agents(), expected);
+    }
+}
+
+#[test]
 fn an_own_clone_never_shares_a_cache_with_a_linked_worktree() {
     let folders = prepared();
     let clone = folders.project.join(".crazyagent/worktrees/c");

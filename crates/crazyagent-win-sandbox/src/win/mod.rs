@@ -11,6 +11,7 @@ mod listeners;
 mod name;
 mod owner;
 pub(crate) mod pipe;
+mod places;
 pub(crate) mod private;
 mod pty;
 mod record;
@@ -23,9 +24,10 @@ pub use images::runs_under;
 pub use listeners::listener_beside;
 pub use name::final_name;
 pub use owner::{
-    changeable_part, elevated, elevated_on_request, owner_only, program_trusted,
-    unreadable_drive_root, unreadable_read_root, unreadable_root,
+    administrators_only, changeable_part, elevated, elevated_on_request, owner_only,
+    program_trusted, unreadable_drive_root, unreadable_read_root, unreadable_root,
 };
+pub use places::{Place, PlaceError, closed_to_agents, fixed_drives};
 pub use system::system_folder;
 pub use tree::ProcessTree;
 

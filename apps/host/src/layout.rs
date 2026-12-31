@@ -752,6 +752,9 @@ pub(crate) fn agent_sandbox_running(
         sandbox = sandbox.guard_retained(root)?;
     }
     sandbox = sandbox.guard_retained(layout.hooks_root())?;
+    if paths.starts_agent() {
+        sandbox = sandbox.for_agent();
+    }
     let sandbox = match checkout {
         Checkout::Linked => sandbox.confine_to_worktree(worktree)?,
         #[cfg(unix)]

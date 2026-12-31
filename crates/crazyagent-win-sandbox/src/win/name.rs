@@ -3,7 +3,7 @@ use std::io;
 use std::os::windows::io::AsRawHandle;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
-    VOLUME_NAME_DOS, VOLUME_NAME_NT,
+    VOLUME_NAME_DOS, VOLUME_NAME_GUID, VOLUME_NAME_NT,
 };
 
 const NAME_UNITS_START: usize = 512;
@@ -30,6 +30,18 @@ pub fn dos_name(file: &File) -> io::Result<Vec<u16>> {
         file,
         NAME_UNITS_START,
         FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+    )
+}
+
+/// The real place of an open file or folder on its volume's lasting name, such as
+/// `\\?\Volume{...}\work`, which stays the same when the drive gets another letter; a drive's
+/// top folder ends right after the first backslash behind the brace. Input: the open file or
+/// folder. Output: the name in UTF-16 units with no ending zero, or the I/O error.
+pub(super) fn volume_name(file: &File) -> io::Result<Vec<u16>> {
+    read_name(
+        file,
+        NAME_UNITS_START,
+        FILE_NAME_NORMALIZED | VOLUME_NAME_GUID,
     )
 }
 
