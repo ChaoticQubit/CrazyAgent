@@ -736,7 +736,7 @@ fn an_agent_call_answers_while_another_write_holds_the_lock() {
 #[cfg(windows)]
 #[test]
 fn agents_and_their_terminals_are_refused_on_windows() {
-    assert!(!cfg!(windows_agents), "no app and no row is built with it");
+    const { assert!(!cfg!(windows_agents), "no app and no row is built with it") };
     let (_root, _writer, dispatch) = rig();
     let start = r#"{"project":"one","harness":"claude-code","task":"say hi"}"#;
     for (phase, cap, input) in [
