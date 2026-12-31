@@ -28,6 +28,8 @@ use serde::{Deserialize, Serialize};
 mod cache_tests;
 pub(crate) mod caches;
 mod choices;
+#[cfg(all(test, target_os = "macos"))]
+mod copies_tests;
 mod files;
 #[cfg(all(test, target_os = "macos"))]
 mod led_tests;

@@ -153,6 +153,7 @@ impl ProjectSandbox {
             }
             text.push_str(")\n");
         }
+        text.push_str(&self.hidden_copies_rule());
         if !self.kept_out.is_empty() {
             text.push_str(KEPT_OUT_DENY);
             for path in &self.kept_out {
