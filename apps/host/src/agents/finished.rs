@@ -137,7 +137,9 @@ impl AgentCaps {
             false => Ok(Some(Told::CopyStays)),
         });
         let told = match done {
-            Ok(None) => return kept::forget(self.layout.state_root(), &record.id),
+            Ok(None) => {
+                return held.apart(|| kept::forget(self.layout.state_root(), &record.id));
+            }
             Ok(Some(told)) => told,
             Err(code) => {
                 eprintln!("agents_cleanup_failed id={} code={code}", record.id);
