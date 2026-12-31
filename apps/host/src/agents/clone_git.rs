@@ -61,6 +61,16 @@ pub(super) struct Copy<'a> {
     pub(super) root: &'a Path,
     pub(super) id: &'a str,
     pub(super) base: &'a str,
+    /// Whether the time for the work is over, asked for each file and folder of it.
+    pub(super) over: &'a dyn Fn() -> bool,
+}
+
+/// Refuses work whose time is over.
+fn in_time(over: &dyn Fn() -> bool) -> Result<(), &'static str> {
+    match over() {
+        true => Err(UNSAFE),
+        false => Ok(()),
+    }
 }
 
 impl Copy<'_> {
@@ -80,9 +90,9 @@ impl Copy<'_> {
     ///
     /// # Errors
     ///
-    /// The code of what was found, or `agents_copy_unsafe` when it cannot be told.
+    /// The code of what was found, or `agents_copy_unsafe` when it cannot be told in time.
     pub(super) fn judged(&self) -> Result<(), &'static str> {
-        alone(self.folder()?.as_fd(), FOLDERS_MAX, None)?;
+        alone(self.folder()?.as_fd(), FOLDERS_MAX, None, self.over)?;
         under_way::keep(self.admin()?.as_fd(), None)
     }
 
@@ -95,11 +105,12 @@ impl Copy<'_> {
     ///
     /// # Errors
     ///
-    /// A fixed code, with the copy as it was, when some of the work cannot be kept safely.
+    /// A fixed code, with the copy as it was, when some of the work cannot be kept safely or in
+    /// time.
     pub(super) fn renewed(&self, put_away: &dyn Fn(&Path)) -> Result<(), &'static str> {
         let copy = self.folder()?;
         let old = files::inside(copy.as_fd(), GIT)?.ok_or(UNSAFE)?;
-        alone(copy.as_fd(), FOLDERS_MAX, Some(old.as_fd()))?;
+        alone(copy.as_fd(), FOLDERS_MAX, Some(old.as_fd()), self.over)?;
         let admin = self.admin()?;
         let at = self.root.join(GIT).join("worktrees").join(self.id);
         for (name, _) in files::entries(admin.as_fd())? {
@@ -111,7 +122,7 @@ impl Copy<'_> {
         let place = files::made(admin.as_fd(), name.as_str())?;
         let new = files::made(place.as_fd(), GIT)?;
         let done = super::own_branch::settings(new.as_fd(), self.root, self.base)
-            .and_then(|()| carried(old.as_fd(), new.as_fd()))
+            .and_then(|()| carried(old.as_fd(), new.as_fd(), self.over))
             .and_then(|()| {
                 swapped(
                     admin.as_fd(),
@@ -179,7 +190,14 @@ fn swapped(
 
 /// Refuses a folder with another repository anywhere below it, a `.git` of any kind as the
 /// volume finds the name. The folder `own`, the copy's own git folder, is not looked in.
-fn alone(at: BorrowedFd<'_>, depth: u32, own: Option<BorrowedFd<'_>>) -> Result<(), &'static str> {
+fn alone(
+    at: BorrowedFd<'_>,
+    depth: u32,
+    own: Option<BorrowedFd<'_>>,
+    over: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
+    super::land::steps::did("look through");
+    in_time(over)?;
     for (name, kind) in files::entries(at)? {
         if kind != Kind::Folder {
             continue;
@@ -194,13 +212,17 @@ fn alone(at: BorrowedFd<'_>, depth: u32, own: Option<BorrowedFd<'_>>) -> Result<
         if depth == 0 {
             return Err(UNSAFE);
         }
-        alone(next.as_fd(), depth - 1, None)?;
+        alone(next.as_fd(), depth - 1, None, over)?;
     }
     Ok(())
 }
 
 /// Copies the agent's work from one git folder into another that holds the host's settings.
-fn carried(old: BorrowedFd<'_>, new: BorrowedFd<'_>) -> Result<(), &'static str> {
+fn carried(
+    old: BorrowedFd<'_>,
+    new: BorrowedFd<'_>,
+    over: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
     for name in OTHERS {
         if let Some(found) = files::inside(old, name)?
             && !files::entries(found.as_fd())?.is_empty()
@@ -232,21 +254,21 @@ fn carried(old: BorrowedFd<'_>, new: BorrowedFd<'_>) -> Result<(), &'static str>
     }
     let refs = files::inside(old, "refs")?.ok_or(UNSAFE)?;
     let kept = files::inside(new, "refs")?.ok_or(UNSAFE)?;
-    tree(refs.as_fd(), kept.as_fd(), FOLDERS_MAX, reference)?;
+    tree(refs.as_fd(), kept.as_fd(), FOLDERS_MAX, reference, over)?;
     if let Some(logs) = files::inside(old, "logs")? {
         let kept = files::made(new, "logs")?;
-        tree(logs.as_fd(), kept.as_fd(), FOLDERS_MAX, files::copy)?;
+        tree(logs.as_fd(), kept.as_fd(), FOLDERS_MAX, files::copy, over)?;
     }
     if let Some(large) = files::inside(old, "lfs")? {
         let kept = files::made(new, "lfs")?;
         if let Some(large) = files::inside(large.as_fd(), "objects")? {
             let kept = files::made(kept.as_fd(), "objects")?;
-            tree(large.as_fd(), kept.as_fd(), FOLDERS_MAX, large_file)?;
+            tree(large.as_fd(), kept.as_fd(), FOLDERS_MAX, large_file, over)?;
         }
     }
     let objects = files::inside(old, "objects")?.ok_or(UNSAFE)?;
     let kept = files::inside(new, "objects")?.ok_or(UNSAFE)?;
-    stored(objects.as_fd(), kept.as_fd())
+    stored(objects.as_fd(), kept.as_fd(), over)
 }
 
 /// Copies a file whose text `fits`, when there is one.
@@ -284,8 +306,11 @@ fn tree(
     to: BorrowedFd<'_>,
     depth: u32,
     each: Each,
+    over: &dyn Fn() -> bool,
 ) -> Result<(), &'static str> {
     for (name, kind) in files::entries(from)? {
+        super::land::steps::did("carry");
+        in_time(over)?;
         match kind {
             Kind::File if name.to_bytes().ends_with(b".lock") => {}
             Kind::File => each(from, to, &name)?,
@@ -295,7 +320,7 @@ fn tree(
                     Some(into) => into,
                     None => files::made(to, name.as_c_str())?,
                 };
-                tree(below.as_fd(), into.as_fd(), depth - 1, each)?;
+                tree(below.as_fd(), into.as_fd(), depth - 1, each, over)?;
             }
             _ => return Err(UNSAFE),
         }
@@ -304,7 +329,11 @@ fn tree(
 }
 
 /// Copies the objects and packs of a store, by the names git gives them.
-fn stored(from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Result<(), &'static str> {
+fn stored(
+    from: BorrowedFd<'_>,
+    to: BorrowedFd<'_>,
+    over: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
     let named = |folder: &str, name: &[u8]| match folder {
         "pack" => [&b".pack"[..], b".idx"].iter().any(|end| {
             name.strip_prefix(b"pack-")
@@ -320,6 +349,8 @@ fn stored(from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Result<(), &'static str> 
         };
         let into = files::inside(to, folder.as_str())?.ok_or(UNSAFE)?;
         for (name, _) in files::entries(at.as_fd())? {
+            super::land::steps::did("carry");
+            in_time(over)?;
             if named(&folder, name.to_bytes()) {
                 files::copy(at.as_fd(), into.as_fd(), &name)?;
             }

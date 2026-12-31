@@ -40,6 +40,7 @@ impl Project {
             root: &self.root,
             id: ID,
             base: COMMIT,
+            over: &|| false,
         }
         .renewed(&|folder| {
             let away = self.away();

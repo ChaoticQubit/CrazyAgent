@@ -125,8 +125,8 @@ impl AgentCaps {
 
     /// Takes back a start that never ran: its copy, its branch and its record. A copy that
     /// will not go keeps its record, so the owner still sees it.
-    pub(super) fn abandon(&self, held: &mut Held, record: &Record) {
-        let gone = self.remove_copy(record).and_then(|()| {
+    pub(super) fn abandon(&self, held: &mut super::turn::Turn<'_>, record: &Record) {
+        let gone = held.apart(|| self.remove_copy(record)).and_then(|()| {
             held.records
                 .remove(&record.id)
                 .map_err(|_| "agents_record_write_failed")

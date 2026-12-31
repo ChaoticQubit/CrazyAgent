@@ -233,7 +233,7 @@ impl AgentCaps {
     }
 
     /// Ends the untouched session seen longest ago when every place is taken.
-    pub(super) fn make_room(&self, held: &mut Held) -> Result<(), Refusal> {
+    pub(super) fn make_room(&self, held: &mut super::turn::Turn<'_>) -> Result<(), Refusal> {
         let taken = held.live.values().filter(|live| live.account.is_some());
         if taken.count() < RUNNING_MAX {
             return Ok(());
@@ -245,14 +245,18 @@ impl AgentCaps {
             .min_by_key(|(_, live)| live.read_at)
             .map(|(id, _)| id.clone());
         match oldest {
-            Some(id) => self.halt(held, &id),
+            Some(id) => self.halt_untouched(held, &id),
             None => Ok(()),
         }
     }
 
     /// Ends every untouched session whose terminal nothing has read for [`UNSEEN_FOR`].
     /// Input: the time now.
-    pub(super) fn end_unseen(&self, held: &mut Held, now: Instant) -> Result<(), Refusal> {
+    pub(super) fn end_unseen(
+        &self,
+        held: &mut super::turn::Turn<'_>,
+        now: Instant,
+    ) -> Result<(), Refusal> {
         let unseen: Vec<String> = held
             .live
             .iter()
@@ -260,7 +264,9 @@ impl AgentCaps {
             .filter(|(_, live)| now.saturating_duration_since(live.read_at) >= UNSEEN_FOR)
             .map(|(id, _)| id.clone())
             .collect();
-        unseen.iter().try_for_each(|id| self.halt(held, id))
+        unseen
+            .iter()
+            .try_for_each(|id| self.halt_untouched(held, id))
     }
 }
 

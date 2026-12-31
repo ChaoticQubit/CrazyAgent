@@ -120,7 +120,7 @@ impl AgentCaps {
 
     /// Ends the run of an agent the owner stopped while it launched. The start that fails
     /// gives the account back, so the run lets go of it first.
-    fn still_wanted(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+    fn still_wanted(&self, held: &mut Turn<'_>, id: &str) -> Result<(), Refusal> {
         Self::wanted(held, id).or_else(|stopped| {
             if let Some(live) = held.live.get_mut(id) {
                 live.account = None;
@@ -131,7 +131,7 @@ impl AgentCaps {
 
     /// Saves the record of a run that has just started. A run whose record cannot be saved
     /// is ended, since nothing would show it. Its account is then the caller's to give back.
-    pub(super) fn keep_run(&self, held: &mut Held, record: Record) -> Result<(), Refusal> {
+    pub(super) fn keep_run(&self, held: &mut Turn<'_>, record: Record) -> Result<(), Refusal> {
         #[cfg(test)]
         self.at(super::pending::Moment::Launched);
         let id = record.id.clone();
