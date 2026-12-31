@@ -259,6 +259,8 @@ struct Held {
     unkept: HashMap<String, land::lost::Lost>,
     /// The agent whose copy the change that has the turn decides on, which no read looks at.
     deciding: Option<String>,
+    /// Whether that decision opens the agent again, so that not even its closed changes are read.
+    reopens: bool,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -343,6 +345,7 @@ impl AgentCaps {
                 starts: pending::Starts::default(),
                 unkept: HashMap::new(),
                 deciding: None,
+                reopens: false,
             }),
         };
         caps.settle_cut_off();
@@ -1103,13 +1106,11 @@ impl agents::Provide for AgentCaps {
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let (mut held, _still) = self.change_of(&id)?;
-        self.restored(&mut held, &id)
+        self.restored(&id)
     }
 
     fn undo(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let (mut held, _still) = self.change_of(&id)?;
-        self.undone(&mut held, &id)
+        self.undone(&id)
     }
 
     fn update(&self, _: &'static str, id: String) -> Result<(), Refusal> {

@@ -70,6 +70,10 @@ pub(crate) const DETACHED: &str = "agents_head_detached";
 /// agent, which is longer than looking again through a large copy takes.
 pub(crate) const COPY_WITHIN: Duration = Duration::from_secs(20);
 
+/// The longest a change of the project's files, or making an agent's copy again, takes until it is
+/// given up and taken back.
+const CHANGE_WITHIN: Duration = Duration::from_secs(240);
+
 /// The most memory the processes of one git run hold together. A merge of a text file of short
 /// lines holds about ten times its size, so files of up to about 200 MB merge.
 const MEMORY_MAX: u64 = 2 << 30;
@@ -83,6 +87,8 @@ const LOCK_LEFT: Duration = Duration::from_secs(60 * 60);
 pub(crate) struct Limits {
     /// The longest the runs that read an agent's copy for one call take together.
     pub(crate) copy_within: Duration,
+    /// The longest changing the project's files or making a copy again takes.
+    pub(crate) change_within: Duration,
     /// The most bytes of memory one run holds.
     pub(crate) memory: u64,
     /// The most bytes of one run's answer that are kept.
@@ -96,6 +102,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             copy_within: COPY_WITHIN,
+            change_within: CHANGE_WITHIN,
             memory: MEMORY_MAX,
             output: OUTPUT_BYTES_MAX,
             lock_left: LOCK_LEFT,

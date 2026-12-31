@@ -273,14 +273,19 @@ impl<'a> Swap<'a> {
         Ok((entries.collect(), folders.collect()))
     }
 
-    /// Moves the owner's files out and the new ones in. Output: done, or why it stopped part
-    /// way, which [`Self::undo`] takes back.
-    pub(super) fn switch(&self) -> Result<(), &'static str> {
+    /// Moves the owner's files out and the new ones in. Input: whether the time for it is over,
+    /// asked before each. Output: done, or why it stopped part way, which [`Self::undo`] takes back.
+    pub(super) fn switch(&self, over: impl Fn() -> bool) -> Result<(), &'static str> {
+        let in_time = || match over() {
+            true => Err(UNWRITTEN),
+            false => Ok(()),
+        };
         let mut taken = BTreeSet::new();
         let mut emptied = BTreeSet::new();
         for entry in self.list.entries.iter().rev() {
             let path = entry.path.0.as_slice();
             if entry.now == Now::Nothing {
+                in_time()?;
                 match &entry.was {
                     Was::Thing(_, mark) => self.aside(path, *mark, &mut taken)?,
                     Was::Folder(_) => drop(self.project.remove_empty(path)),
@@ -304,6 +309,7 @@ impl<'a> Swap<'a> {
             if entry.now == Now::Nothing {
                 continue;
             }
+            in_time()?;
             match &entry.was {
                 Was::Thing(_, mark) => self.aside(path, *mark, &mut taken)?,
                 Was::Folder(_) if matches!(entry.now, Now::Thing(_)) => {
