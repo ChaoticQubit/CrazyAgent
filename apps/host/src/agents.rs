@@ -1065,8 +1065,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn update(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id))?;
-        self.updated(&mut self.held(), &id)
+        self.updated(&id)
     }
 
     fn branches(&self, _: &'static str, project: String) -> Result<BranchList, Refusal> {
