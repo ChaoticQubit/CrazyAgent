@@ -142,11 +142,12 @@ function movedSince(id: string, why = "The agent's files changed since you read 
 }
 
 /** Discards only the changes on screen: the host refuses a set that is no longer them. Files
- * it cannot keep are named, and a second press goes on without those that were read. Inputs:
+ * it cannot keep are named, and a second press goes on without those that were read. Changes
+ * the host could not show are discarded as such, with no tree. Inputs:
  * the host, the set and the files that were read, none for the first press. */
 async function discardChanges(host: Host, id: string, read: readonly string[] | null): Promise<void> {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
-  if (tree === "") {
+  if (tree === "" && !(page.shown.id === id && page.shown.unread)) {
     page.problem = "Read the changes, then discard them.";
   } else if (!(await unchanged(host, page.shown)).same && page.shown.newer) {
     movedSince(id);
@@ -156,7 +157,7 @@ async function discardChanges(host: Host, id: string, read: readonly string[] | 
     page.unkept = code === "agents_ignored_files_not_kept" ? await lost(host, id) : NOTHING;
     if (code === "agents_changes_moved") {
       movedSince(id);
-    } else if (!discarded.ok && code === "agents_changes_moved_after_stop") {
+    } else if (!discarded.ok && (code === "agents_changes_moved_after_stop" || code === "agents_copy_unread")) {
       movedSince(id, words(discarded.refusal));
     } else if (settled(discarded, read === null
       ? "Discarded. You can restore these changes."
@@ -202,7 +203,7 @@ async function acceptChanges(host: Host, id: string, message: string): Promise<v
     return;
   }
   page.note = "";
-  if (!accepted.ok && code === "agents_index_left_old") {
+  if (!accepted.ok && (code === "agents_index_left_old" || code === "agents_copy_unread")) {
     page.draft = none(page.draft.turn);
     page.problem = words(accepted.refusal);
     forget();

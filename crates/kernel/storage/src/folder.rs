@@ -137,6 +137,40 @@ fn lacks(_: Step) -> bool {
     false
 }
 
+#[cfg(any(test, feature = "test-support"))]
+type Seen = fn(&'static str);
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static SEEN: std::cell::Cell<Option<Seen>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tells of each call this thread makes of the disk while `run` runs. Inputs: what is told the
+/// kind of each call, and what runs.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seeing<T>(seen: Seen, run: impl FnOnce() -> T) -> T {
+    struct Over(Option<Seen>);
+    impl Drop for Over {
+        fn drop(&mut self) {
+            SEEN.set(self.0);
+        }
+    }
+    let _over = Over(SEEN.replace(Some(seen)));
+    run()
+}
+
+/// Tells of one call of the disk. Input: its kind.
+#[cfg(all(unix, any(test, feature = "test-support")))]
+fn did(what: &'static str) {
+    if let Some(seen) = SEEN.get() {
+        seen(what);
+    }
+}
+
+/// Tells of one call of the disk. Input: its kind.
+#[cfg(all(unix, not(any(test, feature = "test-support"))))]
+fn did(_: &'static str) {}
+
 /// A path as the parts before its last one, and the last one, or an error for a path that
 /// could name anything but an entry below.
 fn split(path: &[u8]) -> io::Result<(&[u8], &[u8])> {

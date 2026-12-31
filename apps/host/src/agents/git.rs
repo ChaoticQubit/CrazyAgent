@@ -8,7 +8,9 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use kernel_processes::exec::{Apart, Ending, Owner, Runs, Said};
+use kernel_processes::exec::{
+    Apart, End, Ending, INPUT_CLOSED, INPUT_FULL, Owner, RUN_ENDED, RunId, Runs, Said,
+};
 use kernel_sandbox::host::GitGap;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::diff::DIFF_BYTES_MAX;
@@ -55,12 +57,51 @@ const POLL: Duration = Duration::from_millis(2);
 /// folder has taken that folder's index lock.
 const RUN_LEAST: Duration = Duration::from_secs(1);
 
+/// The longest a run that was ended is waited for until its end is seen.
+const END_WITHIN: Duration = Duration::from_secs(5);
+
+/// What git says last when the system gave it no more memory.
+const STARVED: &[u8] = b"fatal: Out of memory";
+
 /// The refusal while the project is on no branch.
 pub(crate) const DETACHED: &str = "agents_head_detached";
 
 /// The longest the git runs that read an agent's copy take together while the host holds every
 /// agent, which is longer than looking again through a large copy takes.
 pub(crate) const COPY_WITHIN: Duration = Duration::from_secs(20);
+
+/// The most memory the processes of one git run hold together. A merge of a text file of short
+/// lines holds about ten times its size, so files of up to about 200 MB merge.
+const MEMORY_MAX: u64 = 2 << 30;
+
+/// The least age of an index lock that counts as left. A commit of the owner's in the copy holds one
+/// for as long as its editor is open.
+const LOCK_LEFT: Duration = Duration::from_secs(60 * 60);
+
+/// What the host's git may take of the computer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    /// The longest the runs that read an agent's copy for one call take together.
+    pub(crate) copy_within: Duration,
+    /// The most bytes of memory one run holds.
+    pub(crate) memory: u64,
+    /// The most bytes of one run's answer that are kept.
+    pub(crate) output: usize,
+    /// How long ago a git that is gone must have taken the index of a copy for it to be freed while
+    /// this computer runs on.
+    pub(crate) lock_left: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            copy_within: COPY_WITHIN,
+            memory: MEMORY_MAX,
+            output: OUTPUT_BYTES_MAX,
+            lock_left: LOCK_LEFT,
+        }
+    }
+}
 
 /// Whether a failure says that git could not start here, and so nothing of what it was to read.
 pub(crate) fn unstarted(code: &str) -> bool {
@@ -94,20 +135,32 @@ const RUNS_PROGRAMS: &str = "agents_repo_runs_programs";
 /// The most bytes of a run's input sent at once.
 const INPUT_BYTES: usize = 16 * 1024;
 
+/// Whether a line of a listing is kept.
+type Takes = fn(&[u8]) -> bool;
+
 /// The host's git: every run is one landing verb, started through `exec_cap` with the git
 /// kind's variables inside a sandbox of its own over the project.
 pub(crate) struct Git<'a> {
+    /// Which lines of a listing are kept as it arrives, so that they alone count against the cap.
+    sift: Cell<Option<Takes>>,
     pub(crate) layout: &'a HostLayout,
     pub(crate) exec: &'a ExecCaps,
     pub(crate) runs: &'a Runs,
     pub(crate) root: &'a Path,
     /// The longest one run is waited for.
     pub(crate) wait_max: Duration,
-    /// The longest the runs that read an agent's copy for one call take together.
-    pub(crate) copy_within: Duration,
+    pub(crate) limits: Limits,
+    /// Whether the caller wants no more of this git, asked while a run goes on.
+    pub(crate) quit: Option<&'a dyn Fn() -> bool>,
     /// When all of its runs together are over.
     until: Cell<Option<Instant>>,
     cut: Cell<bool>,
+    /// Whether the last run was not seen to end.
+    left: Cell<bool>,
+    /// Whether the last run ended without an answer of its own, as one that is killed does.
+    broken: Cell<bool>,
+    /// Whether the last run writes the index of a copy and another git held it as it began.
+    locked: Cell<bool>,
     owner: OnceCell<Identity>,
     hooks: RefCell<Vec<Hooks>>,
 }
@@ -118,6 +171,23 @@ struct Hooks {
     gitdir: PathBuf,
     everywhere: bool,
     names: Vec<String>,
+}
+
+/// Drops the NUL-ended lines `keep` does not take from those `out` has in full past `whole`.
+/// Output: where the line not yet ended begins.
+fn sift(out: &mut Vec<u8>, whole: usize, keep: Takes) -> usize {
+    let (mut kept, mut start) = (whole, whole);
+    while let Some(end) = out[start..].iter().position(|byte| *byte == 0) {
+        let next = start + end + 1;
+        if keep(&out[start..next]) {
+            out.copy_within(start..next, kept);
+            kept += next - start;
+        }
+        start = next;
+    }
+    out.copy_within(start.., kept);
+    out.truncate(kept + out.len() - start);
+    kept
 }
 
 /// The most bytes logged of what a failed git run printed, and of what it said.
@@ -135,6 +205,14 @@ pub(crate) struct Ran {
 fn logged(said: &Said) -> String {
     let from = said.data.len().saturating_sub(LOGGED_BYTES_MAX);
     String::from_utf8_lossy(&said.data[from..]).into_owned()
+}
+
+/// Whether a git ended since the system gave it no more memory. Inputs: its exit code and what
+/// it said.
+fn starved(code: i32, said: &Said) -> bool {
+    const DIED: i32 = 128;
+    let mut lines = said.data.split(|byte| *byte == b'\n');
+    code == DIED && lines.any(|line| line.starts_with(STARVED))
 }
 
 impl Ran {
@@ -191,9 +269,14 @@ impl<'a> Git<'a> {
             runs,
             root,
             wait_max,
-            copy_within: COPY_WITHIN,
+            limits: Limits::default(),
+            quit: None,
             until: Cell::new(None),
             cut: Cell::new(false),
+            left: Cell::new(false),
+            broken: Cell::new(false),
+            locked: Cell::new(false),
+            sift: Cell::new(None),
             owner: OnceCell::new(),
             hooks: RefCell::default(),
         }
@@ -221,6 +304,18 @@ impl<'a> Git<'a> {
     /// Whether the last run was refused or stopped for a limit.
     pub(crate) fn cut(&self) -> bool {
         self.cut.get()
+    }
+
+    /// Whether the last run was to write the index of a copy that another git held.
+    pub(crate) fn locked(&self) -> bool {
+        self.locked.get()
+    }
+
+    /// Whether the time its runs have together is over.
+    pub(crate) fn over(&self) -> bool {
+        self.until
+            .get()
+            .is_some_and(|until| Instant::now() >= until)
     }
 
     /// What a verb that writes to a file wrote there, read from the run's own home so that
@@ -307,6 +402,15 @@ impl<'a> Git<'a> {
         self.run(verb)?.ok()
     }
 
+    /// The lines of a listing of NUL-ended lines that `keep` takes, however long the listing is.
+    /// Inputs: the verb and `keep`. Output: the bytes, or the failure.
+    pub(crate) fn sifted(&self, verb: &Verb, keep: Takes) -> Result<Vec<u8>, &'static str> {
+        self.sift.set(Some(keep));
+        let out = self.output(verb);
+        self.sift.set(None);
+        out
+    }
+
     /// The identity the repository names for the owner's commits, else the engine's. It is
     /// read once for one `Git`, so every commit of one change carries the same. Output: the
     /// identity.
@@ -372,11 +476,11 @@ impl<'a> Git<'a> {
         enough: impl Fn(&Path) -> bool,
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
-        let over = self
-            .until
-            .get()
-            .is_some_and(|until| Instant::now() >= until);
+        let over = self.over();
         self.cut.set(over);
+        self.left.set(false);
+        self.broken.set(false);
+        self.locked.set(false);
         if over {
             return Err(FAILED);
         }
@@ -392,8 +496,15 @@ impl<'a> Git<'a> {
             .and_then(|verb| Ok((self.named_for(&verb)?, verb)))
             .inspect(|(_, verb)| {
                 git_began(verb);
-                if let Verb::StageAll { lease, .. } | Verb::WriteTree { lease } = verb {
-                    locked = Some(lease.gitdir.join("index.lock"));
+                if let Verb::StageAll { lease, .. }
+                | Verb::IndexInfo { lease }
+                | Verb::WriteTree { lease } = verb
+                {
+                    let lock = lease.gitdir.join("index.lock");
+                    let none = fs::symlink_metadata(&lock)
+                        .is_err_and(|error| error.kind() == ErrorKind::NotFound);
+                    self.locked.set(!none);
+                    locked = none.then_some(lock);
                 }
             })
             .and_then(|(hooks, verb)| {
@@ -409,7 +520,8 @@ impl<'a> Git<'a> {
                 self.confined(&installed, &leaves, program, words, input, &enough)
             })
             .and_then(|ran| then(&leaves.home, ran));
-        if let Some(lock) = locked.filter(|_| self.cut()) {
+        let ended = (self.cut() || self.broken.get()) && !self.left.get();
+        if let Some(lock) = locked.filter(|_| ended) {
             let _ = fs::remove_file(lock);
         }
         torn_down(&leaves.folder, &leaves.profile);
@@ -498,49 +610,112 @@ impl<'a> Git<'a> {
         command.args(words).current_dir(self.root);
         let confined = kernel_exec_cap::confined_git(installed, self.root, &command)?;
         let run = kernel_exec_cap::start_apart(self.runs, leaves.owner, confined)?;
-        let given = if input.is_empty() {
-            Ok(())
-        } else {
-            let mut parts = input.chunks(INPUT_BYTES).chain([&[][..]]);
-            parts.try_for_each(|part| self.runs.write(leaves.owner, run.id(), part))
-        };
-        let ran = given.and_then(|()| self.collected(leaves.owner, run, &|| enough(&leaves.home)));
-        let _ = self.runs.stop(leaves.owner, run.id());
-        ran
+        let ran = self
+            .runs
+            .limit_memory(leaves.owner, run.id(), self.limits.memory)
+            .map_err(|_| FAILED)
+            .and_then(|()| self.given(leaves.owner, run.id(), input))
+            .and_then(|()| self.collected(leaves.owner, run, &|| enough(&leaves.home)));
+        if self.ended(leaves.owner, run.id()) {
+            self.broken.set(ran.is_err());
+            return ran;
+        }
+        self.left.set(true);
+        eprintln!("{FAILED} its end is not confirmed");
+        Err(FAILED)
     }
 
-    /// Reads a run until it ends or has written enough. Output: what it left, [`FAILED`] when bytes were dropped, the bound passed or the wait ran out. A run that
-    /// ended without an exit code answered nothing, so it is [`FAILED`] too, and how it ended
-    /// is logged.
+    /// When a run that began at a moment is stopped.
+    fn deadline(&self, started: Instant) -> Instant {
+        let longest = started + self.wait_max;
+        let until = self.until.get();
+        until.map_or(longest, |until| until.max(started + RUN_LEAST).min(longest))
+    }
+
+    /// Gives a run its input as fast as it takes it and ends it, also when there is none. A run
+    /// without any may have ended before.
+    fn given(&self, owner: Owner, id: RunId, input: &[u8]) -> Result<(), &'static str> {
+        let deadline = self.deadline(Instant::now());
+        for part in input.chunks(INPUT_BYTES) {
+            while let Err(code) = self.runs.write(owner, id, part) {
+                if code != INPUT_FULL {
+                    return Err(code);
+                }
+                if Instant::now() >= deadline || self.quit.is_some_and(|quit| quit()) {
+                    self.cut.set(true);
+                    return Err(FAILED);
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+        match self.runs.write(owner, id, &[]) {
+            Err(RUN_ENDED | INPUT_CLOSED) if input.is_empty() => Ok(()),
+            ended => ended,
+        }
+    }
+
+    /// Ends a run and forgets it. Output: whether git was seen to end and nothing says that
+    /// another process of the run did not.
+    fn ended(&self, owner: Owner, id: RunId) -> bool {
+        let end = self.runs.kill(owner, id);
+        let until = Instant::now() + END_WITHIN;
+        let seen = loop {
+            match self.runs.read(owner, id, 0).map(|read| read.ending) {
+                Ok(Some(ending)) => break matches!(ending, Ending::Code(_) | Ending::Signal(_)),
+                Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
+                _ => break false,
+            }
+        };
+        let stopped = self.runs.stop(owner, id);
+        seen && stopped.is_ok() && matches!(end, Ok(End::Whole | End::Untold))
+    }
+
+    /// Reads a run until it ends or has written enough. Output: what it left, or [`FAILED`] when
+    /// bytes were dropped, the bound passed, the wait ran out or the run took more memory than
+    /// it may. A run that ended without an exit code answered nothing, so it is [`FAILED`] too,
+    /// and how it ended is logged.
     pub(super) fn collected(
         &self,
         owner: Owner,
         run: Apart,
         enough: &dyn Fn() -> bool,
     ) -> Result<Ran, &'static str> {
-        let started = Instant::now();
-        let longest = started + self.wait_max;
-        let deadline = self
-            .until
-            .get()
-            .map_or(longest, |until| until.max(started + RUN_LEAST).min(longest));
+        let deadline = self.deadline(Instant::now());
         let mut out = Vec::new();
-        let mut at = 0;
+        let (mut at, mut whole) = (0, 0);
         loop {
             let read = self.runs.read(owner, run.id(), at)?;
-            if read.dropped > 0 || out.len() + read.data.len() > OUTPUT_BYTES_MAX {
+            if read.dropped > 0 {
                 return Err(FAILED);
             }
             at = read.next;
             let quiet = read.data.is_empty();
             out.extend_from_slice(&read.data);
+            if let Some(keep) = self.sift.get() {
+                whole = sift(&mut out, whole, keep);
+            }
+            if out.len() > self.limits.output {
+                return Err(FAILED);
+            }
             if let Some(ending) = read.ending.filter(|_| read.ended && quiet) {
                 let Ending::Code(code) = ending else {
                     eprintln!("{FAILED} {ending} out_bytes={}", out.len());
                     return Err(FAILED);
                 };
                 let said = self.runs.said(owner, run)?;
+                if starved(code, &said) {
+                    self.cut.set(true);
+                }
                 return Ok(Ran { code, out, said });
+            }
+            if self.runs.holds_over(owner, run.id(), self.limits.memory)? {
+                eprintln!("{FAILED} over_memory={}", self.limits.memory);
+                self.cut.set(true);
+                return Err(FAILED);
+            }
+            if self.quit.is_some_and(|quit| quit()) {
+                self.cut.set(true);
+                return Err(FAILED);
             }
             if quiet && enough() {
                 let said = self.runs.said(owner, run)?;
@@ -918,6 +1093,10 @@ impl OwnerIndex {
 #[cfg(test)]
 #[path = "git/unguarded_tests.rs"]
 mod unguarded_tests;
+
+#[cfg(test)]
+#[path = "git/bounds_tests.rs"]
+mod bounds_tests;
 
 impl Drop for OwnerIndex {
     fn drop(&mut self) {

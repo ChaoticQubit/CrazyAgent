@@ -46,7 +46,7 @@ export type Sets = {
 
 /** The sets that changed a file, and the picked one whatever it holds. All are asked at
  * once. A set whose files cannot be read stays listed; one still being read is as it was
- * last known. Inputs: the host, the agents and the picked id. Output: the sets. */
+ * last known, and listed when nothing is known of it and its agent has stopped. Inputs: the host, the agents and the picked id. Output: the sets. */
 export async function changed(host: Host, agents: readonly Agent[], picked: string): Promise<Sets> {
   const read = new Map<string, ChangeList>();
   let late = false;
@@ -59,7 +59,7 @@ export async function changed(host: Host, agents: readonly Agent[], picked: stri
     if (!files.ok) {
       if (!reading(files.refusal)) return true;
       late = true;
-      return before?.has ?? false;
+      return before?.has ?? (agent.state === "stopped" || agent.state === "finished");
     }
     read.set(agent.id, files.value);
     known.set(agent.id, { run, has: files.value.total > 0, stopped: agent.state !== "running" });

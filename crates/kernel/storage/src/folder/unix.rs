@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{self, ErrorKind};
+use std::ops::ControlFlow;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -7,7 +8,7 @@ use std::path::Path;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 
-use super::{Mark, Step, Stood, Told, folders_of, lacks, split};
+use super::{Mark, Step, Stood, Told, did, folders_of, lacks, split};
 
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -17,6 +18,12 @@ const FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
+
+/// The most folders one walk holds open, one in the other.
+const DEEPEST: usize = 64;
+
+/// The names in a folder, each with whether it is a folder, a link not one.
+type Listing = Vec<(Vec<u8>, bool)>;
 
 /// The mode of a file only its owner has rights to, theirs to run included, which no git gives
 /// one.
@@ -58,6 +65,32 @@ impl AsFd for Below {
     }
 }
 
+/// The first `most` names of an open folder, fewer once the time is over. Output: them, and
+/// whether they are all of them.
+fn listed(folder: &OwnedFd, most: usize, over: &dyn Fn() -> bool) -> io::Result<(Listing, bool)> {
+    let mut entries = Vec::new();
+    for entry in Dir::read_from(folder)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if matches!(name, b"." | b"..") {
+            continue;
+        }
+        did("entry");
+        if entries.len() >= most || (entries.len() % 1024 == 1023 && over()) {
+            return Ok((entries, false));
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => {
+                let found = rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+                FileType::from_raw_mode(found.st_mode)
+            }
+            kind => kind,
+        };
+        entries.push((name.to_vec(), kind == FileType::Directory));
+    }
+    Ok((entries, true))
+}
+
 impl Below {
     /// Opens a folder that is no link itself. Input: its path. Output: it, or the error.
     ///
@@ -65,17 +98,23 @@ impl Below {
     ///
     /// The disk's own, a folder that is a link included.
     pub fn open(folder: &Path) -> io::Result<Self> {
+        did("open");
         Ok(Self(rustix::fs::open(folder, FOLDER, Mode::empty())?))
     }
 
     /// The folder at a path, the folder itself for an empty one. Output: it, or none when a
     /// part is absent or is no folder, a link included.
     fn folder(&self, path: &[u8]) -> io::Result<Option<OwnedFd>> {
+        did("open");
         let mut at = rustix::fs::openat(&self.0, ".", FOLDER, Mode::empty())?;
         for part in path
             .split(|byte| *byte == b'/')
             .filter(|part| !part.is_empty())
         {
+            if matches!(part, b"." | b"..") {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            did("open");
             at = match rustix::fs::openat(&at, part, FOLDER, Mode::empty()) {
                 Ok(next) => next,
                 Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
@@ -85,14 +124,17 @@ impl Below {
         Ok(Some(at))
     }
 
-    /// The folder at a path as one everything is reached below, none when there is none.
+    /// The folder at a path, this one for an empty path, as one everything is reached below, none
+    /// when there is none.
     ///
     /// # Errors
     ///
     /// [`ErrorKind::InvalidInput`] for a path that could name anything but an entry below,
     /// or the disk's own.
     pub fn below(&self, path: &[u8]) -> io::Result<Option<Self>> {
-        split(path)?;
+        if !path.is_empty() {
+            split(path)?;
+        }
         Ok(self.folder(path)?.map(Self))
     }
 
@@ -177,12 +219,75 @@ impl Below {
             if matches!(name, b"." | b"..") {
                 continue;
             }
+            did("entry");
             if names.len() == most {
                 break;
             }
             names.push((name.to_vec(), entry.ino()));
         }
         Ok(names)
+    }
+
+    /// Goes through this folder and those below it, each opened from the one it is in, so that
+    /// depth costs once. `look` is told each folder by its path with its listing, or why it has
+    /// none, and names the folders to go into. Inputs: the entries that may still be listed,
+    /// whether the time is over, and `look`. Output: whether all was listed, or what `look` ended with.
+    pub fn walk<T>(
+        &self,
+        left: &mut usize,
+        over: &dyn Fn() -> bool,
+        mut look: impl FnMut(&[u8], io::Result<&[(Vec<u8>, bool)]>) -> ControlFlow<T, Vec<Vec<u8>>>,
+    ) -> ControlFlow<T, bool> {
+        let (mut all, mut path) = (true, Vec::new());
+        let mut levels: Vec<(Self, Vec<Vec<u8>>, usize)> = Vec::new();
+        let mut next = self.folder(b"");
+        loop {
+            let found = next.and_then(|folder| {
+                let Some(folder) = folder else {
+                    return Ok(None);
+                };
+                if over() {
+                    return Ok(Some(None));
+                }
+                let (listing, whole) = listed(&folder, *left, over)?;
+                Ok(Some(Some((Self(folder), listing, whole))))
+            });
+            match found {
+                Ok(None) => {}
+                Ok(Some(None)) => return ControlFlow::Continue(false),
+                Ok(Some(Some((folder, listing, whole)))) => {
+                    *left = left.saturating_sub(listing.len());
+                    let into = look(&path, Ok(&listing))?;
+                    if !whole {
+                        return ControlFlow::Continue(false);
+                    }
+                    levels.push((folder, into, path.len()));
+                }
+                Err(error) => {
+                    look(&path, Err(error))?;
+                }
+            }
+            next = loop {
+                let depth = levels.len();
+                let Some((folder, names, length)) = levels.last_mut() else {
+                    return ControlFlow::Continue(all);
+                };
+                path.truncate(*length);
+                let Some(name) = names.pop() else {
+                    levels.pop();
+                    continue;
+                };
+                if depth == DEEPEST {
+                    all = false;
+                    continue;
+                }
+                if !path.is_empty() {
+                    path.push(b'/');
+                }
+                path.extend_from_slice(&name);
+                break folder.folder(&name);
+            };
+        }
     }
 
     /// The plain file at a path, open to read, none when there is none.
@@ -346,6 +451,7 @@ impl Below {
     /// `Unsupported` for a disk that can do neither, with nothing moved.
     fn rename_new(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
         let ((from, old), (to, new)) = (split(from)?, split(to)?);
+        did("move");
         let from = self.folder(from)?.ok_or(ErrorKind::NotFound)?;
         let to = other.folder(to)?.ok_or(ErrorKind::NotADirectory)?;
         let renamed = if lacks(Step::RenameNew) {
@@ -451,6 +557,7 @@ impl Below {
     }
 
     fn unlinked(&self, path: &[u8], flags: AtFlags) -> io::Result<()> {
+        did("remove");
         let (parent, leaf) = split(path)?;
         let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
         Ok(rustix::fs::unlinkat(&parent, leaf, flags)?)

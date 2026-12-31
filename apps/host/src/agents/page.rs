@@ -2,11 +2,11 @@
 
 use sdk::generated::agents::{Agent, AgentCount, AgentCounts, AgentList};
 
+use super::hold::Hold;
 use super::records::{Record, State};
 use super::{AgentCaps, Held};
 use sdk::Refusal;
 use std::collections::BTreeMap;
-use std::sync::MutexGuard;
 
 /// Whether an agent is running or waiting to be started again.
 pub(super) fn at_work(record: &Record) -> bool {
@@ -47,7 +47,7 @@ impl AgentCaps {
 
     /// What is held for a list of agents: those that ended are settled and what is past its
     /// time is removed, unless a change is under way.
-    pub(super) fn shown(&self) -> Result<MutexGuard<'_, Held>, Refusal> {
+    pub(super) fn shown(&self) -> Result<Hold<'_>, Refusal> {
         self.held.look_settled(|held| {
             self.reap(held)?;
             self.expire(held);

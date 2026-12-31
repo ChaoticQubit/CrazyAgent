@@ -57,6 +57,7 @@ mod finished;
 mod git;
 pub(crate) mod graph;
 mod harness_file;
+mod hold;
 mod home_caches;
 pub(crate) mod host;
 mod input_gate;
@@ -255,7 +256,9 @@ struct Held {
     /// The starts that go on behind their call, and those that were refused after it.
     starts: pending::Starts,
     /// What the last refused discard of an agent could not set aside, by the agent's id.
-    unkept: HashMap<String, Vec<String>>,
+    unkept: HashMap<String, land::lost::Lost>,
+    /// The agent whose copy the change that has the turn decides on, which no read looks at.
+    deciding: Option<String>,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -287,8 +290,8 @@ pub struct AgentCaps {
     answer_within: Duration,
     /// The longest the git runs of the check before a stop take together.
     check_within: Duration,
-    /// The longest the git runs that read a stopped agent's copy take together.
-    copy_within: Duration,
+    /// What the git runs of its projects may take of the computer.
+    git_limits: git::Limits,
     reads: Arc<reads::Reads>,
     leaving: aside::Leaving,
 }
@@ -324,7 +327,7 @@ impl AgentCaps {
             moments: OnceLock::new(),
             answer_within: reads::ANSWER_WITHIN,
             check_within: land::CHECK_WITHIN,
-            copy_within: git::COPY_WITHIN,
+            git_limits: git::Limits::default(),
             reads: Arc::default(),
             leaving,
             held: turn::Table::new(Held {
@@ -339,6 +342,7 @@ impl AgentCaps {
                 making: BTreeSet::new(),
                 starts: pending::Starts::default(),
                 unkept: HashMap::new(),
+                deciding: None,
             }),
         };
         caps.settle_cut_off();
@@ -365,11 +369,13 @@ impl AgentCaps {
         self
     }
 
-    /// Whether an agent works in a project, or one's work there is neither accepted nor
+    /// Whether an agent works in a project or one's work there is neither accepted nor
     /// discarded. Input: the project id. Output: true for either.
     pub(crate) fn holds(&self, project: &str) -> bool {
-        self.held().records.all().any(|record| {
-            record.project == project && !matches!(record.state, State::Accepted | State::Discarded)
+        let held = self.held();
+        held.records.all().any(|record| {
+            let closed = matches!(record.state, State::Accepted | State::Discarded);
+            record.project == project && !closed
         })
     }
 
@@ -402,7 +408,7 @@ impl AgentCaps {
 
     fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {
         let mut git = Git::new(&self.layout, &self.exec, &self.runs, root, git::WAIT_MAX);
-        git.copy_within = self.copy_within;
+        git.limits = self.git_limits;
         git
     }
 
@@ -1061,10 +1067,7 @@ impl agents::Provide for AgentCaps {
         tree: String,
         message: String,
     ) -> Result<Accepted, Refusal> {
-        land::may_commit(&message)?;
-        self.not_starting(&id)?;
-        let _still = self.reads.changing(Some(&id))?;
-        self.accepted(&mut self.held(), &id, &tree, &message, Read::Whole)
+        self.accept_of(&id, &tree, &message, Read::Whole)
     }
 
     fn accept_unshown(
@@ -1074,23 +1077,18 @@ impl agents::Provide for AgentCaps {
         tree: String,
         message: String,
     ) -> Result<Accepted, Refusal> {
-        land::may_commit(&message)?;
-        self.not_starting(&id)?;
-        let _still = self.reads.changing(Some(&id))?;
-        self.accepted(&mut self.held(), &id, &tree, &message, Read::Names)
+        self.accept_of(&id, &tree, &message, Read::Names)
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
-        self.not_starting(&id)?;
-        let _still = self.reads.changing(Some(&id))?;
-        self.discarded(&mut self.held(), &id, &tree, None)
+        self.discard_of(&id, &tree, None)
     }
 
     fn unkept(&self, _: &'static str, id: String) -> Result<agents::Unkept, Refusal> {
         let held = self.held.look();
         Self::record(&held, &id)?;
-        let lines = held.unkept.get(&id).into_iter().flatten().cloned();
-        let files = repository::bounded(lines);
+        let files = held.unkept.get(&id).map(land::lost::told);
+        let files = files.unwrap_or_default();
         Ok(agents::Unkept { files })
     }
 
@@ -1101,27 +1099,21 @@ impl agents::Provide for AgentCaps {
         tree: String,
         files: Vec<String>,
     ) -> Result<(), Refusal> {
-        self.not_starting(&id)?;
-        let _still = self.reads.changing(Some(&id))?;
-        self.discarded(&mut self.held(), &id, &tree, Some(&files))
+        self.discard_of(&id, &tree, Some(&files))
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.not_starting(&id)?;
-        let _still = self.reads.changing(Some(&id))?;
-        self.restored(&mut self.held(), &id)
+        let (mut held, _still) = self.change_of(&id)?;
+        self.restored(&mut held, &id)
     }
 
     fn undo(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.not_starting(&id)?;
-        let _still = self.reads.changing(Some(&id))?;
-        self.undone(&mut self.held(), &id)
+        let (mut held, _still) = self.change_of(&id)?;
+        self.undone(&mut held, &id)
     }
 
     fn update(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.not_starting(&id)?;
-        let _still = self.reads.changing(Some(&id))?;
-        self.updated(&mut self.held(), &id)
+        self.updated(&id)
     }
 
     fn branches(&self, _: &'static str, project: String) -> Result<BranchList, Refusal> {
@@ -1181,19 +1173,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.not_starting(&id)?;
-        let _still = self.reads.changing(Some(&id))?;
-        let held = self.held();
-        let record = Self::record(&held, &id)?;
-        if !matches!(record.state, State::Accepted | State::Discarded) {
-            return Err(rejected("agents_still_open"));
-        }
-        self.remove_copy(&record).map_err(failed)?;
-        discarded_git::forget(&record, &self.leaving).map_err(failed)?;
-        kept::forget(self.layout.state_root(), &record.id);
-        briefed::forget(self.layout.state_root(), &record.id);
-        let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));
-        Ok(())
+        self.removed(&id)
     }
 
     fn sign_in(
@@ -1272,7 +1252,7 @@ impl agents::Provide for AgentCaps {
         name: String,
     ) -> Result<(), Refusal> {
         let root = self.project_root(&project)?;
-        let gone = self.removed_orphan(&self.held(), &root, &name)?;
+        let gone = self.removed_orphan(&mut self.held(), &root, &name)?;
         gone.iter()
             .try_for_each(|folder| self.leaving.remove(folder))
             .map_err(failed)?;

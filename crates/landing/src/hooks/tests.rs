@@ -310,6 +310,7 @@ impl Project {
         });
         let blob = self.plain(&["rev-parse", "main:a.txt"]);
         let entry = format!("100644 {blob} 0\tz.txt\0");
+        told(Verb::IndexInfo { lease: lease() }, entry.as_bytes());
         run(Verb::PrivateRead { tip: head.clone() });
         told(Verb::PrivateInfo, entry.as_bytes());
         told(Verb::OwnerInfo, entry.as_bytes());
@@ -342,9 +343,11 @@ impl Project {
             Verb::BranchCommit { branch: branch() },
             Verb::BranchTip { branch: branch() },
             Verb::TreeList { commit: to() },
+            Verb::Links { tree: to() },
             Verb::CatFileBatch,
             Verb::List,
             Verb::DiffFiles { lease: lease() },
+            Verb::Gone { lease: lease() },
             Verb::StagedEntries { paths },
             Verb::StagedSame { commit: from() },
             Verb::StagedNames { commit: to() },

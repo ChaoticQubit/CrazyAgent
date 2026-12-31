@@ -434,7 +434,7 @@ test("a list of files that cannot be read still says why nothing was discarded",
   await draw(plugin);
   await plugin.act("discard:ag-1");
   const shown = await draw(plugin);
-  assert.match(texts(shown).join("\n"), /Nothing was discarded: the files Git ignores/u);
+  assert.match(texts(shown).join("\n"), /Nothing was discarded: some files in the agent's copy can't be kept/u);
   assert.ok(!actions(shown).includes("without:ag-1"));
 });
 
@@ -537,7 +537,7 @@ test("a large change the host finds moved is told so and never sent as one that 
 
 const STOPPED = {
   agents_project_left_changed: /could not be put back.*Activity/u,
-  agents_ignored_files_not_kept: /Nothing was discarded: the files Git ignores.*try again/u,
+  agents_ignored_files_not_kept: /Nothing was discarded: some files in the agent's copy can't be kept\. The Changes page lists them/u,
   agents_copy_unreadable: /copy can.t be read right now, so nothing was changed/u,
   agents_copy_remove_failed: /copy could not be deleted/u,
   agents_files_set_aside: /saved meanwhile.*Activity/u,

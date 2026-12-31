@@ -121,6 +121,16 @@ pub fn tree(id: &str) -> Result<(), Refusal> {
     )
 }
 
+/// The tree a discard goes by: one as [`tree`] takes it, or nothing for changes that could not be
+/// shown.
+///
+/// # Errors
+///
+/// `agents_changes_moved` otherwise.
+pub fn tree_or_none(id: &str) -> Result<(), Refusal> {
+    if id.is_empty() { Ok(()) } else { tree(id) }
+}
+
 #[cfg(test)]
 mod bounds_tests {
     use super::word;

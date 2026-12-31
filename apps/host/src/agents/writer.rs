@@ -1,6 +1,8 @@
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use kernel_sandbox::policy::AgentAccess;
+use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 
 /// What could last write an agent's copy, saved before a run that can and after one that no
@@ -79,6 +81,16 @@ impl Writer {
 pub(crate) fn boot() -> Option<&'static str> {
     static BOOT: OnceLock<Option<String>> = OnceLock::new();
     BOOT.get_or_init(read_boot).as_deref()
+}
+
+/// How long ago this computer started, the time it slept included.
+pub(crate) fn since_boot() -> Duration {
+    #[cfg(target_os = "macos")]
+    const SINCE_BOOT: ClockId = ClockId::Monotonic;
+    #[cfg(not(target_os = "macos"))]
+    const SINCE_BOOT: ClockId = ClockId::Boottime;
+    let since = clock_gettime(SINCE_BOOT);
+    Duration::from_secs(u64::try_from(since.tv_sec).unwrap_or(0))
 }
 
 #[cfg(target_os = "macos")]

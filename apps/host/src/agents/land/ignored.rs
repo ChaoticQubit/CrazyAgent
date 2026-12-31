@@ -12,6 +12,7 @@ use super::super::git::Git;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, now_ms};
 use super::list::Bytes;
+use super::lost::{self, Loss, Lost};
 use super::steps::at;
 use kernel_storage::folder::{Below, Stood, folders_of};
 
@@ -50,6 +51,9 @@ const FILES_MAX: usize = 4_096;
 const LOOKED_AT_MAX: usize = 20_000;
 
 const TOO_MANY: &str = "too many files to look through, so not all of them are kept";
+const OVER: &str = "over the 64 MB or 4,096 files that are kept of what Git ignores";
+/// What stands for all ignored files.
+const EVERY: &str = "Every file Git ignores";
 
 /// The rights of its owner a folder needs for its files to be moved.
 const OWNERS: u32 = 0o700;
@@ -105,7 +109,11 @@ pub(super) fn unopened(copy: &Below, said: &Said) -> Option<Vec<Vec<u8>>> {
 /// The paths git ignores in a copy, a folder with a slash at its end, and the folders git
 /// could not open. Output: the paths, or the failure, also when what git said does not tell for
 /// certain which folders it left out.
-fn listed(git: &Git<'_>, record: &Record, copy: &Below) -> Result<Vec<Vec<u8>>, &'static str> {
+pub(super) fn listed(
+    git: &Git<'_>,
+    record: &Record,
+    copy: &Below,
+) -> Result<Vec<Vec<u8>>, &'static str> {
     let lease = AgentCaps::lease(record);
     let (out, said) = git.run(&Verb::Ignored { lease })?.heard()?;
     let mut paths = unopened(copy, &said).ok_or(UNCLEAR)?;
@@ -127,8 +135,7 @@ struct Walk<'a> {
     entered: BTreeSet<Vec<u8>>,
     looked_at: usize,
     found: Vec<(u64, Vec<u8>)>,
-    /// What cannot be kept, each path with why.
-    lost: Vec<String>,
+    lost: Lost,
 }
 
 impl<'a> Walk<'a> {
@@ -139,13 +146,12 @@ impl<'a> Walk<'a> {
             entered: BTreeSet::new(),
             looked_at: 0,
             found: Vec::new(),
-            lost: Vec::new(),
+            lost: Lost::new(),
         }
     }
 
-    fn loses(&mut self, path: &[u8], why: &str) {
-        let path = String::from_utf8_lossy(path);
-        self.lost.push(format!("{path} ({why})"));
+    fn loses(&mut self, path: &[u8], why: &'static str) {
+        self.lost.insert(Loss::file(path, why));
     }
 
     /// Makes sure a folder and those it is in can be read and changed.
@@ -191,13 +197,14 @@ impl<'a> Walk<'a> {
             let names = match names {
                 Ok(names) => names,
                 Err(error) => {
-                    self.loses(&shown, why(&error));
+                    self.lost.insert(Loss::folder(&folder, why(&error)));
                     continue;
                 }
             };
             for (name, _) in names {
                 if self.looked_at == LOOKED_AT_MAX {
-                    return self.loses(&[top, b"/"].concat(), TOO_MANY);
+                    self.lost.insert(Loss::folder(top, TOO_MANY));
+                    return;
                 }
                 self.looked_at += 1;
                 let path = [&shown[..], &name].concat();
@@ -221,16 +228,19 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The files that are kept, smallest first, within the bounds.
+    /// The files that are kept, smallest first, within the bounds. The others are lost.
     fn kept(&mut self) -> Vec<Vec<u8>> {
         let mut found = std::mem::take(&mut self.found);
         found.sort();
-        let mut bytes = 0;
-        let within = found.into_iter().take(FILES_MAX).take_while(|(size, _)| {
-            bytes += size;
+        let mut bytes = 0_u64;
+        let within = found.iter().take(FILES_MAX).take_while(|(size, _)| {
+            bytes = bytes.saturating_add(*size);
             bytes <= BYTES_MAX
         });
-        within.map(|(_, path)| path).collect()
+        let over = found.split_off(within.count());
+        let over = over.iter().map(|(_, path)| Loss::file(path, OVER));
+        lost::add(&mut self.lost, over);
+        found.into_iter().map(|(_, path)| path).collect()
     }
 }
 
@@ -319,7 +329,7 @@ impl AgentCaps {
 /// the folders of its files had.
 pub(super) struct Ignored {
     git: Below,
-    copy: Below,
+    pub(super) copy: Below,
     place: String,
 }
 
@@ -354,35 +364,36 @@ impl Ignored {
         format!("{}/{number}.modes", self.place).into_bytes()
     }
 
-    /// Makes the folder and the note of the next part. Output: the folder and the note.
-    fn next_part(&self) -> io::Result<(Vec<u8>, File)> {
+    /// Makes the folder and the note of the next part. Output: its number, the folder and the
+    /// note.
+    fn next_part(&self) -> io::Result<(u32, Vec<u8>, File)> {
         let number = self.parts()?.last().map_or(1, |last| last + 1);
         let part = self.part(number);
         self.git.make(&part, |_| Some(OWNERS))?;
-        Ok((part, self.git.create(&self.note(number))?))
+        Ok((number, part, self.git.create(&self.note(number))?))
     }
 
     /// Moves the files git ignores out of the copy to a folder of the agent's under the
     /// project's git folder, by renames, so they take no more room than before. What tools
     /// make again and the largest files past the bound stay in the copy. A folder that is
     /// closed to its owner is opened for the move and has its mode again once its files are
-    /// back. Output: what could not be moved, each path with why, sorted.
-    pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Vec<String> {
+    /// back. Output: what a discard then loses of them.
+    pub(super) fn set_aside(&self, git: &Git<'_>, record: &Record) -> Lost {
         let Ok(mut paths) = listed(git, record, &self.copy) else {
-            return vec!["Every file Git ignores (Git could not list them)".to_owned()];
+            return Lost::from([Loss::everything(EVERY, "Git could not list them")]);
         };
         paths.retain(|path| !path.strip_suffix(b"/").is_some_and(made));
         if paths.is_empty() {
-            return Vec::new();
+            return Lost::new();
         }
-        let (part, note) = match self.next_part() {
+        let (_, part, note) = match self.next_part() {
             Ok(next) => next,
             Err(error) => {
                 let why = match error.kind() {
                     ErrorKind::StorageFull | ErrorKind::QuotaExceeded => why(&error),
                     _ => "the project's .git folder could not be written to",
                 };
-                return vec![format!("Every file Git ignores ({why})")];
+                return Lost::from([Loss::everything(EVERY, why)]);
             }
         };
         let mut walk = Walk::new(&self.copy, Some(note));
@@ -394,8 +405,71 @@ impl Ignored {
                 Err(error) => walk.loses(&path, why(&error)),
             }
         }
-        walk.lost.sort();
         walk.lost
+    }
+
+    /// The Git repositories in the copy beside its own, and what could not be looked through for
+    /// them within the time of the git. What git ignores is not looked into.
+    pub(super) fn repositories(&self, git: &Git<'_>, record: &Record) -> Lost {
+        let ignored = listed(git, record, &self.copy).unwrap_or_default();
+        lost::repositories(&self.copy, &ignored, || git.over())
+    }
+
+    /// Moves files of the copy out of it to a part of their own, until the time for it is over.
+    /// Inputs: their paths and whether it is. Output: the part, none when there is no room for
+    /// one, and whether every file is out.
+    pub(super) fn moved_out(
+        &self,
+        files: &[Vec<u8>],
+        over: impl Fn() -> bool,
+    ) -> (Option<u32>, bool) {
+        let Ok((number, part, note)) = self.next_part() else {
+            return (None, false);
+        };
+        let mut walk = Walk::new(&self.copy, Some(note));
+        let mut made = None;
+        let mut out = |path: &[u8]| {
+            let folder = folders_of(path).last();
+            if let Some(folder) = folder.filter(|_| made != folder.map(<[u8]>::to_vec)) {
+                walk.enter(folder)?;
+                let folder = [&part[..], b"/", folder].concat();
+                self.git.make(&folder, |_| Some(OWNERS))?;
+            }
+            made = folder.map(<[u8]>::to_vec);
+            let to = [&part[..], b"/", path].concat();
+            self.copy.rename(path, &self.git, &to)
+        };
+        for path in files {
+            if over() {
+                return (Some(number), false);
+            }
+            if let Err(error) = out(path) {
+                eprintln!("agents_large_file_stays {}", error.kind());
+                return (Some(number), false);
+            }
+            at("large file out");
+        }
+        (Some(number), true)
+    }
+
+    /// Deletes the files of a part for good. Input: the part, none for nothing to delete.
+    pub(super) fn dropped(&self, part: Option<u32>) {
+        let Some(number) = part else {
+            return;
+        };
+        let part = self.part(number);
+        let mut files = Vec::new();
+        let removed = files_in(&self.git, &part, &mut files).and_then(|()| {
+            files
+                .iter()
+                .try_for_each(|path| self.git.remove_own(path))?;
+            self.git.remove_empty_all(&part);
+            self.git.remove_own(&self.note(number))
+        });
+        if let Err(error) = removed {
+            eprintln!("agents_large_file_kept {}", error.kind());
+        }
+        let _ = self.git.remove_empty(self.place.as_bytes());
     }
 
     /// The modes the folders of the parts had, those of the latest part first.

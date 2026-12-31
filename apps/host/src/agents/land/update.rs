@@ -8,9 +8,10 @@ use super::super::own_branch;
 use super::super::records::{Record, State};
 use super::super::{AgentCaps, Held, failed, rejected};
 use super::in_the_way::{self, Tracked};
+use super::large::UNREAD;
 use super::shared;
 use super::steps::at;
-use super::{change_id, open};
+use super::{change_id, open, subject};
 
 /// The refusal of an update both sides changed the same lines for, with the copy as it was.
 const CONFLICT: &str = "agents_update_conflict";
@@ -164,27 +165,47 @@ impl AgentCaps {
     /// refusal leaves the copy as it was. Then the files change, then the agent's branch, then
     /// the record. A stop between two of them loses nothing, and the next update goes on from
     /// there. A copy with a git folder of its own keeps its commits and its index as they are.
-    pub(in super::super) fn updated(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        self.reap(held)?;
-        self.settled_for(held, id)?;
-        let mut record = Self::record(held, id)?;
-        open(&record)?;
-        if record.state == State::Running {
-            return Err(rejected("agents_still_running"));
-        }
+    /// The copy is looked through first, while every other agent goes on, for folders that are a
+    /// repository no more. It is changed as it is staged after that.
+    pub(in super::super) fn updated(&self, id: &str) -> Result<(), Refusal> {
+        let (mut held, still) = self.change_of(id)?;
+        self.reap(&mut held)?;
+        self.settled_for(&mut held, id)?;
+        let mut record = Self::stopped(&held, id)?;
         let git = self.git(&record.root);
-        let branch = Self::landing_of(held, &record.project)?
+        let branch = Self::landing_of(&held, &record.project)?
             .branch
             .unwrap_or_else(|| record.target.clone());
         let target = git.id(&Verb::BranchCommit { branch }).map_err(failed)?;
         if target == record.base {
             return Ok(());
         }
-        record.brought = Self::brought_in(&git, &record, &target).map_err(failed)?;
+        held.decides_on(id);
+        drop(still);
+        let (brought, _still) = held.apart(|| {
+            at("copy apart");
+            let looked = git.within(git.limits.copy_within, || Self::staged_copy(&git, &record));
+            looked.map_err(|code| failed(if git.cut() { UNREAD } else { code }))?;
+            at("copy looked through");
+            let still = self.reads.changing(Some(id))?;
+            let brought = Self::brought_in(&git, &record, &target).map_err(failed)?;
+            Ok((brought, still))
+        })?;
+        record.brought = brought;
         record.base = target;
-        Self::put(held, record)?;
+        Self::put(&mut held, record)?;
         at("update saved");
         Ok(())
+    }
+
+    /// The record of an agent an update may change, refused unless it is open and stopped.
+    fn stopped(held: &Held, id: &str) -> Result<Record, Refusal> {
+        let record = Self::record(held, id)?;
+        open(&record)?;
+        match record.state {
+            State::Running => Err(rejected("agents_still_running")),
+            _ => Ok(record),
+        }
     }
 
     /// Changes the copy's files and the agent's branch for one update. Inputs: the git, the
@@ -194,7 +215,12 @@ impl AgentCaps {
         record: &Record,
         target: &str,
     ) -> Result<Vec<String>, &'static str> {
-        let (snapshot, tree) = Self::agent_snapshot(git, record)?;
+        let head = Self::shared_head(git, record)?;
+        let over = head.as_ref().unwrap_or(&record.base);
+        let made = git.within(git.limits.copy_within, || {
+            Self::snapshot(git, &Self::lease(record), over, subject(&record.task))
+        });
+        let (snapshot, tree) = made.map_err(|code| if git.cut() { UNREAD } else { code })?;
         let update = Update {
             git,
             record,

@@ -321,7 +321,7 @@ impl Serve for AgentDesk {
         tree: String,
     ) -> Result<(), Refusal> {
         check::agent(&id)?;
-        check::tree(&tree)?;
+        check::tree_or_none(&tree)?;
         agents::discard(host, id, tree)
     }
 
@@ -340,7 +340,7 @@ impl Serve for AgentDesk {
         files: Vec<String>,
     ) -> Result<(), Refusal> {
         check::agent(&id)?;
-        check::tree(&tree)?;
+        check::tree_or_none(&tree)?;
         agents::discard_without(host, id, tree, files)
     }
 

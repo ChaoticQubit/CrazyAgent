@@ -67,3 +67,14 @@ fn a_tree_is_an_object_id() {
         assert_eq!(code(check::tree(bad)), "agents_changes_moved", "{bad}");
     }
 }
+
+#[test]
+fn a_discard_names_a_tree_or_that_none_was_shown() {
+    for good in ["", &"a1".repeat(20)] {
+        assert!(check::tree_or_none(good).is_ok(), "{good}");
+    }
+    for bad in ["abc", " ", &"a".repeat(65)] {
+        let refused = code(check::tree_or_none(bad));
+        assert_eq!(refused, "agents_changes_moved", "{bad}");
+    }
+}

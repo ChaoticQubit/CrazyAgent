@@ -3302,6 +3302,7 @@ const WORDS                                      = {
   agents_too_many_copies: "This project has more working copies than CrazyAgent can work with, so nothing was started or changed. Remove finished agents' copies you no longer need, and Git worktrees of your own that you no longer use, then try again.",
   agents_leftover_unknown: "That copy is no longer there.",
   agents_merged_other_work: "This agent merged another branch into its work, so nothing was changed. The project's Activity names the merge. If you want that branch's work, merge it into yours first, then accept. If not, ask the agent to make its changes again without it.",
+  agents_accept_leaves_files: "Nothing was accepted: in place of a folder in the agent's copy, Git would give your project only a link, and its files and commits would stay behind. The project's Activity names the folder. Ask the agent to move the files to a folder without a .git in it, or to empty the folder if you want only the link, then accept.",
   agents_merges_too_many: "This agent's work has too many commits to check what it merged, so nothing was changed. Ask a new agent to make the changes in fewer commits.",
   agents_merges_unreadable: "The agent's commits couldn't be read to check what it merged, so nothing was changed. Try again. If it stays, copy the files you need out of the agent's copy and start a new agent.",
   agents_nothing_to_accept: "This agent changed nothing.",
@@ -3315,7 +3316,7 @@ const WORDS                                      = {
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
   agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
   agents_project_left_changed: "The change was stopped, but some of your files could not be put back. The project's Activity says which folder they are in.",
-  agents_ignored_files_not_kept: "Nothing was discarded: the files Git ignores in the agent's copy could not be set aside. Check that the disk has room and the project's folder can be written to, then try again.",
+  agents_ignored_files_not_kept: "Nothing was discarded: some files in the agent's copy can't be kept. The Changes page lists them.",
   agents_copy_remove_failed: "The agent's copy could not be deleted. Check that you may change every file in the project's .crazyagent/worktrees folder, then try again.",
   agents_copy_holds_disk: "A disk is mounted inside the agent's copy, so it was not deleted. Eject the disk, then try again.",
   agents_files_set_aside: "The change was stopped and your branch is as it was. Files you saved meanwhile were moved to a folder. The project's Activity says which.",
@@ -3348,6 +3349,10 @@ const WORDS                                      = {
     "The agent's files changed since you read them. The agent was stopped and nothing else was changed. Read the new diff, then decide.",
   agents_changes_unchecked:
     "The agent is still writing, or its files take too long to check, so nothing was changed. Stop the agent first, then try again.",
+  agents_copy_unread:
+    "Git can't read every file in the agent's copy, so nothing was changed. The Changes page names the files and can discard the copy.",
+  agents_copy_locked:
+    "A Git command is using the agent's copy, so nothing was changed. Try again in a moment. If this stays, stop the agent. If it still stays, restart the computer. The files in the copy are kept.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
   agents_after_invalid: "That part of the diff is no longer there.",
   cap_input_too_large: "That text is too long. Use 8 KB or less.",

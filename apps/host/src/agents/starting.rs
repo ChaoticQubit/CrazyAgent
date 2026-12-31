@@ -13,7 +13,7 @@ use sdk::generated::agents::Agent;
 use sdk::launch::Role;
 
 use super::git::Git;
-use super::records::{Record, State};
+use super::records::{Record, Removal, State};
 use super::turn::Turn;
 use super::writer::Writer;
 use super::{AgentCaps, Held, Picked, SEQ, TASK_BYTES_MAX, failed, now_ms, own_branch, rejected};
@@ -218,6 +218,7 @@ impl AgentCaps {
             accepted: None,
             accepted_at_ms: 0,
             copy_changed: false,
+            removal: Removal::None,
             landed_on: None,
             started_from: Some(base),
             brought: Vec::new(),

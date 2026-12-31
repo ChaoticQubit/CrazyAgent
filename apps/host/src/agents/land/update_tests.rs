@@ -426,13 +426,13 @@ fn an_update_starts_no_more_git_runs_than_it_needs() {
         ("BranchCommit", 1),
         ("Changed", 1),
         ("Commit", 1),
-        ("EffectiveConfig", 1),
+        ("EffectiveConfig", 2),
         ("MergeTree", 1),
         ("MoveBranch", 1),
         ("OwnerIdentity", 1),
-        ("StageAll", 1),
+        ("StageAll", 2),
         ("SwitchFiles", 1),
-        ("WriteTree", 1),
+        ("WriteTree", 2),
     ]);
     let mut commits = files.clone();
     commits.extend([

@@ -598,6 +598,12 @@ mod ending;
 #[cfg(target_os = "macos")]
 pub use ending::{ExitReason, exit_reason};
 
+/// The memory the processes of a group hold together.
+#[cfg(target_os = "macos")]
+mod footprint;
+#[cfg(target_os = "macos")]
+pub use footprint::group_footprint;
+
 /// Reads of entries through open folder handles, one `getattrlist` per entry for its type,
 /// owner, group, mode, identity and access list, so a walk down a path never looks a name
 /// up twice.

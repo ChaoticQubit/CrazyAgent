@@ -26,6 +26,8 @@ const LAYOUT_NAMES: [&str; 4] = ["head", "objects", "refs", "commondir"];
 const FOLDER_MODE: &str = "040000";
 /// The mode of a link entry.
 const LINK_MODE: &str = "120000";
+/// What an entry that links to a commit of another repository starts with.
+const REPOSITORY: &[u8] = b"160000 commit ";
 
 /// What a layout walk needs next: the listing of one tree folder, empty for the root, or
 /// its answer.
@@ -529,6 +531,30 @@ fn passes_through(path: &str, target: &[u8], fresh: &BTreeSet<String>) -> bool {
         fresh.contains(&exact) || (unsure && fresh.iter().any(|link| folds_onto(link, walk)))
     };
     std::str::from_utf8(target).map_or(true, |target| follow(path, target, changed).is_none())
+}
+
+/// The links to commits of other repositories in what [`crate::Verb::Links`] printed. Output: the
+/// path of each with its commit.
+///
+/// # Errors
+///
+/// [`LISTING_INVALID`] for a listing that is cut or not well formed.
+pub fn links(out: &[u8]) -> Result<Vec<(&[u8], &str)>, &'static str> {
+    if out.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries = out.strip_suffix(b"\0").ok_or(LISTING_INVALID)?;
+    let mut links = Vec::new();
+    for entry in entries.split(|byte| *byte == 0) {
+        let tab = entry.iter().position(|byte| *byte == b'\t');
+        let (head, path) = entry.split_at(tab.ok_or(LISTING_INVALID)?);
+        let Some(commit) = head.strip_prefix(REPOSITORY) else {
+            continue;
+        };
+        let commit = std::str::from_utf8(commit).map_err(|_| LISTING_INVALID)?;
+        links.push((&path[1..], object(commit).map_err(|_| LISTING_INVALID)?));
+    }
+    Ok(links)
 }
 
 #[cfg(test)]

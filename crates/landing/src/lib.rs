@@ -149,6 +149,11 @@ pub enum Verb {
     TreeList {
         commit: String,
     },
+    /// Every folder of a tree, or of a commit's, and every link to a commit of another repository
+    /// in it, for [`tree::links`]. Its files are left out.
+    Links {
+        tree: String,
+    },
     CatFileBatch,
     List,
     ReadTree {
@@ -158,6 +163,16 @@ pub enum Verb {
     SkipWorktree {
         lease: Lease,
         paths: Vec<String>,
+    },
+    /// The files the index of a working copy holds that are not in the copy, as raw records. No
+    /// repository in the copy is read.
+    Gone {
+        lease: Lease,
+    },
+    /// Puts the entries of the input into the index of a working copy, each a mode, an object, a
+    /// tab and a path ended by NUL.
+    IndexInfo {
+        lease: Lease,
     },
     Refresh {
         lease: Lease,
@@ -359,6 +374,7 @@ impl Verb {
             | Verb::Add { .. }
             | Verb::ReadTree { .. }
             | Verb::SkipWorktree { .. }
+            | Verb::IndexInfo { .. }
             | Verb::Refresh { .. }
             | Verb::MergeTree { .. }
             | Verb::CommitTree { .. }
@@ -384,9 +400,11 @@ impl Verb {
             | Verb::BranchCommit { .. }
             | Verb::BranchTip { .. }
             | Verb::TreeList { .. }
+            | Verb::Links { .. }
             | Verb::CatFileBatch
             | Verb::List
             | Verb::DiffFiles { .. }
+            | Verb::Gone { .. }
             | Verb::StagedEntries { .. }
             | Verb::StagedNames { .. }
             | Verb::HoldsDiff { .. }
@@ -422,6 +440,7 @@ impl Verb {
         match self {
             Verb::ReadTree { lease, .. }
             | Verb::SkipWorktree { lease, .. }
+            | Verb::IndexInfo { lease }
             | Verb::Refresh { lease }
             | Verb::MaySwitch { lease, .. }
             | Verb::StageAll { lease, .. }
@@ -519,6 +538,11 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             tail.push(object(commit)?.to_owned());
             tail
         }
+        Verb::Links { tree } => {
+            let mut tail = fixed(&["ls-tree", "-r", "-d", "-z"]);
+            tail.push(object(tree)?.to_owned());
+            tail
+        }
         Verb::CatFileBatch => fixed(&["cat-file", "--batch"]),
         Verb::List => fixed(&["worktree", "list", "--porcelain", "-z"]),
         Verb::ReadTree { lease, commit } => {
@@ -535,6 +559,21 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
                 tail.push(inside(path)?.to_owned());
             }
             tail
+        }
+        Verb::Gone { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&[
+                "diff-files",
+                "--raw",
+                "-z",
+                "--no-abbrev",
+                "--diff-filter=D",
+                "--ignore-submodules=all",
+            ])
+        }
+        Verb::IndexInfo { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&["update-index", "-z", "--index-info"])
         }
         Verb::Refresh { lease } => {
             words.extend(scoped(lease)?);
@@ -891,6 +930,7 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             commit,
         } => all.extend([branch.as_bytes(), path(at), commit.as_bytes()]),
         Verb::TreeList { commit } => all.push(commit.as_bytes()),
+        Verb::Links { tree } => all.push(tree.as_bytes()),
         Verb::ReadTree {
             lease: held,
             commit,
@@ -904,6 +944,8 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         }
         Verb::Refresh { lease: held }
         | Verb::DiffFiles { lease: held }
+        | Verb::Gone { lease: held }
+        | Verb::IndexInfo { lease: held }
         | Verb::Untracked { lease: held }
         | Verb::Ignored { lease: held } => {
             all.extend(lease(held));

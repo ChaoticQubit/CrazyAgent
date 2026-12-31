@@ -97,6 +97,28 @@ pub fn watch(child: &mut Child) -> io::Result<ExitWatch> {
     Ok(ExitWatch::of(arm(child)?))
 }
 
+/// Arms a wait on a child nobody has waited on, and leaves one that exited already to be reaped
+/// through [`ExitWatch::reap`], so its number stays its own until then. Input: the child, just
+/// started by the caller. Output: the watch, or the error arming it.
+pub(crate) fn watch_new(child: &mut Child) -> io::Result<ExitWatch> {
+    #[cfg(windows)]
+    {
+        watch(child)
+    }
+    #[cfg(unix)]
+    {
+        #[cfg(test)]
+        if tests::hooks::watch_fails(child.id()) {
+            return Err(io::Error::other("a test forced the watch to fail"));
+        }
+        #[cfg(test)]
+        tests::hooks::exited_first(child);
+        #[cfg(test)]
+        tests::hooks::armed();
+        Ok(ExitWatch::of(arm(child)?))
+    }
+}
+
 /// The process number of a child that is not yet reaped. Input: the child. Output: its
 /// number.
 #[cfg(unix)]

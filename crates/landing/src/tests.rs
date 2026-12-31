@@ -71,6 +71,9 @@ fn verbs() -> Vec<Verb> {
         Verb::TreeList {
             commit: OID.to_owned(),
         },
+        Verb::Links {
+            tree: OID.to_owned(),
+        },
         Verb::CatFileBatch,
         Verb::List,
         Verb::ReadTree {
@@ -81,6 +84,8 @@ fn verbs() -> Vec<Verb> {
             lease: lease(),
             paths: vec!["docs/link".to_owned(), "a b/c".to_owned()],
         },
+        Verb::Gone { lease: lease() },
+        Verb::IndexInfo { lease: lease() },
         Verb::Refresh { lease: lease() },
         Verb::DiffFiles { lease: lease() },
     ]
@@ -150,6 +155,7 @@ fn with_each_field(value: &str) -> Vec<(Prefix, Verb)> {
                 commit: text.clone(),
             },
         ),
+        (prefix(), Verb::Links { tree: text.clone() }),
         (
             prefix(),
             Verb::ReadTree {
@@ -174,6 +180,18 @@ fn with_each_field(value: &str) -> Vec<(Prefix, Verb)> {
             Verb::SkipWorktree {
                 lease: lease(),
                 paths: vec!["docs/link".to_owned(), text.clone()],
+            },
+        ),
+        (
+            prefix(),
+            Verb::IndexInfo {
+                lease: bad_lease(path.clone(), at("/w/lease")),
+            },
+        ),
+        (
+            prefix(),
+            Verb::Gone {
+                lease: bad_lease(at("/w/repo/.git/worktrees/lease"), path.clone()),
             },
         ),
         (
@@ -210,7 +228,7 @@ fn an_option_shaped_caller_value_is_refused_or_passed_after_the_separator() {
             refused += 1;
         }
     }
-    assert_eq!(refused, OPTION_SHAPED_VALUES.len() * 12);
+    assert_eq!(refused, OPTION_SHAPED_VALUES.len() * 15);
     for verb in verbs() {
         let built = words(&prefix(), &verb).unwrap();
         assert!(
@@ -495,6 +513,7 @@ fn every_verb_builds_its_fixed_words_then_the_separator() {
             ],
         ),
         (false, vec!["ls-tree", "-r", "-z", "-l", OID]),
+        (false, vec!["ls-tree", "-r", "-d", "-z", OID]),
         (false, vec!["cat-file", "--batch"]),
         (false, vec!["worktree", "list", "--porcelain", "-z"]),
         (true, vec!["read-tree", OID]),
@@ -508,6 +527,18 @@ fn every_verb_builds_its_fixed_words_then_the_separator() {
                 "a b/c",
             ],
         ),
+        (
+            true,
+            vec![
+                "diff-files",
+                "--raw",
+                "-z",
+                "--no-abbrev",
+                "--diff-filter=D",
+                "--ignore-submodules=all",
+            ],
+        ),
+        (true, vec!["update-index", "-z", "--index-info"]),
         (true, vec!["update-index", "-q", "--refresh"]),
         (true, vec!["diff-files", "--name-only", "-z"]),
     ]
@@ -631,7 +662,7 @@ fn no_verb_prunes_or_forces() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 14);
+    assert_eq!(checked, 17);
 }
 
 /// A commit that is not 40 or 64 lower-case hex is refused in every verb that takes one,
@@ -654,6 +685,9 @@ fn a_commit_that_is_not_full_hex_is_refused_and_rev_parse_reads_one_id() {
         for verb in [
             Verb::TreeList {
                 commit: commit.clone(),
+            },
+            Verb::Links {
+                tree: commit.clone(),
             },
             Verb::ReadTree {
                 lease: lease(),

@@ -188,7 +188,10 @@ impl agents::Provide for Seen {
         Ok(agents::Accepted { commit: "c".into() })
     }
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
-        self.unit(format!("discard {id} {}", &tree[..4]))
+        self.unit(format!(
+            "discard {id} {}",
+            tree.get(..4).unwrap_or_default()
+        ))
     }
     fn unkept(&self, _: &'static str, id: String) -> Result<agents::Unkept, Refusal> {
         self.note(format!("unkept {id}"));
@@ -203,7 +206,8 @@ impl agents::Provide for Seen {
         files: Vec<String>,
     ) -> Result<(), Refusal> {
         let files = files.join(", ");
-        self.unit(format!("discard_without {id} {} {files}", &tree[..4]))
+        let tree = tree.get(..4).unwrap_or_default();
+        self.unit(format!("discard_without {id} {tree} {files}"))
     }
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("restore {id}"))
@@ -496,6 +500,26 @@ fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
         });
         assert_eq!(seen.taken(), [reached]);
     }
+}
+
+#[test]
+fn a_discard_of_changes_that_were_not_shown_reaches_the_kernel_without_a_tree() {
+    let seen = Seen::default();
+    call(&seen, Some("agent_desk.discard"), |h| {
+        agent_desk::discard(h, text("ag-1"), String::new()).expect("passes");
+    });
+    call(&seen, Some("agent_desk.discard_without"), |h| {
+        let files = vec![text("a.bin")];
+        agent_desk::discard_without(h, text("ag-1"), String::new(), files).expect("passes");
+    });
+    assert_eq!(
+        seen.taken(),
+        ["discard ag-1 ", "discard_without ag-1  a.bin"]
+    );
+    call(&seen, Some("agent_desk.discard"), |h| {
+        assert!(agent_desk::discard(h, text("ag-1"), text("abc")).is_err());
+    });
+    assert!(seen.taken().is_empty());
 }
 
 #[test]

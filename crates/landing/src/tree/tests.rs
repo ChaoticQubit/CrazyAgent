@@ -900,3 +900,20 @@ fn a_changed_link_with_a_non_ascii_path_a_long_or_non_utf8_target_or_absent_from
         Err(LISTING_INVALID)
     );
 }
+
+#[test]
+fn only_links_to_other_repositories_are_read_from_a_listing() {
+    let listing = format!(
+        "040000 tree {OID}\tdeep\0160000 commit {OID}\tdeep/in\tner\nx\0160000 commit {OID}\tz\0"
+    );
+    let wanted = [(&b"deep/in\tner\nx"[..], OID), (&b"z"[..], OID)];
+    assert_eq!(links(listing.as_bytes()).expect("links"), wanted);
+    assert_eq!(links(b"").expect("none"), []);
+    for broken in [
+        format!("160000 commit {OID}\tz"),
+        format!("160000 commit {OID}\0"),
+        "160000 commit 12\tz\0".to_owned(),
+    ] {
+        assert_eq!(links(broken.as_bytes()), Err(LISTING_INVALID), "{broken:?}");
+    }
+}

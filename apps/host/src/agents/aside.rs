@@ -20,7 +20,7 @@ use crate::layout::{move_folder, open_up, remove_folder};
 mod notes;
 
 /// The refusal of a folder that is no real folder at its own path.
-const UNSAFE: &str = "agents_project_folder_unsafe";
+pub(super) const UNSAFE: &str = "agents_project_folder_unsafe";
 /// The refusal of a folder that stays, whole or in part.
 pub(super) const UNREMOVED: &str = "agents_copy_remove_failed";
 /// The refusal of a folder that stays whole since a disk is mounted in it.
@@ -64,7 +64,10 @@ fn is_real(folder: &Path) -> Result<bool, &'static str> {
 /// it; an absent one is done.
 pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     match is_real(folder)? {
-        true => remove_folder(folder).map_err(|_| UNREMOVED),
+        true => {
+            super::land::steps::did("remove folder");
+            remove_folder(folder).map_err(|_| UNREMOVED)
+        }
         false => Ok(()),
     }
 }

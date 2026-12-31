@@ -33,6 +33,18 @@ fn discard(case: &Case, agent: &Agent) -> Result<(), String> {
     done.map_err(|refusal| format!("{refusal:?}"))
 }
 
+fn without(case: &Case, agent: &Agent, tree: &str, files: &[String]) -> Result<(), String> {
+    let (id, files) = (agent.id.clone(), files.to_vec());
+    let done = case.caps.discard_without(PLUGIN, id, tree.into(), files);
+    done.map_err(|refusal| format!("{refusal:?}"))
+}
+
+/// The lines of what the last refused discard does not keep.
+fn unkept(case: &Case, agent: &Agent) -> Vec<String> {
+    let unkept = case.caps.unkept(PLUGIN, agent.id.clone());
+    unkept.expect("a list").files
+}
+
 fn restore(case: &Case, agent: &Agent) {
     let restored = case.caps.restore(PLUGIN, agent.id.clone());
     restored.expect("restored");
@@ -75,12 +87,19 @@ fn a_restored_agent_has_the_files_git_ignores_again_but_not_what_tools_make() {
 }
 
 #[test]
-fn the_smallest_ignored_files_are_kept_when_all_of_them_are_too_much() {
+fn the_largest_ignored_files_are_named_when_all_of_them_are_too_much() {
     let (case, agent, copy) = ignoring();
     let large = fs::File::create(copy.join("large.bin")).expect("made");
     large.set_len(65 * 1024 * 1024).expect("sized");
     put(&copy, "small.bin", "small\n");
-    discard(&case, &agent).expect("discarded");
+    let tree = case.caps.diff(PLUGIN, agent.id.clone(), 0);
+    let tree = tree.expect("a diff").tree;
+    discard(&case, &agent).expect_err("refused");
+    assert!(copy.join("large.bin").exists() && copy.join("small.bin").exists());
+    let files = unkept(&case, &agent);
+    let line = "large.bin (over the 64 MB or 4,096 files that are kept of what Git ignores)";
+    assert_eq!(files, [line]);
+    without(&case, &agent, &tree, &files).expect("discarded");
     restore(&case, &agent);
     assert!(!copy.join("large.bin").exists());
     let small = fs::read_to_string(copy.join("small.bin"));
@@ -358,8 +377,7 @@ fn an_ignored_file_that_cannot_be_moved_is_named_and_the_copy_stays_whole() {
         refused.contains("agents_ignored_files_not_kept"),
         "{refused}"
     );
-    let lost = case.caps.held().unkept.get(&agent.id).cloned();
-    let lost = lost.expect("what is not kept");
+    let lost = unkept(&case, &agent);
     assert!(!lost.is_empty());
     for line in lost {
         assert!(
@@ -392,9 +410,8 @@ fn a_folder_with_too_many_files_to_look_through_is_named_once() {
         refused.contains("agents_ignored_files_not_kept"),
         "{refused}"
     );
-    let lost = case.caps.held().unkept.get(&agent.id).cloned();
     let line = "logs/ (too many files to look through, so not all of them are kept)";
-    assert_eq!(lost.expect("what is not kept"), [line]);
+    assert_eq!(unkept(&case, &agent), [line]);
 }
 
 /// An agent whose discard was refused because one folder holds too many files to look through.
@@ -414,16 +431,8 @@ fn refused_for_too_many() -> (Case, Agent, PathBuf, String) {
 #[test]
 fn a_discard_goes_on_without_the_files_the_owner_read_and_no_others() {
     let (case, agent, copy, tree) = refused_for_too_many();
-    let unkept = |case: &Case| {
-        let unkept = case.caps.unkept(PLUGIN, agent.id.clone());
-        unkept.expect("a list").files
-    };
-    let without = |case: &Case, files: &[String]| {
-        let (id, files) = (agent.id.clone(), files.to_vec());
-        let done = case.caps.discard_without(PLUGIN, id, tree.clone(), files);
-        done.map_err(|refusal| format!("{refusal:?}"))
-    };
-    let read = unkept(&case);
+    let without = |case: &Case, files: &[String]| without(case, &agent, &tree, files);
+    let read = unkept(&case, &agent);
     assert_eq!(read.len(), 1, "{read:?}");
     assert!(read[0].starts_with("logs/ ("), "{read:?}");
     for other in [vec![], vec!["logs/other".to_owned()]] {
@@ -436,7 +445,7 @@ fn a_discard_goes_on_without_the_files_the_owner_read_and_no_others() {
     }
     without(&case, &read).expect("discarded");
     assert!(!copy.exists());
-    assert_eq!(unkept(&case), Vec::<String>::new());
+    assert_eq!(unkept(&case, &agent), Vec::<String>::new());
     restore(&case, &agent);
     assert_eq!(on_disk(&copy)[Path::new(".env")], file("KEY=mine\n"));
     assert!(copy.join("logs").exists());
