@@ -487,6 +487,7 @@ impl AgentCaps {
             terminal: record.terminal,
             started_ms: record.started_ms,
             session: record.is_session(),
+            refused: None,
         }
     }
 

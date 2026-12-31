@@ -486,6 +486,7 @@ fn an_agent_that_runs_is_in_the_explorer_however_long_ago_it_started() {
         terminal: true,
         started_ms,
         session: true,
+        refused: None,
     };
     let mut all: Vec<_> = (1..=200)
         .map(|at| agent(format!("done-{at}"), "exited", at + 10))
