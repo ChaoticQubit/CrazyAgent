@@ -280,7 +280,20 @@ pub fn reader(state_root: &Path) -> Result<Connection, StorageError> {
         state_root.join(ENGINE_DATABASE),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|_| refused(OPEN))?;
-    db.busy_timeout(BUSY).map_err(|_| refused(OPEN))?;
+    .map_err(unread)?;
+    db.busy_timeout(BUSY).map_err(unread)?;
     Ok(db)
+}
+
+/// Writes why a reader did not open to the host log, as SQLite's extended result code alone.
+/// Input: the failure. Output: `host_store_open`.
+fn unread(error: rusqlite::Error) -> StorageError {
+    eprintln!("host_store_read_failed sqlite={}", sqlite_code(&error));
+    refused(OPEN)
+}
+
+/// SQLite's extended result code of a failure, 0 for one that is not SQLite's. Input: the
+/// failure. Output: the code.
+pub(crate) fn sqlite_code(error: &rusqlite::Error) -> i32 {
+    error.sqlite_error().map_or(0, |found| found.extended_code)
 }

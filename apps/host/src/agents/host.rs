@@ -28,7 +28,13 @@ const MODELS: &str = "model-access";
 /// cannot be read.
 fn reading<T>(state_root: &Path, read: impl FnOnce(&Transaction<'_>) -> T) -> Option<T> {
     let mut db: Connection = store::reader(state_root).ok()?;
-    let tx = db.transaction().ok()?;
+    let tx = db
+        .transaction()
+        .inspect_err(|error| {
+            let code = store::sqlite_code(error);
+            eprintln!("agents_store_unread stage=begin sqlite={code}");
+        })
+        .ok()?;
     Some(read(&tx))
 }
 
@@ -45,7 +51,10 @@ pub(super) fn chosen_file(
         StorageCaps::new(&log, 0).get(spec::PLUGIN, spec::path_key(harness))
     })
     .ok_or(UNREADABLE)?
-    .map_err(|_| UNREADABLE)
+    .map_err(|refusal| {
+        eprintln!("agents_store_unread stage=choice {refusal:?}");
+        UNREADABLE
+    })
 }
 
 /// The owner's projects as the host's store holds them.
