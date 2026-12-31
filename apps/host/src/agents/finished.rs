@@ -87,7 +87,8 @@ impl AgentCaps {
                 && !record.copy_changed
                 && record.accepted_at_ms <= before
                 && Self::worktree(record).exists();
-            (record.copy_goes || expired) && !held.apart.contains(&record.id)
+            let waits = held.apart.contains(&record.id) || held.undeleted.contains(&record.id);
+            (record.copy_goes || expired) && !waits
         };
         let all = held.records.all().filter(|record| over(&held, record));
         let ids: Vec<String> = all.map(|record| record.id.clone()).collect();
@@ -122,10 +123,10 @@ impl AgentCaps {
 
     /// Removes the copy of an accepted agent unless it was written to since, files git ignores
     /// included, holds a repository or files git does not look at, or cannot all be looked at
-    /// within `check_within`. Such a copy, and one that could not be removed, stays until the owner
-    /// removes it: it is not looked at again, and Activity says once that it stays and why. Where
-    /// git cannot start at all the copy waits for the next call. The copy is looked at and removed
-    /// while every other agent goes on.
+    /// within `check_within`. Such a copy stays until the owner removes it: it is not looked at
+    /// again, and Activity says once that it stays and why. One whose removal failed is not tried
+    /// again by itself while this host runs, and where git cannot start at all the copy waits for
+    /// the next call. The copy is looked at and removed while every other agent goes on.
     /// Inputs: the hold on all agents, the leave to change the copy when there is one, the agent's
     /// record and the tree of its files as accepted. Output: the hold, taken anew.
     pub(super) fn clean_up<'a>(
@@ -138,6 +139,7 @@ impl AgentCaps {
         let apart = Apart::new(self, &mut held, &record.id);
         drop(held);
         drop(still);
+        at("copy looked");
         let git = self.git(&record.root);
         let same = git.within(self.check_within, || {
             let (_, tree) = Self::agent_snapshot(&git, &record)?;
@@ -145,18 +147,20 @@ impl AgentCaps {
                 && !ignored_since(&git, &record, record.accepted_at_ms)
                 && !links::holds_apart(&git, &record, accepted))
         });
-        let (mut held, removed) = match same {
-            Ok(true) => {
-                let (held, removed) = self.remove_landed(apart, &record);
-                (held, removed.map(|()| true))
+        if matches!(same, Ok(true)) {
+            let (held, removed) = self.remove_landed(apart, &record);
+            match removed {
+                Ok(()) => kept::forget(self.layout.state_root(), &record.id),
+                Err(code) => eprintln!("agents_cleanup_failed id={} code={code}", record.id),
             }
-            same => (apart.over(), same),
-        };
-        if let Err(code) = removed {
+            return held;
+        }
+        let mut held = apart.over();
+        if let Err(code) = same {
             eprintln!("agents_cleanup_failed id={} code={code}", record.id);
         }
-        match removed {
-            Ok(true) => kept::forget(self.layout.state_root(), &record.id),
+        match same {
+            Ok(true) => {}
             Err(code) if git::unstarted(code) => {}
             Err(_) if !Self::worktree(&record).exists() => {}
             Ok(false) | Err(_) => {
@@ -182,11 +186,10 @@ impl AgentCaps {
         if !matches!(record.state, State::Accepted | State::Discarded) {
             return Err(rejected("agents_still_open"));
         }
-        Self::noted_going(&mut held, id, true);
         let apart = Apart::new(self, &mut held, id);
         drop(held);
         drop(still);
-        let (_held, removed) = self.deleted(apart, &record);
+        let (_held, removed) = self.remove_landed(apart, &record);
         removed.map_err(failed)?;
         discarded_git::forget(&record).map_err(failed)?;
         kept::forget(self.layout.state_root(), &record.id);
@@ -195,8 +198,8 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Removes the copy of an accepted agent and sets a git folder of its own aside, which a
-    /// restore after an undo gives back. Inputs: what keeps the agent apart and its record. Output:
+    /// Removes the copy of a closed agent and sets a git folder of its own aside, which a
+    /// restore gives back. Inputs: what keeps the agent apart and its record. Output:
     /// the hold on all agents, and done or why the copy stays.
     fn remove_landed<'a>(
         &'a self,
@@ -211,7 +214,8 @@ impl AgentCaps {
         }
         Self::noted_going(&mut self.held(), &record.id, true);
         let (held, removed) = self.deleted(apart, record);
-        if record.own_branch && removed.is_err() && copy.exists() {
+        let whole = !held.records.get(&record.id).is_some_and(|of| of.copy_goes);
+        if record.own_branch && removed.is_err() && whole && copy.exists() {
             discarded_git::back_if_missing(record, &copy);
         }
         (held, removed)

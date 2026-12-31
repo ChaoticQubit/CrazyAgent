@@ -248,6 +248,8 @@ struct Held {
     unkept: HashMap<String, land::lost::Lost>,
     /// The agents whose copies are read for a discard or deleted while the others go on.
     apart: BTreeSet<String>,
+    /// The agents whose copy could not be deleted while this host runs.
+    undeleted: BTreeSet<String>,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -316,6 +318,7 @@ impl AgentCaps {
                 heads: BTreeSet::new(),
                 unkept: HashMap::new(),
                 apart: BTreeSet::new(),
+                undeleted: BTreeSet::new(),
             }),
         };
         caps.settle_cut_off();

@@ -628,6 +628,7 @@ impl AgentCaps {
         let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
         record.state = State::Stopped;
         record.copy_goes = false;
+        held.undeleted.remove(id);
         record.kept = None;
         record.kept_head = None;
         record.writer = record
@@ -709,10 +710,12 @@ impl AgentCaps {
     }
 }
 
+/// The refusal to remove what does not stand at its own path, of which nothing is removed.
+const UNSAFE: &str = "agents_project_folder_unsafe";
+
 /// Removes a folder that is a real folder at exactly its path, with folders in it that are
 /// closed to their owner; an absent one is done.
 pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
-    const UNSAFE: &str = "agents_project_folder_unsafe";
     const UNREMOVED: &str = "agents_copy_remove_failed";
     match fs::symlink_metadata(folder) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),

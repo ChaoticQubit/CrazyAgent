@@ -1,13 +1,17 @@
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::sync::MutexGuard;
 
 use landing::Verb;
 use sdk::Refusal;
 
+use super::super::git;
 use super::super::reads::READING;
 use super::super::records::Record;
 use super::super::{AgentCaps, Held, failed};
 use super::steps::at;
-use super::{open, remove_real_folder};
+use super::{UNSAFE, remove_real_folder};
 use crate::project_policy::caches;
 
 /// The refusal of a change of an agent whose copy is being deleted.
@@ -56,8 +60,8 @@ impl AgentCaps {
         if !held.apart.contains(id) {
             return Ok(());
         }
-        let reading = held.records.get(id).is_some_and(|of| open(of).is_ok());
-        Err(failed(if reading { READING } else { REMOVING }))
+        let deleting = held.records.get(id).is_none_or(|of| of.copy_goes);
+        Err(failed(if deleting { REMOVING } else { READING }))
     }
 
     /// Notes in a closed agent's record whether its copy is being deleted, so that a host that
@@ -75,18 +79,27 @@ impl AgentCaps {
     }
 
     /// Deletes the copy of a closed agent, or all that is left of one, while every other agent goes
-    /// on. Inputs: what keeps it apart and its record. Output: the hold on all agents, and how it
-    /// went.
+    /// on. One that fails with a part gone stays marked as being deleted and is not tried again by
+    /// itself while this host runs. Inputs: what keeps it apart and its record as it was before the
+    /// press. Output: the hold on all agents, and how it went.
     pub(in super::super) fn deleted<'a>(
         &'a self,
         apart: Apart<'a>,
         record: &Record,
     ) -> (MutexGuard<'a, Held>, Result<(), &'static str>) {
         at("copy goes");
-        let removed = self.remove_folders(record);
+        let may = self.git(&record.root).may_change();
+        let began = may.is_ok() && looked_at(&Self::lease(record).path);
+        let removed = may.and_then(|()| self.remove_folders(record));
         let mut held = apart.over();
         let removed = removed.and_then(|()| self.remove_branch(record));
-        Self::noted_going(&mut held, &record.id, false);
+        let in_part = removed.is_err_and(|code| began && code != UNSAFE);
+        let stays = removed.is_err() && (record.copy_goes || in_part);
+        Self::noted_going(&mut held, &record.id, stays);
+        match removed {
+            Err(code) if !git::unstarted(code) => held.undeleted.insert(record.id.clone()),
+            _ => held.undeleted.remove(&record.id),
+        };
         (held, removed)
     }
 
@@ -95,12 +108,12 @@ impl AgentCaps {
     /// project. Nothing is removed where git may not change the project
     /// ([`super::super::git::Git::may_change`]).
     pub(in super::super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
+        self.git(&record.root).may_change()?;
         self.remove_folders(record)?;
         self.remove_branch(record)
     }
 
     fn remove_folders(&self, record: &Record) -> Result<(), &'static str> {
-        self.git(&record.root).may_change()?;
         let lease = Self::lease(record);
         remove_real_folder(&lease.path)?;
         at("copy removed");
@@ -122,6 +135,11 @@ impl AgentCaps {
         caches::discard_agent(&self.layout, &record.root, &record.id);
         Ok(())
     }
+}
+
+/// Whether what stands at a copy's path can be told. Of one that cannot be, nothing is removed.
+fn looked_at(copy: &Path) -> bool {
+    fs::symlink_metadata(copy).map_or_else(|error| error.kind() == ErrorKind::NotFound, |_| true)
 }
 
 #[cfg(test)]
