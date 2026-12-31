@@ -533,3 +533,29 @@ fn a_step_that_exits_leaves_no_process_of_its_group() {
     }
     assert!(rustix::process::test_kill_process(child).is_err());
 }
+
+/// The product files that run curl spell no path of their own: each takes the system's
+/// curl from this crate.
+#[test]
+fn no_caller_spells_the_system_curl_path() {
+    let callers = [
+        (
+            "kernel-sandbox egress.rs",
+            include_str!("../../../../sandbox/src/egress.rs"),
+        ),
+        (
+            "host limits.rs",
+            include_str!("../../../../../../apps/host/src/limits.rs"),
+        ),
+        (
+            "host relay/forward.rs",
+            include_str!("../../../../../../apps/host/src/agents/relay/forward.rs"),
+        ),
+    ];
+    let spelled: Vec<&str> = callers
+        .iter()
+        .filter(|(_, source)| source.contains("/usr/bin/curl"))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(spelled, Vec::<&str>::new());
+}
