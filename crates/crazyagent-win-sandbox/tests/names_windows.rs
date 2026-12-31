@@ -7,6 +7,9 @@ mod by_cmd;
 #[cfg(feature = "test-watch")]
 #[path = "names_windows/checks.rs"]
 mod checks;
+#[cfg(feature = "test-watch")]
+#[path = "names_windows/errors.rs"]
+mod errors;
 #[path = "names_windows/sign_ins.rs"]
 mod sign_ins;
 #[path = "names_windows/starts.rs"]
@@ -42,7 +45,8 @@ const FIRST: &str = "CRAZYAGENT_TEST_FIRST";
 const FIRST_NAME: &str = "first-pipe.exe";
 /// Has a helper built with `test-watch` fail in one way: `deaf`, it hears of no new program;
 /// `blind`, it does not compare the job's list either; `nameless`, no program is given its pipe
-/// names; `stuck`, the program that checks the pipes does not end.
+/// names; `refused`, only the first program is, and each later one is ended; `stuck`, the program that
+/// checks the pipes does not end.
 const FAILING: &str = "CRAZYAGENT_TEST_FAILING";
 /// How long the first program asks again for its pipe, in milliseconds.
 #[cfg(feature = "test-watch")]
@@ -121,6 +125,11 @@ fn plays_a_role() {
         "changes" => table::change(),
         "waits" => table::wait(),
         "shuts-out" => table::shut_out(),
+        "takes" => table::take(),
+        #[cfg(feature = "test-watch")]
+        "floods" => errors::flood(),
+        #[cfg(feature = "test-watch")]
+        "starts-two" => errors::start_two(),
         role => panic!("unknown role {role}"),
     }
 }

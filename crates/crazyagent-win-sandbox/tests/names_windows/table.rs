@@ -26,6 +26,8 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 const EVERYWHERE: &str = r"\Device\NamedPipe";
 const OF_A_BOX: &str = r"\Device\NamedPipe\LOCAL";
+/// The highest process number whose pipe name is taken.
+const HIGHEST: u32 = 65_536;
 /// The access list a program in the box gives a process it starts.
 const LIST: &str = "CRAZYAGENT_TEST_LIST";
 const TABLE_LIST: &str = "D:(A;;GA;;;OW)(A;;0x20003;;;AC)";
@@ -240,6 +242,17 @@ pub fn wait() {
     std::io::stdin().read_line(&mut String::new()).unwrap();
 }
 
+/// In the box: makes a pipe by every name the check of a start could have if it were named after its
+/// process, says how many it has, and keeps them until its input ends.
+pub fn take() {
+    let made: Vec<_> = (4..=HIGHEST)
+        .step_by(4)
+        .filter_map(|number| pipe(&format!("crazyagent-check-{number}")).ok())
+        .collect();
+    println!("TAKEN {}", made.len());
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
 /// In the box: starts a program with an access list of its own and says how it ended.
 pub fn shut_out() {
     let list = std::env::var(LIST).unwrap();
@@ -269,6 +282,32 @@ pub fn shut_out() {
     };
     println!("SHUT {pid}");
     println!("ENDED {:?}", exit_within(&process, 20_000));
+}
+
+/// A second agent in the same box starts although a program of the first has taken every pipe name
+/// that goes by a process number.
+#[test]
+fn a_program_that_takes_pipe_names_does_not_stop_the_next_start() {
+    let top = user_folder();
+    let agent = super::agent("takes", top.path());
+    let mut holder = playing(&agent, "takes").spawn().unwrap();
+    let mut lines = BufReader::new(holder.stdout.take().unwrap()).lines();
+    let taken = lines
+        .find_map(|line| line.unwrap().strip_prefix("TAKEN ").map(str::to_owned))
+        .expect("the box runs");
+    let program = super::first(&agent);
+    let done = agent.command(program.to_str().unwrap(), &[]).output();
+    holder.stdin.take().unwrap().write_all(b"\n").unwrap();
+    assert!(holder.wait().unwrap().success());
+    let done = done.unwrap();
+    show(&format!(
+        "TAKEN {taken} names; the next start: {:?} {} {}",
+        done.status,
+        String::from_utf8_lossy(&done.stdout),
+        String::from_utf8_lossy(&done.stderr)
+    ));
+    assert_eq!(taken.trim_end(), (HIGHEST / 4).to_string());
+    assert!(done.status.success());
 }
 
 fn playing(agent: &Agent, role: &str) -> Command {
