@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use kernel_security::error::StoreError;
@@ -12,6 +13,7 @@ use super::tests::{MemoryStore, over};
 use super::{Dispatch, Phase};
 use crate::gateway::bundled_grants;
 use crate::poll_support::poll_until;
+#[cfg(unix)]
 use crate::projects_served_tests::owner_confirmed;
 use crate::serving::Serving;
 

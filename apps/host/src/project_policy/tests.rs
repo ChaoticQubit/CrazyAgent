@@ -1,11 +1,16 @@
 use super::{LaunchPaths, PolicyCaps, launch_paths};
-use crate::layout::{HostLayout, LayoutScope, agent_sandbox};
+use crate::layout::HostLayout;
+#[cfg(unix)]
+use crate::layout::{LayoutScope, agent_sandbox};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use kernel_common::names::ENGINE_DATABASE;
+#[cfg(unix)]
 use kernel_sandbox::error::SandboxError;
+#[cfg(unix)]
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
+#[cfg(unix)]
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::toolchains::ToolHomes;
 use kernel_storage::fs_home::home;
@@ -128,6 +133,7 @@ fn with_policies<T>(
     )
 }
 
+#[cfg(unix)]
 pub(super) fn build(
     folders: &Folders,
     paths: &LaunchPaths,
@@ -152,6 +158,7 @@ pub(super) fn build(
     )
 }
 
+#[cfg(unix)]
 fn invalid_code(result: Result<InstalledSandbox, SandboxError>) -> String {
     match result {
         Err(SandboxError::Invalid(code)) => code,
