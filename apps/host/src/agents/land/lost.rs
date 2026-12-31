@@ -11,7 +11,7 @@ const LOOKED_AT_MAX: usize = 1_000_000;
 
 const OF_A_LINK: &str = "a submodule's folder, whose files Git does not look at";
 const OF_ITS_OWN: &str = "a Git repository of its own, with its commits and files";
-const UNSEEN: &str = "too many files to look through for Git repositories";
+const UNSEEN: &str = "too many files or folders too deep to look through for Git repositories";
 const CLOSED: &str = "it could not be looked through for Git repositories";
 
 /// The most bytes of a path a line shows, so that every line fits one answer.
@@ -245,7 +245,7 @@ mod tests {
             told(&apart),
             [
                 "Every change (larger than 512 MB)",
-                "logs/ (too many files to look through for Git repositories)",
+                "logs/ (too many files or folders too deep to look through for Git repositories)",
                 "200 files (larger than 512 MB)",
             ]
         );
