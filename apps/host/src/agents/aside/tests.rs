@@ -6,7 +6,7 @@ use std::path::Path;
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
 use kernel_processes::spawn_gate;
@@ -268,6 +268,19 @@ fn a_long_chain_of_folders_is_opened_a_level_at_a_time() {
     assert!(looked < 10 * LEVELS, "{looked}");
     fs::write(end.join("late"), "x").expect("a file");
     assert!(written(&top, Since::moment(moment), SOON));
+}
+
+/// With the clock set back since a folder was decided on, nothing can be told of it.
+#[test]
+fn a_clock_behind_the_moment_tells_nothing() {
+    let held = tempfile::tempdir().expect("a folder");
+    let ahead = SystemTime::now() + Duration::from_secs(3600);
+    let ahead = ahead
+        .duration_since(UNIX_EPOCH)
+        .expect("a time")
+        .as_millis();
+    let ahead = u64::try_from(ahead).expect("a time");
+    assert!(written(held.path(), Since::moment(ahead), SOON));
 }
 
 /// A look that is not over in time tells nothing.

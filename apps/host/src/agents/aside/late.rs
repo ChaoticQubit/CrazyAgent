@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use kernel_storage::folder::{Below, Stood};
 use serde::{Deserialize, Serialize};
 
+use super::super::now_ms;
+
 /// The most entries of a folder that are looked at.
 const LOOKED_AT_MAX: usize = 1 << 24;
 
@@ -99,13 +101,17 @@ fn joined(path: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 /// Whether something was written, made or moved into a folder after what is in it was decided on, yes
-/// where that cannot be told, also when the look is not over in time. The folder's own time says nothing, and neither does what its owner may not look
+/// where that cannot be told: also with the clock now before those moments, and when the look is not
+/// over in time. The folder's own time says nothing, and neither does what its owner may not look
 /// into, since nobody could write there. Inputs: the folder, the moments and the longest the look
 /// takes.
 pub(super) fn written(top: &Path, since: Since, within: Duration) -> bool {
     let Ok(copy) = Below::open(top) else {
         return true;
     };
+    if now_ms() < since.files.max(since.folders) {
+        return true;
+    }
     let mut look = Look {
         top,
         since,
