@@ -13,9 +13,11 @@ use sdk::generated::projects::CommandMode;
 use sdk::launch::Role;
 use serde::Deserialize;
 
+use super::starting::Asked;
+use super::turn::Turn;
 use super::{
-    AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected,
-    start_refused, unstarted,
+    AgentCaps, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected, start_refused,
+    unstarted,
 };
 use crate::layout::project_shell;
 use crate::project_policy::LaunchPaths;
@@ -547,12 +549,14 @@ impl AgentCaps {
 
     /// Starts an agent's harness on a terminal again, in its worktree. Inputs: what is
     /// held, the id of an agent that is not running, and the size.
-    pub(super) fn reopen(&self, held: &mut Held, id: &str, size: Size) -> Result<(), Refusal> {
+    pub(super) fn reopen(&self, held: &mut Turn<'_>, id: &str, size: Size) -> Result<(), Refusal> {
         self.halt(held, id)?;
         let record = Self::record(held, id)?;
-        let picked = self
-            .accounts
-            .pick(&record.harness, &record.project, &record.task)
+        let picked = held
+            .apart(|| {
+                self.accounts
+                    .pick(&record.harness, &record.project, &record.task)
+            })
             .map_err(failed)?;
         let mut record = Self::record(held, id)?;
         record.account = picked.id;
@@ -578,9 +582,8 @@ impl AgentCaps {
         let mut held = self.held();
         self.reap(&mut held)?;
         let task = SESSION_TASK.to_owned();
-        let picked = self
-            .accounts
-            .pick(spec.id, &project, &task)
+        let picked = held
+            .apart(|| self.accounts.pick(spec.id, &project, &task))
             .map_err(failed)?;
         let started = self.started(
             &mut held,

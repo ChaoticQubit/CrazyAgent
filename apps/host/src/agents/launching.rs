@@ -27,6 +27,7 @@ use super::channel::{self, Channel};
 use super::home_caches::{self, Carried, Starting};
 use super::kept::{self, Restored};
 use super::records::Record;
+use super::turn::Turn;
 use super::writer::boot;
 use super::{
     AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected, stopped,
@@ -100,7 +101,7 @@ impl AgentCaps {
     /// no terminal or this one continues a conversation.
     pub(super) fn launch(
         &self,
-        held: &mut Held,
+        held: &mut Turn<'_>,
         record: &mut Record,
         picked: &Picked,
         screen: Option<Size>,
@@ -150,7 +151,9 @@ impl AgentCaps {
         };
         let mut carried = Carried::default();
         let places = (&leaves, &mut carried);
-        match self.spawn(record, picked, (start, role), paths, places, screen) {
+        let spawned =
+            held.apart(|| self.spawn(record, picked, (start, role), paths, places, screen));
+        match spawned {
             Ok(Spawned {
                 run,
                 driver,

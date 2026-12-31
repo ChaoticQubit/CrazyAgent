@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_processes::exec::{
-    End, KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RunId, Runs, Size, WRITE_BYTES_MAX,
+    End, KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RunId, Runs, WRITE_BYTES_MAX,
 };
 use kernel_processes::finding::Places;
 use kernel_sandbox::model_proxy::ModelProxy;
@@ -78,6 +78,7 @@ mod repository;
 pub(crate) mod server_check;
 mod session;
 mod sign_in;
+mod starting;
 pub(crate) use kernel_storage::folder::Below;
 pub(crate) mod terminal;
 #[cfg(test)]
@@ -1202,16 +1203,6 @@ impl agents::Provide for AgentCaps {
     }
 }
 
-/// What a start was asked for: the project, its folder, the harness and the task.
-struct Asked {
-    project: String,
-    root: PathBuf,
-    harness: String,
-    task: String,
-    role: Role,
-    session: bool,
-}
-
 impl AgentCaps {
     /// Stops every running agent and project shell that started with a wider level or
     /// network, or a toolchain, its project no longer allows, or whose project's saved access
@@ -1253,168 +1244,6 @@ impl AgentCaps {
                 eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
             }
         }
-    }
-
-    /// Starts a new agent on an account of the project's pool. Inputs: the project, the
-    /// harness, the task and, for a run on a terminal, its size. Output: the agent, or the
-    /// refusal, with nothing left behind.
-    fn start_new(
-        &self,
-        project: String,
-        harness: String,
-        task: String,
-        screen: Option<Size>,
-        role: Role,
-    ) -> Result<Agent, Refusal> {
-        if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
-            return Err(rejected("agents_task_invalid"));
-        }
-        let spec = known_harness(&harness).map_err(rejected)?;
-        let _waiting = self.warmed(&project, None);
-        let root = self.project_root(&project)?;
-        let mut held = self.held();
-        self.reap(&mut held)?;
-        let picked = self
-            .accounts
-            .pick(spec.id, &project, &task)
-            .map_err(failed)?;
-        let started = self.started(
-            &mut held,
-            Asked {
-                project,
-                root,
-                harness,
-                task,
-                role,
-                session: false,
-            },
-            &picked,
-            screen,
-        );
-        if started.is_err() {
-            self.accounts.release(picked.id);
-        }
-        started
-    }
-
-    /// Starts the harness of an agent that is neither accepted nor discarded again. Input:
-    /// its id. Output: nothing, or the refusal.
-    fn start_again(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        let record = Self::record(held, id)?;
-        if matches!(record.state, State::Accepted | State::Discarded) {
-            return Err(rejected("agents_already_closed"));
-        }
-        if record.is_session() {
-            return Err(rejected("agents_terminal_only"));
-        }
-        self.halt_for(held, id, None)?;
-        let picked = self
-            .accounts
-            .pick(&record.harness, &record.project, &record.task)
-            .map_err(failed)?;
-        let mut record = Self::record(held, id)?;
-        record.account = picked.id;
-        record.terminal = false;
-        record.started_ms = now_ms();
-        if let Err(refusal) = self.launch(held, &mut record, &picked, None) {
-            self.accounts.release(picked.id);
-            return Err(refusal);
-        }
-        record.state = State::Running;
-        Self::put(held, record)
-    }
-
-    /// The rest of a start once an account is picked: record, worktree, harness.
-    fn started(
-        &self,
-        held: &mut Held,
-        asked: Asked,
-        picked: &Picked,
-        screen: Option<Size>,
-    ) -> Result<Agent, Refusal> {
-        let Asked {
-            project,
-            root,
-            harness,
-            task,
-            role,
-            session,
-        } = asked;
-        let paths = self.projects.launch_paths(&project)?;
-        let access = paths.policy().access;
-        let git = self.git(&root);
-        Self::room(held, &root)?;
-        git.worktrees_folder().map_err(failed)?;
-        let (base, target) = match Self::landing_of(held, &project)?.branch {
-            Some(branch) => {
-                let tip = Verb::BranchCommit {
-                    branch: branch.clone(),
-                };
-                let gone = |_| failed("agents_landing_branch_gone");
-                (git.id(&tip).map_err(gone)?, branch)
-            }
-            None => (
-                git.id(&Verb::Head)
-                    .map_err(|_| failed("agents_project_no_commit"))?,
-                git.current_branch().map_err(failed)?,
-            ),
-        };
-        let now = now_ms();
-        let id = format!("ag-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
-        let mut record = Record {
-            branch: format!("agent/{id}"),
-            id,
-            project,
-            root: root.clone(),
-            harness,
-            task,
-            state: State::Stopped,
-            base: base.clone(),
-            target,
-            account: picked.id,
-            terminal: screen.is_some(),
-            started_ms: now,
-            kept: None,
-            kept_head: None,
-            accepted: None,
-            accepted_at_ms: 0,
-            copy_changed: false,
-            landed_on: None,
-            started_from: Some(base),
-            brought: Vec::new(),
-            session: Some(session),
-            own_branch: access != AgentAccess::Sandboxed,
-            writer: Writer::of_new(access),
-        };
-        Self::put(held, record.clone())?;
-        if role == Role::Workflow {
-            held.records
-                .note_workflow(&record.id)
-                .map_err(|_| failed("agents_record_write_failed"))?;
-        }
-        let launched = Self::checkout(&git, &record, &Self::worktree(&record))
-            .map_err(failed)
-            .and_then(|()| {
-                self.owe_graph(&held.records, &record);
-                if record.own_branch {
-                    own_branch::give(
-                        &record.root,
-                        &Self::worktree(&record),
-                        &Self::lease(&record).gitdir,
-                        &record.branch,
-                        &record.base,
-                    )
-                    .map_err(failed)?;
-                }
-                self.launch(held, &mut record, picked, screen)
-            });
-        if let Err(refusal) = launched {
-            self.abandon(held, &record);
-            return Err(refusal);
-        }
-        record.state = State::Running;
-        Self::put(held, record.clone())?;
-        Ok(Self::view(&record))
     }
 }
 
