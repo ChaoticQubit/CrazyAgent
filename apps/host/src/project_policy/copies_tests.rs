@@ -182,3 +182,143 @@ fn a_hidden_folder_with_a_long_or_deep_path_starts_an_agent_and_is_closed_in_its
         assert!(!runs(installed.profile(), &line), "{relative}");
     }
 }
+
+/// The lines that move and swap a folder away. Inputs: the folder and two free paths beside
+/// which it may land. Output: each line with the pair to put back.
+fn taken(from: &Path, to: &Path) -> [(String, String); 2] {
+    let swap = |one: &Path, other: &Path| {
+        format!(
+            "/usr/bin/perl -e 'exit(syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2) == 0 ? 0 : 1)' '{}' '{}'",
+            one.display(),
+            other.display()
+        )
+    };
+    let moved = |one: &Path, other: &Path| format!("mv '{}' '{}'", one.display(), other.display());
+    let spare = to.with_extension("swap");
+    [
+        (moved(from, to), moved(to, from)),
+        (
+            format!("mkdir -p '{}' && {}", spare.display(), swap(from, &spare)),
+            swap(from, &spare),
+        ),
+    ]
+}
+
+/// Takes each folder away under a profile and puts back what went. Inputs: the profile, the
+/// folders and a folder the profile writes. Output: the lines that passed.
+fn gone(profile: &Path, folders: &[PathBuf], to: &Path) -> Vec<String> {
+    let mut passed = Vec::new();
+    for from in folders {
+        for (line, back) in taken(from, &to.join("moved")) {
+            if runs(profile, &line) {
+                assert!(runs(profile, &back), "{back}");
+                passed.push(line);
+            }
+        }
+    }
+    passed
+}
+
+fn line_of(tool: &str, paths: &[&Path]) -> String {
+    let paths: Vec<String> = paths
+        .iter()
+        .map(|path| format!("'{}'", path.display()))
+        .collect();
+    format!("{tool} {}", paths.join(" "))
+}
+
+#[test]
+fn a_nested_copy_that_holds_a_hidden_folder_is_not_moved_and_an_empty_one_is_removed() {
+    let folders = folders();
+    let project = folders.project.clone();
+    let own = project.join(OWN);
+    let within_own = [
+        ".claude/worktrees/n",
+        ".host-teammates/t",
+        ".claude/worktrees/q\"t",
+    ]
+    .map(|copy| own.join(copy));
+    let beside = [
+        ".claude/worktrees/x",
+        "worktrees/x",
+        ".crazyagent/landing-7",
+    ]
+    .map(|copy| project.join(copy));
+    put(&project, "a/b/private/key");
+    for copy in within_own.iter().chain(&beside) {
+        put(copy, "a/b/private/key");
+        put(copy, "a/plain/key");
+    }
+    let empty = [
+        own.join(".claude/worktrees/empty"),
+        project.join(".claude/worktrees/empty"),
+    ];
+    for folder in &empty {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let installed = build(&folders, &hiding(&folders, "a/b/private")).unwrap();
+    let shell = shell(&folders, "a/b/private");
+    let held = |copies: &[PathBuf]| -> Vec<PathBuf> {
+        let mut held = Vec::new();
+        for copy in copies {
+            for above in ["a", "a/b", "A/B"] {
+                held.push(copy.join(above));
+            }
+            held.push(copy.clone());
+            held.push(copy.parent().unwrap().to_owned());
+        }
+        held.push(own.join(".claude"));
+        held
+    };
+    let every: Vec<PathBuf> = within_own.iter().chain(&beside).cloned().collect();
+    let mut passed = gone(installed.profile(), &held(&within_own), &own);
+    passed.extend(gone(&shell, &held(&every), &project));
+    assert!(passed.is_empty(), "{passed:#?}");
+    for (profile, copy, folder) in [
+        (installed.profile(), &within_own[0], &empty[0]),
+        (&shell, &beside[0], &empty[1]),
+    ] {
+        let (from, to) = (copy.join("a/plain"), copy.join("a/moved"));
+        assert!(runs(profile, &line_of("mv", &[&from, &to])), "{from:?}");
+        assert!(runs(profile, &line_of("rmdir", &[folder])), "{folder:?}");
+    }
+}
+
+#[test]
+fn copies_the_launch_cannot_name_one_by_one_are_all_held_where_they_are() {
+    for case in ["a control character", "past the depth", "past the count"] {
+        let folders = folders();
+        let project = folders.project.clone();
+        let own = project.join(OWN);
+        let copy = match case {
+            "a control character" => own.join(".claude/worktrees/c\u{1}c"),
+            "past the depth" => own.join(".claude/worktrees/d/".repeat(8)),
+            _ => own.join(".claude/worktrees/zz"),
+        };
+        if case == "past the count" {
+            for at in 0..600 {
+                std::fs::create_dir_all(own.join(format!(".claude/worktrees/e{at}"))).unwrap();
+            }
+        }
+        put(&project, "a/b/private/key");
+        put(&copy, "a/b/private/key");
+        put(&copy, "a/plain/key");
+        let installed = build(&folders, &hiding(&folders, "a/b/private")).unwrap();
+        let shell = shell(&folders, "a/b/private");
+        let above = [
+            copy.join("a"),
+            copy.join("a/b"),
+            copy.clone(),
+            copy.parent().unwrap().to_owned(),
+            own.join(".claude"),
+        ];
+        let mut passed = gone(installed.profile(), &above, &own);
+        passed.extend(gone(&shell, &above, &project));
+        assert!(passed.is_empty(), "{case}: {passed:#?}");
+        for profile in [installed.profile(), &shell] {
+            let (from, to) = (copy.join("a/plain"), copy.join("a/moved"));
+            assert!(runs(profile, &line_of("mv", &[&from, &to])), "{case}");
+            std::fs::rename(&to, &from).unwrap();
+        }
+    }
+}

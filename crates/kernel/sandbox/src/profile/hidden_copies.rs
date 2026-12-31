@@ -1,9 +1,18 @@
 use super::ProjectSandbox;
+use super::hidden_held::Held;
 use crate::paths::{any_case, clean_absolute, regex_escape};
 use crate::profile::consts::SBPL_STRING_MAX;
 use crate::profile::seatbelt::seatbelt_pattern;
 use std::fs;
 use std::io::ErrorKind;
+
+/// The rule that denies moving or removing the folders a filter matches. Input: the filter.
+/// Output: the rule.
+fn unmoved(folders: &str) -> String {
+    format!(
+        "(deny file-write-unlink\n  (require-all\n    (vnode-type DIRECTORY)\n    {folders}))\n"
+    )
+}
 
 /// How many folders [`above`] names one inside the other: the profile reader ends without a word
 /// past 16 groups in each other.
@@ -104,13 +113,28 @@ impl ProjectSandbox {
         )
     }
 
+    /// The pattern of every copy, every folder that holds copies and every landing folder.
+    /// Output: the whole pattern, anchored.
+    fn copy_folders(&self) -> String {
+        let state = any_case(self.hooks.crazyagent_directory);
+        let claude = any_case(".claude");
+        let worktrees = any_case("worktrees");
+        let teammates = any_case(self.hooks.teammates_folder);
+        let landing = any_case("landing-");
+        format!(
+            "^{}((/({state}|{claude}))?/{worktrees}/[^/]+|/{teammates}/[^/]+|/{state}/{landing}[^/]*)*(/({state}|{claude}))?(/{worktrees}|/{teammates})?$",
+            seatbelt_pattern(&self.project_root)
+        )
+    }
+
     /// The Seatbelt rules that keep each hidden folder of the project closed at the same place
     /// in every copy of the project and in what the host sets aside of a copy, also in one made
     /// after the launch, as the project's own folder is and in any letter case. No folder is
-    /// cloned whole, and no folder above a hidden one is moved where the sandbox could move it,
-    /// since either would give the files a path no rule names. A copy without the hidden folder
-    /// keeps its folders free to move. Input: the policy. Output: the rules, empty when it hides
-    /// no folder inside the project.
+    /// cloned whole, and no folder above a hidden one is moved where the sandbox could move it
+    /// or in a copy that holds it at the launch, since either would give the files a path no
+    /// rule names. A copy without the hidden folder keeps its folders free to move, unless the
+    /// copies cannot all be named: then every folder of and above a copy stays where it is.
+    /// Input: the policy. Output: the rules, empty when it hides no folder inside the project.
     pub(super) fn hidden_copies_rule(&self) -> String {
         let hidden: Vec<&str> = self
             .hidden
@@ -142,14 +166,34 @@ impl ProjectSandbox {
             }
         }
         text.push_str(")\n(deny file-clone (vnode-type DIRECTORY))\n");
-        for relative in hidden.iter().filter(|relative| self.moves_above(relative)) {
-            for folders in [&format!("{project}/"), &copies] {
+        let held = self.held_copies(&hidden);
+        for relative in &hidden {
+            let mut under = Vec::new();
+            match held {
+                Held::All => under.extend([&copies, &landing]),
+                Held::Named(_) if self.moves_above(relative) => under.push(&copies),
+                Held::Named(_) => {}
+            }
+            let root = format!("{project}/");
+            if self.moves_above(relative) {
+                under.push(&root);
+            }
+            for folders in under {
                 if let Some(folders) = above(folders, relative) {
-                    text.push_str(&format!(
-                        "(deny file-write-unlink\n  (require-all\n    (vnode-type DIRECTORY)\n    {folders}))\n"
-                    ));
+                    text.push_str(&unmoved(&folders));
                 }
             }
+        }
+        match held {
+            Held::All => text.push_str(&unmoved(&format!("(regex #\"{}\")", self.copy_folders()))),
+            Held::Named(folders) if !folders.is_empty() => {
+                text.push_str("(deny file-write-unlink");
+                for folder in folders {
+                    text.push_str(&format!("\n  (literal {folder})"));
+                }
+                text.push_str(")\n");
+            }
+            Held::Named(_) => {}
         }
         text
     }
