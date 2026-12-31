@@ -135,3 +135,36 @@ fn every_refusal_of_an_open_is_told_in_words() {
     }
     assert_eq!(super::words("host_already_running", folder), None);
 }
+
+/// A connection holding the store to itself, as the last writer does while it closes. Input:
+/// the state root. Output: the connection, whose drop lets the store go.
+fn alone(root: &std::path::Path) -> Connection {
+    let db = open(root).unwrap();
+    db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; UPDATE state SET revision=1 WHERE id=1;")
+        .unwrap();
+    db
+}
+
+/// A reader opened while the store is held for longer than a writer waits reads once it is let
+/// go, and one that is never let go is refused as held.
+#[test]
+fn a_reader_waits_out_a_store_held_for_a_moment() {
+    let root = tempfile::tempdir().unwrap();
+    let holder = alone(root.path());
+    let let_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(holder);
+    });
+    let read = reader(root.path()).and_then(|db| {
+        db.query_row("SELECT revision FROM state", [], |row| row.get::<_, i64>(0))
+            .map_err(|error| super::refused(&error.to_string()))
+    });
+    assert_eq!(read.map_err(|refusal| refusal.0), Ok(1));
+    let_go.join().unwrap();
+    let held = alone(root.path());
+    assert_eq!(
+        reader(root.path()).err().map(|refusal| refusal.0),
+        Some("host_store_held".to_owned())
+    );
+    drop(held);
+}
