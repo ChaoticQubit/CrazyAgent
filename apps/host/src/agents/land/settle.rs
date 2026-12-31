@@ -20,9 +20,10 @@ use in_the_way::{IN_THE_WAY, Tracked};
 pub(super) const TOOK_LONG: &str = "agents_change_took_long";
 
 /// The code of a failure of work that has a time from the git. Inputs: the git, while that time
-/// holds, and the failure. Output: [`TOOK_LONG`] once the time is over, else the failure.
+/// holds, and the failure. Output: [`TOOK_LONG`] once the time is over, else the failure, which
+/// stays also when it says what is left of a change: [`UNSETTLED`] or [`INDEX_LEFT`].
 pub(super) fn of_time(git: &Git<'_>, code: &'static str) -> &'static str {
-    match git.over() {
+    match git.over() && ![UNSETTLED, INDEX_LEFT].contains(&code) {
         true => TOOK_LONG,
         false => code,
     }

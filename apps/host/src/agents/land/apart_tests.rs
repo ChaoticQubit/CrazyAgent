@@ -13,8 +13,9 @@ use super::large::tests::{NOT_KEPT, changed, code, read, unkept};
 use super::putback_tests::{Thing, finished, on_disk, put};
 use super::removal::hold_tests::{LEVELS, few, few_or_none};
 use super::removal::tests::{in_the_midst, killed_at};
+use super::settle::{INDEX_LEFT, UNSETTLED, of_time};
 use super::settle_tests::{activity, leftovers};
-use super::steps::{acting, late_at_check, later};
+use super::steps::{acting, late_at_check, later, now};
 #[cfg(target_os = "macos")]
 use super::{
     removal::tests::own_git,
@@ -289,6 +290,16 @@ fn a_change_of_the_project_whose_time_is_over_is_taken_back() {
     case.caps.git_limits.change_within = usual;
     undo(&case, &agent).expect("undone");
     assert_eq!(on_disk(&case.project), had);
+}
+
+#[test]
+fn a_failure_that_says_what_is_left_to_settle_is_not_told_as_one_of_time() {
+    let case = Case::new();
+    let git = case.caps.git(&case.project).until(now());
+    for code in [UNSETTLED, INDEX_LEFT] {
+        assert_eq!(of_time(&git, code), code);
+    }
+    assert_eq!(of_time(&git, "agents_git_failed"), TOOK_LONG);
 }
 
 #[test]
