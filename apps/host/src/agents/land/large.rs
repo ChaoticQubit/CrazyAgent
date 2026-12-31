@@ -86,7 +86,7 @@ impl Rest {
     /// A copy that was read whole. Inputs: the commit that keeps its changes with its tree, and the
     /// agent's last commit.
     fn whole((snapshot, tree): (String, String), head: Option<String>) -> Self {
-        let last_read = Vec::new();
+        let last_read = BTreeSet::new();
         Self {
             snapshot,
             head,
@@ -101,19 +101,31 @@ impl Rest {
 struct Seen {
     tree: String,
     /// The index entries of the large files git tracks, as they were last read.
-    last_read: Vec<u8>,
+    last_read: BTreeSet<Vec<u8>>,
+}
+
+/// The entry of a file as the index takes it. Inputs: its mode, its object and its path.
+fn entry(mode: u32, object: &str, path: &[u8]) -> Vec<u8> {
+    let entry = format!("{mode:06o} {object} 0\t");
+    [entry.as_bytes(), path, b"\0"].concat()
+}
+
+/// The entry of a file that is missing.
+fn entry_of(gone: &RawChange<'_>) -> Vec<u8> {
+    entry(gone.old_mode, gone.old_oid, gone.path)
 }
 
 /// The entries of the index of a copy whose files are missing, each as the index takes it again.
 fn missing(git: &Git<'_>, record: &Record) -> Result<BTreeSet<Vec<u8>>, &'static str> {
     let lease = AgentCaps::lease(record);
     let out = git.output(&Verb::Gone { lease })?;
-    let entry = |change: &RawChange<'_>| {
-        let entry = format!("{:06o} {} 0\t", change.old_mode, change.old_oid);
-        [entry.as_bytes(), change.path, b"\0"].concat()
-    };
     let gone = diff::raw(&out).map_err(|_| UNREAD)?;
-    Ok(gone.iter().map(entry).collect())
+    Ok(gone.iter().map(entry_of).collect())
+}
+
+/// Entries as the index takes them.
+fn together(entries: &BTreeSet<Vec<u8>>) -> Vec<u8> {
+    entries.iter().flatten().copied().collect()
 }
 
 /// Puts entries into the index of an agent's copy.
@@ -161,14 +173,41 @@ pub(super) fn staged_with(
     staged_again(git, record, entries)
 }
 
+/// The index entries of large files as they were last read: as the last tree the owner was shown has
+/// them, else as the agent's own index does. Inputs: the git, the record, the files, sorted, their
+/// entries in that index and the tree, none when nothing was shown since the agent staged something.
+fn last_read(
+    git: &Git<'_>,
+    record: &Record,
+    files: &[Vec<u8>],
+    own: BTreeSet<Vec<u8>>,
+    shown: Option<String>,
+) -> BTreeSet<Vec<u8>> {
+    let from = record.base.clone();
+    let changed = shown.and_then(|to| git.output(&Verb::ChangedTree { from, to }).ok());
+    let changed = changed.as_deref().and_then(|out| diff::raw(out).ok());
+    let mut entries = own;
+    for change in changed.unwrap_or_default() {
+        let path = |file: &Vec<u8>| (**file).cmp(change.path);
+        if files.binary_search_by(path).is_err() {
+            continue;
+        }
+        let named = [b"\t", change.path, b"\0"].concat();
+        entries.retain(|entry| !entry.ends_with(&named));
+        entries.insert(entry(change.new_mode, change.new_oid, change.path));
+    }
+    entries
+}
+
 /// Moves the large files out of a copy and reads it without them. Inputs: the git, the record,
-/// its files outside the copy and the large files. Output: the part they are in, and what was
-/// read or why nothing was.
+/// its files outside the copy, the large files and the last tree the owner was shown. Output: the
+/// part they are in, and what was read or why nothing was.
 fn beside(
     git: &Git<'_>,
     record: &Record,
     ignored: &Ignored,
     files: &[Vec<u8>],
+    shown: Option<String>,
 ) -> (Option<u32>, Result<Seen, &'static str>) {
     if files.is_empty() || files.len() > MOVED_MAX {
         return (None, Err(UNREAD));
@@ -182,8 +221,9 @@ fn beside(
         return (part, Err(UNREAD));
     }
     let seen = missing(git, record).and_then(|after| {
-        let last_read: Vec<u8> = after.difference(&before).flatten().copied().collect();
-        let tree = staged_with(git, record, &last_read)?;
+        let own = after.difference(&before).cloned().collect();
+        let last_read = last_read(git, record, files, own, shown);
+        let tree = staged_with(git, record, &together(&last_read))?;
         Ok(Seen { tree, last_read })
     });
     (part, seen)
@@ -259,7 +299,8 @@ impl AgentCaps {
     /// once no read looks at it and it is still as it was read, which the caller checks again after
     /// the moves. No other agent waits for any of it, since none can read this copy until the
     /// decision is over. Inputs: the git, the record, its files outside the copy, what was read and what
-    /// another tree is refused with. Output: what a discard would lose, or the refusal.
+    /// another tree is refused with. Output: what a discard would lose, with what tells whether the copy
+    /// changed since, or the refusal.
     fn taken_out(
         &self,
         git: &Git<'_>,
@@ -325,7 +366,9 @@ impl AgentCaps {
             }
             let files = large(&ignored.copy, || git.over());
             let mut lost: Lost = files.iter().map(|path| loss(path)).collect();
-            let (part, seen) = beside(git, record, ignored, &files);
+            let shown = git.index_stamp();
+            let shown = shown.and_then(|stamp| self.reads.last_shown(&record.id, stamp));
+            let (part, seen) = beside(git, record, ignored, &files, shown);
             let over = head.clone().unwrap_or_else(|| record.base.clone());
             let kept = seen.and_then(|seen| {
                 let snapshot =
@@ -361,7 +404,7 @@ impl AgentCaps {
         let Some(seen) = &rest.seen else {
             return Ok(());
         };
-        match staged_again(git, record, &seen.last_read) {
+        match staged_again(git, record, &together(&seen.last_read)) {
             Ok(tree) if tree == seen.tree && Self::shared_head(git, record)? == rest.head => Ok(()),
             Err(code) if of_copy(code) != UNREAD || rest.lost.is_empty() => Err(of_copy(code)),
             _ => Err(moved),

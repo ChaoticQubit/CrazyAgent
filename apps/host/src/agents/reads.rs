@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kernel_processes::exec::Runs;
 use sdk::Refusal;
 
-use super::git::{FAILED, Git, Limits, WAIT_MAX};
+use super::git::{FAILED, Git, Limits, Stamp, WAIT_MAX};
 use super::land::steps::Mark;
 use super::records::{Record, State};
 use super::{AgentCaps, failed, turn};
@@ -41,6 +41,9 @@ const AT_ONCE_MAX: usize = 2;
 /// The most ended reads kept, and the most bytes they hold, apart from the newest.
 const KEPT_MAX: usize = 8;
 const KEPT_BYTES_MAX: usize = 32 * 1024 * 1024;
+
+/// The most agents the last tree of which is kept.
+const SHOWN_MAX: usize = 256;
 
 /// What an asker wants of a change.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -190,11 +193,19 @@ impl Doors {
     }
 }
 
+/// The tree the owner was last shown of an agent's copy, and what the copy's own index was then.
+struct Shown {
+    id: String,
+    tree: String,
+    index: Stamp,
+}
+
 /// Every agent's last read, and what keeps reads and changes of the copies apart.
 pub(super) struct Reads {
     /// The longest a read or a change of one agent's copy waits for the reads of others.
     pub(super) others_within: Duration,
     kept: Mutex<VecDeque<(String, Arc<Reading>)>>,
+    shown: Mutex<VecDeque<Shown>>,
     doors: Mutex<Doors>,
     freed: Condvar,
 }
@@ -204,6 +215,7 @@ impl Default for Reads {
         Self {
             others_within: OTHERS_WITHIN,
             kept: Mutex::default(),
+            shown: Mutex::default(),
             doors: Mutex::default(),
             freed: Condvar::new(),
         }
@@ -358,6 +370,29 @@ impl Reads {
         (reading, Some(last))
     }
 
+    /// Keeps the tree a read of an agent's copy gave. Inputs: the agent, the tree and what the copy's
+    /// own index was.
+    fn shows(&self, id: &str, tree: &str, index: Stamp) {
+        let mut shown = lock(&self.shown);
+        shown.retain(|shown| shown.id != id);
+        if shown.len() == SHOWN_MAX {
+            shown.pop_front();
+        }
+        shown.push_back(Shown {
+            id: id.to_owned(),
+            tree: tree.to_owned(),
+            index,
+        });
+    }
+
+    /// The tree the owner was last shown of an agent's copy, none when the agent staged something
+    /// since. Inputs: the agent and what the copy's own index is.
+    pub(super) fn last_shown(&self, id: &str, index: Stamp) -> Option<String> {
+        let shown = lock(&self.shown);
+        let shown = shown.iter().find(|shown| shown.id == id)?;
+        (shown.index == index).then(|| shown.tree.clone())
+    }
+
     /// Drops the oldest ended reads over the bounds, never the newest.
     fn trimmed(&self) {
         let mut kept = lock(&self.kept);
@@ -454,6 +489,9 @@ impl Reader {
             (None, Some(kept)) => (record.base.clone(), kept.clone(), String::new()),
             (None, None) => {
                 let tree = AgentCaps::staged_copy(git, record)?;
+                if let Some(index) = git.index_stamp() {
+                    self.reads.shows(&record.id, &tree, index);
+                }
                 (record.base.clone(), tree.clone(), tree)
             }
         };

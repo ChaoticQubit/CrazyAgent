@@ -27,6 +27,11 @@ use crate::own_lock::{Same, tells_apart};
 use crate::plain_file;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 use kernel_storage::folder::{Below, folders_of};
+use look::Look;
+pub(crate) use look::Stamp;
+
+/// The index that the reads of an agent's copy work on.
+mod look;
 
 /// The failure of a git run that could not start in its sandbox.
 pub(crate) const SANDBOX: &str = "agents_git_sandbox_refused";
@@ -185,6 +190,7 @@ pub(crate) struct Git<'a> {
     broken: Cell<bool>,
     /// Whether the last run writes the index of a copy and another git held it as it began.
     locked: Cell<bool>,
+    look: RefCell<Option<Look>>,
     owner: OnceCell<Identity>,
     hooks: RefCell<Vec<Hooks>>,
 }
@@ -322,6 +328,7 @@ impl<'a> Git<'a> {
             broken: Cell::new(false),
             locked: Cell::new(false),
             sift: Cell::new(None),
+            look: RefCell::default(),
             owner: OnceCell::new(),
             hooks: RefCell::default(),
         }
@@ -539,10 +546,14 @@ impl<'a> Git<'a> {
         );
         let leaves = self.exec.reserve(&key, owner)?;
         let mut locked = None;
+        let mut stages = false;
         let ran = verb(&leaves.home)
             .and_then(|verb| Ok((self.named_for(&verb)?, verb)))
+            .and_then(|(hooks, verb)| Ok((hooks, self.looking(verb, &leaves.home)?)))
             .inspect(|(_, verb)| {
                 git_began(verb);
+                stages = matches!(verb, Verb::StageAll { lease, .. } | Verb::IndexInfo { lease }
+                    if lease.gitdir.starts_with(&leaves.home));
                 if let Verb::StageAll { lease, .. }
                 | Verb::IndexInfo { lease }
                 | Verb::WriteTree { lease } = verb
@@ -566,7 +577,10 @@ impl<'a> Git<'a> {
                 let installed = self.installed(&leaves, &program, writes)?;
                 self.confined(&installed, &leaves, program, words, input, &enough)
             })
-            .and_then(|ran| then(&leaves.home, ran));
+            .and_then(|ran| {
+                self.looked(&leaves.home, stages && ran.code == 0)?;
+                then(&leaves.home, ran)
+            });
         let ended = (self.cut() || self.broken.get()) && !self.left.get();
         if let Some(lock) = locked.filter(|_| ended) {
             let _ = fs::remove_file(lock);
