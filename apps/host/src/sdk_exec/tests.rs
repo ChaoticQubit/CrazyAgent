@@ -25,6 +25,7 @@ use kernel_processes::exec::{
     WRITE_BYTES_MAX as WRITE_MAX, WRITE_TOO_LARGE,
 };
 use kernel_processes::finding::Places;
+#[cfg(target_os = "macos")]
 use kernel_sandbox::profile::consts::ENGINE_SECRET_FILES;
 #[cfg(unix)]
 use kernel_sandbox::toolchains::{TMP_PARENT, make_tmp, tmp_path};
