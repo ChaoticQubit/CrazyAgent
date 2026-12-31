@@ -2,7 +2,7 @@
 //! Codex is named them by `-c` words, which a project's `.codex/config.toml` cannot replace.
 
 use std::collections::HashSet;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 use kernel_sandbox::grants::reserved_port;
@@ -11,6 +11,7 @@ use kernel_sandbox::policy::AgentNetwork;
 use kernel_sandbox::ports::{BRIDGE_PORT_MIN, REMOTES_MAX};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_security::secret::{SecretString, Zeroizing};
+use kernel_storage::private_files;
 use sdk::Refusal;
 use sdk::launch::{Bundle, Runs, Server, ToolOff};
 use serde_json::{Value, json};
@@ -672,14 +673,5 @@ fn claude_tool(tool: &str) -> String {
 
 /// Writes a new file that only the owner's account reads, in place of any there.
 fn private(file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
-    if let Err(refused) = std::fs::remove_file(file)
-        && refused.kind() != io::ErrorKind::NotFound
-    {
-        return Err(refused);
-    }
-    let mut fresh = std::fs::OpenOptions::new();
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut fresh, 0o600);
-    let mut made = fresh.create_new(true).write(true).open(file)?;
-    made.write_all(text.as_ref())
+    private_files::fresh(file, text.as_ref())
 }

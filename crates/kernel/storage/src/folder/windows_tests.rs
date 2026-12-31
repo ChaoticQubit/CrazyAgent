@@ -59,7 +59,7 @@ impl Case {
 }
 
 /// Runs one of Windows' own programs and requires it to succeed.
-fn ran(program: &str, args: &[&str]) -> String {
+pub(crate) fn ran(program: &str, args: &[&str]) -> String {
     let done = Command::new(program).args(args).output().expect(program);
     let said = String::from_utf8_lossy(&done.stdout).into_owned();
     let error = String::from_utf8_lossy(&done.stderr);
@@ -67,7 +67,7 @@ fn ran(program: &str, args: &[&str]) -> String {
     said
 }
 
-fn text(path: &Path) -> &str {
+pub(crate) fn text(path: &Path) -> &str {
     path.to_str().expect("text")
 }
 
@@ -836,7 +836,7 @@ fn filled(folder: &Path) {
 }
 
 /// A disk in a file, attached under a letter until it is dropped.
-struct Disk {
+pub(crate) struct Disk {
     image: PathBuf,
     letter: char,
 }
@@ -853,7 +853,7 @@ fn diskpart(folder: &Path, lines: &str) -> std::process::Output {
 }
 
 impl Disk {
-    fn new(folder: &Path, kind: &str, megabytes: u32) -> Self {
+    pub(crate) fn new(folder: &Path, kind: &str, megabytes: u32) -> Self {
         let letters = ('G'..='Y').rev();
         let mut free = letters.filter(|letter| !Path::new(&format!("{letter}:\\")).exists());
         let letter = free.next().expect("a free letter");
@@ -878,7 +878,7 @@ impl Disk {
         disk
     }
 
-    fn root(&self) -> PathBuf {
+    pub(crate) fn root(&self) -> PathBuf {
         PathBuf::from(format!("{}:\\", self.letter))
     }
 }

@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::{self, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
+use kernel_storage::private_files;
 use serde::{Deserialize, Serialize};
 
 /// The file, in the folder of the agents' records, that says where one may still run.
@@ -36,7 +35,7 @@ impl Unended {
     /// the agents' records and this boot, none when it cannot be told.
     pub(super) fn read(folder: &Path, boot: Option<&str>) -> Self {
         let boot = boot.unwrap_or_default().to_owned();
-        let found = match fs::read(folder.join(FILE)) {
+        let found = match private_files::read(&folder.join(FILE)) {
             Ok(bytes) => serde_json::from_slice::<BTreeSet<Place>>(&bytes).map_err(io::Error::from),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
             Err(error) => Err(error),
@@ -125,21 +124,17 @@ impl Unended {
     fn save(&self) -> io::Result<()> {
         let all: BTreeSet<&Place> = self.open.values().chain(&self.lost).collect();
         let next = self.folder.join(format!("{FILE}.next"));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&next)?;
-        file.write_all(&serde_json::to_vec(&all)?)?;
-        file.sync_all()?;
-        fs::rename(&next, self.folder.join(FILE))?;
-        fs::File::open(&self.folder)?.sync_all()
+        private_files::replace(&self.folder.join(FILE), &next, |file| {
+            file.write_all(&serde_json::to_vec(&all)?)
+        })?;
+        private_files::sync_folder(&self.folder)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn folder() -> tempfile::TempDir {

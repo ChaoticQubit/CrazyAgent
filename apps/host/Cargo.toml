@@ -16,6 +16,9 @@ path = "src/main.rs"
 [features]
 test-support = []
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(windows_agents)"] }
+
 [dependencies]
 base64 = "=0.22.1"
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
