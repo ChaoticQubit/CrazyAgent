@@ -24,7 +24,7 @@ pub(in crate::agents) fn stopped_at<T>(
     let passed = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&passed);
     let act = move |point: &str| {
-        if point == "stopping" {
+        if ["stopping", "copy checked", "copy goes"].contains(&point) {
             return;
         }
         seen.borrow_mut().push(point.to_owned());

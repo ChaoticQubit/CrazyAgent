@@ -461,14 +461,28 @@ impl AgentCaps {
         let git = self.git(&record.root);
         let head = Self::shared_head(&git, &record).map_err(failed)?;
         let ignored = Ignored::open(&record).map_err(failed)?;
-        let made = Self::snapshot_over(&git, &record, head.as_deref());
-        let (snapshot, tree) = made.map_err(|code| Self::unread(held, &record, code))?;
-        if tree != shown {
-            return Err(failed(moved));
-        }
-        let rest = Rest::whole(snapshot, head);
-        self.discard_rest(held, id, &ignored, &rest, without)
+        let made = git.within(git.limits.copy_within, || {
+            let (snapshot, tree) = Self::snapshot_over(&git, &record, head.as_deref())?;
+            if tree != shown {
+                return Err(moved);
+            }
+            let rest = Rest::whole(snapshot, head);
+            let lost = Self::left_out(&git, &record, &ignored, &rest);
+            Ok((rest, lost))
+        });
+        let (rest, lost) = made.map_err(|code| Self::unread(held, &record, code))?;
+        self.discard_rest(held, id, &rest, lost, without)
             .inspect_err(|_| self.back(&ignored, &record))?
+    }
+
+    /// Sets the files git ignores in a copy that was read aside. Inputs: the git, the record, its
+    /// files outside the copy and what is kept of the changes. Output: what a discard then loses.
+    fn left_out(git: &Git<'_>, record: &Record, ignored: &Ignored, rest: &Rest) -> Lost {
+        at("copy checked");
+        let mut lost = links::unlooked(git, record, &rest.snapshot);
+        lost.extend(ignored.set_aside(git, record));
+        lost.extend(rest.lost.iter().cloned());
+        lost
     }
 
     /// Stops an agent that may be discarded, as [`AgentCaps::halt_shown`] does.
@@ -480,27 +494,22 @@ impl AgentCaps {
         self.halt_shown(held, id, shown)
     }
 
-    /// Discards a stopped agent whose changes were read. Inputs: what is held, the agent, its
-    /// files outside the copy, what is kept of the changes and the lines the owner read. Output:
+    /// Discards a stopped agent whose changes were read and whose ignored files are aside. Inputs:
+    /// what is held, the agent, what is kept of the changes, what is lost and the lines the owner
+    /// read. Output:
     /// how the removal of the copy went, or the refusal with nothing deleted, after which the
     /// caller puts the files outside the copy back.
     fn discard_rest(
         &self,
         held: &mut Held,
         id: &str,
-        ignored: &Ignored,
         rest: &Rest,
+        lost: Lost,
         without: Option<&[String]>,
     ) -> Result<Result<(), Refusal>, Refusal> {
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
         let git = self.git(&root);
-        let mut lost = git.within(git.limits.copy_within, || {
-            let mut lost = links::unlooked(&git, &record, &rest.snapshot);
-            lost.extend(ignored.set_aside(&git, &record));
-            lost
-        });
-        lost.extend(rest.lost.iter().cloned());
         let none = Lost::new();
         let known = held.unkept.get(id).unwrap_or(&none);
         let read = without.is_some_and(|files| files == told(known));

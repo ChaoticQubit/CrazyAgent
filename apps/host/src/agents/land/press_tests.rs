@@ -228,3 +228,36 @@ fn more_large_files_than_are_moved_stand_for_every_change() {
     press(&case, &agent, Some(&files)).expect("discarded");
     assert!(!copy.exists());
 }
+
+/// Waits until a time has gone by.
+fn waited(long: Duration) {
+    let (_still, never) = mpsc::channel::<()>();
+    assert!(never.recv_timeout(long).is_err());
+}
+
+#[test]
+fn the_check_before_a_discard_and_the_files_beside_it_share_one_limit() {
+    for readable in [true, false] {
+        let (case, agent, tree, copy) = changed();
+        let mut files = Vec::new();
+        if !readable {
+            sparse(&copy.join("sub/endless.bin"), 1 << 40);
+            assert_eq!(code(press(&case, &agent, None)), NOT_KEPT);
+            files = unkept(&case, &agent);
+        }
+        let within = case.caps.git_limits.copy_within;
+        let act = move |point: &str| {
+            if point == "copy checked" {
+                waited(within);
+            }
+        };
+        let id = agent.id.clone();
+        let pressed = acting(act, || match readable {
+            true => case.caps.discard(PLUGIN, id, tree),
+            false => press(&case, &agent, Some(&files)),
+        });
+        assert_eq!(code(pressed), NOT_KEPT, "{readable}");
+        assert_eq!(read(&copy.join(".env")), "KEY=mine\n");
+        assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
+    }
+}

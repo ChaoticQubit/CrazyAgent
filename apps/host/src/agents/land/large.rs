@@ -226,8 +226,12 @@ impl AgentCaps {
             let _still = self.reads.changing(Some(id))?;
             let mut held = self.held();
             super::open(&Self::record(&held, id)?)?;
-            Self::unmoved(&git, &record, &rest).map_err(failed)?;
-            let removed = self.discard_rest(&mut held, id, &ignored, &rest, without)?;
+            let lost = git.within(git.limits.copy_within, || {
+                Self::unmoved(&git, &record, &rest)?;
+                Ok(Self::left_out(&git, &record, &ignored, &rest))
+            });
+            let lost = lost.map_err(failed)?;
+            let removed = self.discard_rest(&mut held, id, &rest, lost, without)?;
             Ok((rest.part, removed))
         });
         match done {
@@ -292,10 +296,7 @@ impl AgentCaps {
         let Some(seen) = &rest.seen else {
             return Ok(());
         };
-        let now = git.within(git.limits.copy_within, || {
-            staged_with(git, record, &seen.last_read)
-        });
-        match now {
+        match staged_with(git, record, &seen.last_read) {
             Ok(tree) if tree == seen.tree => Ok(()),
             Err(code) if of_copy(code) != UNREAD => Err(code),
             _ => Err(MOVED),
