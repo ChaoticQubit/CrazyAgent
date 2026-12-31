@@ -1,20 +1,30 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
 use kernel_processes::spawn_gate;
+#[cfg(target_os = "macos")]
 use kernel_sandbox::policy::AgentAccess;
 use sdk::Refusal;
-use sdk::generated::agents::{Agent, Provide};
+#[cfg(target_os = "macos")]
+use sdk::generated::agents::Agent;
+use sdk::generated::agents::Provide;
 
 use super::is_aside;
+#[cfg(target_os = "macos")]
 use crate::agents::land::settle_tests::activity;
+#[cfg(target_os = "macos")]
 use crate::agents::tests::raise::{at, raise, worked};
 use crate::agents::tests::{Case, PLUGIN};
 
 /// The folders of a project that hold what is set aside.
 const PLACES: [&str; 2] = [".crazyagent/worktrees", ".git/crazyagent-discarded"];
 
+#[cfg(target_os = "macos")]
 fn ran(program: &str, words: &[&str], path: &Path) {
     let done = spawn_gate::status(Command::new(program).args(words).arg(path));
     assert!(done.expect("it runs").success(), "{program} {path:?}");
@@ -22,8 +32,10 @@ fn ran(program: &str, words: &[&str], path: &Path) {
 
 /// A file outside the project, locked by the owner, with a second name in a folder of an agent's.
 /// The lock goes with this.
+#[cfg(target_os = "macos")]
 struct Locked(PathBuf);
 
+#[cfg(target_os = "macos")]
 impl Locked {
     fn new(case: &Case, second: &Path) -> Self {
         let outside = case.project.with_file_name("outside");
@@ -35,6 +47,7 @@ impl Locked {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Locked {
     fn drop(&mut self) {
         ran("/usr/bin/chflags", &["nouchg"], &self.0);
@@ -42,6 +55,7 @@ impl Drop for Locked {
 }
 
 /// The names in both places that something was set aside under for an agent.
+#[cfg(target_os = "macos")]
 fn asides(case: &Case, agent: &Agent) -> Vec<PathBuf> {
     let held = PLACES.map(|place| fs::read_dir(case.project.join(place)));
     let entries = held.into_iter().flatten().flatten().flatten();
@@ -68,6 +82,7 @@ fn removed(case: &Case, name: &str) -> Result<(), Refusal> {
 }
 
 /// The rows of the project's activity that name a folder of the project.
+#[cfg(target_os = "macos")]
 fn told(case: &Case, folder: &Path) -> usize {
     let place = folder.strip_prefix(&case.project).expect("in the project");
     let place = format!("They are in {} in", place.display());
@@ -192,6 +207,7 @@ fn a_folder_the_host_did_not_set_aside_is_never_taken_to_be_deleted() {
 /// A git folder set aside for a removed agent, of which something cannot be deleted, is named in
 /// the activity and listed, and goes once the owner opened it up. A folder the owner makes under
 /// its name afterwards stays.
+#[cfg(target_os = "macos")]
 #[test]
 fn what_stays_of_a_discarded_git_folder_is_told_listed_and_can_be_removed() {
     let (mut case, _) = at(AgentAccess::OwnBranch);
@@ -225,6 +241,7 @@ fn what_stays_of_a_discarded_git_folder_is_told_listed_and_can_be_removed() {
 
 /// The git folder an earlier raise put away leaves the agent's admin folder in one step, whatever
 /// is in it, and is deleted afterwards. What stays of it is told and listed.
+#[cfg(target_os = "macos")]
 #[test]
 fn an_earlier_git_folder_is_moved_out_and_what_stays_of_it_is_told_and_listed() {
     let (mut case, saved) = at(AgentAccess::OwnBranch);
