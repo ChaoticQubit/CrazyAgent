@@ -171,6 +171,13 @@ fn work_beside_pipes_can_be_discarded_and_restored() {
     assert_eq!(code(refused), "agents_ignored_files_not_kept");
     assert!(took < SOON, "{took:?}");
     let files = case.caps.unkept(PLUGIN, id()).expect("the files").files;
+    assert_eq!(
+        files,
+        [
+            "Every file Git ignores (Git could not list them)",
+            "inner/ (a Git repository of its own, with its commits and files)"
+        ]
+    );
     let discarded = case.caps.discard_without(PLUGIN, id(), tree, files);
     discarded.expect("discarded");
     assert!(!case.worktree(&agent).exists());

@@ -459,6 +459,8 @@ fn a_discard_goes_on_without_the_files_the_owner_read_and_no_others() {
 fn a_restarted_host_shows_what_cannot_be_kept_again_before_it_goes_on() {
     let (mut case, agent, copy, tree) = refused_for_too_many();
     let read = case.caps.unkept(PLUGIN, agent.id.clone()).expect("a list");
+    assert_eq!(read.files.len(), 1, "{:?}", read.files);
+    assert!(read.files[0].starts_with("logs/ ("), "{:?}", read.files);
     case.caps = case.restarted();
     let without = |case: &Case, tree: &str| {
         let (id, files) = (agent.id.clone(), read.files.clone());

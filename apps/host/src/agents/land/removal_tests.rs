@@ -9,7 +9,7 @@ use std::time::Duration;
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide as _};
 
-use super::super::large::tests::{NOT_KEPT, changed, code, sparse, unkept};
+use super::super::large::tests::{ENDLESS, NOT_KEPT, changed, code, sparse, unkept};
 use super::super::putback_tests::{on_disk, put};
 use super::super::settle_tests::leftovers;
 use super::super::steps::{acting, stops};
@@ -81,6 +81,7 @@ pub(super) fn ready<'a>(
             let refused = case.caps.discard(PLUGIN, id.clone(), String::new());
             assert_eq!(code(refused), NOT_KEPT);
             files = unkept(case, agent);
+            assert_eq!(files, [ENDLESS]);
         }
         Way::Accept => {
             cleaned(case, CleanupMode::OnceLanded);

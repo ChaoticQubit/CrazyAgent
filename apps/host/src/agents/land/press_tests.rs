@@ -10,7 +10,7 @@ use super::super::ignored::Ignored;
 use super::super::removal::tests::in_the_midst;
 use super::super::settle_tests::leftovers;
 use super::super::steps::{acting, listing_runs};
-use super::tests::{ALL, NOT_KEPT, READING, SOON, changed, code, read, sparse, unkept};
+use super::tests::{ALL, ENDLESS, NOT_KEPT, READING, SOON, changed, code, read, sparse, unkept};
 use super::{beside, large};
 use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
@@ -89,6 +89,7 @@ fn work_that_is_written_in_the_middle_of_a_press_is_not_deleted() {
     sparse(&copy.join("sub/endless.bin"), 1 << 40);
     assert_eq!(code(press(&case, &agent, None)), NOT_KEPT);
     let files = unkept(&case, &agent);
+    assert_eq!(files, [ENDLESS]);
     let late = copy.join("late.txt");
     let late_too = late.clone();
     let act = move |point: &str| {
@@ -101,6 +102,7 @@ fn work_that_is_written_in_the_middle_of_a_press_is_not_deleted() {
     assert_eq!(read(&late), "late\n");
     assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
     let files = unkept(&case, &agent);
+    assert_eq!(files, [ENDLESS]);
     press(&case, &agent, Some(&files)).expect("discarded");
 }
 
@@ -215,6 +217,7 @@ fn the_check_before_a_discard_and_the_files_beside_it_share_one_limit() {
             sparse(&copy.join("sub/endless.bin"), 1 << 40);
             assert_eq!(code(press(&case, &agent, None)), NOT_KEPT);
             files = unkept(&case, &agent);
+            assert_eq!(files, [ENDLESS]);
         }
         let within = case.caps.git_limits.copy_within;
         let act = move |point: &str| {

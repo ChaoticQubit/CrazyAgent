@@ -17,7 +17,7 @@ pub(in super::super) const SOON: Duration = Duration::from_secs(60);
 pub(in super::super) const UNREAD: &str = "agents_copy_unread";
 pub(in super::super) const NOT_KEPT: &str = "agents_ignored_files_not_kept";
 pub(in super::super) const READING: &str = "agents_changes_reading";
-const ENDLESS: &str = "sub/endless.bin (larger than 512 MB)";
+pub(in super::super) const ENDLESS: &str = "sub/endless.bin (larger than 512 MB)";
 pub(super) const ALL: &str =
     "Every change since the last commit on the agent's branch (Git could not read the copy)";
 
