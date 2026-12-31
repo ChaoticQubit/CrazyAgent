@@ -106,6 +106,13 @@ impl<'a> Turn<'a> {
         self.decides = true;
     }
 
+    /// [`Turn::decides_on`] for a decision that opens a closed agent again, whose changes as they
+    /// were when it was closed are not read meanwhile either. Input: its id.
+    pub(super) fn reopens(&mut self, id: &str) {
+        self.decides_on(id);
+        self.reopens = true;
+    }
+
     /// Ends the turn and goes on holding what is held.
     fn over(mut self) -> Hold<'a> {
         assert!(!self.decides, "a look decides on no agent");
@@ -118,9 +125,13 @@ impl Drop for Turn<'_> {
         if !self.decides {
             return;
         }
+        let over = |held: &mut Held| {
+            held.deciding = None;
+            held.reopens = false;
+        };
         match &mut self.held {
-            Some(held) => held.deciding = None,
-            None => self.table.look().deciding = None,
+            Some(held) => over(held),
+            None => over(&mut self.table.look()),
         }
     }
 }

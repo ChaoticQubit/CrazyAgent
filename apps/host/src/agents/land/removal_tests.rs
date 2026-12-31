@@ -146,7 +146,7 @@ pub(super) fn while_deleted<T>(
 /// Has one thread look and then another one change at a point of a press. The look must end before
 /// the press goes on, and the change must wait for the press. Output: what the press gave, and what
 /// the change did.
-pub(in super::super) fn in_the_midst<T, R: Send>(
+pub(in crate::agents) fn in_the_midst<T, R: Send>(
     case: &Case,
     at: &'static str,
     press: impl FnOnce() -> T,
@@ -234,7 +234,7 @@ fn a_project_moves_only_once_a_copy_is_deleted() {
 const STOPS: [&str; 2] = ["copy goes", "copy removed"];
 
 /// Stops at a point as a killed host does, with nothing cleaned up. Input: the point and the press.
-pub(super) fn killed_at<T>(stop: &'static str, press: impl FnOnce() -> T) {
+pub(in crate::agents) fn killed_at<T>(stop: &'static str, press: impl FnOnce() -> T) {
     let act = move |point: &str| {
         if point == stop {
             resume_unwind(Box::new("stopped"));
@@ -358,7 +358,7 @@ pub(super) fn stuck<T>(
 }
 
 /// Gives an agent's copy a git folder of its own, as an own branch has.
-pub(super) fn own_git(case: &Case, agent: &Agent, copy: &Path) {
+pub(in super::super) fn own_git(case: &Case, agent: &Agent, copy: &Path) {
     let mut held = case.caps.held();
     let mut record = AgentCaps::record(&held, &agent.id).expect("a record");
     record.own_branch = true;

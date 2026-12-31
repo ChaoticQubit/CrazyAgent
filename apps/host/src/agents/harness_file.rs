@@ -39,6 +39,7 @@ impl AgentCaps {
         &self,
         harness: &Harness,
     ) -> Result<(OsString, Vec<OsString>), &'static str> {
+        super::land::steps::did("find program");
         let name = harness.programs.first().expect("a harness names a program");
         let search = (self.search)(name);
         let mut found = search.resolved(name);

@@ -259,6 +259,8 @@ struct Held {
     unkept: HashMap<String, land::lost::Lost>,
     /// The agent whose copy the change that has the turn decides on, which no read looks at.
     deciding: Option<String>,
+    /// Whether that decision opens the agent again, so that not even its closed changes are read.
+    reopens: bool,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -343,6 +345,7 @@ impl AgentCaps {
                 starts: pending::Starts::default(),
                 unkept: HashMap::new(),
                 deciding: None,
+                reopens: false,
             }),
         };
         caps.settle_cut_off();
@@ -533,8 +536,9 @@ impl AgentCaps {
     }
 
     /// Gives back the account of every harness that has ended and records how it ended, and
-    /// how every project shell did. Their output stays readable.
-    fn reap(&self, held: &mut Held) -> Result<(), Refusal> {
+    /// how every project shell did. Their output stays readable. Every agent can be looked at while
+    /// a conversation is kept.
+    fn reap(&self, held: &mut turn::Turn<'_>) -> Result<(), Refusal> {
         self.settle_shells(held);
         let ended: Vec<(String, State)> = held
             .live
@@ -549,7 +553,10 @@ impl AgentCaps {
                 Some((kind, live.leaves.home.clone()))
             });
             if let Some((kind, home)) = memory {
-                self.keep_conversation(held, &id, kind, &home);
+                let kept = held.apart(|| self.conversation_kept(&id, kind, &home));
+                if let Some(note) = kept {
+                    held.records.note_conversation(&id, note);
+                }
             }
             if let Some(live) = held.live.get_mut(&id) {
                 live.credential = None;
@@ -591,7 +598,7 @@ impl AgentCaps {
     }
 
     /// The ids of the agents whose run has not ended.
-    fn unended(&self, held: &mut Held) -> Result<Vec<String>, Refusal> {
+    fn unended(&self, held: &mut turn::Turn<'_>) -> Result<Vec<String>, Refusal> {
         self.reap(held)?;
         Ok(Self::unfinished(held))
     }
@@ -704,7 +711,8 @@ impl AgentCaps {
         }
         held.closing = true;
         self.warming.give_up(None);
-        held.sign_ins = sign_in::SignIns::default();
+        let sign_ins = std::mem::take(&mut held.sign_ins);
+        held.apart(|| drop(sign_ins));
         let mut ended = reaped;
         let shells: Vec<String> = held.shells.keys().cloned().collect();
         for id in shells {
@@ -724,45 +732,75 @@ impl AgentCaps {
     /// Stops a run of the agents' table and takes it off. Inputs: its owner and id. Output:
     /// what is known of everything it started, nothing for a run already gone.
     fn end_run(&self, owner: Owner, run: RunId) -> End {
+        land::steps::did("end");
         let end = self.runs.kill(owner, run).unwrap_or(End::Untold);
         let _ = self.runs.stop(owner, run);
         end
     }
 
     /// Stops an open project shell and takes it off, keeping what it started as what may
-    /// still run unless all of that is confirmed ended. Inputs: what is held and the id of an
-    /// open shell. Output: as for [`stopped`].
-    fn end_shell(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+    /// still run unless all of that is confirmed ended. Every agent can be looked at while its end
+    /// is waited for. Inputs: the turn and the id of an open shell. Output: as for [`stopped`].
+    fn end_shell(&self, held: &mut turn::Turn<'_>, id: &str) -> Result<(), Refusal> {
         let shell = held.shells.remove(id).expect("an open shell");
-        let end = self.end_run(shell.run.0, shell.run.1);
+        let end = held.apart(|| self.end_run(shell.run.0, shell.run.1));
         held.unended.ended(id, end == End::Whole);
         stopped(end)
     }
 
     /// Stops an agent as the owner does.
-    fn halt(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+    fn halt(&self, held: &mut turn::Turn<'_>, id: &str) -> Result<(), Refusal> {
         self.halt_for(held, id, Some(Stop::Owner))
     }
 
-    /// Ends an agent's harness, removes its run files and gives its account back. Inputs:
-    /// what is held, the agent and why its run stops, none inside an act with its own row.
-    fn halt_for(&self, held: &mut Held, id: &str, stop: Option<Stop>) -> Result<(), Refusal> {
+    /// Ends an agent's harness, removes its run files and gives its account back, while every
+    /// agent can be looked at. Inputs: the turn, the agent and why its run stops, none inside an
+    /// act with its own row.
+    fn halt_for(
+        &self,
+        held: &mut turn::Turn<'_>,
+        id: &str,
+        stop: Option<Stop>,
+    ) -> Result<(), Refusal> {
         let reaped = self.reap(held);
-        let mut end = End::Whole;
+        self.ended_now(held, id, stop).and(reaped)
+    }
+
+    /// Ends one untouched session unless the owner typed into it since it was chosen. From the
+    /// check on nothing can be typed into it. Inputs: the turn and its id.
+    fn halt_untouched(&self, held: &mut turn::Turn<'_>, id: &str) -> Result<(), Refusal> {
+        let reaped = self.reap(held);
+        match held.records.untouched(id) {
+            true => self.ended_now(held, id, Some(Stop::Owner)).and(reaped),
+            false => reaped,
+        }
+    }
+
+    /// [`Self::halt_for`] once every run that ended by itself is recorded.
+    fn ended_now(
+        &self,
+        held: &mut turn::Turn<'_>,
+        id: &str,
+        stop: Option<Stop>,
+    ) -> Result<(), Refusal> {
         let live = held.live.remove(id);
         let ran = live.is_some();
-        if let Some(live) = live {
+        let (end, note) = held.apart(|| {
+            let Some(live) = live else {
+                return (End::Whole, None);
+            };
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
             drop(live.channel);
-            end = self.end_run(live.leaves.owner, live.run);
+            land::steps::at("run ends");
+            let end = self.end_run(live.leaves.owner, live.run);
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
-            if let Some(kind) = live.memory {
-                self.keep_conversation(held, id, kind, &live.leaves.home);
-            }
+            let kept = live
+                .memory
+                .and_then(|kind| self.conversation_kept(id, kind, &live.leaves.home));
             drop(live.credential);
             if end != End::Unconfirmed {
                 home_caches::leave(&self.layout, live.began.caches, end, &live.leaves);
@@ -770,6 +808,10 @@ impl AgentCaps {
             if let Some(account) = live.account {
                 self.accounts.release(account);
             }
+            (end, kept)
+        });
+        if let Some(note) = note {
+            held.records.note_conversation(id, note);
         }
         let mut record = Self::record(held, id)?;
         if ran {
@@ -779,7 +821,7 @@ impl AgentCaps {
             record.state = State::Stopped;
             Self::put_stopping(held, record, stop)?;
         }
-        stopped(end).and(reaped)
+        stopped(end)
     }
 
     fn put(held: &mut Held, record: Record) -> Result<(), Refusal> {
@@ -1104,13 +1146,11 @@ impl agents::Provide for AgentCaps {
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let (mut held, _still) = self.change_of(&id)?;
-        self.restored(&mut held, &id)
+        self.restored(&id)
     }
 
     fn undo(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let (mut held, _still) = self.change_of(&id)?;
-        self.undone(&mut held, &id)
+        self.undone(&id)
     }
 
     fn update(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -1332,7 +1372,10 @@ impl Drop for AgentCaps {
                 usage.finish();
             }
             if let Some(kind) = live.memory {
-                self.keep_conversation(&mut held, &id, kind, &live.leaves.home);
+                let kept = self.conversation_kept(&id, kind, &live.leaves.home);
+                if let Some(note) = kept {
+                    held.records.note_conversation(&id, note);
+                }
             }
             drop(live.credential);
             home_caches::leave(&self.layout, live.began.caches, end, &live.leaves);

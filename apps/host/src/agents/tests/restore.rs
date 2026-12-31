@@ -302,8 +302,8 @@ fn a_restored_copy_in_the_projects_git_has_its_commits_and_files() {
     discarded(&case, &agent.id);
     git(&case.project, &["gc", "-q", "--prune=now"]);
     let restore = || case.caps.restore(PLUGIN, agent.id.clone());
-    let (passed, _) = stopped_at(2, restore);
-    assert_eq!(passed, ["copy removed", "copy made"]);
+    let (passed, _) = stopped_at(3, restore);
+    assert_eq!(passed, ["copy removed", "copy begun", "copy made"]);
     case.caps = case.restarted();
     has_all_again(&case, &agent, &commits);
     discarded(&case, &agent.id);
@@ -325,7 +325,7 @@ fn a_restore_stopped_at_any_point_gives_packed_commits_back_when_tried_again() {
         stopped_at(number, || restore(&case));
         case.caps = case.restarted();
         let again = restore(&case).is_ok();
-        assert_eq!(again, number <= 2, "{number}");
+        assert_eq!(again, number <= 3, "{number}");
         has_all(&case, &agent, &commits);
     }
 }

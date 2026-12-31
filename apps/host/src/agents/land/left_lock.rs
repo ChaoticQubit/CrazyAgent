@@ -25,7 +25,6 @@ impl AgentCaps {
         let id = record.id.as_str();
         let gone = matches!(record.state, State::Stopped | State::Finished)
             && !held.live.contains_key(id)
-            && held.deciding.as_deref() != Some(id)
             && !record.writer.may_remain(boot())
             && self.reads.none_of(id);
         if !gone {
@@ -48,10 +47,14 @@ impl AgentCaps {
         }
     }
 
-    /// [`AgentCaps::unlocked`] before a read of an agent's copy. Input: the agent's id.
+    /// [`AgentCaps::unlocked`] before a read of an agent's copy, unless the agent is decided on.
+    /// Input: the agent's id.
     pub(in super::super) fn unlocked_for(&self, id: &str) -> Result<(), Refusal> {
         let held = self.held.look();
-        self.unlocked(&held, &Self::record(&held, id)?);
+        let record = Self::record(&held, id)?;
+        if held.deciding.as_deref() != Some(id) {
+            self.unlocked(&held, &record);
+        }
         Ok(())
     }
 }

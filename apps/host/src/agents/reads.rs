@@ -506,13 +506,13 @@ impl AgentCaps {
     }
 
     /// The record of an agent whose copy may be read, asked with the leave to look at the copies.
-    /// Refused with [`READING`] while the copy of an open agent is decided on. Of a closed agent
-    /// the copy is not read.
+    /// Refused with [`READING`] while the copy of an open agent is decided on, or that of a closed
+    /// one that is opened again. Of any other closed agent the copy is not read.
     fn readable(&self, id: &str) -> Result<Record, Refusal> {
         let held = self.held.look();
         let record = Self::record(&held, id)?;
         let closed = matches!(record.state, State::Accepted | State::Discarded);
-        if !closed && held.deciding.as_deref() == Some(id) {
+        if (!closed || held.reopens) && held.deciding.as_deref() == Some(id) {
             return Err(failed(READING));
         }
         Ok(record)

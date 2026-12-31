@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use kernel_sandbox::policy::AgentAccess;
 use landing::{Lease, RefKind, Verb, Why};
 use sdk::Refusal;
-use sdk::generated::agents::{Accepted, CleanupMode, LandingMode};
+use sdk::generated::agents::{Accepted, CleanupMode, Landing, LandingMode};
 
 use super::activity::{self, Told};
 use super::diff::{Read, may_land};
@@ -34,6 +34,7 @@ mod shared;
 pub(super) mod steps;
 pub(super) mod swap;
 pub(super) mod update;
+mod way;
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;
@@ -102,6 +103,17 @@ pub(super) struct Landed {
     goes: Option<(Record, String)>,
 }
 
+/// The commit an accept puts on a branch.
+struct Made {
+    /// The agent's record once it is there.
+    record: Record,
+    target: String,
+    /// The commit the branch is on, and the one that is made.
+    old: String,
+    new: String,
+    checked_out: Vec<Vec<u8>>,
+}
+
 /// An agent's copy as it was read and looked through while every other agent went on.
 struct Looked {
     /// The agent's last commit, as [`AgentCaps::shared_head`] gives it.
@@ -126,28 +138,27 @@ impl AgentCaps {
     ) -> Result<Accepted, Refusal> {
         may_commit(message)?;
         let (mut held, still) = self.change_of(id)?;
+        held.decides_on(id);
+        drop(still);
         self.settled_for(&mut held, id)?;
         let now = Self::record(&held, id)?;
         open(&now)?;
         self.git(&now.root).may_write().map_err(failed)?;
         let moved = self.halt_shown(&mut held, id, shown)?;
         let record = Self::record(&held, id)?;
-        held.decides_on(id);
-        drop(still);
         let root = record.root.clone();
         let git = self.git(&root);
-        let (looked, still) = held.apart(|| {
+        let looked = held.apart(|| {
             at("copy apart");
             let looked = self.looked(&git, &record, shown, read, moved)?;
             at("copy looked through");
-            let still = self.reads.changing(Some(id))?;
+            drop(self.reads.changing(Some(id))?);
             if !Self::still_as(&git, &record, &looked).map_err(failed)? {
                 return Err(failed(moved));
             }
-            Ok((looked, still))
+            Ok(looked)
         })?;
         let landed = self.accepted(&mut held, record, &git, looked, message)?;
-        drop(still);
         if let Some((record, tree)) = landed.goes {
             self.clean_up(&mut held, record, &tree);
         }
@@ -354,7 +365,7 @@ impl AgentCaps {
     }
 
     /// Settles what an earlier change left of the project an agent is in.
-    fn settled_for(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+    fn settled_for(&self, held: &mut Turn<'_>, id: &str) -> Result<(), Refusal> {
         let record = Self::record(held, id)?;
         self.unlocked(held, &record);
         self.settled(held, Some(&record.root))
@@ -404,24 +415,63 @@ impl AgentCaps {
     /// Puts a stopped agent's changes on the project's chosen branch, else the one it started from,
     /// as the chosen kind of commit with `message` as typed, refused when the agent merged work the
     /// project does not have, which Activity names, or when it decided on lines of the branch the
-    /// diff does not show ([`CONFLICT`]).
+    /// diff does not show ([`CONFLICT`]). Every agent can be looked at meanwhile.
     /// A copy that was written to since it was read, or that has a submodule checked out, is not
     /// removed.
     fn accepted(
         &self,
-        held: &mut Held,
-        mut record: Record,
+        held: &mut Turn<'_>,
+        record: Record,
         git: &Git<'_>,
         looked: Looked,
         message: &str,
     ) -> Result<Landed, Refusal> {
+        let landing = Self::landing_of(held, &record.project);
+        let copied = looked.tree.clone();
+        let made = held.apart(|| self.committed_on(git, record, landing, looked, message));
+        let Made {
+            record,
+            target,
+            old,
+            new,
+            checked_out,
+        } = made?;
+        let to = Move {
+            branch: &target,
+            old: &old,
+            new: &new,
+            why: Why::Accept,
+        };
+        let indexed = self.landed(held, git, &to, record.clone())?;
+        if record.copy_changed {
+            let told = Told::LeftOut(&checked_out);
+            activity::tell(self.layout.state_root(), &record, told, now_ms());
+        }
+        let once = Self::cleanup_settings(held).mode == CleanupMode::OnceLanded;
+        Ok(Landed {
+            commit: new,
+            indexed,
+            goes: (once && !record.copy_changed).then_some((record, copied)),
+        })
+    }
+
+    /// Makes the commit that puts a stopped agent's changes on a branch, without moving any. Inputs:
+    /// the git, the record, the project's landing settings, the copy as it was read and the message.
+    /// Output: the commit with the record as it is once the branch has moved, or the refusal.
+    fn committed_on(
+        &self,
+        git: &Git<'_>,
+        mut record: Record,
+        landing: Result<Landing, Refusal>,
+        looked: Looked,
+        message: &str,
+    ) -> Result<Made, Refusal> {
         let Looked {
             head,
             snapshot,
             tree,
             checked_out,
         } = looked;
-        let landing = Self::landing_of(held, &record.project);
         let to = landing.map(|landing| {
             let chosen = landing.branch.is_some();
             let target = landing.branch.unwrap_or_else(|| record.target.clone());
@@ -437,7 +487,6 @@ impl AgentCaps {
         }
         let (mode, chosen, target, tip) = to?;
         let (old, _) = tip.map_err(failed)?;
-        let copied = tree.clone();
         record.copy_changed = !checked_out.is_empty();
         let mut kept = snapshot.clone();
         let mut own = None;
@@ -479,48 +528,58 @@ impl AgentCaps {
         record.landed_on = chosen.then(|| target.clone());
         record.accepted = Some((old.clone(), new.clone()));
         record.accepted_at_ms = now_ms();
-        let to = Move {
-            branch: &target,
-            old: &old,
-            new: &new,
-            why: Why::Accept,
-        };
-        let indexed = self.landed(held, git, &to, record.clone())?;
-        if record.copy_changed {
-            let told = Told::LeftOut(&checked_out);
-            activity::tell(self.layout.state_root(), &record, told, now_ms());
-        }
-        let once = Self::cleanup_settings(held).mode == CleanupMode::OnceLanded;
-        Ok(Landed {
-            commit: new,
-            indexed,
-            goes: (once && !record.copy_changed).then_some((record, copied)),
+        Ok(Made {
+            record,
+            target,
+            old,
+            new,
+            checked_out,
         })
     }
 
     /// Takes an accepted commit off the target branch while the branch is still on it, and
-    /// leaves the agent's changes in its copy.
-    pub(super) fn undone(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        self.settled_for(held, id)?;
-        let mut record = Self::record(held, id)?;
+    /// leaves the agent's changes in its copy. Every other agent can be looked at meanwhile.
+    pub(super) fn undone(&self, id: &str) -> Result<(), Refusal> {
+        let (mut held, still) = self.change_of(id)?;
+        held.reopens(id);
+        drop(still);
+        self.settled_for(&mut held, id)?;
+        let mut record = Self::record(&held, id)?;
         let Some((old, new)) = record.accepted.clone() else {
             return Err(rejected("agents_nothing_to_undo"));
         };
         let root = record.root.clone();
         let git = self.git(&root);
-        let chosen = record.landed_on.is_some();
         let target = record.landed_on.clone().unwrap_or(record.target.clone());
-        let (now, _) = Self::tip(&git, &target, chosen).map_err(failed)?;
+        held.apart(|| Self::before_undo(&git, &mut record, &target, &new))?;
+        let to = Move {
+            branch: &target,
+            old: &new,
+            new: &old,
+            why: Why::Undo,
+        };
+        up_to_date(self.landed(&mut held, &git, &to, record)?)
+    }
+
+    /// Looks whether an accepted commit can be taken off its branch. Inputs: the git, the agent's
+    /// record, which is changed to what it is once that is done, the branch and the commit.
+    fn before_undo(
+        git: &Git<'_>,
+        record: &mut Record,
+        target: &str,
+        new: &str,
+    ) -> Result<(), Refusal> {
+        let (now, _) = Self::tip(git, target, record.landed_on.is_some()).map_err(failed)?;
         if now != new {
             return Err(failed("agents_branch_moved"));
         }
         record.accepted = None;
         record.landed_on = None;
-        let copy = Self::worktree(&record);
+        let copy = Self::worktree(record);
         let there = copy.try_exists();
         if there.map_err(|_| failed("agents_copy_unreadable"))? && record.removal == Removal::None {
             if record.own_branch {
-                discarded_git::keep_whole(&record, &copy).map_err(failed)?;
+                discarded_git::keep_whole(record, &copy).map_err(failed)?;
             }
             record.kept = None;
             record.kept_head = None;
@@ -531,13 +590,7 @@ impl AgentCaps {
             }
             record.state = State::Discarded;
         }
-        let to = Move {
-            branch: &target,
-            old: &new,
-            new: &old,
-            why: Why::Undo,
-        };
-        up_to_date(self.landed(held, &git, &to, record)?)
+        Ok(())
     }
 
     /// Stops an agent that may be discarded, as [`AgentCaps::halt_shown`] does.
@@ -554,34 +607,39 @@ impl AgentCaps {
         self.halt_shown(held, id, shown)
     }
 
-    /// Discards a stopped agent whose changes were read and whose ignored files are aside. Inputs:
-    /// what is held, the agent, what is kept of the changes and up to when the copy was read, what is
-    /// lost and the lines the owner read. Output: the record, saved, whose copy the caller deletes, or the refusal, after which
-    /// the caller puts the files outside the copy back.
-    fn discard_rest(
-        &self,
+    /// Refuses a discard that loses something, unless the owner read just that. What is lost is held
+    /// for the owner to read, and no longer once nothing is refused. Inputs: what is held, the agent,
+    /// what is lost and the lines the owner read.
+    fn may_lose(
         held: &mut Held,
         id: &str,
-        (rest, read_ms): (&Rest, u64),
-        lost: Lost,
+        lost: &Lost,
         without: Option<&[String]>,
-    ) -> Result<Record, Refusal> {
-        let mut record = Self::record(held, id)?;
-        let root = record.root.clone();
-        let git = self.git(&root);
+    ) -> Result<(), Refusal> {
         let none = Lost::new();
         let known = held.unkept.get(id).unwrap_or(&none);
         let read = without.is_some_and(|files| files == told(known));
         if !lost.is_empty() && !(read && lost.is_subset(known)) {
-            held.unkept.insert(id.to_owned(), lost);
+            held.unkept.insert(id.to_owned(), lost.clone());
             return Err(failed(NOT_KEPT));
         }
         held.unkept.remove(id);
-        let kept = git.output(&Verb::KeepRef {
-            kind: RefKind::Discarded,
-            id: change_id(id),
-            new: rest.snapshot.clone(),
-        });
+        Ok(())
+    }
+
+    /// Discards a stopped agent whose changes were read and whose ignored files are aside. Inputs:
+    /// the turn, the agent, what is kept of the changes and up to when the copy was read. Output: the
+    /// record, saved, whose copy the caller deletes, or the refusal, after which the caller puts the
+    /// files outside the copy back.
+    fn discard_rest(
+        &self,
+        held: &mut Turn<'_>,
+        id: &str,
+        (rest, read_ms): (&Rest, u64),
+    ) -> Result<Record, Refusal> {
+        let mut record = Self::record(held, id)?;
+        let root = record.root.clone();
+        let git = self.git(&root);
         record.state = State::Discarded;
         record.removal = Removal::Going;
         record.removal_ms = now_ms();
@@ -589,23 +647,31 @@ impl AgentCaps {
         record.kept = Some(rest.snapshot.clone());
         record.kept_head = rest.head.clone();
         let copy = Self::worktree(&record);
-        let aside = match record.own_branch {
-            true => kept.and_then(|_| discarded_git::keep(&record, &copy, &self.leaving)),
-            false => kept.map(drop),
-        };
-        let saved = aside
+        let kept = held.apart(|| {
+            git.output(&Verb::KeepRef {
+                kind: RefKind::Discarded,
+                id: change_id(id),
+                new: rest.snapshot.clone(),
+            })?;
+            match record.own_branch {
+                true => discarded_git::keep(&record, &copy, &self.leaving),
+                false => Ok(()),
+            }
+        });
+        let saved = kept
             .map_err(failed)
             .and_then(|()| Self::put(held, record.clone()));
         saved.inspect_err(|_| {
-            discarded_git::back_if_missing(&record, &copy);
+            held.apart(|| discarded_git::back_if_missing(&record, &copy));
         })?;
         Ok(record)
     }
 
-    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Inputs: the git, the record,
-    /// still discarded, and the commit of the changes.
+    /// Makes a discarded agent's copy again with its changes in it, on its last commit. Inputs: the git,
+    /// the record, still discarded, and the commit of the changes.
     fn copy_again(&self, git: &Git<'_>, record: &Record, kept: &str) -> Result<(), &'static str> {
         Self::checkout(git, record, &Self::worktree(record))?;
+        at("copy begun");
         let lease = Self::lease(record);
         in_the_way::clear(git, &lease.path, &record.base, kept, Tracked::FromTree)?;
         git.output(&Verb::SwitchFiles {
@@ -633,38 +699,48 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Makes a discarded agent's copy again with its changes and its ignored files in it. The
-    /// record says so before the first ignored file is moved, so a stop leaves the agent either
-    /// discarded, with all of them aside, or open, with the rest moved at the next start. What
-    /// an earlier try left of the copy is removed first, after which the record says that no deletion
-    /// goes on, so that no other one takes the copy that is made. Activity names the folder of files
-    /// whose place is taken.
-    pub(super) fn restored(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        self.settled_for(held, id)?;
-        let mut record = Self::record(held, id)?;
+    /// Makes a discarded agent's copy again with its changes and its ignored files in it, while
+    /// every other agent can be looked at. The record says so before the first ignored file is moved,
+    /// so a stop leaves the agent either discarded, with all of them aside, or open, with the rest
+    /// moved at the next start. What an earlier try left of the copy is removed first, after which the
+    /// record says that no deletion goes on, so that no other one takes the copy that is made. A copy
+    /// that is not made within `change_within` is refused. Activity names the folder of files whose
+    /// place is taken.
+    pub(super) fn restored(&self, id: &str) -> Result<(), Refusal> {
+        let (mut held, still) = self.change_of(id)?;
+        held.reopens(id);
+        drop(still);
+        self.settled_for(&mut held, id)?;
+        let mut record = Self::record(&held, id)?;
         let (State::Discarded, Some(kept)) = (record.state, record.kept.clone()) else {
             return Err(rejected("agents_nothing_to_restore"));
         };
         let root = record.root.clone();
         let git = self.git(&root);
-        Self::room(held, &root)?;
-        git.worktrees_folder().map_err(failed)?;
-        if record.own_branch {
-            discarded_git::keep_left(&record, &Self::worktree(&record), &self.leaving)
-                .map_err(failed)?;
-        }
-        if let Err(code) = self.remove_copy(&record) {
+        Self::room(&held, &root)?;
+        let copy = Self::worktree(&record);
+        let removed = held.apart(|| {
+            git.worktrees_folder().map_err(failed)?;
+            if record.own_branch {
+                discarded_git::keep_left(&record, &copy, &self.leaving).map_err(failed)?;
+            }
+            Ok(self.remove_copy(&record))
+        })?;
+        if let Err(code) = removed {
             if record.removal == Removal::Going && !unstarted(code) {
-                Self::noted_removal(held, id, Removal::Failed);
+                Self::noted_removal(&mut held, id, Removal::Failed);
             }
             return Err(failed(code));
         }
         if record.removal != Removal::None {
             record.removal = Removal::None;
-            Self::put(held, record.clone())?;
+            Self::put(&mut held, record.clone())?;
         }
-        let made = self.copy_again(&git, &record, &kept).map_err(failed);
-        let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
+        let ignored = held.apart(|| {
+            let within = git.limits.change_within;
+            git.within(within, || self.copy_again(&git, &record, &kept))?;
+            Ignored::open(&record)
+        });
         record.state = State::Stopped;
         record.kept = None;
         record.kept_head = None;
@@ -672,25 +748,27 @@ impl AgentCaps {
             .writer
             .begun(AgentAccess::Sandboxed, writer::boot())
             .ended(true);
-        let saved = ignored.and_then(|ignored| {
-            Self::put(held, record.clone())?;
+        let saved = ignored.map_err(failed).and_then(|ignored| {
+            Self::put(&mut held, record.clone())?;
             Ok(ignored)
         });
-        let ignored = saved.inspect_err(|_| {
-            let copy = Self::worktree(&record);
-            if !record.own_branch || discarded_git::keep_left(&record, &copy, &self.leaving).is_ok()
-            {
-                let _ = self.remove_copy(&record);
-            }
-        })?;
-        at("restored");
-        self.back(&ignored, &record);
-        let _ = git.output(&Verb::DropRef {
-            kind: RefKind::Discarded,
-            id: change_id(id),
-            old: kept,
-        });
-        Ok(())
+        held.apart(|| {
+            let ignored = saved.inspect_err(|_| {
+                let whole = !record.own_branch
+                    || discarded_git::keep_left(&record, &copy, &self.leaving).is_ok();
+                if whole {
+                    let _ = self.remove_copy(&record);
+                }
+            })?;
+            at("restored");
+            self.back(&ignored, &record);
+            let _ = git.output(&Verb::DropRef {
+                kind: RefKind::Discarded,
+                id: change_id(id),
+                old: kept,
+            });
+            Ok(())
+        })
     }
 
     /// Gives a restored own-branch copy its git folder: the one set aside when it was
@@ -709,14 +787,19 @@ impl AgentCaps {
         )
     }
 
-    /// Commits the owner's uncommitted files on the branch the project is on.
+    /// Commits the owner's uncommitted files on the branch the project is on, while every agent can
+    /// be looked at.
     pub(super) fn owner_committed(
         &self,
-        held: &mut Held,
+        held: &mut Turn<'_>,
         root: &Path,
         message: String,
     ) -> Result<Accepted, Refusal> {
         self.settled(held, Some(root))?;
+        held.apart(|| self.owner_commit(root, message))
+    }
+
+    fn owner_commit(&self, root: &Path, message: String) -> Result<Accepted, Refusal> {
         let git = self.git(root);
         git.worktrees_folder().map_err(failed)?;
         let branch = git.current_branch().map_err(failed)?;
@@ -747,6 +830,10 @@ impl AgentCaps {
         Ok(Accepted { commit })
     }
 }
+
+#[cfg(test)]
+#[path = "land/apart_tests.rs"]
+mod apart_tests;
 
 #[cfg(test)]
 #[path = "land/deep_tests.rs"]

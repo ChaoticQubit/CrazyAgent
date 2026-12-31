@@ -12,6 +12,7 @@ use sdk::generated::storage::Provide as _;
 use super::store::Store;
 use super::tests::{LISTS, install};
 use crate::agents::Projects;
+use crate::agents::land::steps::while_others_wait;
 use crate::agents::tests::{Case, PLUGIN, git};
 use crate::project_policy::{LaunchPaths, launch_paths};
 use crate::projects_ns_tests::TestStorage;
@@ -197,6 +198,19 @@ fn an_agent_whose_graph_note_cannot_be_read_does_not_start() {
     untrack(&case);
     plain.store(0, Ordering::SeqCst);
     assert_eq!(refusal(&case, &agent), "agents_record_unreadable");
+}
+
+#[test]
+fn a_start_removes_and_copies_a_graph_while_other_agents_can_be_looked_at() {
+    let (case, plain) = graphed();
+    let agent = started(&case);
+    hidden_since(&case, &plain);
+    let ((), calls) = while_others_wait(|| again(&case, &agent));
+    for kind in ["open", "entry", "remove", "move"] {
+        assert_eq!(calls.get(kind), None, "{calls:?}");
+    }
+    let copy = listed(&case, &agent).expect("a copy");
+    assert!(!copy.contains("password_reset"), "{copy}");
 }
 
 /// Hides `private` from an agent already started and builds the graph made without it.

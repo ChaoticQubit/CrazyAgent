@@ -163,11 +163,11 @@ fn stands(copy: &Path) -> bool {
 
 #[cfg(test)]
 #[path = "removal_tests.rs"]
-pub(super) mod tests;
+pub(in crate::agents) mod tests;
 
 #[cfg(test)]
 #[path = "hold_tests.rs"]
-mod hold_tests;
+pub(super) mod hold_tests;
 
 #[cfg(test)]
 #[path = "late_tests.rs"]

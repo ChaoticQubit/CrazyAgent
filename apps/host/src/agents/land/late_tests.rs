@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -281,4 +282,21 @@ fn noted_now(case: &Case, agent: &Agent) {
         .expect("a time");
     record.removal_ms = u64::try_from(now.as_millis()).expect("a time");
     AgentCaps::put(&mut held, record).expect("saved");
+}
+
+/// A folder the host opens up to move an ignored file out from below it is no write by anyone else,
+/// so the copy goes.
+#[test]
+fn a_copy_with_a_folder_the_host_opened_up_goes() {
+    let (case, agent, _, copy) = changed();
+    put(&copy, "outer/in/.gitignore", "secret\n");
+    put(&copy, "outer/in/secret", "mine\n");
+    let tree = shown(&case, &agent);
+    let outer = copy.join("outer");
+    fs::set_permissions(&outer, fs::Permissions::from_mode(0o500)).expect("its rights");
+    case.caps
+        .discard(PLUGIN, agent.id.clone(), tree)
+        .expect("discarded");
+    assert_eq!(kept(&case), Vec::<PathBuf>::new(), "{:?}", activity(&case));
+    assert!(!copy.exists());
 }
