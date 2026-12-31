@@ -195,7 +195,10 @@ fn the_owner_opens_touches_and_stops_a_projects_editor() {
     );
     assert_eq!(opened["network_open"], false);
     assert_eq!(opened.as_object().unwrap().len(), 5);
-    assert_eq!(rig.ask("touch"), json!({"running": true, "unsaved": null}));
+    assert_eq!(
+        rig.ask("touch"),
+        json!({"running": true, "unsaved": null, "address": opened["address"]})
+    );
     assert_eq!(rig.ask("state")["running"], json!(true));
     assert_eq!(rig.ask("stop"), json!({"running": false}));
     assert_eq!(rig.ask("touch")["running"], false);

@@ -44,6 +44,7 @@ const FILES: &[(&str, &[u8])] = shipped_files!(
     "out/session.js",
     "out/sets.js",
     "out/settings.js",
+    "out/shells.js",
     "out/sides.js",
     "out/terminal.js",
     "out/unsaved.js",

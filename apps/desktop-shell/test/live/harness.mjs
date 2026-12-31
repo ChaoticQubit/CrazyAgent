@@ -119,7 +119,7 @@ function tree(root) {
 
 /** Whether a process still runs. One that ended and waits for its parent to take note does
  * not. Input: its pid. */
-const alive = (pid) => {
+export const alive = (pid) => {
   try {
     return !run("ps", ["-o", "stat=", "-p", String(pid)]).trim().startsWith("Z");
   } catch {

@@ -150,6 +150,7 @@ impl Dress<'_> {
         let policy = self.tightened(&policy);
         Ok(reply
             .under(Some(policy))
+            .with("set-cookie", super::gate::key_cookie())
             .with("cache-control", "no-store")
             .wire(false))
     }

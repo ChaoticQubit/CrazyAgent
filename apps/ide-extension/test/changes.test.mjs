@@ -186,13 +186,13 @@ test("a changed file opens as a diff, an added or deleted one as its only side",
     file({ path: "raw.bin", kind: "binary" }),
   ];
   const { control, stand, press } = await project(t, { files });
-  for (const row of control.groups[0].resourceStates) await press(row);
+  for (const [at, row] of control.groups[0].resourceStates.entries()) await press(row, at === 0);
   const shown = stand.ran.map(([name, ...args]) => [name, ...args.map((arg) => (arg.scheme ? [arg.scheme, arg.path] : arg))]);
   assert.deepEqual(shown, [
-    ["vscode.diff", ["crazyagent-before", "/old.ts"], ["crazyagent-after", "/new.ts"], "new.ts (Fix the parser)"],
-    ["vscode.open", ["crazyagent-after", "/add.ts"]],
-    ["vscode.open", ["crazyagent-before", "/gone.ts"]],
-    ["vscode.open", ["file", "/p/.crazyagent/worktrees/ag-1-1/raw.bin"]],
+    ["vscode.diff", ["crazyagent-before", "/old.ts"], ["crazyagent-after", "/new.ts"], "new.ts (Fix the parser)", { preserveFocus: true }],
+    ["vscode.open", ["crazyagent-after", "/add.ts"], { preserveFocus: false }],
+    ["vscode.open", ["crazyagent-before", "/gone.ts"], { preserveFocus: false }],
+    ["vscode.open", ["file", "/p/.crazyagent/worktrees/ag-1-1/raw.bin"], { preserveFocus: false }],
   ]);
 });
 

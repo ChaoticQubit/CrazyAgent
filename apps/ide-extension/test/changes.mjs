@@ -41,7 +41,7 @@ export async function project(t, held, { answer = () => undefined, ...given } = 
       at, peer, stand, control, refresh, state,
       sent: (name) => peer.calls.filter((call) => call.name === name).map((call) => call.args),
       act: (name, group = control.groups[0]) => stand.commands.get(`crazyagent.changes.${name}`)(group),
-      press: ({ command }) => stand.commands.get(command.command)(...command.arguments),
+      press: ({ command }, keepsFocus = false) => stand.commands.get(command.command)(...command.arguments, keepsFocus),
       reload: () => {
         close();
         return start();

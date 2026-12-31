@@ -163,7 +163,11 @@ impl EditorHost {
             },
             Action::Touch { project } => {
                 let running = self.held(&project, true)?;
-                Ok(json!({ "running": running, "unsaved": self.servers.unsaved(&project) }))
+                Ok(json!({
+                    "running": running,
+                    "unsaved": self.servers.unsaved(&project),
+                    "address": self.servers.address(&project),
+                }))
             }
             Action::Seats {} => {
                 let open = self.servers.running().into_iter().map(|project| {
