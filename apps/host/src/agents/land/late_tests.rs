@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sdk::generated::agents::{Agent, Provide as _};
 
@@ -263,9 +263,7 @@ fn a_file_written_between_the_read_of_a_copy_and_a_crash_is_kept() {
         let label = format!("{way:?}");
         let (mut case, agent, tree, copy) = changed();
         killed_at("copy goes", ready(&case, &agent, way));
-        std::thread::sleep(Duration::from_millis(20));
         put(&copy, "late.txt", "late\n");
-        std::thread::sleep(Duration::from_millis(20));
         noted_now(&case, &agent);
         case.caps = case.restarted();
         case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
