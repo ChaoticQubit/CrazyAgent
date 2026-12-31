@@ -291,7 +291,7 @@ impl Session {
     }
 
     /// The same sessions with another picker in the OS dialog's place.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn with_picker(self, picker: Arc<Picker>) -> Self {
         Self { picker, ..self }
     }
