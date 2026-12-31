@@ -113,11 +113,11 @@ mod mac {
         }
     }
 
-    /// Finds the listener on `port` among the processes of the server's group, the leader
-    /// first. No socket of any other process is read, and none at all until the port takes a
-    /// connection. Inputs: the port and the group. Output: the seat when every listener the
-    /// group has there is on 127.0.0.1; `Another` when one is not, or when the port takes
-    /// connections and the group has no listener on it.
+    /// Finds the listener on `port` in the server's group, the leader first, reading no socket
+    /// of another process and none until the port takes a connection. A process outside the group
+    /// that was handed the server's own listening socket is not noticed. Inputs: the port, the
+    /// group. Output: the seat when every listener the group has there is on 127.0.0.1;
+    /// `Another` when one is not, or when the port takes connections and the group has none.
     pub(in super::super) fn find(port: u16, group: Pid) -> Found {
         find_by(&Kernel, port, group)
     }
