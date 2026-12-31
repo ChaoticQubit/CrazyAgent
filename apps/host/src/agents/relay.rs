@@ -17,7 +17,7 @@ use address::{Upstream, confined, upstream};
 use connections::{CONNECTIONS_MAX, Connections, Open};
 use forward::Curl;
 use kernel_common::relay_names::is_placeholder;
-use kernel_processes::fd_wait::{self, Wake};
+use kernel_processes::fd_wait::{self, Unwaited, Wake};
 use kernel_security::relay_token::RelayToken;
 use kernel_security::secret::SecretString;
 use reply::{refuse, relay_reply, say};
@@ -70,14 +70,17 @@ impl From<u16> for Refused {
     }
 }
 
+/// A harness's connection, read and written without waiting inside the call.
+type Harness = Unwaited<TcpStream>;
+
 /// What one relay stands in front of.
 trait Serves: Send + Sync {
     /// Answers the one request of a connection. Inputs: its reader, its writer and its
     /// slot. Output: Ok once the reply is relayed, or what the caller is refused with.
     fn answer(
         &self,
-        reader: &mut BufReader<TcpStream>,
-        caller: &mut TcpStream,
+        reader: &mut BufReader<Harness>,
+        caller: &mut Harness,
         slot: &Slot,
     ) -> Result<(), Refused>;
 }
@@ -286,8 +289,14 @@ impl<'a> Doorway<'a> {
 }
 
 /// Answers the one request of a connection and closes it.
-fn serve(mut caller: TcpStream, slot: &Slot) {
-    let outcome = match caller.try_clone() {
+fn serve(caller: TcpStream, slot: &Slot) {
+    let reading = caller
+        .try_clone()
+        .and_then(|reading| Unwaited::new(reading, CLIENT_TIME));
+    let Ok(mut caller) = Unwaited::new(caller, CLIENT_TIME) else {
+        return;
+    };
+    let outcome = match reading {
         Ok(reading) => {
             let serves = Arc::clone(&slot.shared.serves);
             serves.answer(&mut BufReader::new(reading), &mut caller, slot)
@@ -300,14 +309,14 @@ fn serve(mut caller: TcpStream, slot: &Slot) {
             Refused::Said(status, words) => say(&mut caller, status, words),
         };
     });
-    let _ = caller.shutdown(Shutdown::Both);
+    let _ = caller.socket().shutdown(Shutdown::Both);
 }
 
 impl Serves for Model {
     fn answer(
         &self,
-        reader: &mut BufReader<TcpStream>,
-        caller: &mut TcpStream,
+        reader: &mut BufReader<Harness>,
+        caller: &mut Harness,
         slot: &Slot,
     ) -> Result<(), Refused> {
         let Slot { shared, id } = slot;

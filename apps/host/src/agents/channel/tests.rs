@@ -778,3 +778,29 @@ fn one_run_suggests_only_so_many_notes() {
     assert_eq!(budget.take(&note, minutes(40)), Err(memory::NOTES_LAST));
     assert_eq!(budget.take(&search, minutes(41)), Ok(()));
 }
+
+/// A program that reads the record of a connection while a process closes its copy makes every
+/// waiting read of it fail. The connection is still served.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_connection_another_program_looked_at_is_still_served() {
+    let channel = channel(&Arc::new(Memory::default()));
+    let (held, far) = kernel_processes::spawn_gate::unix_pair_std().expect("a pair");
+    assert_eq!(
+        kernel_sandbox::marked::mark_closing(&held),
+        Some(rustix::io::Errno::BADF.raw_os_error())
+    );
+    let run = Arc::clone(&channel.run);
+    let served = std::thread::spawn(move || Connection::new(&run).serve(held));
+    far.set_read_timeout(Some(WAIT)).expect("a timeout");
+    let lines = BufReader::new(far.try_clone().expect("a clone"));
+    let mut peer = Peer { stream: far, lines };
+    std::thread::sleep(Duration::from_millis(100));
+    peer.write(channel.token());
+    std::thread::sleep(Duration::from_millis(100));
+    peer.send(1, "tools/list", json!({}));
+    let reply = peer.read().expect("a reply");
+    assert_eq!(reply["id"], 1);
+    drop(peer);
+    served.join().expect("served");
+}
