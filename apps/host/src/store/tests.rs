@@ -1,6 +1,8 @@
 use super::{open, reader};
+use crate::poll_support::poll_until;
 use kernel_common::names::ENGINE_DATABASE;
 use rusqlite::Connection;
+use std::time::{Duration, Instant};
 
 mod after;
 mod copies;
@@ -152,7 +154,11 @@ fn a_reader_waits_out_a_store_held_for_a_moment() {
     let root = tempfile::tempdir().unwrap();
     let holder = alone(root.path());
     let let_go = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(600));
+        let began = Instant::now();
+        let held = poll_until(began + Duration::from_secs(30), || {
+            began.elapsed() >= Duration::from_millis(600)
+        });
+        assert!(held);
         drop(holder);
     });
     let read = reader(root.path()).and_then(|db| {
