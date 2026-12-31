@@ -203,7 +203,7 @@ test("a folder save sends the shown version and leaves the policy and the other 
   }]);
 });
 
-const MEANS = "Folders inside this project that Git doesn't track. Agents that start after you save can't open them, here or in any agent's copy. Agents with Full access still can. An agent may be able to open one by moving a copy made after it started. Files Git once saved from one, even if only staged or stashed, can stay readable in the project's Git data.";
+const MEANS = "Folders inside this project that Git doesn't track. Agents that start after you save can't open them, here or in any agent's copy. Agents with Full access still can. An agent may be able to open one by moving a copy that was made, or got the folder, after it started. Files Git once saved from one, even if only staged or stashed, can stay readable in the project's Git data.";
 const TRACKED = "Git tracked files in /srv/private before. Agents can still read those files in the project's Git history. Replace any key that was in them.";
 const UNTOLD = "CrazyAgent couldn't tell whether Git ever tracked files in /srv/private. If it did, agents can still read them in the project's Git data. Replace any key that was in them.";
 const NONE = "CrazyAgent found no commit that holds files from /srv/private. Files that Git has staged or stashed from it may still be readable.";
