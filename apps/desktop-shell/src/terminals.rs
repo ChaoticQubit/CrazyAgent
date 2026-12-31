@@ -2,7 +2,7 @@
 //! by the native renderer over the web view. Terminal bytes pass between the two here and
 //! reach neither a plugin nor the page.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -13,13 +13,28 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
-use host_client::session::{Lost, Phase, Session};
+use host_client::session::{Lost, Phase, Session, State};
 
 /// The bundled plugin the terminal session says hello as. It holds no permission, and the
 /// `terminal` request needs none.
 pub const SESSION_PLUGIN: &str = "terminals-ui";
 /// Where that session is held, apart from the page plugin's own, which the frame releases.
 const SESSION_KEY: &str = "shell:terminals";
+
+/// The code of a request that never reached the host, so asking it again starts nothing twice.
+pub const UNSENT: &str = "terminal_request_unsent";
+/// The code of a request that may have reached the host and whose outcome is not known.
+pub const UNANSWERED: &str = "terminal_reply_missing";
+
+/// The longest an opening that goes on is followed. It is far above the slowest start seen,
+/// 17 s with every program it runs delayed by 1.5 s, and it frees the view and the page of a
+/// start whose program is stuck.
+const OPENING_MAX: Duration = Duration::from_secs(300);
+/// The rest between two asks for an opening; the host itself holds each ask open while it goes on.
+const OPENING_GAP: Duration = Duration::from_millis(250);
+
+/// The most typed bytes held for a host that was not reached, four requests' worth.
+const HELD_BYTES_MAX: usize = 64 * 1024;
 
 /// The most typed bytes one request carries; hex doubles them inside one request frame.
 const INPUT_CHUNK_BYTES: usize = 16 * 1024;
@@ -313,8 +328,11 @@ impl Terminals {
 }
 
 /// Sends one terminal action. An action that types, opens or ends goes out exactly once; a
-/// read or a resize may be repeated after a loss.
+/// read or a resize may be repeated after a loss. A host an earlier loss silenced is woken first.
 async fn ask(session: &Session, phase: Phase, action: &Value) -> Result<Value, Lost> {
+    if session.state() == State::HostSilent {
+        session.wake().await;
+    }
     let action = Zeroizing::new(action.to_string());
     session
         .on_session_apart(SESSION_KEY, SESSION_PLUGIN, phase, |id| {
@@ -422,15 +440,35 @@ pub struct Opening {
     pub running: bool,
 }
 
-/// Opens a terminal in the host.
+/// The code an opening's loss is told as.
+fn lost_code(lost: Lost) -> String {
+    match lost {
+        Lost::NotSent(_) => UNSENT.to_owned(),
+        Lost::NoFrame(_) => UNANSWERED.to_owned(),
+        Lost::Refused(code) => code,
+    }
+}
+
+/// Opens a terminal in the host, following an opening that goes on until it ended.
 ///
 /// # Errors
 ///
-/// The host's refusal code, or the reason it could not be asked.
+/// The host's refusal code, [`UNSENT`] when the host never got the request, or
+/// [`UNANSWERED`] when the terminal may have been started and nothing says so.
 pub async fn open_host(session: &Session, action: &Value) -> Result<Opening, String> {
-    let reply = ask(session, Phase::Act, action)
-        .await
-        .map_err(|lost| lost.code().to_owned())?;
+    open_within(session, action, OPENING_MAX).await
+}
+
+/// [`open_host`] with the longest an opening that goes on is followed.
+async fn open_within(session: &Session, action: &Value, most: Duration) -> Result<Opening, String> {
+    let mut reply = ask(session, Phase::Act, action).await.map_err(lost_code)?;
+    if let Some(number) = reply.get("opening") {
+        let number = number
+            .as_str()
+            .filter(|number| plain(number, NAME_BYTES_MAX))
+            .ok_or_else(|| "host_reply_malformed".to_owned())?;
+        reply = follow(session, number, most).await?;
+    }
     if let Some(code) = refusal(&reply) {
         return Err(code);
     }
@@ -442,6 +480,47 @@ pub async fn open_host(session: &Session, action: &Value) -> Result<Opening, Str
             running: reply["running"] == true,
         })
         .ok_or_else(|| "host_reply_malformed".to_owned())
+}
+
+/// Asks for an opening until it ended. A loss on the way is asked again, as the ask is a
+/// read. Inputs: the session, the opening's id and the longest to ask for. Output: the
+/// host's last reply, or [`UNANSWERED`] past that time or for an opening the host lost.
+async fn follow(session: &Session, number: &str, most: Duration) -> Result<Value, String> {
+    let action = json!({ "do": "opening", "id": number });
+    let end = tokio::time::Instant::now() + most;
+    while tokio::time::Instant::now() < end {
+        tokio::time::sleep(OPENING_GAP).await;
+        match ask(session, Phase::Render, &action).await {
+            Ok(reply) if reply.get("opening").is_some() => {}
+            Ok(reply) => match reply["refused"].as_str() {
+                Some("terminal_opening_unknown" | "terminal_opening_lost") => break,
+                _ => return Ok(reply),
+            },
+            Err(Lost::Refused(code)) => return Err(code),
+            Err(Lost::NotSent(_) | Lost::NoFrame(_)) => {}
+        }
+    }
+    Err(UNANSWERED.to_owned())
+}
+
+/// Has the host take the view's size for a terminal that is already open, which shows that
+/// it answers. A refusal is left to the reads that follow. Inputs: the session, the terminal
+/// and the view's grid.
+///
+/// # Errors
+///
+/// [`UNSENT`] or [`UNANSWERED`] for a host that did not answer.
+pub(crate) async fn reach_host(
+    session: &Session,
+    terminal: &str,
+    rows: u16,
+    cols: u16,
+) -> Result<(), String> {
+    let action = json!({ "do": "resize", "id": terminal, "rows": rows, "cols": cols });
+    ask(session, Phase::Render, &action)
+        .await
+        .map(|_| ())
+        .map_err(lost_code)
 }
 
 /// Ends what runs in a terminal. A terminal the host no longer knows is closed already.
@@ -531,6 +610,13 @@ pub(crate) async fn message_host(
     refusal(&reply).map_or(Ok(()), Err)
 }
 
+/// Why typing stopped short.
+enum Stopped {
+    /// The request from this byte on never reached the host.
+    Unsent(usize),
+    Ended(Ending),
+}
+
 /// Types bytes, waiting while the program's input queue is full. A refused chunk was not
 /// typed; a lost one may have been, so it is never sent again.
 async fn type_bytes(
@@ -538,15 +624,18 @@ async fn type_bytes(
     terminal: &str,
     verb: &str,
     bytes: &[u8],
-) -> Result<(), Ending> {
-    for chunk in bytes.chunks(INPUT_CHUNK_BYTES) {
+) -> Result<(), Stopped> {
+    for (place, chunk) in bytes.chunks(INPUT_CHUNK_BYTES).enumerate() {
         let hex: String = chunk.iter().map(|byte| format!("{byte:02x}")).collect();
         let action = json!({ "do": verb, "id": terminal, "data_hex": hex });
         let mut tries = 0;
         loop {
             let reply = ask(session, Phase::Act, &action)
                 .await
-                .map_err(|_| Ending::Lost)?;
+                .map_err(|lost| match lost {
+                    Lost::NotSent(_) => Stopped::Unsent(place * INPUT_CHUNK_BYTES),
+                    Lost::NoFrame(_) | Lost::Refused(_) => Stopped::Ended(Ending::Lost),
+                })?;
             match refusal(&reply) {
                 None => break,
                 Some(code) if code == "exec_input_full" && tries < FULL_RETRIES => {
@@ -554,19 +643,85 @@ async fn type_bytes(
                     tokio::time::sleep(FULL_WAIT).await;
                 }
                 Some(code) if code == "exec_run_ended" => return Ok(()),
-                Some(code) => return Err(Ending::Refused(code)),
+                Some(code) => return Err(Stopped::Ended(Ending::Refused(code))),
             }
         }
     }
     Ok(())
 }
 
+/// Bytes on their way to the program, and the Enter that follows them when they are a paste.
+struct Typed {
+    verb: &'static str,
+    bytes: Vec<u8>,
+    enter: Option<Vec<u8>>,
+}
+
+/// What one view types, in the order it was asked. What never reached the host stays here
+/// and is sent again.
+#[derive(Default)]
+struct Typing {
+    held: VecDeque<Typed>,
+    /// When what is held is sent again, none while nothing waits for the host.
+    again: Option<tokio::time::Instant>,
+    /// The Enter of the last paste and when it is due.
+    entering: Option<(tokio::time::Instant, Vec<u8>)>,
+}
+
+impl Typing {
+    fn add(&mut self, verb: &'static str, bytes: Vec<u8>, enter: Option<Vec<u8>>) {
+        self.held.push_back(Typed { verb, bytes, enter });
+    }
+
+    /// Queues the due Enter in front of everything that waited for it.
+    fn enter(&mut self) {
+        let (_, bytes) = self.entering.take().expect("a due Enter is held");
+        self.held.push_front(Typed {
+            verb: "input",
+            bytes,
+            enter: None,
+        });
+    }
+
+    /// Sends what is held, up to a paste whose Enter has to wait, unless the host has to be
+    /// waited for.
+    ///
+    /// # Errors
+    ///
+    /// The view's end, also for more than [`HELD_BYTES_MAX`] waiting for the host.
+    async fn send(&mut self, session: &Session, terminal: &str) -> Result<(), Ending> {
+        while self.again.is_none() && self.entering.is_none() {
+            let Some(next) = self.held.front_mut() else {
+                break;
+            };
+            match type_bytes(session, terminal, next.verb, &next.bytes).await {
+                Ok(()) => {
+                    if let Some(enter) = self.held.pop_front().and_then(|typed| typed.enter) {
+                        self.entering = Some((tokio::time::Instant::now() + ENTER_REST, enter));
+                    }
+                }
+                Err(Stopped::Unsent(from)) => {
+                    next.bytes.drain(..from);
+                    self.again = Some(tokio::time::Instant::now() + LOST_WAIT);
+                }
+                Err(Stopped::Ended(ending)) => return Err(ending),
+            }
+        }
+        let held: usize = self.held.iter().map(|typed| typed.bytes.len()).sum();
+        if self.again.is_some() && held > HELD_BYTES_MAX {
+            return Err(Ending::Lost);
+        }
+        Ok(())
+    }
+}
+
 /// Moves one view's terminal both ways until the view is gone: what its wire asks goes to the
 /// host, and the host's output goes to `tell`. `replayed` says the terminal was open before,
 /// so queries in what it already printed are not answered again. A program that ended or a
-/// host that was lost is told once, and nothing is read after it. A message's Enter follows
-/// its paste after [`ENTER_REST`]: until then what the wire asks next waits, output is still
-/// read, and a view that closes still has the Enter typed.
+/// host that was lost is told once, and nothing is read after it. Typing that never reached
+/// the host is held and sent again in order, also after the view closed. A message's Enter
+/// follows its paste after [`ENTER_REST`]: until then what the wire asks next waits, output is
+/// still read, and a view that closes still has the Enter typed.
 pub async fn pump<F, T>(
     session: &Session,
     terminal: &str,
@@ -584,37 +739,48 @@ pub async fn pump<F, T>(
     let mut busy = Instant::now();
     let mut over = false;
     let mut lost = 0;
-    let mut entering: Option<(tokio::time::Instant, Vec<u8>)> = None;
+    let mut typing = Typing::default();
+    let mut closed = false;
     loop {
-        let due = entering.as_ref().map(|(at, _)| *at);
+        if closed && typing.held.is_empty() && typing.entering.is_none() {
+            return;
+        }
+        let due = typing.entering.as_ref().map(|(at, _)| *at);
+        let again = typing.again;
         let step = tokio::select! {
             biased;
             () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
-                let (_, enter) = entering.take().expect("a due Enter is held");
+                typing.enter();
                 busy = Instant::now();
                 gap = Duration::from_millis(1);
-                type_bytes(session, terminal, "input", &enter).await
+                typing.send(session, terminal).await
             }
-            asked = wire.recv(), if entering.is_none() => match asked {
-                None => return,
+            () = tokio::time::sleep_until(again.unwrap_or_else(tokio::time::Instant::now)), if again.is_some() => {
+                typing.again = None;
+                typing.send(session, terminal).await
+            }
+            asked = wire.recv(), if due.is_none() && !closed => match asked {
+                None => {
+                    closed = true;
+                    Ok(())
+                }
                 Some(Wire::Input(bytes)) if !over => {
                     busy = Instant::now();
                     gap = Duration::from_millis(1);
-                    type_bytes(session, terminal, "input", &bytes).await
+                    typing.add("input", bytes, None);
+                    typing.send(session, terminal).await
                 }
                 Some(Wire::Message { paste, enter }) if !over => {
                     busy = Instant::now();
                     gap = Duration::from_millis(1);
-                    let pasted = type_bytes(session, terminal, "input", &paste).await;
-                    if pasted.is_ok() {
-                        entering = Some((tokio::time::Instant::now() + ENTER_REST, enter));
-                    }
-                    pasted
+                    typing.add("input", paste, Some(enter));
+                    typing.send(session, terminal).await
                 }
                 Some(Wire::Reply(bytes)) if !over => {
                     busy = Instant::now();
                     gap = Duration::from_millis(1);
-                    type_bytes(session, terminal, "reply", &bytes).await
+                    typing.add("reply", bytes, None);
+                    typing.send(session, terminal).await
                 }
                 Some(Wire::Resize { cols, rows }) if !over => {
                     let action =
@@ -663,7 +829,7 @@ pub async fn pump<F, T>(
         };
         if let Err(ending) = step {
             over = true;
-            entering = None;
+            typing = Typing::default();
             tell(Fed::Ended { view, ending }).await;
         }
     }
