@@ -22,8 +22,11 @@ fn a_conversation_stays_while_its_agents_record_cannot_be_looked_at() {
     let state = tempfile::tempdir().expect("a folder");
     let agents = state.path().join("agents");
     let records = Records::open(&agents).expect("records");
-    let kept = Shelf::of(state.path(), "a1").kept;
-    fs::create_dir_all(&kept).expect("kept");
+    let kept = Shelf::of(state.path(), "ag-1-1").kept;
+    let other = kept.with_file_name("notes");
+    for folder in [&kept, &other] {
+        fs::create_dir_all(folder).expect("a folder");
+    }
     let mode = |mode| fs::set_permissions(&agents, fs::Permissions::from_mode(mode)).expect("mode");
     mode(0o600);
     sweep(state.path(), &records);
@@ -31,4 +34,5 @@ fn a_conversation_stays_while_its_agents_record_cannot_be_looked_at() {
     assert!(kept.exists());
     sweep(state.path(), &records);
     assert!(!kept.exists());
+    assert!(other.exists(), "a name the host gives no agent");
 }

@@ -31,7 +31,7 @@ use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
 
 mod hooks;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod removal;
 #[cfg(unix)]
 pub(crate) use hooks::NoHookFolder;
@@ -1057,29 +1057,67 @@ fn remove_agent_tree_in(layout: &HostLayout, folder: &Path) -> io::Result<()> {
     if !accepted {
         return Err(io::Error::other("host_agent_tree_outside"));
     }
-    match fs::remove_dir_all(&found) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => remove_shut_tree(&found),
-        removed => removed,
+    remove_folder(&found)
+}
+
+/// The open folder a path is in and the path's own name, refused where a link is on the way.
+/// Input: a path with no link in it.
+#[cfg(unix)]
+fn parent_of(path: &Path) -> io::Result<(std::os::fd::OwnedFd, std::ffi::CString)> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let open = std::os::fd::OwnedFd::from(fs::File::open(parent)?);
+    match handle_path(std::os::fd::AsFd::as_fd(&open))? == parent {
+        true => Ok((open, std::ffi::CString::new(name.as_bytes())?)),
+        false => Err(io::Error::other("host_folder_moved")),
     }
 }
 
-/// Removes what is left of an accepted agent folder tree that holds folders shut against their
-/// owner. Input: the canonical folder. Output: done, or the error.
+/// Removes a folder something else than the host could write to, with all it holds, as
+/// [`removal::remove_tree`] does. Input: its path with no link in it. Output: done, also when
+/// nothing is there, or the error, with all that could be removed gone.
 #[cfg(unix)]
-fn remove_shut_tree(found: &Path) -> io::Result<()> {
+pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
     use std::os::fd::AsFd as _;
-    let (Some(parent), Some(name)) = (found.parent(), found.file_name()) else {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    };
-    let name = name.to_str().ok_or(io::ErrorKind::PermissionDenied)?;
-    let parent = fs::File::open(parent)?;
-    remove_entry(parent.as_fd(), name, "host_agent_tree_shut").map_err(io::Error::other)
+    match parent_of(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        found => found.and_then(|(parent, name)| {
+            removal::remove_tree(parent.as_fd(), &name).map_err(io::Error::from)
+        }),
+    }
 }
 
-/// Windows keeps no owner mode that shuts a folder. Input: the folder. Output: the refusal.
+/// Removes a folder something else than the host could write to. Input: its path with no link in
+/// it. Output: done, or the error.
 #[cfg(not(unix))]
-fn remove_shut_tree(_found: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::PermissionDenied.into())
+pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
+    fs::remove_dir_all(folder)
+}
+
+/// Gives this user a folder back that something else than the host shut against everyone, so that
+/// it can be looked at. Input: its path with no link in it.
+#[cfg(unix)]
+pub(crate) fn open_up(folder: &Path) -> io::Result<()> {
+    let (parent, name) = parent_of(folder)?;
+    removal::opened_to_owner(std::os::fd::AsFd::as_fd(&parent), &name)?;
+    Ok(())
+}
+
+/// Moves a folder something else than the host could write to, whole and in one step. Inputs:
+/// its path and the new one on the same disk, neither with a link in it. Output: done, or the
+/// error with everything where it was, `ResourceBusy` for a folder a disk is mounted in.
+#[cfg(unix)]
+pub(crate) fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::fd::AsFd as _;
+    let ((parent, name), (into, new)) = (parent_of(from)?, parent_of(to)?);
+    Ok(removal::move_tree(
+        parent.as_fd(),
+        &name,
+        into.as_fd(),
+        &new,
+    )?)
 }
 
 /// Removes a run's agent folder tree, refusing when no layout is set. Input: the folder.
@@ -1166,11 +1204,9 @@ fn empty_folder(
     depth: usize,
     left: &mut usize,
 ) -> Result<(), Option<&'static str>> {
-    use rustix::fs::{Dir, OFlags};
-    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
-    let folder = opened_to_owner(parent, name, flags).map_err(|_| None)?;
+    let folder = removal::opened_to_owner(parent, name).map_err(|_| None)?;
     let mut held = Vec::new();
-    for listed in Dir::read_from(&folder).map_err(|_| None)? {
+    for listed in rustix::fs::Dir::read_from(&folder).map_err(|_| None)? {
         let inner = listed.map_err(|_| None)?.file_name().to_owned();
         if ![c".", c".."].contains(&inner.as_c_str()) {
             *left = left.checked_sub(1).ok_or(Some(HOME_WALK_TOO_LONG))?;
@@ -1180,32 +1216,6 @@ fn empty_folder(
     let below = std::os::fd::AsFd::as_fd(&folder);
     held.iter()
         .try_for_each(|inner| remove_below(below, inner, depth + 1, left))
-}
-
-/// Opens a folder of an open parent, never through a link, and gives this user's own folder
-/// its owner's rwx back where it was taken away, so that what it holds can be removed. Inputs:
-/// the parent, the name and the flags to open with. Output: the open folder, or the error.
-#[cfg(unix)]
-fn opened_to_owner(
-    parent: std::os::fd::BorrowedFd<'_>,
-    name: &std::ffi::CStr,
-    flags: rustix::fs::OFlags,
-) -> Result<std::os::fd::OwnedFd, rustix::io::Errno> {
-    use rustix::fs::{AtFlags, Mode, chmodat, fchmod, fstat, openat};
-    let folder = match openat(parent, name, flags, Mode::empty()) {
-        Err(rustix::io::Errno::ACCESS) => {
-            chmodat(parent, name, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)?;
-            openat(parent, name, flags, Mode::empty())?
-        }
-        opened => opened?,
-    };
-    let found = fstat(&folder)?;
-    if found.st_uid == rustix::process::geteuid().as_raw()
-        && !Mode::from_raw_mode(found.st_mode).contains(Mode::RWXU)
-    {
-        fchmod(&folder, Mode::RWXU)?;
-    }
-    Ok(folder)
 }
 
 /// Removes one entry of an agent home inside the layout's agents folder, never following a

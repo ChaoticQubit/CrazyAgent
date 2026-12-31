@@ -1,7 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use sdk::Refusal;
@@ -10,9 +10,8 @@ use serde_json::{Value, json};
 
 use super::activity::{self, Told};
 use super::land::ignored::ignored_since;
-use super::land::remove_real_folder;
 use super::records::{Record, State};
-use super::{AgentCaps, Held, discarded_git, failed, git, kept, now_ms, rejected};
+use super::{AgentCaps, Held, aside, discarded_git, failed, git, kept, now_ms, rejected};
 
 /// The file of the cleanup choice, beside the records and never read as one.
 const CLEANUP_FILE: &str = "cleanup.settings";
@@ -24,7 +23,7 @@ const DAYS_MAX: u16 = 365;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What every agent's folder name starts with.
-const PREFIX: &str = "ag-";
+pub(super) const PREFIX: &str = "ag-";
 
 /// The most leftovers one call lists.
 const LEFTOVERS_MAX: usize = 256;
@@ -101,35 +100,41 @@ impl AgentCaps {
 
     /// Removes the copy of an accepted agent unless it was written to since, files git ignores
     /// included, or cannot all be looked at within `check_within`. Such a copy, and one that
-    /// could not be removed, stays until the owner removes it: it is not looked at again, and
-    /// Activity says once that it stays and why. Where git cannot start at all the copy waits
-    /// for the next call.
+    /// could not be removed, stays whole until the owner removes it: it is not looked at again,
+    /// and Activity says once that it stays and why. Where git cannot start at all the copy
+    /// waits for the next call.
     /// Inputs: what is held, the agent's record and the tree of its files as accepted.
     pub(super) fn clean_up(&self, held: &mut Held, mut record: Record, accepted: &str) {
         let root = record.root.clone();
         let git = self.git(&root);
-        let same = git.within(self.check_within, || {
+        let same: Result<bool, &'static str> = git.within(self.check_within, || {
             let (_, tree) = Self::agent_snapshot(&git, &record)?;
             Ok(tree == accepted && !ignored_since(&git, &record, record.accepted_at_ms))
         });
-        let removed = same.and_then(|same| match same {
-            true => self.remove_landed(&record).map(|()| true),
-            false => Ok(false),
-        });
-        if let Err(code) = removed {
-            eprintln!("agents_cleanup_failed id={} code={code}", record.id);
-        }
-        match removed {
-            Ok(true) => kept::forget(self.layout.state_root(), &record.id),
-            Err(code) if git::unstarted(code) => {}
-            Err(_) if !Self::worktree(&record).exists() => {}
-            Ok(false) | Err(_) => {
-                activity::tell(self.layout.state_root(), &record, Told::CopyStays, now_ms());
-                record.copy_changed = true;
-                if Self::put(held, record.clone()).is_err() {
-                    held.records.hold(record);
+        let logged = |code: &str| eprintln!("agents_cleanup_failed id={} code={code}", record.id);
+        let told = match same {
+            Ok(false) => Told::CopyStays,
+            Ok(true) => match self.remove_landed(&record).inspect_err(|code| logged(code)) {
+                Ok(()) => return kept::forget(self.layout.state_root(), &record.id),
+                Err(code) if git::unstarted(code) => return,
+                Err(aside::HOLDS_DISK) => Told::CopyHoldsDisk,
+                Err(_) => Told::CopyUnremoved,
+            },
+            Err(code) => {
+                logged(code);
+                if git::unstarted(code) {
+                    return;
                 }
+                Told::CopyStays
             }
+        };
+        if !Self::worktree(&record).exists() {
+            return;
+        }
+        activity::tell(self.layout.state_root(), &record, told, now_ms());
+        record.copy_changed = true;
+        if Self::put(held, record.clone()).is_err() {
+            held.records.hold(record);
         }
     }
 
@@ -137,60 +142,72 @@ impl AgentCaps {
     /// restore after an undo gives back. Input: the record. Output: done, or why the copy stays.
     fn remove_landed(&self, record: &Record) -> Result<(), &'static str> {
         if !record.own_branch {
-            return self.remove_copy(record);
+            return self.copy_out(record);
         }
         let copy = Self::worktree(record);
-        discarded_git::keep(record, &copy)?;
-        let removed = self.remove_copy(record);
+        discarded_git::keep(record, &copy, &self.leaving)?;
+        let removed = self.copy_out(record);
         if removed.is_err() && copy.exists() {
             discarded_git::back_if_missing(record, &copy);
         }
         removed
     }
 
-    /// The agent folders of a project that no record names.
-    pub(super) fn orphans(held: &Held, root: &Path) -> Vec<String> {
-        let folder = root
-            .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
-            .join("worktrees");
-        let in_place = kernel_sandbox::paths::canonical(&folder).is_ok_and(|real| real == folder);
+    /// The folders of agents in a project that no record names, and what was set aside of a
+    /// discarded agent's git folder, those being deleted left out. Output: where each is, by its
+    /// name.
+    fn left_over(&self, held: &Held, root: &Path) -> BTreeMap<String, PathBuf> {
+        let [copies, discarded] = aside::places(root);
+        let real = |folder: &PathBuf| {
+            kernel_sandbox::paths::canonical(folder).is_ok_and(|real| real == *folder)
+        };
         let unrecorded = |entry: fs::DirEntry| {
             entry.file_type().ok().filter(fs::FileType::is_dir)?;
             let name = entry.file_name().into_string().ok()?;
-            (name.starts_with(PREFIX) && held.records.get(&name).is_none()).then_some(name)
+            let place = entry.path();
+            let of_agent = match place.starts_with(&discarded) {
+                true => aside::is_aside(name.as_ref()),
+                false => name.starts_with(PREFIX) && held.records.get(&name).is_none(),
+            };
+            (of_agent && !self.leaving.holds(&place)).then_some((name, place))
         };
-        let sorted: BTreeSet<String> = in_place
-            .then(|| fs::read_dir(&folder).ok())
-            .flatten()
+        let folders = [&discarded, &copies]
             .into_iter()
+            .filter(|place| real(place));
+        let entries = folders.filter_map(|place| fs::read_dir(place).ok());
+        entries
             .flatten()
             .flatten()
             .filter_map(unrecorded)
             .take(LEFTOVERS_MAX)
-            .collect();
-        sorted.into_iter().collect()
+            .collect()
     }
 
-    /// Removes one leftover. The name must be one [`Self::orphans`] lists now, so a caller's
-    /// text is never a path of its own.
+    /// The names of what [`Self::left_over`] finds.
+    pub(super) fn orphans(&self, held: &Held, root: &Path) -> Vec<String> {
+        self.left_over(held, root).into_keys().collect()
+    }
+
+    /// Sets one leftover and its admin folder aside, to be deleted while no agent is held. The
+    /// name must be one [`Self::orphans`] lists now, so a caller's text is never a path of its
+    /// own. Output: where they are now.
     pub(super) fn removed_orphan(
         &self,
         held: &Held,
         root: &Path,
         name: &str,
-    ) -> Result<(), Refusal> {
-        if !Self::orphans(held, root).iter().any(|have| have == name) {
-            return Err(rejected("agents_leftover_unknown"));
+    ) -> Result<Vec<PathBuf>, Refusal> {
+        let place = self.left_over(held, root).remove(name);
+        let place = place.ok_or_else(|| rejected("agents_leftover_unknown"))?;
+        let [copies, _] = aside::places(root);
+        if !place.starts_with(&copies) {
+            return Ok(vec![place]);
         }
-        let folders = [
-            root.join(kernel_common::names::CRAZYAGENT_DIRECTORY)
-                .join("worktrees")
-                .join(name),
-            root.join(".git/worktrees").join(name),
-        ];
-        for folder in folders {
-            remove_real_folder(&folder).map_err(failed)?;
-        }
-        Ok(())
+        let copy = self.leaving.set_aside(&place, &copies, name);
+        let copy = copy.map_err(|_| failed(aside::UNREMOVED))?;
+        let admin = root.join(".git/worktrees").join(name);
+        let admin = self.leaving.set_admin_aside(root, &admin, name);
+        let admin = admin.map_err(failed)?;
+        Ok(copy.into_iter().chain(admin).collect())
     }
 }

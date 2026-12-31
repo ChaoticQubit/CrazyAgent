@@ -813,6 +813,17 @@ pub use held::{
     open_search,
 };
 
+/// The locks of open entries and the places disks are mounted at.
+#[cfg(target_os = "macos")]
+mod disks;
+#[cfg(target_os = "macos")]
+pub use disks::{mount_points, set_flags};
+/// What a folder tells of the entries in it, those nobody may look at too.
+#[cfg(target_os = "macos")]
+mod listing;
+#[cfg(target_os = "macos")]
+pub use listing::{Listed, each_listed};
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 unsafe extern "C" {

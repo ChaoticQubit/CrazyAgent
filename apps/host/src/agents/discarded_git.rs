@@ -5,7 +5,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use super::aside::Leaving;
 use super::records::Record;
+use crate::layout::move_folder;
 
 /// The failure for a git folder that could not be set aside, put back or removed.
 const FAILED: &str = "agents_own_branch_failed";
@@ -34,28 +36,33 @@ fn place(record: &Record) -> Result<PathBuf, &'static str> {
     }
 }
 
-/// Removes what is set aside for a record. Input: the record. Output: done, also when there
-/// is nothing, or `agents_own_branch_failed`.
-pub(super) fn forget(record: &Record) -> Result<(), &'static str> {
+/// Removes what is set aside for a record, whole or not at all. Inputs: the record and the
+/// folders being deleted. Output: done, also when there is nothing, or
+/// `agents_own_branch_failed`.
+pub(super) fn forget(record: &Record, leaving: &Leaving) -> Result<(), &'static str> {
     let kept = place(record)?;
-    match is_folder(&kept)? {
-        true => fs::remove_dir_all(kept).map_err(|_| FAILED),
-        false => Ok(()),
+    if is_folder(&kept)?
+        && let Some(gone) = leaving
+            .set_aside(&kept, &record.root.join(FOLDER), &record.id)
+            .map_err(|_| FAILED)?
+    {
+        leaving.add(gone, Some(record));
     }
+    Ok(())
 }
 
 /// Sets the git folder of an agent's own copy aside, in place of an earlier one. A copy
-/// with no git folder of its own leaves nothing. Inputs: the record and the copy. Output:
-/// done, or `agents_own_branch_failed` with the copy as it was.
-pub(super) fn keep(record: &Record, copy: &Path) -> Result<(), &'static str> {
+/// with no git folder of its own leaves nothing. Inputs: the record, the copy and the folders
+/// being deleted. Output: done, or `agents_own_branch_failed` with the copy as it was.
+pub(super) fn keep(record: &Record, copy: &Path, leaving: &Leaving) -> Result<(), &'static str> {
     let git = copy.join(".git");
     if !is_folder(&git)? {
         return Ok(());
     }
-    forget(record)?;
+    forget(record, leaving)?;
     let kept = place(record)?;
     fs::create_dir_all(record.root.join(FOLDER)).map_err(|_| FAILED)?;
-    fs::rename(git, kept).map_err(|_| FAILED)
+    move_folder(&git, &kept).map_err(|_| FAILED)
 }
 
 /// Puts a git folder set aside back into a new copy, over its link into the project's
@@ -77,11 +84,27 @@ pub(super) fn give_back(record: &Record, copy: &Path) -> Result<bool, &'static s
 
 /// Sets the git folder of a copy a restore did not finish aside again, before that copy is
 /// removed. Nothing is moved while one is already aside, since that is the agent's. Inputs:
-/// the record and the copy. Output: done, or `agents_own_branch_failed`.
-pub(super) fn keep_left(record: &Record, copy: &Path) -> Result<(), &'static str> {
+/// the record, the copy and the folders being deleted. Output: done, or
+/// `agents_own_branch_failed`.
+pub(super) fn keep_left(
+    record: &Record,
+    copy: &Path,
+    leaving: &Leaving,
+) -> Result<(), &'static str> {
     match is_folder(&place(record)?)? {
         true => Ok(()),
-        false => keep(record, copy),
+        false => keep(record, copy, leaving),
+    }
+}
+
+/// Makes sure a copy has its own git folder, with the one set aside where a removal stopped before
+/// the copy itself went. Inputs: the record and the copy. Output: done, or
+/// `agents_own_branch_failed` for a copy without one.
+pub(super) fn keep_whole(record: &Record, copy: &Path) -> Result<(), &'static str> {
+    let git = copy.join(".git");
+    match is_folder(&git)? || (give_back(record, copy)? && is_folder(&git)?) {
+        true => Ok(()),
+        false => Err(FAILED),
     }
 }
 

@@ -14,6 +14,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use crazyagent_plugin_harnesses::launch::Account;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat};
 
+use super::entries::is_agent;
 use super::records::Records;
 use super::{AgentCaps, Held};
 
@@ -404,8 +405,8 @@ pub(super) fn forget(state_root: &Path, id: &str) {
     }
 }
 
-/// Deletes what is kept for ids that are seen to have no record. Inputs: the host's state folder and the
-/// records.
+/// Deletes what is kept for agents that are seen to have no record. A folder with a name the host
+/// gives no agent stays. Inputs: the host's state folder and the records.
 pub(super) fn sweep(state_root: &Path, records: &Records) {
     let Ok(entries) = fs::read_dir(state_root.join(KEPT_FOLDER)) else {
         return;
@@ -416,7 +417,8 @@ pub(super) fn sweep(state_root: &Path, records: &Records) {
             continue;
         };
         let id = name.strip_suffix(".next").unwrap_or(name);
-        if records.is_absent(id)
+        if is_agent(id)
+            && records.is_absent(id)
             && let Err(error) = fs::remove_dir_all(entry.path())
         {
             eprintln!("agents_conversation_uncleared kind={:?}", error.kind());

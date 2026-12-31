@@ -2,7 +2,7 @@
 //! folder moves.
 
 use super::activity::{self, Told};
-use super::{AgentCaps, discarded_git, now_ms};
+use super::{AgentCaps, aside, discarded_git, now_ms};
 use crate::plain_file;
 use kernel_common::names::CRAZYAGENT_DIRECTORY;
 use std::collections::BTreeSet;
@@ -221,7 +221,8 @@ pub(crate) fn relink(from: &Path, to: &Path) -> Result<BTreeSet<OsString>, &'sta
         (to.join(discarded_git::FOLDER), KEPT),
     ] {
         let found = folders(&parent).map_err(|error| done(&parent, Err(error)));
-        for place in found.unwrap_or_default() {
+        let stays = |place: &PathBuf| !place.file_name().is_some_and(aside::is_aside);
+        for place in found.unwrap_or_default().into_iter().filter(stays) {
             for (link, prefix) in links {
                 done(&place, rewrite(to, &place.join(link), prefix, from, to));
             }

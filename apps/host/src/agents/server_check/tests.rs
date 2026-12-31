@@ -256,3 +256,18 @@ fn a_program_that_is_gone_or_hidden_from_agents_is_named_as_why() {
     let found = checked.check(linked.join("server"), &[], CHECK_TIME);
     assert_eq!(found, Err(HIDDEN));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_folder_of_a_check_goes_with_a_file_its_server_locked() {
+    let checked = Checked::new();
+    let (folder, _) = Folder::new(&layout_of(&checked.case.env)).expect("a folder");
+    let (project, file) = (folder.project.clone(), folder.work().join("locked"));
+    fs::write(&file, "").expect("a file");
+    let mut lock = std::process::Command::new("/usr/bin/chflags");
+    let lock = lock.arg("uchg").arg(&file);
+    let locked = kernel_processes::spawn_gate::status(lock);
+    assert!(locked.expect("chflags").success());
+    drop(folder);
+    assert!(!project.exists());
+}

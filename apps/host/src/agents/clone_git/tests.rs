@@ -1,3 +1,4 @@
+use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
@@ -40,7 +41,17 @@ impl Project {
             id: ID,
             base: COMMIT,
         }
-        .renewed()
+        .renewed(&|folder| {
+            let away = self.away();
+            fs::create_dir_all(&away).expect("a folder");
+            let name = folder.file_name().expect("a name");
+            fs::rename(folder, away.join(name)).expect("put away");
+        })
+    }
+
+    /// Where a row puts what a renewal takes out of the admin folder.
+    fn away(&self) -> PathBuf {
+        self.root.with_file_name("away")
     }
 
     fn outside(&self) -> PathBuf {
@@ -243,4 +254,21 @@ fn the_new_git_folder_is_written_out_before_it_is_used_and_the_old_ones_place_be
     for path in [&project.copy, &place, &admin] {
         assert!(settled(path) > exchanged, "{} is early", path.display());
     }
+}
+
+#[test]
+fn an_earlier_git_folder_is_put_away_and_nothing_else_of_the_admin_folder_is() {
+    let project = Project::new();
+    let admin = project.root.join(".git/worktrees").join(ID);
+    let earlier = "raise-0123456789abcdef";
+    let others = ["raise-1", "raise-0123456789abcdeX", "mine"];
+    for name in others.into_iter().chain([earlier]) {
+        fs::create_dir(admin.join(name)).expect("a folder");
+    }
+    project.renewed().expect("made anew");
+    let left = listed(&admin);
+    assert!(!left.contains(&earlier.to_owned()), "{left:?}");
+    assert!(others.iter().all(|name| left.contains(&(*name).to_owned())));
+    assert_eq!(left.len(), others.len() + 1, "{left:?}");
+    assert_eq!(listed(&project.away()), [earlier]);
 }

@@ -1,5 +1,3 @@
-use std::fs;
-
 use landing::merges::{self, Outside};
 use landing::{Lease, Verb};
 
@@ -7,6 +5,7 @@ use super::super::git::{FAILED, Git};
 use super::super::own_branch::{self, On};
 use super::super::records::Record;
 use super::AgentCaps;
+use crate::layout::remove_folder;
 
 /// The refusal of work that merged another branch.
 pub(super) const MERGED: &str = "agents_merged_other_work";
@@ -140,7 +139,7 @@ pub(super) fn beside_own<T>(
     let done = own_branch::staging(&folder, &record.root, &copy, &record.branch, commit)
         .and_then(|()| own_branch::cut_short(&folder, &record.root))
         .and_then(|()| run(lease));
-    let _ = fs::remove_dir_all(&folder);
+    let _ = remove_folder(&folder);
     done
 }
 
