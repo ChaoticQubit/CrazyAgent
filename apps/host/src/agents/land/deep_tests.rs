@@ -125,13 +125,17 @@ fn a_host_out_of_files_says_so() {
     alone("no_file_free", "ulimit -n 256");
 }
 
+/// Folders of 200 bytes that together pass the longest path this system opens: 1024 bytes on
+/// macOS, 4096 on Linux.
+const PAST_PATH_MAX: usize = if cfg!(target_os = "linux") { 21 } else { 6 };
+
 /// A folder too long for git to open, its first name the one given.
 fn too_long(copy: &Path, name: &str) {
-    let script = "cd \"$0\" && mkdir \"$1\" && cd \"$1\" && for i in 1 2 3 4 5 6; do \\
+    let script = "cd \"$0\" && mkdir \"$1\" && cd \"$1\" && for ((i = 0; i < $3; i++)); do \\
                   mkdir \"$2\" && cd -P \"$2\" || exit 1; done; echo mine > work.txt";
     let mut shell = Command::new("/bin/bash");
     shell.args(["-c", script]).arg(copy).arg(name);
-    shell.arg("d".repeat(200));
+    shell.arg("d".repeat(200)).arg(PAST_PATH_MAX.to_string());
     let made = spawn_gate::collected(&mut shell).expect("a shell");
     let said = String::from_utf8_lossy(&made.stderr);
     assert!(made.status.success(), "{said}");
