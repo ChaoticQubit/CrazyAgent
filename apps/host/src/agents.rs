@@ -279,6 +279,9 @@ pub struct AgentCaps {
     openings: openings::Openings,
     /// This provider as shared, which a start needs to go on behind its call.
     me: OnceLock<Weak<AgentCaps>>,
+    /// What a test does at a [`pending::Moment`] of a start.
+    #[cfg(test)]
+    moments: OnceLock<Box<pending::Watched>>,
     graphs: graph::Graphs,
     /// How long a started harness has to show its input box before its task stays untyped.
     ready_within: Duration,
@@ -320,6 +323,8 @@ impl AgentCaps {
             inputs: input_gate::Gates::default(),
             openings: openings::Openings::default(),
             me: OnceLock::new(),
+            #[cfg(test)]
+            moments: OnceLock::new(),
             answer_within: reads::ANSWER_WITHIN,
             check_within: land::CHECK_WITHIN,
             git_limits: git::Limits::default(),
@@ -642,34 +647,55 @@ impl AgentCaps {
             .map(|kinds| kinds.iter().map(|(_, count)| count).sum())
     }
 
-    /// Readies the provider for the host to stop: no agent, shell or sign-in starts
-    /// afterwards. Input: whether the owner agreed to stop running work. Output: nothing,
-    /// every agent, shell and sign-in ended.
-    ///
-    /// # Errors
-    ///
-    /// `agents_running`, with nothing changed, when work runs and the owner did not agree.
+    /// [`Self::close_if`] for a stop that is still wanted.
+    #[cfg(test)]
     pub(crate) fn close(&self, stop_running: bool) -> Result<(), Refusal> {
         self.close_if(stop_running, &|| true)
     }
 
-    /// [`Self::close`] for a stop that may no longer be wanted once the agents are free. Inputs:
-    /// whether the owner agreed, and whether the stop is still wanted.
+    /// Readies the provider for a stop the owner asked for: no agent, shell or sign-in starts
+    /// afterwards. Inputs: whether the owner agreed to stop running work, and whether the stop
+    /// is still wanted, asked once the agents are free. Output: nothing, every agent, shell and
+    /// sign-in ended.
     ///
     /// # Errors
     ///
-    /// As [`Self::close`], or `host_stop_lapsed`, with nothing changed, for a stop not wanted.
+    /// `agents_running` when work runs and the owner did not agree and `host_stop_lapsed` for
+    /// a stop not wanted, both with nothing changed; else what could not be ended, after which
+    /// starts are taken again, since the host stays.
     pub(crate) fn close_if(
         &self,
         stop_running: bool,
         wanted: &dyn Fn() -> bool,
+    ) -> Result<(), Refusal> {
+        self.shut(stop_running, wanted, false)
+    }
+
+    /// Ends every agent, shell and sign-in for a host that leaves without the owner's word.
+    /// No start passes afterwards.
+    ///
+    /// # Errors
+    ///
+    /// What could not be ended.
+    pub(crate) fn leave(&self) -> Result<(), Refusal> {
+        self.shut(true, &|| true, true)
+    }
+
+    /// [`Self::close_if`] and [`Self::leave`]. Inputs: as for the first, and whether the host
+    /// stops whatever this answers.
+    fn shut(
+        &self,
+        stop_running: bool,
+        wanted: &dyn Fn() -> bool,
+        leaving: bool,
     ) -> Result<(), Refusal> {
         let mut held = self.held();
         let reaped = self.reap(&mut held);
         let running = Self::unfinished(&held);
         let others = self.open_shells(&held) + held.sign_ins.open();
         let work = running.iter().filter(|id| !held.records.untouched(id));
-        if !stop_running && work.count() + others > 0 {
+        let waiting = held.starts.unlaunched(&held.live).count();
+        if !stop_running && work.count() + waiting + others > 0 {
             return Err(failed("agents_running"));
         }
         if !wanted() {
@@ -690,7 +716,7 @@ impl AgentCaps {
         for id in finished {
             ended = ended.and(self.halt_for(&mut held, &id, None));
         }
-        held.closing = ended.is_ok();
+        held.closing = leaving || ended.is_ok();
         ended
     }
 

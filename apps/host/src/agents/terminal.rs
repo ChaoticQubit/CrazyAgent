@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use kernel_processes::exec::{
-    CLEANUP_UNCONFIRMED, Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM,
+    CLEANUP_UNCONFIRMED, End, Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM,
 };
 use sdk::Refusal;
 use sdk::generated::projects::CommandMode;
@@ -604,7 +604,10 @@ impl AgentCaps {
             return Err(refusal);
         }
         record.state = State::Running;
-        Self::put(held, record)
+        self.keep_run(held, record)
+            .inspect_err(|_| self.accounts.release(picked.id))?;
+        held.starts.launched(id);
+        Ok(())
     }
 
     fn new_terminal(
@@ -806,13 +809,20 @@ impl AgentCaps {
                 .begun(&id, project)
                 .map_err(|_| failed("agents_record_write_failed"))?;
         }
-        let run = self
-            .runs
-            .start_terminal(owner, &mut command, &launcher, true, size)
-            .map_err(|code| {
-                held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);
-                unstarted(code)
-            })?;
+        let started = held.apart(|| {
+            super::openings::hold_a_start();
+            self.runs
+                .start_terminal(owner, &mut command, &launcher, true, size)
+        });
+        let run = started.map_err(|code| {
+            held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);
+            unstarted(code)
+        })?;
+        if self.projects.removed(project) {
+            let end = self.end_run(owner, run);
+            held.unended.ended(&id, end == End::Whole);
+            return Err(rejected("agents_project_unknown"));
+        }
         let shell = Shell {
             project: project.to_owned(),
             began,

@@ -6,7 +6,8 @@ import { fakeWorker, hostCall, rendered, settled } from "./support.mjs";
 
 const FRONTEND = new URL("../frontend/", import.meta.url);
 const {
-  HOST_WAIT_MS_MAX, PLUGIN_CALM_MS, PLUGIN_RESTART_WAITS_MS, PLUGIN_WALL_MS_MAX, openPlugin,
+  HOST_WAIT_MS_MAX, PLUGIN_CALM_MS, PLUGIN_RESTART_WAITS_MS, PLUGIN_UNANSWERED_WAITS_MS,
+  PLUGIN_WALL_MS_MAX, openPlugin,
 } = await import(new URL("plugin.js", FRONTEND).href);
 const { HELD_MS_MAX } = await import(new URL("press.js", FRONTEND).href);
 
@@ -294,4 +295,71 @@ test("in the frame a press held through a very slow draw is not sent, and the pa
   at += HELD_MS_MAX;
   workers[0].reply(drawn);
   assert.equal(actsOf(workers[0]).length, 1);
+});
+
+const failedWith = (code) => ({ reply: { refused: { kind: "failed", code } }, uncertain: false });
+const rendersTo = (worker) => worker().posted.filter((message) => message.type === "render");
+
+/** Draws the running render after one read of it got an answer. Inputs: the plugin and the call's
+ * number. */
+async function drawnAfterARead({ send, draw }, call) {
+  send(hostCall(call, call));
+  await settled();
+  draw();
+}
+
+test("a page whose read the host did not answer is read again by itself", async () => {
+  for (const code of ["host_unanswered", "exchange_timed_out"]) {
+    const answers = [failedWith(code), { reply: { ok: 1 }, uncertain: false }];
+    const plugin = opened({ answer: () => Promise.resolve(answers.shift()) });
+    await drawnAfterARead(plugin, 0);
+    assert.deepEqual(plugin.waits(), [PLUGIN_UNANSWERED_WAITS_MS[0]], code);
+    plugin.fire();
+    assert.equal(rendersTo(plugin.worker).length, 2);
+    await drawnAfterARead(plugin, 1);
+    assert.deepEqual(plugin.waits(), [], "a read that was answered is not asked again");
+  }
+});
+
+test("a page is read again only so often, and an owner's act gives it that many again", async () => {
+  const plugin = opened({ answer: () => Promise.resolve(failedWith("host_unanswered")) });
+  let call = 0;
+  for (const wait of PLUGIN_UNANSWERED_WAITS_MS) {
+    await drawnAfterARead(plugin, call);
+    assert.deepEqual(plugin.waits(), [wait]);
+    plugin.fire();
+    call += 1;
+  }
+  await drawnAfterARead(plugin, call);
+  assert.deepEqual(plugin.waits(), []);
+  assert.equal(plugin.handle.act("retry", {}), true);
+  plugin.send({ type: "acted", call: call + 1 });
+  assert.equal(plugin.handle.render([]), true);
+  call += 2;
+  await drawnAfterARead(plugin, call);
+  assert.deepEqual(plugin.waits(), [PLUGIN_UNANSWERED_WAITS_MS[0]]);
+});
+
+test("a wait to read again keeps the page open to the owner and ends with the plugin", async () => {
+  const plugin = opened({ answer: () => Promise.resolve(failedWith("host_unanswered")) });
+  await drawnAfterARead(plugin, 0);
+  assert.equal(plugin.handle.running(), null);
+  assert.equal(plugin.handle.act("go", {}), true);
+  assert.deepEqual(plugin.waits(), [PLUGIN_WALL_MS_MAX], "the act takes the wait's place");
+  plugin.send({ type: "acted", call: 1 });
+  plugin.handle.close();
+  assert.deepEqual(plugin.waits(), []);
+});
+
+test("another refusal, and an act the host did not answer, are not asked again", async () => {
+  const refused = opened({ answer: () => Promise.resolve(failedWith("agents_no_account")) });
+  await drawnAfterARead(refused, 0);
+  assert.deepEqual(refused.waits(), []);
+  const acted = opened({ answer: () => Promise.resolve(failedWith("host_unanswered")) });
+  acted.draw();
+  acted.handle.act("go", {});
+  acted.send(hostCall(0, 1));
+  await settled();
+  acted.send({ type: "acted", call: 1 });
+  assert.deepEqual(acted.waits(), []);
 });

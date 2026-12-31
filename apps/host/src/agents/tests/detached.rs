@@ -152,6 +152,22 @@ fn a_stop_not_confirmed_ended_is_reported_failed_and_keeps_the_run_files() {
 }
 
 #[test]
+fn a_host_that_leaves_takes_no_start_even_when_an_end_is_not_confirmed() {
+    let mut case = Case::new();
+    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    case.caps.leave().expect_err("unconfirmed");
+    let refused = case.start().expect_err("the host is leaving");
+    assert_eq!(
+        refused,
+        Refusal::Failed {
+            code: "agents_host_stopping".into()
+        }
+    );
+}
+
+#[test]
 fn a_host_stop_not_confirmed_ended_leaves_agents_startable() {
     let mut case = Case::new();
     case.caps.runs = Arc::new(Runs::contained(unconfirming));

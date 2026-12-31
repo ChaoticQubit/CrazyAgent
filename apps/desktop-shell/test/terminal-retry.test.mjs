@@ -244,3 +244,20 @@ test("the view of a new opening is placed uncovered before the keyboard is given
   assert.equal(page.sent("terminal_place")[0].covered, false);
   assert.equal(page.asked("focus").length, 1);
 });
+
+test("a shell asked for again while its start goes on is that one shell, not a second", async () => {
+  const answers = [];
+  const page = rig({ answer: (made, target) => (target.kind === "shell" ? new Promise((done) => answers.push(() => done(made))) : made) });
+  page.show("shell");
+  await page.pass(2);
+  page.go("#/settings/pools");
+  page.drop();
+  await page.pass(2);
+  page.go("#/project/p1/terminals");
+  page.show("shell");
+  await page.pass(3);
+  answers[0]();
+  await page.pass(4);
+  assert.equal(answers.length, 1, "one shell was started");
+  assert.deepEqual(page.targets().map((target) => target.kind), ["shell", "open"]);
+});
