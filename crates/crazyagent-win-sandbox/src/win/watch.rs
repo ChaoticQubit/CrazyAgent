@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, ERROR_PROCESS_ABORTED, INVALID_HANDLE_VALUE,
-    STILL_ACTIVE, WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, ERROR_PROCESS_ABORTED,
+    INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -235,6 +235,7 @@ impl Watcher {
         }
         let code = match open(pid, PROCESS_SET_INFORMATION) {
             Ok(process) if !self.has(&process) => return,
+            Ok(_) if failing("refused") && !self.met.is_empty() => ERROR_ACCESS_DENIED,
             Ok(process) => match self.names.give(&process) {
                 Ok(()) => {
                     times.note(pid);
@@ -456,4 +457,33 @@ impl Times {
     fn note(&mut self, _pid: u32) {}
 
     fn tell(&self, _held: usize) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    /// A program that ended with 259, the code Windows also gives for a running one, has ended, and one
+    /// that still runs has not.
+    #[test]
+    fn a_program_that_ended_with_the_code_of_a_running_one_has_ended() {
+        let mut done = Command::new("cmd")
+            .args(["/d", "/c", "exit 259"])
+            .spawn()
+            .unwrap();
+        assert_eq!(done.wait().unwrap().code(), Some(STILL_ACTIVE));
+        assert!(ending(&open(done.id(), PROCESS_TERMINATE).unwrap()));
+
+        let mut running = Command::new("cmd")
+            .args(["/d", "/c", "pause"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let runs = !ending(&open(running.id(), PROCESS_TERMINATE).unwrap());
+        running.kill().unwrap();
+        running.wait().unwrap();
+        assert!(runs);
+    }
 }
