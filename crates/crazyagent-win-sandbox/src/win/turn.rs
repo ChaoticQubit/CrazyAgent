@@ -156,12 +156,21 @@ mod tests {
     use std::fs;
     use std::io::{BufRead, BufReader, Read};
     use std::process::{Command, Stdio};
-    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+    };
     use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_TRAVERSE};
+    use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     const SHORT: Duration = Duration::from_millis(300);
     const HOLD: &str = "CRAZYAGENT_TEST_HOLD_FOLDER";
     const HOLD_RIGHT: &str = "CRAZYAGENT_TEST_HOLD_RIGHT";
+    /// The level SID S-1-16-4096, the level of a program in an agent's box, in words so that Windows
+    /// reads it aligned.
+    const LOW: [u32; 3] = [0x0000_0101, 0x1000_0000, 0x0000_1000];
 
     fn account() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -243,14 +252,53 @@ mod tests {
         assert!(said.ends_with("(Windows error 3)"), "{said}");
     }
 
-    /// The program the row below starts at a lower level; without its variables it does nothing. It
-    /// opens a folder for one right, shares nothing and keeps it until its input ends.
+    /// Lowers this whole program to the low level. Output: the level Windows then gives it.
+    fn lower() -> u32 {
+        let mut token: HANDLE = std::ptr::null_mut();
+        let mut level = LOW;
+        let label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: level.as_mut_ptr().cast(),
+                Attributes: SE_GROUP_INTEGRITY as u32,
+            },
+        };
+        let mut read = [0_u64; 8];
+        let mut length = 0;
+        // SAFETY: every structure and buffer outlives its call with its own size passed, and Windows
+        // wrote a label whose SID lies in the same buffer.
+        unsafe {
+            let rights = TOKEN_QUERY | TOKEN_ADJUST_DEFAULT;
+            let opened = OpenProcessToken(GetCurrentProcess(), rights, &mut token);
+            assert_ne!(opened, 0, "{}", io::Error::last_os_error());
+            let set = SetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                (&raw const label).cast(),
+                (size_of::<TOKEN_MANDATORY_LABEL>() + size_of_val(&level)) as u32,
+            );
+            assert_ne!(set, 0, "{}", io::Error::last_os_error());
+            let told = GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                read.as_mut_ptr().cast(),
+                size_of_val(&read) as u32,
+                &mut length,
+            );
+            assert_ne!(told, 0, "{}", io::Error::last_os_error());
+            let label = &*read.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+            *label.Label.Sid.cast::<u32>().add(2)
+        }
+    }
+
+    /// The program the row below starts; without its variables it does nothing. It lowers itself to
+    /// the low level, opens a folder for one right, shares nothing and keeps it until its input ends.
     #[test]
     fn held_by_a_lower_level() {
         let Some(folder) = std::env::var_os(HOLD) else {
             return;
         };
         let right = std::env::var(HOLD_RIGHT).unwrap().parse().unwrap();
+        assert_eq!(lower(), LOW[2]);
         let held = OpenOptions::new()
             .access_mode(right)
             .share_mode(0)
@@ -270,17 +318,9 @@ mod tests {
         drop(take(home.path()).unwrap());
         let bare = home.path().join("bare");
         drop(private::dir(&bare).unwrap());
-        let low = home.path().join("low.exe");
-        fs::copy(std::env::current_exe().unwrap(), &low).unwrap();
-        let lowered = Command::new("icacls")
-            .arg(&low)
-            .args(["/setintegritylevel", "low"])
-            .output()
-            .unwrap();
-        assert!(lowered.status.success(), "{lowered:?}");
         let opens = |folder: &Path| {
             [FILE_LIST_DIRECTORY, FILE_TRAVERSE].map(|right| {
-                let mut holder = Command::new(&low)
+                let mut holder = Command::new(std::env::current_exe().unwrap())
                     .args(["win::turn::tests::held_by_a_lower_level", "--exact"])
                     .arg("--nocapture")
                     .env(HOLD, folder)
