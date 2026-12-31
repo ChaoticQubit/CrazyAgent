@@ -69,6 +69,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_copy_locked:
     "A Git command is using the agent's copy, so nothing was changed. Try again in a moment. If this stays, stop the agent. If it still stays, restart the computer. The files in the copy are kept.",
   agents_changes_reading: "The changes are still being read. Try again in a moment.",
+  agents_copy_removing: "The agent's copy is still being deleted. Try again in a moment.",
   agents_changes_too_large: "These changes are too large to show here in full. Look at them on the Changes page.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_accept_conflict: "These changes conflict with your branch. Update them on the Changes page first.",
@@ -93,6 +94,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_merges_unreadable: "The agent's commits couldn't be read to check what it merged, so nothing was changed. Try again. If it stays, copy the files you need out of the agent's copy and start a new agent.",
   agents_merges_too_many: "This agent's work has too many commits to check what it merged, so nothing was changed. Ask a new agent to make the changes in fewer commits.",
   agents_merged_other_work: "This agent merged another branch into its work, so nothing was changed. The project's Activity names the merge. If you want that branch's work, merge it into yours first, then accept. If not, ask the agent to make its changes again without it.",
+  agents_accept_leaves_files: "Nothing was accepted: in place of a folder in the agent's copy, Git would give your project only a link, and its files and commits would stay behind. The project's Activity names the folder. Ask the agent to move the files to a folder without a .git in it, or to empty the folder if you want only the link, then accept.",
   agents_index_left_old:
     "Your branch was moved, but Git's list of the project's files could not be updated. Before you commit, run git reset -- followed by the files the agent changed, in the project's folder. A bare git reset would also unstage your own staged files.",
   agents_index_write_failed: "Git's list of the project's files could not be written. Check that the disk has room, then try again.",

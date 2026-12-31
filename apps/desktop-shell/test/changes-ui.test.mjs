@@ -544,6 +544,8 @@ const STOPPED = {
   agents_your_files_changed: /changed at that moment/u,
   agents_landing_write_failed: /disk has room/u,
   agents_merged_other_work: /merged another branch.*nothing was changed.*Activity names the merge.*merge it into yours first/u,
+  agents_accept_leaves_files: /^Nothing was accepted: .*only a link, and its files and commits would stay behind\. The project's Activity names the folder\. .*then accept\.$/mu,
+  agents_copy_removing: /^The agent's copy is still being deleted\. Try again in a moment\.$/mu,
   agents_too_many_copies: /more working copies.*nothing was started or changed.*Remove.*try again/u,
   agents_update_unfinished: /couldn't be moved.*Nothing was lost.*update again/u,
   agents_merges_too_many: /too many commits.*nothing was changed/u,
