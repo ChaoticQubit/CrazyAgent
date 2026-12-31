@@ -12,7 +12,8 @@ use super::super::{AgentCaps, Held, failed, now_ms};
 use super::ignored::Ignored;
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
-use super::steps::at;
+use super::settle::of_time;
+use super::steps::{at, checking};
 use super::{links, subject};
 use kernel_storage::folder::{Below, Stood};
 
@@ -232,9 +233,11 @@ impl AgentCaps {
             Self::may_lose(&mut held, id, &lost, without)?;
             let as_read = held.apart(|| {
                 git.within(git.limits.copy_within, || {
-                    Self::unmoved(&git, &record, &rest, moved)?;
+                    checking();
+                    Self::unmoved(&git, &record, &rest, moved)
+                        .map_err(|code| of_time(&git, code))?;
                     match ignored.has_more(&git, &record, &lost) {
-                        true => Err(moved),
+                        true => Err(of_time(&git, moved)),
                         false => Ok(()),
                     }
                 })
@@ -282,7 +285,8 @@ impl AgentCaps {
         at("copy looked through");
         drop(self.reads.changing(Some(&record.id))?);
         let left_out = git.within(within, || {
-            Self::unmoved(git, record, rest, moved)?;
+            checking();
+            Self::unmoved(git, record, rest, moved).map_err(|code| of_time(git, code))?;
             at("copy checked");
             Ok(ignored.set_aside(git, record))
         });

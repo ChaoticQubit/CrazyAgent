@@ -14,7 +14,7 @@ use super::putback_tests::{Thing, finished, on_disk, put};
 use super::removal::hold_tests::{LEVELS, few, few_or_none};
 use super::removal::tests::{in_the_midst, killed_at};
 use super::settle_tests::{activity, leftovers};
-use super::steps::{acting, later};
+use super::steps::{acting, late_at_check, later};
 #[cfg(target_os = "macos")]
 use super::{
     removal::tests::own_git,
@@ -23,6 +23,7 @@ use super::{
 use crate::agents::tests::{Case, PLUGIN, shown};
 
 const MOVED: &str = "agents_changes_moved";
+const TOOK_LONG: &str = "agents_change_took_long";
 
 /// What a discard says when the time to keep the ignored files was over.
 const LATE: &str = "Every file Git ignores (there was no time to keep all of them)";
@@ -126,6 +127,22 @@ fn a_discard_whose_time_is_over_keeps_every_ignored_file_in_the_copy_and_says_so
     };
     let kept = (0..CHAINS).filter(logs).count() + usize::from(copy.join(".env").exists());
     assert_eq!(kept, 1, "what was out in time is kept");
+}
+
+#[test]
+fn a_discard_whose_check_after_the_moves_is_not_done_in_time_says_so_and_keeps_every_file() {
+    for late in [1, 2] {
+        let (mut case, agent, tree, copy, had) = ignored_far_down();
+        let usual = case.caps.git_limits.copy_within;
+        case.caps.git_limits.copy_within = LONG;
+        late_at_check(late, LONG);
+        let refused = discard(&case, &agent, &tree);
+        assert_eq!(code(refused), TOOK_LONG, "{late}");
+        assert_eq!(on_disk(&copy), had, "{late}");
+        assert_eq!(leftovers(&case), Vec::<PathBuf>::new(), "{late}");
+        case.caps.git_limits.copy_within = usual;
+        discard(&case, &agent, &tree).expect("discarded");
+    }
 }
 
 #[test]
@@ -255,7 +272,7 @@ fn a_change_of_the_project_whose_time_is_over_is_taken_back() {
     let cut = || once("placed", || later(LONG));
     case.caps.git_limits.change_within = LONG;
     let refused = acting(cut(), || accept(&case, &agent, &tree));
-    assert_eq!(code(refused), "agents_landing_write_failed");
+    assert_eq!(code(refused), TOOK_LONG);
     assert_eq!(on_disk(&case.project), had);
     assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
     case.caps.git_limits.change_within = usual;
@@ -264,7 +281,7 @@ fn a_change_of_the_project_whose_time_is_over_is_taken_back() {
     case.caps.git_limits.change_within = LONG;
     let gone = once("aside", || later(LONG));
     let refused = acting(gone, || undo(&case, &agent));
-    assert_eq!(code(refused), "agents_landing_write_failed");
+    assert_eq!(code(refused), TOOK_LONG);
     assert_eq!(on_disk(&case.project), after);
     assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
     case.caps.git_limits.change_within = usual;
@@ -279,12 +296,12 @@ fn a_restore_whose_copy_is_not_made_in_time_is_refused_and_can_be_done_again() {
     discard(&case, &agent, &tree).expect("discarded");
     case.caps.git_limits.change_within = Duration::ZERO;
     let refused = case.caps.restore(PLUGIN, agent.id.clone());
-    refused.expect_err("no time");
+    assert_eq!(code(refused), TOOK_LONG);
     assert!(!copy.exists());
     case.caps.git_limits.change_within = LONG;
     let cut = once("copy begun", || later(LONG));
     let refused = acting(cut, || case.caps.restore(PLUGIN, agent.id.clone()));
-    refused.expect_err("no more time");
+    assert_eq!(code(refused), TOOK_LONG);
     assert!(!copy.exists());
     case.caps.git_limits.change_within = usual;
     restore(&case, &agent);

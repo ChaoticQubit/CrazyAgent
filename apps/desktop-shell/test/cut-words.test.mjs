@@ -19,3 +19,7 @@ function says(code, sentence, terminal) {
 test("a program that could not be set up has its sentence everywhere", () => {
   says("exec_launch_taken", "CrazyAgent couldn't start a program it needs for this, so it stopped before finishing. Try again in a moment. If this stays, check that the disk has room, then restart CrazyAgent.", true);
 });
+
+test("a change of files that was not done in time has its sentence on every page", () => {
+  says("agents_change_took_long", "This took too long, so it was stopped and nothing was accepted, undone, discarded or restored. Files it had moved were put back, or the project's Activity says where they are. Close other programs that are using the disk, then try again.", false);
+});

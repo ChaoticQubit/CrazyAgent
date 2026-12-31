@@ -4242,6 +4242,7 @@ const WORDS                                      = {
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_reading: "The changes are still being read. Try again in a moment.",
   agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
+  agents_change_took_long: "This took too long, so it was stopped and nothing was accepted, undone, discarded or restored. Files it had moved were put back, or the project's Activity says where they are. Close other programs that are using the disk, then try again.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
   agents_changes_moved_after_stop:
     "The agent's files changed since you read them. The agent was stopped and nothing else was changed. Read the new diff, then decide.",

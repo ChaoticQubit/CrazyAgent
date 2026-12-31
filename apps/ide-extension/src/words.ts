@@ -73,6 +73,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   ide_change_unknown: "This file is not part of the changes any more. Look at the list again.",
   ide_change_not_text: "This change has no text to show.",
   ide_change_unread: "This file could not be read whole, most likely because it is too large to show here.",
+  agents_change_took_long: "This took too long, so it was stopped and nothing was accepted, undone, discarded or restored. Files it had moved were put back, or the project's Activity says where they are. Close other programs that are using the disk, then try again.",
   agents_changes_moved: CHANGED,
   agents_changes_moved_after_stop:
     "The agent's files changed since you read them. The agent was stopped and nothing else was changed. Read the new changes, then try again.",
