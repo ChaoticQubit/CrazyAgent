@@ -1,3 +1,5 @@
+use std::fs;
+use std::os::unix::fs::symlink;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -56,6 +58,7 @@ struct Slow {
     bundle: Door,
     refuses: Mutex<bool>,
     breaks: Mutex<bool>,
+    unbuilt: Mutex<bool>,
 }
 
 struct Shared(Arc<Slow>);
@@ -94,7 +97,10 @@ impl Desk for Shared {
 
     fn bundle(&self, _: &Asked<'_>) -> Result<Bundle, Refusal> {
         self.0.bundle.pass();
-        Ok(Bundle::default())
+        match *self.0.unbuilt.lock().expect("flag") {
+            true => Err(failed("agents_sandbox_refused")),
+            false => Ok(Bundle::default()),
+        }
     }
 
     fn ask(&self, _: &str, _: &NewQuestion) -> Result<u64, Refusal> {
@@ -353,4 +359,30 @@ fn a_slow_start_is_told_to_the_pages_once_when_it_ends_however_it_ends() {
         drop(caps.held.turn());
         assert_eq!(told(), begun + 1, "{ending}: told once");
     }
+}
+
+#[test]
+fn a_refused_start_whose_copy_stays_shows_the_refusal_and_keeps_the_copy_in_sight() {
+    let case = Case::new();
+    let (caps, slow) = provided(&case);
+    *slow.unbuilt.lock().expect("flag") = true;
+    slow.bundle.shut(true);
+    let asked = start(&caps, "fix it").expect("answered");
+    slow.bundle.reached();
+    let copy = case.worktree(&asked);
+    let moved = copy.with_extension("moved");
+    fs::write(copy.join("kept"), "work").expect("a file");
+    fs::rename(&copy, &moved).expect("moved away");
+    symlink(&moved, &copy).expect("a link the host will not remove through");
+    slow.bundle.shut(false);
+    until(|| listed(&caps).iter().any(|agent| agent.state == "refused"));
+    let shown = listed(&caps);
+    assert_eq!(shown.len(), 1, "one row for the one agent: {shown:?}");
+    assert_eq!(shown[0].refused.as_deref(), Some("agents_sandbox_refused"));
+    caps.stop(PLUGIN, asked.id.clone()).expect("dismissed");
+    let shown = listed(&caps);
+    assert!(copy.join("kept").exists());
+    assert_eq!(shown.len(), 1, "the copy is still an agent's: {shown:?}");
+    assert_eq!(shown[0].id, asked.id);
+    assert_ne!(shown[0].state, "running", "nothing runs it");
 }
