@@ -157,7 +157,7 @@ impl Waiting {
                         pane.on_dropped(*dropped);
                     }
                     let frame = FRAME_WORK.saturating_sub(self.undrawn + work);
-                    let step = pane.read_some(&bytes[self.read..], most - work, frame);
+                    let step = pane.read_some(&bytes[self.read..], most - work, frame, now);
                     work += step.work;
                     self.read += step.read;
                     assert!(self.read <= bytes.len());

@@ -354,6 +354,35 @@ fn an_update_lasts_from_its_first_start_to_its_end_or_a_reset() {
     assert_eq!(screen.parser.updating(), None);
 }
 
+#[test]
+fn an_update_counts_from_the_first_start_that_was_not_drawn() {
+    let start = b"\x1b[?2026h";
+    for end in ["\x1b[?2026l", "\x1bc", "lost"] {
+        let mut screen = screen();
+        let end = |screen: &mut Screen| match end {
+            "lost" => screen.parser.break_off(&mut screen.term),
+            end => screen.feed(end.as_bytes()),
+        };
+        screen.feed(start);
+        let first = screen.parser.updating();
+        end(&mut screen);
+        assert_eq!(screen.parser.updating(), None);
+        screen.feed(start);
+        assert_eq!(screen.parser.updating(), first, "nothing was drawn");
+        screen.parser.drew();
+        screen.feed(start);
+        assert_eq!(screen.parser.updating(), first, "it goes on");
+        end(&mut screen);
+        screen.feed(start);
+        let second = screen.parser.updating();
+        assert!(second > first, "the one before was drawn");
+        end(&mut screen);
+        screen.parser.drew();
+        screen.feed(start);
+        assert!(screen.parser.updating() > second, "drawn after its end");
+    }
+}
+
 /// Numbers that look random and are the same in every run.
 struct Dice(u64);
 
@@ -414,6 +443,7 @@ fn random_output_read_in_random_shares_does_what_it_does_read_whole() {
         "\x1b[58;5;9m",
         "\x1bc",
     ];
+    let start = Instant::now();
     let wide = ["\u{6a21}", "\u{1f600}", "\u{6a21}\x1b[9b"];
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
     for round in 0..3_000 {
@@ -442,7 +472,8 @@ fn random_output_read_in_random_shares_does_what_it_does_read_whole() {
         let mut rest = text.as_bytes();
         while !rest.is_empty() {
             let cut = 1 + dice.roll(rest.len());
-            let step = parser.advance_some(&mut shares, &rest[..cut], 1 + dice.roll(50), 0);
+            let most = 1 + dice.roll(50);
+            let step = parser.advance_some(&mut shares, &rest[..cut], most, 0, start);
             assert!(step.read > 0 && step.work > 0);
             rest = &rest[step.read..];
         }

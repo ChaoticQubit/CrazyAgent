@@ -3,6 +3,7 @@ use super::pane::Pane;
 use super::turn::Waiting;
 use kernel_processes::terminal::DESKTOP_VIEWS_MAX;
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// The most native views open at once across all windows.
@@ -143,6 +144,13 @@ impl<P> Table<P> {
     /// Whether a view matches. Input: the question.
     pub fn any(&self, asked: impl Fn(&Entry<P>) -> bool) -> bool {
         self.views.values().any(asked)
+    }
+
+    /// How long until the first of the views that wait for the end of an update is drawn anyway.
+    /// Input: the time. Output: the wait, none when no view waits.
+    pub fn held_for(&self, now: Instant) -> Option<Duration> {
+        let waits = self.views.values();
+        waits.filter_map(|entry| entry.pane.held_for(now)).min()
     }
 
     /// Every open view, to draw or restyle. Output: the entries.
