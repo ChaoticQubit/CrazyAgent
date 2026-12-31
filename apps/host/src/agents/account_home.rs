@@ -277,10 +277,12 @@ fn read_record(path: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
     Ok(bytes)
 }
 
-/// Writes the copy as a new file only its owner reads, taking the place of any entry of
-/// that name without following it.
+/// Writes the copy as a new file directly in the agent's home, which only its owner and, on
+/// Windows, the agent's own container read, taking the place of any entry of that name without
+/// following it.
 fn place(file: &Path, bytes: &[u8]) -> Result<(), &'static str> {
-    private_files::fresh(file, bytes).map_err(|_| UNWRITTEN)
+    let home = file.parent().ok_or(UNWRITTEN)?;
+    private_files::fresh_in_home(home, file, bytes).map_err(|_| UNWRITTEN)
 }
 
 fn filled(value: &Value) -> Option<&str> {

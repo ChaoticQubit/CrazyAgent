@@ -2,7 +2,8 @@ use crazyagent_win_sandbox::dacl::{
     self, ADMINISTRATORS, ALL_APPLICATION_PACKAGES, OWNER_RIGHTS, SYSTEM, TRUSTED_INSTALLER,
 };
 use crazyagent_win_sandbox::private::{
-    Facts, Store, judge, judge_folder, judge_store_before_label, label_list, list, uninherited,
+    Facts, Store, judge, judge_folder, judge_handed_down, judge_home, judge_store_before_label,
+    label_list, list, uninherited,
 };
 
 /// The entry that lets an agent's container pass through a folder, on that folder alone.
@@ -427,4 +428,138 @@ fn an_earlier_store_label_passes_only_the_judge_before_the_label() {
         (LABEL, INHERITED | INHERITABLE, NO_WRITE_UP, &MEDIUM[..]),
     ]));
     assert!(judge_store_before_label(&two, &USER).is_err());
+}
+
+const TEAMMATE: [u8; 40] = [
+    1, 8, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0,
+    0, 6, 0, 0, 0, 8, 0, 0, 0,
+];
+const CAPABILITY: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 1, 0, 0, 0];
+const MODIFY: u32 = 0x0013_01bf;
+const READ_EXECUTE: u32 = 0x0012_00a9;
+const WRITE_DAC: u32 = 0x0004_0000;
+
+/// An agent's home has the private list and, while the agent runs, the entries of one container.
+#[test]
+fn an_agents_home_gives_rights_to_its_owner_and_one_agent_only() {
+    let home = |extra: &[(u8, u8, u32, &[u8])]| facts(Some(private_list(extra)));
+    let runs = (ALLOW, INHERITABLE, MODIFY, &CONTAINER[..]);
+    let split = [
+        (ALLOW, 0, MODIFY & !0x0001_0000, &CONTAINER[..]),
+        (ALLOW, INHERITABLE | INHERIT_ONLY, MODIFY, &CONTAINER),
+    ];
+    let reads = (ALLOW, INHERITABLE, READ_EXECUTE, &CONTAINER[..]);
+    for sound in [&[][..], &[runs], &split, &[reads]] {
+        assert_eq!(judge_home(&home(sound), &USER), Ok(()), "{sound:?}");
+    }
+    assert!(judge_folder(&home(&[runs]), &USER).is_err());
+
+    for more in [
+        (ALLOW, INHERITABLE, MODIFY, &TEAMMATE[..]),
+        (ALLOW, 0, 0x0010_0080, &TEAMMATE),
+        (ALLOW, INHERITABLE, READ_EXECUTE, &ALL_APPLICATION_PACKAGES),
+        (ALLOW, INHERITABLE, READ_EXECUTE, &CAPABILITY),
+        (ALLOW, INHERITABLE, READ_EXECUTE, &OTHER_USER),
+        (ALLOW, INHERITABLE | INHERIT_ONLY, READ_EXECUTE, &USERS),
+        (ALLOW, INHERITABLE, FULL, &CREATOR_OWNER),
+        (ALLOW, INHERITABLE, MODIFY | WRITE_DAC, &CONTAINER),
+        (ALLOW, INHERITABLE, GENERIC_READ, &CONTAINER),
+        (DENY, INHERITABLE, READ_EXECUTE, &CONTAINER),
+        (OBJECT_ALLOW, INHERITABLE, READ_EXECUTE, &CONTAINER),
+    ] {
+        assert!(judge_home(&home(&[runs, more]), &USER).is_err(), "{more:?}");
+    }
+    let mut inherits = private_list(&[]);
+    inherits[9] |= INHERITED;
+    assert!(judge_home(&facts(Some(inherits)), &USER).is_err());
+    assert!(judge_home(&facts(Some(list(&USER, false))), &USER).is_err());
+    assert!(judge_home(&facts(None), &USER).is_err());
+    for wrong in [
+        Facts {
+            owner: OTHER_USER.to_vec(),
+            ..home(&[runs])
+        },
+        Facts {
+            reparse: true,
+            ..home(&[runs])
+        },
+        Facts {
+            remote: true,
+            ..home(&[runs])
+        },
+        Facts {
+            label: Some(acl(&[(LABEL, INHERITABLE, NO_WRITE_UP, &LOW)])),
+            ..home(&[runs])
+        },
+    ] {
+        assert!(judge_home(&wrong, &USER).is_err(), "{wrong:?}");
+    }
+}
+
+/// A file in a home has what the home passes on now, all of it inherited: neither an entry of an
+/// ended run, nor less than the run gives, nor one of its own that would stay after the run.
+#[test]
+fn a_file_in_a_home_has_exactly_what_the_home_passes_on() {
+    let handed = |mark: u8, extra: &[(u8, u8, u32, &[u8])]| {
+        let mut entries = vec![
+            (ALLOW, mark, FULL, &USER[..]),
+            (ALLOW, mark, FULL, &SYSTEM[..]),
+            (ALLOW, mark, FULL, &ADMINISTRATORS[..]),
+        ];
+        entries.extend_from_slice(extra);
+        acl(&entries)
+    };
+    let agent = (ALLOW, INHERITED, MODIFY, &CONTAINER[..]);
+    let teammate = (ALLOW, INHERITED, MODIFY, &TEAMMATE[..]);
+    let (idle, running) = (handed(INHERITED, &[]), handed(INHERITED, &[agent]));
+    let judged = |held: &Vec<u8>, passed: &Vec<u8>| {
+        judge_handed_down(&facts(Some(held.clone())), passed, &USER)
+    };
+    assert_eq!(judged(&idle, &idle), Ok(()));
+    assert_eq!(judged(&running, &running), Ok(()));
+    assert!(judged(&running, &idle).is_err(), "left by a run");
+    assert!(judged(&idle, &running).is_err(), "the agent is shut out");
+
+    let own = (ALLOW, 0, MODIFY, &CONTAINER[..]);
+    let both = handed(INHERITED, &[agent, teammate]);
+    for (held, passed) in [
+        (handed(INHERITED, &[own]), running.clone()),
+        (handed(0, &[agent]), running.clone()),
+        (handed(INHERITED, &[teammate]), running.clone()),
+        (both.clone(), running.clone()),
+        (both.clone(), both),
+    ] {
+        assert!(judged(&held, &passed).is_err(), "{held:?}");
+    }
+    let everyone = handed(
+        INHERITED,
+        &[(ALLOW, INHERITED, READ_EXECUTE, &EVERYONE[..])],
+    );
+    assert!(judged(&everyone, &everyone).is_err());
+    let file = || facts(Some(running.clone()));
+    for wrong in [
+        facts(None),
+        Facts {
+            owner: OTHER_USER.to_vec(),
+            ..file()
+        },
+        Facts {
+            reparse: true,
+            ..file()
+        },
+        Facts { links: 2, ..file() },
+        Facts {
+            remote: true,
+            ..file()
+        },
+        Facts {
+            label: Some(acl(&[(LABEL, 0, NO_WRITE_UP, &LOW)])),
+            ..file()
+        },
+    ] {
+        assert!(
+            judge_handed_down(&wrong, &running, &USER).is_err(),
+            "{wrong:?}"
+        );
+    }
 }

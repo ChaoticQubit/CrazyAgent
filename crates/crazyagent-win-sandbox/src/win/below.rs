@@ -2,13 +2,13 @@ use super::acl::Local;
 use super::bounded::bounded;
 use super::final_name;
 use super::private::{
-    Call, Kind, Planned, Security, code, copied, info, nt_create, nt_open, refused, security,
-    segment, stat, user_sid,
+    Call, Kind, Planned, Security, code, copied, create_folder_at, facts, info, nt_create, nt_open,
+    refused, security, segment, stat, user_sid,
 };
 use super::{Words, last_error};
 use crate::dacl::{explicit, label, list_from};
 use crate::name::{link_target, same_in_any_case};
-use crate::private::{list, uninherited};
+use crate::private::{judge_handed_down, judge_home, list, uninherited};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
@@ -199,6 +199,20 @@ pub fn link_of(link: &File) -> io::Result<Option<Vec<u16>>> {
 /// its first moment. Inputs: the folder and one plain name. Output: the file, open to read and
 /// write, `AlreadyExists` for a taken name, or the error.
 pub fn create_private_file_at(folder: &File, name: &OsStr) -> io::Result<File> {
+    private_file_at(folder, name, 0)
+}
+
+/// Makes the new file `name` as [`create_private_file_at`] does, for [`hand_down`]: its handle may
+/// also change its list. Inputs: a folder in an agent's home and one plain name. Output: the
+/// file, which only its owner has rights to yet, `AlreadyExists` for a taken name, or the error.
+pub fn create_in_home_at(folder: &File, name: &OsStr) -> io::Result<File> {
+    private_file_at(folder, name, WRITE_DAC)
+}
+
+/// The work of [`create_private_file_at`] and [`create_in_home_at`]. Inputs: the folder, the name
+/// and the access added. Output: the file, or the error.
+fn private_file_at(folder: &File, name: &OsStr, extra: u32) -> io::Result<File> {
+    assert!(extra == 0 || extra == WRITE_DAC);
     let units = segment(name)?;
     let user = user_sid()?;
     let planned = Planned::new(&user, &list(&user, false), None)?;
@@ -207,7 +221,8 @@ pub fn create_private_file_at(folder: &File, name: &OsStr) -> io::Result<File> {
         | FILE_READ_ATTRIBUTES
         | FILE_WRITE_ATTRIBUTES
         | READ_CONTROL
-        | DELETE;
+        | DELETE
+        | extra;
     nt_open(
         folder,
         &units,
@@ -216,6 +231,58 @@ pub fn create_private_file_at(folder: &File, name: &OsStr) -> io::Result<File> {
         Kind::NotFolder,
         Some(&planned),
     )
+}
+
+/// Makes the new folder `name` in a held folder an agent's home: the user as owner, the private
+/// list from its first moment, and what is made in it marked as inherited, so that Windows takes
+/// an entry off all of it once it is taken off the home. Inputs: the folder and one plain name.
+/// Output: the home, `AlreadyExists` for a taken name, or the error.
+pub fn make_home_at(folder: &File, name: &OsStr) -> io::Result<File> {
+    let own = list(&user_sid()?, true);
+    let home = create_folder_at(folder, name, &own)?;
+    set_list(
+        &again(&home, READ_CONTROL | WRITE_DAC)?,
+        &own,
+        SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ,
+    )?;
+    check_home(&home)?;
+    Ok(home)
+}
+
+/// Refuses an open folder that is no agent's home as [`judge_home`] asks, or that takes changes
+/// from the folder it is in. Input: the handle, opened to read its list. Output: Ok, or
+/// `PermissionDenied` with the reason.
+pub fn check_home(home: &File) -> io::Result<()> {
+    if !is_folder(home)? {
+        return Err(refused("an agent's home is not a folder"));
+    }
+    judge_home(&facts(home)?, &user_sid()?).map_err(refused)?;
+    if !is_protected(home)? {
+        return Err(refused(
+            "an agent's home takes rights from the folder it is in",
+        ));
+    }
+    Ok(())
+}
+
+/// Gives a file from [`create_in_home_at`] the list the home passes on to a file, as it is now.
+/// Inputs: the home, opened to read its list, and the file. Output: Ok, or the error.
+pub fn hand_down(home: &File, file: &File) -> io::Result<()> {
+    let wanted = passed_on(home, false)?;
+    let control = SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
+    set_list(file, &wanted, control)
+}
+
+/// Refuses an open file or folder in an agent's home whose list is not what the home passes on now
+/// ([`judge_handed_down`]), or that takes no changes from it. Inputs: the home and the file or
+/// folder, both opened to read their lists. Output: Ok, or `PermissionDenied` with the reason.
+pub fn check_handed_down(home: &File, object: &File) -> io::Result<()> {
+    let passed = passed_on(home, is_folder(object)?)?;
+    judge_handed_down(&facts(object)?, &passed, &user_sid()?).map_err(refused)?;
+    if is_protected(object)? {
+        return Err(refused("a path in an agent's home takes no rights from it"));
+    }
+    Ok(())
 }
 
 /// Whether an open file or folder has exactly the list [`create_private_file_at`] or

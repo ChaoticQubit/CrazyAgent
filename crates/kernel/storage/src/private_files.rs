@@ -6,6 +6,11 @@
 //! from its first moment and which takes nothing from the folder it is in. There a file is opened
 //! as itself and never through a link or junction, one found with rights for anybody else is
 //! refused, and so is every disk but a local NTFS one, since others keep no such list.
+//!
+//! An agent's home is the one place that is different on Windows. The home has such a list of its
+//! own, and while the agent runs also the entry of its container. A file below the home has exactly
+//! the list the home passes on, so the agent reads it while it runs, a new file in the middle of a
+//! run too, and nobody but the owner does once the entry is taken off the home.
 
 use std::io::{self, Read as _};
 use std::path::Path;
@@ -21,11 +26,13 @@ mod windows_tests;
 
 #[cfg(unix)]
 pub use unix::{
-    append, check, emptied, fresh, make_folder, opened, replace, sync_folder, unlinked,
+    append, check, emptied, fresh, fresh_in_home, make_folder, make_home, opened, replace,
+    sync_folder, unlinked,
 };
 #[cfg(windows)]
 pub use windows::{
-    append, check, emptied, fresh, make_folder, opened, replace, sync_folder, unlinked,
+    append, check, emptied, fresh, fresh_in_home, make_folder, make_home, opened, replace,
+    sync_folder, unlinked,
 };
 
 /// Reads a private file whole. Input: its path. Output: its bytes.

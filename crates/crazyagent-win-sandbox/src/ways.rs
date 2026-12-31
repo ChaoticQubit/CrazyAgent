@@ -95,7 +95,7 @@ pub fn left_to_administrators(owner: &[u8], list: &[u8]) -> Result<bool, &'stati
 
 /// Whether a SID names one app container, not a group of them such as ALL APPLICATION PACKAGES
 /// and not a capability.
-fn one_container(sid: &[u8]) -> bool {
+pub(crate) fn one_container(sid: &[u8]) -> bool {
     package(sid) && sid[1] > WELL_KNOWN_PARTS && sid[8..12] == APP_CONTAINER.to_le_bytes()
 }
 

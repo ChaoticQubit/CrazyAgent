@@ -19,6 +19,7 @@ use kernel_sandbox::profile::consts::{
 };
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::toolchains;
+use kernel_storage::private_files;
 use sdk::Refusal;
 use sdk::generated::exec::{self, EnvVar, Launch, LaunchKind, Output, Run};
 use std::collections::{BTreeSet, HashMap};
@@ -310,7 +311,7 @@ impl ExecCaps {
             folder,
         };
         let tmp = leaves.folder.join("tmp");
-        if builder.create(&leaves.home).is_err() || builder.create(&tmp).is_err() {
+        if private_files::make_home(&leaves.home).is_err() || builder.create(&tmp).is_err() {
             torn_down(&leaves.folder, &leaves.profile);
             return Err(LAUNCH_TAKEN);
         }

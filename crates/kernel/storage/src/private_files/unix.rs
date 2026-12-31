@@ -21,6 +21,15 @@ pub fn make_folder(folder: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(folder)
 }
 
+/// Makes the new private folder that is an agent's home. Input: its path, whose folder is there.
+///
+/// # Errors
+///
+/// [`ErrorKind::AlreadyExists`] for a taken path, or the disk's own.
+pub fn make_home(home: &Path) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(home)
+}
+
 /// Opens a file to write at its end, made private when there is none. Input: its path.
 ///
 /// # Errors
@@ -74,6 +83,21 @@ pub fn fresh(file: &Path, bytes: &[u8]) -> io::Result<()> {
         .write(true)
         .open(file)?
         .write_all(bytes)
+}
+
+/// Writes a new private file below an agent's home as [`fresh`] does. Inputs: the home, the file's
+/// path and the bytes.
+///
+/// # Errors
+///
+/// The disk's own.
+///
+/// # Panics
+///
+/// For a path that is not below the home.
+pub fn fresh_in_home(home: &Path, file: &Path, bytes: &[u8]) -> io::Result<()> {
+    assert!(file.starts_with(home), "the file is below the home");
+    fresh(file, bytes)
 }
 
 /// Opens a file of a private folder to read it. Input: its path.
