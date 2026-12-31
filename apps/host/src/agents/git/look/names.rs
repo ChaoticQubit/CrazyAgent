@@ -1,9 +1,7 @@
 use super::{INDEX, Part, SHARED};
 
-/// The kinds of an entry that is a link to a commit of another repository, and of one that stands for
-/// a folder whose files the index does not name.
+/// The kind of an entry that is a link to a commit of another repository.
 const LINK: u32 = 0o160_000;
-const FOLDER: u32 = 0o040_000;
 
 /// The bytes of an index before its first entry, and those of an entry before its object.
 const HEADER: usize = 12;
@@ -79,9 +77,6 @@ fn entries(index: &[u8], id: usize) -> Option<(Vec<Name>, &[u8])> {
             4 => end + 1,
             _ => at + ((end - at) / 8 + 1) * 8,
         };
-        if mode == FOLDER {
-            return None;
-        }
         let is_link = mode == LINK;
         names.push(Name { path, is_link });
     }
@@ -135,6 +130,15 @@ fn gone(list: &[u8], count: usize) -> Option<Vec<bool>> {
 /// The paths an index holds, sorted, each once. Inputs: its files and the bytes an object id takes.
 /// Output: them, none for an index that does not name them all or that cannot be read.
 pub(super) fn held(parts: &[Part], id: usize) -> Option<Vec<Name>> {
+    let names = listed(parts, id)?;
+    let all = names.iter().all(|name| !name.path.ends_with(b"/"));
+    all.then_some(names)
+}
+
+/// The entries of an index, sorted, each once. Inputs: its files and the bytes an object id takes.
+/// Output: them, one that stands for a folder of files not on the disk with a slash at its end, or
+/// none for an index that cannot be read.
+pub(super) fn listed(parts: &[Part], id: usize) -> Option<Vec<Name>> {
     let file = |name: &[u8]| parts.iter().find(|part| part.name == name);
     let Some(index) = file(INDEX) else {
         return Some(Vec::new());

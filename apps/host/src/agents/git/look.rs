@@ -17,6 +17,8 @@ use super::{FAILED, Git};
 mod kept;
 /// The names an index holds.
 mod names;
+/// The repositories in a copy whose files git takes as any others.
+mod unborn;
 pub(crate) use kept::Looks;
 
 const INDEX: &[u8] = b"index";
