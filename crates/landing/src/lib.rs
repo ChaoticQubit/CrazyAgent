@@ -149,6 +149,11 @@ pub enum Verb {
     TreeList {
         commit: String,
     },
+    /// Every folder of a tree, or of a commit's, and every link to a commit of another repository
+    /// in it, for [`tree::links`]. Its files are left out.
+    Links {
+        tree: String,
+    },
     CatFileBatch,
     List,
     ReadTree {
@@ -395,6 +400,7 @@ impl Verb {
             | Verb::BranchCommit { .. }
             | Verb::BranchTip { .. }
             | Verb::TreeList { .. }
+            | Verb::Links { .. }
             | Verb::CatFileBatch
             | Verb::List
             | Verb::DiffFiles { .. }
@@ -530,6 +536,11 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
         Verb::TreeList { commit } => {
             let mut tail = fixed(&["ls-tree", "-r", "-z", "-l"]);
             tail.push(object(commit)?.to_owned());
+            tail
+        }
+        Verb::Links { tree } => {
+            let mut tail = fixed(&["ls-tree", "-r", "-d", "-z"]);
+            tail.push(object(tree)?.to_owned());
             tail
         }
         Verb::CatFileBatch => fixed(&["cat-file", "--batch"]),
@@ -919,6 +930,7 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             commit,
         } => all.extend([branch.as_bytes(), path(at), commit.as_bytes()]),
         Verb::TreeList { commit } => all.push(commit.as_bytes()),
+        Verb::Links { tree } => all.push(tree.as_bytes()),
         Verb::ReadTree {
             lease: held,
             commit,

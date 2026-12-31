@@ -343,6 +343,7 @@ impl Project {
             Verb::BranchCommit { branch: branch() },
             Verb::BranchTip { branch: branch() },
             Verb::TreeList { commit: to() },
+            Verb::Links { tree: to() },
             Verb::CatFileBatch,
             Verb::List,
             Verb::DiffFiles { lease: lease() },
