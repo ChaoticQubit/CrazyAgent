@@ -28,6 +28,10 @@ pub const HANDLER_MS_MAX: u64 = 10_000;
 /// The whole of one client exchange, connect included, in milliseconds.
 pub const EXCHANGE_MS: u64 = 15_000;
 
+/// How long the host waits for a client's request, and again for it to take the reply, in
+/// milliseconds: long enough for a client on a loaded machine to get to its write.
+pub const HOST_REQUEST_MS: u64 = 2_000;
+
 /// The version a `hello` request carries.
 pub const WIRE_VERSION: u32 = 1;
 
@@ -37,7 +41,7 @@ pub const REPLY_TOO_LARGE: &[u8] = br#"{"refused":"reply_too_large"}"#;
 const _: () = assert!(REPLY_BYTES_MAX >= sdk::wire::CALL_BYTES_MAX + 12);
 const _: () = assert!(REPLY_BYTES_MAX <= u32::MAX as usize);
 const _: () = assert!(REPLY_TOO_LARGE.len() <= REPLY_BYTES_MAX);
-const _: () = assert!(2 * 1000 + HANDLER_MS_MAX < EXCHANGE_MS);
+const _: () = assert!(2 * HOST_REQUEST_MS + HANDLER_MS_MAX < EXCHANGE_MS);
 
 /// The most body bytes one request frame may carry; a longer frame is refused unread.
 pub const FRAME_BYTES_MAX: usize = 64 * 1024;
