@@ -31,6 +31,9 @@ const PART_SEQUENCES: usize = 8;
 /// How many cells moved or cleared take as long as one character drawn.
 const CELLS_A_CHARACTER: usize = 4;
 
+/// The most bytes of one character.
+const CHARACTER_BYTES_MAX: usize = 4;
+
 const ESC: u8 = 0x1b;
 const BELL: u8 = 0x07;
 const CANCEL: u8 = 0x18;
@@ -59,11 +62,25 @@ struct Cut {
 impl At {
     /// Reads one part on: up to the first byte that takes a string past its bound, or before
     /// the escape that follows [`PART_SEQUENCES`] others, or [`PART_BYTES`]. Input: the next
-    /// bytes. Output: where the part ends, the state then being at the bytes before it.
+    /// bytes. Output: where the part ends, the state then being at the bytes before it. A part
+    /// ends inside a character only where the bytes do. The rest of that character is a part of
+    /// its own, since the parser forgets what it is given after such a rest in the same call.
     #[inline]
     fn part(&mut self, bytes: &[u8]) -> Cut {
         let cut = |end, past| Cut { end, past };
-        let bytes = &bytes[..bytes.len().min(PART_BYTES)];
+        let mut most = bytes.len().min(PART_BYTES);
+        if matches!(self, At::Text) {
+            let inside = |byte: &&u8| continues(**byte);
+            let rest = bytes[..most].iter().take_while(inside).count();
+            if rest > 0 {
+                return cut(rest, false);
+            }
+        }
+        if most < bytes.len() {
+            let back = (0..CHARACTER_BYTES_MAX).find(|back| !continues(bytes[most - back]));
+            most -= back.unwrap_or(0);
+        }
+        let bytes = &bytes[..most];
         let mut escapes = 0;
         let mut at = 0;
         while at < bytes.len() {
@@ -97,6 +114,11 @@ impl At {
         }
         cut(bytes.len(), false)
     }
+}
+
+/// Whether a byte is one after the first of a character of several bytes.
+fn continues(byte: u8) -> bool {
+    byte & 0xc0 == 0x80
 }
 
 /// Where the first escape of the bytes is, or none. Eight bytes are read at a time.
@@ -212,7 +234,7 @@ impl Bounded {
     }
 
     /// Feeds output to the screen until the work is done, which the last sequence read may
-    /// pass. Inputs: the
+    /// pass. An unfinished character at the end of the bytes waits for the next call. Inputs: the
     /// terminal, the bytes, cut anywhere, the work, the work after which the end of a
     /// synchronized update ends the call too, and the time. Output: how far it read.
     pub fn advance_some<L: EventListener>(
