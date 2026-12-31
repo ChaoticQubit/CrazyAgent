@@ -65,6 +65,7 @@ mod start_apart;
 mod terminal;
 #[cfg(target_os = "macos")]
 mod terminal_git;
+mod unconfirmed;
 mod usage;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -263,7 +264,7 @@ impl Case {
     /// Makes every end of a run unconfirmed. Output: the provider.
     pub(crate) fn never_confirming(&mut self) -> &AgentCaps {
         self.caps.runs = Arc::new(kernel_processes::exec::Runs::contained(
-            detached::unconfirming,
+            unconfirmed::unconfirming,
         ));
         &self.caps
     }

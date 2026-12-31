@@ -14,8 +14,8 @@ use sdk::generated::agents::{Agent, Provide};
 use sdk::generated::context_rows::Edits;
 use sdk::launch::{Asked, Bundle, Key, Runs as ServerRuns, Server};
 
-use super::detached::unconfirming;
 use super::policy::{saved_for, under};
+use super::unconfirmed::unconfirming;
 use super::{Case, PLUGIN, shown, signed_in_as};
 use crate::agents::desk::{Briefing, Desk, Outcome};
 use crate::agents::{Accounts, Picked};
