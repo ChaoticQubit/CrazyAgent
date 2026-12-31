@@ -685,7 +685,8 @@ WantedBy=default.target\n",
     /// path every AppImage shares, which keeps a newer engine's bytes while one is known there
     /// ([`newer_engine_at`], [`persistable`]). Else this definition is installed
     /// when asked, when none is installed, when the installed one names a broken program
-    /// ([`Self::broken_program`]) or another program, or when it is [`Self::stale`] or
+    /// ([`Self::broken_program`]) or another program, when it is [`Self::unreadable`], which is
+    /// decided as another program is, or when it is [`Self::stale`] or
     /// [`Self::throttled`]; otherwise the installed one starts as it is. An engine that is
     /// itself [`transient`] is never installed: it starts a usable installed definition and
     /// is refused otherwise. Inputs:
@@ -699,7 +700,7 @@ WantedBy=default.target\n",
         hooks: &Hooks,
     ) -> Repair {
         let broken = installed && self.broken_program().is_some();
-        let another = installed && !broken && self.runs_another_program();
+        let another = installed && !broken && (self.unreadable() || self.runs_another_program());
         let newer_copy = installed
             && !broken
             && self.executable != bundled
@@ -760,6 +761,15 @@ WantedBy=default.target\n",
             Platform::Linux => systemd_quoted(&executable),
             Platform::Windows => xml(&windows_quoted(&executable)).into_owned(),
         }
+    }
+
+    /// Whether a definition file is there that cannot be read in its manager's encoding
+    /// ([`bounded_definition`]), so nobody can tell what it runs. Output: false when none is
+    /// installed.
+    pub fn unreadable(&self) -> bool {
+        let found = std::fs::symlink_metadata(&self.definition);
+        !found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            && bounded_definition(&self.definition, self.platform).is_none()
     }
 
     /// Whether the installed definition runs another program than this service's engine, as

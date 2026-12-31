@@ -52,9 +52,23 @@ fn watch_home_pages_the_saved_homes_live_snapshot() {
     assert_eq!(second.generation, advanced);
 }
 
+/// A folder outside every place a project is refused in: the system's temporary folder, or on
+/// Windows, where that one lies in the user's application data, a folder of the user's own.
+fn open_folder() -> tempfile::TempDir {
+    let within = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").unwrap().into()
+    } else {
+        std::env::temp_dir()
+    };
+    tempfile::Builder::new()
+        .prefix("kept")
+        .tempdir_in(within)
+        .unwrap()
+}
+
 #[test]
 fn a_folder_kept_where_it_is_is_listed_with_the_homes_own_while_it_stands() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = open_folder();
     let root = disk::canonicalize(temp.path()).unwrap();
     let (home_dir, data, outside) = (root.join("home"), root.join("data"), root.join("Ledger"));
     for folder in [

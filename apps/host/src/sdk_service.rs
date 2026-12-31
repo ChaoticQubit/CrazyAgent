@@ -117,7 +117,7 @@ impl service::Provide for ServiceCaps<'_> {
         Ok(service::ServiceState {
             installed: status.installed,
             running: status.running,
-            current: status.installed && !service.runs_another_program(),
+            current: status.installed && !service.unreadable() && !service.runs_another_program(),
         })
     }
 
