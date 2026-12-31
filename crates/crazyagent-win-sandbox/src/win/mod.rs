@@ -11,6 +11,7 @@ mod name;
 mod names;
 mod owner;
 pub(crate) mod pipe;
+mod pipe_name;
 mod places;
 pub(crate) mod private;
 mod pty;
@@ -30,6 +31,7 @@ pub use owner::{
     administrators_only, changeable_part, elevated, elevated_on_request, owner_only,
     program_trusted, unreadable_drive_root, unreadable_read_root, unreadable_root,
 };
+pub use pipe_name::makes_a_pipe;
 pub use places::{Place, PlaceError, closed_to_agents, fixed_drives};
 pub use system::system_folder;
 pub use tree::ProcessTree;
@@ -173,9 +175,10 @@ pub fn run(request: &Request) -> Result<u32, BoundaryError> {
 }
 
 /// Runs the agent once its access is in place: refuses a read root the grant around it does not
-/// reach ([`reach`]), then starts the program suspended in the container, in a job that kills what
-/// is left when this returns or the helper exits, and resumes it. A request with a terminal size
-/// runs it on a terminal of its own. An agent that was ended because one of its programs had no pipe
+/// reach ([`reach`]) and, unless the host says pipes were checked, a box in which no program can make
+/// a pipe ([`pipe_name::checked_in_the_box`]). Then it starts the program suspended in the container,
+/// in a job that kills what is left when this returns or the helper exits, and resumes it. A request
+/// with a terminal size runs it on a terminal of its own. An agent that was ended because one of its programs had no pipe
 /// names is an error. Inputs: the request, its profile and the container SID.
 /// Output: as [`run`].
 fn confined(
@@ -186,6 +189,9 @@ fn confined(
     reach(profile, container)?;
     let capabilities = container::capabilities(&profile.capabilities)?;
     let job = job::Job::new(profile.active_processes)?;
+    if !request.pipes_checked {
+        pipe_name::checked_in_the_box(container, &capabilities, &job)?;
+    }
     let lost = job.lost();
     let ended = match request.terminal {
         Some(size) => pty::start(request, size, container, &capabilities, job),

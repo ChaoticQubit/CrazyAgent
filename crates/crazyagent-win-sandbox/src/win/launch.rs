@@ -4,19 +4,21 @@ use crate::quote::command_line;
 use crate::request::Request;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::{SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
 use windows_sys::Win32::System::Console::HPCON;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DETACHED_PROCESS,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
+    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 const STANDARD_HANDLES: usize = 3;
@@ -31,12 +33,13 @@ struct Child {
     thread: OwnedHandle,
 }
 
-/// What a program's input and output are: the helper's own pipes, or a live pseudo console,
-/// with which it gets none of the helper's handles.
+/// What a program's input and output are: the helper's own pipes, a live pseudo console, with which
+/// it gets none of the helper's handles, or nothing at all, not even a console.
 #[derive(Clone, Copy)]
 pub(super) enum Screen {
     Pipes,
     Terminal(HPCON),
+    Nothing,
 }
 
 /// Starts the program on the helper's own pipes and waits for it to exit. Inputs and output:
@@ -106,6 +109,22 @@ pub(super) fn begin(
 pub(super) fn finish(process: &OwnedHandle) -> Result<u32, BoundaryError> {
     wait(process).map_err(windows("wait for the agent"))?;
     exit_code(process).map_err(windows("read the agent's exit code"))
+}
+
+/// Waits for a started program at most this long. Inputs: the program and the longest wait. Output:
+/// its exit code, none when it still runs, or the failed step.
+pub(super) fn ended_within(
+    process: &OwnedHandle,
+    limit: Duration,
+) -> Result<Option<u32>, BoundaryError> {
+    let limit = u32::try_from(limit.as_millis()).expect("a short wait");
+    assert_ne!(limit, INFINITE);
+    // SAFETY: the process handle is live.
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), limit) } {
+        WAIT_OBJECT_0 => finish(process).map(Some),
+        WAIT_TIMEOUT => Ok(None),
+        _ => Err(windows("wait for the agent")(last_error())),
+    }
 }
 
 /// Makes sure no child of the helper, not even a console's host, inherits one of its standard
@@ -218,7 +237,7 @@ fn spawn_suspended(
     };
     let standard = match screen {
         Screen::Pipes => standard_handles(),
-        Screen::Terminal(_) => [None; STANDARD_HANDLES],
+        Screen::Terminal(_) | Screen::Nothing => [None; STANDARD_HANDLES],
     };
     let mut inherited: Vec<HANDLE> = Vec::with_capacity(STANDARD_HANDLES);
     for handle in standard.iter().flatten() {
@@ -281,6 +300,7 @@ fn spawn_suspended(
     let console = match screen {
         Screen::Pipes => PIPE_CONSOLE,
         Screen::Terminal(_) => 0,
+        Screen::Nothing => DETACHED_PROCESS,
     };
     let null: HANDLE = std::ptr::null_mut();
     let startup = STARTUPINFOEXW {
