@@ -477,7 +477,8 @@ fn what_the_consoles_host_does_for_a_contained_program() {
 /// A console's host reads the shortcut a program's start names as its title, as the user. A
 /// named pipe stands for the shortcut, so any look at it is seen, one from inside a container
 /// too. Two controls show that: the start with a window's console, and the program in the box
-/// that opens the pipe itself at its end.
+/// that opens the pipe itself at its end. The box is given the pipe's whole name, as a plain one
+/// leads a program there to the box's own pipes.
 #[test]
 fn a_terminals_host_opens_no_shortcut_a_program_names() {
     let case = Case::new("crazyagent.test.terminal.link");
@@ -508,7 +509,8 @@ fn a_terminals_host_opens_no_shortcut_a_program_names() {
         unsafe { ClosePseudoConsole(console) };
     });
     let boxed = looked("box", Some(PROGRAM), &|name| {
-        let mut run = case.plays_with("new-console", name);
+        let whole = name.replace(r"\\.\pipe", r"\\.\GLOBALROOT\Device\NamedPipe");
+        let mut run = case.plays_with("new-console", &whole);
         let code = run.ended();
         println!("MEASURE link box exit={code:?} {}", case.note().trim());
         assert_eq!(code, Some(0), "{:?}", run.text());

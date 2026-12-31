@@ -4,6 +4,7 @@ use super::{BoundaryError, Words, acl, container};
 use crate::grants::{self, RECORD_BYTES_MAX};
 use crate::plan::{Access, Ace, same};
 use crate::profile::check_container;
+use crate::say::say;
 use crate::snapshot::{self, Snapshot};
 use crate::wait::Wait;
 use std::fs::{self, File, OpenOptions};
@@ -254,10 +255,10 @@ impl Run {
         let closed = Record::locked(self.folder, &self.container, &queue.wait)
             .and_then(|mut record| record.close_ways(container, RUN_ENDS, queue));
         if let Err(error) = closed {
-            eprintln!(
+            say(format_args!(
                 "crazyagent-win-boundary: the folders above this agent's files still let it pass; \
                  the next start takes that back ({error:?})"
-            );
+            ));
         }
     }
 }
@@ -296,7 +297,9 @@ fn close(walk: &mut Walk, paths: &[&str]) -> Vec<Ace> {
     let mut left = Vec::new();
     for path in paths {
         if let Err(error) = walk.close(path) {
-            eprintln!("crazyagent-win-boundary: {path} still lets an agent pass ({error:?})");
+            say(format_args!(
+                "crazyagent-win-boundary: {path} still lets an agent pass ({error:?})"
+            ));
             left.push(Ace {
                 path: (*path).to_owned(),
                 access: Access::Pass,
@@ -316,10 +319,10 @@ fn keep_open(walk: &mut Walk, ways: &[Ace]) {
             .needs(path)
             .and_then(|held| held.map_or(Ok(()), |held| walk.open(path, &held)));
         if let Err(error) = opened {
-            eprintln!(
+            say(format_args!(
                 "crazyagent-win-boundary: another run of this agent may no longer pass {path} \
                  ({error:?})"
-            );
+            ));
         }
     }
 }
@@ -395,10 +398,10 @@ impl Shared {
             acl::write(change)?;
         }
         if withdrawal.owner_changed {
-            eprintln!(
+            say(format_args!(
                 "crazyagent-win-boundary: the access list of {path} changed while it was \
                  guarded; it stays as changed, without this agent's entries"
-            );
+            ));
         }
         if saved.is_some() {
             self.keep(path, withdrawal.snapshot)?;

@@ -460,4 +460,4 @@ jobs:
       - name: Lint workspace
         run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
       - name: Test the Windows sandbox
-        run: cargo test -p crazyagent-win-sandbox --locked --offline
+        run: cargo test -p crazyagent-win-sandbox --features test-watch --locked --offline
