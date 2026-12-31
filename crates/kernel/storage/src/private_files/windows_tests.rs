@@ -217,15 +217,14 @@ fn a_disk_without_access_lists_holds_no_private_file() {
 }
 
 /// A second ordinary account of this computer, deleted when the row ends in any way.
-struct Second;
+struct Second(&'static str);
 
 impl Second {
-    const NAME: &str = "crazyagent-files";
-
-    /// Makes the account and has it run a batch file of a folder, until that says it is done.
-    fn runs(folder: &Path, batch: &Path) -> Self {
-        Self::delete();
-        let second = Self;
+    /// Makes the account and has it run a batch file of a folder, until that says it is done. Rows
+    /// run at once, so each has a name of its own, of at most 20 characters.
+    fn runs(name: &'static str, folder: &Path, batch: &Path) -> Self {
+        let second = Self(name);
+        second.delete();
         let script = format!(
             "$ErrorActionPreference = 'Stop'; \
              $word = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'aA1!') -AsPlainText -Force; \
@@ -235,7 +234,6 @@ impl Second {
              Start-Process -FilePath \"$env:SystemRoot\\System32\\cmd.exe\" -ArgumentList '/d /c {batch}' \
              -WorkingDirectory '{folder}' -Credential $who; \
              foreach ($turn in 1..90) {{ if (Test-Path '{folder}\\done.txt') {{ break }}; Start-Sleep -Seconds 1 }}",
-            name = Self::NAME,
             batch = text(batch),
             folder = text(folder),
         );
@@ -248,15 +246,15 @@ impl Second {
         second
     }
 
-    fn delete() {
+    fn delete(&self) {
         let mut net = Command::new("net");
-        let _ = net.args(["user", Self::NAME, "/delete"]).output();
+        let _ = net.args(["user", self.0, "/delete"]).output();
     }
 }
 
 impl Drop for Second {
     fn drop(&mut self) {
-        Self::delete();
+        self.delete();
     }
 }
 
@@ -287,16 +285,17 @@ fn a_second_account_of_the_computer_cannot_read_a_private_file() {
     ];
     fs::write(&batch, asks.join("\r\n")).expect("written");
 
-    let second = Second::runs(top.path(), &batch);
+    let name = "crazyagent-files";
+    let second = Second::runs(name, top.path(), &batch);
     assert!(at("done.txt").exists(), "the account did not end");
     let said = String::from_utf8_lossy(&fs::read(at("said.txt")).expect("read")).into_owned();
-    assert!(said.contains(Second::NAME), "{said}");
+    assert!(said.contains(name), "{said}");
     assert!(said.contains("words for everybody"), "{said}");
     assert!(!said.contains("words for the owner"), "{said}");
     let kept = read(&at("private.txt")).expect("its owner reads it");
     assert_eq!(kept, b"words for the owner");
     drop(second);
-    let asked = Command::new("net").args(["user", Second::NAME]).output();
+    let asked = Command::new("net").args(["user", name]).output();
     assert!(!asked.expect("net runs").status.success(), "it is deleted");
 }
 
@@ -624,10 +623,11 @@ fn a_second_account_of_the_computer_cannot_read_a_file_of_a_home_during_a_run() 
     let batch = at("asks.cmd");
     fs::write(&batch, asks.join("\r\n")).expect("written");
 
-    let _second = Second::runs(top.path(), &batch);
+    let name = "crazyagent-home";
+    let _second = Second::runs(name, top.path(), &batch);
     assert!(at("done.txt").exists(), "the account did not end");
     let said = String::from_utf8_lossy(&fs::read(at("said.txt")).expect("read")).into_owned();
-    assert!(said.contains(Second::NAME), "{said}");
+    assert!(said.contains(name), "{said}");
     assert!(said.contains("words for everybody"), "{said}");
     assert!(!said.contains("words for the agent"), "{said}");
     for file in ["before", "after"] {
