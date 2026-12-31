@@ -151,8 +151,10 @@ impl AgentCaps {
         };
         let mut carried = Carried::default();
         let places = (&leaves, &mut carried);
-        let spawned =
-            held.apart(|| self.spawn(record, picked, (start, role), paths, places, screen));
+        let spawned = held.apart(|| {
+            super::openings::hold_a_start();
+            self.spawn(record, picked, (start, role), paths, places, screen)
+        });
         match spawned {
             Ok(Spawned {
                 run,

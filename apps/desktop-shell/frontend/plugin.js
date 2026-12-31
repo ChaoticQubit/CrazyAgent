@@ -3,6 +3,8 @@ import { checkInput, checkReply, ITEMS_MAX, PAGE_MAIN } from "./sdk/ui.js";
 export const PLUGIN_WALL_MS_MAX = 8000;
 export const PLUGIN_RESTART_WAITS_MS = Object.freeze([1000, 4000, 16_000]);
 export const PLUGIN_CALM_MS = 300_000;
+export const PLUGIN_UNANSWERED_WAITS_MS = Object.freeze([2000, 5000, 10_000, 20_000, 30_000]);
+const UNANSWERED_CODES = new Set(["host_unanswered", "exchange_timed_out"]);
 export const HOST_WAIT_MS_MAX = 300_000;
 export const HOST_CALLS_PER_CALL_MAX = 256;
 export const OWNER_ASKS_PER_CALL_MAX = 4;
@@ -132,7 +134,10 @@ export function stoppedPage(title, stop) {
  * never sent again, and only the stop after the last wait shows the stopped page. A stopped draw
  * that would have shown a refused change raises it as uncertain too. From a stopped
  * act to the next draw, running answers "act", so no press is kept for later. The waits count
- * again when a call starts PLUGIN_CALM_MS or more after the last time stop. */
+ * again when a call starts PLUGIN_CALM_MS or more after the last time stop. A drawn page one of
+ * whose reads the host did not answer in time is drawn again after a wait of
+ * PLUGIN_UNANSWERED_WAITS_MS, until a draw has every answer or the waits are used up; an act
+ * gives the waits again. */
 export function openPlugin(opening, keys) {
   const title = pluginTitle(opening.title);
   if (!NAME.test(opening.name)) {
@@ -162,6 +167,8 @@ class Running {
   unseen = false;
   owed = false;
   sent = [];
+  again = null;
+  asked = 0;
 
   constructor(title, opening) {
     invariant(title.length > 0, "the title is drawable");
@@ -220,6 +227,7 @@ class Running {
     }
     const plain = plainInputs(inputs);
     if (plain === null) return false;
+    this.asked = 0;
     return this.start({ type: "act", call: this.next, id, inputs: plain });
   }
 
@@ -227,10 +235,12 @@ class Running {
   start(message) {
     invariant(this.idle(), "one call at a time");
     invariant(message.call === this.next, "calls are numbered in order");
+    this.forgetAgain();
     this.next += 1;
     this.call = {
       call: message.call, render: message.type === "render", timer: null, since: 0, ran: 0, waited: 0,
       hostCalls: 0, waiting: 0, asks: 0, asking: 0, began: this.now(), refused: false, failed: false,
+      unanswered: false,
       inputs: Object.entries(message.inputs ?? {}),
     };
     this.arm(this.call);
@@ -295,6 +305,23 @@ class Running {
     this.owed = false;
     this.sent = [];
     this.opening.show({ kind: "drawn", reply: verdict.reply });
+    if (call.unanswered) this.askAgain();
+    else this.asked = 0;
+  }
+
+  /** Arms the next draw of a page that is missing an answer, while a wait is left. */
+  askAgain() {
+    if (this.done || !this.idle() || this.asked >= PLUGIN_UNANSWERED_WAITS_MS.length) return;
+    this.again = this.opening.timers.set(() => {
+      this.again = null;
+      this.asked += 1;
+      if (this.idle()) this.render(this.keys);
+    }, PLUGIN_UNANSWERED_WAITS_MS[this.asked]);
+  }
+
+  forgetAgain() {
+    if (this.again !== null) this.opening.timers.clear(this.again);
+    this.again = null;
   }
 
   /** Answers a host call. The phase is the export the runner is running, never a field of
@@ -315,6 +342,7 @@ class Running {
       if (answer.uncertain) this.opening.uncertain?.();
       const refusal = answer.reply.refused;
       call.failed ||= refusal !== undefined;
+      call.unanswered ||= call.render && UNANSWERED_CODES.has(refusal?.code);
       call.refused ||= refusal !== undefined && refusal.code !== "owner_declined";
       if (this.done || this.call !== call) return;
       this.turn(call, () => { call.waiting -= 1; });
@@ -383,6 +411,7 @@ class Running {
 
   end() {
     this.done = true;
+    this.forgetAgain();
     if (this.pause === null) return this.drop();
     this.opening.timers.clear(this.pause);
     this.pause = null;
