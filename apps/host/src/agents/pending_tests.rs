@@ -413,7 +413,7 @@ fn a_wait_that_ends_between_the_launch_and_the_answer_is_told_the_agent_runs() {
     let watched = move |moment| match moment {
         Moment::Ended => door.pass(),
         Moment::Waited => door.reached(),
-        Moment::Launched => {}
+        Moment::Turn | Moment::Launched => {}
     };
     assert!(caps.moments.set(Box::new(watched)).is_ok());
     let answer = start(&caps, "fix it");
@@ -494,6 +494,29 @@ fn a_run_whose_record_cannot_be_saved_is_ended() {
     let opened = caps.terminal(Action::Agent { id, rows, cols });
     assert_eq!(opened.map(drop), unsaved, "opened on a terminal");
     ended(3);
+}
+
+#[test]
+fn a_start_that_waits_for_its_turn_takes_the_owners_word_to_be_cut_off() {
+    let case = Case::new();
+    let (caps, _slow) = provided(&case);
+    let turn = Arc::new(Door::default());
+    turn.shut(true);
+    let door = Arc::clone(&turn);
+    let watched = move |moment| {
+        if moment == Moment::Turn {
+            door.pass();
+        }
+    };
+    assert!(caps.moments.set(Box::new(watched)).is_ok());
+    let asked = start(&caps, "fix it").expect("answered");
+    turn.reached();
+    assert_eq!(caps.running().expect("counted"), 1);
+    let unasked = caps.close(false);
+    turn.shut(false);
+    assert_eq!(unasked, Err(failed("agents_running")));
+    until(|| listed(&caps).iter().any(|agent| agent.state == "running"));
+    assert_eq!(listed(&caps)[0].id, asked.id, "the task is kept");
 }
 
 /// What a screen's call of the agents answers through the dispatcher.

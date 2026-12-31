@@ -668,7 +668,8 @@ impl AgentCaps {
         let running = Self::unfinished(&held);
         let others = self.open_shells(&held) + held.sign_ins.open();
         let work = running.iter().filter(|id| !held.records.untouched(id));
-        if !stop_running && work.count() + others > 0 {
+        let waiting = held.starts.unlaunched(&held.live).count();
+        if !stop_running && work.count() + waiting + others > 0 {
             return Err(failed("agents_running"));
         }
         if !wanted() {

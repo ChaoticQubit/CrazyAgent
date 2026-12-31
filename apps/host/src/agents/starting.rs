@@ -73,6 +73,8 @@ impl AgentCaps {
         let spec = Self::askable(&harness, &task)?;
         let _waiting = self.warmed(&project, Some(&born.id));
         let root = self.project_root(&project)?;
+        #[cfg(test)]
+        self.at(super::pending::Moment::Turn);
         let mut held = self.held_to_start()?;
         self.reap(&mut held)?;
         Self::wanted(&held, &born.id)?;
