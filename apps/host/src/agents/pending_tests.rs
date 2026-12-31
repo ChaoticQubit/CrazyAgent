@@ -338,30 +338,41 @@ fn watched(case: &Case, caps: Arc<AgentCaps>) -> impl FnMut() -> usize {
 
 #[test]
 fn a_slow_start_is_told_to_the_pages_once_when_it_ends_however_it_ends() {
-    for ending in ["running", "refused", "stopped", "broken"] {
+    let cases = [
+        ("running", false),
+        ("running", true),
+        ("refused", false),
+        ("refused", true),
+        ("stopped", false),
+        ("stopped", true),
+        ("broken", false),
+    ];
+    for (ending, copied) in cases {
         let case = Case::new();
         let (caps, slow) = provided(&case);
         let mut told = watched(&case, Arc::clone(&caps));
-        *slow.refuses.lock().expect("flag") = ending == "refused";
+        *slow.refuses.lock().expect("flag") = ending == "refused" && !copied;
+        *slow.unbuilt.lock().expect("flag") = ending == "refused" && copied;
         *slow.breaks.lock().expect("flag") = ending == "broken";
-        slow.pick.shut(true);
+        let door = if copied { &slow.bundle } else { &slow.pick };
+        door.shut(true);
         let asked = start(&caps, "fix it").expect("answered");
-        slow.pick.reached();
+        door.reached();
         let begun = told();
-        assert_eq!(begun, 1, "{ending}: the start itself");
-        assert_eq!(told(), begun, "{ending}: nothing has changed");
+        assert_eq!(begun, 1, "{ending} {copied}: the start itself");
+        assert_eq!(told(), begun, "{ending} {copied}: nothing has changed");
         if ending == "stopped" {
             caps.stop(PLUGIN, asked.id.clone()).expect("stopped");
             assert!(listed(&caps).is_empty());
         } else {
-            slow.pick.shut(false);
+            door.shut(false);
             until(|| listed(&caps).iter().all(|agent| agent.state != "starting"));
         }
-        assert_eq!(told(), begun + 1, "{ending}");
-        slow.pick.shut(false);
+        assert_eq!(told(), begun + 1, "{ending} {copied}");
+        door.shut(false);
         until(|| !caps.held.look().starts.going(&asked.id));
         drop(caps.held.turn());
-        assert_eq!(told(), begun + 1, "{ending}: told once");
+        assert_eq!(told(), begun + 1, "{ending} {copied}: told once");
     }
 }
 

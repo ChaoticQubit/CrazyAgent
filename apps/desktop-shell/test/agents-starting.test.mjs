@@ -121,3 +121,22 @@ test("a late refusal for want of a pool offers the pools once when the page alre
   const offered = actions((await draw(plugin, "tui")).page);
   assert.equal(offered.filter((id) => id.startsWith("go:") && id.includes("pool")).length, 1, offered.join("|"));
 });
+
+const poolless = (id) => agent(id, "refused", { refused: "agents_project_no_pool" });
+const POOLS = (page) => actions(page).filter((id) => id === "go:settings:pools").length;
+
+test("two late refusals for want of a pool offer the pools once", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures(() => [poolless("ag-1"), poolless("ag-2")]));
+  assert.equal(POOLS((await draw(plugin, "tui")).page), 1);
+});
+
+test("a retry refused in time beside a late refusal offers the pools once", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures(() => [poolless("ag-1")], {
+    "agent_desk.start": refused("agents_project_no_pool"),
+  }));
+  await draw(plugin, "tui");
+  await plugin.act("start", { harness: "claude-code", "task.turn0": "Fix it" });
+  const { page } = await draw(plugin, "tui");
+  assert.ok(texts(page).filter((line) => line === SENTENCE).length >= 2, texts(page).join("|"));
+  assert.equal(POOLS(page), 1);
+});

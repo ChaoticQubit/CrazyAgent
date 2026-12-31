@@ -3841,10 +3841,11 @@ async function agentsPage(host      , project        )                       {
   const form = block === null ? startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn, page.task) : null;
 
   const work = sorted(all.items.filter((agent) => agent.id !== session?.id && AT_WORK.includes(agent.state)));
+  const inTime = page.problem !== "" && page.poolless;
+  const late = inTime || block !== null ? -1 : work.findIndex((agent) => agent.refused === NO_POOL);
   const rows = [
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
-    ...work.flatMap((agent) => [agentRow(agent, drawn, now),
-      ...(block === null && agent.refused === NO_POOL ? [poolHelp(project)] : [])]),
+    ...work.flatMap((agent, at) => [agentRow(agent, drawn, now), ...(at === late ? [poolHelp(project)] : [])]),
   ];
   const ready = form?.component.kind === "form";
   const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
@@ -3852,7 +3853,7 @@ async function agentsPage(host      , project        )                       {
   const question = await waitingQuestion(host, project);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    ...(page.problem === "" || !page.poolless ? [] : [poolHelp(project)]),
+    ...(inTime ? [poolHelp(project)] : []),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(note ?? []),
     ...(full ? [limitNote()] : []),
