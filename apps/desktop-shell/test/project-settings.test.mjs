@@ -446,6 +446,61 @@ test("an owner who says no to a save keeps the picks and is told nothing went wr
   assert.ok(!texts(page).some((line) => line.includes("owner_declined") || line === "Saved"));
 });
 
+const PICKS = [
+  ["access:sandboxed", {}, "access:own_branch"], ["network:https", {}, "network:none"], ["toolchain:node", { "toolchain-node": "true" }, "toolchain-node"],
+  ["tool_cache:per_agent", {}, "tool_cache:per_agent"], ["home_caches:keep", {}, "home_caches:clear_every_launch"],
+];
+const placed = (page) => page.nodes.map(({ component }) => (component.kind === "notice" ? "notice" : component.action?.id ?? component.id));
+
+test("an access save the host refuses says why beside Save agent access and keeps the pick", async () => {
+  for (const code of ["storage_failed", "confirm_refused"]) {
+    for (const [id, inputs, last] of PICKS) {
+      const plugin = await settings({ "project_policy.choices": choicesOf(), "project_policy.save": refused(code) });
+      await plugin.render(ACCESS);
+      await plugin.act(id, inputs);
+      await plugin.act("access-save");
+      const { page } = await plugin.render(ACCESS);
+      const order = placed(page).filter((each) => each !== undefined);
+      assert.deepEqual(order.slice(order.indexOf(last), order.indexOf("access-save") + 1), [last, "notice", "access-save"], `${id} ${code}`);
+      assert.ok(texts(page).includes(`The access wasn't saved (${code}).`));
+    }
+  }
+});
+
+test("access changed elsewhere is told in the group whose pick was dropped", async () => {
+  for (const [id, inputs, last] of PICKS) {
+    let version = "3";
+    const plugin = await settings({
+      "project_policy.get": () => ok({ policy: null, read_paths: [], hidden_paths: [], version }), "project_policy.choices": choicesOf(),
+    });
+    await plugin.render(ACCESS);
+    await plugin.act(id, inputs);
+    version = "4";
+    const order = placed((await plugin.render(ACCESS)).page).filter((each) => each !== undefined);
+    assert.equal(order[order.indexOf(last) + 1], "notice", id);
+  }
+});
+
+test("a folder save the host refuses says why beside the button of its own list", async () => {
+  for (const kind of ["read", "hidden"]) {
+    const plugin = await settings({ "project_policy.save": refused("confirm_refused") });
+    const { page } = await plugin.render(SANDBOX);
+    await plugin.act(`${kind}-add`, { [fieldId(page, `${kind}-path`)]: "/srv/new" });
+    await plugin.act(`${kind}-save`);
+    const after = (await plugin.render(SANDBOX)).page;
+    const order = placed(after).filter((each) => ["notice", "read-add", "read-save", "hidden-add", "hidden-save"].includes(each));
+    assert.deepEqual(order, kind === "read" ? ["read-add", "notice", "read-save", "hidden-add"] : ["read-add", "hidden-add", "notice", "hidden-save"]);
+    assert.ok(texts(after).includes("The folders weren't saved (confirm_refused)."));
+  }
+});
+
+test("a landing pick the host refuses after the owner's yes says so", async () => {
+  const plugin = await settings({ "agent_desk.save_landing": refused("confirm_refused") });
+  await plugin.render(GENERAL);
+  await plugin.act("landing:merge");
+  assert.ok(placed((await plugin.render(GENERAL)).page).includes("notice"));
+});
+
 test("choosing Full access sends the host's own warning, which names that agents can act as the owner", async () => {
   const plugin = await settings({
     "project_policy.get": ok({ policy: null, read_paths: [], hidden_paths: [], version: "0" }),

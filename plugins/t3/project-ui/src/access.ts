@@ -37,7 +37,7 @@ const HOME_CACHES: readonly Level[] = [
 
 let shown: Shown | null = null;
 let draft: { readonly picked: Picked; readonly version: StoredPolicy["version"]; readonly group: Group } | null = null;
-let note = "";
+let note: { readonly group: Group; readonly words: string } | null = null;
 let saved: Group | null = null;
 
 const offered = (read: PolicyChoices): readonly Level[] =>
@@ -62,11 +62,14 @@ const same = (a: Picked, b: Picked): boolean =>
 const cards = (group: Group, list: readonly Level[], value: string): Tree[] =>
   list.map((each) => option(each.label, each.means, each.value === value, `${group}:${each.value}`));
 
-const saving = (group: Group): Tree[] => (draft?.group !== group ? [] : [row(
-  button("Save agent access", "access-save", [], { look: "primary" }),
-  button("Undo", "access-undo"),
-  text("Not saved yet.", "muted"),
-)]);
+const saving = (group: Group): Tree[] => [
+  ...(note?.group !== group ? [] : [el({ kind: "notice", text: note.words, tone: "warning" })]),
+  ...(draft?.group !== group ? [] : [row(
+    button("Save agent access", "access-save", [], { look: "primary" }),
+    button("Undo", "access-undo"),
+    text("Not saved yet.", "muted"),
+  )]),
+];
 
 function toolchains(rows: readonly ToolchainRow[], allowed: ReadonlySet<string>): Tree[] {
   if (rows.length === 0) return [];
@@ -116,8 +119,8 @@ export async function accessSection(host: Host, project: string): Promise<Tree> 
   if (!read.ok) return stack(heading("Agent access"), ...unread("the access level", read.refusal));
   shown = { held: held.value, read: read.value };
   if (draft !== null && draft.version !== held.value.version) {
+    note = { group: draft.group, words: CHANGED };
     draft = null;
-    note = CHANGED;
   }
   const levels = offered(read.value);
   const picked = draft?.picked ?? stored(read.value);
@@ -126,7 +129,6 @@ export async function accessSection(host: Host, project: string): Promise<Tree> 
   const stale = levels.every((each) => each.value !== read.value.access);
   return stack(
     titled("Agent access", saved === "access"),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...(stale ? [el({ kind: "notice", text: "The saved access level can't run here, so agents don't start. Pick another and save.", tone: "warning" })] : []),
     ...cards("access", levels, picked.access),
     ...unoffered.map((each) => text(clean(each.unavailable), "muted")),
@@ -205,9 +207,10 @@ async function commit(host: Host, project: string, at: Shown, picked: Picked, gr
   const code = codeOf(done.refusal);
   if (declined(code)) return;
   if (code === "stale_revision") draft = null;
-  note = code === "sandbox_full_unavailable_windows"
+  const words = code === "sandbox_full_unavailable_windows"
     ? "Full access isn't available on Windows in this version."
     : code === "stale_revision" ? CHANGED : `The access wasn't saved (${clean(code)}).`;
+  note = { group, words };
 }
 
 /** Takes a pick, drops the unsaved picks or saves them through the owner's confirmation,
@@ -215,7 +218,7 @@ async function commit(host: Host, project: string, at: Shown, picked: Picked, gr
  * action id and the named inputs. Output: none. */
 export async function accessAct(host: Host, project: string, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
   if (shown === null) return;
-  note = "";
+  note = null;
   saved = null;
   if (await editorAct(host, project, id, inputs, draft !== null)) return;
   const at = id.indexOf(":");
