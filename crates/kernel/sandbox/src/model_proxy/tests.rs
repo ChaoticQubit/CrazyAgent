@@ -935,3 +935,67 @@ fn a_web_address_is_public_and_never_this_machine() {
     }
     assert!(public_address("93.184.216.34".parse().unwrap()));
 }
+
+/// Two connected loopback sockets, the first as the proxy holds it. Output: both ends.
+#[cfg(target_os = "macos")]
+fn looked_at() -> (TcpStream, TcpStream) {
+    let any = (std::net::Ipv4Addr::LOCALHOST, 0);
+    let listener = spawn_gate::bind_tcp_std(any).unwrap();
+    let far = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (held, _) = listener.accept().unwrap();
+    assert_eq!(
+        crate::marked::mark_closing(&held),
+        Some(rustix::io::Errno::BADF.raw_os_error())
+    );
+    far.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    (held, far)
+}
+
+/// A program that reads the records of a tunnel's sockets while a process closes its copies
+/// makes every waiting read and write of them fail. The handshake is still read, and the tunnel
+/// still carries both ways, past a reader slower than the sender.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_tunnel_another_program_looked_at_is_still_read_and_carried() {
+    let pause = || std::thread::sleep(Duration::from_millis(100));
+    let deadline = || Instant::now() + Duration::from_secs(10);
+
+    let (held, mut far) = looked_at();
+    let harness = std::thread::spawn(move || {
+        pause();
+        far.write_all(b"CONNECT a:443 HTTP/1.1\r\n\r\n\x16\x03\x01\x00\x01")
+            .unwrap();
+        pause();
+        far.write_all(b"x").unwrap();
+        far
+    });
+    let (head, rest) = read_head(&held, deadline()).unwrap();
+    assert!(head.starts_with("CONNECT a:443"));
+    let (record, end) = read_record(&held, rest, deadline()).unwrap();
+    assert_eq!((record.len(), end), (6, 6));
+    drop(harness.join().unwrap());
+
+    let (client, mut harness) = looked_at();
+    let (upstream, mut model) = looked_at();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let tunnel = std::thread::spawn(move || pump(client, upstream, &stopped));
+    pause();
+    harness.write_all(b"ask").unwrap();
+    let mut heard = [0_u8; 3];
+    model.read_exact(&mut heard).unwrap();
+    assert_eq!(&heard, b"ask");
+    let answer = vec![7_u8; 8 << 20];
+    let said = answer.clone();
+    let model = std::thread::spawn(move || {
+        model.write_all(&said).unwrap();
+        model
+    });
+    pause();
+    let mut got = vec![0_u8; answer.len()];
+    harness.read_exact(&mut got).unwrap();
+    assert!(got == answer);
+    stop.store(true, Ordering::SeqCst);
+    drop(model.join().unwrap());
+    tunnel.join().unwrap();
+}
