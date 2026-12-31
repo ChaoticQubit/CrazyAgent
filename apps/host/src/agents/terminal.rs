@@ -14,7 +14,7 @@ use sdk::generated::projects::CommandMode;
 use sdk::launch::Role;
 use serde::Deserialize;
 
-use super::starting::Asked;
+use super::starting::{Asked, Born};
 use super::turn::Turn;
 use super::{
     AgentCaps, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected, start_refused,
@@ -625,6 +625,7 @@ impl AgentCaps {
         let started = self.started(
             &mut held,
             Asked {
+                born: Born::now(),
                 project,
                 root,
                 harness,

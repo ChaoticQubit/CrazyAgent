@@ -10,7 +10,7 @@ use sdk::Refusal;
 use sdk::launch::Role;
 
 use super::records::{Record, State};
-use super::starting::Asked;
+use super::starting::{Asked, Born};
 use super::terminal::{Answer, SESSION_TASK};
 use super::turn::Turn;
 use super::{AgentCaps, Driver, Held, Picked, RUNNING_MAX, failed, rejected};
@@ -208,6 +208,7 @@ impl AgentCaps {
         size: Size,
     ) -> Result<Answer, Refusal> {
         let asked = Asked {
+            born: Born::now(),
             project,
             root,
             harness,

@@ -1,6 +1,6 @@
 //! What one answer of a list holds, and taking back a start that never ran.
 
-use sdk::generated::agents::{AgentCount, AgentCounts, AgentList};
+use sdk::generated::agents::{Agent, AgentCount, AgentCounts, AgentList};
 
 use super::records::{Record, State};
 use super::{AgentCaps, Held};
@@ -62,15 +62,16 @@ impl AgentCaps {
         project: &str,
         after: u32,
         keep: fn(&Record) -> bool,
+        first: Vec<Agent>,
     ) -> AgentList {
         let mut all: Vec<&Record> = held
             .records
             .all()
             .filter(|record| record.project == project && keep(record))
             .filter(|record| !held.making.contains(&record.id))
+            .filter(|record| !held.starts.holds(&record.id))
             .collect();
         all.sort_by(|a, b| at_work(b).cmp(&at_work(a)).then_with(|| b.id.cmp(&a.id)));
-        let (page, more) = paged(all, after);
         let chosen = Self::landing_of(held, project)
             .ok()
             .and_then(|landing| landing.branch);
@@ -82,10 +83,9 @@ impl AgentCaps {
             }
             agent
         };
-        AgentList {
-            items: page.into_iter().map(goes).collect(),
-            more,
-        }
+        let all = first.into_iter().chain(all.into_iter().map(goes)).collect();
+        let (items, more) = paged(all, after);
+        AgentList { items, more }
     }
 
     /// The running agents of each project that has any. Input: what is held. Output: at
@@ -106,9 +106,11 @@ impl AgentCaps {
             .live
             .iter()
             .filter(|(id, live)| live.account.is_some() && !held.records.untouched(id))
-            .filter_map(|(id, _)| held.records.get(id));
-        for record in places {
-            *taken.entry(record.project.clone()).or_insert(0) += 1;
+            .filter_map(|(id, _)| held.records.get(id))
+            .map(|record| &record.project);
+        let starting = held.starts.unlaunched(&held.live);
+        for project in places.chain(starting.map(|agent| &agent.project)) {
+            *taken.entry(project.clone()).or_insert(0) += 1;
         }
         let places = taken
             .into_iter()

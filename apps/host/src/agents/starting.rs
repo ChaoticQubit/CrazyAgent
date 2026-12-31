@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use crazyagent_plugin_harnesses::spec::harness as known_harness;
+use crazyagent_plugin_harnesses::spec::{Harness, harness as known_harness};
 use kernel_processes::exec::Size;
 use kernel_sandbox::policy::AgentAccess;
 use landing::Verb;
@@ -16,10 +16,27 @@ use super::git::Git;
 use super::records::{Record, State};
 use super::turn::Turn;
 use super::writer::Writer;
-use super::{AgentCaps, Picked, SEQ, TASK_BYTES_MAX, failed, now_ms, own_branch, rejected};
+use super::{AgentCaps, Held, Picked, SEQ, TASK_BYTES_MAX, failed, now_ms, own_branch, rejected};
+
+/// What a new agent is known by from before its start: an id no other agent of this host
+/// has, and the time the id holds.
+#[derive(Clone)]
+pub(super) struct Born {
+    pub(super) id: String,
+    pub(super) at_ms: u64,
+}
+
+impl Born {
+    pub(super) fn now() -> Self {
+        let at_ms = now_ms();
+        let id = format!("ag-{at_ms}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
+        Self { id, at_ms }
+    }
+}
 
 /// What a start was asked for: the project, its folder, the harness and the task.
 pub(super) struct Asked {
+    pub(super) born: Born,
     pub(super) project: String,
     pub(super) root: PathBuf,
     pub(super) harness: String,
@@ -40,20 +57,32 @@ impl AgentCaps {
         screen: Option<Size>,
         role: Role,
     ) -> Result<Agent, Refusal> {
-        if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
-            return Err(rejected("agents_task_invalid"));
-        }
-        let spec = known_harness(&harness).map_err(rejected)?;
-        let _waiting = self.warmed(&project, None);
+        self.start_as(Born::now(), project, harness, task, screen, role)
+    }
+
+    /// [`Self::start_new`] of an agent already known by an id.
+    pub(super) fn start_as(
+        &self,
+        born: Born,
+        project: String,
+        harness: String,
+        task: String,
+        screen: Option<Size>,
+        role: Role,
+    ) -> Result<Agent, Refusal> {
+        let spec = Self::askable(&harness, &task)?;
+        let _waiting = self.warmed(&project, Some(&born.id));
         let root = self.project_root(&project)?;
         let mut held = self.held();
         self.reap(&mut held)?;
+        Self::wanted(&held, &born.id)?;
         let picked = held
             .apart(|| self.accounts.pick(spec.id, &project, &task))
             .map_err(failed)?;
         let started = self.started(
             &mut held,
             Asked {
+                born,
                 project,
                 root,
                 harness,
@@ -68,6 +97,34 @@ impl AgentCaps {
             self.accounts.release(picked.id);
         }
         started
+    }
+
+    /// What a start needs of its harness and task. Inputs: both. Output: the harness, or the
+    /// refusal.
+    pub(super) fn askable(harness: &str, task: &str) -> Result<&'static Harness, Refusal> {
+        if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
+            return Err(rejected("agents_task_invalid"));
+        }
+        known_harness(harness).map_err(rejected)
+    }
+
+    /// Refuses a start the owner has stopped. Inputs: what is held and the agent's id.
+    fn wanted(held: &Held, id: &str) -> Result<(), Refusal> {
+        match held.starts.stopped(id) {
+            true => Err(failed("agents_start_stopped")),
+            false => Ok(()),
+        }
+    }
+
+    /// Ends the run of an agent the owner stopped while it launched. The start that fails
+    /// gives the account back, so the run lets go of it first.
+    fn still_wanted(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+        Self::wanted(held, id).or_else(|stopped| {
+            if let Some(live) = held.live.get_mut(id) {
+                live.account = None;
+            }
+            self.halt(held, id).and(Err(stopped))
+        })
     }
 
     /// Starts the harness of an agent that is neither accepted nor discarded again. Input:
@@ -109,6 +166,7 @@ impl AgentCaps {
         screen: Option<Size>,
     ) -> Result<Agent, Refusal> {
         let Asked {
+            born: Born { id, at_ms: now },
             project,
             root,
             harness,
@@ -123,8 +181,6 @@ impl AgentCaps {
         held.apart(|| git.worktrees_folder()).map_err(failed)?;
         let chosen = Self::landing_of(held, &project)?.branch;
         let (base, target) = held.apart(|| Self::begins_at(&git, chosen))?;
-        let now = now_ms();
-        let id = format!("ag-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
         let mut record = Record {
             branch: format!("agent/{id}"),
             id,
@@ -153,7 +209,10 @@ impl AgentCaps {
         held.making.insert(record.id.clone());
         let made = self.made_copy(held, &git, &mut record, role);
         held.making.remove(&record.id);
-        let launched = made.and_then(|()| self.launch(held, &mut record, picked, screen));
+        let launched = made
+            .and_then(|()| Self::wanted(held, &record.id))
+            .and_then(|()| self.launch(held, &mut record, picked, screen))
+            .and_then(|()| self.still_wanted(held, &record.id));
         if let Err(refusal) = launched {
             if held.records.get(&record.id).is_some() {
                 self.abandon(held, &record);
@@ -162,6 +221,7 @@ impl AgentCaps {
         }
         record.state = State::Running;
         Self::put(held, record.clone())?;
+        held.starts.launched(&record.id);
         Ok(Self::view(&record))
     }
     /// The commit a new agent begins at and the branch its work is for. Inputs: the project's

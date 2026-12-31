@@ -94,6 +94,7 @@ impl Fixture {
         let switches = HostSwitches::load(&writer);
         let dispatch = Dispatch::new(state, bundled_grants(), switches, writer, serving)
             .with_agents(Arc::clone(&caps));
+        assert!(caps.me.get().is_some(), "a start can go on behind its call");
         let mut fixture = Self {
             case,
             dispatch,
