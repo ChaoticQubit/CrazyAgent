@@ -67,6 +67,7 @@ const RUN_REFUSED = Object.freeze({
   terminal_shell_unserved: "Project shells run only on macOS in this version, so nothing ran.",
   terminal_unserved: NO_SHELL,
   terminal_shell_refused: NO_SHELL,
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for this project's hidden folders, so nothing started. Hide fewer folders, or shorter paths, in the project's settings.",
   terminal_shells_full: "Too many terminals are open. Close one first.",
   terminal_limit: "Too many terminals are open. Close one first.",
   agents_project_unknown: "The project's folder could not be found, so nothing ran.",

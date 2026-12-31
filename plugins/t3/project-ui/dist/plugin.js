@@ -3944,6 +3944,7 @@ const FAILURES                                      = {
   hidden_path_unchecked: "CrazyAgent couldn't check that folder against Git. Try again.",
   hidden_path_name_unchecked: "A folder path with non-English letters or symbols can't be checked against Git on this system yet. Pick another.",
   hidden_paths_need_macos: "Hidden folders work only on macOS for now. Remove them all and save.",
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for these hidden folders, so nothing was saved. Hide fewer folders, or ones with shorter paths.",
   hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
 
@@ -4089,6 +4090,7 @@ const WORDS                                      = {
   hidden_path_not_absolute: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_not_plain: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
   hidden_path_outside_project: "A hidden folder is outside this project. Fix the list in the project's settings.",
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for this project's hidden folders, so the agent didn't start. Hide fewer folders, or shorter paths, in the project's settings.",
   hidden_path_tracked: "A hidden folder holds files git tracks. Fix the list in the project's settings.",
   project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",

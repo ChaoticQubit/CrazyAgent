@@ -37,6 +37,7 @@ const SENTENCES = {
     terminal_home_unwritable: NO_SHELL,
     terminal_refused: NO_SHELL,
     terminal_shell_refused: NO_SHELL,
+    hidden_path_profile_refused: "The sandbox couldn't load the rules for this project's hidden folders, so nothing started. Hide fewer folders, or shorter paths, in the project's settings.",
     terminal_shell_unserved: NO_SHELL,
     terminal_unserved: NO_SHELL,
     terminal_input_invalid: "CrazyAgent could not read what was typed.",

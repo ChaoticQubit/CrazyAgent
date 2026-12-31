@@ -269,6 +269,7 @@ test("a folder CrazyAgent refuses is explained in words", async () => {
   for (const [kind, code, words] of [
     ["read", "read_path_credentials", "keys or sign-ins"], ["read", "read_path_missing", "isn't there"],
     ["hidden", "hidden_path_outside_project", "inside the project"], ["hidden", "hidden_path_tracked", "Git tracks"],
+    ["hidden", "hidden_path_profile_refused", "couldn't load the rules"],
   ]) {
     const plugin = await settings({ "project_policy.save": refused(code) });
     const { page } = await plugin.render(SANDBOX);

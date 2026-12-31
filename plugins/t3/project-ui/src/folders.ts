@@ -45,6 +45,7 @@ const FAILURES: { readonly [code: string]: string } = {
   hidden_path_unchecked: "CrazyAgent couldn't check that folder against Git. Try again.",
   hidden_path_name_unchecked: "A folder path with non-English letters or symbols can't be checked against Git on this system yet. Pick another.",
   hidden_paths_need_macos: "Hidden folders work only on macOS for now. Remove them all and save.",
+  hidden_path_profile_refused: "The sandbox couldn't load the rules for these hidden folders, so nothing was saved. Hide fewer folders, or ones with shorter paths.",
   hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
 
