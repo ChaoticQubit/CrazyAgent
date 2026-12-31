@@ -2,6 +2,7 @@
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
 pub mod dacl;
+pub mod edit;
 pub mod frames;
 pub mod grants;
 pub mod name;
@@ -23,6 +24,8 @@ pub mod profile;
 pub mod quote;
 pub mod request;
 pub mod snapshot;
+pub mod wait;
+pub mod ways;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -30,8 +33,8 @@ pub use win::runs_under;
 
 #[cfg(windows)]
 pub use win::{
-    BoundaryError, Place, PlaceError, ProcessTree, administrators_only, changeable_part,
-    closed_to_agents, container_sid, elevated, elevated_on_request, file_id, final_name,
-    fixed_drives, listener_beside, owner_only, program_trusted, release, run, system_folder,
-    unreadable_drive_root, unreadable_read_root, unreadable_root, wait_for_exit,
+    Blocked, BoundaryError, Place, PlaceError, ProcessTree, access_lock, administrators_only,
+    changeable_part, closed_to_agents, container_sid, elevated, elevated_on_request, file_id,
+    final_name, fixed_drives, listener_beside, owner_only, program_trusted, release, run,
+    system_folder, unreadable_drive_root, unreadable_read_root, unreadable_root, wait_for_exit,
 };

@@ -9,7 +9,7 @@ pub const ENTRIES_MAX: usize = 4096;
 /// The largest record the helper reads: every entry at the longest path a profile allows.
 pub const RECORD_BYTES_MAX: usize = ENTRIES_MAX * 1040;
 
-const ACCESSES: [(Access, &str); 8] = [
+const ACCESSES: [(Access, &str); 9] = [
     (Access::ReadExecute, "readexecute"),
     (Access::Modify, "modify"),
     (Access::RootAnchor, "rootanchor"),
@@ -18,6 +18,7 @@ const ACCESSES: [(Access, &str); 8] = [
     (Access::Hidden, "hidden"),
     (Access::Anchor, "anchor"),
     (Access::KeepEntries, "keepentries"),
+    (Access::Pass, "pass"),
 ];
 
 fn keyword(access: Access) -> &'static str {
@@ -80,14 +81,17 @@ pub fn decode(text: &str) -> Result<Vec<Ace>, &'static str> {
 
 /// The recorded paths to withdraw before the new plan applies: a path the plan no longer
 /// names, and a path whose inheritance a recorded role cut where the plan names one that does
-/// not cut, so its own access list comes back first. Any other change of role is made in
+/// not cut or only passes, so its own access list comes back first. A path the record only passes
+/// is none of these ([`passed`]). Any other change of role is made in
 /// place when the plan applies. Paths compare without regard to case, as Windows does; each
 /// comes once, in record order. Inputs: the record and the new plan. Output: the paths.
 pub fn withdrawn<'a>(recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
     let mut paths: Vec<&'a str> = Vec::new();
-    for entry in recorded {
+    for entry in recorded.iter().filter(|entry| entry.access != Access::Pass) {
         let role = planned.iter().find(|plan| same(&plan.path, &entry.path));
-        let kept = role.is_some_and(|plan| plan.access.cuts() || !entry.access.cuts());
+        let kept = role.is_some_and(|plan| {
+            plan.access != Access::Pass && (plan.access.cuts() || !entry.access.cuts())
+        });
         if !kept && !paths.iter().any(|path| same(path, &entry.path)) {
             paths.push(&entry.path);
         }
@@ -99,6 +103,36 @@ pub fn withdrawn<'a>(recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
             .all(|path| recorded.iter().any(|entry| entry.path == *path))
     );
     paths
+}
+
+/// The recorded folders the container passed and the new plan does not name, each once, in record
+/// order. Inputs: the record and the new plan. Output: the paths.
+pub fn passed<'a>(recorded: &'a [Ace], planned: &[Ace]) -> Vec<&'a str> {
+    let mut paths: Vec<&'a str> = Vec::new();
+    for entry in recorded.iter().filter(passes) {
+        let named = planned.iter().any(|plan| same(&plan.path, &entry.path));
+        if !named && !paths.iter().any(|path| same(path, &entry.path)) {
+            paths.push(&entry.path);
+        }
+    }
+    assert!(paths.len() <= recorded.len());
+    paths
+}
+
+/// The ways a second run of the container leaves to the runs beside it: every recorded folder the
+/// container passed that the new plan does not name as one it passes, each once, in record order.
+/// Inputs: the record and the new plan. Output: the entries, which stay open and in the record.
+pub fn left_to_others(recorded: &[Ace], planned: &[Ace]) -> Vec<Ace> {
+    let ways: Vec<Ace> = planned.iter().filter(passes).cloned().collect();
+    let left = passed(recorded, &ways).into_iter().map(|path| Ace {
+        path: path.to_owned(),
+        access: Access::Pass,
+    });
+    left.collect()
+}
+
+fn passes(entry: &&Ace) -> bool {
+    entry.access == Access::Pass
 }
 
 /// The record kept while the boundary changes from one plan to the next: every recorded
@@ -147,6 +181,7 @@ mod tests {
             ace(DOCUMENTS, Access::RootKeep),
             ace(r"C:\Users\mira\Downloads", Access::Modify),
             ace(TOOLS, Access::ReadExecute),
+            ace(r"C:\Users\mira", Access::Pass),
         ];
         assert_eq!(record.len(), ACCESSES.len(), "every role once");
         let text = encode(&record).unwrap();
@@ -234,6 +269,50 @@ mod tests {
             .is_empty(),
             "a root that starts to keep its entries needs no withdrawal"
         );
+    }
+
+    #[test]
+    fn a_way_is_closed_by_itself_and_a_grant_that_becomes_a_way_is_withdrawn_first() {
+        let before = [
+            ace(PROJECT, Access::Modify),
+            ace(DOCUMENTS, Access::Pass),
+            ace(TOOLS, Access::Pass),
+            ace(r"C:\USERS\mira", Access::Pass),
+        ];
+        let after = [
+            ace(PROJECT, Access::Pass),
+            ace(DOCUMENTS, Access::Modify),
+            ace(r"C:\Users\mira", Access::Pass),
+        ];
+        assert_eq!(withdrawn(&before, &after), [PROJECT]);
+        assert_eq!(passed(&before, &after), [TOOLS]);
+        assert_eq!(withdrawn(&before, &[]), [PROJECT]);
+        assert_eq!(passed(&before, &[]), [DOCUMENTS, TOOLS, r"C:\USERS\mira"]);
+        assert!(passed(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn a_second_run_leaves_the_first_ones_ways_open_and_in_the_record() {
+        let first = [
+            ace(PROJECT, Access::Modify),
+            ace(DOCUMENTS, Access::Pass),
+            ace(TOOLS, Access::Pass),
+            ace(r"C:\Users\mira", Access::Pass),
+        ];
+        let second = [
+            ace(PROJECT, Access::Modify),
+            ace(TOOLS, Access::ReadExecute),
+            ace(r"C:\USERS\mira", Access::Pass),
+        ];
+        let left = [ace(DOCUMENTS, Access::Pass), ace(TOOLS, Access::Pass)];
+        assert_eq!(left_to_others(&first, &second), left);
+        let kept = [&second[..], &left].concat();
+        assert_eq!(
+            passed(&kept, &[]),
+            [r"C:\USERS\mira", DOCUMENTS, TOOLS],
+            "the end of the last run closes them all"
+        );
+        assert!(left_to_others(&first, &first).is_empty());
     }
 
     #[test]

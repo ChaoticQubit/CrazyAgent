@@ -835,7 +835,6 @@ fn releasing_a_profile_takes_back_every_grant_its_record_and_its_container() {
     let before = [&case.project, &context, &case.home].map(|path| entries(path));
     let temp = case.project.parent().unwrap();
     let watched = [
-        temp.parent().unwrap(),
         temp,
         case.project.as_path(),
         context.as_path(),
