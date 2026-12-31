@@ -1,4 +1,5 @@
 use super::{BoundaryError, owner, private, windows};
+use crate::private::Store;
 use crate::wait::Wait;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -101,8 +102,9 @@ fn unless_busy<T>(done: io::Result<T>) -> io::Result<Option<T>> {
 }
 
 /// Opens the lock file, making its folder and it when they are missing, private from their first
-/// moment and closed to programs of a lower level. Neither may be a link or junction or lie behind
-/// one below the account's own folder, and neither can be moved or deleted while it is open.
+/// moment. Programs of a lower level can open neither; a folder from an earlier version is closed to
+/// them here. Neither may be a link or junction or lie behind one below the account's own folder, and
+/// neither can be moved or deleted while it is open.
 /// Input: the account's own folder. Output: the folder and the file, or why they cannot be used.
 fn opened(home: &Path) -> io::Result<(File, File)> {
     let look = |path: &Path| {
@@ -114,7 +116,7 @@ fn opened(home: &Path) -> io::Result<(File, File)> {
     let path = really(&look(home)?)?.join(FOLDER);
     let above = path.parent().expect("the folder has one above it");
     lies_at(&look(above)?, above)?;
-    let folder = private::dir(&path)?;
+    let folder = private::store_dir(&path, Store::Secret)?;
     lies_at(&folder, &path)?;
     let name = path.join(FILE);
     let file = match private::file(&name, false) {
@@ -152,9 +154,23 @@ fn really(folder: &File) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::process::Command;
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_TRAVERSE};
+    use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     const SHORT: Duration = Duration::from_millis(300);
+    const HOLD: &str = "CRAZYAGENT_TEST_HOLD_FOLDER";
+    const HOLD_RIGHT: &str = "CRAZYAGENT_TEST_HOLD_RIGHT";
+    /// The level SID S-1-16-4096, the level of a program in an agent's box, in words so that Windows
+    /// reads it aligned.
+    const LOW: [u32; 3] = [0x0000_0101, 0x1000_0000, 0x0000_1000];
 
     fn account() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -193,6 +209,7 @@ mod tests {
         private::check(&turn.file).unwrap();
         private::check(&turn._folder).unwrap();
         assert!(private::facts(&turn.file).unwrap().label.is_some());
+        assert!(private::facts(&turn._folder).unwrap().label.is_some());
         let granted = Command::new("icacls")
             .arg(home.path())
             .args(["/grant", "*S-1-15-2-1:(OI)(CI)(M)"])
@@ -233,6 +250,102 @@ mod tests {
         println!("{said}");
         assert!(said.contains(&*bare.path().join(FOLDER).display().to_string()));
         assert!(said.ends_with("(Windows error 3)"), "{said}");
+    }
+
+    /// Lowers this whole program to the low level. Output: the level Windows then gives it.
+    fn lower() -> u32 {
+        let mut token: HANDLE = std::ptr::null_mut();
+        let mut level = LOW;
+        let label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: level.as_mut_ptr().cast(),
+                Attributes: SE_GROUP_INTEGRITY as u32,
+            },
+        };
+        let mut read = [0_u64; 8];
+        let mut length = 0;
+        // SAFETY: every structure and buffer outlives its call with its own size passed, and Windows
+        // wrote a label whose SID lies in the same buffer.
+        unsafe {
+            let rights = TOKEN_QUERY | TOKEN_ADJUST_DEFAULT;
+            let opened = OpenProcessToken(GetCurrentProcess(), rights, &mut token);
+            assert_ne!(opened, 0, "{}", io::Error::last_os_error());
+            let set = SetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                (&raw const label).cast(),
+                (size_of::<TOKEN_MANDATORY_LABEL>() + size_of_val(&level)) as u32,
+            );
+            assert_ne!(set, 0, "{}", io::Error::last_os_error());
+            let told = GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                read.as_mut_ptr().cast(),
+                size_of_val(&read) as u32,
+                &mut length,
+            );
+            assert_ne!(told, 0, "{}", io::Error::last_os_error());
+            let label = &*read.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+            *label.Label.Sid.cast::<u32>().add(2)
+        }
+    }
+
+    /// The program the row below starts; without its variables it does nothing. It lowers itself to
+    /// the low level, opens a folder for one right, shares nothing and keeps it until its input ends.
+    #[test]
+    fn held_by_a_lower_level() {
+        let Some(folder) = std::env::var_os(HOLD) else {
+            return;
+        };
+        let right = std::env::var(HOLD_RIGHT).unwrap().parse().unwrap();
+        assert_eq!(lower(), LOW[2]);
+        let held = OpenOptions::new()
+            .access_mode(right)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&folder);
+        let code = held.as_ref().err().and_then(io::Error::raw_os_error);
+        println!("\nHOLD {}", code.unwrap_or(0));
+        let _ = io::stdin().read_line(&mut String::new());
+    }
+
+    /// A program of a lower level can open the folder of the lock neither to list it nor to pass
+    /// through it, while a private folder without the label opens for it. A start takes its turn
+    /// while such a program runs. Whether its hold shuts others out of the other folder is only shown.
+    #[test]
+    fn a_program_of_a_lower_level_cannot_open_the_folder_or_keep_a_start_waiting() {
+        let home = account();
+        drop(take(home.path()).unwrap());
+        let bare = home.path().join("bare");
+        drop(private::dir(&bare).unwrap());
+        let opens = |folder: &Path| {
+            [FILE_LIST_DIRECTORY, FILE_TRAVERSE].map(|right| {
+                let mut holder = Command::new(std::env::current_exe().unwrap())
+                    .args(["win::turn::tests::held_by_a_lower_level", "--exact"])
+                    .arg("--nocapture")
+                    .env(HOLD, folder)
+                    .env(HOLD_RIGHT, right.to_string())
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut spoken = BufReader::new(holder.stdout.take().unwrap());
+                let said = spoken
+                    .by_ref()
+                    .lines()
+                    .find_map(|line| line.unwrap().strip_prefix("HOLD ").map(str::to_owned));
+                let read = private::dir(&bare).map(drop);
+                let turn = take(home.path()).map(drop);
+                drop(holder.stdin.take());
+                spoken.read_to_end(&mut Vec::new()).unwrap();
+                assert!(holder.wait().unwrap().success());
+                println!("HOLD {folder:?} {right}: {said:?}, read {read:?}, turn {turn:?}");
+                turn.unwrap();
+                said.expect("the holder tried").parse::<u32>().unwrap()
+            })
+        };
+        assert!(opens(&bare).contains(&0), "the control opens nothing");
+        assert_eq!(opens(&home.path().join(FOLDER)), [ERROR_ACCESS_DENIED; 2]);
     }
 
     #[test]

@@ -8,30 +8,53 @@ pub const PROFILE_FLAG: &str = "--profile";
 /// The flag before the size of the terminal the agent gets, such as `80x25`. Without it the
 /// agent's input and output are the helper's own pipes.
 pub const TERMINAL_FLAG: &str = "--terminal";
+/// The flag that says programs in a box made a pipe on this computer since the host started and no
+/// start failed after it. Without it a start first has a program of ours make one in the box.
+pub const PIPES_FLAG: &str = "--pipes-checked";
+/// The only argument of the helper's program in the box, which makes one pipe there and ends.
+pub const PIPE_FLAG: &str = "--make-a-pipe";
 /// The marker between the helper's own arguments and the agent's program.
 pub const SEPARATOR: &str = "--";
 /// The exit code the helper returns when it refuses to start the agent.
 pub const REFUSED_EXIT: u8 = 125;
 /// The exit code the helper returns when it ended a started agent because its terminal or what
-/// the host said to it broke.
+/// the host said to it broke, or because one of its programs could not have its pipe names.
 pub const BROKEN_EXIT: u8 = 124;
 /// The most arguments the helper passes to the agent.
 pub const ARGS_MAX: usize = 1024;
 /// How the helper is called, shown when its arguments are wrong.
-pub const USAGE: &str = "usage: crazyagent-win-boundary --profile <file> [--terminal <columns>x<rows>] -- <program> [arguments]";
+pub const USAGE: &str = "usage: crazyagent-win-boundary --profile <file> [--terminal <columns>x<rows>] [--pipes-checked] -- <program> [arguments]";
 
 /// One launch the helper was asked for: the profile file, the size of the agent's terminal or
-/// none for a pipe run, the agent's program as a plain drive path, and the program's arguments.
+/// none for a pipe run, whether pipes are known to work in a box, the agent's program as a plain
+/// drive path, and the program's arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub profile: PathBuf,
     pub terminal: Option<Size>,
+    pub pipes_checked: bool,
     pub program: String,
     pub args: Vec<OsString>,
 }
 
-/// Reads the helper's arguments, without the helper's own name: `--profile <file> [--terminal
-/// <columns>x<rows>] -- <program> [arguments]`. The profile and program must be plain drive paths, and batch files are refused
+/// What the helper is asked to do: start an agent for the host or, in the box, make a pipe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    Start(Request),
+    Pipe,
+}
+
+/// Reads the helper's arguments, without the helper's own name. Output: what to do, or the plain
+/// reason it was refused.
+pub fn order(args: Vec<OsString>) -> Result<Order, &'static str> {
+    match args.as_slice() {
+        [flag] if flag == PIPE_FLAG => Ok(Order::Pipe),
+        _ => parse(args).map(Order::Start),
+    }
+}
+
+/// Reads a request to start an agent, without the helper's own name: `--profile <file> [--terminal
+/// <columns>x<rows>] [--pipes-checked] -- <program> [arguments]`. The profile and program must be plain drive paths, and batch files are refused
 /// because Windows runs them through `cmd.exe` with its own parsing. Input: the arguments.
 /// Output: the request, or the plain reason it was refused.
 pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
@@ -48,6 +71,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
     } else {
         None
     };
+    let pipes_checked = marker.as_deref() == Some(OsStr::new(PIPES_FLAG));
+    if pipes_checked {
+        marker = args.next();
+    }
     if marker.as_deref() != Some(OsStr::new(SEPARATOR)) {
         return Err(USAGE);
     }
@@ -74,6 +101,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Request, &'static str> {
     Ok(Request {
         profile: PathBuf::from(profile),
         terminal,
+        pipes_checked,
         program,
         args: rest,
     })
@@ -196,6 +224,44 @@ mod tests {
                 Err("batch files are refused; start cmd.exe with /C instead")
             );
         }
+    }
+
+    #[test]
+    fn a_host_says_that_pipes_were_checked_before_the_program_only() {
+        let (profile, program) = (r"C:\p\a.profile", r"C:\bin\tool.exe");
+        let asked = |words: &[&str]| parse(args(&[&["--profile", profile], words].concat()));
+        for (words, checked) in [
+            (&["--", program][..], false),
+            (&["--", program, PIPES_FLAG], false),
+            (&[PIPES_FLAG, "--", program], true),
+            (&["--terminal", "80x25", PIPES_FLAG, "--", program], true),
+        ] {
+            assert_eq!(asked(words).unwrap().pipes_checked, checked, "{words:?}");
+        }
+        for words in [
+            &[PIPES_FLAG, PIPES_FLAG, "--", program][..],
+            &[PIPES_FLAG, "--terminal", "80x25", "--", program],
+            &[PIPES_FLAG, program],
+        ] {
+            assert_eq!(asked(words), Err(USAGE), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn the_helper_makes_a_pipe_only_when_that_is_all_it_is_asked() {
+        assert_eq!(order(args(&[PIPE_FLAG])), Ok(Order::Pipe));
+        for more in [&[][..], &[PIPE_FLAG, "x"], &["x", PIPE_FLAG]] {
+            assert_eq!(order(args(more)), Err(USAGE), "{more:?}");
+        }
+        let words = [
+            "--profile",
+            r"C:\p\a.profile",
+            "--",
+            r"C:\b\t.exe",
+            PIPE_FLAG,
+        ];
+        let request = parse(args(&words)).unwrap();
+        assert_eq!(order(args(&words)), Ok(Order::Start(request)));
     }
 
     #[cfg(unix)]

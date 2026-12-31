@@ -100,9 +100,14 @@ fn a_program_of_this_user_with_a_second_name_is_refused() {
 
 /// A program the administrators own passes under two names once no one but the system may
 /// change it, wherever the second name sits, and that second name is refused in a folder
-/// the users group may change, so each name is judged where it is.
+/// the users group may change, so each name is judged where it is. Only an administrator can
+/// prepare this, as Windows lets nobody else give a file to the administrators.
 #[test]
 fn a_program_only_the_system_may_change_passes_with_a_second_name() {
+    if !elevated().unwrap() {
+        println!("not run: only an administrator can give a file to the administrators");
+        return;
+    }
     let (folder, program) = own_program();
     let open = folder.path().join("open");
     std::fs::create_dir(&open).unwrap();
