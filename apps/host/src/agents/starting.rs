@@ -73,6 +73,8 @@ impl AgentCaps {
         let spec = Self::askable(&harness, &task)?;
         let _waiting = self.warmed(&project, Some(&born.id));
         let root = self.project_root(&project)?;
+        #[cfg(test)]
+        self.at(super::pending::Moment::Turn);
         let mut held = self.held_to_start()?;
         self.reap(&mut held)?;
         Self::wanted(&held, &born.id)?;
@@ -127,6 +129,20 @@ impl AgentCaps {
         })
     }
 
+    /// Saves the record of a run that has just started. A run whose record cannot be saved
+    /// is ended, since nothing would show it. Its account is then the caller's to give back.
+    pub(super) fn keep_run(&self, held: &mut Held, record: Record) -> Result<(), Refusal> {
+        #[cfg(test)]
+        self.at(super::pending::Moment::Launched);
+        let id = record.id.clone();
+        Self::put(held, record).or_else(|unsaved| {
+            if let Some(live) = held.live.get_mut(&id) {
+                live.account = None;
+            }
+            self.halt_for(held, &id, None).and(Err(unsaved))
+        })
+    }
+
     /// Starts the harness of an agent that is neither accepted nor discarded again. Input:
     /// its id. Output: nothing, or the refusal.
     pub(super) fn start_again(&self, held: &mut Turn<'_>, id: &str) -> Result<(), Refusal> {
@@ -153,7 +169,10 @@ impl AgentCaps {
             return Err(refusal);
         }
         record.state = State::Running;
-        Self::put(held, record)
+        self.keep_run(held, record)
+            .inspect_err(|_| self.accounts.release(picked.id))?;
+        held.starts.launched(id);
+        Ok(())
     }
 
     /// The rest of a start once an account is picked: record, worktree, harness. What is held
@@ -220,7 +239,7 @@ impl AgentCaps {
             return Err(refusal);
         }
         record.state = State::Running;
-        Self::put(held, record.clone())?;
+        self.keep_run(held, record.clone())?;
         held.starts.launched(&record.id);
         Ok(Self::view(&record))
     }

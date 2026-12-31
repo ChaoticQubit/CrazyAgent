@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::agents::desk::{Briefing, Desk, Outcome};
+use crate::agents::terminal::Action;
 use crate::agents::tests::{Case, Counted, PLUGIN};
 use crate::agents::watch::Watcher;
 use crate::agents::{Accounts, Picked};
@@ -400,6 +401,122 @@ fn a_refused_start_whose_copy_stays_shows_the_refusal_and_keeps_the_copy_in_sigh
     assert_eq!(shown.len(), 1, "the copy is still an agent's: {shown:?}");
     assert_eq!(shown[0].id, asked.id);
     assert_ne!(shown[0].state, "running", "nothing runs it");
+}
+
+#[test]
+fn a_wait_that_ends_between_the_launch_and_the_answer_is_told_the_agent_runs() {
+    let case = Case::new();
+    let (caps, _slow) = provided(&case);
+    let ended = Arc::new(Door::default());
+    ended.shut(true);
+    let door = Arc::clone(&ended);
+    let watched = move |moment| match moment {
+        Moment::Ended => door.pass(),
+        Moment::Waited => door.reached(),
+        Moment::Turn | Moment::Launched => {}
+    };
+    assert!(caps.moments.set(Box::new(watched)).is_ok());
+    let answer = start(&caps, "fix it");
+    ended.shut(false);
+    let agent = answer.expect("the agent that runs");
+    assert_eq!(agent.state, "running");
+    let shown = listed(&caps);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].id, agent.id);
+}
+
+#[test]
+fn a_refused_start_that_is_started_again_is_listed_as_the_agent_that_runs() {
+    for on_terminal in [false, true] {
+        let case = Case::new();
+        let (caps, slow) = provided(&case);
+        *slow.unbuilt.lock().expect("flag") = true;
+        slow.bundle.shut(true);
+        let asked = start(&caps, "fix it").expect("answered");
+        slow.bundle.reached();
+        let copy = case.worktree(&asked);
+        let moved = copy.with_extension("moved");
+        fs::rename(&copy, &moved).expect("moved away");
+        symlink(&moved, &copy).expect("a link the host will not remove through");
+        slow.bundle.shut(false);
+        until(|| listed(&caps).iter().any(|agent| agent.state == "refused"));
+        fs::remove_file(&copy).expect("the link gone");
+        fs::rename(&moved, &copy).expect("moved back");
+        *slow.unbuilt.lock().expect("flag") = false;
+        let id = asked.id.clone();
+        if on_terminal {
+            let (rows, cols) = (24, 80);
+            caps.terminal(Action::Agent { id, rows, cols })
+                .expect("opened");
+        } else {
+            caps.restart(PLUGIN, id).expect("started again");
+        }
+        let shown = listed(&caps);
+        assert_eq!(shown.len(), 1, "terminal {on_terminal}: {shown:?}");
+        let seen = (shown[0].state.as_str(), shown[0].refused.as_deref());
+        assert_eq!(seen, ("running", None), "terminal {on_terminal}");
+        caps.stop(PLUGIN, asked.id.clone()).expect("stopped");
+        assert!(caps.held.look().live.is_empty(), "one stop ends the run");
+        assert_eq!(listed(&caps)[0].state, "stopped");
+    }
+}
+
+#[test]
+fn a_run_whose_record_cannot_be_saved_is_ended() {
+    let case = Case::new();
+    let (caps, slow) = provided(&case);
+    let records = caps.held.look().records.folder().to_path_buf();
+    let folder = records.clone();
+    let watched = move |moment| {
+        if moment == Moment::Launched {
+            let closed = fs::Permissions::from_mode(0o500);
+            fs::set_permissions(&folder, closed).expect("closed");
+        }
+    };
+    assert!(caps.moments.set(Box::new(watched)).is_ok());
+    let unsaved = Err(failed("agents_record_write_failed"));
+    let ended = |runs: usize| {
+        let open = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(&records, open).expect("opened again");
+        assert!(caps.held.look().live.is_empty(), "nothing runs unseen");
+        let log = slow.picks.0.lock().expect("log");
+        let released = log.iter().filter(|line| line.starts_with("release"));
+        assert_eq!(released.count(), runs, "each account is given back once");
+    };
+    let task = "fix it".to_owned();
+    let started = caps.start(WORKFLOW_PLUGIN, "p1".into(), "codex".into(), task);
+    assert_eq!(started.map(drop), unsaved);
+    ended(1);
+    let id = listed(&caps)[0].id.clone();
+    assert_eq!(caps.restart(PLUGIN, id.clone()), unsaved, "started again");
+    ended(2);
+    let (rows, cols) = (24, 80);
+    let opened = caps.terminal(Action::Agent { id, rows, cols });
+    assert_eq!(opened.map(drop), unsaved, "opened on a terminal");
+    ended(3);
+}
+
+#[test]
+fn a_start_that_waits_for_its_turn_takes_the_owners_word_to_be_cut_off() {
+    let case = Case::new();
+    let (caps, _slow) = provided(&case);
+    let turn = Arc::new(Door::default());
+    turn.shut(true);
+    let door = Arc::clone(&turn);
+    let watched = move |moment| {
+        if moment == Moment::Turn {
+            door.pass();
+        }
+    };
+    assert!(caps.moments.set(Box::new(watched)).is_ok());
+    let asked = start(&caps, "fix it").expect("answered");
+    turn.reached();
+    assert_eq!(caps.running().expect("counted"), 1);
+    let unasked = caps.close(false);
+    turn.shut(false);
+    assert_eq!(unasked, Err(failed("agents_running")));
+    until(|| listed(&caps).iter().any(|agent| agent.state == "running"));
+    assert_eq!(listed(&caps)[0].id, asked.id, "the task is kept");
 }
 
 /// What a screen's call of the agents answers through the dispatcher.

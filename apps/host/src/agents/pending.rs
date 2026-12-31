@@ -151,6 +151,24 @@ impl Starts {
     }
 }
 
+/// A point of a start or of its caller's wait where a test can hold it or change things.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Moment {
+    /// The start has prepared and not taken the turn yet.
+    Turn,
+    /// The harness runs and its record does not say so yet.
+    Launched,
+    /// The start has ended and its answer is not sent yet.
+    Ended,
+    /// The caller has waited its time out and not looked again.
+    Waited,
+}
+
+/// What a test does at each [`Moment`].
+#[cfg(test)]
+pub(super) type Watched = dyn Fn(Moment) + Send + Sync;
+
 /// Ends a start however its thread ends, so none stays starting for good.
 struct Ending {
     caps: Arc<AgentCaps>,
@@ -176,6 +194,14 @@ impl Drop for Ending {
 }
 
 impl AgentCaps {
+    /// Lets a test act at a point of a start. Input: the point.
+    #[cfg(test)]
+    pub(super) fn at(&self, moment: Moment) {
+        if let Some(watched) = self.moments.get() {
+            watched(moment);
+        }
+    }
+
     /// Keeps the provider's own shared handle, which a start needs to go on behind its call.
     pub(crate) fn share(self: &Arc<Self>) {
         let _ = self.me.set(Arc::downgrade(self));
@@ -266,6 +292,8 @@ impl AgentCaps {
             let _scope = ending.caps.scoped();
             let caps = Arc::clone(&ending.caps);
             let answer = caps.start_as(born, project, harness, task, screen, Role::Agent);
+            #[cfg(test)]
+            ending.caps.at(Moment::Ended);
             ending.end(answer);
         };
         std::thread::Builder::new()
@@ -275,11 +303,15 @@ impl AgentCaps {
         if let Ok(answer) = answered.recv_timeout(self.answer_within) {
             return answer;
         }
+        #[cfg(test)]
+        self.at(Moment::Waited);
         let mut held = self.held.look();
         if let Ok(answer) = answered.try_recv() {
             return answer;
         }
-        held.starts.tell(&id).ok_or_else(|| failed(LOST))
+        let going = held.starts.tell(&id);
+        let launched = || held.records.get(&id).map(Self::view);
+        going.or_else(launched).ok_or_else(|| failed(LOST))
     }
 }
 
