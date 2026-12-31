@@ -1,7 +1,8 @@
 use std::cell::{Cell, OnceCell, RefCell};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -82,11 +83,9 @@ const CHANGE_WITHIN: Duration = Duration::from_secs(240);
 /// What git says of a folder it cannot open, before its name.
 const UNOPENED: &[u8] = b"warning: could not open directory '";
 
-/// How git ends that line for a folder it may not open, the one kind it passes over rightly.
-const DENIED: &[u8] = b"': Permission denied";
-
-/// The bytes git keeps of one warning, its line end left out. A longer one is cut.
-const WARNING_BYTES_MAX: usize = 4095;
+/// How git ends that line for a folder whose rights keep it out, the kinds it may pass over
+/// rightly.
+const DENIED: [&[u8]; 2] = [b"': Permission denied", b"': Operation not permitted"];
 
 /// The most memory the processes of one git run hold together. A merge of a text file of short
 /// lines holds about ten times its size, so files of up to about 200 MB merge.
@@ -239,25 +238,67 @@ fn starved(code: i32, said: &Said) -> bool {
     code == DIED && lines.any(|line| line.starts_with(STARVED))
 }
 
-/// Whether git may have passed over a folder, which it only warns of. Yes for one it could not
-/// open for any reason but its rights, also where its name breaks the warning into lines or the
-/// warning is cut, and where some of what git said was lost. Input: what it said.
-fn passed_over(said: &Said) -> bool {
+/// The folders git may have printed as `printed`, where `?` also stands for a control byte of a
+/// name. Inputs: the working folder and the printed path. Output: every such path.
+fn printed_as(root: &Path, printed: &[u8]) -> Vec<PathBuf> {
+    let parts = printed.split(|byte| *byte == b'/');
+    let mut found = vec![root.to_path_buf()];
+    for part in parts.filter(|part| !part.is_empty()) {
+        let same = |name: &[u8]| {
+            let mut bytes = name.iter().zip(part);
+            name.len() == part.len()
+                && bytes.all(|(n, p)| n == p || *p == b'?' && n.is_ascii_control())
+        };
+        let step = |folder: PathBuf| match part.contains(&b'?') {
+            false => vec![folder.join(OsStr::from_bytes(part))],
+            true => fs::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| same(entry.file_name().as_bytes()))
+                .map(|entry| entry.path())
+                .collect(),
+        };
+        found = found.into_iter().flat_map(step).collect();
+    }
+    found
+}
+
+/// Whether a warning names a folder the host too is refused for its rights, which a name git
+/// broke off does not. Inputs: the working folder and the warning up to its ending.
+fn refused(root: &Path, warning: &[u8]) -> bool {
+    let shut = |folder: &PathBuf| {
+        fs::read_dir(folder).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied)
+    };
+    DENIED
+        .iter()
+        .find_map(|end| warning.strip_suffix(*end))
+        .and_then(|rest| rest.strip_prefix(UNOPENED))
+        .filter(|name| name.ends_with(b"/"))
+        .map(|name| printed_as(root, name))
+        .is_some_and(|found| !found.is_empty() && found.iter().all(shut))
+}
+
+/// Whether git may have passed over a folder, which it only warns of. No only where every such
+/// warning ends on the refusal of a folder the host cannot read either, and all git said was
+/// kept. Inputs: what it said and the working folder.
+fn passed_over(said: &Said, root: &Path) -> bool {
     const ENDS: [&[u8]; 3] = [
         b": File name too long",
         b": Too many open files",
         b": Too many open files in system",
     ];
-    let (mut at, mut open) = (0, false);
+    let (mut at, mut open) = (0, None);
     let unread = said.data.split(|byte| *byte == b'\n').any(|line| {
-        let starts = line.starts_with(UNOPENED);
-        let cut = starts && said.data.get(at + WARNING_BYTES_MAX) == Some(&b'\n');
-        at += line.len() + 1;
-        let unended = starts && open;
-        open = (open || starts) && !line.ends_with(DENIED);
-        cut || unended || ENDS.iter().any(|end| line.ends_with(end))
+        let (start, end) = (at, at + line.len());
+        at = end + 1;
+        open = open.or(line.starts_with(UNOPENED).then_some(start));
+        if open.is_some_and(|from| refused(root, &said.data[from..end])) {
+            open = None;
+        }
+        ENDS.iter().any(|end| line.ends_with(end))
     });
-    !said.whole || unread || open
+    !said.whole || unread || open.is_some()
 }
 
 impl Ran {
@@ -438,7 +479,7 @@ impl<'a> Git<'a> {
             packed: packs < PACKS_MAX,
         })?;
         let (_, said) = staged.heard()?;
-        match passed_over(&said) {
+        match passed_over(&said, &lease.path) {
             true => Err(UNREAD),
             false => Ok(()),
         }
