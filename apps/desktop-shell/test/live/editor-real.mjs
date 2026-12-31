@@ -107,10 +107,7 @@ try {
       approved = Date.now();
       await until("the sheet or the saved choice", () => page(`return document.querySelector(".ask-panel .btn.primary:not(:disabled)") !== null
         || !document.querySelector(".frame-main").innerText.includes("Not saved yet.")`));
-      if (await page(`return document.querySelector(".ask-panel") !== null`)) {
-        approved = Date.now();
-        await agree(app);
-      }
+      if (await page(`return document.querySelector(".ask-panel") !== null`)) approved = await agree(app);
       await until("the saved choice", async () => !(await app.text()).includes("Not saved yet."));
       await settled(app);
     } else {

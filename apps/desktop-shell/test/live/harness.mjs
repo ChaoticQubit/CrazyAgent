@@ -63,8 +63,8 @@ export async function settled(app) {
 }
 
 /** Answers yes on the owner's sheet as a person does: reads it to its end with Page Down, presses
- * its button and sees it go. Input: the app. Output: nothing, or a failure with the sheet's own
- * words for why it is not confirmed. */
+ * its button and sees it go. Input: the app. Output: when the button was pressed, or a failure
+ * with the sheet's own words for why it is not confirmed. */
 export async function agree(app) {
   const sheet = async () => JSON.parse(await app.page(`
     const button = document.querySelector(".ask-panel .btn.primary");
@@ -85,12 +85,14 @@ export async function agree(app) {
       await app.send("stroke", PAGE_DOWN);
       return false;
     });
+    const pressed = Date.now();
     await app.tap(open.verb, ".ask-panel");
     await until("the sheet to close", async () => {
       const now = await sheet();
       says = now?.says ?? says;
       return now === null;
     });
+    return pressed;
   } catch (error) {
     console.error(`the owner's sheet says: ${says}`);
     throw error;
