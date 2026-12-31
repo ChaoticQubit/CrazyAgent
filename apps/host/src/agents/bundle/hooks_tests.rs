@@ -387,13 +387,13 @@ fn hooks_codex_did_not_take_are_told_to_the_owner_until_a_start_that_takes_them(
         .start(PLUGIN, "p1".into(), "codex".into(), "do".into())
         .expect("started");
     let one = "Codex did not take one of this agent's hooks, so it does not run.\n\n";
-    let until = Instant::now() + Duration::from_secs(60);
-    assert!(
-        poll_until(until, || read(&agent.id).starts_with(one)),
-        "{}",
-        read(&agent.id)
-    );
-    let settled = |answer: &str| {
+    let told = |start: &str| {
+        let until = Instant::now() + Duration::from_secs(60);
+        let there = poll_until(until, || read(&agent.id).starts_with(start));
+        assert!(there, "{}", read(&agent.id));
+    };
+    told(one);
+    let settled = |answer: &str, start: &str| {
         caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
         answers(answer);
         caps.restart(PLUGIN, agent.id.clone()).expect("restarted");
@@ -401,16 +401,12 @@ fn hooks_codex_did_not_take_are_told_to_the_owner_until_a_start_that_takes_them(
         caps.send(PLUGIN, agent.id.clone(), "more".into())
             .expect("sent");
         owner.case.printed(&agent, "turn-done-4");
-        read(&agent.id)
+        told(start);
     };
-    let whole = settled(&listing(["trusted", "trusted"]));
-    assert!(
-        whole.starts_with("# Project context from CrazyAgent"),
-        "{whole}"
-    );
-    let refused = settled(r#""error":{"code":-32600,"message":"unknown"}"#);
+    let whole = "# Project context from CrazyAgent";
+    settled(&listing(["trusted", "trusted"]), whole);
     let unsaid = "Codex did not say whether it took this agent's hooks, so they may not run.\n\n";
-    assert!(refused.starts_with(unsaid), "{refused}");
+    settled(r#""error":{"code":-32600,"message":"unknown"}"#, unsaid);
     caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
 }
 
