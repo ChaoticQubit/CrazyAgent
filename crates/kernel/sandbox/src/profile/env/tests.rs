@@ -108,3 +108,70 @@ fn the_ask_variable_holds_only_a_run_token_of_its_own_shape() {
         assert!(!allowed(refused), "{refused}");
     }
 }
+
+/// A tool cache variable the sandbox set stays the only one of its name in any letter case,
+/// since pnpm and npm read them so.
+#[test]
+fn a_harness_tool_cache_variable_in_another_case_does_not_reach_the_agent() {
+    use std::ffi::OsStr;
+    let base = [
+        ("pnpm_config_store_dir", OsStr::new("/cache/pnpm-store")),
+        ("pnpm_config_cache_dir", OsStr::new("/cache/pnpm")),
+        (
+            "pnpm_config_package_import_method",
+            OsStr::new("clone-or-copy"),
+        ),
+    ];
+    let harness = [
+        ("PNPM_CONFIG_STORE_DIR", "/elsewhere/store"),
+        ("Pnpm_Config_Cache_Dir", "/elsewhere/cache"),
+        ("PNPM_CONFIG_PACKAGE_IMPORT_METHOD", "hardlink"),
+    ]
+    .map(|(name, value)| (OsStr::new(name), Some(OsStr::new(value))));
+    let env = agent_process_env(&base, harness).unwrap();
+    for (name, value) in base {
+        let held: Vec<_> = env
+            .iter()
+            .filter(|(known, _)| known.eq_ignore_ascii_case(name))
+            .collect();
+        assert_eq!(held, [&(name.into(), value.to_owned())]);
+    }
+}
+
+/// A fixed agent home variable is the only one of its name in any letter case, since npm reads
+/// its user config name so; the owner's terminal keeps what the owner's variables spell.
+#[test]
+fn a_harness_agent_home_variable_in_another_case_does_not_reach_the_agent() {
+    use crate::profile::consts::AGENT_HOME_ENV;
+    use std::ffi::OsStr;
+    let harness = [
+        ("npm_config_userconfig", "/elsewhere/npmrc"),
+        ("pythonnousersite", "0"),
+        ("Npm_Config_Registry", "https://registry.example"),
+    ];
+    let given = || harness.map(|(name, value)| (OsStr::new(name), Some(OsStr::new(value))));
+    let agent = agent_process_env(&[], given()).unwrap();
+    let held = |env: &[(std::ffi::OsString, std::ffi::OsString)], name: &str| {
+        env.iter()
+            .filter(|(known, _)| known.eq_ignore_ascii_case(name))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for (name, value) in AGENT_HOME_ENV {
+        assert_eq!(held(&agent, name), [(name.into(), value.into())]);
+    }
+    let git = [(
+        OsStr::new("Git_Config_Global"),
+        Some(OsStr::new("/elsewhere")),
+    )];
+    assert!(agent_process_env(&[], git).is_err());
+    let owner = owner_terminal_env(&[], given()).unwrap();
+    for (name, value) in harness {
+        assert_eq!(held(&owner, name), [(name.into(), value.into())]);
+    }
+    let control = harness[2];
+    assert_eq!(
+        held(&agent, control.0),
+        [(control.0.into(), control.1.into())]
+    );
+}

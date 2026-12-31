@@ -233,18 +233,36 @@ impl Store {
         if !has_room(&worktree)? {
             return Ok(false);
         }
-        match rustix::fs::mkdirat(&worktree, FOLDER, Mode::from_raw_mode(0o755)) {
+        self.put(&kept, &graph, &worktree, before)
+    }
+
+    /// What [`Store::place`] does once it has seen that the worktree has room. Inputs: the kept
+    /// folder, its graph, the open worktree and what the kept graph was built from. Output: as
+    /// [`Store::place`].
+    pub(super) fn put(
+        &self,
+        kept: &Below,
+        graph: &File,
+        worktree: &Below,
+        before: Option<Ended>,
+    ) -> Result<bool, Unplaced> {
+        match rustix::fs::mkdirat(worktree, FOLDER, Mode::from_raw_mode(0o755)) {
             Err(rustix::io::Errno::EXIST) => {}
             made => made?,
         }
-        let filled = filled(&kept, &graph, &worktree).map(|()| self.built() == before);
+        let mut made = Vec::new();
+        let filled = filled(kept, graph, worktree, &mut made).map(|()| self.built() == before);
         if matches!(filled, Ok(true)) {
             return Ok(true);
         }
         let gone = worktree
             .below(FOLDER.as_bytes())
             .and_then(|folder| folder.ok_or(ErrorKind::NotADirectory.into()))
-            .and_then(|folder| without_files(&worktree, &folder, &|_| false));
+            .and_then(|folder| {
+                without_files(worktree, &folder, &|name| {
+                    !made.iter().any(|ours: &&str| ours.as_bytes() == name)
+                })
+            });
         let stays = gone.is_err();
         match filled {
             Err(error) => Err(Unplaced { error, stays }),
@@ -274,13 +292,19 @@ pub(super) fn has_room(worktree: &Below) -> io::Result<bool> {
 }
 
 /// Copies the kept files into the graph's folder in a worktree. Inputs: the kept folder, its
-/// graph and the open worktree.
-fn filled(kept: &Below, graph: &File, worktree: &impl std::os::fd::AsFd) -> io::Result<()> {
+/// graph, the open worktree and the list each file is put on once it is in the folder, whole or
+/// not.
+fn filled(
+    kept: &Below,
+    graph: &File,
+    worktree: &impl std::os::fd::AsFd,
+    made: &mut Vec<&'static str>,
+) -> io::Result<()> {
     let folder = rustix::fs::openat(worktree, FOLDER, OPEN, Mode::empty())?;
-    copied(graph, &folder, GRAPH)?;
+    copied(graph, &folder, GRAPH, made)?;
     for name in FILES.into_iter().filter(|name| *name != GRAPH) {
         if let Some(file) = kept.file(name.as_bytes())? {
-            copied(&file, &folder, name)?;
+            copied(&file, &folder, name, made)?;
         }
     }
     Ok(())
@@ -385,23 +409,36 @@ fn put_note(below: &Below, name: &str, ended: &Ended) -> io::Result<()> {
 }
 
 /// Copies an open file to a new name in an open folder, sharing its blocks where the disk can.
-fn copied(from: &File, folder: &impl std::os::fd::AsFd, name: &str) -> io::Result<()> {
+/// The name goes on `made` once the file is there, also when the copy then fails.
+fn copied(
+    from: &File,
+    folder: &impl std::os::fd::AsFd,
+    name: &'static str,
+    made: &mut Vec<&'static str>,
+) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use rustix::fs::CloneFlags;
         if rustix::fs::fclonefileat(from, folder, name, CloneFlags::NOFOLLOW).is_ok() {
+            made.push(name);
             return Ok(());
         }
     }
-    written(from, folder, name)
+    written(from, folder, name, made)
 }
 
 /// The largest file written out in full while an agent starts.
 pub(super) const WRITTEN_BYTES_MAX: u64 = 16 * 1024 * 1024;
 
 /// Writes an open file out in full under a new name in an open folder. Inputs: the file, the
-/// folder and the name. Output: done, or why not, a file over [`WRITTEN_BYTES_MAX`] included.
-pub(super) fn written(from: &File, folder: &impl std::os::fd::AsFd, name: &str) -> io::Result<()> {
+/// folder, the name and the list the name goes on once the file is there, also when the writing
+/// then fails. Output: done, or why not, a file over [`WRITTEN_BYTES_MAX`] included.
+pub(super) fn written(
+    from: &File,
+    folder: &impl std::os::fd::AsFd,
+    name: &'static str,
+    made: &mut Vec<&'static str>,
+) -> io::Result<()> {
     if from.metadata()?.len() > WRITTEN_BYTES_MAX {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
@@ -416,5 +453,6 @@ pub(super) fn written(from: &File, folder: &impl std::os::fd::AsFd, name: &str) 
         NEW,
         Mode::from_raw_mode(0o644),
     )?);
+    made.push(name);
     io::copy(&mut from.take(WRITTEN_BYTES_MAX), &mut to).map(|_| ())
 }
