@@ -238,6 +238,7 @@ impl Project {
         for (name, packed) in [("a.txt", true), ("c.txt", false)] {
             copied(name);
             run(Verb::StageAll {
+                eol: false,
                 lease: lease(),
                 packed,
             });

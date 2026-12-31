@@ -194,11 +194,14 @@ pub(crate) struct Git<'a> {
     hooks: RefCell<Vec<Hooks>>,
 }
 
-/// The names of the hooks the settings held when they were read in one git folder, and whether
-/// git reads the same settings in each other git folder of the project.
+/// The names of the hooks the settings held when they were read in one git folder, whether they
+/// have git refuse a line ending change it could not undo, whether git may read other settings in
+/// another git folder of the project, and whether these hold in every one.
 struct Hooks {
     gitdir: PathBuf,
     everywhere: bool,
+    differs: bool,
+    safecrlf: bool,
     names: Vec<String>,
 }
 
@@ -482,6 +485,7 @@ impl<'a> Git<'a> {
                 .count()
         });
         let staged = self.run(&Verb::StageAll {
+            eol: self.safecrlf(lease)?,
             lease: lease.clone(),
             packed: packs < PACKS_MAX,
         })?;
@@ -886,8 +890,11 @@ impl<'a> Git<'a> {
         })?;
         let settings = ran.unwarned()?;
         let names = landing::hooks::named(&settings).map_err(|_| RUNS_PROGRAMS)?;
+        let differs = differ_by_folder(&settings);
         self.hooks.borrow_mut().push(Hooks {
-            everywhere: self.shares(&lease.gitdir) && !differ_by_folder(&settings),
+            everywhere: self.shares(&lease.gitdir) && !differs,
+            differs,
+            safecrlf: refuses_loss(&settings),
             gitdir: lease.gitdir.clone(),
             names,
         });
@@ -908,6 +915,12 @@ impl<'a> Git<'a> {
             return Ok(Vec::new());
         }
         let lease = verb.written().cloned().unwrap_or_else(|| self.whole());
+        self.read_in(&lease, |read| read.names.clone())
+    }
+
+    /// What `take` takes from the settings of a git folder, read there unless they were already.
+    /// Inputs: the lease and `take`. Output: what it took, or the failure of [`Git::settings`].
+    fn read_in<T>(&self, lease: &Lease, take: impl Fn(&Hooks) -> T) -> Result<T, &'static str> {
         let known = || {
             let read = self.hooks.borrow();
             let mut last_first = read.iter().rev();
@@ -915,12 +928,21 @@ impl<'a> Git<'a> {
                 .find(|read| {
                     read.gitdir == lease.gitdir || (read.everywhere && self.shares(&lease.gitdir))
                 })
-                .map(|read| read.names.clone())
+                .map(&take)
         };
         if known().is_none() {
-            self.settings(&lease)?;
+            self.settings(lease)?;
         }
         known().ok_or(FAILED)
+    }
+
+    /// Whether staging in a git folder refuses a line ending change that could not be undone: its
+    /// own settings ask for that, or the project's do where the two may differ, so that a copy's
+    /// settings never lift what the project asks. Input: the lease. Output: the answer, or the
+    /// failure of [`Git::settings`].
+    fn safecrlf(&self, lease: &Lease) -> Result<bool, &'static str> {
+        let (own, differs) = self.read_in(lease, |read| (read.safecrlf, read.differs))?;
+        Ok(own || (differs && self.read_in(&self.whole(), |read| read.safecrlf)?))
     }
 
     /// Makes the project's `worktrees` folder under its state folder, refusing a link or a
@@ -987,6 +1009,22 @@ pub(crate) fn names_no_program(settings: &[u8]) -> Result<(), &'static str> {
         return Err(RUNS_PROGRAMS);
     }
     Ok(())
+}
+
+/// Whether listed settings have git refuse a line ending change it could not undo. The last
+/// `core.safecrlf` holds; any value but one that is false or `warn` asks for it, and so does the
+/// key with no value. Input: the settings. Output: the answer.
+fn refuses_loss(settings: &[u8]) -> bool {
+    const NOT: [&[u8]; 6] = [b"", b"0", b"false", b"no", b"off", b"warn"];
+    let mut held = settings.split(|byte| *byte == 0).filter_map(|entry| {
+        let mut parts = entry.splitn(2, |byte| *byte == b'\n');
+        let key = parts.next()?;
+        key.eq_ignore_ascii_case(b"core.safecrlf")
+            .then(|| parts.next())
+    });
+    held.next_back().is_some_and(|value| {
+        value.is_none_or(|value| !NOT.iter().any(|not| value.eq_ignore_ascii_case(not)))
+    })
 }
 
 /// Whether git may read other settings in another git folder of the same project: a file is

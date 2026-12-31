@@ -302,11 +302,12 @@ pub enum Verb {
     },
     Branches,
     /// Stages all of a working copy; `packed` writes the new contents as one pack, not as a
-    /// file each. Git is kept from warning of each file's line endings and of each repository
-    /// inside, so that what it says stays short.
+    /// file each. `eol` has git refuse a line ending change it could not undo; without it,
+    /// git warns of no line ending, and it never warns of a repository inside.
     StageAll {
         lease: Lease,
         packed: bool,
+        eol: bool,
     },
     WriteTree {
         lease: Lease,
@@ -665,12 +666,12 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             fixed(&["config", "--null", "--list"])
         }
         Verb::Branches => fixed(&["for-each-ref", "--format=%(refname)", "refs/heads/"]),
-        Verb::StageAll { lease, packed } => {
+        Verb::StageAll { lease, packed, eol } => {
             words.extend(scoped(lease)?);
             if *packed {
                 words.extend(fixed(&["-c", "core.bigFileThreshold=1"]));
             }
-            words.extend(fixed(&["-c", "core.safecrlf=false"]));
+            words.extend(["-c".into(), format!("core.safecrlf={eol}")]);
             fixed(&["add", "--no-warn-embedded-repo", "-A"])
         }
         Verb::WriteTree { lease } => {
