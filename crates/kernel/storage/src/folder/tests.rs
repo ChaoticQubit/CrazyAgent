@@ -20,7 +20,6 @@ fn a_path_that_could_leave_the_folder_is_refused() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn only_the_names_below_the_folder_are_listed() {
     let outer = tempfile::tempdir().expect("a folder");
@@ -40,7 +39,6 @@ fn only_the_names_below_the_folder_are_listed() {
     assert_eq!(below.names(b"a").expect("a folder below"), []);
 }
 
-#[cfg(unix)]
 #[test]
 fn no_more_names_are_listed_than_asked_for() {
     let held = tempfile::tempdir().expect("a folder");
