@@ -216,6 +216,38 @@ mod tests {
     }
 
     #[test]
+    fn every_path_outside_the_project_gets_one_refusal_whether_it_exists_or_not() {
+        let (temp, root) = project();
+        let outside = fs::canonicalize(temp.path()).unwrap();
+        put(&outside, "other/key");
+        for (target, link) in [
+            ("other", "out"),
+            ("gone", "dangling"),
+            ("other/key", "file"),
+        ] {
+            std::os::unix::fs::symlink(outside.join(target), root.join(link)).unwrap();
+        }
+        for path in [
+            outside.join("other"),
+            outside.join("other/key"),
+            outside.join("gone"),
+            outside.join("other/key/under"),
+            root.join("../gone"),
+            root.join("gone/../../gone"),
+            root.join("out"),
+            root.join("out/gone"),
+            root.join("out/.."),
+            root.join("dangling"),
+            root.join("dangling/more"),
+            root.join("file"),
+        ] {
+            let refused = tracked(&root, path.to_str().unwrap());
+            let code = "hidden_path_outside_project".to_owned();
+            assert_eq!(refused, Err(Refusal::Rejected { code }), "{path:?}");
+        }
+    }
+
+    #[test]
     fn a_folder_that_cannot_be_hidden_is_refused_as_a_save_refuses_it() {
         let (_temp, root) = project();
         let code = |folder: &Path| match tracked(&root, folder.to_str().unwrap()) {
