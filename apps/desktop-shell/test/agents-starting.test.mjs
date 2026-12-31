@@ -140,3 +140,16 @@ test("a retry refused in time beside a late refusal offers the pools once", asyn
   assert.ok(texts(page).filter((line) => line === SENTENCE).length >= 2, texts(page).join("|"));
   assert.equal(POOLS(page), 1);
 });
+
+test("a start refused late for its program says what to do about the program", async () => {
+  for (const [code, words] of [
+    ["exec_program_missing", /Install Claude Code or Codex/u],
+    ["exec_program_replaceable", /could replace the program[^]*only you and administrators/u],
+    ["exec_program_second_name", /second name on this disk[^]*install it again with npm/u],
+  ]) {
+    const items = [agent("ag-1", "refused", { refused: code })];
+    const plugin = await loadPlugin("agents-ui", fixtures(() => items));
+    const shown = texts((await draw(plugin, "tui")).page);
+    assert.ok(shown.some((line) => words.test(line)), `${code}: ${shown.join("|")}`);
+  }
+});
