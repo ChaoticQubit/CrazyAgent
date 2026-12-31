@@ -11,8 +11,18 @@ struct Case {
     data: PathBuf,
 }
 
+/// A new folder outside the user's own, whose hidden and application folders are refused; on
+/// Windows the usual one for passing files is in there.
+fn outside_the_users() -> tempfile::TempDir {
+    if cfg!(windows) {
+        tempfile::tempdir_in(std::env::var_os("PUBLIC").unwrap()).unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    }
+}
+
 fn case() -> Case {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = outside_the_users();
     let base = fs::canonicalize(dir.path()).unwrap();
     let (home, data) = (base.join("Projects"), base.join("data"));
     fs::create_dir(&home).unwrap();
