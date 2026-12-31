@@ -14,6 +14,7 @@ use crate::spec::{self, Harness, PATH_BYTES_MAX};
 /// What the served calls read and write through the bound host.
 pub(crate) trait Shelf {
     fn find(&mut self, program: &str) -> Result<Vec<Program>, Refusal>;
+    fn refused(&mut self, program: &str) -> Result<Option<String>, Refusal>;
     fn get(&mut self, key: &str) -> Result<Option<Vec<u8>>, Refusal>;
     fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), Refusal>;
     fn remove(&mut self, key: &str) -> Result<(), Refusal>;
@@ -25,6 +26,10 @@ struct Bus<'a>(&'a dyn sdk::Host);
 impl Shelf for Bus<'_> {
     fn find(&mut self, program: &str) -> Result<Vec<Program>, Refusal> {
         programs::find(self.0, String::from(program))
+    }
+
+    fn refused(&mut self, program: &str) -> Result<Option<String>, Refusal> {
+        programs::refused(self.0, String::from(program))
     }
 
     fn get(&mut self, key: &str) -> Result<Option<Vec<u8>>, Refusal> {
@@ -136,6 +141,13 @@ pub(crate) fn find(host: &mut dyn Shelf, id: &str) -> Result<HarnessFound, Refus
     })
 }
 
+/// The file or folder someone else could change, for which a harness on this computer is not
+/// started. Inputs: the host and the id. Output: the path, none when nothing was passed over,
+/// or `harness_unknown`.
+pub(crate) fn refused(host: &mut dyn Shelf, id: &str) -> Result<Option<String>, Refusal> {
+    host.refused(known(id)?.programs[0])
+}
+
 /// Saves the file the owner chose for a harness, or with none clears the choice. A file is
 /// taken only when this computer's own search returns it now. Inputs: the host, the id and
 /// the path. Output: what a find answers afterwards, or `harness_unknown` or the path
@@ -201,6 +213,17 @@ impl Serve for Harnesses {
         id: String,
     ) -> Result<HarnessFound, Refusal> {
         find(&mut Bus(host), &id)
+    }
+
+    /// Names what keeps a harness from starting. Inputs: the bound host, the caller and the
+    /// id. Output: the file or folder someone else could change, none, or the refusal.
+    fn refused(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+    ) -> Result<Option<String>, Refusal> {
+        refused(&mut Bus(host), &id)
     }
 
     /// Saves or clears the chosen file of a harness and emits `HarnessPathChosen`. Inputs:

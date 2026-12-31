@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 
 /// The host's usage line, which both the help form and a usage error print.
 const USAGE: &str = "usage: crazyagent-host";
+/// The variable in which a test names the account its host is to believe runs it.
+const RUN_BY: &str = "CRAZYAGENT_TEST_RUN_BY";
 
 /// How long a row waits for a line of a child's stderr or for the end of a stream, far above
 /// any limit a start sets.
@@ -969,6 +971,54 @@ fn ends_told(mut host: Host, code: &str, words: &str) {
     let line = said.iter().find_map(|line| line.strip_prefix("host_says "));
     assert!(line.is_some_and(|line| line.starts_with(words)), "{said:?}");
     assert_eq!(host.child.wait().unwrap().code(), Some(1));
+}
+
+/// A host an administrator runs, or one whose account Windows does not tell, ends before it
+/// makes anything, in the words the shell shows its owner.
+#[test]
+fn a_host_run_as_administrator_makes_nothing_and_says_why() {
+    for (by, code, words) in [
+        (
+            "administrator",
+            "host_run_as_administrator",
+            "CrazyAgent runs as administrator, so it didn't start.",
+        ),
+        (
+            "always_administrator",
+            "host_always_administrator",
+            "This Windows account always runs programs as administrator, so CrazyAgent didn't start.",
+        ),
+        (
+            "unknown",
+            "host_account_unread",
+            "CrazyAgent can't tell whether it runs as administrator, so it didn't start.",
+        ),
+    ] {
+        let (_folder, base) = fixture_base();
+        let before = listed(&base);
+        let mut command = host_command(&base, &[]);
+        command.env(RUN_BY, by);
+        ends_told(Host::of(command), code, words);
+        assert_eq!(listed(&base), before);
+    }
+}
+
+/// The login service's host ends well when an administrator runs it, so the service manager
+/// does not start it again and again.
+#[test]
+fn a_service_host_run_as_administrator_is_not_started_again() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut command = host_command(&base, &["engine", "--home", root.to_str().unwrap()]);
+    command
+        .env(RUN_BY, "administrator")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let done = spawn_gate::output(&mut command).unwrap();
+    assert_eq!(done.status.code(), Some(0));
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(said.ends_with("host_run_as_administrator\n"), "{said}");
+    assert!(!root.exists());
 }
 
 #[test]

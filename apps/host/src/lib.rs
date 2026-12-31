@@ -105,6 +105,8 @@ pub mod serving;
 /// The host's client sessions: single-use tokens, open sessions and the `after` poll over the
 /// store's plugin events.
 pub mod session;
+/// What the host checks before it starts.
+mod start_checks;
 /// The host's own store in its state root: made on first start, read by the client sessions.
 pub mod store;
 /// The owner's plugin switches, read from the host's store: which bundled plugins the

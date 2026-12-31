@@ -82,7 +82,7 @@ impl Pushing {
         let (id, _) = secrets.keep("github", "token", &token, hosts).unwrap();
         let setup = Setup {
             web: self.server.web(),
-            git: Box::new(|| Some(vec!["/usr/bin/git".into()])),
+            git: Box::new(|| Ok(vec!["/usr/bin/git".into()])),
             limits: self.limits,
             ..rig.setup(Cli::none())
         };

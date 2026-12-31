@@ -224,6 +224,10 @@ fn each_none_provider_answers_provider_absent() {
         sdk::generated::programs::Provide::elsewhere(none.programs, "plugin", String::new())
             .map(drop),
     );
+    seen(
+        sdk::generated::programs::Provide::refused(none.programs, "plugin", String::new())
+            .map(drop),
+    );
     seen(sdk::generated::programs::Provide::pin(none.programs, "plugin", String::new()).map(drop));
     seen(
         sdk::generated::exec::Provide::start(
