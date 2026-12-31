@@ -3,6 +3,7 @@ use super::{FAILING, FIRST, PATIENCE, ROLE, created, exit_within, own, printed, 
 use crazyagent_win_sandbox::request::PIPES_FLAG;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// The longest a program that is to be ended is waited for, in milliseconds.
@@ -21,8 +22,13 @@ fn started() -> String {
 /// In the box: fills the error output it shares with the helper until nobody takes more, starts a
 /// program the helper ends and names there, and ends itself.
 pub fn flood() {
-    std::thread::spawn(|| while std::io::stderr().write_all(&[b'.'; 512]).is_ok() {});
-    std::thread::sleep(Duration::from_secs(1));
+    let (wrote, written) = mpsc::channel();
+    std::thread::spawn(move || {
+        while std::io::stderr().write_all(&[b'.'; 512]).is_ok() {
+            wrote.send(()).unwrap();
+        }
+    });
+    while written.recv_timeout(Duration::from_secs(1)).is_ok() {}
     println!("STARTED {}", started());
     std::process::exit(0);
 }
