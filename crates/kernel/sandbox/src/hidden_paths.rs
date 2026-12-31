@@ -236,10 +236,11 @@ pub fn checked(text: &str, project_root: &Path) -> Result<PathBuf, &'static str>
     }
     let root = canonical(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let inside = |path: &Path| path.starts_with(&root) && path != root;
-    if !inside(&landing(typed)) {
+    let led = landing(typed);
+    if !inside(&led) {
         return Err("hidden_path_outside_project");
     }
-    let real = canonical(typed).map_err(|_| "hidden_path_missing")?;
+    let real = canonical(&led).map_err(|_| "hidden_path_missing")?;
     if !real.is_dir() {
         return Err("hidden_path_not_folder");
     }
@@ -503,6 +504,25 @@ mod tests {
             checked("relative/notes", root.path()),
             Err("hidden_path_not_absolute")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_back_through_an_outside_folder_is_judged_alike_whether_it_is_there() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(scratch.path()).unwrap();
+        let [root, outside] = ["project", "outside"].map(|name| base.join(name));
+        let private = root.join("private");
+        fs::create_dir_all(&private).unwrap();
+        fs::create_dir_all(outside.join("folder")).unwrap();
+        fs::write(outside.join("file"), "x").unwrap();
+        for through in ["folder", "file", "missing"] {
+            let back = format!("{}/{through}/../../project", outside.display());
+            let answer = checked(&format!("{back}/private"), &root);
+            assert_eq!(answer, Ok(private.clone()), "{through}");
+            let gone = checked(&format!("{back}/gone"), &root);
+            assert_eq!(gone, Err("hidden_path_missing"), "{through}");
+        }
     }
 
     #[test]
