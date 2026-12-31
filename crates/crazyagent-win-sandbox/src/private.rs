@@ -5,6 +5,13 @@ use crate::dacl::{
 };
 
 #[cfg(windows)]
+pub use crate::win::below::{
+    Listed, again, create_private_file_at, delete_read_only, has_own_list, has_private_list,
+    link_of, list_again, listed, local_ntfs, open_up_at,
+};
+#[cfg(windows)]
+pub use crate::win::bounded::bounded;
+#[cfg(windows)]
 pub use crate::win::private::{
     Kind, Mode, Stat, check, clear_read_only, create_at, create_folder_at, delete, dir,
     dir_deletable, facts, file, file_deletable, free, has_named_stream, identity, lock, names,
