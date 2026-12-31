@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use sdk::Refusal;
 
-use super::{is_settings, stamp};
+use super::{CLOCK_STEP, is_settings, stamp, stamped};
 use crate::agents::tests::Case;
 
 /// A project with git's settings and a copy that holds a file, a folder and a link out of it.
@@ -65,6 +66,26 @@ fn a_stamp_changes_with_every_write_in_a_copy_and_only_then() {
         assert!(now.is_some() && now != last, "{what}");
         last = now;
     }
+}
+
+#[test]
+fn a_stamp_is_given_only_once_a_later_write_would_leave_another_time() {
+    let (_held, root, copy) = copy();
+    let file = copy.join("deep/er/file");
+    fs::write(&file, "two").unwrap();
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    assert!(stamp(&root, &copy).is_some());
+    let old = SystemTime::now().duration_since(written).unwrap();
+    assert!(old >= CLOCK_STEP, "a stamp of a write {old:?} old");
+}
+
+#[test]
+fn a_stamp_of_a_copy_that_stays_just_written_is_never_given_twice() {
+    let (_held, root, copy) = copy();
+    let behind = || SystemTime::now() - Duration::from_secs(3600);
+    let first = stamped(&root, &copy, behind);
+    assert!(first.is_some());
+    assert_ne!(first, stamped(&root, &copy, behind));
 }
 
 #[test]

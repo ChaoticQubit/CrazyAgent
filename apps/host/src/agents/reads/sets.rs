@@ -3,6 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use kernel_processes::exec::KEPT_BYTES_MAX;
 use landing::Verb;
@@ -34,6 +35,10 @@ const TEXT_UNREAD: &str = "ide_change_unread";
 /// How deep a copy's folders are looked at, and how many of its entries.
 const DEPTH_MAX: usize = 64;
 const ENTRIES_MAX: usize = 500_000;
+
+/// Longer than one step of the clock a system stamps a file's times with: two writes within a
+/// step can leave the same times.
+const CLOCK_STEP: Duration = Duration::from_millis(20);
 
 const LINK: u32 = 0o120_000;
 const PROGRAM: u32 = 0o100_755;
@@ -188,9 +193,15 @@ fn unseen(out: &[u8]) -> Vec<[Option<&'static str>; 3]> {
 
 /// Adds what tells every entry below an open folder from itself after a write to `told`, the
 /// entries of a folder by their names. No link is followed. Inputs: the folder, how deep it is,
-/// how many entries are left to look at and the digest. Output: none when a folder cannot be
-/// read or the bounds are passed.
-fn walked(folder: OwnedFd, depth: usize, left: &mut usize, told: &mut DefaultHasher) -> Option<()> {
+/// how many entries are left to look at, the digest and the latest change time met. Output:
+/// none when a folder cannot be read or the bounds are passed.
+fn walked(
+    folder: OwnedFd,
+    depth: usize,
+    left: &mut usize,
+    told: &mut DefaultHasher,
+    changed: &mut Duration,
+) -> Option<()> {
     const FOLDER: OFlags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
         .union(OFlags::NOFOLLOW)
@@ -211,30 +222,73 @@ fn walked(folder: OwnedFd, depth: usize, left: &mut usize, told: &mut DefaultHas
         (found.st_ino, found.st_size, found.st_mode).hash(told);
         (found.st_mtime, found.st_mtime_nsec).hash(told);
         (found.st_ctime, found.st_ctime_nsec).hash(told);
+        *changed = (*changed).max(since_epoch(found.st_ctime, found.st_ctime_nsec));
         if FileType::from_raw_mode(found.st_mode) == FileType::Directory {
             let below = rustix::fs::openat(&folder, &name, FOLDER, Mode::empty()).ok()?;
             (depth < DEPTH_MAX).then_some(())?;
-            walked(below, depth + 1, left, told)?;
+            walked(below, depth + 1, left, told, changed)?;
         }
     }
     told.write_u8(0);
     Some(())
 }
 
-/// A number that stays the same while no file of a copy, nor how its project has git read
-/// files, is written to. It starts no program. Inputs: the project's folder and the copy.
-/// Output: it, or none for a copy that cannot be looked at whole.
-fn stamp(root: &Path, copy: &Path) -> Option<u64> {
+/// A file time as the length of time since 1970, nothing for one before it.
+fn since_epoch<N: TryInto<u32>>(seconds: i64, nanos: N) -> Duration {
+    let seconds = u64::try_from(seconds).unwrap_or(0);
+    Duration::new(seconds, nanos.try_into().unwrap_or(0))
+}
+
+/// The digest of a copy and of how its project has git read files, with the latest change time
+/// in them. Inputs: the project's folder and the copy. Output: both, or none for a copy that
+/// cannot be looked at whole.
+fn looked_at(root: &Path, copy: &Path) -> Option<(u64, Duration)> {
     let mut told = DefaultHasher::new();
+    let mut changed = Duration::ZERO;
     for name in ["config", "info/exclude", "info/attributes"] {
         let found = rustix::fs::lstat(root.join(".git").join(name)).ok();
+        if let Some(at) = &found {
+            changed = changed.max(since_epoch(at.st_ctime, at.st_ctime_nsec));
+        }
         let found = found.map(|at| (at.st_ino, at.st_size, at.st_ctime, at.st_ctime_nsec));
         found.hash(&mut told);
     }
     let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let folder = rustix::fs::open(copy, folder, Mode::empty()).ok()?;
-    walked(folder, 0, &mut { ENTRIES_MAX }, &mut told)?;
-    Some(told.finish())
+    walked(folder, 0, &mut { ENTRIES_MAX }, &mut told, &mut changed)?;
+    Some((told.finish(), changed))
+}
+
+/// The digest of a copy when every change time in it was a [`CLOCK_STEP`] old as the look
+/// began, so that a later write leaves another time. A younger one is waited for once, and for
+/// a copy that stays younger the digest is mixed with the time of the look, so it is not met
+/// again. Inputs: the project's folder, the copy and the clock. Output: the number, or none for
+/// a copy that cannot be looked at whole.
+fn stamped(root: &Path, copy: &Path, now: impl Fn() -> SystemTime) -> Option<u64> {
+    let look = || Some((now(), looked_at(root, copy)?));
+    let settled = |(began, (_, changed)): &(SystemTime, (u64, Duration))| {
+        let began = began.duration_since(SystemTime::UNIX_EPOCH);
+        began.is_ok_and(|began| changed.saturating_add(CLOCK_STEP) <= began)
+    };
+    let mut found = look()?;
+    if !settled(&found) {
+        std::thread::sleep(CLOCK_STEP);
+        found = look()?;
+    }
+    if settled(&found) {
+        return Some(found.1.0);
+    }
+    let mut once = DefaultHasher::new();
+    (found.0, found.1.0).hash(&mut once);
+    Some(once.finish())
+}
+
+/// A number that stays the same while no file of a copy, nor how its project has git read
+/// files, is written to, and differs after any write. It starts no program. Inputs: the
+/// project's folder and the copy. Output: it, or none for a copy that cannot be looked at
+/// whole.
+fn stamp(root: &Path, copy: &Path) -> Option<u64> {
+    stamped(root, copy, SystemTime::now)
 }
 
 impl AgentCaps {
