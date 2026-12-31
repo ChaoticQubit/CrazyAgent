@@ -140,8 +140,13 @@ mod mac {
             let Some(unique) = unique(pid) else {
                 continue;
             };
-            let Ok(descriptors) = reads.descriptors(pid) else {
-                return Found::Unread;
+            let descriptors = match reads.descriptors(pid) {
+                Ok(descriptors) => descriptors,
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    unread = true;
+                    continue;
+                }
+                Err(_) => return Found::Unread,
             };
             for fd in descriptors {
                 match reads.listener(pid, fd, port) {

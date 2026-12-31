@@ -119,20 +119,39 @@ impl SocketRecord {
     }
 }
 
+/// Makes one `proc_pidinfo` list call, which answers 0 both for an empty list and for a
+/// failure, told apart by `errno`. Input: the call. Output: the bytes it answered, 0 for an
+/// empty list or an ended process, else the system error.
+#[allow(unsafe_code)]
+fn listed(call: impl FnOnce() -> libc::c_int) -> std::io::Result<usize> {
+    // SAFETY: `__error` points at this thread's own `errno`.
+    unsafe { *libc::__error() = 0 };
+    let answered = call();
+    if let Ok(bytes @ 1..) = usize::try_from(answered) {
+        return Ok(bytes);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(0 | libc::ESRCH) => Ok(0),
+        _ => Err(error),
+    }
+}
+
 /// Lists one process's socket descriptors via `proc_pidinfo` with `PROC_PIDLISTFDS`, asked
-/// again with more room while the answer fills it; a process that ended or that this user may
-/// not read has none. No socket is read. Safety contract of its two unsafe calls: the first
-/// passes no buffer; the second passes `fds`, exactly the byte size given, which outlives the
-/// call. Input: the process id. Output: the descriptors, or `Other` past the bound.
+/// again with more room while the answer fills it; a process that ended has none. No socket is
+/// read. Input: the process id. Output: the descriptors, the system error, as `PermissionDenied`
+/// for another user's process, or `Other` past the bound.
 #[allow(unsafe_code)]
 pub fn socket_descriptors(pid: libc::pid_t) -> std::io::Result<Vec<i32>> {
     let entry = std::mem::size_of::<libc::proc_fdinfo>();
-    let counted =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
-    if counted <= 0 {
+    // SAFETY: no buffer is passed, so nothing is written.
+    let counted = listed(|| unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0)
+    })?;
+    if counted == 0 {
         return Ok(Vec::new());
     }
-    let mut room = usize::try_from(counted).expect("positive") / entry + LIST_SLACK;
+    let mut room = counted / entry + LIST_SLACK;
     let socket = u32::try_from(libc::PROX_FDTYPE_SOCKET).expect("a small constant");
     for _ in 0..LIST_TRIES {
         if room > LIST_MAX {
@@ -144,7 +163,8 @@ pub fn socket_descriptors(pid: libc::pid_t) -> std::io::Result<Vec<i32>> {
         };
         let mut fds = vec![empty; room];
         let bytes = libc::c_int::try_from(room * entry).expect("bounded by LIST_MAX");
-        let read = unsafe {
+        // SAFETY: `fds` is exactly `bytes` long and outlives the call.
+        let read = listed(|| unsafe {
             libc::proc_pidinfo(
                 pid,
                 libc::PROC_PIDLISTFDS,
@@ -152,11 +172,10 @@ pub fn socket_descriptors(pid: libc::pid_t) -> std::io::Result<Vec<i32>> {
                 fds.as_mut_ptr().cast(),
                 bytes,
             )
-        };
-        if read <= 0 {
+        })?;
+        if read == 0 {
             return Ok(Vec::new());
         }
-        let read = usize::try_from(read).expect("positive");
         assert!(read.is_multiple_of(entry) && read <= room * entry);
         if read < room * entry {
             fds.truncate(read / entry);
@@ -426,5 +445,41 @@ int main(void) {
         let ended = i32::try_from(child.id()).unwrap();
         child.wait().unwrap();
         assert_eq!(tcp_listener(ended, fd, port).unwrap(), None, "no process");
+    }
+
+    /// A process that ended and one that holds no descriptor have no socket descriptors;
+    /// another user's process is an error and not an empty list.
+    #[test]
+    #[allow(unsafe_code)]
+    fn an_empty_list_is_told_from_a_list_that_could_not_be_read() {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let ended = i32::try_from(child.id()).unwrap();
+        child.wait().unwrap();
+        assert_eq!(socket_descriptors(ended).unwrap(), Vec::<i32>::new());
+        let folder = tempfile::tempdir().unwrap();
+        let closed = folder.path().join("closed");
+        let mut bare = std::process::Command::new("/usr/bin/perl")
+            .args([
+                "-e",
+                "close STDIN; close STDOUT; close STDERR; mkdir $ARGV[0]; sleep 60",
+            ])
+            .arg(&closed)
+            .spawn()
+            .unwrap();
+        let began = std::time::Instant::now();
+        while !closed.exists() && began.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let none = socket_descriptors(i32::try_from(bare.id()).unwrap());
+        bare.kill().unwrap();
+        bare.wait().unwrap();
+        assert_eq!(none.unwrap(), Vec::<i32>::new());
+        // SAFETY: geteuid takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(
+                socket_descriptors(1).unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
     }
 }

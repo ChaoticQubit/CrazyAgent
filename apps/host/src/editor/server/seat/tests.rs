@@ -66,6 +66,7 @@ struct Seen {
     listed: RefCell<Vec<i32>>,
     read: RefCell<Vec<(i32, i32)>>,
     fails: bool,
+    closed: Option<i32>,
 }
 
 impl Reads for Seen {
@@ -79,6 +80,9 @@ impl Reads for Seen {
 
     fn descriptors(&self, pid: i32) -> io::Result<Vec<i32>> {
         self.listed.borrow_mut().push(pid);
+        if self.closed == Some(pid) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
         Kernel.descriptors(pid)
     }
 
@@ -167,4 +171,25 @@ fn a_port_the_group_does_not_listen_on_is_anothers_or_nobodys() {
     let seen = Seen::default();
     assert_eq!(find_by(&seen, port, server.group()), Found::Nobody);
     assert!(seen.listed.borrow().is_empty() && seen.read.borrow().is_empty());
+}
+
+/// A member of the group that this user may not read, as another user's process is, does not
+/// hide the server's listener; with no listener found the look says it could not read.
+#[test]
+fn a_member_this_user_may_not_read_hides_no_listener() {
+    let server = Server::on(&["127.0.0.1"]);
+    let mut command = Command::new("/bin/sleep");
+    command.arg("60").process_group(server.pid());
+    let mut member = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
+    let seen = Seen {
+        closed: Some(i32::try_from(member.id()).unwrap()),
+        ..Seen::default()
+    };
+    let found = find_by(&seen, server.port, server.group());
+    let stranger = bind((Ipv4Addr::LOCALHOST, 0));
+    let taken = find_by(&seen, stranger.local_addr().unwrap().port(), server.group());
+    member.kill().unwrap();
+    member.wait().unwrap();
+    assert!(matches!(found, Found::Ours(_)), "{found:?}");
+    assert_eq!(taken, Found::Unread);
 }
