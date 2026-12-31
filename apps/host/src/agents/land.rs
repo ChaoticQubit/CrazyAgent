@@ -555,14 +555,14 @@ impl AgentCaps {
     }
 
     /// Discards a stopped agent whose changes were read and whose ignored files are aside. Inputs:
-    /// what is held, the agent, what is kept of the changes, what is lost and the lines the owner
-    /// read. Output: the record, saved, whose copy the caller deletes, or the refusal, after which
+    /// what is held, the agent, what is kept of the changes and up to when the copy was read, what is
+    /// lost and the lines the owner read. Output: the record, saved, whose copy the caller deletes, or the refusal, after which
     /// the caller puts the files outside the copy back.
     fn discard_rest(
         &self,
         held: &mut Held,
         id: &str,
-        rest: &Rest,
+        (rest, read_ms): (&Rest, u64),
         lost: Lost,
         without: Option<&[String]>,
     ) -> Result<Record, Refusal> {
@@ -585,6 +585,7 @@ impl AgentCaps {
         record.state = State::Discarded;
         record.removal = Removal::Going;
         record.removal_ms = now_ms();
+        record.read_ms = read_ms;
         record.kept = Some(rest.snapshot.clone());
         record.kept_head = rest.head.clone();
         let copy = Self::worktree(&record);

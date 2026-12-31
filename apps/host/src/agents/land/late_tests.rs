@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sdk::generated::agents::{Agent, Provide as _};
 
@@ -10,6 +11,7 @@ use super::super::steps::acting;
 #[cfg(target_os = "macos")]
 use super::tests::{Stuck, stuck};
 use super::tests::{WAYS, Way, gone, killed_at, own_git, ready};
+use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN, git, shown};
 
 /// The copies that stay beside the others once every deletion is over.
@@ -251,4 +253,34 @@ fn a_second_press_of_remove_copy_takes_nothing_a_restore_needs() {
     case.caps.restore(PLUGIN, agent.id.clone()).expect("back");
     assert_eq!(read(&copy.join(".git/own")), "mine\n");
     assert_eq!(shown(&case, &agent), tree);
+}
+
+/// A file written after a copy was read is kept by the host that finds the deletion cut short, also
+/// when the deletion was noted after the write.
+#[test]
+fn a_file_written_between_the_read_of_a_copy_and_a_crash_is_kept() {
+    for way in [Way::Discard, Way::Accept, Way::Days] {
+        let label = format!("{way:?}");
+        let (mut case, agent, tree, copy) = changed();
+        killed_at("copy goes", ready(&case, &agent, way));
+        std::thread::sleep(Duration::from_millis(20));
+        put(&copy, "late.txt", "late\n");
+        std::thread::sleep(Duration::from_millis(20));
+        noted_now(&case, &agent);
+        case.caps = case.restarted();
+        case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+        let place = one_kept(&case, &agent, &tree, &label);
+        assert_eq!(read(&place.join("late.txt")), "late\n", "{label}");
+    }
+}
+
+/// Moves the moment the deletion of an agent's copy was noted at to now, as a slow host leaves it.
+fn noted_now(case: &Case, agent: &Agent) {
+    let mut held = case.caps.held();
+    let mut record = AgentCaps::record(&held, &agent.id).expect("a record");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a time");
+    record.removal_ms = u64::try_from(now.as_millis()).expect("a time");
+    AgentCaps::put(&mut held, record).expect("saved");
 }

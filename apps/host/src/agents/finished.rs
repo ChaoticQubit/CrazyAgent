@@ -99,8 +99,7 @@ impl AgentCaps {
             }
             let id = &record.id;
             if record.removal == Removal::Going {
-                let since = Since::moment(record.removal_ms);
-                let removed = self.deleted(held, &record, Some(since));
+                let removed = self.deleted(held, &record, Some(record.since()));
                 if let Err(code) = self.disk_told(&record, removed) {
                     eprintln!("agents_cleanup_failed id={id} code={code}");
                 }
@@ -203,7 +202,7 @@ impl AgentCaps {
                 _ => discarded_git::keep(record, &copy, &self.leaving),
             })?;
         }
-        Self::noted_removal(held, &record.id, Removal::Going);
+        Self::noted_begun(held, &record.id, since.map_or(0, |since| since.files));
         let removed = self.deleted(held, record, since);
         let left = held.records.get(&record.id);
         let whole = left.is_none_or(|of| of.removal == Removal::None);
