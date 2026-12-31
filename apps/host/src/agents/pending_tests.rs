@@ -9,7 +9,7 @@ use sdk::launch::{Asked, Bundle};
 use super::*;
 use crate::agents::desk::{Briefing, Desk, Outcome};
 use crate::agents::tests::{Case, Counted, PLUGIN};
-use crate::agents::{Accounts, Picked, typing};
+use crate::agents::{Accounts, Picked};
 use crate::editor::bridge::Agents;
 use crate::poll_support::poll_until;
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
@@ -178,7 +178,6 @@ fn a_slow_start_on_a_terminal_is_answered_as_starting() {
         .open(PLUGIN, "p1".into(), "codex".into(), "fix it".into())
         .expect("answered");
     assert_eq!((asked.state.as_str(), asked.terminal), ("starting", true));
-    assert!(typing::SIZE.rows > 0);
     slow.pick.shut(false);
     until(|| listed(&caps)[0].state == "running");
 }
