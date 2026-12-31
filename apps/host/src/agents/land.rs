@@ -352,11 +352,14 @@ impl AgentCaps {
         let root = record.root.clone();
         let git = self.git(&root);
         let head = Self::shared_head(&git, &record).map_err(failed)?;
+        let began = Instant::now();
         let made = Self::snapshot_over(&git, &record, head.as_deref());
+        let left = git.limits.copy_within.saturating_sub(began.elapsed());
         let (snapshot, tree) = made.map_err(|code| Self::unread(held, &record, code))?;
         may_land(&git, &record.base, &snapshot, &tree, shown, read)
             .map_err(|code| failed(if code == MOVED { moved } else { code }))?;
-        let behind = links::behind(&git, &record, &tree).map_err(failed)?;
+        let behind = git.within(left, || links::behind(&git, &record, &tree));
+        let behind = behind.map_err(failed)?;
         if !behind.left.is_empty() {
             let told = Told::Behind(&behind.left);
             activity::tell(self.layout.state_root(), &record, told, now_ms());

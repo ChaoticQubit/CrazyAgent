@@ -8,13 +8,15 @@ use std::time::Duration;
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide as _};
 
-use super::super::large::tests::{NOT_KEPT, changed, code, read, sparse, unkept};
+use super::super::large::tests::{NOT_KEPT, changed, code, sparse, unkept};
 use super::super::putback_tests::{on_disk, put};
-use super::super::settle_tests::{activity, leftovers};
+use super::super::settle_tests::leftovers;
 use super::super::steps::acting;
 use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN, finished, git, shown};
 use crate::layout::LayoutScope;
+#[cfg(target_os = "macos")]
+use {super::super::large::tests::read, super::super::settle_tests::activity};
 
 const REMOVING: &str = "agents_copy_removing";
 

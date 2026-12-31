@@ -190,7 +190,7 @@ pub(super) fn behind(git: &Git<'_>, record: &Record, tree: &str) -> Result<Behin
     if !may_hold(record) {
         return Ok(behind);
     }
-    git.within(git.limits.copy_within, || {
+    let read = git.within(git.limits.copy_within, || {
         let links = of(git, tree)?;
         if links.is_empty() {
             return Ok(behind);
@@ -210,7 +210,8 @@ pub(super) fn behind(git: &Git<'_>, record: &Record, tree: &str) -> Result<Behin
             return Err(UNREAD);
         }
         Ok(behind)
-    })
+    });
+    read.map_err(|code| if git.cut() { UNREAD } else { code })
 }
 
 #[cfg(test)]
