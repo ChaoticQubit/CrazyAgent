@@ -266,12 +266,12 @@ impl Pane {
     }
 
     /// Feeds output into the terminal until the work is done, and leaves it to the caller to
-    /// mark the pane for a redraw. Inputs: the bytes, the work, and the work after which the
-    /// end of a synchronized update ends the call too. Output: how far it read, all of it
-    /// before the attach.
-    pub fn read_some(&mut self, bytes: &[u8], most: usize, frame: usize) -> Step {
+    /// mark the pane for a redraw. Inputs: the bytes, the work, the work after which the end of
+    /// a synchronized update ends the call too, and the time. Output: how far it read, all of
+    /// it before the attach.
+    pub fn read_some(&mut self, bytes: &[u8], most: usize, frame: usize, now: Instant) -> Step {
         match self.term.as_mut() {
-            Some(term) => self.parser.advance_some(term, bytes, most, frame),
+            Some(term) => self.parser.advance_some(term, bytes, most, frame, now),
             None => Step {
                 read: bytes.len(),
                 work: 0,
@@ -279,11 +279,25 @@ impl Pane {
         }
     }
 
-    /// Whether the program is inside a synchronized update that has not lasted longer than
-    /// [`UPDATE_WAIT`], so its screen is not whole yet. Input: the time.
+    /// Notes that the screen was drawn as it is now.
+    pub fn drew(&mut self) {
+        self.dirty = false;
+        self.parser.drew();
+    }
+
+    /// How long the screen still waits to be drawn, since the program is inside a synchronized
+    /// update and it is not whole yet: up to [`UPDATE_WAIT`] after the first start of an update
+    /// that was not drawn. Input: the time. Output: the wait, none to draw now.
+    pub fn held_for(&self, now: Instant) -> Option<Duration> {
+        let lasted = now.saturating_duration_since(self.parser.updating()?);
+        UPDATE_WAIT
+            .checked_sub(lasted)
+            .filter(|left| !left.is_zero())
+    }
+
+    /// Whether [`Self::held_for`] has a wait. Input: the time.
     pub fn held(&self, now: Instant) -> bool {
-        let since = self.parser.updating();
-        since.is_some_and(|since| now.saturating_duration_since(since) < UPDATE_WAIT)
+        self.held_for(now).is_some()
     }
 
     /// Takes the answers the terminal owes its program since the last call. A view whose
@@ -298,10 +312,16 @@ impl Pane {
         if self.keys { taken } else { Vec::new() }
     }
 
+    fn break_off(&mut self) {
+        if let Some(term) = self.term.as_mut() {
+            self.parser.break_off(term);
+        }
+    }
+
     /// Says on screen that output was lost: the half read sequence is forgotten, the colours
     /// reset and a line names how many bytes are missing. Input: the count.
     pub fn on_dropped(&mut self, dropped: u64) {
-        self.parser = Bounded::default();
+        self.break_off();
         let line = format!("\x1b[0m\r\n[{dropped} bytes of earlier output were dropped]\r\n");
         self.on_output(line.as_bytes());
     }
@@ -321,7 +341,7 @@ impl Pane {
             ),
             Ending::Refused(code) => (code.clone(), format!("the terminal stopped: {code}")),
         };
-        self.parser = Bounded::default();
+        self.break_off();
         self.on_output(format!("\x1b[0m\r\n[{words}]\r\n").as_bytes());
         self.set_keys(false);
         code

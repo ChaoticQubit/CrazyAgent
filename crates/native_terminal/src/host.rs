@@ -3,7 +3,7 @@ use super::a11y;
 use super::codec;
 use super::event::{MouseKind, ViewEvent};
 use super::pane::Pane;
-use super::pane::{Action, GRID_MAX, Input, UPDATE_WAIT};
+use super::pane::{Action, GRID_MAX, Input};
 use super::render::{GPU_FAULT, Shared};
 use super::screen;
 use super::screen::Geometry;
@@ -486,14 +486,15 @@ pub fn style(style: Style) -> Result<(), &'static str> {
     }
 }
 
-/// Asks for a drain after [`UPDATE_WAIT`], which draws a view whose program never ended its
-/// synchronized update. One such wake is on its way at a time.
-fn wake_later() {
+/// Asks for a drain after a wait, which draws a view whose program never ended its synchronized
+/// update. One such wake is on its way at a time, the one for the view that is due first. Input:
+/// the wait.
+fn wake_later(wait: Duration) {
     if WAKING.swap(true, Ordering::AcqRel) {
         return;
     }
-    tauri::async_runtime::spawn(async {
-        tokio::time::sleep(UPDATE_WAIT).await;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(wait).await;
         WAKING.store(false, Ordering::Release);
         schedule();
     });
@@ -616,8 +617,8 @@ impl Native {
         if taken == INBOX_MAX || self.table.any(|entry| !entry.waiting.is_empty()) {
             schedule();
         }
-        if self.table.any(|entry| entry.pane.held(now)) {
-            wake_later();
+        if let Some(wait) = self.table.held_for(now) {
+            wake_later(wait);
         }
     }
 
@@ -1199,7 +1200,7 @@ impl Native {
             };
             match draw_view(entry, shared, style, *shown) {
                 Ok(true) => {
-                    entry.pane.dirty = false;
+                    entry.pane.drew();
                     drawn += 1;
                 }
                 Ok(false) => {}

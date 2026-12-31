@@ -1,10 +1,11 @@
 use super::*;
 use crate::a11y;
 use crate::host::{Ending, Feeder};
-use crate::pane::UPDATE_WAIT;
+use crate::pane::{Action, Input, UPDATE_WAIT};
 use crate::table::tests::entry;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 /// The most one turn does: its work, the eight costliest sequences that may start in its last
 /// part, one that ends in it and the bytes of the part.
@@ -213,9 +214,113 @@ fn updates_that_follow_each_other_without_a_rest_are_drawn_between_two_of_them()
         table.turn(Instant::now());
         let pane = &mut table.get_mut(1).unwrap().pane;
         if pane.dirty && !pane.held(Instant::now()) {
-            pane.dirty = false;
+            pane.drew();
             whole += 1;
         }
     }
     assert!(whole >= 5, "{whole}");
+}
+
+/// The times at which a view is drawn, looked at every 10 ms for 5 s. Input: what is done to the
+/// table before each look, given the milliseconds so far.
+fn drawn_at(mut before: impl FnMut(&mut Table<()>, u64)) -> Vec<u64> {
+    let mut table = table(1, (40, 6));
+    let start = Instant::now();
+    let mut drawn = Vec::new();
+    for at in (0..5_000).step_by(10) {
+        before(&mut table, at);
+        let now = start + Duration::from_millis(at);
+        table.turn(now);
+        let pane = &mut table.get_mut(1).unwrap().pane;
+        if pane.dirty && !pane.held(now) {
+            pane.drew();
+            drawn.push(at);
+        }
+    }
+    drawn
+}
+
+/// The longest time between two of the times, from 0 to the end of the 5 s.
+fn longest_gap(drawn: &[u64]) -> u64 {
+    let ends = [&[0], drawn, &[5_000]].concat();
+    ends.windows(2).map(|two| two[1] - two[0]).max().unwrap()
+}
+
+#[test]
+fn an_update_that_starts_as_the_last_one_ends_does_not_keep_a_view_from_being_drawn() {
+    for (name, text, dropped) in [
+        ("end and start at once", "\x1b[?2026l\x1b[?2026hx", 0),
+        (
+            "whole updates and a start",
+            "\x1b[?2026lx\x1b[?2026h\x1b[?2026l\x1b[?2026h",
+            0,
+        ),
+        ("starts alone", "x\x1b[?2026h", 0),
+        ("a reset and a start", "\x1bcx\x1b[?2026h", 0),
+        ("output lost and a start", "x\x1b[?2026h", 7),
+    ] {
+        let drawn = drawn_at(|table, at| {
+            if at % 100 == 0 {
+                let mut fed = output(1, text);
+                if let Fed::Output { dropped: lost, .. } = &mut fed {
+                    *lost = dropped;
+                }
+                arrive(table, fed);
+            }
+        });
+        assert!(longest_gap(&drawn) <= 200, "{name}: {drawn:?}");
+    }
+}
+
+#[test]
+fn scrolling_is_drawn_while_updates_follow_each_other() {
+    let up = || Input::Wheel {
+        lines: 1,
+        cell: (1, 1),
+    };
+    let mut offsets = Vec::new();
+    let drawn = drawn_at(|table, at| {
+        if at == 0 {
+            arrive(table, output(1, &"line\r\n".repeat(300)));
+        }
+        if at % 100 == 0 {
+            arrive(table, output(1, "\x1b[?2026l\x1b[?2026h"));
+        }
+        let pane = &mut table.get_mut(1).unwrap().pane;
+        if at % 50 == 30 {
+            assert_eq!(pane.apply(up()), Action::Local);
+        }
+        offsets.push(pane.term().unwrap().grid().display_offset());
+    });
+    assert!(longest_gap(&drawn) <= 200, "{drawn:?}");
+    assert_eq!(offsets.last(), Some(&100));
+}
+
+#[test]
+fn a_whole_update_is_drawn_at_once_and_a_new_one_has_its_whole_wait() {
+    let drawn = drawn_at(|table, at| match at {
+        1_000 | 1_200 => arrive(table, output(1, "\x1b[?2026hhalf")),
+        1_050 => arrive(table, output(1, " whole\x1b[?2026l")),
+        3_000 => arrive(table, output(1, "\x1b[?2026l")),
+        3_040 => arrive(table, output(1, "\x1b[?2026hlast")),
+        _ => {}
+    });
+    assert_eq!(drawn, [1_050, 1_350, 3_000, 3_190]);
+}
+
+#[test]
+fn the_views_are_woken_for_the_one_that_is_due_first() {
+    let mut table = table(3, (40, 6));
+    let start = Instant::now();
+    assert_eq!(table.held_for(start), None);
+    arrive(&mut table, output(1, "\x1b[?2026ha"));
+    table.turn(start);
+    assert_eq!(table.held_for(start), Some(UPDATE_WAIT));
+    arrive(&mut table, output(2, "\x1b[?2026hb"));
+    let later = start + UPDATE_WAIT / 3;
+    table.turn(later);
+    assert_eq!(table.held_for(later), Some(UPDATE_WAIT * 2 / 3));
+    let due = start + UPDATE_WAIT;
+    assert!(!table.get(1).unwrap().pane.held(due));
+    assert_eq!(table.held_for(due), Some(UPDATE_WAIT / 3));
 }

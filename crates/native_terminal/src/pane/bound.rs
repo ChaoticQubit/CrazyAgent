@@ -62,8 +62,8 @@ impl At {
     /// bytes. Output: where the part ends, the state then being at the bytes before it.
     #[inline]
     fn part(&mut self, bytes: &[u8]) -> Cut {
-        let bytes = &bytes[..bytes.len().min(PART_BYTES)];
         let cut = |end, past| Cut { end, past };
+        let bytes = &bytes[..bytes.len().min(PART_BYTES)];
         let mut escapes = 0;
         let mut at = 0;
         while at < bytes.len() {
@@ -138,6 +138,60 @@ pub struct Step {
     pub work: usize,
 }
 
+/// The synchronized update the output is in, and since when a start of one was not drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Update {
+    /// In none, and every one before was drawn.
+    #[default]
+    None,
+    /// In one. `first` is the first start that was not drawn, or the start of this one, and
+    /// `drawn` whether the screen was drawn since.
+    Open { first: Instant, drawn: bool },
+    /// In none, and the screen was not drawn since the one that started then.
+    Undrawn { first: Instant },
+}
+
+impl Update {
+    fn start(&mut self, now: Instant) {
+        *self = match *self {
+            Update::None => Update::Open {
+                first: now,
+                drawn: false,
+            },
+            Update::Undrawn { first } => Update::Open {
+                first,
+                drawn: false,
+            },
+            open => open,
+        };
+    }
+
+    fn end(&mut self) {
+        *self = match *self {
+            Update::Open {
+                first,
+                drawn: false,
+            } => Update::Undrawn { first },
+            Update::Open { drawn: true, .. } => Update::None,
+            none => none,
+        };
+    }
+
+    fn drew(&mut self) {
+        *self = match *self {
+            Update::Open { first, .. } => Update::Open { first, drawn: true },
+            _ => Update::None,
+        };
+    }
+
+    fn since(self) -> Option<Instant> {
+        match self {
+            Update::Open { first, .. } => Some(first),
+            _ => None,
+        }
+    }
+}
+
 /// A terminal output parser with a fixed bound on what a program can make it and its screen
 /// hold. Titles and links never reach the screen, a cell keeps [`ZERO_WIDTH_MAX`] marks, and
 /// the rest of a string sequence that is too long is skipped up to its end. One that does not
@@ -147,25 +201,27 @@ pub struct Step {
 pub struct Bounded {
     parser: Processor<Unheld>,
     at: At,
-    updating: Option<Instant>,
+    update: Update,
 }
 
 impl Bounded {
     /// Feeds all of an output to the screen. Inputs: the terminal and the bytes, cut anywhere.
     pub fn advance<L: EventListener>(&mut self, term: &mut Term<L>, bytes: &[u8]) {
-        let step = self.advance_some(term, bytes, usize::MAX, usize::MAX);
+        let step = self.advance_some(term, bytes, usize::MAX, usize::MAX, Instant::now());
         assert_eq!(step.read, bytes.len());
     }
 
     /// Feeds output to the screen until the work is done, which the last sequence read may
-    /// pass. Inputs: the terminal, the bytes, cut anywhere, the work, and the work after which
-    /// the end of a synchronized update ends the call too. Output: how far it read.
+    /// pass. Inputs: the
+    /// terminal, the bytes, cut anywhere, the work, the work after which the end of a
+    /// synchronized update ends the call too, and the time. Output: how far it read.
     pub fn advance_some<L: EventListener>(
         &mut self,
         term: &mut Term<L>,
         bytes: &[u8],
         most: usize,
         frame: usize,
+        now: Instant,
     ) -> Step {
         let mut step = Step::default();
         while step.read < bytes.len() && step.work < most {
@@ -175,19 +231,20 @@ impl Bounded {
             }
             let from = bytes.len() - rest.len();
             let Cut { end, past } = self.at.part(rest);
-            let updating = self.updating.is_some();
+            let updating = self.updating().is_some();
             let mut kept = Kept {
                 term: &mut *term,
                 run: None,
                 work: from + end - step.read,
-                updating: self.updating,
+                update: self.update,
+                now,
             };
             self.parser.advance(&mut kept, &rest[..end]);
             if past && matches!(self.at, At::Osc(_)) {
                 self.parser.advance(&mut kept, &[CANCEL]);
             }
             kept.run_out();
-            self.updating = kept.updating;
+            self.update = kept.update;
             step.work = step.work.saturating_add(kept.work);
             step.read = from + end;
             match self.at {
@@ -195,7 +252,7 @@ impl Bounded {
                 _ if past => self.start_over(),
                 _ => {}
             }
-            if updating && self.updating.is_none() && step.work >= frame {
+            if updating && self.updating().is_none() && step.work >= frame {
                 break;
             }
         }
@@ -203,9 +260,15 @@ impl Bounded {
         step
     }
 
-    /// Since when the output is inside a synchronized update, whose screen is not whole yet.
+    /// Since when the output is inside a synchronized update, whose screen is not whole yet. One
+    /// that starts before the screen was drawn counts from the start of the ones before it.
     pub fn updating(&self) -> Option<Instant> {
-        self.updating
+        self.update.since()
+    }
+
+    /// Notes that the screen was drawn as it is now.
+    pub fn drew(&mut self) {
+        self.update.drew();
     }
 
     /// Passes over the rest of an OSC that is too long. Inputs: how much of the OSC was read
@@ -226,10 +289,29 @@ impl Bounded {
         rest
     }
 
+    /// Ends what the output is in the middle of, as what follows is not its rest: an unfinished
+    /// character is shown as unknown, a sequence is forgotten and an update is over. Input: the
+    /// terminal.
+    pub fn break_off<L: EventListener>(&mut self, term: &mut Term<L>) {
+        if matches!(self.at, At::Text) {
+            let mut kept = Kept {
+                term,
+                run: None,
+                work: 0,
+                update: self.update,
+                now: Instant::now(),
+            };
+            self.parser.advance(&mut kept, &[CANCEL]);
+            kept.run_out();
+        }
+        self.update.end();
+        self.start_over();
+    }
+
     /// Forgets the sequence the output is in.
     fn start_over(&mut self) {
         *self = Bounded {
-            updating: self.updating,
+            update: self.update,
             ..Bounded::default()
         };
     }
@@ -242,7 +324,8 @@ struct Kept<'a, L> {
     term: &'a mut Term<L>,
     run: Option<(char, usize)>,
     work: usize,
-    updating: Option<Instant>,
+    update: Update,
+    now: Instant,
 }
 
 impl<L: EventListener> Kept<'_, L> {
@@ -440,7 +523,7 @@ impl<L: EventListener> Handler for Kept<'_, L> {
     fn reset_state(&mut self) {
         self.run_out();
         self.cleared(true);
-        self.updating = None;
+        self.update.end();
         self.term.reset_state();
     }
 
@@ -450,7 +533,7 @@ impl<L: EventListener> Handler for Kept<'_, L> {
             self.worked(self.term.screen_lines());
         }
         if mode == NamedPrivateMode::SyncUpdate.into() {
-            self.updating = self.updating.or_else(|| Some(Instant::now()));
+            self.update.start(self.now);
         }
         self.term.set_private_mode(mode);
     }
@@ -461,7 +544,7 @@ impl<L: EventListener> Handler for Kept<'_, L> {
             self.worked(self.term.screen_lines());
         }
         if mode == NamedPrivateMode::SyncUpdate.into() {
-            self.updating = None;
+            self.update.end();
         }
         self.term.unset_private_mode(mode);
     }
