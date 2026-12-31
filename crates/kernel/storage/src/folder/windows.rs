@@ -372,18 +372,33 @@ impl Below {
         Ok(u64::try_from(millis).unwrap_or_default())
     }
 
-    /// The names in the folder at a path with their file numbers, none for no folder. A name
-    /// that is not text keeps bytes that are no text either, which every other call refuses.
+    /// The names in the folder at a path with their file numbers, those in this folder itself
+    /// for an empty path, none for no folder. A name that is not text keeps bytes that are no
+    /// text either, which every other call refuses.
     ///
     /// # Errors
     ///
     /// As [`Self::below`].
     pub fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
+        self.names_up_to(path, usize::MAX)
+    }
+
+    /// The first names in the folder at a path as [`Self::names`] gives them. Inputs: the path
+    /// and how many names are given at most.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::names`].
+    pub fn names_up_to(&self, path: &[u8], most: usize) -> io::Result<Vec<(Vec<u8>, u64)>> {
+        if !path.is_empty() {
+            split(path)?;
+        }
         let Some(folder) = self.folder(&parts(path)?)? else {
             return Ok(Vec::new());
         };
         let listed = private::listed(&folder)?.into_iter();
         Ok(listed
+            .take(most)
             .map(|entry| (entry.name.as_encoded_bytes().to_vec(), entry.number))
             .collect())
     }
