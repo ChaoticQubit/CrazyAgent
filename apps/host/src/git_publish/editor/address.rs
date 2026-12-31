@@ -124,7 +124,7 @@ impl Address {
     /// a whole one, whose path may be the start of this one's and whose server may have `*` for
     /// a word, or a part of one, whose server and path are the same as here. Input: the
     /// setting's address, from `credential.<address>.helper`. Output: the answer, true where a
-    /// percent sign or a dotted path leaves it open.
+    /// percent sign, a dotted path or a doubled slash in a whole address leaves it open.
     pub(crate) fn signs_in_by(&self, setting: &str) -> bool {
         if self.scheme != Scheme::Https {
             return false;
@@ -145,15 +145,13 @@ impl Address {
         let open = |text: &str| text.contains('%');
         let same_user =
             user.is_none_or(|user| own == Some(user) || open(user)) || own.is_some_and(open);
-        let (path, own) = (
-            path.trim_end_matches('/'),
-            self.path.trim_start_matches('/'),
-        );
+        let (path, own) = (path.trim_matches('/'), self.path.trim_matches('/'));
         let within = own.strip_prefix(path).is_some_and(|rest| {
             path.is_empty() || rest.is_empty() || (scheme.is_some() && rest.starts_with('/'))
         });
         let below = within || open(path) || open(own) || format!("/{path}").contains("/.");
-        same_user && below && (server.is_empty() || self.is_at(server, scheme.is_some()))
+        let here = server.is_empty() || open(server) || self.is_at(server, scheme.is_some());
+        same_user && below && here
     }
 
     /// Whether a server a setting names is this one. Inputs: the server with its port, and
