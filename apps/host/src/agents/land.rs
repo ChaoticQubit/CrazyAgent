@@ -14,7 +14,6 @@ use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, discarded_git, failed, now_ms, own_branch, rejected, writer};
-use crate::project_policy::caches;
 use below::Below;
 use ignored::{Ignored, NOT_KEPT};
 use in_the_way::Tracked;
@@ -33,6 +32,7 @@ pub(super) mod links;
 pub(super) mod list;
 pub(super) mod lost;
 mod outside_merges;
+pub(super) mod removal;
 pub(super) mod settle;
 mod shared;
 pub(super) mod steps;
@@ -78,7 +78,7 @@ pub(super) fn subject(task: &str) -> String {
 /// Whether an owner's message may be committed as typed: not blank, at most the bytes git
 /// is given, with no hidden character, and not starting with a dash, which the git argument
 /// guard refuses.
-pub(super) fn may_commit(message: &str) -> Result<(), Refusal> {
+fn may_commit(message: &str) -> Result<(), Refusal> {
     let refused = landing::write::message(message).is_err()
         || ui::hidden_text(message)
         || message.starts_with('-');
@@ -97,7 +97,37 @@ const UNCHECKED: &str = "agents_changes_unchecked";
 /// The refusal of changes that do not fit the branch they go to as the owner's diff shows them.
 const CONFLICT: &str = "agents_accept_conflict";
 
+/// Changes that are on their branch.
+pub(super) struct Landed {
+    commit: String,
+    /// Whether the project's index is up to them.
+    indexed: bool,
+    /// The agent whose copy is to be deleted and the tree of its files.
+    goes: Option<(Record, String)>,
+}
+
 impl AgentCaps {
+    /// Accepts an agent's changes as [`AgentCaps::accepted`] does, then deletes its copy when the
+    /// owner chose that, while every other agent goes on.
+    pub(super) fn accept_of(
+        &self,
+        id: &str,
+        shown: &str,
+        message: &str,
+        read: Read,
+    ) -> Result<Accepted, Refusal> {
+        may_commit(message)?;
+        let still = self.reads.changing(Some(id))?;
+        let mut held = self.held();
+        let landed = self.accepted(&mut held, id, shown, message, read)?;
+        if let Some((record, tree)) = landed.goes {
+            drop(self.clean_up(held, Some(still), record, &tree));
+        }
+        up_to_date(landed.indexed)?;
+        let commit = landed.commit;
+        Ok(Accepted { commit })
+    }
+
     /// Refuses a running agent's copy that does not hold the tree `shown`, within
     /// `check_within`: with [`MOVED`] when it holds one other tree, else with [`UNCHECKED`].
     fn holds_shown(&self, record: &Record, shown: &str) -> Result<(), Refusal> {
@@ -134,11 +164,12 @@ impl AgentCaps {
 
     /// Keeps every agent as it is while the caller holds the answer, so project folders can
     /// move. Output: the hold, or none while an agent's work is neither accepted nor
-    /// discarded.
+    /// discarded, or a copy is being deleted.
     pub(crate) fn all_closed(&self) -> Option<impl Sized + '_> {
         let still = self.reads.changing(None).ok()?;
         let held = self.held();
-        let busy = held.records.all().any(|record| open(record).is_ok());
+        let working = held.records.all().any(|record| open(record).is_ok());
+        let busy = working || !held.apart.is_empty();
         (!busy && !self.unsettled()).then_some((still, held))
     }
 
@@ -300,17 +331,18 @@ impl AgentCaps {
     /// started from, as the chosen kind of commit with `message` as typed, refused unless
     /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says,
     /// and refused when the agent merged work the project does not have or when git holds a link in
-    /// place of a folder that would be left behind, both of which Activity names, or when it decided on lines of the branch the diff does not show ([`CONFLICT`]).
+    /// place of a folder that would be left behind, both of which Activity names, or when it decided
+    /// on lines of the branch the diff does not show ([`CONFLICT`]).
     /// A copy that was written to since it was read, or that has a submodule checked out, is not
     /// removed.
-    pub(super) fn accepted(
+    fn accepted(
         &self,
         held: &mut Held,
         id: &str,
         shown: &str,
         message: &str,
         read: Read,
-    ) -> Result<Accepted, Refusal> {
+    ) -> Result<Landed, Refusal> {
         self.settled_for(held, id)?;
         let now = Self::record(held, id)?;
         open(&now)?;
@@ -398,11 +430,13 @@ impl AgentCaps {
         if record.copy_changed {
             let told = Told::LeftOut(&behind.checked_out);
             activity::tell(self.layout.state_root(), &record, told, now_ms());
-        } else if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
-            self.clean_up(held, record, &copied);
         }
-        up_to_date(indexed)?;
-        Ok(Accepted { commit: new })
+        let once = Self::cleanup_settings(held).mode == CleanupMode::OnceLanded;
+        Ok(Landed {
+            commit: new,
+            indexed,
+            goes: (once && !record.copy_changed).then_some((record, copied)),
+        })
     }
 
     /// Takes an accepted commit off the target branch while the branch is still on it, and
@@ -424,7 +458,7 @@ impl AgentCaps {
         record.accepted = None;
         record.landed_on = None;
         let copy = Self::worktree(&record).try_exists();
-        if copy.map_err(|_| failed("agents_copy_unreadable"))? {
+        if copy.map_err(|_| failed("agents_copy_unreadable"))? && !record.copy_goes {
             record.kept = None;
             record.kept_head = None;
             record.state = State::Stopped;
@@ -443,19 +477,19 @@ impl AgentCaps {
         up_to_date(self.landed(held, &git, &to, record)?)
     }
 
-    /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores
-    /// aside and removes its copy, refused unless its changes are the tree `shown`, the one
-    /// the caller's diff was read at. While some of the ignored files cannot be set aside it
-    /// is refused with all of them back in the copy, and what cannot is held. With `without`,
-    /// the lines the owner read of what is held, it goes on without those files, and is
-    /// refused when they are others now.
+    /// Stops an agent, keeps its changes under a ref of its own, sets the files git ignores aside
+    /// and marks its copy to be deleted, refused unless its changes are the tree `shown`, the one
+    /// the caller's diff was read at. While some of the ignored files cannot be set aside it is
+    /// refused with all of them back in the copy, and what cannot is held. With `without`, the lines
+    /// the owner read of what is held, it goes on without those files, and is refused when they are
+    /// others now. Output: the record, saved, whose copy the caller deletes.
     fn discarded(
         &self,
         held: &mut Held,
         id: &str,
         shown: &str,
         without: Option<&[String]>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Record, Refusal> {
         let moved = self.may_discard(held, id, shown)?;
         let record = Self::record(held, id)?;
         let git = self.git(&record.root);
@@ -472,7 +506,7 @@ impl AgentCaps {
         });
         let (rest, lost) = made.map_err(|code| Self::unread(held, &record, code))?;
         self.discard_rest(held, id, &rest, lost, without)
-            .inspect_err(|_| self.back(&ignored, &record))?
+            .inspect_err(|_| self.back(&ignored, &record))
     }
 
     /// Sets the files git ignores in a copy that was read aside. Inputs: the git, the record, its
@@ -496,9 +530,8 @@ impl AgentCaps {
 
     /// Discards a stopped agent whose changes were read and whose ignored files are aside. Inputs:
     /// what is held, the agent, what is kept of the changes, what is lost and the lines the owner
-    /// read. Output:
-    /// how the removal of the copy went, or the refusal with nothing deleted, after which the
-    /// caller puts the files outside the copy back.
+    /// read. Output: the record, saved, whose copy the caller deletes, or the refusal, after which
+    /// the caller puts the files outside the copy back.
     fn discard_rest(
         &self,
         held: &mut Held,
@@ -506,7 +539,7 @@ impl AgentCaps {
         rest: &Rest,
         lost: Lost,
         without: Option<&[String]>,
-    ) -> Result<Result<(), Refusal>, Refusal> {
+    ) -> Result<Record, Refusal> {
         let mut record = Self::record(held, id)?;
         let root = record.root.clone();
         let git = self.git(&root);
@@ -524,6 +557,7 @@ impl AgentCaps {
             new: rest.snapshot.clone(),
         });
         record.state = State::Discarded;
+        record.copy_goes = true;
         record.kept = Some(rest.snapshot.clone());
         record.kept_head = rest.head.clone();
         let copy = Self::worktree(&record);
@@ -537,32 +571,7 @@ impl AgentCaps {
         saved.inspect_err(|_| {
             discarded_git::back_if_missing(&record, &copy);
         })?;
-        Ok(self.remove_copy(&record).map_err(failed))
-    }
-
-    /// Removes an agent's worktree, its admin folder, its branch and its own tool caches.
-    /// Each folder must be
-    /// the real folder at its own path, so a link removes nothing outside the project. Nothing is
-    /// removed where git may not change the project ([`Git::may_change`]).
-    pub(super) fn remove_copy(&self, record: &Record) -> Result<(), &'static str> {
-        let git = self.git(&record.root);
-        git.may_change()?;
-        let lease = Self::lease(record);
-        remove_real_folder(&lease.path)?;
-        at("copy removed");
-        remove_real_folder(&lease.gitdir)?;
-        let branch = git.run(&Verb::BranchCommit {
-            branch: record.branch.clone(),
-        })?;
-        if branch.code == 0 {
-            let old = landing::object_id(&branch.out)?;
-            git.output(&Verb::DropBranch {
-                branch: record.branch.clone(),
-                old,
-            })?;
-        }
-        caches::discard_agent(&self.layout, &record.root, &record.id);
-        Ok(())
+        Ok(record)
     }
 
     /// Makes a discarded agent's copy again with its changes in it, on its last commit. Inputs: the git, the record,
@@ -618,6 +627,7 @@ impl AgentCaps {
         let made = self.copy_again(&git, &record, &kept).map_err(failed);
         let ignored = made.and_then(|()| Ignored::open(&record).map_err(failed));
         record.state = State::Stopped;
+        record.copy_goes = false;
         record.kept = None;
         record.kept_head = None;
         record.writer = record

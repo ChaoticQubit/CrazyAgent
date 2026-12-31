@@ -100,6 +100,9 @@ pub(crate) struct Record {
     /// Whether the agent's copy was written to after its accept, so only the owner removes it.
     #[serde(default)]
     pub(crate) copy_changed: bool,
+    /// Whether the agent's copy is being deleted, which the next host finishes when this one stops.
+    #[serde(default)]
+    pub(crate) copy_goes: bool,
     /// The chosen branch an accept landed on, none when it went to `target`.
     #[serde(default)]
     pub(crate) landed_on: Option<String>,

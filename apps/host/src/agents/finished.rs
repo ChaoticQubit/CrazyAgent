@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::MutexGuard;
 use std::time::Instant;
 
 use sdk::Refusal;
@@ -10,7 +11,10 @@ use serde_json::{Value, json};
 
 use super::activity::{self, Told};
 use super::land::ignored::ignored_since;
+use super::land::removal::Apart;
+use super::land::steps::at;
 use super::land::{links, remove_real_folder};
+use super::reads::Changing;
 use super::records::{Record, State};
 use super::{AgentCaps, Held, discarded_git, failed, git, kept, now_ms, rejected};
 
@@ -70,54 +74,84 @@ impl AgentCaps {
 
     /// Removes the copies of agents accepted longer ago than the chosen days. Only accepted
     /// agents lose a copy without being asked; unaccepted work stays, and so does a copy that
-    /// was written to since. Once the removals have taken `check_within` together, the other
-    /// copies wait for the next call.
-    pub(super) fn expire(&self, held: &mut Held) {
-        let settings = Self::cleanup_settings(held);
-        if settings.mode != CleanupMode::AfterDays {
-            return;
-        }
+    /// was written to since. What an ended host had begun to delete goes too. Every other agent goes
+    /// on meanwhile. Once the removals have taken `check_within` together, the other copies wait for
+    /// the next call. Input: the hold on all agents. Output: it, taken anew.
+    pub(super) fn expire<'a>(&'a self, mut held: MutexGuard<'a, Held>) -> MutexGuard<'a, Held> {
+        let settings = Self::cleanup_settings(&held);
+        let by_days = settings.mode == CleanupMode::AfterDays;
         let before = now_ms().saturating_sub(u64::from(settings.days) * DAY_MS);
-        let over = |record: &&Record| {
-            record.state == State::Accepted
+        let over = |held: &Held, record: &Record| {
+            let expired = by_days
+                && record.state == State::Accepted
                 && !record.copy_changed
                 && record.accepted_at_ms <= before
-                && Self::worktree(record).exists()
+                && Self::worktree(record).exists();
+            (record.copy_goes || expired) && !held.apart.contains(&record.id)
         };
-        let over: Vec<Record> = held.records.all().filter(over).cloned().collect();
+        let all = held.records.all().filter(|record| over(&held, record));
+        let ids: Vec<String> = all.map(|record| record.id.clone()).collect();
         let began = Instant::now();
-        for record in over {
+        for id in ids {
             if began.elapsed() >= self.check_within {
                 break;
+            }
+            let record = held.records.get(&id);
+            let Some(record) = record.filter(|record| over(&held, record)).cloned() else {
+                continue;
+            };
+            if record.copy_goes {
+                let apart = Apart::new(self, &mut held, &id);
+                drop(held);
+                let (now, removed) = self.deleted(apart, &record);
+                held = now;
+                if let Err(code) = removed {
+                    eprintln!("agents_cleanup_failed id={id} code={code}");
+                }
+                continue;
             }
             let git = self.git(&record.root);
             let landed = record.kept.as_ref().ok_or("agents_changes_lost");
             match landed.and_then(|commit| git.tree_of(commit)) {
-                Ok(tree) => self.clean_up(held, record, &tree),
+                Ok(tree) => held = self.clean_up(held, None, record, &tree),
                 Err(code) => eprintln!("agents_cleanup_failed id={} code={code}", record.id),
             }
         }
+        held
     }
 
     /// Removes the copy of an accepted agent unless it was written to since, files git ignores
-    /// included, holds a repository or files git does not look at, or cannot all be looked at within `check_within`. Such a copy, and one that
-    /// could not be removed, stays until the owner removes it: it is not looked at again, and
-    /// Activity says once that it stays and why. Where git cannot start at all the copy waits
-    /// for the next call.
-    /// Inputs: what is held, the agent's record and the tree of its files as accepted.
-    pub(super) fn clean_up(&self, held: &mut Held, mut record: Record, accepted: &str) {
-        let root = record.root.clone();
-        let git = self.git(&root);
+    /// included, holds a repository or files git does not look at, or cannot all be looked at
+    /// within `check_within`. Such a copy, and one that could not be removed, stays until the owner
+    /// removes it: it is not looked at again, and Activity says once that it stays and why. Where
+    /// git cannot start at all the copy waits for the next call. The copy is looked at and removed
+    /// while every other agent goes on.
+    /// Inputs: the hold on all agents, the leave to change the copy when there is one, the agent's
+    /// record and the tree of its files as accepted. Output: the hold, taken anew.
+    pub(super) fn clean_up<'a>(
+        &'a self,
+        mut held: MutexGuard<'a, Held>,
+        still: Option<Changing<'_>>,
+        record: Record,
+        accepted: &str,
+    ) -> MutexGuard<'a, Held> {
+        let apart = Apart::new(self, &mut held, &record.id);
+        drop(held);
+        drop(still);
+        let git = self.git(&record.root);
         let same = git.within(self.check_within, || {
             let (_, tree) = Self::agent_snapshot(&git, &record)?;
             Ok(tree == accepted
                 && !ignored_since(&git, &record, record.accepted_at_ms)
                 && !links::holds_apart(&git, &record, accepted))
         });
-        let removed = same.and_then(|same| match same {
-            true => self.remove_landed(&record).map(|()| true),
-            false => Ok(false),
-        });
+        let (mut held, removed) = match same {
+            Ok(true) => {
+                let (held, removed) = self.remove_landed(apart, &record);
+                (held, removed.map(|()| true))
+            }
+            same => (apart.over(), same),
+        };
         if let Err(code) = removed {
             eprintln!("agents_cleanup_failed id={} code={code}", record.id);
         }
@@ -127,27 +161,37 @@ impl AgentCaps {
             Err(_) if !Self::worktree(&record).exists() => {}
             Ok(false) | Err(_) => {
                 activity::tell(self.layout.state_root(), &record, Told::CopyStays, now_ms());
-                record.copy_changed = true;
-                if Self::put(held, record.clone()).is_err() {
-                    held.records.hold(record);
+                if let Some(mut record) = held.records.get(&record.id).cloned() {
+                    record.copy_changed = true;
+                    if Self::put(&mut held, record.clone()).is_err() {
+                        held.records.hold(record);
+                    }
                 }
             }
         }
+        held
     }
 
     /// Removes the copy of an accepted agent and sets a git folder of its own aside, which a
-    /// restore after an undo gives back. Input: the record. Output: done, or why the copy stays.
-    fn remove_landed(&self, record: &Record) -> Result<(), &'static str> {
-        if !record.own_branch {
-            return self.remove_copy(record);
-        }
+    /// restore after an undo gives back. Inputs: what keeps the agent apart and its record. Output:
+    /// the hold on all agents, and done or why the copy stays.
+    fn remove_landed<'a>(
+        &'a self,
+        apart: Apart<'a>,
+        record: &Record,
+    ) -> (MutexGuard<'a, Held>, Result<(), &'static str>) {
         let copy = Self::worktree(record);
-        discarded_git::keep(record, &copy)?;
-        let removed = self.remove_copy(record);
-        if removed.is_err() && copy.exists() {
+        if record.own_branch
+            && let Err(code) = discarded_git::keep(record, &copy)
+        {
+            return (apart.over(), Err(code));
+        }
+        Self::noted_going(&mut self.held(), &record.id, true);
+        let (held, removed) = self.deleted(apart, record);
+        if record.own_branch && removed.is_err() && copy.exists() {
             discarded_git::back_if_missing(record, &copy);
         }
-        removed
+        (held, removed)
     }
 
     /// The agent folders of a project that no record names.
@@ -173,17 +217,17 @@ impl AgentCaps {
         sorted.into_iter().collect()
     }
 
-    /// Removes one leftover. The name must be one [`Self::orphans`] lists now, so a caller's
-    /// text is never a path of its own.
-    pub(super) fn removed_orphan(
-        &self,
-        held: &Held,
-        root: &Path,
-        name: &str,
-    ) -> Result<(), Refusal> {
-        if !Self::orphans(held, root).iter().any(|have| have == name) {
+    /// Removes one leftover while every agent goes on. The name must be one [`Self::orphans`] lists
+    /// now, so a caller's text is never a path of its own.
+    pub(super) fn removed_orphan(&self, root: &Path, name: &str) -> Result<(), Refusal> {
+        let mut held = self.held();
+        Self::not_apart(&held, name)?;
+        if !Self::orphans(&held, root).iter().any(|have| have == name) {
             return Err(rejected("agents_leftover_unknown"));
         }
+        let _apart = Apart::new(self, &mut held, name);
+        drop(held);
+        at("copy goes");
         let folders = [
             root.join(kernel_common::names::CRAZYAGENT_DIRECTORY)
                 .join("worktrees")

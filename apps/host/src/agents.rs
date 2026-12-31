@@ -98,6 +98,7 @@ use channel::Channel;
 use desk::Desk;
 use diff::Read;
 use git::Git;
+use land::removal::Apart;
 use page::{at_work, paged};
 use records::{Record, Records, State};
 use refusals::{failed, rejected, start_refused, stopped, unstarted};
@@ -246,7 +247,7 @@ struct Held {
     heads: BTreeSet<String>,
     /// What the last refused discard of an agent could not set aside, by the agent's id.
     unkept: HashMap<String, land::lost::Lost>,
-    /// The agents whose copies are read for a discard while the others go on.
+    /// The agents whose copies are read for a discard or deleted while the others go on.
     apart: BTreeSet<String>,
 }
 
@@ -341,11 +342,13 @@ impl AgentCaps {
         self
     }
 
-    /// Whether an agent works in a project, or one's work there is neither accepted nor
-    /// discarded. Input: the project id. Output: true for either.
+    /// Whether an agent works in a project, one's work there is neither accepted nor discarded, or
+    /// one's copy there is being deleted. Input: the project id. Output: true for any.
     pub(crate) fn holds(&self, project: &str) -> bool {
-        self.held().records.all().any(|record| {
-            record.project == project && !matches!(record.state, State::Accepted | State::Discarded)
+        let held = self.held();
+        held.records.all().any(|record| {
+            let closed = matches!(record.state, State::Accepted | State::Discarded);
+            record.project == project && (!closed || held.apart.contains(&record.id))
         })
     }
 
@@ -882,7 +885,7 @@ impl agents::Provide for AgentCaps {
     fn list(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
-        self.expire(&mut held);
+        let held = self.expire(held);
         Ok(Self::listed(&held, &project, after, |_| true))
     }
 
@@ -1014,9 +1017,7 @@ impl agents::Provide for AgentCaps {
         tree: String,
         message: String,
     ) -> Result<Accepted, Refusal> {
-        land::may_commit(&message)?;
-        let _still = self.reads.changing(Some(&id))?;
-        self.accepted(&mut self.held(), &id, &tree, &message, Read::Whole)
+        self.accept_of(&id, &tree, &message, Read::Whole)
     }
 
     fn accept_unshown(
@@ -1026,9 +1027,7 @@ impl agents::Provide for AgentCaps {
         tree: String,
         message: String,
     ) -> Result<Accepted, Refusal> {
-        land::may_commit(&message)?;
-        let _still = self.reads.changing(Some(&id))?;
-        self.accepted(&mut self.held(), &id, &tree, &message, Read::Names)
+        self.accept_of(&id, &tree, &message, Read::Names)
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
@@ -1111,7 +1110,7 @@ impl agents::Provide for AgentCaps {
     fn finished(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
-        self.expire(&mut held);
+        let held = self.expire(held);
         Ok(Self::listed(&held, &project, after, |record| {
             !at_work(record)
         }))
@@ -1129,13 +1128,19 @@ impl agents::Provide for AgentCaps {
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        let _still = self.reads.changing(Some(&id))?;
-        let held = self.held();
+        let still = self.reads.changing(Some(&id))?;
+        let mut held = self.held();
+        Self::not_apart(&held, &id)?;
         let record = Self::record(&held, &id)?;
         if !matches!(record.state, State::Accepted | State::Discarded) {
             return Err(rejected("agents_still_open"));
         }
-        self.remove_copy(&record).map_err(failed)?;
+        Self::noted_going(&mut held, &id, true);
+        let apart = Apart::new(self, &mut held, &id);
+        drop(held);
+        drop(still);
+        let (_held, removed) = self.deleted(apart, &record);
+        removed.map_err(failed)?;
         discarded_git::forget(&record).map_err(failed)?;
         kept::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
@@ -1219,7 +1224,7 @@ impl agents::Provide for AgentCaps {
         name: String,
     ) -> Result<(), Refusal> {
         let root = self.project_root(&project)?;
-        self.removed_orphan(&self.held(), &root, &name)?;
+        self.removed_orphan(&root, &name)?;
         caches::discard_agent(&self.layout, &root, &name);
         Ok(())
     }
@@ -1402,6 +1407,7 @@ impl AgentCaps {
             accepted: None,
             accepted_at_ms: 0,
             copy_changed: false,
+            copy_goes: false,
             landed_on: None,
             started_from: Some(base),
             brought: Vec::new(),

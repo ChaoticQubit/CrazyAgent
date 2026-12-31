@@ -12,6 +12,7 @@ use super::below::{Below, Stood};
 use super::ignored::Ignored;
 use super::left_lock::LOCKED;
 use super::lost::{Loss, Lost};
+use super::removal::Apart;
 use super::steps::at;
 use super::{MOVED, links, subject};
 
@@ -171,31 +172,11 @@ fn beside(
     (part, seen)
 }
 
-/// Keeps an agent apart while its copy is read outside the hold on all agents: until this is
-/// dropped nothing starts in the copy, reads it or decides on it.
-struct Apart<'a> {
-    caps: &'a AgentCaps,
-    id: &'a str,
-}
-
-impl Drop for Apart<'_> {
-    fn drop(&mut self) {
-        self.caps.held().apart.remove(self.id);
-    }
-}
-
 impl AgentCaps {
-    /// Refuses an agent whose copy is read for a discard that goes on.
-    pub(in super::super) fn not_apart(held: &Held, id: &str) -> Result<(), Refusal> {
-        match held.apart.contains(id) {
-            true => Err(failed(READING)),
-            false => Ok(()),
-        }
-    }
-
     /// Discards an agent as [`AgentCaps::discarded`] does. Of changes the owner could not be shown,
     /// which an empty `shown` says, the copy is read and its large files are moved while every other
-    /// agent goes on, and before anything is deleted the copy is read once more.
+    /// agent goes on, and before anything is deleted the copy is read once more. The copy is deleted
+    /// while every other agent goes on.
     pub(in super::super) fn discard_of(
         &self,
         id: &str,
@@ -205,14 +186,17 @@ impl AgentCaps {
         let deciding = self.reads.deciding(id, shown)?;
         let mut held = self.held();
         if !shown.is_empty() {
-            return self.discarded(&mut held, id, shown, without);
+            let record = self.discarded(&mut held, id, shown, without)?;
+            let apart = Apart::new(self, &mut held, id);
+            drop(held);
+            drop(deciding);
+            return self.deleted(apart, &record).1.map_err(failed);
         }
         self.may_discard(&mut held, id, shown)?;
         let record = Self::record(&held, id)?;
         let ignored = Ignored::open(&record).map_err(failed)?;
-        held.apart.insert(id.to_owned());
+        let apart = Apart::new(self, &mut held, id);
         drop(held);
-        let _apart = Apart { caps: self, id };
         drop(deciding);
         let git = self.git(&record.root);
         let turn = self.reads.turn();
@@ -231,13 +215,13 @@ impl AgentCaps {
                 Ok(Self::left_out(&git, &record, &ignored, &rest))
             });
             let lost = lost.map_err(failed)?;
-            let removed = self.discard_rest(&mut held, id, &rest, lost, without)?;
-            Ok((rest.part, removed))
+            let record = self.discard_rest(&mut held, id, &rest, lost, without)?;
+            Ok((rest.part, record))
         });
         match done {
-            Ok((part, removed)) => {
+            Ok((part, record)) => {
                 ignored.dropped(part);
-                removed
+                self.deleted(apart, &record).1.map_err(failed)
             }
             Err(refused) => {
                 self.back(&ignored, &record);

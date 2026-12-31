@@ -234,7 +234,7 @@ fn a_copy_whose_link_was_filled_after_its_accept_is_not_removed() {
         crate::agents::AgentCaps::record(&held, &agent.id).expect("a record")
     };
     let accepted = record(&case);
-    case.caps.clean_up(&mut case.caps.held(), accepted, &tree);
+    drop(case.caps.clean_up(case.caps.held(), None, accepted, &tree));
     assert_eq!(read(&copy.join("sub/late.txt")), "late\n");
     assert!(record(&case).copy_changed);
 }

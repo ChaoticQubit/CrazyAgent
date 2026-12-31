@@ -10,7 +10,7 @@ use kernel_processes::exec::Runs;
 use sdk::Refusal;
 
 use super::git::{FAILED, Git, Limits, WAIT_MAX};
-use super::records::Record;
+use super::records::{Record, State};
 use super::{AgentCaps, failed};
 use crate::layout::HostLayout;
 use crate::sdk_exec::ExecCaps;
@@ -455,11 +455,15 @@ impl Reader {
 }
 
 impl AgentCaps {
-    /// The record of an agent whose copy may be read, asked with the leave to look at the copies.
+    /// The record of an agent whose copy may be read, asked with the leave to look at the copies. Of
+    /// a closed agent the copy is not read.
     fn readable(&self, id: &str) -> Result<Record, Refusal> {
         let held = self.held();
-        Self::not_apart(&held, id)?;
-        Self::record(&held, id)
+        let record = Self::record(&held, id)?;
+        if !matches!(record.state, State::Accepted | State::Discarded) {
+            Self::not_apart(&held, id)?;
+        }
+        Ok(record)
     }
 
     /// What an agent changed since its base, uncommitted files included. Inputs: the agent,
