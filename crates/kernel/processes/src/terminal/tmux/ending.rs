@@ -2,7 +2,7 @@ use super::*;
 
 /// The server that listened at a host's socket before a connect: the device and inode of the
 /// file it bound, and its pid, none when it closed the connection before the kernel named it.
-struct Listener {
+pub(super) struct Listener {
     file: (u64, u64),
     pid: Option<rustix::process::Pid>,
 }
@@ -36,6 +36,14 @@ pub(super) fn refused_as(
     }
 }
 
+impl Listener {
+    /// Whether a later look at the socket found this same server: the file it bound and,
+    /// where both looks read one, its pid. Takes the later look.
+    fn is(&self, now: &Self) -> bool {
+        self.file == now.file && (self.pid.is_none() || now.pid.is_none() || self.pid == now.pid)
+    }
+}
+
 impl Tmux {
     /// Connects a control client as [`Tmux::connect_once`] does. A server that is ending still
     /// takes a connection and closes it, so when a start is allowed and the server that
@@ -58,7 +66,7 @@ impl Tmux {
     /// The server listening at this host's socket, read from a raw connection. Output: the
     /// server, or none when the path holds no socket of this user or nothing takes a
     /// connection there.
-    fn listener(&self) -> Option<Listener> {
+    pub(super) fn listener(&self) -> Option<Listener> {
         let socket = self.address().ok()?;
         let metadata = std::fs::symlink_metadata(&socket)
             .ok()
@@ -89,7 +97,7 @@ impl Tmux {
         loop {
             if pid.is_none() {
                 match self.listener() {
-                    Some(now) if now.file == server.file => pid = now.pid,
+                    Some(now) if server.is(&now) => pid = now.pid,
                     _ => return true,
                 }
             }
@@ -105,14 +113,33 @@ impl Tmux {
         }
     }
 
+    /// Waits until the server a kill-server told to end no longer listens, then removes the
+    /// socket file tmux leaves behind, so `running` reports no server and a later `alive`
+    /// starts none. A server started at the path meanwhile is neither waited on nor cut off
+    /// from its socket. Takes the server that listened before the kill. Output: Ok once it is
+    /// gone, or `terminal_not_answering` when it still listens at the deadline.
+    pub(super) fn forget_server(&self, ending: Option<&Listener>) -> Result<(), HostError> {
+        let deadline = Instant::now() + REPLY_TIME;
+        while let (Some(server), Some(now)) = (ending, self.listener())
+            && server.is(&now)
+        {
+            if Instant::now() >= deadline {
+                return Err(failure("terminal_not_answering"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.listening().map(drop)
+    }
+
     /// The held or a new control and the live agents it lists. A held control may not have
-    /// seen its server end yet, so when it closes under the question the agents are asked
-    /// once more through a new one. Output: the control and the names in order, or the code
-    /// the connect or the last listing failed with.
+    /// seen its server end yet, so when it closes under the question it is stopped and the
+    /// agents are asked once more through a new one. Output: the control and the names in
+    /// order, or the code the connect or the last listing failed with.
     pub(super) fn listed(&self) -> Result<(Arc<Control>, Vec<AgentId>), HostError> {
         let held = self.control()?;
         match windows(&held) {
             Err(error) if error == closed() && self.confined.is_none() => {
+                held.stop();
                 let control = self.control()?;
                 let agents = windows(&control)?;
                 Ok((control, agents))
