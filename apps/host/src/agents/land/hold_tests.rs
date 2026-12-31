@@ -283,16 +283,22 @@ fn looks_go_on_while_a_copy_is_looked_through_and_changes_wait() {
 
 #[test]
 fn a_host_told_to_stop_while_a_copy_is_looked_through_stops_after_the_press() {
-    for press in PRESSES {
+    for (press, asked) in PRESSES
+        .into_iter()
+        .flat_map(|press| [(press, true), (press, false)])
+    {
         let (case, agent, tree, _) = changed();
         ahead(&case);
         let done = || pressed(&case, &agent, &tree, press);
-        let close = || case.caps.close(true);
-        let (done, closed) = in_the_midst(&case, "copy apart", done, || {}, close);
+        let stop = || match asked {
+            true => case.caps.close(true),
+            false => case.caps.leave(),
+        };
+        let (done, stopped) = in_the_midst(&case, "copy apart", done, || {}, stop);
         done.expect("done");
-        closed.expect("closed");
+        stopped.expect("stopped");
         let started = case.start();
-        assert_eq!(code(started), "agents_host_stopping", "{press:?}");
+        assert_eq!(code(started), "agents_host_stopping", "{press:?} {asked}");
     }
 }
 
