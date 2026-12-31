@@ -24,6 +24,7 @@ fn record(id: &str, project: &str, state: State) -> Record {
         accepted_at_ms: 0,
         copy_changed: false,
         removal: Removal::None,
+        removal_ms: 0,
         landed_on: None,
         started_from: None,
         brought: Vec::new(),

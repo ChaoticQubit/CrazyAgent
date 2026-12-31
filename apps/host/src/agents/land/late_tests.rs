@@ -1,0 +1,150 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use sdk::generated::agents::{Agent, Provide as _};
+
+use super::super::large::tests::{changed, read};
+use super::super::putback_tests::put;
+use super::super::settle_tests::activity;
+use super::super::steps::acting;
+#[cfg(target_os = "macos")]
+use super::tests::{Stuck, stuck};
+use super::tests::{WAYS, Way, gone, killed_at, ready};
+use crate::agents::tests::{Case, PLUGIN, git, shown};
+
+/// The copies that stay beside the others once every deletion is over.
+fn kept(case: &Case) -> Vec<PathBuf> {
+    case.caps.leaving.wait();
+    let copies = fs::read_dir(case.project.join(".crazyagent/worktrees")).expect("the copies");
+    let paths = copies.map(|entry| entry.expect("an entry").path());
+    let aside = |path: &PathBuf| path.to_string_lossy().contains("-removed-");
+    paths.filter(aside).collect()
+}
+
+/// Checks that one copy stays, which is told of once and can be removed, and that a restore gives the
+/// agent's changes back beside it. Output: where it is.
+fn one_kept(case: &Case, agent: &Agent, tree: &str, label: &str) -> PathBuf {
+    let [place] = kept(case).try_into().expect(label);
+    let from_project = place.strip_prefix(&case.project).expect("in the project");
+    let said = format!("It is in {} in", from_project.display());
+    let rows = activity(case);
+    let told = |row: &&(String, String)| row.0 == "files_kept" && row.1.contains(&said);
+    assert_eq!(rows.iter().filter(told).count(), 1, "{label} {rows:?}");
+    let _ = case.caps.undo(PLUGIN, agent.id.clone());
+    let restored = case.caps.restore(PLUGIN, agent.id.clone());
+    restored.expect(label);
+    assert_eq!(shown(case, agent), tree, "{label}");
+    assert_eq!(kept(case), std::slice::from_ref(&place), "{label}");
+    let listed = case.caps.leftovers(PLUGIN, "p1".into(), 0);
+    let name = place.file_name().expect("a name").to_string_lossy();
+    assert_eq!(listed.expect("a list").items, [&*name], "{label}");
+    place
+}
+
+fn removed(case: &Case, place: &Path) {
+    let name = place.file_name().expect("a name").to_string_lossy();
+    let done = case
+        .caps
+        .remove_leftover(PLUGIN, "p1".into(), name.into_owned());
+    done.expect("removed");
+    assert!(!place.exists());
+}
+
+#[test]
+fn a_repository_made_while_a_copy_is_discarded_is_kept_and_told() {
+    let (case, agent, _, copy) = changed();
+    put(&copy, "sub/notes.txt", "a\n");
+    let tree = shown(&case, &agent);
+    let at = copy.join("sub");
+    let act = move |point: &str| {
+        if point == "copy looked through" {
+            git(&at, &["init", "-q"]);
+            git(&at, &["add", "-A"]);
+            git(&at, &["commit", "-qm", "the owner's"]);
+        }
+    };
+    let id = agent.id.clone();
+    acting(act, || case.caps.discard(PLUGIN, id, tree.clone())).expect("discarded");
+    assert!(gone(&case, &agent, &copy));
+    let place = one_kept(&case, &agent, &tree, "a repository");
+    let said = git(&place.join("sub"), &["log", "--format=%s"]);
+    assert_eq!(said, "the owner's");
+    removed(&case, &place);
+}
+
+#[test]
+fn a_file_written_as_a_copy_goes_is_kept_and_told() {
+    for way in [Way::Discard, Way::Accept, Way::Days] {
+        let label = format!("{way:?}");
+        let (case, agent, tree, copy) = changed();
+        let press = ready(&case, &agent, way);
+        let at = copy.clone();
+        let act = move |point: &str| {
+            if point == "copy goes" {
+                put(&at, "late.txt", "late\n");
+            }
+        };
+        acting(act, press).expect(&label);
+        let place = one_kept(&case, &agent, &tree, &label);
+        assert_eq!(read(&place.join("late.txt")), "late\n", "{label}");
+        removed(&case, &place);
+    }
+}
+
+#[test]
+fn a_copy_whose_removal_was_cut_short_is_looked_through_before_it_goes() {
+    for (way, late) in WAYS.into_iter().flat_map(|way| [(way, true), (way, false)]) {
+        let label = format!("{way:?} {late}");
+        let (mut case, agent, tree, copy) = changed();
+        killed_at("copy goes", ready(&case, &agent, way));
+        if late {
+            put(&copy, "late.txt", "the owner's\n");
+        }
+        case.caps = case.restarted();
+        case.caps.list(PLUGIN, "p1".into(), 0).expect("a list");
+        assert!(gone(&case, &agent, &copy), "{label}");
+        if late {
+            let place = one_kept(&case, &agent, &tree, &label);
+            assert_eq!(read(&place.join("late.txt")), "the owner's\n", "{label}");
+        } else {
+            assert_eq!(kept(&case), Vec::<PathBuf>::new(), "{label}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn what_was_written_into_the_rest_of_a_copy_outlives_a_restore() {
+    for way in [Way::Discard, Way::Days] {
+        let label = format!("{way:?}");
+        let (mut case, agent, tree, copy) = changed();
+        let press = ready(&case, &agent, way);
+        if way == Way::Days {
+            killed_at("copy goes", press);
+            case.caps = case.restarted();
+            let list = || case.caps.list(PLUGIN, "p1".into(), 0);
+            stuck(&case, Stuck::Copy, None, list).expect("a list");
+        } else {
+            stuck(&case, Stuck::Copy, Some("copy goes"), press).expect_err("it stays");
+        }
+        put(&copy, "late.txt", "the owner's\n");
+        let place = one_kept_after_restore(&case, &agent, &tree, &label);
+        assert_eq!(read(&place.join("late.txt")), "the owner's\n", "{label}");
+        assert!(!copy.join("late.txt").exists(), "{label}");
+    }
+}
+
+/// Restores an agent whose copy is still there, then checks what [`one_kept`] does.
+#[cfg(target_os = "macos")]
+fn one_kept_after_restore(case: &Case, agent: &Agent, tree: &str, label: &str) -> PathBuf {
+    let _ = case.caps.undo(PLUGIN, agent.id.clone());
+    let restored = case.caps.restore(PLUGIN, agent.id.clone());
+    restored.expect(label);
+    assert_eq!(shown(case, agent), tree, "{label}");
+    let [place] = kept(case).try_into().expect(label);
+    let name = place.file_name().expect("a name").to_string_lossy();
+    let rows = activity(case);
+    let told = |row: &&(String, String)| row.0 == "files_kept" && row.1.contains(&*name);
+    assert_eq!(rows.iter().filter(told).count(), 1, "{label} {rows:?}");
+    place
+}

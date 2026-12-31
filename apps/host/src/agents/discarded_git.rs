@@ -43,7 +43,7 @@ pub(super) fn forget(record: &Record, leaving: &Leaving) -> Result<(), &'static 
     let kept = place(record)?;
     if is_folder(&kept)?
         && let Some(gone) = leaving
-            .set_aside(&kept, &record.root.join(FOLDER), &record.id)
+            .set_aside(&kept, &record.root.join(FOLDER), &record.id, None)
             .map_err(|_| FAILED)?
     {
         leaving.add(gone, Some(record));

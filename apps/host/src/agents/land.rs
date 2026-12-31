@@ -584,6 +584,7 @@ impl AgentCaps {
         });
         record.state = State::Discarded;
         record.removal = Removal::Going;
+        record.removal_ms = now_ms();
         record.kept = Some(rest.snapshot.clone());
         record.kept_head = rest.head.clone();
         let copy = Self::worktree(&record);
