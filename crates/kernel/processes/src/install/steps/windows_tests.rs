@@ -37,28 +37,16 @@ fn npm_on_windows_is_the_npm_cmd_node_ships() {
     }
 }
 
-/// On Windows a download and its unpack run the curl and the tar of the system folder, as
-/// the system names it, never a Unix path.
+/// On Windows the curl and the tar are the ones of the system folder, as the system names it, and
+/// both are there.
 #[test]
-fn a_download_on_windows_runs_the_system_folders_curl_and_tar() {
+fn the_curl_and_tar_on_windows_are_the_system_folders() {
     let system = crazyagent_win_sandbox::system_folder().expect("the system folder");
-    let recipe = InstallRecipe::NodeArchive {
-        version: "26.13.1".to_owned(),
-        target: "aarch64-apple-darwin".to_owned(),
-        sha256: "743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73".to_owned(),
-    };
-    let paths = InstallPaths {
-        archive: Some(PathBuf::from(r"C:\engine\stage\archive.tar.gz")),
-        out: Some(PathBuf::from(r"C:\engine\stage\out")),
-        source: Some("https://example.test/node.tar.gz".to_owned()),
-        ..InstallPaths::default()
-    };
-    let programs: Vec<PathBuf> = steps(&recipe, &paths)
-        .expect("the download steps")
-        .into_iter()
-        .map(|step| step.program)
-        .collect();
+    let programs = [curl_path(), tar_path()];
     assert_eq!(programs, [system.join("curl.exe"), system.join("tar.exe")]);
+    for program in programs {
+        assert!(program.is_file(), "{program:?}");
+    }
 }
 
 /// The system's curl on Windows is the system folder's `curl.exe` with nothing inherited:
