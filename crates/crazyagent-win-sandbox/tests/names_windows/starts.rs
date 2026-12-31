@@ -16,6 +16,8 @@ use windows_sys::Win32::System::Threading::{
 /// How often each program is started under each load, when the run says more or less than usual.
 const COUNT: &str = "CRAZYAGENT_TEST_STARTS";
 const COUNT_USUAL: usize = 40;
+/// Has a helper built with `test-watch` tell when it met each program.
+const TIMES: &str = "CRAZYAGENT_TEST_TIMES";
 /// The one program a run is about, or `cmd` for the first program by way of `cmd`; without it every
 /// program that is there.
 const ONLY: &str = "CRAZYAGENT_TEST_PROGRAM";
@@ -363,6 +365,7 @@ pub fn command(agent: &Agent, cell: &Cell) -> Command {
     let mut command = inside(agent, "starts");
     command
         .env(CELL, cell.told())
+        .env(TIMES, "1")
         .env("DENO_DIR", agent.home.join("deno"))
         .env("DENO_NO_PACKAGE_JSON", "1")
         .env("DENO_NO_UPDATE_CHECK", "1");
